@@ -1,0 +1,4 @@
+/target/
+/mutants.out*/
+# A local [patch] that points the engine crates at ../achartengine.
+/.cargo/config.toml
