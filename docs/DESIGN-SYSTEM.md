@@ -35,13 +35,18 @@ example is shortened to four colours a mode:
 
 `{name}` refers to another token, so `candle-up-body` can follow `up` until a theme changes it.
 
+The values of the first six themes, as the prototype tested them, are in
+[assets/themes](../assets/themes). They pass the §8 checks, and they will move to whatever format
+§9 settles.
+
 ## 2. What ships
 
-The default is **Graphite with the Workstation layout** (decided).
+The default is **AChart with the Workstation layout** (decided).
 
 | Theme | What it's for | What sets it apart |
 |---|---|---|
-| Graphite | The default | True neutral greys, green and red candles |
+| AChart | The default and the brand's face | Graphite's structure on greys with a faint teal cast: a deep teal-black in dark mode, a cool paper in light |
+| Graphite | The base every theme builds on | True neutral greys, green and red candles |
 | Stone | Long sessions | Warm stone greys, jade and terracotta, hollow up candles, raised selection chips |
 | Swiss | Readers of tables | White or black, near-square corners, thin rules between rows instead of boxed panels, solid black selections, mono axis labels |
 | Paper | Daylight, reading, print | Off-white, ink candles: hollow up, filled down; a serif price readout; dashed and dotted lines in place of hues |
@@ -222,7 +227,8 @@ only for the 16 × 16 Windows `.ico` at 100%, and it starts from the curved draw
 | Light | `#0B7285` | 5.35:1 on `#FAFAFA`, 5.59:1 on white, 5.00:1 on Stone's `bg` |
 | Dark | `#2EB5CC` | 7.67:1 on `#121212`, 7.03:1 on Stone's `bg` |
 
-Both are hue 189°, bluer than every green `up` (158° to 172°). Teal is for the logo and for
+Both are hue 189° in HSL and 212° to 215° in OKLCH, which the §8 checks use. They are bluer
+than every green `up`. Teal is for the logo and for
 marketing. The UI never uses it for buttons, focus or selection, and no other colourful token
 may use a hue within 10° of it (§8 says what counts as colourful). In one colour the logo is
 black, white or the theme's `text`.
@@ -277,5 +283,16 @@ catches a plugin that ignores the theme.
   engine's settings format are the alternatives.
 - **A last-price tag in two colours.** Paper wants the tag green when the last bar rose and red
   when it fell, and `last-price` holds one colour.
+- **Selected state per kind of control.** Swiss draws a selected option and the main button as
+  the same black block, and its settings can show eight at once. Toolbar options could take a
+  bold label with an underline while list rows keep the solid fill, which needs `selected-*`
+  tokens for each kind.
+- **Selected fill on raised panels.** Stone's selected chip uses `surface-raised`, so it vanishes
+  inside a panel that is already raised, such as the command palette. A fill one step above the
+  current surface would fix it.
+- **Dashed drawings.** Paper tells lines apart by dash pattern, but an unselected drawing can't
+  be dashed without a `drawing-dash` token.
+- **The logo in Focus.** The Focus layout has no title bar content, so its screenshots don't show
+  the mark. A 16 px mark in one of its islands would.
 - **Trademark.** The name and logo need a trademark check and a policy that says how forks may
   use them, separate from the GPL that covers the code.

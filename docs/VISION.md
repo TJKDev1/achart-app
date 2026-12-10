@@ -125,7 +125,7 @@ Minimal by default (decided). The name is **AChart** (decided), next to the engi
 trademark or domain check has been done yet. Store listings and installers can add a description:
 "AChart: charting and trading".
 
-The logo is the AC ligature in brand teal, and the default theme is Graphite (decided). The
+The logo is the AC ligature in brand teal, and the default theme is AChart (decided). The
 themes, tokens, logo files and title bar are specified in [DESIGN-SYSTEM.md](DESIGN-SYSTEM.md).
 
 Direction:
