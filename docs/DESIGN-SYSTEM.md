@@ -223,8 +223,9 @@ only for the 16 × 16 Windows `.ico` at 100%, and it starts from the curved draw
 | Dark | `#2EB5CC` | 7.67:1 on `#121212`, 7.03:1 on Stone's `bg` |
 
 Both are hue 189°, bluer than every green `up` (158° to 172°). Teal is for the logo and for
-marketing. The UI never uses it for buttons, focus or selection, and no other token may use a
-hue within 10° of it. In one colour the logo is black, white or the theme's `text`.
+marketing. The UI never uses it for buttons, focus or selection, and no other colourful token
+may use a hue within 10° of it (§8 says what counts as colourful). In one colour the logo is
+black, white or the theme's `text`.
 
 The logo appears in teal at the left of the host-drawn title bar, and on macOS to the right of
 the window buttons. With the system title bar, it moves to the left end of the layout's top
@@ -253,8 +254,10 @@ system title bar, the host draws the `live` frame just inside the window edge in
 A script checks every bundled theme file:
 
 - contrast as in §4, in light and dark;
-- that no colour with HSL saturation above 15% has a hue between 250° and 340°;
-- that no colour with HSL saturation above 15% comes within 10° of the brand teal's hue;
+- that no colour with OKLCH chroma above 0.04 has a hue between 250° and 340°;
+- that no colour with OKLCH chroma above 0.04 comes within 10° of the brand teal's hue.
+  Chroma measures how colourful a colour looks, so a near-black with a faint cast passes, where
+  HSL saturation would call it strongly coloured;
 - that Clear signal's `up` and `down` stay apart under simulated protanopia, deuteranopia and
   tritanopia;
 - that a theme which sets any colour in a mode sets all of them, so it never mixes its own
