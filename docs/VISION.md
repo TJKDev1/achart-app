@@ -1,6 +1,7 @@
 # achart-app: vision
 
-Status: **draft**, from the brainstorm of 2026-11-30. Nothing here is built yet. Decisions are marked
+Status: **draft**, from the brainstorm of 2026-11-30, with design and brand decisions from
+2026-12-10 in §5. Nothing here is built yet. Decisions are marked
 **decided**; the rest are proposals.
 
 ## 1. What the app is
@@ -28,7 +29,7 @@ The features v1 covers:
 | Scripting | A safe indicator language with an editor and AI write, fix, convert and explain |
 | AI | Analysis over several timeframes, a sentiment report, warnings before macro events |
 | Trading | Order ticket, TP1 and TP2, dragging orders on the chart, positions, orders, balances, history, a maximum order value, keys in the OS keyring |
-| App | Home page (movers, macro calendar, favourites), watchlist, alerts, several windows restored on restart, a mode per window for charts only (TA, technical analysis) or trading (TRADE), type to search, app lock, themes, onboarding, signed updates |
+| App | Home page (movers, macro calendar, favourites), watchlist, alerts, several windows restored on restart, a mode per window for charts only (TA, technical analysis) or trading (Trade), type to search, app lock, themes, onboarding, signed updates |
 
 ## 3. The app is mostly plugins
 
@@ -82,7 +83,7 @@ A plugin could draw a fake confirmation inside its own panel. Two defences:
    plugins can't read it, so a fake screen lacks it.
 
 ```
-┌─ ◆ (your mark) ── Confirm order ─────────── LIVE MONEY ─┐
+┌─ ◆ (your mark) ── Confirm order ─────────── Live money ─┐
 │  Requested by   ChartScript "MA cross"  (strategy)      │
 │  Exchange       Kraken Futures · main account           │
 │  Buy 0.25 BTC-PERP   market   ≈ $24,180                 │
@@ -93,7 +94,7 @@ A plugin could draw a fake confirmation inside its own panel. Two defences:
 └─────────────────────────────────────────────────────────┘
 ```
 
-Only the host may use the `live` colour, for the LIVE MONEY label above and a marker in the window frame.
+Only the host may use the `live` colour, for the Live money label above and a marker in the window frame.
 
 ## 4. Customization levels
 
@@ -124,16 +125,20 @@ Minimal by default (decided). The name is **AChart** (decided), next to the engi
 trademark or domain check has been done yet. Store listings and installers can add a description:
 "AChart: charting and trading".
 
-Proposed direction:
+The logo is the AC ligature in brand teal, and the default theme is Graphite (decided). The
+themes, tokens, logo files and title bar are specified in [DESIGN-SYSTEM.md](DESIGN-SYSTEM.md).
 
-- The chart takes the screen. Everything around it is neutral grey with thin dividers and no
-  shadows, and stays faint until hovered.
-- One accent colour that no one can mistake for up, down, warning or live. Green and red are out;
-  indigo or violet are candidates.
+Direction:
+
+- The chart takes the screen. Everything around it is neutral grey with thin dividers, has a
+  shadow only on menus and popovers, and stays faint until hovered.
+- The accent is neutral, near-black or near-white, so it can't be mistaken for up, down, warning
+  or live (decided). Teal belongs to the logo and never to UI controls.
 - Use Inter, which the engine ships, with tabular numerals for every price. Maybe a mono font for order
   books (engine #87).
-- Colours are named by role (`up`, `down`, `accent`, `muted`, `warning`, `live`, `paper`), and a theme
-  maps each role to a value. Scripts and plugins use the roles, so a theme restyles everything.
+- Colours are named by role (`up`, `down`, `accent`, `text-muted`, `warning`), and a theme maps
+  each role to a value. Scripts and plugins use the roles, so a theme restyles everything. `live`
+  and `paper` belong to the host (DESIGN-SYSTEM §3).
 - WCAG AA contrast, colour-blind-safe up and down presets, a command palette for every action,
   compact and comfortable densities.
 
