@@ -52,8 +52,10 @@ copy engine code or reach into its private modules.
    plugin limited to 1 MiB.
 3. Load the bundled plugins (§5).
 4. Open the workspace, or start a new one (§6).
-5. Open one window with a chart of the sample source's closes.
+5. Open the windows the workspace saved, each chart showing the sample source's closes, or one
+   window with a new chart if it saved none.
 6. Hand the host and the app to `run_windows`, which steps the graph every 250 ms and draws.
+   Every window has the brand mark as its icon (§10).
 
 The window uses one of the engine's built-in themes (light, dark or colour-blind), picked by
 the app's `theme` setting in `preferences.toml`, until AChart's own themes arrive (#7).
@@ -82,7 +84,7 @@ Inside it:
 ├── preferences.toml          the app's settings and each plugin's
 └── workspaces
     └── default
-        ├── workspace.json    the graph and the window's chart layout
+        ├── workspace.json    the graph and the windows, with each chart's layout
         └── plugins/<id>/     what each plugin stored
 ```
 
@@ -118,10 +120,12 @@ instead (engine ADR 0059, #21).
 `workspace::open` decides what the app runs:
 
 - **A saved workspace.** If `workspace.json` exists and opens, the graph is the saved one. A
-  node whose plugin isn't loaded is left out and reported. The window gets the first chart in
-  the saved layout.
+  node whose plugin isn't loaded is left out and reported. Every saved window opens again with
+  its key and its charts, each with the range the user panned and zoomed to, its panes, link
+  group and symbol (engine ADR 0066). A chart that showed every bar still does, as new bars
+  arrive.
 - **A new workspace.** With no `workspace.json`, the app adds a node of `src.sample` with the
-  settings from `preferences.toml` and a new chart.
+  settings from `preferences.toml`, and opens one window with a chart of every bar.
 - **A damaged workspace.** If `workspace.json` can't be read or loaded, the app renames it to
   `workspace.json.damaged`, or `.damaged.1`, `.damaged.2` and so on, so an older damaged file
   is never overwritten. Then it starts a new workspace and reports where the file went. The
@@ -132,18 +136,22 @@ A saved workspace that has no sample node gets one added, as a new workspace doe
 
 ## 7. Saving
 
-`app::Saver` saves the graph and the first window's chart layout into the workspace folder.
+`app::Saver` saves the graph and every window, with its charts' layout, into the workspace
+folder.
 
-**Autosave.** Every five minutes, the app compares the graph and layout with what it last saved
-or opened, and saves if either changed. A crash loses at most five minutes of work. A new
-workspace has never been saved, so its first autosave always writes. A failed autosave is
-reported, and the next one tries again.
+**Autosave.** Every five minutes, the app saves if the graph or the windows changed since it
+last saved or opened them. For the graph it compares the graph's revision, a counter that every
+edit, undo and redo moves and that new bars leave alone, so the check costs the same however
+large the graph grows. The windows are a few kilobytes, so it keeps what it saved and compares
+them whole; a pan, a zoom or a layout change counts, and the crosshair doesn't. A crash loses at
+most five minutes of work. A new workspace has never been saved, so its first autosave always
+writes. A failed autosave is reported, and the next one tries again.
 
-**On close.** Closing the window doesn't close it straight away. `MultiWindowApp::close_requested`
-gets no host to save with, so the next step, at most 250 ms later, saves and then closes the
-window. If that save fails, the window stays open and the error is reported; closing it again
-quits without saving. The engine issue for saving when the last window closes is
-TJKDev1/achartengine#276.
+**On close.** `MultiWindowApp::close_requested` gets the host, so closing the last window saves
+there and then, and the window closes once the save is written. If that save fails, the window
+stays open and the error is reported; closing it again quits without saving. Closing a window
+that isn't the last closes it without a save, and the next autosave leaves it out of the
+workspace.
 
 ## 8. Each step
 
@@ -151,7 +159,7 @@ Before each step the app:
 
 - wakes the sample source, which adds a bar for each interval that started since the last one;
 - drops the step's journal, since nothing reads it yet;
-- autosaves, or saves and closes, as §7 says.
+- autosaves, as §7 says.
 
 A step that fails doesn't close the app: the chart keeps the last bars it had, and the next step
 tries again. The same failure at every step is reported once, until a step succeeds.
@@ -180,7 +188,20 @@ To add a first-party plugin:
 2. Add a row to `bundled::table()` with only the permissions it needs.
 3. Meet the plugin definition of done (DESIGN-SYSTEM §5).
 
-## 10. Checks
+## 10. The window icon
+
+Every window shows the brand mark, `assets/brand/mark.svg`, in the brand teal (DESIGN-SYSTEM §6),
+in its title bar and, on Windows, the taskbar. macOS and Wayland take the icon from the app
+bundle and the `.desktop` file instead, which the installers will add (#4).
+
+The app has no image crate ([ADR 0002](adr/0002-no-new-dependencies-in-a0.md)), so
+`scripts/rasterise-icon.py` rasterises the mark once with a headless Edge or Chrome, decodes the
+PNG with Python's standard library, and writes `assets/brand/mark-64.rgba`: 64 by 64 pixels of
+8-bit RGBA, enough for the taskbar at 200% scaling. The binary takes the file with
+`include_bytes!`. Run the script again after the mark changes, and commit the new file. The
+icon of the `.exe` itself needs a resource compiler, which means a dependency, so it waits (#22).
+
+## 11. Checks
 
 CI runs on every pull request: clippy, tests and docs on Linux, Windows and macOS; formatting,
 `cargo deny`, `cargo shear`, the plugin build with its budget, the wasm32 clippy, spelling and

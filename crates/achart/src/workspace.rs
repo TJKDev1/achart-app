@@ -5,9 +5,9 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use achart_core::{NodeId, Timestamp};
-use achart_desktop::{Host, Preferences, WORKSPACE_FILE, WorkspaceError};
-use achart_view::{Chart, PaneLayout, Viewport};
+use achart_core::NodeId;
+use achart_desktop::{Host, Preferences, SavedWindow, WORKSPACE_FILE, WorkspaceError};
+use achart_view::{Chart, PaneLayout};
 
 use crate::bundled::SAMPLE_SOURCE;
 use crate::report;
@@ -15,10 +15,11 @@ use crate::report;
 /// The workspace the app runs, once [`open`] has opened or started it.
 #[derive(Debug)]
 pub(crate) struct Started {
-    /// The node of the sample source the chart shows.
+    /// The node of the sample source the charts show.
     pub(crate) source: NodeId,
-    /// The chart the window shows.
-    pub(crate) chart: Chart,
+    /// The windows `workspace.json` holds, each with its charts' viewports, panes, link groups
+    /// and symbols. Empty for a new workspace.
+    pub(crate) windows: Vec<SavedWindow>,
     /// The `workspace.json` that couldn't be opened, if one was moved aside for a new one.
     pub(crate) set_aside: Option<SetAside>,
     /// Whether the graph is the one `workspace.json` holds, with nothing added since.
@@ -35,7 +36,7 @@ pub(crate) struct SetAside {
 }
 
 /// Opens the workspace in `folder` if it was saved before, and returns the sample source's node
-/// and the chart to show.
+/// and the windows to restore.
 ///
 /// A new workspace gets a sample source with the settings in `preferences`, and so does one
 /// that has none. If `workspace.json` can't be read or loaded, it is moved aside (see
@@ -51,7 +52,7 @@ pub(crate) fn open(
     folder: &Path,
 ) -> Result<Started, Box<dyn Error>> {
     let file = folder.join(WORKSPACE_FILE);
-    let mut chart = None;
+    let mut windows = Vec::new();
     let mut set_aside_to = None;
     if file.is_file() {
         match host.open_workspace(folder) {
@@ -61,9 +62,7 @@ pub(crate) fn open(
                         "left out a node the plugins can't build: {unbuilt:?}"
                     ));
                 }
-                chart = opened
-                    .layout
-                    .and_then(|layout| layout.charts().first().map(|&(_, chart)| chart.clone()));
+                windows = opened.windows;
             }
             Err(error) => set_aside_to = Some(set_aside_damaged(&file, error)?),
         }
@@ -74,13 +73,9 @@ pub(crate) fn open(
         Some(node) => node,
         None => add_sample(host, preferences)?,
     };
-    let chart = match chart {
-        Some(chart) => chart,
-        None => new_chart()?,
-    };
     Ok(Started {
         source,
-        chart,
+        windows,
         set_aside: set_aside_to,
         as_saved,
     })
@@ -147,15 +142,14 @@ fn set_aside_damaged(file: &Path, error: WorkspaceError) -> Result<SetAside, Box
     }
 }
 
-/// A chart with no symbol or link group yet.
-fn new_chart() -> Result<Chart, Box<dyn Error>> {
-    Ok(Chart {
-        // The view shows every bar until the user moves it, so this range isn't drawn.
-        viewport: Viewport::new(Timestamp(0), Timestamp(1))?,
+/// A chart that shows every bar, with no symbol or link group yet.
+pub(crate) fn new_chart() -> Chart {
+    Chart {
+        viewport: None,
         panes: PaneLayout::default(),
         link: None,
         symbol: None,
-    })
+    }
 }
 
 #[cfg(test)]
