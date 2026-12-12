@@ -57,6 +57,10 @@ module whose id isn't there. `plugins/src.sample` is a source of made-up bars wh
 every number comes from its settings. Its tests run its wasm build through the engine's test
 harness, beside its native node.
 
+To install a plugin of your own, start the app with `cargo run -- --install <plugin.wasm>`. It
+shows what the plugin asks for and installs it into `plugins` in the data folder if you approve.
+Control+Shift+X opens the plugin manager, where you review or remove what you installed.
+
 ## Working on the app and the engine together
 
 Check both out side by side:

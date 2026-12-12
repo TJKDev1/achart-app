@@ -8,32 +8,42 @@
 //! workspace keeps the windows with each chart's range, and closing the last window saves it.
 //!
 //! The data folder holds `preferences.toml`, the user's settings for the app and each plugin,
-//! and `workspaces/default`, the one workspace until the app can open others (#20).
+//! `workspaces/default`, the one workspace until the app can open others (#20), and `plugins`,
+//! the plugins the user installed ([`installed`]). `achart --install <plugin.wasm>` shows the
+//! permission prompt for a plugin and installs it there if the user approves, and Control+Shift+X
+//! opens the plugin manager ([`trust`]).
 
 use std::env;
 use std::error::Error;
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use achart_core::NodeId;
 use achart_desktop::{
-    APPEARANCE, ChartView, DesktopError, FileStorage, Host, PLUGINS_FOLDER, Plot, Preferences,
-    WindowIcon, WindowOptions, Windows, palette, run_windows,
+    APPEARANCE, ChartView, DesktopError, FileStorage, Host, Keymap, PLUGINS_FOLDER, Plot,
+    PluginFolder, Preferences, WindowError, WindowIcon, WindowOptions, Windows, palette,
+    run_windows,
 };
 use achart_draw::theme::{ColorToken, LengthToken, Theme};
 use achart_draw::{Length, Paint, Stroke};
 use achart_host::settings_schema::StaticSettingsSchema;
 
 use crate::app::{AChart, Failures, Saver, TITLE};
+use crate::bundled::Bundled;
 use crate::data_folder::{System, data_folder};
+use crate::trust::Trust;
+use crate::workspace::Started;
 
 mod app;
 mod bundled;
 mod data_folder;
+mod installed;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]
 mod tests;
+mod trust;
 mod workspace;
 
 /// The graph's random numbers, which the sample source draws its prices from. Any seed works.
@@ -48,6 +58,7 @@ const SETTINGS: StaticSettingsSchema = StaticSettingsSchema {
 };
 
 fn main() -> Result<(), Box<dyn Error>> {
+    let install = install_arg(env::args_os().skip(1))?;
     let data = data_folder(System::current(), |name| env::var_os(name))
         .ok_or("can't find the data folder: the variable that names it is unset")?;
     let folder = data.join("workspaces").join("default");
@@ -57,7 +68,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         SEED,
         FileStorage::new(folder.join(PLUGINS_FOLDER), STORE_QUOTA),
     )?;
-    load_plugins(&mut host, &bundled::folder_beside(&env::current_exe()?))?;
+    let table = bundled::table();
+    let installs = installed::folder_in(&data);
+    let beside = bundled::folder_beside(&env::current_exe()?);
+    load_plugins(&mut host, &beside, &installs, &table)?;
     let started = workspace::open(&mut host, &preferences, &folder)?;
     if let Some(damaged) = &started.set_aside {
         report(&format!(
@@ -67,13 +81,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ));
     }
 
-    let mut windows = Windows::new(host.bus());
-    let plots = vec![close_of(started.source)];
-    // Every chart shows the sample source's closes until the chart has a symbol (#1).
-    windows.restore(&started.windows, |_, _, _| ChartView::new(plots.clone()))?;
-    if windows.keys().is_empty() {
-        windows.open(ChartView::new(plots), workspace::new_chart());
-    }
+    let windows = open_windows(&host, &started)?;
     let saver = if started.as_saved {
         Saver::new(folder, &host, started.windows)
     } else {
@@ -86,16 +94,44 @@ fn main() -> Result<(), Box<dyn Error>> {
         theme: theme.clone(),
         icon: Some(window_icon()?),
     };
-    let app = AChart {
+    let mut trust = Trust::new(installs, table);
+    if let Some(path) = install
+        && let Err(error) = trust.start_install(&path)
+    {
+        report(&error);
+    }
+    let key_changes = preferences.keys().clone();
+    let mut app = AChart {
         source: started.source,
         windows,
         theme,
         saver,
         close_save_failed: false,
         failures: Failures::default(),
+        trust,
+        keymap: Keymap::default(),
+        key_changes,
     };
+    app.rebuild_keymap(&host);
     run_windows(host, app, options)?;
     Ok(())
+}
+
+/// The windows of the workspace `started`, or one window with a new chart if it saved none.
+///
+/// # Errors
+///
+/// If the saved windows break a rule of the engine's `check_windows`, which opening the
+/// workspace already checked.
+fn open_windows(host: &Host, started: &Started) -> Result<Windows, WindowError> {
+    let mut windows = Windows::new(host.bus());
+    let plots = vec![close_of(started.source)];
+    // Every chart shows the sample source's closes until the chart has a symbol (#1).
+    windows.restore(&started.windows, |_, _, _| ChartView::new(plots.clone()))?;
+    if windows.keys().is_empty() {
+        windows.open(ChartView::new(plots), workspace::new_chart());
+    }
+    Ok(windows)
 }
 
 /// The brand mark in white on a teal tile, 64 by 64 pixels of RGBA, which
@@ -115,18 +151,45 @@ fn window_icon() -> Result<WindowIcon, DesktopError> {
     WindowIcon::from_rgba(ICON.to_vec(), ICON_SIZE, ICON_SIZE)
 }
 
-/// Loads the bundled plugins in `folder`, and reports each module it skipped.
+/// The `.wasm` file to install, from the arguments the app started with: `--install <file>`,
+/// or nothing.
+///
+/// # Errors
+///
+/// If `--install` has no file after it, or another argument is there.
+fn install_arg(mut args: impl Iterator<Item = OsString>) -> Result<Option<PathBuf>, String> {
+    const USAGE: &str = "usage: achart [--install <plugin.wasm>]";
+    let Some(first) = args.next() else {
+        return Ok(None);
+    };
+    if first != "--install" {
+        return Err(format!("unknown argument {}; {USAGE}", first.display()));
+    }
+    let path = args.next().ok_or(USAGE)?;
+    if let Some(extra) = args.next() {
+        return Err(format!("unknown argument {}; {USAGE}", extra.display()));
+    }
+    Ok(Some(PathBuf::from(path)))
+}
+
+/// Loads the bundled plugins of `table` in `folder`, then the plugins the user installed in
+/// `installs`, and reports each plugin it skipped.
 ///
 /// # Errors
 ///
 /// If a plugin the app needs didn't load.
-fn load_plugins(host: &mut Host, folder: &Path) -> Result<(), String> {
-    let table = bundled::table();
-    let loaded = bundled::load(host, folder, &table);
-    for problem in &loaded.problems {
+fn load_plugins(
+    host: &mut Host,
+    folder: &Path,
+    installs: &PluginFolder,
+    table: &[Bundled],
+) -> Result<(), String> {
+    let loaded = bundled::load(host, folder, table);
+    let installed = installed::load(host, installs, table);
+    for problem in loaded.problems.iter().chain(&installed.problems) {
         report(problem);
     }
-    let missing = loaded.missing(&table);
+    let missing = loaded.missing(table);
     if missing.is_empty() {
         return Ok(());
     }
