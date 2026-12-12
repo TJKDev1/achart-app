@@ -22,13 +22,18 @@ pre-push:
   # Run one after the other: parallel cargo runs just wait on the build lock. Without
   # `--locked`, so they work with the README's local [patch], which changes Cargo.lock. CI runs
   # them with it.
+  # A push of only docs skips them; CI checks every push anyway.
   piped: true
   jobs:
     - name: clippy
       run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      exclude: &docs ["*.md", "docs/**", "LICENSE*"]
     - name: wasm32-clippy
       run: bash scripts/wasm-clippy.sh
+      exclude: *docs
     - name: test
       run: cargo test --workspace --all-features
+      exclude: *docs
     - name: deny
       run: cargo deny check
+      exclude: *docs
