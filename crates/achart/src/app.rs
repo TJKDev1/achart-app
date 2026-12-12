@@ -28,8 +28,8 @@ pub(crate) struct AChart {
     pub(crate) windows: Windows,
     pub(crate) theme: Theme,
     pub(crate) saver: Saver,
-    /// Whether the save when the user closed the last window failed. The window stayed open,
-    /// and closing it again quits without saving.
+    /// Whether the save when the user closed the last window failed, and nothing was saved or
+    /// closed since. The window stayed open, and closing it again quits without saving.
     pub(crate) close_save_failed: bool,
     pub(crate) failures: Failures,
 }
@@ -39,11 +39,14 @@ impl MultiWindowApp for AChart {
         host.graph_mut().wake(self.source);
         // The app keeps no journal yet, so it drops each step's to keep memory flat.
         drop(host.take_journal());
-        if let Err(error) = self.saver.autosave(host, &self.windows, now) {
-            report(&format!(
+        match self.saver.autosave(host, &self.windows, now) {
+            // The work is saved, so the next close saves again rather than quit without it.
+            Ok(true) => self.close_save_failed = false,
+            Ok(false) => {}
+            Err(error) => report(&format!(
                 "couldn't autosave the workspace in {}: {error}",
                 self.saver.folder.display()
-            ));
+            )),
         }
         self.failures.stepping();
         Ok(())
@@ -85,11 +88,17 @@ impl MultiWindowApp for AChart {
 
     /// Closing a window that isn't the last closes it; the next autosave drops it from the
     /// workspace. Closing the last one saves the workspace first, because the app quits with
-    /// it. If that save fails, the window stays open and the error is reported, and closing it
-    /// again quits without saving.
+    /// it. If that save fails, the window stays open and the error is reported, and the very
+    /// next close of the last window quits without saving. A save or another close in between
+    /// starts over, so a later close saves again.
     fn close_requested(&mut self, host: &mut Host, window: WindowKey) -> Result<(), DesktopError> {
         let last = self.windows.keys() == [window];
-        if !last || self.close_save_failed {
+        if !last {
+            self.close_save_failed = false;
+            self.windows.close(window);
+            return Ok(());
+        }
+        if self.close_save_failed {
             self.windows.close(window);
             return Ok(());
         }

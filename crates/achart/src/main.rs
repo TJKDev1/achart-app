@@ -98,9 +98,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// The brand mark, 64 by 64 pixels of RGBA, which `scripts/rasterise-icon.py` draws from
-/// `assets/brand/mark.svg`.
-const ICON: &[u8] = include_bytes!("../../../assets/brand/mark-64.rgba");
+/// The brand mark in white on a teal tile, 64 by 64 pixels of RGBA, which
+/// `scripts/rasterise-icon.py` draws from `assets/brand/mark.svg`. `WindowOptions` takes one
+/// size, which the system scales, so the 32-pixel icon drawn from `mark-24.svg` waits until it
+/// takes several.
+const ICON: &[u8] = include_bytes!("../../../assets/brand/icon-64.rgba");
 /// The width and height of [`ICON`], in pixels.
 const ICON_SIZE: u32 = 64;
 

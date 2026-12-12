@@ -187,6 +187,62 @@ fn a_failed_save_at_close_keeps_the_window_until_a_second_close() {
 }
 
 #[test]
+fn a_successful_autosave_after_a_failed_close_makes_the_next_close_save() {
+    let folder = empty_folder("close-fails-then-saves");
+    let (mut app, mut host) = app(&folder);
+    let blocked = folder.join("blocked");
+    fs::write(&blocked, b"").unwrap();
+    app.saver = Saver::unsaved(blocked.clone());
+    let window = app.windows.keys()[0];
+    app.close_requested(&mut host, window).unwrap();
+    assert!(app.close_save_failed, "the save at close failed");
+
+    // The user keeps working, the folder becomes writable, and an autosave succeeds.
+    fs::remove_file(&blocked).unwrap();
+    for minute in 0..10 {
+        host.graph_mut().wake(app.source);
+        host.step(minutes(minute)).unwrap();
+    }
+    app.before_step(&mut host, minutes(10)).unwrap();
+    app.before_step(&mut host, minutes(15)).unwrap();
+    assert!(blocked.join(WORKSPACE_FILE).is_file(), "the autosave wrote");
+    assert!(!app.close_save_failed, "and cleared the failure");
+
+    // A pan after the autosave, which only the close can have saved.
+    pan(&mut app, &host, window);
+    let panned = app.windows.saved();
+    app.close_requested(&mut host, window).unwrap();
+    assert!(app.windows().is_empty(), "closed");
+    let saved = host_with_sample(&blocked)
+        .open_workspace(&blocked)
+        .unwrap()
+        .windows;
+    assert_eq!(saved, panned, "the close saved the pan");
+}
+
+#[test]
+fn closing_another_window_after_a_failed_close_makes_the_next_close_save() {
+    let folder = empty_folder("close-fails-then-other");
+    let (mut app, mut host) = app(&folder);
+    let blocked = folder.join("blocked");
+    fs::write(&blocked, b"").unwrap();
+    app.saver = Saver::unsaved(blocked);
+    let window = app.windows.keys()[0];
+    app.close_requested(&mut host, window).unwrap();
+    let other = app
+        .windows
+        .open(ChartView::new(Vec::new()), workspace::new_chart());
+    app.close_requested(&mut host, other).unwrap();
+    assert!(!app.close_save_failed, "another close starts over");
+    app.close_requested(&mut host, window).unwrap();
+    assert_eq!(
+        app.windows().len(),
+        1,
+        "the last close tried to save, failed, and stayed"
+    );
+}
+
+#[test]
 fn a_repeated_failure_is_reported_once() {
     let mut failures = Failures::default();
     let mut step = |outcome: Option<&str>| {

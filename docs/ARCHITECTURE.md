@@ -75,7 +75,8 @@ on after, such as a missing required plugin, ends the app with an error.
 `data_folder.rs` works this out from environment variables with the standard library. An empty
 or relative value counts as unset, so a stray value can't put the data under whatever folder
 the app started in. If the variable a system needs is missing, the app stops with an error.
-The rules live in the app until a second app on the engine needs them ([ADR 0002](adr/0002-no-new-dependencies-in-a0.md)).
+The rules live in the app until a second app on the engine needs them
+([ADR 0002](adr/0002-no-new-dependencies-in-a0.md)).
 
 Inside it:
 
@@ -190,20 +191,24 @@ To add a first-party plugin:
 
 ## 10. The window icon
 
-Every window shows the brand mark, `assets/brand/mark.svg`, in the brand teal (DESIGN-SYSTEM §6),
-in its title bar and, on Windows, the taskbar. macOS and Wayland take the icon from the app
-bundle and the `.desktop` file instead, which the installers will add (#4).
+Every window shows the brand mark in white on a rounded tile of the brand teal (DESIGN-SYSTEM
+§6), which reads on light and dark title bars alike, in its title bar and, on Windows, the
+taskbar. macOS and Wayland take the icon from the app bundle and the `.desktop` file instead,
+which the installers will add (#4).
 
 The app has no image crate ([ADR 0002](adr/0002-no-new-dependencies-in-a0.md)), so
-`scripts/rasterise-icon.py` rasterises the mark once with a headless Edge or Chrome, decodes the
-PNG with Python's standard library, and writes `assets/brand/mark-64.rgba`: 64 by 64 pixels of
-8-bit RGBA, enough for the taskbar at 200% scaling. The binary takes the file with
-`include_bytes!`. Run the script again after the mark changes, and commit the new file. The
-icon of the `.exe` itself needs a resource compiler, which means a dependency, so it waits (#22).
+`scripts/rasterise-icon.py` rasterises the tiles once with a headless Edge or Chrome, decodes
+each PNG with Python's standard library, and writes raw 8-bit RGBA: `assets/brand/icon-64.rgba`
+from `mark.svg`, and `icon-32.rgba` from `mark-24.svg`, the mark drawn for small sizes. The
+engine's `WindowOptions` takes one icon, so the binary includes the 64-pixel one with
+`include_bytes!` and the system scales it; the 32-pixel one waits for an engine that takes
+several sizes. Run the script again after the mark changes, and commit the new files. The icon
+of the `.exe` itself needs a resource compiler, which means a dependency, so it waits (#22).
 
 ## 11. Checks
 
 CI runs on every pull request: clippy, tests and docs on Linux, Windows and macOS; formatting,
 `cargo deny`, `cargo shear`, the plugin build with its budget, the wasm32 clippy, spelling and
-the prose check on Linux; and the commit message check on a pull request's commits. `lefthook install` runs
-the same checks as git hooks. Mutation tests and the slowest checks run locally.
+the prose check on Linux; and the commit message check on a pull request's commits.
+`lefthook install` runs the same checks as git hooks. Mutation tests and the slowest checks run
+locally.

@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
-"""Rasterises the brand mark into the window icon the app loads with `include_bytes!`.
+"""Rasterises the brand mark into the window icons the app loads with `include_bytes!`.
 
-The app adds no image crate (CLAUDE.md), so the icon is rasterised once, here, and committed as
-raw pixels: `assets/brand/mark-64.rgba`, 64 by 64 pixels, 8-bit RGBA, row by row from the top
-left. 64 pixels covers the title bar and taskbar icons up to 200% scaling, where Windows asks
-for 32 and 48. The mark is drawn in the brand teal for light backgrounds (DESIGN-SYSTEM §6) on a
-transparent background.
+The app adds no image crate (CLAUDE.md), so the icons are rasterised once, here, and committed as
+raw pixels, 8-bit RGBA, row by row from the top left:
 
-A headless Edge or Chrome draws `assets/brand/mark.svg` and saves a PNG, and the standard
-library's zlib decodes it. Run it again after the mark changes, and commit the new file.
+- `assets/brand/icon-64.rgba`, 64 by 64 pixels, from `mark.svg`, which the app uses. It covers
+  the title bar and taskbar up to 200% scaling, where Windows asks for 32 and 48.
+- `assets/brand/icon-32.rgba`, 32 by 32 pixels, from `mark-24.svg`, the mark drawn for small
+  sizes, for when the engine takes an icon in several sizes.
+
+Each is a rounded tile in the brand teal with the mark in white, the one-colour mark
+DESIGN-SYSTEM §6 allows, so it reads on light and dark title bars and taskbars alike. The mark's
+outline keeps a sixth of the tile clear on each side.
+
+A headless Edge or Chrome draws each tile and saves a PNG, and the standard library's zlib
+decodes it. The committed files were drawn with Microsoft Edge 159.0.4402.55 on Windows. Run the
+script again after the mark changes, and commit the new files.
 
 Usage: python scripts/rasterise-icon.py [browser]
 
@@ -24,11 +31,19 @@ import tempfile
 import zlib
 from pathlib import Path
 
-SIZE = 64
 TEAL = "#0B7285"
 ROOT = Path(__file__).resolve().parent.parent
-MARK = ROOT / "assets" / "brand" / "mark.svg"
-OUTPUT = ROOT / "assets" / "brand" / f"mark-{SIZE}.rgba"
+BRAND = ROOT / "assets" / "brand"
+# Each icon's size in pixels, the mark it's drawn from, and how much of that mark's view box its
+# outline spans: mark.svg draws from 2 to 30 of 32 units, mark-24.svg from 2 to 22 of 24.
+ICONS = [
+    (64, "mark.svg", 28 / 32),
+    (32, "mark-24.svg", 20 / 24),
+]
+# The clear space on each side of the mark, as a share of the tile.
+CLEAR = 1 / 6
+# The corners' radius, as a share of the tile.
+CORNER = 3 / 16
 
 BROWSERS = [
     r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
@@ -45,16 +60,37 @@ BROWSERS = [
 
 def main():
     browser = sys.argv[1] if len(sys.argv) > 1 else find_browser()
-    svg = MARK.read_text(encoding="utf-8").replace("currentColor", TEAL)
-    page = (
-        "<!doctype html><html><body style='margin:0;background:transparent'>"
-        + svg.replace("<svg ", f"<svg width='{SIZE}' height='{SIZE}' style='display:block' ", 1)
-        + "</body></html>"
+    for size, mark, outline in ICONS:
+        rgba = draw(browser, size, (BRAND / mark).read_text(encoding="utf-8"), outline)
+        output = BRAND / f"icon-{size}.rgba"
+        output.write_bytes(rgba)
+        print(f"wrote {output.relative_to(ROOT)}: {len(rgba)} bytes")
+
+
+def tile(size, svg, outline):
+    """A page of one teal tile of `size` pixels with `svg` in white in its middle."""
+    box = size * (1 - 2 * CLEAR) / outline
+    offset = (size - box) / 2
+    mark = svg.replace("currentColor", "#FFFFFF").replace(
+        "<svg ",
+        f"<svg width='{box}' height='{box}' "
+        f"style='position:absolute;left:{offset}px;top:{offset}px' ",
+        1,
     )
+    return (
+        "<!doctype html><html><body style='margin:0;background:transparent'>"
+        f"<div style='position:relative;width:{size}px;height:{size}px;"
+        f"border-radius:{size * CORNER}px;background:{TEAL}'>{mark}</div>"
+        "</body></html>"
+    )
+
+
+def draw(browser, size, svg, outline):
+    """The RGBA pixels of the tile for `svg`, `size` pixels square, as `browser` draws it."""
     with tempfile.TemporaryDirectory() as folder:
-        html = Path(folder) / "mark.html"
-        png = Path(folder) / "mark.png"
-        html.write_text(page, encoding="utf-8")
+        html = Path(folder) / "icon.html"
+        png = Path(folder) / "icon.png"
+        html.write_text(tile(size, svg, outline), encoding="utf-8")
         subprocess.run(
             [
                 browser,
@@ -63,7 +99,7 @@ def main():
                 "--hide-scrollbars",
                 "--force-device-scale-factor=1",
                 "--default-background-color=00000000",
-                f"--window-size={SIZE},{SIZE}",
+                f"--window-size={size},{size}",
                 f"--user-data-dir={Path(folder) / 'profile'}",
                 f"--screenshot={png}",
                 html.as_uri(),
@@ -72,10 +108,9 @@ def main():
             capture_output=True,
         )
         width, height, rgba = decode_png(png.read_bytes())
-    if (width, height) != (SIZE, SIZE):
-        sys.exit(f"the browser drew {width} by {height} pixels, not {SIZE} by {SIZE}")
-    OUTPUT.write_bytes(rgba)
-    print(f"wrote {OUTPUT.relative_to(ROOT)}: {len(rgba)} bytes")
+    if (width, height) != (size, size):
+        sys.exit(f"the browser drew {width} by {height} pixels, not {size} by {size}")
+    return rgba
 
 
 def find_browser():
