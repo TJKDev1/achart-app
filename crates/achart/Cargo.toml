@@ -1,0 +1,29 @@
+[package]
+name = "achart"
+description = "AChart, a desktop charting app on AChartEngine."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+authors.workspace = true
+# The app ships as installers (#4), not as a crate.
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+achart-core.workspace = true
+achart-desktop.workspace = true
+achart-draw.workspace = true
+achart-host.workspace = true
+# The chart a window lays out (engine ADR 0058).
+achart-view.workspace = true
+
+[dev-dependencies]
+# Builds the sample source for wasm32, for the tests that load it into a host.
+achart-host-wasmtime = { workspace = true, features = ["testing"] }

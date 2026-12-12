@@ -1,0 +1,28 @@
+[package]
+name = "achart-plugin-src-sample"
+description = "First-party AChart plugin: a source of sample bars, made from its settings alone."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+# Not the app's GPL: plugin authors may copy this crate into plugins of any licence.
+license = "MIT OR Apache-2.0"
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+authors.workspace = true
+# Plugins ship as wasm modules, not as crates.
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+achart-sdk.workspace = true
+
+[dev-dependencies]
+# Runs the plugin's wasm build beside its native node.
+achart-host-wasmtime = { workspace = true, features = ["testing"] }

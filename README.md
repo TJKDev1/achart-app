@@ -4,14 +4,52 @@ A desktop charting and trading app for traders, built on
 [AChartEngine](https://github.com/TJKDev1/achartengine). Most of the app is plugins, written
 against the same public plugin API anyone can use.
 
-> **Status:** design. Nothing is built yet. [docs/VISION.md](docs/VISION.md) describes what the
-> app will be.
+> **Status:** skeleton. The app opens one window with a chart of sample bars.
+> [docs/VISION.md](docs/VISION.md) describes what the app will be.
 
 - Scripts are written in [ChartScript](https://github.com/TJKDev1/chartscript).
 - [docs/NEUTRALITY.md](docs/NEUTRALITY.md) lists what exchange broker programs may never change
   in the app.
 - Which code lives here and which in the engine: the engine's
   [ADR 0023](https://github.com/TJKDev1/achartengine/blob/main/docs/adr/0023-open-app-and-desktop-host.md).
+
+## Building and running
+
+You need [rustup](https://rustup.rs). `rust-toolchain.toml` picks the Rust version and the
+wasm32 target. Build the first-party plugins first, then run the app:
+
+```sh
+bash scripts/build-plugins.sh
+cargo run
+```
+
+`scripts/build-plugins.sh` builds every crate in `plugins/` for `wasm32-unknown-unknown` and
+copies each module, named after its plugin id, into the `plugins` folder beside the `achart`
+binary, where the app loads its bundled plugins. It also fails if a module grows past the size
+budget. Run it again after you change a plugin.
+
+The app keeps your preferences (`preferences.toml`) and workspace in a data folder:
+`%APPDATA%\AChart` on Windows, `~/Library/Application Support/AChart` on macOS, and
+`$XDG_DATA_HOME/achart` (or `~/.local/share/achart`) on Linux. It opens the workspace in
+`workspaces/default` on start, saves it every five minutes if it changed, and saves it when you
+close the window. If the workspace file can't be opened, the app renames it to
+`workspace.json.damaged` and starts a new one. To start over yourself, delete
+`workspaces/default/workspace.json`; deleting the whole folder also deletes what the plugins
+stored in it.
+
+The checks CI runs are in `.github/workflows/ci.yml`. `lefthook install` sets up the same git
+hooks as the engine: formatting, the prose check and the commit message check on commit, and
+clippy, the wasm32 clippy, the tests and `cargo deny` on push.
+
+## Plugins
+
+Each first-party plugin is a crate in `plugins/<id>/`, licensed MIT OR Apache-2.0
+([plugins/LICENSE-MIT](plugins/LICENSE-MIT), [plugins/LICENSE-APACHE](plugins/LICENSE-APACHE)),
+so you can copy one to start your own. A bundled plugin also needs an entry in the table in
+`crates/achart/src/bundled.rs`, which lists the permissions the app grants it: the app skips a
+module whose id isn't there. `plugins/src.sample` is a source of made-up bars whose
+every number comes from its settings. Its tests run its wasm build through the engine's test
+harness, beside its native node.
 
 ## Working on the app and the engine together
 
@@ -23,14 +61,25 @@ achart/
   achart-app/
 ```
 
-Once this repo has a Cargo workspace, it depends on the engine by git revision. To use your local
-engine checkout instead, add this uncommitted `.cargo/config.toml` here (it's in `.gitignore`):
+The app depends on the engine by git revision, pinned in `Cargo.toml`. To use your local engine
+checkout instead, add this uncommitted `.cargo/config.toml` here (it's in `.gitignore`), with an
+entry for each engine crate in `[workspace.dependencies]`:
 
 ```toml
 [patch."https://github.com/TJKDev1/achartengine"]
 achart-core = { path = "../achartengine/crates/achart-core" }
+achart-desktop = { path = "../achartengine/crates/achart-desktop" }
+achart-draw = { path = "../achartengine/crates/achart-draw" }
 achart-host = { path = "../achartengine/crates/achart-host" }
+achart-host-wasmtime = { path = "../achartengine/crates/achart-host-wasmtime" }
+achart-sdk = { path = "../achartengine/crates/achart-sdk" }
+achart-view = { path = "../achartengine/crates/achart-view" }
 ```
+
+The patch changes `Cargo.lock`, so leave that change out of your commits. The git hooks,
+`scripts/build-plugins.sh` and `scripts/wasm-clippy.sh` run cargo without `--locked`, so they
+work with the patch. CI passes `--locked`, and fails if the committed `Cargo.lock` doesn't match
+`Cargo.toml`.
 
 ## License
 
