@@ -1,8 +1,9 @@
 # achart-app: vision
 
 Status: **draft**, from the brainstorm of 2026-11-30, with design and brand decisions from
-2026-12-10 in §5. Nothing here is built yet. Decisions are marked
-**decided**; the rest are proposals.
+2026-12-10 in §5 and the customization principles of 2026-12-12 in §4. The A0 skeleton is
+built ([ARCHITECTURE.md](ARCHITECTURE.md)); the rest is not. Decisions are marked **decided**;
+the rest are proposals.
 
 ## 1. What the app is
 
@@ -16,20 +17,64 @@ The engine terms used here (node, port, edge, sink, bus, role, fuel) are defined
 [DESIGN.md](https://github.com/TJKDev1/achartengine/blob/main/docs/DESIGN.md), §4 to §8. Fuel is the
 instruction budget a plugin gets per call; it stops when the budget runs out.
 
-## 2. Feature baseline
+## 2. Feature list
 
-The features v1 covers:
+What v1 covers, as the first-party plugins that provide it. Most rows are still plans: the
+Milestone column says when each is due (§9), and only `src.sample` exists today. The role is the
+engine's plugin role (engine DESIGN §6.1).
 
-| Area | Features |
-|---|---|
-| Data | Crypto exchanges (Kraken, OKX, Bybit, Hyperliquid, Coinbase, Binance and more), Alpaca and IBKR for stocks, a local candle store, timeframe building |
-| Chart | Candles with body, wick and border colours; volume; compare; log and percent scales; replay; legend; high and low of the bigger period; market-session shading |
-| Indicators | MA, BB, RSI, ADX, Ichimoku, auto-anchored VWAP, visible-range volume profile, oscillators. Each has Inputs, Style and Visibility per timeframe. Study sets toggle a saved group with one click |
-| Drawings | Trend line, channel, fib with every level editable, rectangle, text, brush. Templates for new drawings, visibility per timeframe |
-| Scripting | A safe indicator language with an editor and AI write, fix, convert and explain |
-| AI | Analysis over several timeframes, a sentiment report, warnings before macro events |
-| Trading | Order ticket, TP1 and TP2, dragging orders on the chart, positions, orders, balances, history, a maximum order value, keys in the OS keyring |
-| App | Home page (movers, macro calendar, favourites), watchlist, alerts, several windows restored on restart, a mode per window for charts only (TA, technical analysis) or trading (Trade), type to search, app lock, themes, onboarding, signed updates |
+The Levels column lists the customization levels of §4 at which a user changes that plugin.
+Every plugin also follows the app's preferences, such as time zone and number format, and can
+be replaced by another plugin of its role, so the column shows level 0 only where a preference
+belongs to the plugin, such as candle colours, and never shows level 6.
+
+| Plugin | Role | What it does | Milestone | Levels |
+|---|---|---|---|---|
+| `src.sample` | source | Made-up bars from its settings alone, for trying the app offline | A0 | 2 |
+| `shell.default` | shell | The window's whole layout: Workstation, Focus, Native and Grid, toolbars, docking, the TA and Trade modes, the command palette | A1 | 0, 1, 2, 3 |
+| `chart.candles` | series | Candles with their own body, wick and border colours, hollow or filled | A1 | 0, 1, 2, 4 |
+| `chart.line` | series | Line, area and step series, and other symbols compared on one chart in percent | A1 | 1, 2, 4 |
+| `chart.volume` | series | Volume bars under the price, coloured by direction | A1 | 1, 2 |
+| `svc.symbol-search` | service | Type to search across every source's symbols | A1 | 2, 3 |
+| `chart.vrvp` | series | Volume profile of the visible range, with its point of control and value area | A2 | 1, 2 |
+| `ind.ma` | compute | Simple, exponential and weighted moving averages | A2 | 1, 2, 4, 5 |
+| `ind.bb` | compute | Bollinger Bands | A2 | 1, 2, 4, 5 |
+| `ind.rsi` | compute | RSI with overbought and oversold levels | A2 | 1, 2, 4, 5 |
+| `ind.adx` | compute | ADX with the directional lines | A2 | 1, 2, 4, 5 |
+| `ind.ichimoku` | compute | The Ichimoku cloud | A2 | 1, 2, 4, 5 |
+| `ind.avwap` | compute | VWAP anchored where the user clicks, or anchored by itself at a session or swing | A2 | 1, 2, 4, 5 |
+| `ind.oscillators` | compute | MACD, stochastic and the other common oscillators | A2 | 1, 2, 4, 5 |
+| `ind.period-range` | compute | The high and low of the day, week or month on a smaller timeframe | A2 | 1, 2, 4, 5 |
+| `svc.sessions` | service | Market sessions and their opening hours, for shading on the chart | A2 | 1, 2 |
+| `tool.trendline` | tool | Trend lines, rays and horizontal lines | A2 | 1, 2 |
+| `tool.channel` | tool | Parallel channels | A2 | 1, 2 |
+| `tool.fib` | tool | Fibonacci retracement and extension, every level editable | A2 | 1, 2 |
+| `tool.rectangle` | tool | Rectangles for zones | A2 | 1, 2 |
+| `tool.text` | tool | Notes on the chart | A2 | 1, 2 |
+| `tool.brush` | tool | Freehand drawing | A2 | 1, 2 |
+| `panel.replay` | panel | Replay: play the bars back from a chosen time, at a chosen speed | A2 | 1, 2, 3 |
+| `script.chartscript` | compute, strategy | ChartScript (§6) with its editor, hot reload and "edit as script" for built-ins | A2 | 2, 5 |
+| `src.<exchange>` | source | Live and historical bars from each crypto exchange, such as Kraken, OKX, Bybit, Hyperliquid, Coinbase and Binance, and stocks from Alpaca and IBKR | A3 | 2 |
+| `svc.candle-store` | service | A local store of fetched bars, so charts open without fetching again | A3 | 2 |
+| `svc.calendar` | service | The macro calendar | A3 | 2 |
+| `panel.watchlist` | panel | Symbol lists with price, change and custom columns | A3 | 1, 2, 3 |
+| `panel.alerts` | panel | Alerts on price, drawings and indicators, and the "when X do Y" builder | A3 | 1, 2, 3, 4 |
+| `panel.home` | panel | The home page: movers, the macro calendar and favourites | A3 | 1, 2, 3 |
+| `broker.<exchange>` | broker | Orders, positions and balances on each exchange, live or paper | A4 | 2 |
+| `panel.ticket` | panel | The order ticket, with stop loss, TP1 and TP2 | A4 | 1, 2, 3 |
+| `panel.positions` | panel | Positions, open orders, balances and history; orders drag on the chart | A4 | 1, 2, 3 |
+| `ai.analysis` | compute | Analysis over several timeframes, and help writing, fixing, converting and explaining scripts | A5 | 2 |
+| `ai.sentiment` | compute | A sentiment report for a symbol | A5 | 2 |
+| `ai.events` | service | A warning before macro events that may move a position | A5 | 2 |
+| `panel.gallery` | panel | Finding and installing shared themes, presets, layouts, scripts and plugins | A6 | 1, 2, 3 |
+
+Indicators, drawings and series also get templates, study sets that switch a saved group on
+with one click, and visibility per timeframe. These come from the layered settings of §4, so
+each plugin declares them instead of building them.
+
+The host provides the rest: the trust screens (§3), several windows restored on restart with a
+TA or Trade mode each, app lock, the trust mark, keys in the OS keyring, a maximum order value,
+onboarding and signed updates.
 
 ## 3. The app is mostly plugins
 
@@ -104,8 +149,8 @@ as files in the workspace folder (engine ADR 0010), so anything can be shared, c
 | Level | Name | What users change | Built on |
 |---|---|---|---|
 | 0 | Preferences | Theme, density, language, time zone, candle colours, number formats | App settings |
-| 1 | Design tokens | Every colour, font, size, radius, spacing and motion speed; themes as files; overrides per chart or panel | Theme tokens (engine #100) |
-| 2 | Object settings | Inputs, Style and Visibility for every indicator, drawing and series; templates; study sets; settings per timeframe or symbol | Settings schemas (engine #96) |
+| 1 | Design tokens | Every colour, font, size, radius, spacing and motion speed; themes as files; overrides per chart or panel | Theme tokens and layers (engine ADRs 0039 and 0060) |
+| 2 | Object settings | Inputs, Style and Visibility for every indicator, drawing and series; templates; study sets; settings per timeframe or symbol | Settings schemas (engine ADR 0040), layered by engine #267 |
 | 3 | Layout | Docking, editable toolbars, windows, link groups for symbol, timeframe and crosshair, key bindings, context menus, command palette | `shell` role and the bus |
 | 4 | No-code logic | Alert builder, "when X do Y" automations, conditional colours, a visual editor for the dataflow graph | The typed graph and `sink` |
 | 5 | Scripting | ChartScript (§6), with hot reload and AI help; "edit as script" on built-ins | `script.chartscript` |
@@ -118,6 +163,34 @@ At every level:
 - **Reset.** Each setting has its own defaults, and safe mode starts the app without user
   customization.
 - **Share.** A theme, layout, study set, script or plugin is one file or folder.
+
+### Principles
+
+**Decided.** Every first-party plugin meets these, and DESIGN-SYSTEM §5 turns them into a
+checklist.
+
+**One mechanism.** Customization comes from the engine's layered settings
+(TJKDev1/achartengine#267), the same stack of layers themes use (engine ADR 0060). A plugin
+declares its settings, tokens, presets and commands, and the engine and host do the layering,
+the forms, the reset and the sharing. A plugin that builds its own settings store or share
+format is a bug.
+
+**Good defaults, depth on demand.** A user who never opens a setting gets a good app. The one or
+two things people change most come first, and the rest waits in the full page or the advanced
+view.
+
+**Shared things are data.** A theme, preset, layout, study set or whole setup is a file of
+values. It never installs a plugin, runs code, carries a broker ID (NEUTRALITY.md) or touches
+the trust screens. Importing one shows a preview of what it changes and what it needs first,
+and can be undone.
+
+**Settings carry versions.** Each plugin's settings have a schema version, and an update
+migrates the old values. When a plugin breaks its settings on purpose, everything that still
+fits carries over, each setting that no longer fits resets on its own, the user is told what
+was reset, and the original file stays as it was.
+
+**One share format.** Every kind of shared file uses the same readable format, with a header
+that names its kind, author, version and the plugins it needs.
 
 ## 5. Design and brand
 
@@ -229,28 +302,40 @@ Not decided. The plugin manifest should be designed for one now, because changin
 
 ## 8. What the engine needs first
 
-Open issues on the engine (TJKDev1/achartengine):
+The engine has the plugin SDK, settings schemas, live network connections, service contracts and
+theme tokens, and engine ADR 0023 moved the desktop host into the engine as `achart-desktop`.
+The app waits on these open engine issues (TJKDev1/achartengine) today:
 
 | Issue | For |
 |---|---|
-| #95 Rust plugin SDK | Every first-party plugin |
-| #96 Settings schemas and generated forms | Level 2, every settings window |
-| #97 Long-lived network connections | Live exchange data and trading |
-| #98 Versioned service contracts | Plugins that use each other, uninstall warnings |
-| #99 AI service behind a permission | The AI features |
-| #100 Theme tokens | Levels 1 and up, the brand |
-| #19 Strategy and backtest broker | Its order intents must suit ChartScript strategies too |
+| #267 Layered plugin settings, presets and sharing | §4's principles, the settings UI and shared files (#15, #16, #17) |
+| #252 Theme layers, knobs and derived tokens, and #257 the desktop's theme stack | AChart's themes and overlays (#7) |
+| #256 Plugin theme tokens | A plugin's own tokens (DESIGN-SYSTEM §5) |
+| #269 The shell role, #268 the panel role and widgets, #60 layouts | `shell.default` and every panel (#18) |
+| #270 A series renderer role | `chart.candles` and the other series (#19) |
+| #273 Sources that list and search what they can load | The source and symbol picker (#1) |
+| #251 and #59 Installing plugins and keeping grants | The permission prompt and plugin manager (#21) |
+| #243, #276 and #278 Saving windows and layouts, saving at last close, a revision counter | Open, save and recent workspaces (#20) |
+| #61 Settings, themes and keybindings | Level 3 and the settings screens |
+| #231 to #234 HTTP, WebSocket and server-sent events backends, and the keychain | Live data (A3) and trading (A4) |
+| #271 A window icon | The app icon (#22) |
+| #260 to #264 Developer tools | Plugin developer mode (#9) |
+| #99 An AI service behind a permission | The AI plugins (A5) |
+| #130 Plugin signatures, versions and dependencies | The marketplace (A6) and uninstall warnings |
+| #87 Fonts the app brings | The mono face and scripts Inter lacks |
 
 ## 9. Order of work
 
-Proposed order. Each step ends in a build someone can use:
+Each milestone ends in a build someone can use. The issues for each are in the
+[milestones](https://github.com/TJKDev1/achart-app/milestones).
 
-1. Host and charting
-2. Indicators, drawings and ChartScript
-3. Data sources
-4. Trading
-5. AI
-6. Marketplace stage 1
-
-Until the SDK exists, app work goes into the host, the design system, the brand and the ChartScript
-grammar.
+| Milestone | What it adds |
+|---|---|
+| A0 Skeleton | The workspace on the engine, the `achart` binary with one chart, the first plugin and its build, CI, and these docs |
+| A1 Host and charting | The shell, chart series, themes, settings, layouts and workspaces as the user sees them, the trust screens, the symbol picker and the plugin developer mode |
+| A2 Indicators, drawings and ChartScript | The first-party indicators and drawing tools, a menu to add them, and `script.chartscript` |
+| A3 Data sources | Exchange source plugins with live data |
+| A4 Trading | Broker plugins, the order ticket, positions and order confirmation |
+| A5 AI | AI analysis behind a permission |
+| A6 Marketplace stage 1 | Finding and sharing themes, presets, layouts, scripts and plugins |
+| Release | Installers, signing and updates |

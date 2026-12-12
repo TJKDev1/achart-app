@@ -7,6 +7,8 @@ against the same public plugin API anyone can use.
 > **Status:** skeleton. The app opens one window with a chart of sample bars.
 > [docs/VISION.md](docs/VISION.md) describes what the app will be.
 
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) describes how the app works today, and
+  [docs/adr](docs/adr/README.md) records the app's decisions.
 - Scripts are written in [ChartScript](https://github.com/TJKDev1/chartscript).
 - [docs/NEUTRALITY.md](docs/NEUTRALITY.md) lists what exchange broker programs may never change
   in the app.
