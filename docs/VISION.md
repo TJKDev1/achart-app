@@ -94,7 +94,7 @@ A plugin could draw a fake confirmation inside its own panel. Two defences:
 └─────────────────────────────────────────────────────────┘
 ```
 
-Only the host may use the `live` colour, for the Live money label above and a marker in the window frame.
+Only the host may use the `color.live` colour, for the Live money label above and a marker in the window frame.
 
 ## 4. Customization levels
 
@@ -130,16 +130,17 @@ themes, tokens, logo files and title bar are specified in [DESIGN-SYSTEM.md](DES
 
 Direction:
 
-- The chart takes the screen. Everything around it is neutral grey with thin dividers, has a
-  shadow only on menus and popovers, and stays faint until hovered.
+- The chart takes the screen. Everything around it is neutral grey with thin dividers, raised
+  surfaces stand apart by a step of grey and a border, and controls stay faint until hovered.
 - The accent is neutral, near-black or near-white, so it can't be mistaken for up, down, warning
   or live (decided). Teal belongs to the logo and never to UI controls.
-- Use Inter, which the engine ships, with tabular numerals for every price. Maybe a mono font for order
-  books (engine #87).
-- Colours are named by role (`up`, `down`, `accent`, `text-muted`, `warning`), and a theme maps
-  each role to a value. Scripts and plugins use the roles, so a theme restyles everything. `live`
-  and `paper` belong to the host (DESIGN-SYSTEM §3).
-- WCAG AA contrast, colour-blind-safe up and down presets, a command palette for every action,
+- Use Inter, which the engine ships, with tabular numerals for every price, and a bundled mono
+  face for order books, code and logs (engine #87).
+- Colours are named by role (`color.up`, `color.down`, `color.accent`, `color.text-muted`,
+  `color.warning`), and a theme maps each role to a value. Scripts and plugins use the roles, so
+  a theme restyles everything. `color.live` and `color.paper` belong to the host
+  (DESIGN-SYSTEM §3).
+- WCAG AA contrast, colour-blind-safe up and down overlays, a command palette for every action,
   compact and comfortable densities.
 
 ## 6. ChartScript

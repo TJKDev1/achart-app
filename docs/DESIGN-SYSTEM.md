@@ -1,15 +1,24 @@
 # AChart design system
 
-Status: **draft**. It comes from the style session of 2026-12-03 and the mock rounds of
-2026-12-10. Decisions are marked **decided**; the rest are proposals. [VISION.md](VISION.md) §4
-and §5 set the goals this serves: every level of customization, and minimal by default.
+Status: **draft**. It comes from the style session of 2026-12-03, the mock rounds of
+2026-12-10 and engine ADRs 0060 and 0061 of 2026-12-12. Decisions are marked **decided**; the
+rest are proposals. [VISION.md](VISION.md) §4 and §5 set the goals this serves: every level of
+customization, and minimal by default.
 
-## 1. Themes and layouts are separate
+## 1. Themes, overlays, presets and layouts
 
-A **theme** is a file of token values: colours, type, sizes, line widths, motion. A **layout
-preset** says which panels are docked, which controls auto-hide and where the toolbars sit. The
-user picks one of each, so any theme works with any layout (decided). Themes are customization
-level 1, layouts level 3.
+A **theme** is a file of token values: colours, type, sizes, line widths, dashes, motion. An
+**overlay** is a smaller file meant to lie on any theme, such as one that swaps the up and down
+colours. A **preset** is an overlay that only sets knobs, such as one for projectors. A
+**layout** says which panels are docked, which controls auto-hide and where the toolbars sit. The
+user picks one theme, any number of overlays and presets, and one layout, so any theme works
+with any layout (decided). Picking them is customization level 0; writing or changing a theme,
+overlay or preset is level 1, and a layout level 3.
+
+The engine builds the result as a stack of layers (engine ADR 0060), from the bottom: the
+engine's base, the themes the chosen theme builds on, then the theme, the overlays in order, the user's changes,
+the workspace's changes, then changes for one window or pane. The topmost layer that sets a token
+wins, and the settings screens show which layer that was, with a reset for each token.
 
 Every theme except Low light and Terminal has a light and a dark set of colours, and the user
 picks light, dark or the system's setting (decided).
@@ -18,26 +27,46 @@ The test for the token set: every bundled theme is a plain theme file. If a them
 look right, a token is missing. A layout never checks which theme is active. A prototype
 with six themes and four layouts passed this test on 2026-12-10.
 
-A theme file has a name, the theme it builds on, the tokens that are the same in both modes, and
-a `light` and a `dark` block for colours. It lists only the tokens that differ from its base,
-except that a theme which changes any colour of a mode sets all of that mode's colours (§8). This
-example is shortened to four colours a mode:
+A theme file is the engine's format: one `name = value` per line, valid TOML. Lines before any
+section apply to both modes, and `[light]` and `[dark]` hold what differs. A theme lists only
+what differs from the theme it builds on. Most themes set the knobs `knob.canvas` and `knob.ink`
+and let the greys follow, and set single tokens only where a knob doesn't reach:
 
-```json
-{
-  "name": "Stone",
-  "base": "graphite",
-  "tokens": { "radius-panel": "10px", "candle-up-body": "none", "selected-fill": "{surface-raised}" },
-  "light": { "bg": "#F5F2EC", "text": "#2A2620", "up": "#056B5D", "down": "#8A2C14" },
-  "dark": { "bg": "#1D1B18", "text": "#EDE7DC", "up": "#7ED3BC", "down": "#E8805C" }
-}
+```toml
+about.name = "Stone"
+about.author = "AChart"
+about.version = "1.0"
+about.license = "CC0-1.0"
+about.description = "Warm stone greys for long sessions."
+
+base = "graphite"
+knob.roundness = 1.25
+color.candle-up-body = "#00000000"
+color.track = "{surface}"
+color.selected-option = "{surface+1}"
+
+[light]
+knob.canvas = "#f5f2ec"
+knob.ink = "#2a2620"
+color.up = "#056b5d"
+color.down = "#8a2c14"
+
+[dark]
+knob.canvas = "#1d1b18"
+knob.ink = "#ede7dc"
+color.up = "#7ed3bc"
+color.down = "#e8805c"
 ```
 
-`{name}` refers to another token, so `candle-up-body` can follow `up` until a theme changes it.
+`{name}` refers to another token, so `color.candle-up-body` follows `color.up` until a theme
+changes it, and `{surface+1}` is one step above whatever surface the control sits on. Colours are
+hex or, for those who want lightness and hue as numbers, `oklch()`; nobody has to know OKLCH to
+write a theme. The `about.` lines name the theme, its author, version and licence for the theme
+picker and for sharing.
 
-The values of the first six themes, as the prototype tested them, are in
-[assets/themes](../assets/themes). They pass the §8 checks, and they will move to whatever format
-§9 settles.
+The prototype's six themes are in [assets/themes](../assets/themes) as JSON under the old token
+names, as the prototype tested them, including Paper (now Print) and the dropped Slate. The
+shipped themes move to theme files in this format with the engine's names (#7).
 
 ## 2. What ships
 
@@ -45,157 +74,207 @@ The default is **AChart with the Workstation layout** (decided).
 
 | Theme | What it's for | What sets it apart |
 |---|---|---|
-| AChart | The default and the brand's face | Graphite's structure on greys with a faint teal cast: a deep teal-black in dark mode, a cool paper in light |
+| AChart | The default and the brand's face | Graphite's structure on greys with a faint teal cast: a deep teal-black in dark mode, a cool off-white in light |
 | Graphite | The base every theme builds on | True neutral greys, green and red candles |
-| Stone | Long sessions | Warm stone greys, jade and terracotta, hollow up candles, raised selection chips |
-| Swiss | Readers of tables | White or black, near-square corners, thin rules between rows instead of boxed panels, solid black selections, mono axis labels |
-| Paper | Daylight, reading, print | Off-white, ink candles: hollow up, filled down; a serif price readout; dashed and dotted lines in place of hues |
-| Slate | Cool screens | Slightly cool greys, crisp borders |
+| Stone | Long sessions | Warm stone greys, jade and terracotta, hollow up candles, outlined selection chips |
+| Swiss | Readers of tables | White or black, near-square corners, thin rules between rows instead of boxed panels, solid black selected rows, underlined options, mono axis labels |
+| Print | Daylight, reading, print | Off-white, ink candles: hollow up, filled down; a serif price readout; dashed and dotted lines in place of hues |
 | Low light | Night sessions | Warm and dim; no blue light, nothing above 60% brightness |
 | Terminal | Traders used to pro terminals | Amber on black, a mono face for everything |
-| Clear signal | Colour-blind users | Blue up, orange down, high contrast; safe for protanopia, deuteranopia and tritanopia |
-| Eastern | China, Japan and Korea | Red up, green down |
-| Share | Exported screenshots | Larger price readout, symbol watermark, no grid |
-| Projector | Bright rooms, screen sharing | Extra contrast, thicker lines, larger text |
 
-Eastern swaps `up` and `down` and changes nothing else. A plugin that looks wrong under it uses
-a colour where it should use a role, so Eastern runs in the plugin checks (§8).
+| Overlay or preset | What it does |
+|---|---|
+| Clear signal | Blue up, orange down, high contrast; safe for protanopia, deuteranopia and tritanopia. It builds on the engine's `color-blind` layer, so safe mode keeps that layer under it, and it replaces that layer's reddish purple series colour |
+| Red up | Red up, green down, as markets in China, Japan and Korea read them; it swaps the colours of whatever theme it lies on |
+| Projector | A preset for bright rooms and screen sharing: more contrast, thicker lines, larger text |
 
-Four layout presets ship:
+Red up writes `color.up = "below({color.down})"` and the reverse, so it works on every theme and
+changes nothing else. A plugin that looks wrong under it uses a colour where it should use a role,
+so Red up runs in the plugin checks (§8).
+
+Screenshots for sharing are an export setting, not a theme: the export dialog offers a larger
+price readout, the symbol watermark and hiding the grid, on top of whatever theme is active.
+
+Four layouts ship:
 
 - **Workstation** (the default): drawing toolbar on the left, watchlist docked on the right.
   Traders coming from other charting apps find everything where they expect it.
 - **Focus**: the chart fills the window. Controls float on it in small islands that fade after
-  2 s without pointer movement, and panels slide in only when called. The chart keeps a margin
-  under the islands so they never cover the newest or oldest candles.
+  2 s without pointer movement, and panels slide in only when called. An island doesn't fade
+  while keyboard focus is inside it or a screen reader is running, and with reduced motion it
+  hides without animating. The chart keeps a margin under the islands so they never cover the
+  newest or oldest candles.
 - **Native**: chart tabs sit in the title bar, and the controls follow the operating system's
   look.
 - **Grid**: a visible column grid, with the open, high, low, close and indicator values set as a
-  table above the chart. It draws row rules with `list-rule`, or with `divider` when a theme
-  leaves `list-rule` transparent.
+  table above the chart. It draws row rules with `color.list-rule`, or with `color.divider` when a
+  theme leaves `color.list-rule` transparent.
 
 Every layout shows the symbol and last price large in the chart's top-left corner. That readout
 and the logo (§6) are what make a screenshot recognizable as AChart.
 
 ## 3. Tokens
 
-Tokens are named by role. A plugin asks for `down`, never for red, and a theme decides what
-`down` looks like. Everything a theme leaves out comes from its base, and in the end from
-Graphite.
+Tokens are named by role. A plugin asks for `color.down`, never for red, and a theme decides what
+`color.down` looks like. Everything a theme leaves out comes from what it builds on, and in the
+end from the engine's base.
+
+The engine names every token a second app on the engine would also draw, including the tokens the
+engine's trust screens draw. Engine ADR 0061 lists each with its default. A token only
+AChart draws belongs to the plugin that draws it: the corner price readout's size is the shell's
+`"plugin/shell.default/readout-size"`. The tables below give the groups.
+
+### Knobs
+
+Knobs move many tokens at once (engine ADR 0060): `knob.canvas` and `knob.ink`, the two ends of
+every grey; `knob.contrast`; `knob.roundness`; `knob.density`; `knob.weight` for line widths;
+`knob.text-scale`; `knob.motion`; and `knob.fill-opacity`. The Adjust page of the settings shows
+them next to `color.up`, `color.down` and `color.accent`.
 
 ### Colour
 
 | Group | Tokens |
 |---|---|
-| Surfaces | `bg` (behind the chart), `surface` (panels), `surface-raised` (menus, popovers), `chrome` (the title bar), `divider`, `scrim` |
-| Text | `text`, `text-muted`, `text-faint` |
-| Interaction | `accent`, `accent-hover`, `on-accent`, `focus`, `selection`, `hover`, `track` (behind segmented controls), `control-border` |
-| Market | `up`, `down`, `unchanged` |
-| Candles | `candle-up-body`, `candle-up-border`, `candle-up-wick`, the same three for down; a body may be `none` (hollow) |
-| Volume | `volume-up`, `volume-down` |
-| Chart | `grid`, `axis-text`, `crosshair`, `last-price`, `watermark`, `drawing` (a drawing that isn't selected) |
-| Series | `series-1` to `series-8`, the default colours for indicator lines in order |
-| Status | `warning`, `danger`, `info` |
-| Shadow | `shadow-raised`, the only shadow, for `surface-raised` |
+| Surfaces | `color.background` (behind the chart) and `color.surface-1` to `color.surface-3` above it: panels, then menus and popovers, then dialogs; `color.surface-4`, which only exists so a control on a dialog has a step above it; `color.chrome` (the title bar), `color.divider`, `color.scrim` |
+| Text | `color.text`, `color.text-muted`, `color.text-faint` (disabled controls only) |
+| Interaction | `color.accent`, `color.accent-hover`, `color.on-accent`, `color.focus`, `color.hover`, `color.track` (behind segmented controls), `color.border` (the outline of inputs and buttons) |
+| Market | `color.up`, `color.down`, `color.neutral` for marks such as candles; `color.up-text`, `color.down-text` for prices and changes written in them |
+| Candles | `color.candle-up-body`, `color.candle-up-border`, `color.candle-up-wick`, the same three for down; a body of `#00000000` is hollow |
+| Volume | `color.volume-up`, `color.volume-down` |
+| Chart | `color.grid`, `color.axis-text`, `color.crosshair`, `color.last-price` with `color.last-price-up` and `color.last-price-down`, `color.watermark`, `color.drawing` (a drawing that isn't selected) |
+| Series | `color.series-1` to `color.series-8`, the default colours for indicator lines in order |
+| Status | `color.warning`, `color.danger`, `color.info` |
+| Rules | `color.list-rule`, `color.heading-rule` |
+| Host-only | `color.live`, `color.paper` |
 
-The candle and volume tokens default to `up` and `down`, so most themes set two colours and the
-candles follow. Paper and Stone set the candle tokens themselves.
+The candle tokens default to `color.up` and `color.down`, so most themes set two colours and the
+candles follow. Volume bars default to `color.neutral`. Print and Stone set the candle tokens themselves, and Print sets
+`color.last-price-up` and `color.last-price-down` so the last-price tag shows the last bar's
+direction. How wide a candle body is, 0.7 of the bar spacing by default, is a setting of the
+candle series, not a theme token, because it decides where the series puts the bodies.
 
-`control-border` is the outline of inputs and buttons. It meets 3:1 against the surface it sits
-on, where `divider` only separates areas and may be fainter.
+`color.border` meets 3:1 against the surface it sits on, where `color.divider` only separates
+areas and may be fainter.
 
 The **accent is neutral** (decided): near-black in light mode and near-white in dark mode, with
-`on-accent` the opposite. The only hues in the UI are the market roles, the status roles,
+`color.on-accent` the opposite. The only hues in the UI are the market roles, the status roles,
 indicator lines, the host-only colours and the logo. Terminal's amber text is that theme's
-`text`, not an accent. No theme uses purple, violet, indigo or magenta
-anywhere, and no surface has a gradient or a tinted wash (decided).
+`color.text`, not an accent. No theme uses purple, violet, indigo or magenta anywhere, and no
+surface has a gradient or a tinted wash (decided). Graphite sets `color.series-1` to
+`color.series-8` and `color.info` itself, since the engine's defaults don't follow these rules,
+and every theme builds on Graphite.
 
-### Selected state
+### Surfaces and selected state
+
+Surfaces are a ladder, each step a little further from the canvas toward the ink. A control's
+hover and selected colours may name `{surface+1}`, one step above the surface the control sits
+on, so a selected chip stands out the same way on the chart, in a panel and in the command
+palette.
 
 With a neutral accent, a screen where every selected control is a solid black pill gets heavy.
-How a selected item looks is therefore a theme choice:
+How a selected item looks is therefore a theme choice, and rows and options choose separately. A
+**row** is an item in a list or table; an **option** is one choice in a group, such as a
+segmented control or a toolbar toggle. By default only the main action of a view is a solid
+`color.accent` fill.
 
-| Token | What it sets | Graphite | Stone | Swiss |
-|---|---|---|---|---|
-| `selected-fill` | Background | `selection` | `surface-raised` | `accent` |
-| `selected-edge` | Outline | none | `control-border` | none |
-| `selected-text` | Text colour | `text` | `text` | `on-accent` |
-| `selected-weight` | Font weight | 600 | 600 | 600 |
-| `selected-mark` | Width of the bar on a selected row | 2 px | 0 | 0 |
-| `selected-up`, `selected-down` | Market colours on a selected row | `up`, `down` | `up`, `down` | readable on `accent` |
+| Token | Graphite | Stone | Swiss |
+|---|---|---|---|
+| `color.selected-row` | `{surface+1}` | `{surface+1}` | `{color.accent}` |
+| `color.selected-row-text` | `{color.text}` | `{color.text}` | `{color.on-accent}` |
+| `color.selected-row-up`, `-down` | fitted from `color.up-text`, `color.down-text` | the same | readable on `color.accent` |
+| `width.selected-row-mark` | 2 px | 0 | 0 |
+| `color.selected-row-mark` | `{color.accent}` | | |
+| `color.track` | `{surface+1}` | `{surface}` | `{surface+1}` |
+| `color.selected-option` | `{surface}`, cut out of the track | `{surface+1}`, raised on a flat group | transparent |
+| `color.selected-option-edge` | `{color.border}` | `{color.border}` | transparent |
+| `color.selected-option-text` | `{color.text}` | `{color.text}` | `{color.text}` |
+| `width.selected-option-underline` | 0 | 0 | 2 px |
+| `color.selected-option-underline` | `{color.text}` | | `{color.text}` |
+| `weight.selected` | 600 | 600 | 600 |
 
-By default only the main action of a view is a solid `accent` fill.
+Steps of the ladder sit close together, so a selected option also shows by its outline and its
+weight, and a selected row by its mark.
 
 ### Rules
 
 | Token | Default | Notes |
 |---|---|---|
-| `list-rule` | transparent | A line between list and table rows; Swiss sets `divider` |
-| `heading-rule`, `heading-rule-color` | 0 px, `divider` | A rule under section headings; Swiss sets 2 px in `text` |
+| `color.list-rule` | transparent | A line between list and table rows; Swiss sets `{color.divider}` |
+| `width.heading-rule`, `color.heading-rule` | 0 px, `{color.divider}` | A rule under section headings; Swiss sets 2 px in `{color.text}` |
 
 ### Host-only colours
 
-`live` and `paper` mark real-money and practice trading (VISION §3), and the trust mark is the
-colour and symbol the user picks at setup. The host draws them on its own layer. Plugins can't
-read or use them.
+`color.live` and `color.paper` mark real-money and paper trading (VISION §3). The host draws
+them outside every plugin's area, which is what makes them trustworthy. A plugin's draw command
+that names one is refused, no other token may refer to them, and only the engine, AChart's bundled
+themes and overlays, and the user's own changes may set them. A workspace or pane file can't, and
+neither can a theme from a gallery. The trust mark, the colour and symbol the user picks at setup,
+is drawn the same way.
 
-- `live` is blue and appears only on host surfaces: a solid label, a 3 px stripe and a frame
-  around the window. No other role in a theme shares its colour (decided). A theme that needs
-  blue elsewhere, as Clear signal does for `up`, or avoids blue, as Low light does, sets another
-  `live` colour. The host checks that it stays distinct from every other role.
-- `paper` is neutral grey with a dashed outline and the word "Paper" (decided). Practice trading
+- `color.live` is a blue between 225° and 249° of OKLCH hue, clear of both the teal and the purple
+  band (§8), and appears only on host surfaces: a solid label, a 3 px stripe and a frame around
+  the window. No other role in a theme shares its colour (decided). A theme or overlay that needs
+  blue elsewhere, as Clear signal does for `color.up`, or avoids blue, as Low light does, sets
+  another `color.live` colour. The host checks that it stays distinct from every other role.
+- `color.paper` is neutral grey with a dashed outline and the word "Paper" (decided). Paper trading
   is always labelled, never silent, but it doesn't compete with live money for attention.
 
 Shape tells them apart as well as colour, so the difference survives colour blindness and the
-Eastern theme.
+Red up overlay.
 
 ### Type
 
 | Token | Default | Notes |
 |---|---|---|
-| `font-ui` | Inter | Terminal sets a mono face |
-| `font-mono` | a mono face (engine #87) | Order books, code, logs |
-| `font-readout` | `font-ui` | The large corner price; Paper sets a serif |
-| `font-axis` | `font-ui` | Price and time labels; Swiss and Paper set `font-mono` |
-| `numerals` | tabular | Every price and size, so columns line up |
-| `text-xs` to `text-xl` | 11, 12, 13, 15, 18 px | One scale for all UI text |
-| `price-readout`, `price-readout-weight` | 32 px, 300 | Swiss sets 40 px; Share sets it larger still |
+| `font.ui` | `"Inter, ui"` | Terminal sets a mono face |
+| `font.mono` | `"mono"`, a bundled mono face | Order books, code, logs |
+| `font.axis` | `{font.ui}` | Price and time labels; Swiss and Print set `{font.mono}` |
+| `weight.text`, `weight.strong` | 400, 600 | |
+| `size.text-xs` to `size.text-xl` | 11, 12, 13, 15, 18 px | One scale for all UI text; the engine's defaults are 10 to 16, and AChart's themes set these |
+| `"plugin/shell.default/readout-font"` | `{font.ui}` | The large corner price; Print sets a serif |
+| `"plugin/shell.default/readout-size"`, `"plugin/shell.default/readout-weight"` | 32 px, 300 | Swiss sets 40 px; the export setting sets it larger still |
 
-### Size, line and motion
+A font token lists families in order and ends with `ui`, `mono` or `serif`; the engine adds `ui`
+if it's missing. A family the app didn't register is skipped, so a theme still draws. Every price and size uses tabular
+numerals, so columns line up; that is a rule for every screen, not a token.
+
+### Size, line, dash and motion
 
 | Token | Default | Notes |
 |---|---|---|
-| `space` | 4 px | The unit every gap and padding is a multiple of |
-| `density` | comfortable (1.0) | Compact (0.75) scales every `space` multiple |
-| `radius-control`, `radius-panel`, `radius-popover` | 5, 8, 8 px | Three so hierarchy shows; Swiss sets 2, 0, 2 and Terminal 0 |
-| `line-hairline` | 1 px | Dividers, grid |
-| `line-series` | 1.5 px | Indicator lines; Projector sets 2.5 |
-| `line-drawing` | 1.5 px | Trend lines, fibs |
-| `candle-width` | 0.7 | Body width as a share of the bar spacing |
-| `grid-dash`, `series-dash` | none | `series-dash` lists one dash pattern per series. Paper dots its grid and dashes series 2, which EMA 50 uses by default |
-| `motion-fast`, `motion-normal` | 100, 200 ms | 0 when the OS asks for reduced motion |
+| `space.small`, `space.medium`, `space.large` | 4, 8, 16 px | Every gap and padding; `knob.density` scales them, and the Compact density preference sets it to 0.75 |
+| `radius.small`, `radius.medium`, `radius.large` | 2, 4, 8 px | Controls, panels and popovers, so hierarchy shows; `knob.roundness` scales them. Swiss sets a roundness near 0 and Terminal 0 |
+| `width.thin` | 1 px | Dividers, grid |
+| `width.line` | 2 px | Indicator lines; Projector raises `knob.weight` |
+| `width.drawing` | 2 px | Trend lines, fibs |
+| `dash.grid`, `dash.crosshair`, `dash.drawing`, `dash.series-1` to `dash.series-8` | `"none"` | In multiples of the line width. Print dots its grid and dashes series 2, which EMA 50 uses by default |
+| `motion.fast`, `motion.normal`, `motion.slow` | 100, 200, 300 ms | 0 when the OS asks for reduced motion |
 
 ## 4. Rules for every screen
 
-- The chart gets the space. Chrome is `surface` with `divider` lines and no shadows; a shadow
-  appears only on `surface-raised`, to show it floats.
+- The chart gets the space. The panels around it are `color.surface-1` with `color.divider`
+  lines. A raised surface stands apart by its step on the ladder and its border; shadows come
+  later (§9).
 - The accent is neutral. Nothing is coloured unless it's a market role, a status, an indicator
   line, a host-only colour or the logo.
-- Selected and focused states show through fill, weight and shape, as the theme's `selected-*`
+- Selected and focused states show through fill, weight and shape, as the theme's selected
   tokens set them (§3), plus a 2 px focus ring and a heavier line with handles on a selected
   drawing.
 - Text is sentence case. No all-caps words; abbreviations such as TA stay as they are, so the
   mode switch reads "TA" and "Trade".
 - Prices use tabular numerals and line up on the decimal point.
-- Every theme meets WCAG AA: 4.5:1 for text, 3:1 for chart lines and controls against `bg`. Grid
-  lines and dividers are decoration and may be fainter.
+- Every theme meets WCAG AA: 4.5:1 for text, 3:1 for chart lines and controls against
+  `color.background`. Grid lines and dividers are decoration and may be fainter.
 
 ## 5. Rules for plugins
 
-- Read colours, sizes and fonts from tokens. Never write a colour or pixel size into a plugin.
-- A plugin may add its own tokens under its id, such as `ind.rsi.overbought`, with a default that
-  names a role (`down`), so a theme can restyle them and they still follow the theme by default.
-- Plugins can't read or draw host-only colours, the brand teal or the logo.
+- Read colours, sizes, fonts and dashes from tokens. Never write a colour or pixel size into a
+  plugin.
+- A plugin may declare its own tokens, such as RSI's `overbought`, with a default that names a
+  role (`{color.down}`), so a theme can restyle them and they still follow the theme by default.
+  A theme names them as `"plugin/<plugin>/<token>"`.
+- Plugins can't draw with the host-only tokens, and the verified tier refuses plugins that use the
+  brand teal or the logo.
 
 ## 6. Brand
 
@@ -224,14 +303,13 @@ only for the 16 × 16 Windows `.ico` at 100%, and it starts from the curved draw
 
 | Background | Teal | Contrast |
 |---|---|---|
-| Light | `#0B7285` | 5.35:1 on `#FAFAFA`, 5.59:1 on white, 5.00:1 on Stone's `bg` |
-| Dark | `#2EB5CC` | 7.67:1 on `#121212`, 7.03:1 on Stone's `bg` |
+| Light | `#0B7285` | 5.35:1 on `#FAFAFA`, 5.59:1 on white, 5.00:1 on Stone's background |
+| Dark | `#2EB5CC` | 7.67:1 on `#121212`, 7.03:1 on Stone's background |
 
 Both are hue 189° in HSL and 212° to 215° in OKLCH, which the §8 checks use. They are bluer
-than every green `up`. Teal is for the logo and for
-marketing. The UI never uses it for buttons, focus or selection, and no other colourful token
+than every green `color.up`. Teal is for the logo and for marketing. The UI never uses it for buttons, focus or selection, and no other colourful token
 may use a hue within 10° of it (§8 says what counts as colourful). In one colour the logo is
-black, white or the theme's `text`.
+black, white or the theme's `color.text`.
 
 The logo appears in teal at the left of the host-drawn title bar, and on macOS to the right of
 the window buttons. With the system title bar, it moves to the left end of the layout's top
@@ -247,52 +325,37 @@ Native, the symbol in Focus (decided).
 
 | System | Title bar |
 |---|---|
-| Windows | Drawn by the host in `chrome`. Window buttons, dragging, double-click to maximize and Snap Layouts on the maximize button all work as in a system title bar |
+| Windows | Drawn by the host in `color.chrome`. Window buttons, dragging, double-click to maximize and Snap Layouts on the maximize button all work as in a system title bar |
 | macOS | The content extends under a transparent title bar and the system's window buttons stay |
 | Linux | The system's title bar by default, because Wayland leaves window decorations to each app and desktop |
 
 A "Use system title bar" setting switches every system to its own title bar. The bar belongs to
-the host, not to the shell plugin, because it carries the `live` frame and the logo. With the
-system title bar, the host draws the `live` frame just inside the window edge instead.
+the host, not to the shell plugin, because it carries the `color.live` frame and the logo. With the
+system title bar, the host draws the `color.live` frame just inside the window edge instead.
 
 ## 8. Checks
 
-A script checks every bundled theme file:
+A script checks every bundled theme, overlay and preset, each on Graphite and on every bundled
+theme, in light and dark:
 
-- contrast as in §4, in light and dark;
+- contrast as in §4;
 - that no colour with OKLCH chroma above 0.04 has a hue between 250° and 340°;
-- that no colour with OKLCH chroma above 0.04 comes within 10° of the brand teal's hue.
-  Chroma measures how colourful a colour looks, so a near-black with a faint cast passes, where
-  HSL saturation would call it strongly coloured;
-- that Clear signal's `up` and `down` stay apart under simulated protanopia, deuteranopia and
-  tritanopia;
-- that a theme which sets any colour in a mode sets all of them, so it never mixes its own
-  greys with Graphite's;
-- that the file sets only known tokens.
+- that no colour with OKLCH chroma above 0.04 comes within 10° of the brand teal's hue;
+- that Clear signal's `color.up` and `color.down` stay apart under simulated protanopia,
+  deuteranopia and tritanopia;
+- that the engine reports no warnings for the file: no unknown names, no dropped values.
 
-First-party plugins are rendered under each theme, Eastern included, and a screenshot diff
+Chroma measures how colourful a colour looks, so a near-black with a faint cast passes, where HSL
+saturation would call it strongly coloured.
+
+First-party plugins are rendered under each theme, Red up included, and a screenshot diff
 catches a plugin that ignores the theme.
 
 ## 9. Open questions
 
-- **Where the role names live.** Third-party plugins read the same names in any app on the
-  engine, so the names and the theme mechanism belong in the engine (#100), and the values and
-  the bundled themes in the app (ADR 0023's rule). Proposed: settle this in #100 using §3 as its
-  token list.
-- **Theme file format.** The prototype used JSON. TOML, like the other workspace files, or the
-  engine's settings format are the alternatives.
-- **A last-price tag in two colours.** Paper wants the tag green when the last bar rose and red
-  when it fell, and `last-price` holds one colour.
-- **Selected state per kind of control.** Swiss draws a selected option and the main button as
-  the same black block, and its settings can show eight at once. Toolbar options could take a
-  bold label with an underline while list rows keep the solid fill, which needs `selected-*`
-  tokens for each kind.
-- **Selected fill on raised panels.** Stone's selected chip uses `surface-raised`, so it vanishes
-  inside a panel that is already raised, such as the command palette. A fill one step above the
-  current surface would fix it.
-- **Dashed drawings.** Paper tells lines apart by dash pattern, but an unselected drawing can't
-  be dashed without a `drawing-dash` token.
 - **The logo in Focus.** The Focus layout has no title bar content, so its screenshots don't show
   the mark. A 16 px mark in one of its islands would.
 - **Trademark.** The name and logo need a trademark check and a policy that says how forks may
   use them, separate from the GPL that covers the code.
+- **Shadows.** A shadow under raised surfaces waits until the engine's draw commands can draw
+  one. Until then a raised surface stands apart by its step on the ladder and its border.
