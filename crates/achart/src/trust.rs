@@ -26,6 +26,9 @@ pub(crate) struct Trust {
     /// The bundled plugins, whose ids an install can't take.
     bundled: Vec<Bundled>,
     pub(crate) shown: Option<Shown>,
+    /// Whether an install loaded a plugin since [`take_loaded`](Self::take_loaded) last asked,
+    /// so the app's keymap takes in the plugin's commands.
+    loaded: bool,
 }
 
 /// A trust screen.
@@ -52,6 +55,7 @@ impl Trust {
             installs,
             bundled: table,
             shown: None,
+            loaded: false,
         }
     }
 
@@ -164,7 +168,12 @@ impl Trust {
         true
     }
 
-    fn install(&self, host: &mut Host, file: &PluginFile, decision: &Decision) {
+    /// Whether an install loaded a plugin since the last call.
+    pub(crate) fn take_loaded(&mut self) -> bool {
+        std::mem::take(&mut self.loaded)
+    }
+
+    fn install(&mut self, host: &mut Host, file: &PluginFile, decision: &Decision) {
         let manifest = file.manifest();
         let Decision::Approved(approval) = decision else {
             report(&format!("{} wasn't installed", manifest.id));
@@ -183,7 +192,10 @@ impl Trust {
             return;
         }
         match host.load_plugin(file.wasm(), &approval.approved) {
-            Ok(_) => report(&format!("installed {} {}", manifest.id, manifest.version)),
+            Ok(_) => {
+                self.loaded = true;
+                report(&format!("installed {} {}", manifest.id, manifest.version));
+            }
             Err(error) => report(&format!(
                 "installed {}, but it didn't load: {error}",
                 manifest.id

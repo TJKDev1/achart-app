@@ -7,8 +7,7 @@
 
 use std::path::Path;
 
-use achart_desktop::{Host, InstalledPlugin, PluginFolder};
-use achart_host::manifest::Permission;
+use achart_desktop::{Host, PluginFolder};
 
 use crate::bundled::{Bundled, Loaded};
 
@@ -24,8 +23,11 @@ pub(crate) fn folder_in(data: &Path) -> PluginFolder {
 ///
 /// A plugin that doesn't read or load is skipped and noted, so one bad install doesn't stop
 /// the app. So is one whose id is in the bundled `table`: the bundled plugin keeps its id, and
-/// the installed copy can't take its place. A plugin whose upgrade asks for more than the user
-/// approved loads with what they approved before, and the note says to review it.
+/// the installed copy can't take its place. So is one the user hasn't decided on, with no
+/// grants file or grants written for another module, as when the module was swapped after
+/// they approved it: nothing installed runs before the user decides, and the plugin manager
+/// lists it for review. A plugin whose grants ask for less than its manifest loads with what
+/// the user approved, and the note says to review it.
 pub(crate) fn load(host: &mut Host, installs: &PluginFolder, table: &[Bundled]) -> Loaded {
     let mut loaded = Loaded::default();
     let listed = match installs.list() {
@@ -55,14 +57,22 @@ pub(crate) fn load(host: &mut Host, installs: &PluginFolder, table: &[Bundled]) 
             ));
             continue;
         }
+        let Some(approval) = &plugin.approval else {
+            loaded.problems.push(format!(
+                "didn't load the installed {}: you haven't decided what it may do. Review it \
+                 in the plugin manager",
+                entry.id
+            ));
+            continue;
+        };
         if !plugin.newly_asked().is_empty() {
             loaded.problems.push(format!(
-                "{} asks for more than you approved; it runs with what you approved until you \
-                 review it in the plugin manager",
+                "the installed {} asks for more than you approved; it runs with your earlier \
+                 answers until you review it in the plugin manager",
                 entry.id
             ));
         }
-        match host.load_plugin(plugin.file.wasm(), &approved(&plugin)) {
+        match host.load_plugin(plugin.file.wasm(), &approval.approved) {
             Ok(id) => loaded.ids.push(id),
             Err(error) => loaded
                 .problems
@@ -73,8 +83,11 @@ pub(crate) fn load(host: &mut Host, installs: &PluginFolder, table: &[Bundled]) 
 }
 
 /// What the user approved for `plugin`, in the form [`Host::load_plugin`] takes. Nothing if
-/// they haven't decided on its module.
-pub(crate) fn approved(plugin: &InstalledPlugin) -> Vec<Permission> {
+/// they haven't decided on its module, in which case [`load`] doesn't load it.
+#[cfg(test)]
+pub(crate) fn approved(
+    plugin: &achart_desktop::InstalledPlugin,
+) -> Vec<achart_host::manifest::Permission> {
     plugin
         .approval
         .as_ref()

@@ -56,31 +56,127 @@ pub(crate) fn feed_wasm() -> Vec<u8> {
         ],
     };
     const LEN: usize = FEED.encoded_len();
-    with_manifest(&sample_wasm(), &FEED.encode::<LEN>().unwrap())
+    with_sections(
+        &sample_wasm(),
+        &[(manifest::SECTION, FEED.encode::<LEN>().unwrap().to_vec())],
+    )
+}
+
+/// The feed's next version, which also asks to notify.
+pub(crate) fn feed_v2_wasm() -> Vec<u8> {
+    const FEED: StaticManifest = StaticManifest {
+        id: FEED_ID,
+        version: "2.0.0",
+        roles: &[Role::Compute],
+        permissions: &[
+            StaticPermission::Net(&["api.example.com"]),
+            StaticPermission::Secrets(&["feed-key"]),
+            StaticPermission::Storage,
+            StaticPermission::Notify,
+        ],
+    };
+    const LEN: usize = FEED.encoded_len();
+    with_sections(
+        &sample_wasm(),
+        &[(manifest::SECTION, FEED.encode::<LEN>().unwrap().to_vec())],
+    )
 }
 
 /// The id of [`feed_wasm`]'s plugin.
 pub(crate) const FEED_ID: &str = "test.feed";
+/// The id of [`provider_wasm`]'s plugin.
+pub(crate) const PROVIDER_ID: &str = "test.provider";
 
-/// `wasm` with `manifest` in place of its manifest section. The code stays, so the module
-/// still loads, under the id and with the permissions the new manifest gives.
-fn with_manifest(wasm: &[u8], manifest: &[u8]) -> Vec<u8> {
+/// A plugin that provides the service `prices` 1.0.0, which [`user_wasm`]'s plugin needs.
+pub(crate) fn provider_wasm() -> Vec<u8> {
+    const PROVIDER: StaticManifest = StaticManifest {
+        id: PROVIDER_ID,
+        version: "1.0.0",
+        roles: &[Role::Compute],
+        permissions: &[],
+    };
+    const LEN: usize = PROVIDER.encoded_len();
+    with_sections(
+        &sample_wasm(),
+        &[
+            (
+                manifest::SECTION,
+                PROVIDER.encode::<LEN>().unwrap().to_vec(),
+            ),
+            (SERVICES_SECTION, services(&[("prices", "1.0.0")], &[])),
+        ],
+    )
+}
+
+/// A plugin that needs the service `prices`, which only [`provider_wasm`]'s plugin provides.
+pub(crate) fn user_wasm() -> Vec<u8> {
+    const USER: StaticManifest = StaticManifest {
+        id: "test.user",
+        version: "1.0.0",
+        roles: &[Role::Compute],
+        permissions: &[],
+    };
+    const LEN: usize = USER.encoded_len();
+    with_sections(
+        &sample_wasm(),
+        &[
+            (manifest::SECTION, USER.encode::<LEN>().unwrap().to_vec()),
+            (SERVICES_SECTION, services(&[], &[("prices", "^1")])),
+        ],
+    )
+}
+
+// The functions below write wasm sections, LEB128 numbers and the services section's MessagePack
+// by hand, because the engine has no test helper that builds a module with a given manifest or
+// services, and `achart_host` doesn't re-export `StaticServices`. They go once it has one.
+
+/// The custom section of a plugin's services (engine ADR 0046).
+const SERVICES_SECTION: &str = "achart.services";
+
+/// The services section of a plugin that provides `provides`, each a name and a version, and
+/// needs `needs`, each a name and a version range: `[[[name, version]...], [[name, range]...]]`
+/// in MessagePack, short enough for fixed arrays and strings.
+fn services(provides: &[(&str, &str)], needs: &[(&str, &str)]) -> Vec<u8> {
+    let fixed = |base: u8, len: usize| base + u8::try_from(len).unwrap();
+    let mut bytes = vec![fixed(0x90, 2)];
+    for list in [provides, needs] {
+        bytes.push(fixed(0x90, list.len()));
+        for (name, version) in list {
+            bytes.push(fixed(0x90, 2));
+            for text in [name, version] {
+                bytes.push(fixed(0xa0, text.len()));
+                bytes.extend_from_slice(text.as_bytes());
+            }
+        }
+    }
+    bytes
+}
+
+/// `wasm` with each of `sections`, a custom section's name and contents, in place of the custom
+/// section of that name. The code stays, so the module still loads, under the id and with the
+/// permissions and services the new sections give.
+fn with_sections(wasm: &[u8], sections: &[(&str, Vec<u8>)]) -> Vec<u8> {
     let mut module = wasm[..8].to_vec();
     let mut rest = &wasm[8..];
     while let Some((&id, after_id)) = rest.split_first() {
         let (length, used) = read_leb(after_id);
         let body = &after_id[used..used + length];
-        if id != 0 || custom_name(body) != manifest::SECTION.as_bytes() {
+        let replaced = sections
+            .iter()
+            .any(|(name, _)| id == 0 && custom_name(body) == name.as_bytes());
+        if !replaced {
             module.extend_from_slice(&rest[..1 + used + length]);
         }
         rest = &after_id[used + length..];
     }
-    let mut body = leb(manifest::SECTION.len());
-    body.extend_from_slice(manifest::SECTION.as_bytes());
-    body.extend_from_slice(manifest);
-    module.push(0);
-    module.extend(leb(body.len()));
-    module.extend(body);
+    for (name, contents) in sections {
+        let mut body = leb(name.len());
+        body.extend_from_slice(name.as_bytes());
+        body.extend_from_slice(contents);
+        module.push(0);
+        module.extend(leb(body.len()));
+        module.extend(body);
+    }
     module
 }
 

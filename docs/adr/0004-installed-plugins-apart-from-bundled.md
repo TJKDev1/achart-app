@@ -34,6 +34,12 @@ Option 2. Installed plugins live in `plugins/` in the data folder, in the engine
 `PluginFolder` layout, and run with exactly the grants the user approved. The bundled table is
 the ceiling for bundled plugins alone.
 
+Nothing installed runs before the user decides. A plugin whose folder has no grants file, or
+grants written for another module, as when `plugin.wasm` was swapped after the user approved
+it, isn't loaded at all, not even with no permissions: its commands would join the keymap and
+its nodes would run. The plugin manager lists it as undecided, and it loads once the user
+reviews it.
+
 A bundled plugin's id stays the bundled plugin's. The install refuses a file with that id
 before showing the prompt, and if such a plugin is in the folder anyway, the start skips it and
 reports it. Letting it replace the bundled plugin would let a file the user was talked into
@@ -44,6 +50,6 @@ since the host loads one plugin per id.
 
 - Reinstalling or upgrading the app leaves the user's plugins and their grants alone.
 - Each plugin's permissions come from one place: the table for bundled plugins, the user's
-  answer for installed ones.
+  answer for installed ones. A module the user never answered for doesn't run.
 - A first-party plugin can't be upgraded by installing a newer `.wasm`; it updates with the app.
   When first-party plugins update on their own, this record needs revisiting.

@@ -1,7 +1,13 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use super::{ICON, ICON_SIZE, app, install_arg, window_icon};
+use achart_core::Timestamp;
+use achart_desktop::{Preferences, SavedWindow, WindowKey};
+use achart_view::{ChartLayout, Viewport};
+
+use super::{ICON, ICON_SIZE, app, install_arg, open_windows, window_icon};
+use crate::test_support::{empty_folder, host_with_sample};
+use crate::workspace;
 
 #[test]
 fn the_icon_is_square_rgba_of_its_size() {
@@ -35,4 +41,34 @@ fn every_app_command_has_its_keybinding() {
         commands.commands.len(),
         "each chord parses"
     );
+}
+
+#[test]
+fn every_saved_window_opens_again() {
+    let folder = empty_folder("open-windows");
+    let mut host = host_with_sample(&folder);
+    let preferences = Preferences::empty(folder.join("preferences.toml"));
+    let mut started = workspace::open(&mut host, &preferences, &folder).unwrap();
+    assert_eq!(
+        open_windows(&host, &started).unwrap().keys(),
+        [WindowKey(0)],
+        "a new workspace gets one window"
+    );
+    let mut zoomed = workspace::new_chart();
+    zoomed.viewport = Some(Viewport::new(Timestamp(10), Timestamp(20)).unwrap());
+    started.windows = [(2, workspace::new_chart()), (5, zoomed)]
+        .into_iter()
+        .map(|(key, chart)| SavedWindow {
+            key,
+            layout: Some(ChartLayout::single(chart)),
+            panels: Vec::new(),
+        })
+        .collect();
+    let windows = open_windows(&host, &started).unwrap();
+    assert_eq!(
+        windows.keys(),
+        [WindowKey(2), WindowKey(5)],
+        "each with its key"
+    );
+    assert_eq!(windows.saved(), started.windows, "and its charts' ranges");
 }

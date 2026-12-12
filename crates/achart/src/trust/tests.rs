@@ -1,13 +1,19 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use achart_desktop::{Choice, Host, InstallError, ManagerRequest, PermissionPrompt, PluginFolder};
+use achart_desktop::{
+    Choice, Host, InstallError, ManagerRequest, ManagerStage, PermissionPrompt, PluginFolder,
+    RowState,
+};
 use achart_host::manifest::Permission;
 
 use super::{Shown, Trust};
 use crate::bundled;
 use crate::installed::{self, approved};
-use crate::test_support::{FEED_ID, empty_folder, feed_wasm, host_with_sample, sample_wasm};
+use crate::test_support::{
+    FEED_ID, PROVIDER_ID, empty_folder, feed_wasm, host_with_sample, provider_wasm, sample_wasm,
+    user_wasm,
+};
 
 /// A host with the sample source, the trust screens for plugins installed in `folder`, and
 /// the feed's module written to a file there.
@@ -177,4 +183,63 @@ fn removing_in_the_manager_deletes_the_install() {
     assert!(manager.rows().is_empty(), "and lists nothing");
     trust.request(&host, ManagerRequest::Close);
     assert!(!trust.is_open(), "closed");
+}
+
+#[test]
+fn removing_a_plugin_others_need_asks_first_then_removes_it_anyway() {
+    let folder = empty_folder("remove-needed");
+    let (mut host, mut trust, _) = setup(&folder);
+    for (name, wasm) in [
+        ("provider.wasm", provider_wasm()),
+        ("user.wasm", user_wasm()),
+    ] {
+        let file = folder.join(name);
+        fs::write(&file, wasm).unwrap();
+        trust.start_install(&file).unwrap();
+        prompt(&mut trust).approve();
+        trust.settle(&mut host);
+    }
+    trust.open_manager().unwrap();
+    trust.request(&host, ManagerRequest::Remove(PROVIDER_ID.into()));
+    let Some(Shown::Manager(manager)) = &trust.shown else {
+        panic!("the manager stays open");
+    };
+    assert_eq!(
+        manager.stage(),
+        &ManagerStage::ConfirmRemove {
+            id: PROVIDER_ID.into(),
+            left_without: vec!["test.user".into()],
+        },
+        "asks, naming the plugin left without it"
+    );
+    assert!(
+        installs(&folder).plugin(PROVIDER_ID).unwrap().is_some(),
+        "still installed"
+    );
+    trust.request(&host, ManagerRequest::RemoveAnyway(PROVIDER_ID.into()));
+    assert!(
+        installs(&folder).plugin(PROVIDER_ID).unwrap().is_none(),
+        "removed"
+    );
+}
+
+#[test]
+fn the_manager_lists_a_plugin_nobody_decided_on_for_review() {
+    let folder = empty_folder("needs-review");
+    let (mut host, mut trust, file) = setup(&folder);
+    trust.start_install(&file).unwrap();
+    prompt(&mut trust).approve();
+    trust.settle(&mut host);
+    fs::remove_file(installs(&folder).folder().join(FEED_ID).join("grants")).unwrap();
+    trust.open_manager().unwrap();
+    let Some(Shown::Manager(manager)) = &trust.shown else {
+        panic!("the manager is open");
+    };
+    assert!(
+        matches!(
+            manager.rows()[0].state,
+            RowState::Ready { decided: false, .. }
+        ),
+        "listed as undecided"
+    );
 }

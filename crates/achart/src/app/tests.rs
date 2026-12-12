@@ -3,16 +3,19 @@ use std::path::Path;
 
 use achart_core::Timestamp;
 use achart_desktop::{
-    ChartView, Host, KeyOverrides, Keymap, MultiWindowApp, PhysicalSize, WORKSPACE_FILE, WindowKey,
-    Windows,
+    ChartView, CommandRef, Host, KeyOverrides, Keymap, MultiWindowApp, Owner, PhysicalSize,
+    WORKSPACE_FILE, WindowKey, Windows,
 };
 use achart_draw::Point;
-use achart_draw::input::{Button, Input, Modifiers, PointerAction, PointerEvent};
+use achart_draw::input::{
+    Button, Input, Key, KeyEvent, KeyState, Modifiers, PointerAction, PointerEvent,
+};
 use achart_draw::theme::{Palette, Theme};
 
-use super::{AChart, AUTOSAVE_EVERY, Failures, Saver};
+use super::{AChart, AUTOSAVE_EVERY, Failures, PLUGINS, Saver};
+use crate::test_support::feed_wasm;
 use crate::test_support::{empty_folder, host_with_sample};
-use crate::trust::Trust;
+use crate::trust::{Shown, Trust};
 use crate::{bundled, installed, workspace};
 
 /// The app on a new workspace in `folder`, as `main` starts it, with its host.
@@ -275,4 +278,61 @@ fn delivering_after_input_doesnt_count_as_a_successful_step() {
     failures.delivered();
     failures.stepping();
     assert_eq!(failures.failed("a".into()), None, "no step succeeded");
+}
+
+/// Control+Shift+X going down, as a US layout reports it.
+fn control_shift_x() -> KeyEvent {
+    KeyEvent {
+        key: Key::Character("X".into()),
+        unmodified: Key::Character("x".into()),
+        state: KeyState::Pressed,
+        modifiers: Modifiers {
+            shift: true,
+            control: true,
+            ..Modifiers::default()
+        },
+    }
+}
+
+#[test]
+fn control_shift_x_runs_the_plugins_command() {
+    let folder = empty_folder("keymap");
+    let (mut app, host) = app(&folder);
+    app.rebuild_keymap(&host);
+    assert_eq!(
+        app.keymap.command_for(&control_shift_x()),
+        Some(&CommandRef {
+            owner: Owner::App,
+            command: PLUGINS.into(),
+        }),
+        "bound by the app"
+    );
+}
+
+#[test]
+fn the_key_opens_the_manager_and_a_trust_screen_eats_keys() {
+    let folder = empty_folder("trust-keys");
+    let (mut app, mut host) = app(&folder);
+    app.rebuild_keymap(&host);
+    let window = app.windows.keys()[0];
+    let size = PhysicalSize::new(800, 600);
+    let file = folder.join("feed.wasm");
+    fs::write(&file, feed_wasm()).unwrap();
+    app.trust.start_install(&file).unwrap();
+    app.input(&mut host, window, &Input::Key(control_shift_x()), size)
+        .unwrap();
+    assert!(
+        matches!(app.trust.shown, Some(Shown::Install { .. })),
+        "the prompt took the key, so the manager didn't open"
+    );
+    app.trust.shown = None;
+    assert!(
+        app.input(&mut host, window, &Input::Key(control_shift_x()), size)
+            .unwrap(),
+        "redraws"
+    );
+    assert!(
+        matches!(app.trust.shown, Some(Shown::Manager(_))),
+        "with the prompt closed, the key opens the manager"
+    );
 }

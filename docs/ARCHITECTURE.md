@@ -130,13 +130,18 @@ read from its `grants`. An installed plugin can't take the id of a bundled one: 
 refuses it, and if one is there anyway, the start skips it and reports it.
 
 On start, `installed::load` loads every installed plugin after the bundled ones, with its stored
-grants. One that doesn't read or load is skipped and reported, as a bundled one is. One whose
-upgrade asks for more than the user approved runs with what they approved before, and the report
-says to review it.
+grants. One that doesn't read or load is skipped and reported, as a bundled one is. Nothing
+installed runs before the user decides: a plugin with no grants file, or with grants written for
+another module, as when its `plugin.wasm` was swapped after the user approved it, stays unloaded,
+and the plugin manager lists it as undecided until the user reviews it. One whose grants were
+written for its module but ask for less than its manifest runs with what the user approved, and
+the report says to review it.
 
-`achart --install <plugin.wasm>` reads the file and opens the engine's `PermissionPrompt` over
-every window, starting from what the user approved for an earlier version. While a trust screen
-is open it takes every window's input, so nothing around it can be clicked. If the user approves,
+`achart --install <plugin.wasm>` reads the file and opens the engine's `PermissionPrompt`,
+starting from what the user approved for an earlier version. A trust screen is drawn in the
+window with the keyboard, or the first window while another app has it, and only that window's
+input reaches it. While it's open, the other windows' input goes nowhere, so nothing around it
+can be clicked. If the user approves,
 the plugin is installed and, unless a plugin with its id already runs, loaded at once. Dropping a
 `.wasm` file on a window would do the same, but the engine doesn't pass dropped files on yet.
 

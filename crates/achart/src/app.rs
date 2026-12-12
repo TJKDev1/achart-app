@@ -79,6 +79,14 @@ impl AChart {
         self.keymap = Keymap::new(&commands(), &host.bus().commands(), &self.key_changes);
     }
 
+    /// The window a trust screen shows in: the one with the keyboard, or the first while
+    /// another app has it.
+    pub(crate) fn trust_window(&self) -> Option<WindowKey> {
+        self.windows
+            .focused()
+            .or_else(|| self.windows.keys().first().copied())
+    }
+
     /// Runs the app's command `command`, and says whether the windows should draw again.
     fn run_command(&mut self, command: &str) -> bool {
         if command != PLUGINS {
@@ -126,9 +134,16 @@ impl MultiWindowApp for AChart {
         size: PhysicalSize<u32>,
     ) -> Result<bool, DesktopError> {
         if self.trust.is_open() {
+            // The screen takes every window's input, so nothing around it can be clicked, but
+            // only the window it's drawn in reaches it, where its controls are.
+            if self.trust_window() != Some(window) {
+                return Ok(false);
+            }
             let redraw = self.trust.input(host, input, &self.theme, size);
-            // An install may have loaded a plugin, with commands of its own.
-            self.rebuild_keymap(host);
+            if self.trust.take_loaded() {
+                // The plugin may bring commands of its own.
+                self.rebuild_keymap(host);
+            }
             return Ok(redraw);
         }
         if let Input::Key(key) = input {
@@ -164,7 +179,9 @@ impl MultiWindowApp for AChart {
         size: PhysicalSize<u32>,
     ) -> Result<Vec<Command>, DesktopError> {
         let mut commands = self.windows.draw(host.graph(), window, size)?;
-        commands.extend(self.trust.draw(&self.theme, size));
+        if self.trust_window() == Some(window) {
+            commands.extend(self.trust.draw(&self.theme, size));
+        }
         Ok(commands)
     }
 
