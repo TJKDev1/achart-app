@@ -46,12 +46,12 @@ belongs to the plugin, such as candle colours, and never shows level 6.
 | `ind.oscillators` | compute | MACD, stochastic and the other common oscillators | A2 | 1, 2, 4, 5 |
 | `ind.period-range` | compute | The high and low of the day, week or month on a smaller timeframe | A2 | 1, 2, 4, 5 |
 | `svc.sessions` | service | Market sessions and their opening hours, for shading on the chart | A2 | 1, 2 |
-| `tool.trendline` | tool | Trend lines, rays and horizontal lines | A2 | 1, 2 |
-| `tool.channel` | tool | Parallel channels | A2 | 1, 2 |
-| `tool.fib` | tool | Fibonacci retracement and extension, every level editable | A2 | 1, 2 |
-| `tool.rectangle` | tool | Rectangles for zones | A2 | 1, 2 |
-| `tool.text` | tool | Notes on the chart | A2 | 1, 2 |
-| `tool.brush` | tool | Freehand drawing | A2 | 1, 2 |
+| `tool.trendline` | tool | Trend lines, rays and horizontal lines | A2 | 1, 2, 3 |
+| `tool.channel` | tool | Parallel channels | A2 | 1, 2, 3 |
+| `tool.fib` | tool | Fibonacci retracement and extension, every level editable | A2 | 1, 2, 3 |
+| `tool.rectangle` | tool | Rectangles for zones | A2 | 1, 2, 3 |
+| `tool.text` | tool | Notes on the chart | A2 | 1, 2, 3 |
+| `tool.brush` | tool | Freehand drawing | A2 | 1, 2, 3 |
 | `panel.replay` | panel | Replay: play the bars back from a chosen time, at a chosen speed | A2 | 1, 2, 3 |
 | `script.chartscript` | compute, strategy | ChartScript (§6) with its editor, hot reload and "edit as script" for built-ins | A2 | 2, 5 |
 | `src.<exchange>` | source | Live and historical bars from each crypto exchange, such as Kraken, OKX, Bybit, Hyperliquid, Coinbase and Binance, and stocks from Alpaca and IBKR | A3 | 2 |
