@@ -291,14 +291,53 @@ script, host confirmations and the host's maximum order value.
 
 ## 7. Marketplace
 
-Not decided. The plugin manifest should be designed for one now, because changing it later is costly.
+Decided 2026-12-12. The marketplace is an index of plugins and of the share files from §4. It
+lists them but never owns them: anything it lists can also be installed from a file or URL.
 
-1. Install from a file or URL: themes, layouts, scripts, plugins.
-2. A free community index: a git repository of manifests. Submissions come by pull request, packages
-   are signed, builds are reproducible, and every update shows its permission changes.
-3. A verified tier: plugins asking for `orders: live`, `secrets` or wide `net` get reviewed by hand
-   and can be switched off remotely.
-4. Paid listings, if ever, which bring payments, refunds and possibly financial regulation.
+People browse, preview and install inside the app. A theme, preset or layout can be tried on live
+and undone before it is installed.
+
+### Two kinds of item
+
+| | Data | Code |
+|---|---|---|
+| Items | Themes, presets, layouts, study sets, setups | WASM plugins, ChartScript scripts |
+| Runs code | Never | Yes |
+| Review | Format and content checks | Signed, and built reproducibly from public source |
+| Updates | Apply straight away | Show permission changes first (engine ADR 0059) |
+
+Plugins asking for `orders: live`, `secrets` or wide `net` are in the verified tier: reviewed by
+hand before they are listed, and again whenever an update changes those permissions. A plugin that
+steals exchange keys or places orders would do more harm than anything else in the marketplace,
+so this split comes first.
+
+### Stages
+
+1. **Files and URLs.** Install a package or share file someone sent you.
+2. **Community index** (A6). A git repository of manifests that takes submissions by pull request.
+   CI builds a static catalogue that the app downloads. No server, no accounts.
+3. **Verified tier and revocation.** The index publishes a list of revoked packages. Revoking only
+   switches a package off, never changes it, and the app always says why.
+4. **Accounts**, for the official launch: publishing from the app, ratings and reviews, settings
+   sync. The ranking formula is public, and nobody can pay for a place in it (NEUTRALITY rule 8).
+5. **Paid items**, after accounts. They bring payments, refunds, tax, and in some countries
+   financial rules for selling strategies or signals. Until then a listing may link to the
+   author's own sales or sponsor page, and achart handles no money.
+
+The project will need funding one day, and paid items are one way to get it. That is still open.
+
+### What has to be right now
+
+The formats outlive every stage, so they are fixed before any outside plugin exists:
+
+- Every package and share file names its kind (data or code), author, version, licence and content
+  hash.
+- An author is a signing key. Accounts will be linked to keys, not replace them, so packages signed
+  before accounts existed still verify.
+- Prices and terms belong to the listing in the index, not to the package, so paid items need no
+  format change.
+
+Engine #130 (signatures, versions, dependencies) and #267 (the share format) carry this.
 
 ## 8. What the engine needs first
 
@@ -337,5 +376,5 @@ Each milestone ends in a build someone can use. The issues for each are in the
 | A3 Data sources | Exchange source plugins with live data |
 | A4 Trading | Broker plugins, the order ticket, positions and order confirmation |
 | A5 AI | AI analysis behind a permission |
-| A6 Marketplace stage 1 | Finding and sharing themes, presets, layouts, scripts and plugins |
+| A6 Marketplace | Installing from files and URLs, and the community index (§7 stages 1 and 2) |
 | Release | Installers, signing and updates |
