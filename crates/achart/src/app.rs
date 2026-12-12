@@ -4,14 +4,16 @@ use std::path::PathBuf;
 
 use achart_core::{NodeId, Timestamp};
 use achart_desktop::{
-    DesktopError, Host, MultiWindowApp, PhysicalSize, SavedWindow, WindowKey, Windows,
-    WorkspaceError,
+    DesktopError, Host, KeyOverrides, Keymap, MultiWindowApp, Owner, PhysicalSize, SavedWindow,
+    WindowKey, Windows, WorkspaceError, chord_from_text,
 };
 use achart_draw::Command;
 use achart_draw::input::Input;
 use achart_draw::theme::Theme;
+use achart_host::{Commands, Keybinding};
 
 use crate::report;
+use crate::trust::Trust;
 
 /// The title of every AChart window.
 pub(crate) const TITLE: &str = "AChart";
@@ -32,6 +34,62 @@ pub(crate) struct AChart {
     /// closed since. The window stayed open, and closing it again quits without saving.
     pub(crate) close_save_failed: bool,
     pub(crate) failures: Failures,
+    pub(crate) trust: Trust,
+    /// Which command each key runs: the app's [`commands`], the plugins' and the user's
+    /// changes in `preferences.toml`.
+    pub(crate) keymap: Keymap,
+    /// The user's changes to the keybindings, which the keymap is built again with when a
+    /// plugin is installed.
+    pub(crate) key_changes: KeyOverrides,
+}
+
+/// The app's command that opens the plugin manager.
+pub(crate) const PLUGINS: &str = "plugins";
+
+/// The app's commands, each with the chord it comes bound to, which the user can change in
+/// `preferences.toml`.
+pub(crate) fn commands() -> Commands {
+    // Control+Shift+X opens the extensions in other editors and browsers.
+    let bound = [(PLUGINS, "Plugins", "control+shift+x")];
+    Commands {
+        commands: bound
+            .iter()
+            .map(|&(id, title, _)| achart_host::Command {
+                id: id.into(),
+                title: title.into(),
+            })
+            .collect(),
+        keybindings: bound
+            .iter()
+            .filter_map(|&(id, _, chord)| {
+                Some(Keybinding {
+                    chord: chord_from_text(chord)?,
+                    command: id.into(),
+                })
+            })
+            .collect(),
+        menu: Vec::new(),
+    }
+}
+
+impl AChart {
+    /// Builds the keymap again from the app's commands, those of the plugins loaded on `host`,
+    /// and the user's changes.
+    pub(crate) fn rebuild_keymap(&mut self, host: &Host) {
+        self.keymap = Keymap::new(&commands(), &host.bus().commands(), &self.key_changes);
+    }
+
+    /// Runs the app's command `command`, and says whether the windows should draw again.
+    fn run_command(&mut self, command: &str) -> bool {
+        if command != PLUGINS {
+            return false;
+        }
+        if let Err(error) = self.trust.open_manager() {
+            report(&format!("can't open the plugin manager: {error}"));
+            return false;
+        }
+        true
+    }
 }
 
 impl MultiWindowApp for AChart {
@@ -67,6 +125,28 @@ impl MultiWindowApp for AChart {
         input: &Input,
         size: PhysicalSize<u32>,
     ) -> Result<bool, DesktopError> {
+        if self.trust.is_open() {
+            let redraw = self.trust.input(host, input, &self.theme, size);
+            // An install may have loaded a plugin, with commands of its own.
+            self.rebuild_keymap(host);
+            return Ok(redraw);
+        }
+        if let Input::Key(key) = input {
+            // A plugin's command goes out on the bus, and reaches its nodes at the next step.
+            match self.keymap.press(key, host.bus()) {
+                // A bound key runs its command only, and doesn't reach the chart.
+                Ok(Some(command)) => {
+                    let app_command =
+                        (command.owner == Owner::App).then(|| command.command.clone());
+                    return Ok(app_command.is_some_and(|id| self.run_command(&id)));
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    report(&format!("couldn't run the command: {error}"));
+                    return Ok(false);
+                }
+            }
+        }
         self.windows.input(host.graph(), window, input, size)
     }
 
@@ -83,7 +163,9 @@ impl MultiWindowApp for AChart {
         window: WindowKey,
         size: PhysicalSize<u32>,
     ) -> Result<Vec<Command>, DesktopError> {
-        self.windows.draw(host.graph(), window, size)
+        let mut commands = self.windows.draw(host.graph(), window, size)?;
+        commands.extend(self.trust.draw(&self.theme, size));
+        Ok(commands)
     }
 
     /// Closing a window that isn't the last closes it; the next autosave drops it from the

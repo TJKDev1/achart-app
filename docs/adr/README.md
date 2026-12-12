@@ -16,3 +16,4 @@ line below.
 | [0001](0001-plugin-crates-are-permissive.md) | First-party plugin crates are MIT OR Apache-2.0, while the app is GPL-3.0 |
 | [0002](0002-no-new-dependencies-in-a0.md) | No new dependencies in A0; the data folder lookup starts in the app |
 | [0003](0003-bundled-plugin-grants.md) | Bundled plugins get only the permissions in a compiled-in table |
+| [0004](0004-installed-plugins-apart-from-bundled.md) | Installed plugins live in the data folder, apart from the bundled ones, with the user's grants only |

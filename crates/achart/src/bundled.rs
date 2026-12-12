@@ -7,7 +7,7 @@
 //! Anyone who can write to that folder can drop a module into it, so the folder alone doesn't
 //! make a plugin trusted. [`table`] lists the plugins the app bundles, with the permissions it
 //! grants each, and a module whose id isn't there doesn't load. Plugins the user installs get
-//! the permission prompt of the plugin manager instead (#21).
+//! the permission prompt instead, and live in the data folder ([`installed`](crate::installed)).
 
 use std::fs;
 use std::io;

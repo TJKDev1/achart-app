@@ -3,7 +3,8 @@ use std::path::Path;
 
 use achart_core::Timestamp;
 use achart_desktop::{
-    ChartView, Host, MultiWindowApp, PhysicalSize, WORKSPACE_FILE, WindowKey, Windows,
+    ChartView, Host, KeyOverrides, Keymap, MultiWindowApp, PhysicalSize, WORKSPACE_FILE, WindowKey,
+    Windows,
 };
 use achart_draw::Point;
 use achart_draw::input::{Button, Input, Modifiers, PointerAction, PointerEvent};
@@ -11,7 +12,8 @@ use achart_draw::theme::{Palette, Theme};
 
 use super::{AChart, AUTOSAVE_EVERY, Failures, Saver};
 use crate::test_support::{empty_folder, host_with_sample};
-use crate::workspace;
+use crate::trust::Trust;
+use crate::{bundled, installed, workspace};
 
 /// The app on a new workspace in `folder`, as `main` starts it, with its host.
 fn app(folder: &Path) -> (AChart, Host) {
@@ -30,6 +32,9 @@ fn app(folder: &Path) -> (AChart, Host) {
         saver: Saver::unsaved(folder.to_path_buf()),
         close_save_failed: false,
         failures: Failures::default(),
+        trust: Trust::new(installed::folder_in(folder), bundled::table()),
+        keymap: Keymap::default(),
+        key_changes: KeyOverrides::default(),
     };
     (app, host)
 }

@@ -50,12 +50,12 @@ copy engine code or reach into its private modules.
 1. Find the data folder (§4) and read `preferences.toml` from it.
 2. Create a `Host` with a fixed random seed and plugin storage in the workspace folder, each
    plugin limited to 1 MiB.
-3. Load the bundled plugins (§5).
-4. Open the workspace, or start a new one (§6).
+3. Load the bundled plugins (§5), then the plugins the user installed (§6).
+4. Open the workspace, or start a new one (§7).
 5. Open the windows the workspace saved, each chart showing the sample source's closes, or one
    window with a new chart if it saved none.
 6. Hand the host and the app to `run_windows`, which steps the graph every 250 ms and draws.
-   Every window has the brand mark as its icon (§10).
+   Every window has the brand mark as its icon (§11).
 
 The window uses one of the engine's built-in themes (light, dark or colour-blind), picked by
 the app's `theme` setting in `preferences.toml`, until AChart's own themes arrive (#7).
@@ -83,6 +83,10 @@ Inside it:
 ```
 <data folder>
 ├── preferences.toml          the app's settings and each plugin's
+├── plugins
+│   └── <id>
+│       ├── plugin.wasm       a plugin the user installed (§6)
+│       └── grants            what the user approved for it
 └── workspaces
     └── default
         ├── workspace.json    the graph and the windows, with each chart's layout
@@ -113,10 +117,40 @@ app stops and says to run `scripts/build-plugins.sh`.
 |---|---|---|
 | `src.sample` | none | yes |
 
-Plugins the user installs will go through the engine's install folder and the permission prompt
-instead (engine ADR 0059, #21).
+Plugins the user installs go through the permission prompt instead, and live elsewhere (§6).
 
-## 6. Opening the workspace
+## 6. Installed plugins and the trust screens
+
+A plugin the user installs lives in `plugins/<id>/` in the data folder, as the engine's
+`PluginFolder` keeps it: `plugin.wasm` and `grants`, what the user approved in the permission
+prompt (engine ADR 0059). The two kinds of plugin stay apart
+([ADR 0004](adr/0004-installed-plugins-apart-from-bundled.md)). The bundled table is the ceiling
+for the bundled plugins only, and an installed plugin runs with exactly what the user approved,
+read from its `grants`. An installed plugin can't take the id of a bundled one: the install
+refuses it, and if one is there anyway, the start skips it and reports it.
+
+On start, `installed::load` loads every installed plugin after the bundled ones, with its stored
+grants. One that doesn't read or load is skipped and reported, as a bundled one is. One whose
+upgrade asks for more than the user approved runs with what they approved before, and the report
+says to review it.
+
+`achart --install <plugin.wasm>` reads the file and opens the engine's `PermissionPrompt` over
+every window, starting from what the user approved for an earlier version. While a trust screen
+is open it takes every window's input, so nothing around it can be clicked. If the user approves,
+the plugin is installed and, unless a plugin with its id already runs, loaded at once. Dropping a
+`.wasm` file on a window would do the same, but the engine doesn't pass dropped files on yet.
+
+The `plugins` command, bound to Control+Shift+X, opens the engine's `PluginManager`. The app's
+commands go into the engine's `Keymap` with the plugins' commands, so the user can rebind the key
+in `preferences.toml`. From the manager the user reviews a plugin's permissions in the prompt or
+removes the plugin. The host can't unload a plugin or change a loaded plugin's grants, so a
+removal, a review or an upgrade of a running plugin takes effect at the next start, and the app
+says so.
+
+The trust mark the user picks at setup (VISION §3) isn't drawn yet: the engine's screens have no
+place for it (#31).
+
+## 7. Opening the workspace
 
 `workspace::open` decides what the app runs:
 
@@ -135,7 +169,7 @@ instead (engine ADR 0059, #21).
 
 A saved workspace that has no sample node gets one added, as a new workspace does.
 
-## 7. Saving
+## 8. Saving
 
 `app::Saver` saves the graph and every window, with its charts' layout, into the workspace
 folder.
@@ -154,18 +188,18 @@ stays open and the error is reported; closing it again quits without saving. Clo
 that isn't the last closes it without a save, and the next autosave leaves it out of the
 workspace.
 
-## 8. Each step
+## 9. Each step
 
 Before each step the app:
 
 - wakes the sample source, which adds a bar for each interval that started since the last one;
 - drops the step's journal, since nothing reads it yet;
-- autosaves, as §7 says.
+- autosaves, as §8 says.
 
 A step that fails doesn't close the app: the chart keeps the last bars it had, and the next step
 tries again. The same failure at every step is reported once, until a step succeeds.
 
-## 9. Plugins and their build
+## 10. Plugins and their build
 
 Each first-party plugin is a crate in `plugins/<id>/`, where `<id>` is the plugin's id, such as
 `src.sample`. It is a `cdylib`, depends on `achart-sdk` alone, and is licensed MIT OR
@@ -189,7 +223,7 @@ To add a first-party plugin:
 2. Add a row to `bundled::table()` with only the permissions it needs.
 3. Meet the plugin definition of done (DESIGN-SYSTEM §5).
 
-## 10. The window icon
+## 11. The window icon
 
 Every window shows the brand mark in white on a rounded tile of the brand teal (DESIGN-SYSTEM
 §6), which reads on light and dark title bars alike, in its title bar and, on Windows, the
@@ -205,7 +239,7 @@ engine's `WindowOptions` takes one icon, so the binary includes the 64-pixel one
 several sizes. Run the script again after the mark changes, and commit the new files. The icon
 of the `.exe` itself needs a resource compiler, which means a dependency, so it waits (#22).
 
-## 11. Checks
+## 12. Checks
 
 CI runs on every pull request: clippy, tests and docs on Linux, Windows and macOS; formatting,
 `cargo deny`, `cargo shear`, the plugin build with its budget, the wasm32 clippy, spelling and
