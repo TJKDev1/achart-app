@@ -1,0 +1,91 @@
+# Clippy configuration for the whole workspace, as in the engine.
+msrv = "1.97"
+
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-print-in-tests = true
+allow-dbg-in-tests = true
+allow-indexing-slicing-in-tests = true
+avoid-breaking-exported-api = false
+doc-valid-idents = [
+  "AChart",
+  "AChartEngine",
+  "MessagePack",
+  "WebAssembly",
+  "PyO3",
+  "SplitMix64",
+  "..",
+]
+
+# Readability (the engine's docs/STYLE.md). Rough limits: a function past them is usually doing
+# two things.
+too-many-lines-threshold = 60
+too-many-arguments-threshold = 5
+excessive-nesting-threshold = 5  # counts `impl` and `mod` blocks too
+
+# Determinism (the engine's DESIGN.md §7). Plugins and compute code must give the same output on
+# every machine and every run. Code that really needs one of these must say why with
+# `#[expect(clippy::disallowed_methods, reason = "...")]`.
+disallowed-methods = [
+  { path = "std::time::SystemTime::now", reason = "use the engine's logical clock (determinism)" },
+  { path = "std::time::Instant::now", reason = "use the engine's logical clock (determinism)" },
+  { path = "std::thread::sleep", reason = "the engine never blocks on wall time" },
+  { path = "std::env::var", reason = "configuration comes in through explicit parameters" },
+  { path = "f64::sin", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f64::cos", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f64::tan", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f64::asin", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f64::acos", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f64::atan", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f64::atan2", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f64::sin_cos", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f64::sinh", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f64::cosh", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f64::tanh", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f64::asinh", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f64::acosh", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f64::atanh", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f64::exp", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f64::exp2", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f64::exp_m1", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f64::ln", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f64::ln_1p", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f64::log", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f64::log10", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f64::log2", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f64::powf", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f64::powi", reason = "precision is unspecified and may vary by platform; use `libm` or exact arithmetic" },
+  { path = "f64::cbrt", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f64::hypot", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f32::sin", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f32::cos", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f32::tan", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f32::asin", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f32::acos", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f32::atan", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f32::atan2", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f32::sin_cos", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f32::sinh", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f32::cosh", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f32::tanh", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f32::asinh", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f32::acosh", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f32::atanh", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f32::exp", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f32::exp2", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f32::exp_m1", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f32::ln", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f32::ln_1p", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f32::log", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f32::log10", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f32::log2", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f32::powf", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f32::powi", reason = "precision is unspecified and may vary by platform; use `libm` or exact arithmetic" },
+  { path = "f32::cbrt", reason = "std transcendentals differ by platform; use `libm`" },
+  { path = "f32::hypot", reason = "std transcendentals differ by platform; use `libm`" },
+]
+disallowed-types = [
+  { path = "std::collections::HashMap", reason = "iteration order is random; use BTreeMap or IndexMap" },
+  { path = "std::collections::HashSet", reason = "iteration order is random; use BTreeSet or IndexSet" },
+]
