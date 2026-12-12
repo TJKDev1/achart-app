@@ -2,15 +2,14 @@
 
 use std::path::PathBuf;
 
-use achart_core::{NodeId, SavedGraph, Timestamp};
+use achart_core::{NodeId, Timestamp};
 use achart_desktop::{
-    ChartWindow, DesktopError, Host, MultiWindowApp, PhysicalSize, WindowKey, Windows,
+    DesktopError, Host, MultiWindowApp, PhysicalSize, SavedWindow, WindowKey, Windows,
     WorkspaceError,
 };
 use achart_draw::Command;
 use achart_draw::input::Input;
 use achart_draw::theme::Theme;
-use achart_view::ChartLayout;
 
 use crate::report;
 
@@ -24,58 +23,15 @@ pub(crate) const AUTOSAVE_EVERY: i64 = 5 * 60 * 1_000_000_000;
 /// The app while it runs: the source it wakes, its windows, and the workspace it saves to.
 #[derive(Debug)]
 pub(crate) struct AChart {
-    /// The node of the source the chart shows, which makes new bars when it's woken.
+    /// The node of the source the charts show, which makes new bars when it's woken.
     pub(crate) source: NodeId,
     pub(crate) windows: Windows,
     pub(crate) theme: Theme,
     pub(crate) saver: Saver,
-    pub(crate) closing: Closing,
+    /// Whether the save when the user closed the last window failed, and nothing was saved or
+    /// closed since. The window stayed open, and closing it again quits without saving.
+    pub(crate) close_save_failed: bool,
     pub(crate) failures: Failures,
-}
-
-/// How far the user has got with closing the app.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Closing {
-    /// The window is open.
-    No,
-    /// The user closed the window. The next step saves the workspace and closes it, because
-    /// only a step has the host to save with.
-    Requested,
-    /// The save at close failed, and the window stayed open. Closing it again quits without
-    /// saving.
-    SaveFailed,
-}
-
-impl AChart {
-    /// Saves at close, or autosaves at `now` when it's due, as [`Closing`] and the [`Saver`]
-    /// decide.
-    fn save_if_due(&mut self, host: &mut Host, now: Timestamp) {
-        let layout = first_layout(&self.windows);
-        if self.closing == Closing::Requested {
-            match self.saver.save(host, layout.as_ref(), now) {
-                Ok(()) => self.close_all(),
-                Err(error) => {
-                    report(&format!(
-                        "couldn't save the workspace in {}: {error}. The window stays open; \
-                         close it again to quit without saving",
-                        self.saver.folder.display()
-                    ));
-                    self.closing = Closing::SaveFailed;
-                }
-            }
-        } else if let Err(error) = self.saver.autosave(host, layout.as_ref(), now) {
-            report(&format!(
-                "couldn't autosave the workspace in {}: {error}",
-                self.saver.folder.display()
-            ));
-        }
-    }
-
-    fn close_all(&mut self) {
-        for key in self.windows.keys() {
-            self.windows.close(key);
-        }
-    }
 }
 
 impl MultiWindowApp for AChart {
@@ -83,7 +39,15 @@ impl MultiWindowApp for AChart {
         host.graph_mut().wake(self.source);
         // The app keeps no journal yet, so it drops each step's to keep memory flat.
         drop(host.take_journal());
-        self.save_if_due(host, now);
+        match self.saver.autosave(host, &self.windows, now) {
+            // The work is saved, so the next close saves again rather than quit without it.
+            Ok(true) => self.close_save_failed = false,
+            Ok(false) => {}
+            Err(error) => report(&format!(
+                "couldn't autosave the workspace in {}: {error}",
+                self.saver.folder.display()
+            )),
+        }
         self.failures.stepping();
         Ok(())
     }
@@ -122,13 +86,36 @@ impl MultiWindowApp for AChart {
         self.windows.draw(host.graph(), window, size)
     }
 
-    fn close_requested(&mut self, _: WindowKey) {
-        // The app has one window, so closing it quits.
-        match self.closing {
-            Closing::No => self.closing = Closing::Requested,
-            Closing::Requested => {}
-            Closing::SaveFailed => self.close_all(),
+    /// Closing a window that isn't the last closes it; the next autosave drops it from the
+    /// workspace. Closing the last one saves the workspace first, because the app quits with
+    /// it. If that save fails, the window stays open and the error is reported, and the very
+    /// next close of the last window quits without saving. A save or another close in between
+    /// starts over, so a later close saves again.
+    fn close_requested(&mut self, host: &mut Host, window: WindowKey) -> Result<(), DesktopError> {
+        let last = self.windows.keys() == [window];
+        if !last {
+            self.close_save_failed = false;
+            self.windows.close(window);
+            return Ok(());
         }
+        if self.close_save_failed {
+            self.windows.close(window);
+            return Ok(());
+        }
+        match self.saver.save(host, &self.windows) {
+            Ok(()) => {
+                self.windows.close(window);
+            }
+            Err(error) => {
+                report(&format!(
+                    "couldn't save the workspace in {}: {error}. The window stays open; close \
+                     it again to quit without saving",
+                    self.saver.folder.display()
+                ));
+                self.close_save_failed = true;
+            }
+        }
+        Ok(())
     }
 
     fn focused(&mut self, window: WindowKey, focused: bool) {
@@ -149,25 +136,40 @@ impl MultiWindowApp for AChart {
     }
 }
 
-/// Saves the workspace, and knows whether the graph or the layout changed since the last save.
+/// Saves the workspace, and knows whether the graph or the windows changed since the last save.
 #[derive(Debug)]
 pub(crate) struct Saver {
     /// The workspace's folder.
     pub(crate) folder: PathBuf,
-    /// The graph and layout as last saved or opened. `None` if they never were, so the first
-    /// autosave writes them.
-    saved: Option<(SavedGraph, Option<ChartLayout>)>,
+    /// What the last save or the open held. `None` if the workspace was never saved, so the
+    /// first autosave writes it.
+    saved: Option<Saved>,
     /// When the last autosave was due, or when the app first stepped.
     last_due: Option<Timestamp>,
 }
 
+/// What a save held: the graph's revision and the windows.
+///
+/// The graph's [`revision`](achart_core::Graph::revision) changes with every edit that changes
+/// what it saves, so comparing it costs nothing however large the graph grows. The windows are
+/// a few kilobytes at most, so they are kept and compared whole, as engine ADR 0066 suggests.
+#[derive(Debug, PartialEq)]
+struct Saved {
+    revision: u64,
+    windows: Vec<SavedWindow>,
+}
+
 impl Saver {
     /// A saver for the workspace in `folder`, from which the host opened the graph it runs and
-    /// the window `layout`. Nothing needs autosaving until one of them changes.
-    pub(crate) fn new(folder: PathBuf, host: &Host, layout: Option<&ChartLayout>) -> Self {
+    /// `windows`, as [`Opened`](achart_desktop::Opened) gave them. Nothing needs autosaving
+    /// until the graph or the windows change.
+    pub(crate) fn new(folder: PathBuf, host: &Host, windows: Vec<SavedWindow>) -> Self {
         Self {
             folder,
-            saved: Some((host.graph().save(), layout.cloned())),
+            saved: Some(Saved {
+                revision: host.graph().revision(),
+                windows,
+            }),
             last_due: None,
         }
     }
@@ -181,7 +183,7 @@ impl Saver {
         }
     }
 
-    /// Saves the graph and `layout` at `now`.
+    /// Saves the graph and `windows`.
     ///
     /// # Errors
     ///
@@ -189,16 +191,18 @@ impl Saver {
     pub(crate) fn save(
         &mut self,
         host: &mut Host,
-        layout: Option<&ChartLayout>,
-        now: Timestamp,
+        windows: &Windows,
     ) -> Result<(), WorkspaceError> {
-        host.save_workspace(&self.folder, layout)?;
-        self.saved = Some((host.graph().save(), layout.cloned()));
-        self.last_due = Some(now);
+        let saved = Saved {
+            revision: host.graph().revision(),
+            windows: windows.saved(),
+        };
+        host.save_workspace(&self.folder, &saved.windows)?;
+        self.saved = Some(saved);
         Ok(())
     }
 
-    /// Saves if an autosave is due at `now` and the graph or `layout` changed since the last
+    /// Saves if an autosave is due at `now` and the graph or `windows` changed since the last
     /// save. The first call only starts the clock. Returns whether it saved.
     ///
     /// # Errors
@@ -207,7 +211,7 @@ impl Saver {
     pub(crate) fn autosave(
         &mut self,
         host: &mut Host,
-        layout: Option<&ChartLayout>,
+        windows: &Windows,
         now: Timestamp,
     ) -> Result<bool, WorkspaceError> {
         let Some(last) = self.last_due else {
@@ -218,11 +222,13 @@ impl Saver {
             return Ok(false);
         }
         self.last_due = Some(now);
-        let current = (host.graph().save(), layout.cloned());
-        if self.saved.as_ref() == Some(&current) {
+        let unchanged = self.saved.as_ref().is_some_and(|saved| {
+            saved.revision == host.graph().revision() && saved.windows == windows.saved()
+        });
+        if unchanged {
             return Ok(false);
         }
-        self.save(host, layout, now)?;
+        self.save(host, windows)?;
         Ok(true)
     }
 }
@@ -260,16 +266,6 @@ impl Failures {
             self.last = None;
         }
     }
-}
-
-/// The layout of the first window, which is the one the workspace saves.
-pub(crate) fn first_layout(windows: &Windows) -> Option<ChartLayout> {
-    windows
-        .keys()
-        .first()
-        .and_then(|&key| windows.window(key))
-        .map(ChartWindow::layout)
-        .cloned()
 }
 
 #[cfg(test)]

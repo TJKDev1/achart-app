@@ -33,11 +33,15 @@ budget. Run it again after you change a plugin.
 The app keeps your preferences (`preferences.toml`) and workspace in a data folder:
 `%APPDATA%\AChart` on Windows, `~/Library/Application Support/AChart` on macOS, and
 `$XDG_DATA_HOME/achart` (or `~/.local/share/achart`) on Linux. It opens the workspace in
-`workspaces/default` on start, saves it every five minutes if it changed, and saves it when you
-close the window. If the workspace file can't be opened, the app renames it to
-`workspace.json.damaged` and starts a new one. To start over yourself, delete
-`workspaces/default/workspace.json`; deleting the whole folder also deletes what the plugins
-stored in it.
+`workspaces/default` on start, with its windows and each chart's range, saves it every five
+minutes if it changed, and saves it when you close the last window. If the workspace file
+can't be opened, the app renames it to `workspace.json.damaged` and starts a new one. To start
+over yourself, delete `workspaces/default/workspace.json`; deleting the whole folder also
+deletes what the plugins stored in it.
+
+The window icons are `assets/brand/icon-64.rgba` and `icon-32.rgba`, raw pixels of the brand
+mark on a teal tile. After changing the mark, run `python scripts/rasterise-icon.py`, which needs
+Edge, Chrome or Chromium, and commit the new files.
 
 The checks CI runs are in `.github/workflows/ci.yml`. `lefthook install` sets up the same git
 hooks as the engine: formatting, the prose check and the commit message check on commit, and

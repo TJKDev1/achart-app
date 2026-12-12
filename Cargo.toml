@@ -18,13 +18,13 @@ authors = ["AChart contributors"]
 # The engine, pinned to a commit on its `main`. To build against a local checkout instead, see
 # "Working on the app and the engine together" in the README.
 [workspace.dependencies]
-achart-core = { git = "https://github.com/TJKDev1/achartengine", rev = "4784170b3bc84264d3a3cdd7f3a7af42798123f6" }
-achart-desktop = { git = "https://github.com/TJKDev1/achartengine", rev = "4784170b3bc84264d3a3cdd7f3a7af42798123f6" }
-achart-draw = { git = "https://github.com/TJKDev1/achartengine", rev = "4784170b3bc84264d3a3cdd7f3a7af42798123f6" }
-achart-host = { git = "https://github.com/TJKDev1/achartengine", rev = "4784170b3bc84264d3a3cdd7f3a7af42798123f6" }
-achart-host-wasmtime = { git = "https://github.com/TJKDev1/achartengine", rev = "4784170b3bc84264d3a3cdd7f3a7af42798123f6" }
-achart-sdk = { git = "https://github.com/TJKDev1/achartengine", rev = "4784170b3bc84264d3a3cdd7f3a7af42798123f6" }
-achart-view = { git = "https://github.com/TJKDev1/achartengine", rev = "4784170b3bc84264d3a3cdd7f3a7af42798123f6" }
+achart-core = { git = "https://github.com/TJKDev1/achartengine", rev = "b5bc1507a861ac473c53c57a9982bf2ecb395ba1" }
+achart-desktop = { git = "https://github.com/TJKDev1/achartengine", rev = "b5bc1507a861ac473c53c57a9982bf2ecb395ba1" }
+achart-draw = { git = "https://github.com/TJKDev1/achartengine", rev = "b5bc1507a861ac473c53c57a9982bf2ecb395ba1" }
+achart-host = { git = "https://github.com/TJKDev1/achartengine", rev = "b5bc1507a861ac473c53c57a9982bf2ecb395ba1" }
+achart-host-wasmtime = { git = "https://github.com/TJKDev1/achartengine", rev = "b5bc1507a861ac473c53c57a9982bf2ecb395ba1" }
+achart-sdk = { git = "https://github.com/TJKDev1/achartengine", rev = "b5bc1507a861ac473c53c57a9982bf2ecb395ba1" }
+achart-view = { git = "https://github.com/TJKDev1/achartengine", rev = "b5bc1507a861ac473c53c57a9982bf2ecb395ba1" }
 
 # The engine's lints, so code reads the same in both repos. CI runs clippy with `-D warnings`, so
 # every `warn` below fails CI. To silence a lint locally, use `#[expect(lint, reason = "...")]`,

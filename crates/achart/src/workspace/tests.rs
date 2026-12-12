@@ -1,10 +1,11 @@
 use std::fs;
 use std::path::PathBuf;
 
-use achart_desktop::{Preferences, WORKSPACE_FILE};
-use achart_view::ChartLayout;
+use achart_core::Timestamp;
+use achart_desktop::{Preferences, SavedWindow, WORKSPACE_FILE};
+use achart_view::{ChartLayout, Viewport};
 
-use super::{open, sample_node, set_aside};
+use super::{new_chart, open, sample_node, set_aside};
 use crate::bundled::SAMPLE_SOURCE;
 use crate::test_support::{empty_folder, empty_host, host_with_sample};
 
@@ -32,10 +33,15 @@ fn a_saved_workspace_opens_with_its_source_and_chart() {
     let folder = empty_folder("reopen");
     let mut host = host_with_sample(&folder);
     let first = open(&mut host, &preferences(&folder), &folder).unwrap();
-    let mut chart = first.chart.clone();
+    let mut chart = new_chart();
     chart.symbol = Some("SAMPLE".into());
-    let layout = ChartLayout::single(chart.clone());
-    host.save_workspace(&folder, Some(&layout)).unwrap();
+    chart.viewport = Some(Viewport::new(Timestamp(10), Timestamp(20)).unwrap());
+    let windows = [SavedWindow {
+        key: 3,
+        layout: Some(ChartLayout::single(chart)),
+        panels: Vec::new(),
+    }];
+    host.save_workspace(&folder, &windows).unwrap();
 
     let mut reopened_host = host_with_sample(&folder);
     let reopened = open(&mut reopened_host, &preferences(&folder), &folder).unwrap();
@@ -48,14 +54,17 @@ fn a_saved_workspace_opens_with_its_source_and_chart() {
         1,
         "no node added"
     );
-    assert_eq!(reopened.chart, chart, "the saved chart");
+    assert_eq!(
+        reopened.windows, windows,
+        "the saved window, with its range"
+    );
     assert!(reopened.as_saved, "the graph is the saved one");
 }
 
 #[test]
 fn a_saved_workspace_without_the_sample_gets_one() {
     let folder = empty_folder("no-sample");
-    empty_host(&folder).save_workspace(&folder, None).unwrap();
+    empty_host(&folder).save_workspace(&folder, &[]).unwrap();
     let mut host = host_with_sample(&folder);
     let started = open(&mut host, &preferences(&folder), &folder).unwrap();
     assert_eq!(

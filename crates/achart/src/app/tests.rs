@@ -2,10 +2,14 @@ use std::fs;
 use std::path::Path;
 
 use achart_core::Timestamp;
-use achart_desktop::{ChartView, Host, MultiWindowApp, WORKSPACE_FILE, Windows};
+use achart_desktop::{
+    ChartView, Host, MultiWindowApp, PhysicalSize, WORKSPACE_FILE, WindowKey, Windows,
+};
+use achart_draw::Point;
+use achart_draw::input::{Button, Input, Modifiers, PointerAction, PointerEvent};
 use achart_draw::theme::{Palette, Theme};
 
-use super::{AChart, AUTOSAVE_EVERY, Closing, Failures, Saver, first_layout};
+use super::{AChart, AUTOSAVE_EVERY, Failures, Saver};
 use crate::test_support::{empty_folder, host_with_sample};
 use crate::workspace;
 
@@ -15,13 +19,16 @@ fn app(folder: &Path) -> (AChart, Host) {
     let preferences = achart_desktop::Preferences::empty(folder.join("preferences.toml"));
     let started = workspace::open(&mut host, &preferences, folder).unwrap();
     let mut windows = Windows::new(host.bus());
-    windows.open(ChartView::new(Vec::new()), started.chart);
+    windows.open(
+        ChartView::new(vec![crate::close_of(started.source)]),
+        workspace::new_chart(),
+    );
     let app = AChart {
         source: started.source,
         windows,
         theme: Theme::new(Palette::Dark),
         saver: Saver::unsaved(folder.to_path_buf()),
-        closing: Closing::No,
+        close_save_failed: false,
         failures: Failures::default(),
     };
     (app, host)
@@ -31,13 +38,35 @@ fn minutes(count: i64) -> Timestamp {
     Timestamp(count * 60_000_000_000)
 }
 
+/// Drags across the middle of `window`, as a user pans its chart.
+fn pan(app: &mut AChart, host: &Host, window: WindowKey) {
+    let size = PhysicalSize::new(800, 600);
+    let at = |x| Point::new(x, 300.0);
+    let pointer = |action, x| {
+        Input::Pointer(PointerEvent {
+            action,
+            point: at(x),
+            modifiers: Modifiers::default(),
+        })
+    };
+    for input in [
+        pointer(PointerAction::Moved, 400.0),
+        pointer(PointerAction::Pressed(Button::Primary), 400.0),
+        pointer(PointerAction::Moved, 200.0),
+        pointer(PointerAction::Released(Button::Primary), 200.0),
+    ] {
+        app.windows
+            .input(host.graph(), window, &input, size)
+            .unwrap();
+    }
+}
+
 #[test]
 fn autosave_waits_for_its_interval_and_a_change() {
     let folder = empty_folder("autosave");
     let (app, mut host) = app(&folder);
-    let layout = first_layout(&app.windows);
     let mut saver = Saver::unsaved(folder.clone());
-    let mut autosave = |host: &mut Host, now| saver.autosave(host, layout.as_ref(), now).unwrap();
+    let mut autosave = |host: &mut Host, now| saver.autosave(host, &app.windows, now).unwrap();
     assert!(
         !autosave(&mut host, minutes(0)),
         "the first call starts the clock"
@@ -59,31 +88,86 @@ fn autosave_waits_for_its_interval_and_a_change() {
 }
 
 #[test]
+fn steps_dont_count_as_changes() {
+    let folder = empty_folder("steps");
+    let (mut app, mut host) = app(&folder);
+    app.saver.save(&mut host, &app.windows).unwrap();
+    app.before_step(&mut host, minutes(0)).unwrap();
+    for minute in 1..=5 {
+        host.step(minutes(minute)).unwrap();
+    }
+    fs::remove_file(folder.join(WORKSPACE_FILE)).unwrap();
+    app.before_step(&mut host, minutes(5)).unwrap();
+    assert!(
+        !folder.join(WORKSPACE_FILE).exists(),
+        "new bars change no saved state"
+    );
+}
+
+#[test]
+fn panning_a_chart_counts_as_a_change() {
+    let folder = empty_folder("pan");
+    let (mut app, mut host) = app(&folder);
+    for minute in 0..10 {
+        host.graph_mut().wake(app.source);
+        host.step(minutes(minute)).unwrap();
+    }
+    app.saver.save(&mut host, &app.windows).unwrap();
+    app.before_step(&mut host, minutes(0)).unwrap();
+    let window = app.windows.keys()[0];
+    pan(&mut app, &host, window);
+    assert!(
+        app.saver
+            .autosave(&mut host, &app.windows, minutes(5))
+            .unwrap(),
+        "the chart's viewport changed"
+    );
+    let opened = host_with_sample(&folder)
+        .open_workspace(&folder)
+        .unwrap()
+        .windows;
+    assert_eq!(opened, app.windows.saved(), "the panned viewport was saved");
+}
+
+#[test]
 fn a_saver_for_an_opened_workspace_waits_for_a_change() {
     let folder = empty_folder("opened");
     let (app, mut host) = app(&folder);
-    let layout = first_layout(&app.windows);
-    let mut saver = Saver::new(folder.clone(), &host, layout.as_ref());
-    saver
-        .autosave(&mut host, layout.as_ref(), minutes(0))
+    host.save_workspace(&folder, &app.windows.saved()).unwrap();
+    let mut reopened = host_with_sample(&folder);
+    let opened = reopened.open_workspace(&folder).unwrap();
+    let mut windows = Windows::new(reopened.bus());
+    windows
+        .restore(&opened.windows, |_, _, _| ChartView::new(Vec::new()))
         .unwrap();
-    let wrote = saver
-        .autosave(&mut host, layout.as_ref(), minutes(5))
-        .unwrap();
-    assert!(!wrote, "the graph is as it was opened");
+    fs::remove_file(folder.join(WORKSPACE_FILE)).unwrap();
+    let mut saver = Saver::new(folder.clone(), &reopened, opened.windows);
+    saver.autosave(&mut reopened, &windows, minutes(0)).unwrap();
+    let wrote = saver.autosave(&mut reopened, &windows, minutes(5)).unwrap();
+    assert!(!wrote, "the graph and windows are as they were opened");
     assert!(!folder.join(WORKSPACE_FILE).exists(), "nothing written");
 }
 
 #[test]
-fn closing_saves_at_the_next_step_then_closes() {
+fn closing_the_last_window_saves_then_closes() {
     let folder = empty_folder("close");
     let (mut app, mut host) = app(&folder);
     let window = app.windows.keys()[0];
-    app.close_requested(window);
-    assert_eq!(app.windows().len(), 1, "open until the step saves");
-    app.before_step(&mut host, minutes(1)).unwrap();
+    app.close_requested(&mut host, window).unwrap();
     assert!(folder.join(WORKSPACE_FILE).is_file(), "saved");
     assert!(app.windows().is_empty(), "then closed");
+}
+
+#[test]
+fn closing_another_window_closes_it_without_saving() {
+    let folder = empty_folder("close-other");
+    let (mut app, mut host) = app(&folder);
+    let other = app
+        .windows
+        .open(ChartView::new(Vec::new()), workspace::new_chart());
+    app.close_requested(&mut host, other).unwrap();
+    assert_eq!(app.windows().len(), 1, "the other window closed");
+    assert!(!folder.join(WORKSPACE_FILE).exists(), "nothing saved yet");
 }
 
 #[test]
@@ -95,12 +179,67 @@ fn a_failed_save_at_close_keeps_the_window_until_a_second_close() {
     fs::write(&blocked, b"").unwrap();
     app.saver = Saver::unsaved(blocked);
     let window = app.windows.keys()[0];
-    app.close_requested(window);
-    app.before_step(&mut host, minutes(1)).unwrap();
-    assert_eq!(app.closing, Closing::SaveFailed, "the save failed");
+    app.close_requested(&mut host, window).unwrap();
+    assert!(app.close_save_failed, "the save failed");
     assert_eq!(app.windows().len(), 1, "the window stays open");
-    app.close_requested(window);
+    app.close_requested(&mut host, window).unwrap();
     assert!(app.windows().is_empty(), "a second close quits");
+}
+
+#[test]
+fn a_successful_autosave_after_a_failed_close_makes_the_next_close_save() {
+    let folder = empty_folder("close-fails-then-saves");
+    let (mut app, mut host) = app(&folder);
+    let blocked = folder.join("blocked");
+    fs::write(&blocked, b"").unwrap();
+    app.saver = Saver::unsaved(blocked.clone());
+    let window = app.windows.keys()[0];
+    app.close_requested(&mut host, window).unwrap();
+    assert!(app.close_save_failed, "the save at close failed");
+
+    // The user keeps working, the folder becomes writable, and an autosave succeeds.
+    fs::remove_file(&blocked).unwrap();
+    for minute in 0..10 {
+        host.graph_mut().wake(app.source);
+        host.step(minutes(minute)).unwrap();
+    }
+    app.before_step(&mut host, minutes(10)).unwrap();
+    app.before_step(&mut host, minutes(15)).unwrap();
+    assert!(blocked.join(WORKSPACE_FILE).is_file(), "the autosave wrote");
+    assert!(!app.close_save_failed, "and cleared the failure");
+
+    // A pan after the autosave, which only the close can have saved.
+    pan(&mut app, &host, window);
+    let panned = app.windows.saved();
+    app.close_requested(&mut host, window).unwrap();
+    assert!(app.windows().is_empty(), "closed");
+    let saved = host_with_sample(&blocked)
+        .open_workspace(&blocked)
+        .unwrap()
+        .windows;
+    assert_eq!(saved, panned, "the close saved the pan");
+}
+
+#[test]
+fn closing_another_window_after_a_failed_close_makes_the_next_close_save() {
+    let folder = empty_folder("close-fails-then-other");
+    let (mut app, mut host) = app(&folder);
+    let blocked = folder.join("blocked");
+    fs::write(&blocked, b"").unwrap();
+    app.saver = Saver::unsaved(blocked);
+    let window = app.windows.keys()[0];
+    app.close_requested(&mut host, window).unwrap();
+    let other = app
+        .windows
+        .open(ChartView::new(Vec::new()), workspace::new_chart());
+    app.close_requested(&mut host, other).unwrap();
+    assert!(!app.close_save_failed, "another close starts over");
+    app.close_requested(&mut host, window).unwrap();
+    assert_eq!(
+        app.windows().len(),
+        1,
+        "the last close tried to save, failed, and stayed"
+    );
 }
 
 #[test]
