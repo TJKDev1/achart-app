@@ -16,5 +16,6 @@ The app built on AChartEngine (`../achartengine`). The engine's `CLAUDE.md`,
 
 ## CI
 
-The repo is public, so Actions minutes are free. Mutation tests and the slowest checks run
-locally, as in the engine.
+CI runs every check, mutation tests included, and skips the Rust jobs on a docs-only change.
+Its `required` job is the one check `main` requires; the engine's `CLAUDE.md` covers how to work
+with it.
