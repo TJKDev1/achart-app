@@ -269,6 +269,8 @@ numerals, so columns line up; that is a rule for every screen, not a token.
   cut what isn't needed.
 - Every theme meets WCAG AA: 4.5:1 for text, 3:1 for chart lines and controls against
   `color.background`. Grid lines and dividers are decoration and may be fainter.
+- Settings screens follow [SETTINGS.md](SETTINGS.md) (decided): the four tiers, the scopes, the
+  dot, presets and reset, sharing, the components, the words and the task budgets.
 
 ## 5. Rules for plugins
 
@@ -299,8 +301,8 @@ each item before merging the plugin, and again when it changes:
 - [ ] A user's presets and settings survive the plugin's updates: its schema carries a version
   and a migration, or a deliberate break that keeps what fits.
 - [ ] Everything the user set can be exported and imported.
-- [ ] Its settings pass a review against the settings UX rules (#15) and the minimal-text rule
-  (§4).
+- [ ] Its settings pass the schema lint (#28) and a review against the settings rules
+  ([SETTINGS.md](SETTINGS.md)) and the minimal-text rule (§4).
 - [ ] It looks right under every bundled theme and Red up (§8).
 
 ## 6. Brand
