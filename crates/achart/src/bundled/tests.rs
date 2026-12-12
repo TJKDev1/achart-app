@@ -1,16 +1,10 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use super::{folder_beside, modules};
+use achart_host::manifest::Permission;
 
-/// An empty folder for one test, under the system's temporary folder.
-fn empty_folder(test: &str) -> PathBuf {
-    let folder = std::env::temp_dir().join(format!("achart-bundled-{test}"));
-    // Left over from an earlier run, if that run failed.
-    let _missing = fs::remove_dir_all(&folder);
-    fs::create_dir_all(&folder).unwrap();
-    folder
-}
+use super::{Bundled, SAMPLE_SOURCE, folder_beside, granted, load, modules, table};
+use crate::test_support::{empty_folder, empty_host, sample_wasm};
 
 #[test]
 fn the_plugins_sit_beside_the_executable() {
@@ -43,11 +37,107 @@ fn modules_lists_the_wasm_files_in_order() {
         ["chart.line.wasm", "ind.ma.wasm", "src.sample.wasm"],
         "the .wasm files by name, without other files or folders"
     );
-    fs::remove_dir_all(&folder).unwrap();
 }
 
 #[test]
-fn modules_fails_without_the_folder() {
-    let folder = empty_folder("missing").join("plugins");
-    assert!(modules(&folder).is_err(), "a missing folder is an error");
+fn load_skips_a_bad_module_and_loads_the_rest() {
+    let folder = empty_folder("bad-module");
+    fs::write(folder.join("src.sample.wasm"), sample_wasm()).unwrap();
+    fs::write(folder.join("zz-notes.wasm"), b"not a module").unwrap();
+    let mut host = empty_host(&folder);
+    let table = table();
+    let loaded = load(&mut host, &folder, &table);
+    assert_eq!(loaded.ids, [SAMPLE_SOURCE], "the sample source loaded");
+    let [problem] = &loaded.problems[..] else {
+        panic!("one problem: {:?}", loaded.problems);
+    };
+    assert!(
+        problem.contains("zz-notes.wasm"),
+        "it names the module: {problem}"
+    );
+    assert!(
+        loaded.missing(&table).is_empty(),
+        "nothing required is missing"
+    );
+}
+
+#[test]
+fn load_refuses_a_plugin_the_table_doesnt_list() {
+    let folder = empty_folder("unknown-id");
+    fs::write(folder.join("src.sample.wasm"), sample_wasm()).unwrap();
+    let mut host = empty_host(&folder);
+    let table = [Bundled {
+        id: "src.other",
+        grants: Vec::new(),
+        required: true,
+    }];
+    let loaded = load(&mut host, &folder, &table);
+    assert!(loaded.ids.is_empty(), "nothing loaded: {:?}", loaded.ids);
+    assert!(
+        host.manifest(SAMPLE_SOURCE).is_none(),
+        "the host doesn't have the plugin"
+    );
+    let [problem] = &loaded.problems[..] else {
+        panic!("one problem: {:?}", loaded.problems);
+    };
+    assert!(
+        problem.contains("`src.sample` isn't a plugin the app bundles"),
+        "it says why: {problem}"
+    );
+    assert_eq!(
+        loaded.missing(&table),
+        ["src.other"],
+        "the required one is missing"
+    );
+}
+
+#[test]
+fn a_missing_folder_leaves_the_required_plugins_missing() {
+    let folder = empty_folder("no-plugins").join("plugins");
+    let mut host = empty_host(&folder);
+    let table = table();
+    let loaded = load(&mut host, &folder, &table);
+    assert_eq!(loaded.problems.len(), 1, "the folder couldn't be listed");
+    assert_eq!(
+        loaded.missing(&table),
+        [SAMPLE_SOURCE],
+        "the sample is missing"
+    );
+}
+
+#[test]
+fn granted_keeps_only_what_both_hold_whole() {
+    let requested = [
+        Permission::Storage,
+        Permission::Net(vec!["a.example".into(), "b.example".into()]),
+        Permission::Notify,
+        Permission::Net(vec!["a.example".into()]),
+    ];
+    let grants = [
+        Permission::Net(vec!["a.example".into()]),
+        Permission::Storage,
+        Permission::Clipboard,
+    ];
+    assert_eq!(
+        granted(&requested, &grants),
+        [
+            Permission::Storage,
+            Permission::Net(vec!["a.example".into()])
+        ],
+        "the requests the grants cover, in the manifest's order"
+    );
+    assert!(
+        granted(&requested, &[]).is_empty(),
+        "no grants give nothing"
+    );
+}
+
+#[test]
+fn the_sample_source_is_required_and_granted_nothing() {
+    let sample = table()
+        .into_iter()
+        .find(|plugin| plugin.id == SAMPLE_SOURCE)
+        .unwrap();
+    assert!(sample.required, "the app can't start without it");
+    assert!(sample.grants.is_empty(), "it needs no permissions");
 }

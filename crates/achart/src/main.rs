@@ -15,25 +15,25 @@ use std::error::Error;
 use std::path::Path;
 use std::time::Duration;
 
-use achart_core::{NodeId, Timestamp};
+use achart_core::NodeId;
 use achart_desktop::{
-    APPEARANCE, ChartView, FileStorage, Host, PLUGINS_FOLDER, Plot, Preferences, WORKSPACE_FILE,
-    WindowOptions, Windows, palette, run_windows,
+    APPEARANCE, ChartView, FileStorage, Host, PLUGINS_FOLDER, Plot, Preferences, WindowOptions,
+    Windows, palette, run_windows,
 };
 use achart_draw::theme::{ColorToken, LengthToken, Theme};
 use achart_draw::{Length, Paint, Stroke};
 use achart_host::settings_schema::StaticSettingsSchema;
-use achart_view::{Chart, PaneLayout, Viewport};
 
-use crate::app::{AChart, TITLE};
+use crate::app::{AChart, Closing, Failures, Saver, TITLE, first_layout};
 use crate::data_folder::{System, data_folder};
 
 mod app;
 mod bundled;
 mod data_folder;
+#[cfg(test)]
+mod test_support;
+mod workspace;
 
-/// The id of the source the chart shows.
-const SAMPLE_SOURCE: &str = "src.sample";
 /// The graph's random numbers, which the sample source draws its prices from. Any seed works.
 const SEED: u64 = 7;
 /// How many bytes each plugin may keep in its store: 1 MiB.
@@ -49,18 +49,33 @@ const SETTINGS: StaticSettingsSchema = StaticSettingsSchema {
 fn main() -> Result<(), Box<dyn Error>> {
     let data = data_folder(System::current(), |name| env::var_os(name))
         .ok_or("can't find the data folder: the variable that names it is unset")?;
-    let workspace = data.join("workspaces").join("default");
+    let folder = data.join("workspaces").join("default");
     let preferences = open_preferences(&data.join("preferences.toml"));
 
     let mut host = Host::new(
         SEED,
-        FileStorage::new(workspace.join(PLUGINS_FOLDER), STORE_QUOTA),
+        FileStorage::new(folder.join(PLUGINS_FOLDER), STORE_QUOTA),
     )?;
-    bundled::load(&mut host, &bundled::folder_beside(&env::current_exe()?))?;
-    let (source, chart) = open_workspace(&mut host, &preferences, &workspace)?;
+    load_plugins(&mut host, &bundled::folder_beside(&env::current_exe()?))?;
+    let started = workspace::open(&mut host, &preferences, &folder)?;
+    if let Some(damaged) = &started.set_aside {
+        report(&format!(
+            "couldn't open the workspace ({}); moved its file to {} and started a new one",
+            damaged.error,
+            damaged.to.display()
+        ));
+    }
 
     let mut windows = Windows::new(host.bus());
-    windows.open(ChartView::new(vec![close_of(source)]), chart);
+    windows.open(
+        ChartView::new(vec![close_of(started.source)]),
+        started.chart,
+    );
+    let saver = if started.as_saved {
+        Saver::new(folder, &host, first_layout(&windows).as_ref())
+    } else {
+        Saver::unsaved(folder)
+    };
     let theme = Theme::new(palette(&preferences.app(&SETTINGS.to_schema())));
     let options = WindowOptions {
         title: TITLE.into(),
@@ -68,75 +83,37 @@ fn main() -> Result<(), Box<dyn Error>> {
         theme: theme.clone(),
     };
     let app = AChart {
-        source,
+        source: started.source,
         windows,
-        workspace,
         theme,
-        closing: false,
+        saver,
+        closing: Closing::No,
+        failures: Failures::default(),
     };
     run_windows(host, app, options)?;
     Ok(())
 }
 
-/// Opens the workspace in `folder` if it was saved before, and returns the sample source's node
-/// and the chart to show. A new workspace gets a sample source with the settings in
-/// `preferences`, and so does one that has none.
-fn open_workspace(
-    host: &mut Host,
-    preferences: &Preferences,
-    folder: &Path,
-) -> Result<(NodeId, Chart), Box<dyn Error>> {
-    let mut chart = None;
-    if folder.join(WORKSPACE_FILE).is_file() {
-        let opened = host.open_workspace(folder)?;
-        for unbuilt in &opened.unbuilt {
-            report(&format!(
-                "left out a node the plugins can't build: {unbuilt:?}"
-            ));
-        }
-        chart = opened
-            .layout
-            .and_then(|layout| layout.charts().first().map(|&(_, chart)| chart.clone()));
+/// Loads the bundled plugins in `folder`, and reports each module it skipped.
+///
+/// # Errors
+///
+/// If a plugin the app needs didn't load.
+fn load_plugins(host: &mut Host, folder: &Path) -> Result<(), String> {
+    let table = bundled::table();
+    let loaded = bundled::load(host, folder, &table);
+    for problem in &loaded.problems {
+        report(problem);
     }
-    let source = match sample_node(host) {
-        Some(node) => node,
-        None => add_sample(host, preferences)?,
-    };
-    let chart = match chart {
-        Some(chart) => chart,
-        None => new_chart()?,
-    };
-    Ok((source, chart))
-}
-
-/// The first node of the sample source in the host's graph.
-fn sample_node(host: &Host) -> Option<NodeId> {
-    host.graph()
-        .descriptions()
-        .find(|(_, description)| description.kind == SAMPLE_SOURCE)
-        .map(|(node, _)| node)
-}
-
-/// Adds a node of the sample source with the settings the preferences give it.
-fn add_sample(host: &mut Host, preferences: &Preferences) -> Result<NodeId, Box<dyn Error>> {
-    let schema = host
-        .settings_schemas()
-        .find(|&(id, _)| id == SAMPLE_SOURCE)
-        .map(|(_, schema)| schema.clone())
-        .ok_or_else(|| format!("the bundled plugins have no {SAMPLE_SOURCE}"))?;
-    let settings = preferences.plugin(SAMPLE_SOURCE, &schema);
-    Ok(host.add_node(SAMPLE_SOURCE, settings.encode()?)?)
-}
-
-/// A chart with no symbol or link group yet.
-fn new_chart() -> Result<Chart, Box<dyn Error>> {
-    Ok(Chart {
-        // The view shows every bar until the user moves it, so this range isn't drawn.
-        viewport: Viewport::new(Timestamp(0), Timestamp(1))?,
-        panes: PaneLayout::default(),
-        link: None,
-        symbol: None,
-    })
+    let missing = loaded.missing(&table);
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "the app needs {} from {}. Build the plugins with scripts/build-plugins.sh",
+        missing.join(", "),
+        folder.display()
+    ))
 }
 
 /// The line of `source`'s closes, in the theme's line colour and width.

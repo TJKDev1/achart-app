@@ -30,8 +30,12 @@ budget. Run it again after you change a plugin.
 
 The app keeps your preferences (`preferences.toml`) and workspace in a data folder:
 `%APPDATA%\AChart` on Windows, `~/Library/Application Support/AChart` on macOS, and
-`$XDG_DATA_HOME/achart` (or `~/.local/share/achart`) on Linux. It opens the workspace on start
-and saves it when you close the window. Delete the folder to start again.
+`$XDG_DATA_HOME/achart` (or `~/.local/share/achart`) on Linux. It opens the workspace in
+`workspaces/default` on start, saves it every five minutes if it changed, and saves it when you
+close the window. If the workspace file can't be opened, the app renames it to
+`workspace.json.damaged` and starts a new one. To start over yourself, delete
+`workspaces/default/workspace.json`; deleting the whole folder also deletes what the plugins
+stored in it.
 
 The checks CI runs are in `.github/workflows/ci.yml`. `lefthook install` sets up the same git
 hooks as the engine: formatting, the prose check and the commit message check on commit, and
@@ -41,7 +45,9 @@ clippy, the wasm32 clippy, the tests and `cargo deny` on push.
 
 Each first-party plugin is a crate in `plugins/<id>/`, licensed MIT OR Apache-2.0
 ([plugins/LICENSE-MIT](plugins/LICENSE-MIT), [plugins/LICENSE-APACHE](plugins/LICENSE-APACHE)),
-so you can copy one to start your own. `plugins/src.sample` is a source of made-up bars whose
+so you can copy one to start your own. A bundled plugin also needs an entry in the table in
+`crates/achart/src/bundled.rs`, which lists the permissions the app grants it: the app skips a
+module whose id isn't there. `plugins/src.sample` is a source of made-up bars whose
 every number comes from its settings. Its tests run its wasm build through the engine's test
 harness, beside its native node.
 
@@ -70,7 +76,10 @@ achart-sdk = { path = "../achartengine/crates/achart-sdk" }
 achart-view = { path = "../achartengine/crates/achart-view" }
 ```
 
-The patch changes `Cargo.lock`, so leave that change out of your commits.
+The patch changes `Cargo.lock`, so leave that change out of your commits. The git hooks,
+`scripts/build-plugins.sh` and `scripts/wasm-clippy.sh` run cargo without `--locked`, so they
+work with the patch. CI passes `--locked`, and fails if the committed `Cargo.lock` doesn't match
+`Cargo.toml`.
 
 ## License
 

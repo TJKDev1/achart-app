@@ -23,3 +23,7 @@ achart-draw.workspace = true
 achart-host.workspace = true
 # The chart a window lays out (engine ADR 0058).
 achart-view.workspace = true
+
+[dev-dependencies]
+# Builds the sample source for wasm32, for the tests that load it into a host.
+achart-host-wasmtime = { workspace = true, features = ["testing"] }

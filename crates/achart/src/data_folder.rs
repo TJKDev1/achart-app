@@ -33,24 +33,24 @@ impl System {
 /// - Windows: `%APPDATA%\AChart`
 /// - macOS: `~/Library/Application Support/AChart`
 /// - Linux and the BSDs: `$XDG_DATA_HOME/achart`, or `~/.local/share/achart` when
-///   `XDG_DATA_HOME` is unset or not an absolute path, as the XDG rules ask.
+///   `XDG_DATA_HOME` is unset.
 ///
-/// A variable set to an empty value counts as unset. `None` if the variables the system needs
-/// are missing.
+/// A variable that is empty or not an absolute path counts as unset, as the XDG rules ask of
+/// `XDG_DATA_HOME`, so a relative value can't put the data under whatever folder the app
+/// started in. `None` if the variables the system needs are missing.
 pub(crate) fn data_folder(
     system: System,
     var: impl Fn(&str) -> Option<OsString>,
 ) -> Option<PathBuf> {
     let folder = |name: &str| {
         var(name)
-            .filter(|value| !value.is_empty())
             .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
     };
     match system {
         System::Windows => folder("APPDATA").map(|app_data| app_data.join("AChart")),
         System::MacOs => folder("HOME").map(|home| home.join("Library/Application Support/AChart")),
         System::Xdg => folder("XDG_DATA_HOME")
-            .filter(|data| data.is_absolute())
             .or_else(|| folder("HOME").map(|home| home.join(".local/share")))
             .map(|data| data.join("achart")),
     }

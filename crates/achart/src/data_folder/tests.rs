@@ -12,7 +12,8 @@ fn folder(system: System, vars: &[(&str, &str)]) -> Option<PathBuf> {
     })
 }
 
-/// An absolute path on the system the tests run on, so `is_absolute` sees what the app would.
+/// `path` made absolute on the system the tests run on, so `is_absolute` sees what the app
+/// would: Windows needs a drive.
 fn absolute(path: &str) -> String {
     if cfg!(windows) {
         format!("C:{path}")
@@ -23,15 +24,17 @@ fn absolute(path: &str) -> String {
 
 #[test]
 fn windows_keeps_it_in_app_data() {
-    let app_data = r"C:\Users\ada\AppData\Roaming";
+    let app_data = absolute("/Users/ada/AppData/Roaming");
+    let home = absolute("/home/ada");
     let cases = [
         (
             "APPDATA set",
-            vec![("APPDATA", app_data)],
-            Some(PathBuf::from(app_data).join("AChart")),
+            vec![("APPDATA", app_data.as_str())],
+            Some(PathBuf::from(&app_data).join("AChart")),
         ),
         ("APPDATA empty", vec![("APPDATA", "")], None),
-        ("APPDATA missing", vec![("HOME", "/home/ada")], None),
+        ("APPDATA relative", vec![("APPDATA", "Roaming")], None),
+        ("APPDATA missing", vec![("HOME", home.as_str())], None),
     ];
     for (case, vars, expected) in cases {
         assert_eq!(folder(System::Windows, &vars), expected, "{case}");
@@ -40,15 +43,19 @@ fn windows_keeps_it_in_app_data() {
 
 #[test]
 fn macos_keeps_it_in_application_support() {
+    let home = absolute("/Users/ada");
+    let elsewhere = absolute("/elsewhere");
     let cases = [
         (
             "HOME set",
-            vec![("HOME", "/Users/ada"), ("XDG_DATA_HOME", "/elsewhere")],
-            Some(PathBuf::from(
-                "/Users/ada/Library/Application Support/AChart",
-            )),
+            vec![
+                ("HOME", home.as_str()),
+                ("XDG_DATA_HOME", elsewhere.as_str()),
+            ],
+            Some(PathBuf::from(&home).join("Library/Application Support/AChart")),
         ),
         ("HOME empty", vec![("HOME", "")], None),
+        ("HOME relative", vec![("HOME", "ada")], None),
         ("HOME missing", vec![], None),
     ];
     for (case, vars, expected) in cases {
@@ -59,27 +66,30 @@ fn macos_keeps_it_in_application_support() {
 #[test]
 fn xdg_systems_prefer_xdg_data_home_when_it_is_absolute() {
     let data = absolute("/data");
+    let home = absolute("/home/ada");
+    let in_home = Some(PathBuf::from(&home).join(".local/share/achart"));
     let cases = [
         (
             "XDG_DATA_HOME absolute",
-            vec![("XDG_DATA_HOME", data.as_str()), ("HOME", "/home/ada")],
+            vec![("XDG_DATA_HOME", data.as_str()), ("HOME", home.as_str())],
             Some(PathBuf::from(&data).join("achart")),
         ),
         (
             "XDG_DATA_HOME relative",
-            vec![("XDG_DATA_HOME", "data"), ("HOME", "/home/ada")],
-            Some(PathBuf::from("/home/ada/.local/share/achart")),
+            vec![("XDG_DATA_HOME", "data"), ("HOME", home.as_str())],
+            in_home.clone(),
         ),
         (
             "XDG_DATA_HOME empty",
-            vec![("XDG_DATA_HOME", ""), ("HOME", "/home/ada")],
-            Some(PathBuf::from("/home/ada/.local/share/achart")),
+            vec![("XDG_DATA_HOME", ""), ("HOME", home.as_str())],
+            in_home.clone(),
         ),
         (
             "XDG_DATA_HOME missing",
-            vec![("HOME", "/home/ada")],
-            Some(PathBuf::from("/home/ada/.local/share/achart")),
+            vec![("HOME", home.as_str())],
+            in_home,
         ),
+        ("HOME relative", vec![("HOME", "ada")], None),
         ("nothing set", vec![], None),
     ];
     for (case, vars, expected) in cases {
