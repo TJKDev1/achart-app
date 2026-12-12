@@ -108,9 +108,9 @@ jobs:
           target: wasm32-unknown-unknown
           components: clippy
       # The SDK's exports exist only on wasm32, so the native clippy job never sees them.
-      - run: bash scripts/wasm-clippy.sh
+      - run: bash scripts/wasm-clippy.sh --locked
       # Builds the modules the app bundles, and checks each against the size budget.
-      - run: bash scripts/build-plugins.sh
+      - run: bash scripts/build-plugins.sh --locked
 
   docs:
     strategy:

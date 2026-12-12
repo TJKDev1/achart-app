@@ -9,7 +9,10 @@
 # code size creeping in while it's still easy to take out. When a change grows a plugin for a good
 # reason, raise the budget in the same commit and say why in the message.
 #
-# Usage: scripts/build-plugins.sh   (needs cargo and gzip)
+# Arguments go on to cargo, such as `--locked`, which CI passes. Leave it out with the README's
+# local [patch], which changes Cargo.lock.
+#
+# Usage: scripts/build-plugins.sh [cargo argument...]   (needs cargo and gzip)
 set -euo pipefail
 
 # About 10% above src.sample, which was 64,963 bytes when the budget was set.
@@ -26,7 +29,7 @@ done
 
 args=()
 for package in "${packages[@]}"; do args+=(-p "$package"); done
-cargo build --locked --release --target wasm32-unknown-unknown "${args[@]}"
+cargo build --release --target wasm32-unknown-unknown "${args[@]}" "$@"
 
 over=0
 mkdir -p "$target/debug/plugins" "$target/release/plugins"
