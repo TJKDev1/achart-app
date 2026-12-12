@@ -18,13 +18,13 @@ authors = ["AChart contributors"]
 # The engine, pinned to a commit on its `main`. To build against a local checkout instead, see
 # "Working on the app and the engine together" in the README.
 [workspace.dependencies]
-achart-core = { git = "https://github.com/TJKDev1/achartengine", rev = "37e30d2459be4c684f9c6244df6c2f9176f0da32" }
-achart-desktop = { git = "https://github.com/TJKDev1/achartengine", rev = "37e30d2459be4c684f9c6244df6c2f9176f0da32" }
-achart-draw = { git = "https://github.com/TJKDev1/achartengine", rev = "37e30d2459be4c684f9c6244df6c2f9176f0da32" }
-achart-host = { git = "https://github.com/TJKDev1/achartengine", rev = "37e30d2459be4c684f9c6244df6c2f9176f0da32" }
-achart-host-wasmtime = { git = "https://github.com/TJKDev1/achartengine", rev = "37e30d2459be4c684f9c6244df6c2f9176f0da32" }
-achart-sdk = { git = "https://github.com/TJKDev1/achartengine", rev = "37e30d2459be4c684f9c6244df6c2f9176f0da32" }
-achart-view = { git = "https://github.com/TJKDev1/achartengine", rev = "37e30d2459be4c684f9c6244df6c2f9176f0da32" }
+achart-core = { git = "https://github.com/TJKDev1/achartengine", rev = "4784170b3bc84264d3a3cdd7f3a7af42798123f6" }
+achart-desktop = { git = "https://github.com/TJKDev1/achartengine", rev = "4784170b3bc84264d3a3cdd7f3a7af42798123f6" }
+achart-draw = { git = "https://github.com/TJKDev1/achartengine", rev = "4784170b3bc84264d3a3cdd7f3a7af42798123f6" }
+achart-host = { git = "https://github.com/TJKDev1/achartengine", rev = "4784170b3bc84264d3a3cdd7f3a7af42798123f6" }
+achart-host-wasmtime = { git = "https://github.com/TJKDev1/achartengine", rev = "4784170b3bc84264d3a3cdd7f3a7af42798123f6" }
+achart-sdk = { git = "https://github.com/TJKDev1/achartengine", rev = "4784170b3bc84264d3a3cdd7f3a7af42798123f6" }
+achart-view = { git = "https://github.com/TJKDev1/achartengine", rev = "4784170b3bc84264d3a3cdd7f3a7af42798123f6" }
 
 # The engine's lints, so code reads the same in both repos. CI runs clippy with `-D warnings`, so
 # every `warn` below fails CI. To silence a lint locally, use `#[expect(lint, reason = "...")]`,
@@ -115,3 +115,37 @@ excessive_nesting = "deny"
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# Tests that run plugins spend most of their time in Cranelift compiling the plugins' debug
+# builds, and an unoptimized Cranelift is about ten times slower. Optimizing wasmtime and its
+# compiler took the engine's achart-desktop tests from 72-132 s to 12 s (its #275).
+# Debug assertions stay on, and the plugins' own builds are unchanged.
+[profile.dev.package.cranelift-assembler-x64]
+opt-level = 3
+
+[profile.dev.package.cranelift-bforest]
+opt-level = 3
+
+[profile.dev.package.cranelift-codegen]
+opt-level = 3
+
+[profile.dev.package.cranelift-entity]
+opt-level = 3
+
+[profile.dev.package.cranelift-frontend]
+opt-level = 3
+
+[profile.dev.package.regalloc2]
+opt-level = 3
+
+[profile.dev.package.wasmparser]
+opt-level = 3
+
+[profile.dev.package.wasmtime]
+opt-level = 3
+
+[profile.dev.package.wasmtime-environ]
+opt-level = 3
+
+[profile.dev.package.wasmtime-internal-cranelift]
+opt-level = 3
