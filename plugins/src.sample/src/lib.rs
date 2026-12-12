@@ -44,24 +44,19 @@ fn sample_bars(settings: &Settings) -> Result<SampleBars, String> {
     })
 }
 
-/// The intervals the `interval` setting offers, by value, with their length in nanoseconds.
-const INTERVALS: [(&str, i64); 6] = [
-    ("1m", MINUTE),
-    ("5m", 5 * MINUTE),
-    ("15m", 15 * MINUTE),
-    ("1h", 60 * MINUTE),
-    ("4h", 240 * MINUTE),
-    ("1d", 1_440 * MINUTE),
-];
-
-const MINUTE: i64 = 60_000_000_000;
-
-/// The length of the interval `value` names, or `None` if it names none.
+/// The length of the interval `value` names, in nanoseconds, or `None` unless it is one of
+/// [`INTERVAL_CHOICES`]. A choice's value is its length: a count and a unit, `m`, `h` or `d`, so
+/// adding a choice needs no other change.
 fn interval_nanos(value: &str) -> Option<i64> {
-    INTERVALS
+    const MINUTE: i64 = 60_000_000_000;
+    const UNITS: [(&str, i64); 3] = [("m", MINUTE), ("h", 60 * MINUTE), ("d", 1_440 * MINUTE)];
+    INTERVAL_CHOICES
         .iter()
-        .find(|&&(name, _)| name == value)
-        .map(|&(_, nanos)| nanos)
+        .find(|choice| choice.value == value)?;
+    UNITS.iter().find_map(|&(suffix, unit)| {
+        let count: i64 = value.strip_suffix(suffix)?.parse().ok()?;
+        count.checked_mul(unit).filter(|&nanos| nanos > 0)
+    })
 }
 
 /// The plugin's settings (engine ADR 0040). Their names are what [`sample_bars()`] reads, and the
@@ -87,7 +82,7 @@ const SETTINGS: SettingsSchema = SettingsSchema {
     ],
 };
 
-/// The options of the `interval` setting. Their values are those in [`INTERVALS`].
+/// The options of the `interval` setting. [`interval_nanos`] reads each value as a length.
 const INTERVAL_CHOICES: &[Choice] = &[
     Choice {
         value: "1m",

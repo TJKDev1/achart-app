@@ -2,7 +2,7 @@ use achart_host_wasmtime::testing::{compare, plugin_node, read_settings_schema};
 use achart_sdk::Settings;
 use achart_sdk::settings_schema::FieldKind;
 
-use crate::{INTERVAL_CHOICES, INTERVALS, SETTINGS, interval_nanos, sample_bars};
+use crate::{INTERVAL_CHOICES, SETTINGS, interval_nanos, sample_bars};
 
 /// Fuel for each request: enough for the most history the schema allows.
 const FUEL: u64 = 100_000_000;
@@ -67,15 +67,24 @@ fn every_interval_choice_has_a_length() {
         panic!("the interval is a choice");
     };
     assert_eq!(options, INTERVAL_CHOICES, "the schema offers the choices");
-    assert_eq!(options.len(), INTERVALS.len(), "one length per choice");
     for choice in options {
         assert!(
-            interval_nanos(choice.value).is_some_and(|nanos| nanos > 0),
+            interval_nanos(choice.value).is_some(),
             "{} has a length",
             choice.value
         );
     }
-    assert_eq!(interval_nanos("2m"), None, "an unknown interval has none");
+    let minute = 60_000_000_000;
+    let cases = [
+        ("1m", Some(minute)),
+        ("15m", Some(15 * minute)),
+        ("4h", Some(240 * minute)),
+        ("1d", Some(1_440 * minute)),
+        ("2m", None),
+    ];
+    for (value, expected) in cases {
+        assert_eq!(interval_nanos(value), expected, "{value}");
+    }
 }
 
 #[test]

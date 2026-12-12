@@ -101,10 +101,11 @@ impl SampleBars {
             .and_then(|bars| bars.checked_mul(self.interval))
             .and_then(|span| last.0.checked_sub(span))
             .ok_or_else(|| error("the first bar would be earlier than a timestamp reaches"))?;
-        for bar in 0..self.history {
-            // `bar * interval` is at most the span checked above.
-            let offset = i64::try_from(bar).unwrap_or(i64::MAX) * self.interval;
-            self.push_bar(Timestamp(first + offset), rng)?;
+        let mut time = Timestamp(first);
+        for _ in 0..self.history {
+            self.push_bar(time, rng)?;
+            // The last bar's time was checked above, so only a step past it can overflow.
+            time = Timestamp(time.0.saturating_add(self.interval));
         }
         Ok(())
     }
