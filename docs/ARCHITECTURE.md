@@ -241,8 +241,17 @@ each PNG with Python's standard library, and writes raw 8-bit RGBA: `assets/bran
 from `mark.svg`, and `icon-32.rgba` from `mark-24.svg`, the mark drawn for small sizes. The
 engine's `WindowOptions` takes one icon, so the binary includes the 64-pixel one with
 `include_bytes!` and the system scales it; the 32-pixel one waits for an engine that takes
-several sizes. Run the script again after the mark changes, and commit the new files. The icon
-of the `.exe` itself needs a resource compiler, which means a dependency, so it waits (#22).
+several sizes.
+
+The same script writes `assets/brand/achart.ico`, the icon of the `.exe` itself, which Explorer,
+the Start menu and shortcuts show. It holds the tile at 16, 24, 32, 48, 64 and 256 pixels, each
+drawn from the mark made for its size (DESIGN-SYSTEM §6) and stored as a PNG. On Windows,
+`crates/achart/build.rs` embeds it with `winresource`
+([ADR 0005](adr/0005-winresource-for-the-exe-icon.md)), along with version info: the product
+name and file description "AChart", and the version from Cargo.toml. The build fails if the
+resource compiler does. On other systems the build script does nothing.
+
+Run the script again after the mark changes, and commit the new files.
 
 ## 12. Checks
 

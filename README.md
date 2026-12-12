@@ -40,8 +40,10 @@ over yourself, delete `workspaces/default/workspace.json`; deleting the whole fo
 deletes what the plugins stored in it.
 
 The window icons are `assets/brand/icon-64.rgba` and `icon-32.rgba`, raw pixels of the brand
-mark on a teal tile. After changing the mark, run `python scripts/rasterise-icon.py`, which needs
-Edge, Chrome or Chromium, and commit the new files.
+mark on a teal tile, and the `.exe` icon is `assets/brand/achart.ico`, which `build.rs` embeds on
+Windows. After changing the mark, run `python scripts/rasterise-icon.py`, which needs Edge,
+Chrome or Chromium, and commit the new files. Building on Windows needs `rc.exe` from the Windows
+SDK, which comes with the Visual Studio C++ build tools that Rust's MSVC toolchain already needs.
 
 The checks CI runs are in `.github/workflows/ci.yml`. `lefthook install` sets up the same git
 hooks as the engine: formatting, the prose check and the commit message check on commit, and
