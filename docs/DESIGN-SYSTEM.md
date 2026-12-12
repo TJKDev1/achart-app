@@ -263,6 +263,10 @@ numerals, so columns line up; that is a rule for every screen, not a token.
 - Text is sentence case. No all-caps words; abbreviations such as TA stay as they are, so the
   mode switch reads "TA" and "Trade".
 - Prices use tabular numerals and line up on the decimal point.
+- Minimal text (decided). Labels are 1 to 3 words. No sentence describes what the UI itself
+  does; a clear label and a live result do that. A toast is a few words plus Undo. Help shows
+  only on hover, on keyboard focus or behind a `?` button. Count the words on each screen and
+  cut what isn't needed.
 - Every theme meets WCAG AA: 4.5:1 for text, 3:1 for chart lines and controls against
   `color.background`. Grid lines and dividers are decoration and may be fainter.
 
@@ -275,6 +279,29 @@ numerals, so columns line up; that is a rule for every screen, not a token.
   A theme names them as `"plugin/<plugin>/<token>"`.
 - Plugins can't draw with the host-only tokens, and the verified tier refuses plugins that use the
   brand teal or the logo.
+
+### Definition of done
+
+A first-party plugin is done when it meets the customization principles of VISION §4. Review
+each item before merging the plugin, and again when it changes:
+
+- [ ] Every visual property is a token: a role it reads, or a token it declares with a default
+  that names a role (TJKDev1/achartengine#256).
+- [ ] Every behaviour a user might want to change is a setting in its schema, with the UX
+  information the settings UI needs: a short label, a unit on numbers, a range, its importance,
+  its group and what it depends on.
+- [ ] Every setting can be overridden at each scope the layered settings offer: your defaults,
+  the workspace, one chart, one symbol or timeframe.
+- [ ] Its presets are files in the share format, and built-in presets hold inputs only, never
+  colours.
+- [ ] The settings UI can show which layer set each value, with a reset for each.
+- [ ] Every action is a command in the command palette, with a keybinding the user can change.
+- [ ] A user's presets and settings survive the plugin's updates: its schema carries a version
+  and a migration, or a deliberate break that keeps what fits.
+- [ ] Everything the user set can be exported and imported.
+- [ ] Its settings pass a review against the settings UX rules (#15) and the minimal-text rule
+  (§4).
+- [ ] It looks right under every bundled theme and Red up (§8).
 
 ## 6. Brand
 

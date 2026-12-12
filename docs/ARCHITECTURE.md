@@ -1,0 +1,188 @@
+# AChart architecture
+
+How the app is put together today, at the A0 skeleton. [VISION.md](VISION.md) describes where
+it is going, and [adr/](adr/README.md) records why the app's own decisions went the way they
+did. When a change makes a section here wrong, fix the section in the same pull request.
+
+## 1. The parts
+
+```
+achart-app
+├── crates/achart       the host: the `achart` binary, GPL-3.0
+└── plugins/<id>        first-party plugins, one crate each, MIT OR Apache-2.0
+```
+
+The host is small on purpose. It finds the data folder, loads the bundled plugins, opens the
+workspace, opens a window and saves. Everything a user sees inside the window is meant to come
+from plugins written against the engine's public plugin API, the same API anyone can use
+(VISION §3). Today that is one plugin, `src.sample`, and the chart in the window is drawn by the
+engine's `ChartView` until the shell and series plugins exist (#18, #19).
+
+Code goes in the engine when a second app on the engine would otherwise write it again; code
+that decides how AChart looks or which markets it trades on stays here (engine ADR 0023). When
+neither test settles it, the code starts here and moves once a second app needs it.
+
+## 2. The engine boundary
+
+The app uses only the engine's public API, through these crates:
+
+| Crate | What the app takes from it |
+|---|---|
+| `achart-desktop` | The window and event loop (`run_windows`, `MultiWindowApp`), the wasmtime host, workspaces, file storage for plugins, preferences |
+| `achart-host` | Plugin manifests, permissions and settings schemas |
+| `achart-core` | Node ids, timestamps and the saved graph |
+| `achart-draw` | Draw commands, theme tokens and input events |
+| `achart-view` | The chart layout a window shows and saves (engine ADR 0058) |
+| `achart-sdk` | Used by plugins only, to export a node to the host |
+| `achart-host-wasmtime` | Used by tests only, to build a plugin for wasm32 and run it |
+
+`Cargo.toml` pins every engine crate to one commit of the engine's `main`. Moving to a newer
+engine is a pull request that changes the pin. The README explains how to build against a local
+engine checkout instead.
+
+When the app needs something the engine lacks, it goes into the engine first. The app doesn't
+copy engine code or reach into its private modules.
+
+## 3. Start-up
+
+`main` in `crates/achart/src/main.rs` runs these steps in order:
+
+1. Find the data folder (§4) and read `preferences.toml` from it.
+2. Create a `Host` with a fixed random seed and plugin storage in the workspace folder, each
+   plugin limited to 1 MiB.
+3. Load the bundled plugins (§5).
+4. Open the workspace, or start a new one (§6).
+5. Open one window with a chart of the sample source's closes.
+6. Hand the host and the app to `run_windows`, which steps the graph every 250 ms and draws.
+
+The window uses one of the engine's built-in themes (light, dark or colour-blind), picked by
+the app's `theme` setting in `preferences.toml`, until AChart's own themes arrive (#7).
+
+Problems the app can carry on after, such as a damaged preferences line or a module that won't
+load, are written to stderr. There is no status bar or log screen yet. A problem it can't carry
+on after, such as a missing required plugin, ends the app with an error.
+
+## 4. The data folder
+
+| System | Folder |
+|---|---|
+| Windows | `%APPDATA%\AChart` |
+| macOS | `~/Library/Application Support/AChart` |
+| Linux and the BSDs | `$XDG_DATA_HOME/achart`, or `~/.local/share/achart` |
+
+`data_folder.rs` works this out from environment variables with the standard library. An empty
+or relative value counts as unset, so a stray value can't put the data under whatever folder
+the app started in. If the variable a system needs is missing, the app stops with an error.
+The rules live in the app until a second app on the engine needs them ([ADR 0002](adr/0002-no-new-dependencies-in-a0.md)).
+
+Inside it:
+
+```
+<data folder>
+├── preferences.toml          the app's settings and each plugin's
+└── workspaces
+    └── default
+        ├── workspace.json    the graph and the window's chart layout
+        └── plugins/<id>/     what each plugin stored
+```
+
+There is one workspace, `default`, until the app can open others (#20).
+
+## 5. Bundled plugins
+
+`scripts/build-plugins.sh` puts each first-party plugin's module in a `plugins` folder beside
+the `achart` binary, named `<id>.wasm`. An installer will put them in the same place (#4).
+
+Anyone who can write to that folder can drop a module into it, so being in the folder doesn't
+make a plugin trusted. `bundled::table()` lists the plugins the app ships, and for each one the
+permissions the app grants it and whether the app can start without it. A module loads with the
+permissions its manifest asks for that the table also lists, compared whole: a grant of the
+network to one host doesn't cover a request for two. A swapped module that asks for more gets
+no more, and a module whose id isn't in the table doesn't load at all
+([ADR 0003](adr/0003-bundled-plugin-grants.md)).
+
+The app loads the modules in byte order of their file names, so the order is the same on every
+run. A module that can't be read, has no valid manifest, isn't in the table or fails to load is
+skipped and reported, and the rest still load. If a required plugin is missing afterwards, the
+app stops and says to run `scripts/build-plugins.sh`.
+
+| Id | Grants | Required |
+|---|---|---|
+| `src.sample` | none | yes |
+
+Plugins the user installs will go through the engine's install folder and the permission prompt
+instead (engine ADR 0059, #21).
+
+## 6. Opening the workspace
+
+`workspace::open` decides what the app runs:
+
+- **A saved workspace.** If `workspace.json` exists and opens, the graph is the saved one. A
+  node whose plugin isn't loaded is left out and reported. The window gets the first chart in
+  the saved layout.
+- **A new workspace.** With no `workspace.json`, the app adds a node of `src.sample` with the
+  settings from `preferences.toml` and a new chart.
+- **A damaged workspace.** If `workspace.json` can't be read or loaded, the app renames it to
+  `workspace.json.damaged`, or `.damaged.1`, `.damaged.2` and so on, so an older damaged file
+  is never overwritten. Then it starts a new workspace and reports where the file went. The
+  plugins' stores stay where they are. If the rename fails too, the app stops rather than
+  overwrite a file it couldn't read.
+
+A saved workspace that has no sample node gets one added, as a new workspace does.
+
+## 7. Saving
+
+`app::Saver` saves the graph and the first window's chart layout into the workspace folder.
+
+**Autosave.** Every five minutes, the app compares the graph and layout with what it last saved
+or opened, and saves if either changed. A crash loses at most five minutes of work. A new
+workspace has never been saved, so its first autosave always writes. A failed autosave is
+reported, and the next one tries again.
+
+**On close.** Closing the window doesn't close it straight away. `MultiWindowApp::close_requested`
+gets no host to save with, so the next step, at most 250 ms later, saves and then closes the
+window. If that save fails, the window stays open and the error is reported; closing it again
+quits without saving. The engine issue for saving when the last window closes is
+TJKDev1/achartengine#276.
+
+## 8. Each step
+
+Before each step the app:
+
+- wakes the sample source, which adds a bar for each interval that started since the last one;
+- drops the step's journal, since nothing reads it yet;
+- autosaves, or saves and closes, as §7 says.
+
+A step that fails doesn't close the app: the chart keeps the last bars it had, and the next step
+tries again. The same failure at every step is reported once, until a step succeeds.
+
+## 9. Plugins and their build
+
+Each first-party plugin is a crate in `plugins/<id>/`, where `<id>` is the plugin's id, such as
+`src.sample`. It is a `cdylib`, depends on `achart-sdk` alone, and is licensed MIT OR
+Apache-2.0, so authors can copy it into a plugin under any licence
+([ADR 0001](adr/0001-plugin-crates-are-permissive.md)).
+
+`scripts/build-plugins.sh` builds every plugin crate for `wasm32-unknown-unknown` in release
+mode, then copies each module beside both the debug and the release binary, so `cargo run` and
+`cargo run --release` find them. It also gzips each module and fails if one is over 72,000
+bytes. Every plugin carries the engine's core, ABI and SDK, so the budget catches size creeping
+in while it's still easy to take out. A change that grows a plugin for a good reason raises the
+budget in the same commit and says why.
+
+`scripts/wasm-clippy.sh` runs clippy on the plugins for wasm32, because the SDK's exports exist
+only there. A plugin's tests run its native node and also build it for wasm32 and run that
+through the engine's test harness, so the module the app loads is tested too.
+
+To add a first-party plugin:
+
+1. Copy `plugins/src.sample` to `plugins/<id>/` and rename the package.
+2. Add a row to `bundled::table()` with only the permissions it needs.
+3. Meet the plugin definition of done (DESIGN-SYSTEM §5).
+
+## 10. Checks
+
+CI runs on every pull request: clippy, tests and docs on Linux, Windows and macOS; formatting,
+`cargo deny`, `cargo shear`, the plugin build with its budget, the wasm32 clippy, spelling and
+the prose check on Linux; and the commit message check on a pull request's commits. `lefthook install` runs
+the same checks as git hooks. Mutation tests and the slowest checks run locally.
