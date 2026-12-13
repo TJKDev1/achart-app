@@ -4,12 +4,13 @@ use std::path::PathBuf;
 
 use achart_core::{NodeId, Timestamp};
 use achart_desktop::{
-    DesktopError, Host, KeyOverrides, Keymap, MultiWindowApp, Owner, PhysicalSize, SavedWindow,
-    WindowKey, Windows, WorkspaceError, chord_from_text,
+    Appearance, DesktopError, Host, KeyOverrides, Keymap, ModeSetting, MultiWindowApp, Owner,
+    PhysicalSize, SavedWindow, ThemeFiles, ThemeOptions, ThemeProblem, ThemeStack, WindowKey,
+    Windows, WorkspaceError, chord_from_text,
 };
 use achart_draw::Command;
 use achart_draw::input::Input;
-use achart_draw::theme::Theme;
+use achart_draw::theme::{Mode, Theme};
 use achart_host::{Commands, Keybinding};
 
 use crate::report;
@@ -28,7 +29,19 @@ pub(crate) struct AChart {
     /// The node of the source the charts show, which makes new bars when it's woken.
     pub(crate) source: NodeId,
     pub(crate) windows: Windows,
+    /// The theme, overlays and mode the user picked, which [`theme`](Self::theme) is built from.
+    pub(crate) appearance: Appearance,
+    /// Where the theme files are: `themes` and `theme.toml` beside the preferences, and the
+    /// workspace's `theme.toml`.
+    pub(crate) theme_files: ThemeFiles,
+    /// The mode the system shows, which [`theme`](Self::theme) follows if the user picked
+    /// `system`.
+    pub(crate) system_mode: Mode,
+    /// The theme every window draws with, under its own layer and its charts'.
     pub(crate) theme: Theme,
+    /// The theme files the last build of [`theme`](Self::theme) left out, which the app
+    /// reported.
+    pub(crate) theme_problems: Vec<ThemeProblem>,
     pub(crate) saver: Saver,
     /// Whether the save when the user closed the last window failed, and nothing was saved or
     /// closed since. The window stayed open, and closing it again quits without saving.
@@ -41,6 +54,35 @@ pub(crate) struct AChart {
     /// The user's changes to the keybindings, which the keymap is built again with when a
     /// plugin is installed.
     pub(crate) key_changes: KeyOverrides,
+}
+
+/// The theme for `appearance` from the theme files in `files`, where the system shows
+/// `system_mode`, with which `windows` draw their own layers from now on.
+///
+/// Until the app has a settings screen (#16), it reports the theme files it left out, unless
+/// they're the ones in `reported`, which it sets to them. A build after the system's mode
+/// changed reads the same files, so it reports nothing again.
+pub(crate) fn build_theme(
+    appearance: &Appearance,
+    files: &ThemeFiles,
+    system_mode: Mode,
+    windows: &mut Windows,
+    reported: &mut Vec<ThemeProblem>,
+) -> Theme {
+    let options = ThemeOptions {
+        system_mode,
+        ..ThemeOptions::default()
+    };
+    let stack = ThemeStack::build(appearance, files, options);
+    if stack.problems() != reported.as_slice() {
+        for problem in stack.problems() {
+            report(&format!("left out of the theme: {problem}"));
+        }
+        *reported = stack.problems().to_vec();
+    }
+    let theme = stack.theme();
+    windows.set_theme(stack);
+    theme
 }
 
 /// The app's command that opens the plugin manager.
@@ -77,6 +119,18 @@ impl AChart {
     /// and the user's changes.
     pub(crate) fn rebuild_keymap(&mut self, host: &Host) {
         self.keymap = Keymap::new(&commands(), &host.bus().commands(), &self.key_changes);
+    }
+
+    /// Builds the theme again, as the appearance, the theme files and the system's mode give
+    /// it ([`build_theme`]).
+    pub(crate) fn rebuild_theme(&mut self) {
+        self.theme = build_theme(
+            &self.appearance,
+            &self.theme_files,
+            self.system_mode,
+            &mut self.windows,
+            &mut self.theme_problems,
+        );
     }
 
     /// The window a trust screen shows in: the one with the keyboard, or the first while
@@ -223,6 +277,24 @@ impl MultiWindowApp for AChart {
 
     fn theme(&self) -> Option<&Theme> {
         Some(&self.theme)
+    }
+
+    /// The engine also calls this for the first window, whatever the mode, so a mode the app
+    /// already follows changes nothing.
+    fn system_mode_changed(&mut self, mode: Mode) -> bool {
+        if mode == self.system_mode {
+            return false;
+        }
+        self.system_mode = mode;
+        if self.appearance.mode != ModeSetting::System {
+            return false;
+        }
+        self.rebuild_theme();
+        true
+    }
+
+    fn window_theme(&self, window: WindowKey) -> Option<&Theme> {
+        self.windows.theme(window).or(Some(&self.theme))
     }
 
     /// A source that fails shouldn't close the app: the user sees the last bars it made, and

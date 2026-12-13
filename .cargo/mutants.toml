@@ -4,3 +4,10 @@
 # them building, and they count as unviable instead of being tested. Cargo's `build.warnings`
 # must not be `deny` either, which is why CI's mutants job sets it to `warn`.
 cap_lints = true
+
+exclude_re = [
+  # `main` opens the data folder, loads the plugins and runs the event loop, which needs a window
+  # and a GPU that CI doesn't have, so no test can run it. Running the app is the check for it.
+  # The functions it calls are tested.
+  'crates/achart/src/main\.rs:.* replace main -> ',
+]

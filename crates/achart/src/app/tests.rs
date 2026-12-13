@@ -1,16 +1,17 @@
 use std::fs;
 use std::path::Path;
 
+use achart_chart::ChartView;
 use achart_core::Timestamp;
 use achart_desktop::{
-    ChartView, CommandRef, Host, KeyOverrides, Keymap, MultiWindowApp, Owner, PhysicalSize,
-    WORKSPACE_FILE, WindowKey, Windows,
+    Appearance, CommandRef, Host, KeyOverrides, Keymap, ModeSetting, MultiWindowApp, Owner,
+    PhysicalSize, ThemeFiles, WORKSPACE_FILE, WindowKey, Windows,
 };
 use achart_draw::Point;
 use achart_draw::input::{
     Button, Input, Key, KeyEvent, KeyState, Modifiers, PointerAction, PointerEvent,
 };
-use achart_draw::theme::{Palette, Theme};
+use achart_draw::theme::{Mode, Theme};
 
 use super::{AChart, AUTOSAVE_EVERY, Failures, PLUGINS, Saver};
 use crate::test_support::feed_wasm;
@@ -31,7 +32,11 @@ fn app(folder: &Path) -> (AChart, Host) {
     let app = AChart {
         source: started.source,
         windows,
-        theme: Theme::new(Palette::Dark),
+        appearance: Appearance::default(),
+        theme_files: ThemeFiles::beside(preferences.path(), Some(folder)),
+        system_mode: Mode::Dark,
+        theme: Theme::new(Mode::Dark),
+        theme_problems: Vec::new(),
         saver: Saver::unsaved(folder.to_path_buf()),
         close_save_failed: false,
         failures: Failures::default(),
@@ -335,4 +340,53 @@ fn the_key_opens_the_manager_and_a_trust_screen_eats_keys() {
         matches!(app.trust.shown, Some(Shown::Manager(_))),
         "with the prompt closed, the key opens the manager"
     );
+}
+
+#[test]
+fn the_theme_follows_the_systems_mode_by_default() {
+    let folder = empty_folder("system-mode");
+    let (mut app, _host) = app(&folder);
+    assert!(
+        !app.system_mode_changed(Mode::Dark),
+        "the mode it already follows changes nothing"
+    );
+    for mode in [Mode::Light, Mode::Dark] {
+        assert!(app.system_mode_changed(mode), "the windows draw again");
+        assert_eq!(app.theme.mode(), mode, "the theme in the system's mode");
+        let window = app.windows.keys()[0];
+        assert_eq!(
+            app.window_theme(window).map(Theme::mode),
+            Some(mode),
+            "and each window's"
+        );
+    }
+}
+
+#[test]
+fn a_light_or_dark_setting_ignores_the_systems_mode() {
+    let folder = empty_folder("fixed-mode");
+    let (mut app, _host) = app(&folder);
+    for (setting, mode) in [
+        (ModeSetting::Light, Mode::Light),
+        (ModeSetting::Dark, Mode::Dark),
+    ] {
+        app.appearance.mode = setting;
+        app.rebuild_theme();
+        for system in [Mode::Light, Mode::Dark] {
+            assert!(!app.system_mode_changed(system), "nothing to draw again");
+            assert_eq!(app.theme.mode(), mode, "the mode the user picked");
+        }
+    }
+}
+
+#[test]
+fn a_theme_file_left_out_is_kept_as_reported() {
+    let folder = empty_folder("missing-theme");
+    let (mut app, _host) = app(&folder);
+    app.appearance.theme = "missing".into();
+    app.rebuild_theme();
+    assert_eq!(app.theme_problems.len(), 1, "the missing theme");
+    app.appearance.theme = Appearance::default().theme;
+    app.rebuild_theme();
+    assert!(app.theme_problems.is_empty(), "no file left out");
 }
