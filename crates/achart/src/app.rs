@@ -29,7 +29,7 @@ pub(crate) const AUTOSAVE_EVERY: i64 = 5 * 60 * 1_000_000_000;
 /// The app while it runs: the source it wakes, its windows, and the workspace it saves to.
 #[derive(Debug)]
 pub(crate) struct AChart {
-    /// The node of the source the charts show, which makes new bars when it's woken.
+    /// The node of the sample source, which the charts show until an entry opens on them.
     pub(crate) source: NodeId,
     pub(crate) windows: Windows,
     /// The theme, overlays and mode the user picked, which [`theme`](Self::theme) is built from.
@@ -229,12 +229,16 @@ impl AChart {
 
 impl MultiWindowApp for AChart {
     fn before_step(&mut self, host: &mut Host, now: Timestamp) -> Result<(), DesktopError> {
-        host.graph_mut().wake(self.source);
-        if let Some(picker) = &mut self.picker {
-            picker.step(host, now);
-        }
         // The app keeps no journal yet, so it drops each step's to keep memory flat.
         drop(host.take_journal());
+        // Every source, the sample and those entries opened, decides at each step whether it
+        // has something to do, such as a bar to add or a reconnect whose wait is over.
+        for source in charts::sources(host.graph()) {
+            host.graph_mut().wake(source);
+        }
+        if let Some(picker) = &mut self.picker {
+            picker.step(host, &self.preferences, now);
+        }
         match self.saver.autosave(host, &self.windows, now) {
             // The work is saved, so the next close saves again rather than quit without it.
             Ok(true) => self.close_save_failed = false,
@@ -311,7 +315,8 @@ impl MultiWindowApp for AChart {
 
     fn delivered(&mut self, _: &mut Host) -> Result<bool, DesktopError> {
         self.failures.delivered();
-        // The chart has no symbol yet, so no source follows one.
+        // Linked charts take a symbol in their layouts only; loading it in their own sources
+        // is #27.
         let (changed, _symbols) = self.windows.receive();
         let picked = self.picker.as_mut().is_some_and(Picker::take_changed);
         Ok(changed || picked)

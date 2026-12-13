@@ -75,9 +75,16 @@ impl Setup {
         self.step_after(SECOND / 4);
     }
 
+    /// Steps twice: the first step after a key holds the query back, and the next sends it.
+    fn settle(&mut self) {
+        self.step();
+        self.step();
+    }
+
     fn step_after(&mut self, nanos: i64) {
         self.now += nanos;
-        self.picker.step(&mut self.host, Timestamp(self.now));
+        self.picker
+            .step(&mut self.host, &self.preferences, Timestamp(self.now));
     }
 
     fn input(&mut self, input: &Input) -> Response {
@@ -218,20 +225,21 @@ fn the_highlight_stays_in_the_list_and_in_view() {
 }
 
 #[test]
-fn typing_searches_at_the_next_step() {
+fn typing_searches_once_a_step_passes_without_a_key() {
     let mut setup = setup("picker-search");
     setup.step();
-    setup.type_text("sym11");
-    assert_eq!(
-        setup.status(),
-        Some("Loading"),
-        "one query for the burst of keys"
-    );
+    setup.type_text("sym1");
+    setup.step();
+    assert_eq!(setup.titles().len(), 50, "held back while the user types");
+    setup.type_text("1");
+    setup.step();
+    assert_eq!(setup.titles().len(), 50, "still typing");
+    assert_eq!(setup.status(), Some("Loading"));
     setup.step();
     let expected: Vec<String> = (110..120).map(|n| format!("SYM{n}")).collect();
     assert_eq!(setup.titles(), expected);
     setup.key(NamedKey::Backspace);
-    setup.step();
+    setup.settle();
     assert_eq!(setup.titles().len(), 20, "SYM100 to SYM119");
     for _ in 0..4 {
         setup.key(NamedKey::Backspace);
@@ -242,7 +250,7 @@ fn typing_searches_at_the_next_step() {
         "nothing to delete"
     );
     setup.type_text("zzz");
-    setup.step();
+    setup.settle();
     assert_eq!(setup.status(), Some("No matches"));
 }
 
@@ -282,7 +290,7 @@ fn a_page_not_answered_in_ten_seconds_is_unavailable() {
     let mut setup = setup("picker-timeout");
     setup.step();
     setup.type_text("silent");
-    setup.step();
+    setup.settle();
     assert_eq!(setup.status(), Some("Loading"));
     setup.step_after(TIMEOUT - 1);
     assert_eq!(setup.status(), Some("Loading"), "not yet");
@@ -302,7 +310,7 @@ fn a_page_not_answered_in_ten_seconds_is_unavailable() {
 fn a_sources_problem_shows_with_its_message() {
     let mut setup = setup("picker-problems");
     setup.type_text("denied");
-    setup.step();
+    setup.settle();
     assert_eq!(
         setup.picker.view().status,
         Some(Shown {
@@ -314,7 +322,7 @@ fn a_sources_problem_shows_with_its_message() {
         setup.key(NamedKey::Backspace);
     }
     setup.type_text("down");
-    setup.step();
+    setup.settle();
     assert_eq!(setup.status(), Some("Unavailable"));
 }
 
@@ -322,7 +330,7 @@ fn a_sources_problem_shows_with_its_message() {
 fn an_entry_whose_values_fail_the_schema_cant_be_opened() {
     let mut setup = setup("picker-invalid");
     setup.type_text("bad");
-    setup.step();
+    setup.settle();
     assert!(setup.picker.view().rows.first().unwrap().invalid);
     assert_eq!(setup.key(NamedKey::Enter), Response::Redraw(true));
     assert_eq!(setup.status(), Some("Invalid entry"));
@@ -374,7 +382,7 @@ fn tab_moves_between_sources_and_starts_their_catalogs() {
     assert_eq!(setup.key(NamedKey::Tab), Response::Redraw(true));
     assert_eq!(setup.picker.view().source, 0, "round to the first");
     assert!(setup.titles().is_empty(), "its own list");
-    setup.step();
+    setup.settle();
     assert_eq!(setup.titles().len(), 10, "the same query");
     assert_eq!(setup.opened().plugin, CATALOG_ID);
     assert_eq!(
@@ -422,7 +430,7 @@ fn a_catalog_that_doesnt_start_says_so() {
 fn a_catalog_that_stops_fails_its_page() {
     let mut setup = setup("picker-stopped");
     setup.type_text("silent");
-    setup.step();
+    setup.settle();
     assert_eq!(setup.status(), Some("Loading"));
     setup.host.close_catalogs();
     setup.step();
@@ -435,7 +443,7 @@ fn no_sources_says_so() {
     let mut host = crate::test_support::host_with_sample(&folder);
     let preferences = Preferences::empty(folder.join("preferences.toml"));
     let mut picker = Picker::open(&mut host, &preferences, WindowKey(0), ChartId(1), None);
-    picker.step(&mut host, Timestamp(1));
+    picker.step(&mut host, &preferences, Timestamp(1));
     assert_eq!(
         picker.view().status.map(|status| status.label),
         Some("No sources")
@@ -560,4 +568,24 @@ fn a_click_on_the_open_tab_keeps_its_list() {
     setup.input(&click);
     assert_eq!(setup.titles().len(), 50, "nothing asked again");
     assert_eq!(setup.status(), None);
+}
+
+#[test]
+fn a_catalog_that_traps_starts_again_when_the_user_tries_again() {
+    let mut setup = setup("picker-trap");
+    setup.step();
+    setup.type_text("trap");
+    setup.settle();
+    assert_eq!(setup.status(), Some("Failed"));
+    assert_eq!(setup.host.open_catalogs().count(), 0, "the host closed it");
+    setup.picker.query = "sym00".into();
+    assert_eq!(setup.key(NamedKey::Enter), Response::Redraw(true));
+    assert_eq!(setup.status(), Some("Loading"));
+    setup.step();
+    assert_eq!(setup.host.open_catalogs().collect::<Vec<_>>(), [CATALOG_ID]);
+    assert_eq!(
+        setup.titles().len(),
+        10,
+        "a page from the catalog started again"
+    );
 }

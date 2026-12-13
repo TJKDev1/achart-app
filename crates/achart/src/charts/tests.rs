@@ -271,3 +271,26 @@ fn each_error_says_what_went_wrong_in_full() {
     let entry = NotOpened::Entry(EntryError::NoSuchTimeframe(3));
     assert_eq!(entry.to_string(), "the entry has no timeframe 3");
 }
+
+#[test]
+fn after_an_undo_the_chart_follows_the_graph_again() {
+    let mut setup = setup("charts-undo-follows");
+    setup.open(&setup.picked(entry("SYM001"), None)).unwrap();
+    let node = setup.shown().unwrap();
+    setup.open(&setup.picked(entry("SYM002"), None)).unwrap();
+    assert_eq!(setup.symbol().as_deref(), Some("SYM002"));
+
+    let _step = setup.host.undo().unwrap();
+    super::refresh_views(setup.host.graph(), &mut setup.windows, setup.sample);
+    assert_eq!(
+        setup.symbol().as_deref(),
+        Some("SYM001"),
+        "the layout's symbol"
+    );
+    assert_eq!(setup.view(), view_of(node), "the same source");
+
+    let _step = setup.host.undo().unwrap();
+    super::refresh_views(setup.host.graph(), &mut setup.windows, setup.sample);
+    assert_eq!(setup.shown(), None);
+    assert_eq!(setup.view(), view_of(setup.sample), "the sample again");
+}

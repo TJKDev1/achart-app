@@ -112,6 +112,9 @@ pub(crate) fn draw(view: &View<'_>, surface: Surface<'_>) -> Drawn {
     let top = top_for(view.top, view.highlight, fit);
     for (offset, (index, row)) in view.rows.iter().enumerate().skip(top).take(fit).enumerate() {
         let y = rows_top + row_height(theme) * as_f32(offset);
+        if offset > 0 {
+            painter.list_rule(y);
+        }
         painter.entry_row(index, row, index == view.highlight, y);
     }
     if let Some(status) = &view.status {
@@ -141,7 +144,7 @@ impl<'t> Painter<'t> {
             drawn: Drawn {
                 commands: vec![
                     fill(panel, ColorToken::Surface2),
-                    outline(panel, ColorToken::Border),
+                    outline(panel, ColorToken::Border, LengthToken::ThinLineWidth),
                 ],
                 hits: vec![(panel, Hit::Panel)],
             },
@@ -161,15 +164,20 @@ impl<'t> Painter<'t> {
     }
 
     /// A tab for each of `sources`, as a segmented control on its track, `selected` chosen.
-    /// The tabs that don't fit the panel's width are left out.
+    /// When they don't all fit the panel's width, the strip starts as far left as it can while
+    /// `selected` still shows, and the tabs past its end are left out.
     fn tabs(&mut self, sources: &[String], selected: usize) {
         let (left, width) = self.inner();
         let top = self.panel.y + self.padding;
         let height = line_height(self.theme) + self.space;
+        let widths: Vec<f32> = sources
+            .iter()
+            .map(|source| text_width(source, self.theme) + 2.0 * self.space)
+            .collect();
         let mut x = left;
         let mut tabs = Vec::new();
-        for (index, source) in sources.iter().enumerate() {
-            let tab_width = text_width(source, self.theme) + 2.0 * self.space;
+        let first = first_tab(&widths, selected, width);
+        for ((index, source), &tab_width) in sources.iter().enumerate().zip(&widths).skip(first) {
             if x + tab_width > left + width {
                 break;
             }
@@ -192,7 +200,11 @@ impl<'t> Painter<'t> {
         for (index, source, rect) in tabs {
             let (color, weight) = if index == selected {
                 self.push(fill(rect, ColorToken::SelectedOption));
-                self.push(outline(rect, ColorToken::SelectedOptionEdge));
+                self.push(outline(
+                    rect,
+                    ColorToken::SelectedOptionEdge,
+                    LengthToken::ThinLineWidth,
+                ));
                 (ColorToken::SelectedOptionText, WeightToken::Selected)
             } else {
                 (ColorToken::TextMuted, WeightToken::Text)
@@ -215,7 +227,8 @@ impl<'t> Painter<'t> {
             height: line + self.space,
         };
         self.push(fill(field, ColorToken::Surface3));
-        self.push(outline(field, ColorToken::Focus));
+        // The field always has the keyboard, so it always has the focus ring.
+        self.push(outline(field, ColorToken::Focus, LengthToken::FocusWidth));
         let origin = Point::new(field.x + self.space, field.y + self.space / 2.0);
         let typed = cut_start(query, field.width - 2.0 * self.space, self.theme);
         let typed_width = text_width(&typed, self.theme);
@@ -232,6 +245,18 @@ impl<'t> Painter<'t> {
             height: line,
         };
         self.push(fill(caret, ColorToken::Text));
+    }
+
+    /// The rule between two rows, at `y`, as the theme draws one between list rows. Most themes
+    /// leave it transparent; Swiss draws it.
+    fn list_rule(&mut self, y: f32) {
+        let (left, width) = self.inner();
+        let rule = rule(
+            Point::new(left, y),
+            Point::new(left + width, y),
+            ColorToken::ListRule,
+        );
+        self.push(rule);
     }
 
     /// The entry `row`, number `index` of the list, in the row whose top is at `y`: its title
@@ -464,14 +489,44 @@ fn fill(rect: Rect, color: ColorToken) -> Command {
     }
 }
 
-fn outline(rect: Rect, color: ColorToken) -> Command {
+/// The first of the tabs `widths` wide to show in `room`: the leftmost from which every tab up
+/// to `selected` fits, or `selected` if not even the tabs before it fit.
+fn first_tab(widths: &[f32], selected: usize, room: f32) -> usize {
+    let Some(&selected_width) = widths.get(selected) else {
+        return 0;
+    };
+    let mut first = selected;
+    let mut used = selected_width;
+    while let Some(&before) = first.checked_sub(1).and_then(|index| widths.get(index)) {
+        if used + before > room {
+            break;
+        }
+        used += before;
+        first -= 1;
+    }
+    first
+}
+
+/// A line from `from` to `to`, `color`, one thin line wide.
+fn rule(from: Point, to: Point, color: ColorToken) -> Command {
+    Command::Polyline {
+        stroke: Stroke {
+            color: Paint::Token(color),
+            width: Length::Token(LengthToken::ThinLineWidth),
+            dash: Dash::SOLID,
+        },
+        points: vec![from, to],
+    }
+}
+
+fn outline(rect: Rect, color: ColorToken, width: LengthToken) -> Command {
     let (left, top) = (rect.x, rect.y);
     let (right, bottom) = (rect.x + rect.width, rect.y + rect.height);
     let start = Point::new(left, top);
     Command::Polyline {
         stroke: Stroke {
             color: Paint::Token(color),
-            width: Length::Token(LengthToken::ThinLineWidth),
+            width: Length::Token(width),
             dash: Dash::SOLID,
         },
         points: vec![

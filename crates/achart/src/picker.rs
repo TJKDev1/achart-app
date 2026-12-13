@@ -4,8 +4,10 @@
 //! The picker opens on the chart that has the keyboard, at the tab of the source that chart
 //! shows, or the first source. It starts that source's catalog, and the catalog of each source
 //! the user moves to; closing the picker stops them all. What the user types goes to the
-//! catalog at the next step, so a burst of keys sends one query. Each request asks for
-//! [`PAGE`] entries, and the next page is asked for as the highlight nears the end of the list.
+//! catalog at the first step that passes without a key, so a burst of keys sends one query.
+//! Each request asks for [`PAGE`] entries, and the next page is asked for as the highlight
+//! nears the end of the list. A catalog that stopped, such as one that trapped, starts again
+//! with the next request.
 //! The engine reads no clock, so the app keeps the time: a page not answered in [`TIMEOUT`]
 //! shows as Unavailable, and its answer is dropped if it comes later.
 //!
@@ -66,6 +68,9 @@ pub(crate) struct Picker {
     /// The highlighted row, and the first row shown.
     highlight: usize,
     top: usize,
+    /// Whether the user typed since the last step. The query goes out at the first step after
+    /// the user stops typing.
+    typing: bool,
     /// A notice the picker shows for [`NOTICE_FOR`], and when it first showed.
     notice: Option<(Shown, Option<Timestamp>)>,
     /// Whether anything shown changed since [`take_changed`](Self::take_changed).
@@ -172,6 +177,7 @@ impl Picker {
             problem: None,
             highlight: 0,
             top: 0,
+            typing: false,
             notice: None,
             changed: true,
         };
@@ -218,8 +224,12 @@ impl Picker {
 
     /// Sends the request the picker wants, steps the catalogs at `now`, takes their answers,
     /// and gives up on a request that waited [`TIMEOUT`].
-    pub(crate) fn step(&mut self, host: &mut Host, now: Timestamp) {
-        self.send(host, now);
+    pub(crate) fn step(&mut self, host: &mut Host, preferences: &Preferences, now: Timestamp) {
+        // A query the user is still typing waits for a step without keys.
+        let typed = std::mem::take(&mut self.typing);
+        if !typed {
+            self.send(host, preferences, now);
+        }
         for failed in host.step_catalogs(now) {
             report(&format!(
                 "the catalog of {} stopped: {}",
@@ -241,7 +251,14 @@ impl Picker {
 
     /// Sends the page the picker wants to the catalog of the tab the user is on, sent at `now`.
     /// A first page clears the list.
-    fn send(&mut self, host: &Host, now: Timestamp) {
+    /// A catalog that stopped, such as one that trapped, starts again first.
+    fn send(&mut self, host: &mut Host, preferences: &Preferences, now: Timestamp) {
+        let (Some(_), Some(plugin)) = (self.wanted, self.plugin()) else {
+            return;
+        };
+        if !host.open_catalogs().any(|open| open == plugin) {
+            self.start(host, preferences);
+        }
         let (Some(wanted), Some(plugin)) = (self.wanted, self.plugin()) else {
             return;
         };
@@ -509,6 +526,7 @@ impl Picker {
                 let edited = self.query.pop().is_some();
                 if edited {
                     self.search();
+                    self.typing = true;
                 }
                 Response::Redraw(edited)
             }
@@ -527,10 +545,12 @@ impl Picker {
         }
         self.query.push_str(text);
         self.search();
+        self.typing = true;
         true
     }
 
-    /// Asks for the first page of the query at the next step, in place of any request out.
+    /// Asks for the first page of the query at the next step, in place of any request out. A
+    /// catalog that stopped starts again then.
     fn search(&mut self) {
         self.asking = None;
         self.problem = None;

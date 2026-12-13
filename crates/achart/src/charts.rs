@@ -19,7 +19,7 @@ use achart_desktop::{
 };
 use achart_draw::theme::{ColorToken, LengthToken};
 use achart_draw::{Dash, Length, Paint, Stroke};
-use achart_host::catalog::{Entry, EntryKind};
+use achart_host::catalog::Entry;
 use achart_view::ChartLayout;
 
 use crate::report;
@@ -68,6 +68,15 @@ pub(crate) fn source_of(graph: &Graph, chart: ChartId) -> Option<NodeId> {
         .find(|&node| graph.inputs(node).is_some_and(<[_]>::is_empty))
 }
 
+/// Every source of the graph: each node with no inputs, in order of id.
+pub(crate) fn sources(graph: &Graph) -> Vec<NodeId> {
+    graph
+        .descriptions()
+        .map(|(node, _)| node)
+        .filter(|&node| graph.inputs(node).is_some_and(<[_]>::is_empty))
+        .collect()
+}
+
 /// The line of `source`'s closes, in the theme's line colour and width.
 pub(crate) fn close_of(source: NodeId) -> Plot {
     Plot {
@@ -110,12 +119,37 @@ pub(crate) fn view_in(
     ChartView::new(vec![close_of(source)])
 }
 
-/// Builds every chart's view again from the graph, after an edit changed what a chart plots.
-/// Each window keeps its layout, theme layers and key, and the window that had the keyboard
-/// keeps it.
+/// Makes every chart follow the graph, after an edit or an undo changed it: a chart with a graph
+/// chart takes that chart's symbol, which goes out on `symbol.1` to the charts linked to it if it
+/// changed, and plots the source it owns. Each window keeps its layout, theme layers and key, and
+/// the window that had the keyboard keeps it.
 pub(crate) fn refresh_views(graph: &Graph, windows: &mut Windows, sample: NodeId) {
+    for window in windows.saved() {
+        let key = WindowKey(window.key);
+        let Some(layout) = &window.layout else {
+            continue;
+        };
+        for (chart, state) in layout.charts() {
+            let Some(graph_chart) = graph_chart(graph, key, layout, chart) else {
+                continue;
+            };
+            let Some(symbol) = graph
+                .chart(graph_chart)
+                .map(|chart| chart.symbol.as_str())
+                .filter(|symbol| !symbol.is_empty())
+            else {
+                continue;
+            };
+            if state.symbol.as_deref() != Some(symbol) {
+                // The window and its chart are there, as `saved` gave them.
+                let _changed = windows.set_symbol(key, chart, symbol);
+            }
+        }
+    }
     let saved = windows.saved();
     let focused = windows.focused();
+    // `Windows` has no call to give one chart a new view, so every window is built again
+    // (TJKDev1/achartengine#443).
     let restored = windows.restore(&saved, |key, chart, _| {
         view_in(graph, &saved, key, chart, sample)
     });
@@ -197,8 +231,9 @@ pub(crate) fn your_defaults(
 
 /// Opens `picked` on its chart as one undo step: the graph's window and chart if the chart has
 /// none yet, and the edits of [`Host::open_entry`], which loads the entry in the chart's source
-/// or adds one. A symbol entry's symbol becomes the chart's in its window too, which publishes it
-/// on `symbol.1` for the charts linked to it. Then every chart's view follows the graph.
+/// or adds one. Then every chart follows the graph ([`refresh_views`]): a symbol entry's symbol
+/// becomes the chart's in its window too, which publishes it on `symbol.1` for the charts linked
+/// to it.
 ///
 /// The charts linked to it take the symbol only in their layouts. Loading it in their own
 /// sources, which the graph's charts and the undo step would hold, is achart-app #27.
@@ -250,10 +285,6 @@ pub(crate) fn open(
         return Err(error);
     }
     host.graph_mut().end_group();
-    if let EntryKind::Symbol(symbol) = &picked.entry.kind {
-        // The window and its chart are there, as the layout above showed.
-        let _changed = windows.set_symbol(picked.window, picked.chart, symbol);
-    }
     refresh_views(host.graph(), windows, sample);
     Ok(())
 }
@@ -297,6 +328,10 @@ fn add_graph_chart(
 
 /// Removes the graph's window for `key`, with its charts and the sources they own, after the
 /// app closed that window, so its sources stop.
+///
+/// The removal goes into the undo history, but an undo wouldn't open the app's window again.
+/// The app has no undo command yet; closing a window becomes undoable as a whole, or leaves the
+/// history, before it gets one (achart-app #40).
 pub(crate) fn remove_graph_window(graph: &mut Graph, key: WindowKey) {
     // A window no entry opened in has none.
     let _removed = graph.remove_window(graph_window(key));

@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 
 use achart_chart::ChartView;
-use achart_core::Timestamp;
+use achart_core::{HostEdit, Timestamp};
 use achart_desktop::{
     Appearance, CommandRef, Host, Keymap, ModeSetting, MultiWindowApp, Owner, PhysicalSize,
     ThemeFiles, WORKSPACE_FILE, WindowKey, Windows,
@@ -565,4 +565,39 @@ fn an_entry_that_doesnt_open_keeps_the_picker_with_a_notice() {
     assert!(app.input(&mut host, window, &enter, size).unwrap());
     assert!(app.picker.is_some(), "it stays open");
     assert!(draws_text(&mut app, &host, window, "Chart closed"));
+}
+
+#[test]
+fn every_source_wakes_at_each_step_the_one_an_entry_added_too() {
+    let folder = empty_folder("wake-sources");
+    let (mut app, mut host) = app_with_catalog(&folder);
+    let window = app.windows.keys()[0];
+    let size = PhysicalSize::new(800, 600);
+    app.input(&mut host, window, &Input::Key(control_o()), size)
+        .unwrap();
+    app.before_step(&mut host, minutes(1)).unwrap();
+    let enter = key(Key::Named(NamedKey::Enter));
+    app.input(&mut host, window, &enter, size).unwrap();
+    let (chart, _) = host.graph().charts().next().unwrap();
+    let added = charts::source_of(host.graph(), chart).unwrap();
+
+    app.before_step(&mut host, minutes(2)).unwrap();
+    host.step(minutes(2)).unwrap();
+    let journal = host.take_journal();
+    let woken: Vec<_> = journal
+        .steps
+        .iter()
+        .flat_map(|step| &step.edits)
+        .filter_map(|edit| {
+            let HostEdit::Wake { node } = edit else {
+                return None;
+            };
+            Some(*node)
+        })
+        .collect();
+    // The step's edits start with the first step's wake, which no step took yet.
+    assert!(
+        woken.ends_with(&[app.source, added]),
+        "the sample and the added source: {woken:?}"
+    );
 }

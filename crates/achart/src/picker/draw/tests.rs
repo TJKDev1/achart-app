@@ -1,12 +1,12 @@
 use achart_core::Settings;
 use achart_desktop::PhysicalSize;
 use achart_draw::theme::{ColorToken, LengthToken, Mode, Theme, WeightToken};
-use achart_draw::{Command, Paint, Point, Rect, Weight};
+use achart_draw::{Command, Length, Paint, Point, Rect, Weight};
 use achart_host::catalog::{Entry, EntryKind, TimeUnit, Timeframe};
 
 use super::{
-    Drawn, Hit, MAX_ROWS, Surface, cut, cut_start, draw, row_height, rows_that_fit, text_width,
-    top_for,
+    Drawn, Hit, MAX_ROWS, Surface, cut, cut_start, draw, first_tab, row_height, rows_that_fit,
+    text_width, top_for,
 };
 use crate::picker::{Row, Shown, View};
 
@@ -568,4 +568,68 @@ fn only_the_chosen_timeframe_of_the_highlighted_row_stands_out() {
         .map(|(_, color, weight)| (color, weight))
         .collect();
     assert_eq!(ones, [(ColorToken::TextMuted, WeightToken::Text); 3]);
+}
+
+#[test]
+fn the_field_has_the_focus_ring_and_rows_have_rules_between() {
+    let drawn = laid_out();
+    let polylines: Vec<(ColorToken, LengthToken, usize)> = drawn
+        .commands
+        .iter()
+        .filter_map(|command| {
+            let Command::Polyline { stroke, points } = command else {
+                return None;
+            };
+            let (Paint::Token(color), Length::Token(width)) = (stroke.color, stroke.width) else {
+                return None;
+            };
+            Some((color, width, points.len()))
+        })
+        .collect();
+    assert!(polylines.contains(&(ColorToken::Focus, LengthToken::FocusWidth, 5)));
+    let rules: Vec<_> = polylines
+        .iter()
+        .filter(|(color, _, _)| *color == ColorToken::ListRule)
+        .collect();
+    assert_eq!(
+        rules,
+        [&(ColorToken::ListRule, LengthToken::ThinLineWidth, 2)],
+        "one rule between two rows"
+    );
+}
+
+#[test]
+fn the_tab_strip_moves_to_show_the_chosen_tab() {
+    assert_eq!(first_tab(&[50.0, 50.0, 50.0], 0, 100.0), 0);
+    assert_eq!(first_tab(&[50.0, 50.0, 50.0], 1, 100.0), 0, "both fit");
+    assert_eq!(first_tab(&[50.0, 50.0, 50.0], 2, 100.0), 1);
+    assert_eq!(
+        first_tab(&[50.0, 50.0, 50.0], 2, 99.0),
+        2,
+        "only the chosen one"
+    );
+    assert_eq!(first_tab(&[50.0], 3, 100.0), 0, "no such tab");
+
+    let theme = theme();
+    let sources: Vec<String> = (0..20).map(|n| format!("source.number-{n}")).collect();
+    let view = View {
+        sources: &sources,
+        source: 19,
+        query: "",
+        rows: &[],
+        highlight: 0,
+        top: 0,
+        status: None,
+    };
+    let drawn = draw(&view, surface(&theme, 800, 800));
+    let shown: Vec<usize> = drawn
+        .hits
+        .iter()
+        .filter_map(|&(_, hit)| match hit {
+            Hit::Source(index) => Some(index),
+            Hit::Panel | Hit::Row(_) => None,
+        })
+        .collect();
+    assert_eq!(shown.last(), Some(&19), "the chosen tab, last: {shown:?}");
+    assert!(shown.first() > Some(&0), "the first ones scrolled out");
 }

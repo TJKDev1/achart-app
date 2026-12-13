@@ -8,7 +8,8 @@
 //!
 //! - `silent` is never answered;
 //! - `denied` is answered with `Denied`, and `down` with `Unavailable`;
-//! - `bad` lists one entry whose values name a setting the schema doesn't have.
+//! - `bad` lists one entry whose values name a setting the schema doesn't have;
+//! - `trap` makes the catalog trap, so the host closes it.
 
 use achart_sdk::Settings;
 use achart_sdk::catalog::{
@@ -124,6 +125,7 @@ fn answer(request: &CatalogRequest) -> CatalogAnswer {
     match request.query.as_str() {
         "denied" => return problem(Problem::Denied, "no key"),
         "down" => return problem(Problem::Unavailable, "the server is down"),
+        "trap" => trap(),
         "bad" => {
             let mut entry = entry("SYM000");
             entry.settings = entry.settings.with("colour", "red");
@@ -154,6 +156,11 @@ fn answer(request: &CatalogRequest) -> CatalogAnswer {
     let end = offset.saturating_add(entries.len());
     let next = (end < matching.len()).then(|| end.to_string().into_bytes());
     CatalogAnswer::Page(Page { entries, next })
+}
+
+#[expect(clippy::panic, reason = "the tests need a catalog that traps")]
+fn trap() -> ! {
+    panic!("the query asks for a trap");
 }
 
 fn problem(problem: Problem, message: &str) -> CatalogAnswer {
