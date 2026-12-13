@@ -770,15 +770,17 @@ fn a_gap_past_the_history_keeps_the_new_feeds_bars() {
 
 #[test]
 fn history_never_overwrites_a_bar_the_feed_sent() {
-    let host = TestHost::default();
-    host.net.borrow_mut().respond(HISTORY_URL, ok(OHLC));
-    let mut run = Run::new(host, &defaults());
-    // The feed opens and sends the forming bar before the history is read.
-    run.step_at(0, true).unwrap();
+    // The first history request fails, and the feed sends the forming bar before the second
+    // history's answer is read.
+    let mut run = Run::new(TestHost::default(), &defaults());
+    run.settle(0);
     run.report(0, |events| events.opened("").unwrap());
     run.text(0, SUBSCRIBED);
     run.text(0, UPDATE);
     run.settle(0);
+    run.host.net.borrow_mut().respond(HISTORY_URL, ok(OHLC));
+    run.settle(2);
+    assert_eq!(run.requests().len(), 2);
     assert_eq!(
         run.closes().last(),
         Some(&(NINE_PM, 68_390.2)),
@@ -813,7 +815,10 @@ fn a_feed_that_drops_after_each_subscription_backs_off() {
         let at = run.wait_for_connection(millis);
         waits.push(at - millis);
         run.subscribe(at);
-        millis = at;
+        run.step_ms(at, false).unwrap();
+        // Each subscription holds for 59 seconds, short of the minute that would count.
+        millis = at + 59_000;
+        run.step_ms(millis, true).unwrap();
     }
     assert!(
         waits[4] >= 6_000,
@@ -821,7 +826,6 @@ fn a_feed_that_drops_after_each_subscription_backs_off() {
     );
 
     // A subscription that holds for a minute starts the waits over.
-    run.step_ms(millis, false).unwrap();
     run.step_ms(millis + 61_000, true).unwrap();
     run.break_feed();
     let at = run.wait_for_connection(millis + 61_000);
@@ -863,10 +867,10 @@ fn the_catalog_stores_the_list_and_reads_it_next_time() {
     assert_eq!(first.page("", None, 50).entries.len(), 7);
     assert!(first.stored_at().is_some(), "stored when it was fetched");
 
-    // The picker closes, and opens again an hour later: the stored list answers, with no
+    // The picker closes, and opens again 23 hours later: the stored list answers, with no
     // request.
     drop(first);
-    let mut second = CatalogRun::at(host.clone(), 3_600 * SECOND);
+    let mut second = CatalogRun::at(host.clone(), 23 * 3_600 * SECOND);
     assert_eq!(
         ids(&second.page("btc", None, 10)),
         ["BTC/EUR", "BTC/USD", "ETH/BTC"]
@@ -934,4 +938,57 @@ fn a_catalog_without_storage_fetches_each_time() {
     let mut run = CatalogRun::new(host.clone());
     assert_eq!(run.page("", None, 50).entries.len(), 7);
     assert_eq!(run.stored_at(), None);
+}
+
+#[test]
+fn a_list_exactly_a_day_old_is_fetched_again() {
+    let host = TestHost::default();
+    host.net
+        .borrow_mut()
+        .respond(ASSET_PAIRS_URL, ok(ASSET_PAIRS));
+    let mut first = CatalogRun::new(host.clone());
+    let _page = first.page("", None, 5);
+    let stored = first.stored_at().unwrap();
+    drop(first);
+    // The catalog's first update comes a step after `at`, a day after the list was fetched.
+    let mut later = CatalogRun::at(host.clone(), stored + CACHE_FOR - 1);
+    let _page = later.page("", None, 5);
+    assert_eq!(host.net.borrow().sent().len(), 2, "a day old is old");
+}
+
+#[test]
+fn a_subscription_long_after_the_history_fills_what_came_between() {
+    let host = TestHost::default();
+    host.net.borrow_mut().respond(HISTORY_URL, ok(OHLC));
+    let mut run = Run::new(host, &defaults());
+    run.settle(0);
+    // The socket only opens two hours later, in the 11 pm interval.
+    let since = format!("{HISTORY_URL}&since={}", NINE_PM - 3_600);
+    run.host.net.borrow_mut().respond(&since, ok(OHLC));
+    run.report(0, |events| events.opened("").unwrap());
+    run.text(0, SUBSCRIBED);
+    run.settle(7_200);
+    assert_eq!(run.requests(), [HISTORY_URL.to_owned(), since]);
+}
+
+#[test]
+fn flat_bars_follow_each_trade_in_one_update() {
+    let mut run = live_run();
+    // Two trades arrive together: 11 pm, then 2 am, with no trades at 10 pm, midnight or 1 am.
+    run.text(0, &feed_bar("2026-11-13T23:00:00.000000000Z", 2.0));
+    run.text(0, &feed_bar("2026-11-14T02:00:00.000000000Z", 3.0));
+    run.settle(1);
+    assert_eq!(
+        run.closes().get(3..),
+        Some(
+            &[
+                (TEN_PM, 68_322.6),
+                (ELEVEN_PM, 2.0),
+                (ELEVEN_PM + 3_600, 2.0),
+                (ELEVEN_PM + 7_200, 2.0),
+                (ELEVEN_PM + 10_800, 3.0)
+            ][..]
+        ),
+        "each gap flat at the close before it"
+    );
 }
