@@ -23,13 +23,14 @@ use achart_chart::{ChartView, Plot};
 use achart_core::NodeId;
 use achart_desktop::{
     APPEARANCE, Appearance, DesktopError, FileStorage, Host, Keymap, PLUGINS_FOLDER, PluginFolder,
-    Preferences, ThemeFiles, WindowError, WindowIcon, WindowOptions, Windows, run_windows,
+    Preferences, ThemeFiles, ThemeProblem, WindowError, WindowIcon, WindowOptions, Windows,
+    run_windows,
 };
 use achart_draw::theme::{ColorToken, LengthToken, Mode, Theme};
 use achart_draw::{Dash, Length, Paint, Stroke};
 use achart_host::settings_schema::StaticSettingsSchema;
 
-use crate::app::{AChart, Failures, Saver, TITLE};
+use crate::app::{AChart, Failures, Saver, TITLE, build_theme};
 use crate::bundled::Bundled;
 use crate::data_folder::{System, data_folder};
 use crate::trust::Trust;
@@ -56,8 +57,8 @@ const STEP_EVERY: Duration = Duration::from_millis(250);
 const SETTINGS: StaticSettingsSchema = StaticSettingsSchema {
     groups: &[APPEARANCE],
 };
-/// The mode the app takes the system to show until the first window says.
-const SYSTEM_MODE_AT_START: Mode = Mode::Light;
+/// The system's mode until a window reports it, and for good where the system never does (X11).
+const SYSTEM_MODE_AT_START: Mode = Mode::Dark;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let install = install_arg(env::args_os().skip(1))?;
@@ -83,9 +84,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         ));
     }
 
-    let windows = open_windows(&host, &started)?;
-    let appearance = Appearance::from_settings(&preferences.app(&SETTINGS.to_schema()));
-    let theme_files = ThemeFiles::beside(preferences.path(), Some(&folder));
+    let mut windows = open_windows(&host, &started)?;
+    let (appearance, theme_files, theme, theme_problems) =
+        open_theme(&preferences, &folder, &mut windows);
     let saver = if started.as_saved {
         Saver::new(folder, &host, started.windows)
     } else {
@@ -103,7 +104,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         windows,
         appearance,
         theme_files,
-        theme: Theme::default(),
+        system_mode: SYSTEM_MODE_AT_START,
+        theme,
+        theme_problems,
         saver,
         close_save_failed: false,
         failures: Failures::default(),
@@ -112,7 +115,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         key_changes,
     };
     app.rebuild_keymap(&host);
-    app.rebuild_theme(SYSTEM_MODE_AT_START);
     let options = WindowOptions {
         title: TITLE.into(),
         step_every: STEP_EVERY,
@@ -121,6 +123,27 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     run_windows(host, app, options)?;
     Ok(())
+}
+
+/// The appearance `preferences` hold, where the theme files are, beside the preferences and in
+/// the workspace in `folder`, the theme they give, which `windows` draw their own layers on, and
+/// the theme files it left out, which [`build_theme`] reported.
+fn open_theme(
+    preferences: &Preferences,
+    folder: &Path,
+    windows: &mut Windows,
+) -> (Appearance, ThemeFiles, Theme, Vec<ThemeProblem>) {
+    let appearance = Appearance::from_settings(&preferences.app(&SETTINGS.to_schema()));
+    let files = ThemeFiles::beside(preferences.path(), Some(folder));
+    let mut problems = Vec::new();
+    let theme = build_theme(
+        &appearance,
+        &files,
+        SYSTEM_MODE_AT_START,
+        windows,
+        &mut problems,
+    );
+    (appearance, files, theme, problems)
 }
 
 /// The windows of the workspace `started`, or one window with a new chart if it saved none.
@@ -142,12 +165,14 @@ fn open_windows(host: &Host, started: &Started) -> Result<Windows, WindowError> 
 
 /// The brand mark in white on a teal tile, which `scripts/rasterise-icon.py` draws in each size
 /// from the mark made for it (DESIGN-SYSTEM §6): each image's side in pixels and its RGBA, the
-/// smallest first. On Windows the title bar gets the 16 at 100% scaling and the 24 at 150%, and
-/// the taskbar the 32 at 100% and the 64 up to 200%, so neither shows a larger drawing shrunk.
-const ICONS: [(u32, &[u8]); 4] = [
+/// smallest first. On Windows the title bar shows the 16 at 100% scaling and the 24 at 125% and
+/// 150%, and the taskbar the 32 at 100% and the 48 at 125% and 150%. At 200% they show the 32 and
+/// the 64.
+const ICONS: [(u32, &[u8]); 5] = [
     (16, include_bytes!("../../../assets/brand/icon-16.rgba")),
     (24, include_bytes!("../../../assets/brand/icon-24.rgba")),
     (32, include_bytes!("../../../assets/brand/icon-32.rgba")),
+    (48, include_bytes!("../../../assets/brand/icon-48.rgba")),
     (64, include_bytes!("../../../assets/brand/icon-64.rgba")),
 ];
 

@@ -30,9 +30,10 @@ copies each module, named after its plugin id, into the `plugins` folder beside 
 binary, where the app loads its bundled plugins. It also fails if a module grows past the size
 budget. Run it again after you change a plugin.
 
-The app keeps your preferences (`preferences.toml`) and workspace in a data folder:
-`%APPDATA%\AChart` on Windows, `~/Library/Application Support/AChart` on macOS, and
-`$XDG_DATA_HOME/achart` (or `~/.local/share/achart`) on Linux. It opens the workspace in
+The app keeps your preferences (`preferences.toml`), theme files and workspace in a data
+folder: `%APPDATA%\AChart` on Windows, `~/Library/Application Support/AChart` on macOS, and
+`$XDG_DATA_HOME/achart` (or `~/.local/share/achart`) on Linux. Theme files you add go in
+`themes`, and `theme.toml` holds your changes to the theme. The app opens the workspace in
 `workspaces/default` on start, with its windows and each chart's range, saves it every five
 minutes if it changed, and saves it when you close the last window. If the workspace file
 can't be opened, the app renames it to `workspace.json.damaged` and starts a new one. To start

@@ -60,9 +60,12 @@ copy engine code or reach into its private modules.
 
 Until AChart's own themes arrive (#7), the windows use the engine's theme stack (engine ADR
 0060). The app's `theme`, `overlays` and `mode` settings in `preferences.toml` pick a theme and
-its overlays, built in or from the `themes` folder beside it, and light, dark or the system's
-mode. `theme.toml` beside it and in the workspace's folder hold changes on top. A theme file the
-app can't read is left out and reported.
+its overlays, built in or from the `themes` folder beside `preferences.toml`, and light, dark or
+the system's mode. By default the windows follow the system's mode, and dark where the system
+doesn't report one (X11). A `theme` of `light`, `dark` or `color-blind`, saved before the theme
+stack, still picks that look. `theme.toml` beside `preferences.toml` and in the workspace's
+folder hold changes on top. A theme file the app can't read is left out and reported on
+stderr.
 
 Problems the app can carry on after, such as a damaged preferences line or a module that won't
 load, are written to stderr. There is no status bar or log screen yet. A problem it can't carry
@@ -242,12 +245,13 @@ which the installers will add (#4).
 The app has no image crate ([ADR 0002](adr/0002-no-new-dependencies-in-a0.md)), so
 `scripts/rasterise-icon.py` rasterises the tiles once with a headless Edge or Chrome, decodes
 each PNG with Python's standard library, and writes raw 8-bit RGBA: `assets/brand/icon-16.rgba`
-from `mark-16.svg`, `icon-24.rgba` and `icon-32.rgba` from `mark-24.svg`, and `icon-64.rgba`
-from `mark.svg`, each from the mark drawn for its size. The binary includes all four with
-`include_bytes!` and passes them to the engine's `WindowIcon::with_rgba`. On Windows the engine
-gives the title bar the smallest image that fills 16 pixels times the display's scale, and the
-taskbar the smallest that fills 32 times it, so at 100% and 150% the title bar shows the 16 and
-the 24 as drawn rather than a larger tile shrunk.
+from `mark-16.svg`, `icon-24.rgba` and `icon-32.rgba` from `mark-24.svg`, and `icon-48.rgba` and
+`icon-64.rgba` from `mark.svg`, each from the mark drawn for its size. The binary includes all
+five with `include_bytes!` and passes them to the engine's `WindowIcon::with_rgba`. On Windows
+the engine gives the title bar the smallest image that fills 16 pixels times the display's
+scale, and the taskbar the smallest that fills 32 times it. So the title bar shows the 16 at
+100% and the 24 at 125% and 150%, and the taskbar the 32 at 100% and the 48 at 125% and 150%,
+each as drawn rather than a larger tile shrunk.
 
 The same script writes `assets/brand/achart.ico`, the icon of the `.exe` itself, which Explorer,
 the Start menu and shortcuts show. It holds the tile at 16, 24, 32, 48, 64 and 256 pixels, each
