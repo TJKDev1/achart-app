@@ -19,14 +19,14 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use achart_chart::{ChartView, Plot};
 use achart_core::NodeId;
 use achart_desktop::{
-    APPEARANCE, ChartView, DesktopError, FileStorage, Host, Keymap, PLUGINS_FOLDER, Plot,
-    PluginFolder, Preferences, WindowError, WindowIcon, WindowOptions, Windows, palette,
-    run_windows,
+    APPEARANCE, Appearance, DesktopError, FileStorage, Host, Keymap, PLUGINS_FOLDER, PluginFolder,
+    Preferences, ThemeFiles, WindowError, WindowIcon, WindowOptions, Windows, run_windows,
 };
-use achart_draw::theme::{ColorToken, LengthToken, Theme};
-use achart_draw::{Length, Paint, Stroke};
+use achart_draw::theme::{ColorToken, LengthToken, Mode, Theme};
+use achart_draw::{Dash, Length, Paint, Stroke};
 use achart_host::settings_schema::StaticSettingsSchema;
 
 use crate::app::{AChart, Failures, Saver, TITLE};
@@ -52,10 +52,12 @@ const SEED: u64 = 7;
 const STORE_QUOTA: usize = 1 << 20;
 /// How long from one step to the next. The sample source adds at most one bar a minute.
 const STEP_EVERY: Duration = Duration::from_millis(250);
-/// The app's own settings: the engine's light or dark theme, until AChart's themes (#7).
+/// The app's own settings: the engine's theme, overlays and mode, until AChart's themes (#7).
 const SETTINGS: StaticSettingsSchema = StaticSettingsSchema {
     groups: &[APPEARANCE],
 };
+/// The mode the app takes the system to show until the first window says.
+const SYSTEM_MODE_AT_START: Mode = Mode::Light;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let install = install_arg(env::args_os().skip(1))?;
@@ -82,17 +84,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 
     let windows = open_windows(&host, &started)?;
+    let appearance = Appearance::from_settings(&preferences.app(&SETTINGS.to_schema()));
+    let theme_files = ThemeFiles::beside(preferences.path(), Some(&folder));
     let saver = if started.as_saved {
         Saver::new(folder, &host, started.windows)
     } else {
         Saver::unsaved(folder)
-    };
-    let theme = Theme::new(palette(&preferences.app(&SETTINGS.to_schema())));
-    let options = WindowOptions {
-        title: TITLE.into(),
-        step_every: STEP_EVERY,
-        theme: theme.clone(),
-        icon: Some(window_icon()?),
     };
     let mut trust = Trust::new(installs, table);
     if let Some(path) = install
@@ -104,7 +101,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut app = AChart {
         source: started.source,
         windows,
-        theme,
+        appearance,
+        theme_files,
+        theme: Theme::default(),
         saver,
         close_save_failed: false,
         failures: Failures::default(),
@@ -113,6 +112,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         key_changes,
     };
     app.rebuild_keymap(&host);
+    app.rebuild_theme(SYSTEM_MODE_AT_START);
+    let options = WindowOptions {
+        title: TITLE.into(),
+        step_every: STEP_EVERY,
+        theme: app.theme.clone(),
+        icon: Some(window_icon()?),
+    };
     run_windows(host, app, options)?;
     Ok(())
 }
@@ -134,21 +140,29 @@ fn open_windows(host: &Host, started: &Started) -> Result<Windows, WindowError> 
     Ok(windows)
 }
 
-/// The brand mark in white on a teal tile, 64 by 64 pixels of RGBA, which
-/// `scripts/rasterise-icon.py` draws from `assets/brand/mark.svg`. `WindowOptions` takes one
-/// size, which the system scales, so the 32-pixel icon drawn from `mark-24.svg` waits until it
-/// takes several.
-const ICON: &[u8] = include_bytes!("../../../assets/brand/icon-64.rgba");
-/// The width and height of [`ICON`], in pixels.
-const ICON_SIZE: u32 = 64;
+/// The brand mark in white on a teal tile, which `scripts/rasterise-icon.py` draws in each size
+/// from the mark made for it (DESIGN-SYSTEM §6): each image's side in pixels and its RGBA, the
+/// smallest first. On Windows the title bar gets the 16 at 100% scaling and the 24 at 150%, and
+/// the taskbar the 32 at 100% and the 64 up to 200%, so neither shows a larger drawing shrunk.
+const ICONS: [(u32, &[u8]); 4] = [
+    (16, include_bytes!("../../../assets/brand/icon-16.rgba")),
+    (24, include_bytes!("../../../assets/brand/icon-24.rgba")),
+    (32, include_bytes!("../../../assets/brand/icon-32.rgba")),
+    (64, include_bytes!("../../../assets/brand/icon-64.rgba")),
+];
 
-/// The icon of every window: the brand mark.
+/// The icon of every window: the brand mark in each size of [`ICONS`].
 ///
 /// # Errors
 ///
-/// If [`ICON`] isn't [`ICON_SIZE`] pixels square, or the system can't make an icon of it.
+/// If an image of [`ICONS`] isn't its side squared times four bytes, or the system can't make an
+/// icon of it.
 fn window_icon() -> Result<WindowIcon, DesktopError> {
-    WindowIcon::from_rgba(ICON.to_vec(), ICON_SIZE, ICON_SIZE)
+    let [(side, rgba), rest @ ..] = ICONS;
+    rest.iter().try_fold(
+        WindowIcon::from_rgba(rgba.to_vec(), side, side)?,
+        |icon, &(side, rgba)| icon.with_rgba(rgba.to_vec(), side, side),
+    )
 }
 
 /// The `.wasm` file to install, from the arguments the app started with: `--install <file>`,
@@ -208,6 +222,7 @@ fn close_of(source: NodeId) -> Plot {
         stroke: Stroke {
             color: Paint::Token(ColorToken::Line),
             width: Length::Token(LengthToken::LineWidth),
+            dash: Dash::SOLID,
         },
     }
 }

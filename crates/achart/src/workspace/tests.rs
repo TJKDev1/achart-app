@@ -36,11 +36,11 @@ fn a_saved_workspace_opens_with_its_source_and_chart() {
     let mut chart = new_chart();
     chart.symbol = Some("SAMPLE".into());
     chart.viewport = Some(Viewport::new(Timestamp(10), Timestamp(20)).unwrap());
-    let windows = [SavedWindow {
-        key: 3,
-        layout: Some(ChartLayout::single(chart)),
-        panels: Vec::new(),
-    }];
+    let windows = [SavedWindow::new(
+        3,
+        Some(ChartLayout::single(chart)),
+        Vec::new(),
+    )];
     host.save_workspace(&folder, &windows).unwrap();
 
     let mut reopened_host = host_with_sample(&folder);

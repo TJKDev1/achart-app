@@ -3,11 +3,12 @@
 
 The app adds no image crate (CLAUDE.md), so the icons are rasterised once, here, and committed:
 
-- `assets/brand/icon-64.rgba`, 64 by 64 pixels, from `mark.svg`, the window icon the app loads
-  with `include_bytes!`. It covers the title bar and taskbar up to 200% scaling, where Windows
-  asks for 32 and 48. The pixels are raw 8-bit RGBA, row by row from the top left.
-- `assets/brand/icon-32.rgba`, 32 by 32 pixels, from `mark-24.svg`, the mark drawn for small
-  sizes, for when the engine takes an icon in several sizes.
+- `assets/brand/icon-16.rgba`, `icon-24.rgba`, `icon-32.rgba` and `icon-64.rgba`, the window
+  icon in four sizes, which the app loads with `include_bytes!`. The 16 is drawn from
+  `mark-16.svg`, the 24 and 32 from `mark-24.svg` and the 64 from `mark.svg`. On Windows the
+  engine gives the title bar the smallest that fills 16 pixels times the display's scale, and the
+  taskbar the smallest that fills 32 times it, so the 64 covers both up to 200%. The pixels are
+  raw 8-bit RGBA, row by row from the top left.
 - `assets/brand/achart.ico`, the icon `build.rs` embeds in the Windows `.exe`, with images of
   16, 24, 32, 48, 64 and 256 pixels. Each size is drawn from the mark made for it, as
   DESIGN-SYSTEM §6 asks: 16 from `mark-16.svg`, 24 and 32 from `mark-24.svg`, and the rest
@@ -56,7 +57,7 @@ SIZES = [
     (256, "mark.svg"),
 ]
 # The sizes also written as raw window icons.
-RAW = [64, 32]
+RAW = [16, 24, 32, 64]
 # The clear space on each side of the mark, as a share of the tile.
 CLEAR = 1 / 6
 # The corners' radius, as a share of the tile.

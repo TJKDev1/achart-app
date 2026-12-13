@@ -4,12 +4,13 @@ use std::path::PathBuf;
 
 use achart_core::{NodeId, Timestamp};
 use achart_desktop::{
-    DesktopError, Host, KeyOverrides, Keymap, MultiWindowApp, Owner, PhysicalSize, SavedWindow,
-    WindowKey, Windows, WorkspaceError, chord_from_text,
+    Appearance, DesktopError, Host, KeyOverrides, Keymap, MultiWindowApp, Owner, PhysicalSize,
+    SavedWindow, ThemeFiles, ThemeOptions, ThemeStack, WindowKey, Windows, WorkspaceError,
+    chord_from_text,
 };
 use achart_draw::Command;
 use achart_draw::input::Input;
-use achart_draw::theme::Theme;
+use achart_draw::theme::{Mode, Theme};
 use achart_host::{Commands, Keybinding};
 
 use crate::report;
@@ -28,6 +29,12 @@ pub(crate) struct AChart {
     /// The node of the source the charts show, which makes new bars when it's woken.
     pub(crate) source: NodeId,
     pub(crate) windows: Windows,
+    /// The theme, overlays and mode the user picked, which [`theme`](Self::theme) is built from.
+    pub(crate) appearance: Appearance,
+    /// Where the theme files are: `themes` and `theme.toml` beside the preferences, and the
+    /// workspace's `theme.toml`.
+    pub(crate) theme_files: ThemeFiles,
+    /// The theme every window draws with, under its own layer and its charts'.
     pub(crate) theme: Theme,
     pub(crate) saver: Saver,
     /// Whether the save when the user closed the last window failed, and nothing was saved or
@@ -77,6 +84,22 @@ impl AChart {
     /// and the user's changes.
     pub(crate) fn rebuild_keymap(&mut self, host: &Host) {
         self.keymap = Keymap::new(&commands(), &host.bus().commands(), &self.key_changes);
+    }
+
+    /// Builds the theme again from the user's appearance and the theme files, for a system that
+    /// shows `system_mode`, and puts the windows' layers on it. Until the app has a settings
+    /// screen (#16), it reports each theme file it left out.
+    pub(crate) fn rebuild_theme(&mut self, system_mode: Mode) {
+        let options = ThemeOptions {
+            system_mode,
+            ..ThemeOptions::default()
+        };
+        let stack = ThemeStack::build(&self.appearance, &self.theme_files, options);
+        for problem in stack.problems() {
+            report(&format!("left out of the theme: {problem}"));
+        }
+        self.theme = stack.theme();
+        self.windows.set_theme(stack);
     }
 
     /// The window a trust screen shows in: the one with the keyboard, or the first while
@@ -223,6 +246,15 @@ impl MultiWindowApp for AChart {
 
     fn theme(&self) -> Option<&Theme> {
         Some(&self.theme)
+    }
+
+    fn system_mode_changed(&mut self, mode: Mode) -> bool {
+        self.rebuild_theme(mode);
+        true
+    }
+
+    fn window_theme(&self, window: WindowKey) -> Option<&Theme> {
+        self.windows.theme(window).or(Some(&self.theme))
     }
 
     /// A source that fails shouldn't close the app: the user sees the last bars it made, and

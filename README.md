@@ -39,7 +39,7 @@ can't be opened, the app renames it to `workspace.json.damaged` and starts a new
 over yourself, delete `workspaces/default/workspace.json`; deleting the whole folder also
 deletes what the plugins stored in it.
 
-The window icons are `assets/brand/icon-64.rgba` and `icon-32.rgba`, raw pixels of the brand
+The window icons are `assets/brand/icon-16.rgba` to `icon-64.rgba`, raw pixels of the brand
 mark on a teal tile, and the `.exe` icon is `assets/brand/achart.ico`, which `build.rs` embeds on
 Windows. After changing the mark, run `python scripts/rasterise-icon.py`, which needs Edge,
 Chrome or Chromium, and commit the new files. Building on Windows needs `rc.exe` from the Windows
@@ -79,6 +79,7 @@ entry for each engine crate in `[workspace.dependencies]`:
 
 ```toml
 [patch."https://github.com/TJKDev1/achartengine"]
+achart-chart = { path = "../achartengine/crates/achart-chart" }
 achart-core = { path = "../achartengine/crates/achart-core" }
 achart-desktop = { path = "../achartengine/crates/achart-desktop" }
 achart-draw = { path = "../achartengine/crates/achart-draw" }

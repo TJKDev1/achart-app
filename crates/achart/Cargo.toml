@@ -17,6 +17,8 @@ publish = false
 workspace = true
 
 [dependencies]
+# The chart view each window shows.
+achart-chart.workspace = true
 achart-core.workspace = true
 achart-desktop.workspace = true
 achart-draw.workspace = true
