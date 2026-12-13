@@ -1,0 +1,1 @@
+{"method":"subscribe","result":{"channel":"ohlc","interval":60,"snapshot":false,"symbol":"BTC/USD","warnings":["timestamp is deprecated, use interval_begin"]},"success":true,"time_in":"2026-12-13T19:59:56.665315Z","time_out":"2026-12-13T19:59:56.665360Z"}

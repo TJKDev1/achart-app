@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use achart_core::NodeId;
 use achart_desktop::{Host, Preferences, SavedWindow, WORKSPACE_FILE, WorkspaceError};
+use achart_host::SettingsCodec;
 use achart_view::{Chart, PaneLayout};
 
 use crate::bundled::SAMPLE_SOURCE;

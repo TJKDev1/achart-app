@@ -17,8 +17,12 @@ use achart_desktop::Host;
 use achart_host::manifest::Permission;
 use achart_host::read_manifest;
 
-/// The id of the sample source, the one source the app has until #1.
+/// The id of the sample source, which a new workspace charts until the picker (#1) exists.
 pub(crate) const SAMPLE_SOURCE: &str = "src.sample";
+/// The id of the Kraken source, which reads Kraken's public market data.
+pub(crate) const KRAKEN_SOURCE: &str = "src.kraken";
+/// The hosts the Kraken source may reach: Kraken's REST API and its WebSocket.
+pub(crate) const KRAKEN_HOSTS: [&str; 2] = ["api.kraken.com", "ws.kraken.com"];
 
 /// A plugin the app bundles.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,11 +37,21 @@ pub(crate) struct Bundled {
 
 /// The plugins the app bundles. Add a plugin here when its crate goes into `plugins/`.
 pub(crate) fn table() -> Vec<Bundled> {
-    vec![Bundled {
-        id: SAMPLE_SOURCE,
-        grants: Vec::new(),
-        required: true,
-    }]
+    vec![
+        Bundled {
+            id: SAMPLE_SOURCE,
+            grants: Vec::new(),
+            required: true,
+        },
+        Bundled {
+            id: KRAKEN_SOURCE,
+            grants: vec![
+                Permission::Net(KRAKEN_HOSTS.iter().map(|&host| host.into()).collect()),
+                Permission::Storage,
+            ],
+            required: false,
+        },
+    ]
 }
 
 /// The folder beside the executable at `exe` that holds the bundled plugins.

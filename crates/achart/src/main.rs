@@ -28,7 +28,7 @@ use achart_desktop::{
 };
 use achart_draw::theme::{ColorToken, LengthToken, Mode, Theme};
 use achart_draw::{Dash, Length, Paint, Stroke};
-use achart_host::settings_schema::StaticSettingsSchema;
+use achart_host::settings_schema::{StaticSettingsSchema, ToSchema};
 
 use crate::app::{AChart, Failures, Saver, TITLE, build_theme};
 use crate::bundled::Bundled;
@@ -51,6 +51,9 @@ mod workspace;
 const SEED: u64 = 7;
 /// How many bytes each plugin may keep in its store: 1 MiB.
 const STORE_QUOTA: usize = 1 << 20;
+/// The folder in the data folder that holds each source catalog's store, outside every
+/// workspace so a save never deletes it (engine ADR 0067).
+const CATALOGS_FOLDER: &str = "catalogs";
 /// How long from one step to the next. The sample source adds at most one bar a minute.
 const STEP_EVERY: Duration = Duration::from_millis(250);
 /// The app's own settings: the engine's theme, overlays and mode, until AChart's themes (#7).
@@ -67,10 +70,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let folder = data.join("workspaces").join("default");
     let preferences = open_preferences(&data.join("preferences.toml"));
 
-    let mut host = Host::new(
-        SEED,
-        FileStorage::new(folder.join(PLUGINS_FOLDER), STORE_QUOTA),
-    )?;
+    let mut host = new_host(&data, &folder)?;
     let table = bundled::table();
     let installs = installed::folder_in(&data);
     let beside = bundled::folder_beside(&env::current_exe()?);
@@ -123,6 +123,16 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     run_windows(host, app, options)?;
     Ok(())
+}
+
+/// A host whose nodes keep their stores in the workspace in `folder` and whose source catalogs
+/// keep theirs in the data folder `data`, outside every workspace (engine ADR 0067).
+fn new_host(data: &Path, folder: &Path) -> Result<Host, DesktopError> {
+    Host::new(
+        SEED,
+        FileStorage::new(folder.join(PLUGINS_FOLDER), STORE_QUOTA),
+        FileStorage::new(data.join(CATALOGS_FOLDER), STORE_QUOTA),
+    )
 }
 
 /// The appearance `preferences` hold, where the theme files are, beside the preferences and in

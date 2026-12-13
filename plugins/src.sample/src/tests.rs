@@ -1,6 +1,7 @@
 use achart_host_wasmtime::testing::{compare, plugin_node, read_settings_schema};
-use achart_sdk::Settings;
 use achart_sdk::settings_schema::FieldKind;
+use achart_sdk::settings_schema::ToSchema;
+use achart_sdk::{Settings, SettingsCodec};
 
 use crate::{INTERVAL_CHOICES, SETTINGS, interval_nanos, sample_bars};
 

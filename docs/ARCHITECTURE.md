@@ -15,8 +15,9 @@ achart-app
 The host is small on purpose. It finds the data folder, loads the bundled plugins, opens the
 workspace, opens a window and saves. Everything a user sees inside the window is meant to come
 from plugins written against the engine's public plugin API, the same API anyone can use
-(VISION §3). Today that is one plugin, `src.sample`, and the chart in the window is drawn by the
-engine's `ChartView` until the shell and series plugins exist (#18, #19).
+(VISION §3). Today that is two sources, `src.sample` and `src.kraken`, and the chart in the
+window is drawn by the engine's `ChartView` until the shell and series plugins exist (#18, #19).
+Nothing opens a chart on `src.kraken` until the picker does (#1).
 
 Code goes in the engine when a second app on the engine would otherwise write it again; code
 that decides how AChart looks or which markets it trades on stays here (engine ADR 0023). When
@@ -49,8 +50,9 @@ copy engine code or reach into its private modules.
 `main` in `crates/achart/src/main.rs` runs these steps in order:
 
 1. Find the data folder (§4) and read `preferences.toml` from it.
-2. Create a `Host` with a fixed random seed and plugin storage in the workspace folder, each
-   plugin limited to 1 MiB.
+2. Create a `Host` with a fixed random seed, plugin storage in the workspace folder and storage
+   for the source catalogs in the data folder (engine ADR 0067), each plugin limited to 1 MiB
+   in each.
 3. Load the bundled plugins (§5), then the plugins the user installed (§6).
 4. Open the workspace, or start a new one (§7).
 5. Open the windows the workspace saved, each chart showing the sample source's closes, or one
@@ -90,6 +92,7 @@ Inside it:
 ```
 <data folder>
 ├── preferences.toml          the app's settings and each plugin's
+├── catalogs/<id>/            what each source's catalog stored, outside every workspace
 ├── plugins
 │   └── <id>
 │       ├── plugin.wasm       a plugin the user installed (§6)
@@ -123,6 +126,7 @@ app stops and says to run `scripts/build-plugins.sh`.
 | Id | Grants | Required |
 |---|---|---|
 | `src.sample` | none | yes |
+| `src.kraken` | `net` to `api.kraken.com` and `ws.kraken.com`; `storage`, for its catalog's copy of the pair list | no |
 
 Plugins the user installs go through the permission prompt instead, and live elsewhere (§6).
 
@@ -220,10 +224,11 @@ Apache-2.0, so authors can copy it into a plugin under any licence
 
 `scripts/build-plugins.sh` builds every plugin crate for `wasm32-unknown-unknown` in release
 mode, then copies each module beside both the debug and the release binary, so `cargo run` and
-`cargo run --release` find them. It also gzips each module and fails if one is over 72,000
-bytes. Every plugin carries the engine's core, ABI and SDK, so the budget catches size creeping
-in while it's still easy to take out. A change that grows a plugin for a good reason raises the
-budget in the same commit and says why.
+`cargo run --release` find them. It also gzips each module and fails if one is over its budget:
+72,000 bytes by default, and 152,000 for `src.kraken`, which also holds a catalog, a JSON reader
+and the SDK's network calls. Every plugin carries the engine's core, ABI and SDK, so the budget
+catches size creeping in while it's still easy to take out. A change that grows a plugin for a
+good reason raises its budget in the same commit and says why.
 
 `scripts/wasm-clippy.sh` runs clippy on the plugins for wasm32, because the SDK's exports exist
 only there. A plugin's tests run its native node and also build it for wasm32 and run that

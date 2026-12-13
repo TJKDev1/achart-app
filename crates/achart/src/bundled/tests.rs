@@ -2,9 +2,13 @@ use std::fs;
 use std::path::Path;
 
 use achart_host::manifest::Permission;
+use achart_host::read_manifest;
 
-use super::{Bundled, SAMPLE_SOURCE, folder_beside, granted, load, modules, table};
-use crate::test_support::{empty_folder, empty_host, sample_wasm};
+use super::{
+    Bundled, KRAKEN_HOSTS, KRAKEN_SOURCE, SAMPLE_SOURCE, folder_beside, granted, load, modules,
+    table,
+};
+use crate::test_support::{empty_folder, empty_host, kraken_wasm, sample_wasm};
 
 #[test]
 fn the_plugins_sit_beside_the_executable() {
@@ -140,4 +144,39 @@ fn the_sample_source_is_required_and_granted_nothing() {
         .unwrap();
     assert!(sample.required, "the app can't start without it");
     assert!(sample.grants.is_empty(), "it needs no permissions");
+}
+
+#[test]
+fn the_kraken_source_gets_exactly_what_it_asks_for() {
+    let kraken = table()
+        .into_iter()
+        .find(|plugin| plugin.id == KRAKEN_SOURCE)
+        .unwrap();
+    assert!(!kraken.required, "the app starts without it");
+    let manifest = read_manifest(&kraken_wasm()).unwrap();
+    assert_eq!(manifest.id, KRAKEN_SOURCE);
+    assert_eq!(
+        manifest.permissions, kraken.grants,
+        "the grants cover its request whole, and nothing more"
+    );
+    assert_eq!(
+        kraken.grants,
+        [
+            Permission::Net(KRAKEN_HOSTS.iter().map(|&host| host.into()).collect()),
+            Permission::Storage
+        ],
+        "Kraken's REST and WebSocket hosts alone, and a store for the catalog"
+    );
+
+    let folder = empty_folder("kraken");
+    fs::write(folder.join("src.kraken.wasm"), kraken_wasm()).unwrap();
+    fs::write(folder.join("src.sample.wasm"), sample_wasm()).unwrap();
+    let mut host = empty_host(&folder);
+    let loaded = load(&mut host, &folder, &table());
+    assert_eq!(
+        loaded.ids,
+        [KRAKEN_SOURCE, SAMPLE_SOURCE],
+        "{:?}",
+        loaded.problems
+    );
 }

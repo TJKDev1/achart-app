@@ -28,7 +28,16 @@ allow = [
 ]
 # The app's own crates are GPL-3.0 (LICENSE, PLUGIN-EXCEPTION.md). Listing them by name keeps a
 # GPL dependency from slipping in. A new app crate goes here too.
-exceptions = [{ crate = "achart", allow = ["GPL-3.0-only"] }]
+[[licenses.exceptions]]
+crate = "achart"
+allow = ["GPL-3.0-only"]
+
+# Mozilla's root certificates, which the engine's network backend carries through
+# rustls-platform-verifier for systems whose own store it can't use. The licence covers the
+# certificate data only (engine ADR 0072).
+[[licenses.exceptions]]
+crate = "webpki-root-certs"
+allow = ["CDLA-Permissive-2.0"]
 
 [bans]
 multiple-versions = "warn"
