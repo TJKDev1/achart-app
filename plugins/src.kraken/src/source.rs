@@ -160,7 +160,9 @@ impl KrakenSource {
         }
     }
 
-    /// Reads every event the socket has.
+    /// Reads every event the socket has, as the SDK asks. Events after the feed ended, such as
+    /// messages that came before a failed send, still count: the node drops the connection
+    /// after them.
     fn read_socket(&mut self) -> FromSocket {
         let mut from = FromSocket::default();
         let Some(socket) = &mut self.socket else {
@@ -199,9 +201,6 @@ impl KrakenSource {
                     );
                     from.ended = Some(0);
                 }
-            }
-            if from.ended.is_some() || from.fatal.is_some() {
-                break;
             }
         }
         from

@@ -47,7 +47,8 @@ fn ten_minutes_of_failures_stay_far_under_krakens_limit() {
         let mut backoff = Backoff::default();
         let mut now = Timestamp(0);
         let mut attempts = 0;
-        while now.0 < ten_minutes {
+        // Bounded, so a backoff that stops waiting fails the test rather than hanging it.
+        while now.0 < ten_minutes && attempts <= 20 {
             attempts += 1;
             backoff.failed(now, &mut rng, 0);
             now = backoff.retry_at().unwrap();
