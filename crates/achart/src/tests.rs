@@ -1,12 +1,15 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use achart_core::Timestamp;
+use achart_chart::ChartView;
+use achart_core::{Settings, Timestamp};
 use achart_desktop::{Preferences, SavedWindow, WindowKey};
+use achart_host::catalog::{Entry, EntryKind};
 use achart_view::{ChartLayout, Viewport};
 
 use super::{ICONS, app, install_arg, open_windows, window_icon};
-use crate::test_support::{empty_folder, host_with_sample};
+use crate::charts::{self, Picked};
+use crate::test_support::{CATALOG_ID, empty_folder, host_with_catalog, host_with_sample};
 use crate::workspace;
 
 #[test]
@@ -75,4 +78,54 @@ fn every_saved_window_opens_again() {
         "each with its key"
     );
     assert_eq!(windows.saved(), started.windows, "and its charts' ranges");
+}
+
+#[test]
+fn a_reopened_workspace_shows_the_source_an_entry_opened() {
+    let folder = empty_folder("reopen-entry");
+    let preferences = Preferences::empty(folder.join("preferences.toml"));
+    let mut host = host_with_catalog(&folder);
+    let started = workspace::open(&mut host, &preferences, &folder).unwrap();
+    let mut windows = open_windows(&host, &started).unwrap();
+    let key = windows.keys()[0];
+    let chart = windows.window(key).unwrap().focus().unwrap();
+    let picked = Picked {
+        plugin: CATALOG_ID.into(),
+        entry: Entry {
+            id: "SYM007".into(),
+            title: "SYM007/USD".into(),
+            detail: String::new(),
+            kind: EntryKind::Symbol("SYM007".into()),
+            settings: Settings::new().with("symbol", "SYM007"),
+            timeframes: Vec::new(),
+        },
+        timeframe: None,
+        window: key,
+        chart,
+    };
+    charts::open(
+        &mut host,
+        &mut windows,
+        &preferences,
+        &picked,
+        started.source,
+    )
+    .unwrap();
+    host.save_workspace(&folder, &windows.saved()).unwrap();
+
+    let mut reopened = host_with_catalog(&folder);
+    let started = workspace::open(&mut reopened, &preferences, &folder).unwrap();
+    let windows = open_windows(&reopened, &started).unwrap();
+    let shown = charts::shown_source(reopened.graph(), &windows.saved(), key, chart).unwrap();
+    assert_eq!(
+        reopened.graph().description(shown).unwrap().kind,
+        CATALOG_ID
+    );
+    let view = windows.window(key).unwrap().view(chart);
+    let plotted = ChartView::new(vec![charts::close_of(shown)]);
+    assert_eq!(
+        format!("{view:?}"),
+        format!("{:?}", Some(&plotted)),
+        "the chart plots it"
+    );
 }

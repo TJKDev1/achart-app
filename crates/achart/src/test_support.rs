@@ -41,7 +41,67 @@ pub(crate) fn host_with_sample(workspace: &Path) -> Host {
     host
 }
 
-/// A host with no plugins, whose plugins would keep their stores in `workspace`.
+/// The id of [`catalog_wasm`]'s plugin.
+pub(crate) const CATALOG_ID: &str = "test.catalog";
+
+/// A source whose catalog lists the symbols `SYM000` to `SYM119`, from `test-plugins/catalog`.
+pub(crate) fn catalog_wasm() -> Vec<u8> {
+    achart_host_wasmtime::build_plugin!("achart-test-plugin-catalog").unwrap()
+}
+
+/// The id of [`second_catalog_wasm`]'s plugin.
+pub(crate) const SECOND_CATALOG_ID: &str = "test.catalog-2";
+
+/// The catalog test plugin under the id [`SECOND_CATALOG_ID`].
+pub(crate) fn second_catalog_wasm() -> Vec<u8> {
+    const SECOND: StaticManifest = StaticManifest {
+        id: SECOND_CATALOG_ID,
+        version: "1.0.0",
+        roles: &[Role::Compute],
+        permissions: &[],
+    };
+    const LEN: usize = SECOND.encoded_len();
+    with_sections(
+        &catalog_wasm(),
+        &[(manifest::SECTION, SECOND.encode::<LEN>().unwrap().to_vec())],
+    )
+}
+
+/// The id of [`broken_catalog_wasm`]'s plugin.
+pub(crate) const BROKEN_CATALOG_ID: &str = "test.broken-catalog";
+
+/// The sample source under the id [`BROKEN_CATALOG_ID`], saying it provides `source.catalog`,
+/// which its code doesn't serve, so its catalog doesn't start.
+pub(crate) fn broken_catalog_wasm() -> Vec<u8> {
+    const BROKEN: StaticManifest = StaticManifest {
+        id: BROKEN_CATALOG_ID,
+        version: "1.0.0",
+        roles: &[Role::Compute],
+        permissions: &[],
+    };
+    const LEN: usize = BROKEN.encoded_len();
+    with_sections(
+        &sample_wasm(),
+        &[
+            (manifest::SECTION, BROKEN.encode::<LEN>().unwrap().to_vec()),
+            (
+                SERVICES_SECTION,
+                services(&[("source.catalog", "0.1.0")], &[]),
+            ),
+        ],
+    )
+}
+
+/// A host whose plugins keep their stores in `workspace`, with the sample source and the
+/// catalog test plugin loaded.
+pub(crate) fn host_with_catalog(workspace: &Path) -> Host {
+    let mut host = host_with_sample(workspace);
+    host.load_plugin(&catalog_wasm(), &[]).unwrap();
+    host
+}
+
+/// A host with no plugins, whose plugins would keep their stores in `workspace`, and their
+/// catalogs' in `catalogs` inside it.
 pub(crate) fn empty_host(workspace: &Path) -> Host {
     let storage = FileStorage::new(workspace.join(PLUGINS_FOLDER), 1 << 20);
     let catalogs = FileStorage::new(workspace.join("catalogs"), 1 << 20);

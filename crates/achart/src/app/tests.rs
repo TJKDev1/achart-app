@@ -4,20 +4,21 @@ use std::path::Path;
 use achart_chart::ChartView;
 use achart_core::Timestamp;
 use achart_desktop::{
-    Appearance, CommandRef, Host, KeyOverrides, Keymap, ModeSetting, MultiWindowApp, Owner,
-    PhysicalSize, ThemeFiles, WORKSPACE_FILE, WindowKey, Windows,
+    Appearance, CommandRef, Host, Keymap, ModeSetting, MultiWindowApp, Owner, PhysicalSize,
+    ThemeFiles, WORKSPACE_FILE, WindowKey, Windows,
 };
+use achart_draw::Command;
 use achart_draw::Point;
 use achart_draw::input::{
-    Button, Input, Key, KeyEvent, KeyState, Modifiers, PointerAction, PointerEvent,
+    Button, Input, Key, KeyEvent, KeyState, Modifiers, NamedKey, PointerAction, PointerEvent,
 };
 use achart_draw::theme::{Mode, Theme};
 
-use super::{AChart, AUTOSAVE_EVERY, Failures, PLUGINS, Saver};
-use crate::test_support::feed_wasm;
+use super::{AChart, AUTOSAVE_EVERY, Failures, OPEN, PLUGINS, Saver};
+use crate::test_support::{CATALOG_ID, catalog_wasm, feed_wasm};
 use crate::test_support::{empty_folder, host_with_sample};
 use crate::trust::{Shown, Trust};
-use crate::{bundled, installed, workspace};
+use crate::{bundled, charts, installed, workspace};
 
 /// The app on a new workspace in `folder`, as `main` starts it, with its host.
 fn app(folder: &Path) -> (AChart, Host) {
@@ -26,7 +27,7 @@ fn app(folder: &Path) -> (AChart, Host) {
     let started = workspace::open(&mut host, &preferences, folder).unwrap();
     let mut windows = Windows::new(host.bus());
     windows.open(
-        ChartView::new(vec![crate::close_of(started.source)]),
+        ChartView::new(vec![charts::close_of(started.source)]),
         workspace::new_chart(),
     );
     let app = AChart {
@@ -42,7 +43,8 @@ fn app(folder: &Path) -> (AChart, Host) {
         failures: Failures::default(),
         trust: Trust::new(installed::folder_in(folder), bundled::table()),
         keymap: Keymap::default(),
-        key_changes: KeyOverrides::default(),
+        preferences,
+        picker: None,
     };
     (app, host)
 }
@@ -389,4 +391,177 @@ fn a_theme_file_left_out_is_kept_as_reported() {
     app.appearance.theme = Appearance::default().theme;
     app.rebuild_theme();
     assert!(app.theme_problems.is_empty(), "no file left out");
+}
+
+/// A key going down with no modifier.
+fn key(key: Key) -> Input {
+    Input::Key(KeyEvent {
+        unmodified: key.clone(),
+        key,
+        state: KeyState::Pressed,
+        modifiers: Modifiers::default(),
+    })
+}
+
+/// Control+O going down.
+fn control_o() -> KeyEvent {
+    KeyEvent {
+        key: Key::Character("o".into()),
+        unmodified: Key::Character("o".into()),
+        state: KeyState::Pressed,
+        modifiers: Modifiers {
+            control: true,
+            ..Modifiers::default()
+        },
+    }
+}
+
+/// The app with the catalog test plugin loaded too.
+fn app_with_catalog(folder: &Path) -> (AChart, Host) {
+    let (mut app, mut host) = app(folder);
+    host.load_plugin(&catalog_wasm(), &[]).unwrap();
+    app.rebuild_keymap(&host);
+    (app, host)
+}
+
+/// Whether the window draws the text `text`.
+fn draws_text(app: &mut AChart, host: &Host, window: WindowKey, text: &str) -> bool {
+    let size = PhysicalSize::new(800, 600);
+    app.draw(host, window, size)
+        .unwrap()
+        .iter()
+        .any(|command| matches!(command, Command::Text { content, .. } if content == text))
+}
+
+#[test]
+fn control_o_runs_the_open_command() {
+    let folder = empty_folder("open-key");
+    let (app, _host) = app_with_catalog(&folder);
+    assert_eq!(
+        app.keymap.command_for(&control_o()),
+        Some(&CommandRef {
+            owner: Owner::App,
+            command: OPEN.into(),
+        })
+    );
+}
+
+#[test]
+fn the_picker_opens_an_entry_on_the_chart_and_closes() {
+    let folder = empty_folder("picker-app");
+    let (mut app, mut host) = app_with_catalog(&folder);
+    let window = app.windows.keys()[0];
+    let size = PhysicalSize::new(800, 600);
+    assert!(
+        app.input(&mut host, window, &Input::Key(control_o()), size)
+            .unwrap()
+    );
+    assert!(app.picker.is_some());
+    assert_eq!(host.open_catalogs().collect::<Vec<_>>(), [CATALOG_ID]);
+    app.before_step(&mut host, minutes(1)).unwrap();
+    assert!(app.delivered(&mut host).unwrap(), "the first page draws");
+    assert!(draws_text(&mut app, &host, window, "SYM000/USD"));
+
+    let down = key(Key::Named(NamedKey::ArrowDown));
+    assert!(app.input(&mut host, window, &down, size).unwrap());
+    let enter = key(Key::Named(NamedKey::Enter));
+    assert!(app.input(&mut host, window, &enter, size).unwrap());
+    assert!(app.picker.is_none(), "it closes");
+    assert_eq!(host.open_catalogs().count(), 0, "with its catalogs");
+    assert!(!draws_text(&mut app, &host, window, "SYM000/USD"));
+    let layout = app.windows.window(window).unwrap().layout().unwrap();
+    let (chart, state) = layout.charts()[0];
+    assert_eq!(state.symbol.as_deref(), Some("SYM001"));
+    let source = charts::shown_source(host.graph(), &app.windows.saved(), window, chart);
+    let node = source.unwrap();
+    assert_eq!(host.graph().description(node).unwrap().kind, CATALOG_ID);
+
+    // The picker opens again at the source the chart shows.
+    app.input(&mut host, window, &Input::Key(control_o()), size)
+        .unwrap();
+    let escape = key(Key::Named(NamedKey::Escape));
+    assert!(app.input(&mut host, window, &escape, size).unwrap());
+    assert!(app.picker.is_none());
+    assert_eq!(host.open_catalogs().count(), 0);
+}
+
+#[test]
+fn the_picker_takes_only_its_windows_input() {
+    let folder = empty_folder("picker-windows");
+    let (mut app, mut host) = app_with_catalog(&folder);
+    let first = app.windows.keys()[0];
+    let second = app.windows.open(
+        ChartView::new(vec![charts::close_of(app.source)]),
+        workspace::new_chart(),
+    );
+    app.focused(second, true);
+    let size = PhysicalSize::new(800, 600);
+    app.input(&mut host, second, &Input::Key(control_o()), size)
+        .unwrap();
+    assert_eq!(
+        app.picker.as_ref().map(|picker| picker.window),
+        Some(second)
+    );
+    let escape = key(Key::Named(NamedKey::Escape));
+    app.input(&mut host, first, &escape, size).unwrap();
+    assert!(
+        app.picker.is_some(),
+        "another window's key goes to its chart"
+    );
+    assert!(!draws_text(&mut app, &host, first, "Search"));
+    assert!(draws_text(&mut app, &host, second, "Search"));
+
+    app.close_requested(&mut host, second).unwrap();
+    assert!(app.picker.is_none(), "closing its window closes it");
+    assert_eq!(host.open_catalogs().count(), 0);
+}
+
+#[test]
+fn closing_a_window_stops_the_sources_opened_in_it() {
+    let folder = empty_folder("picker-close-window");
+    let (mut app, mut host) = app_with_catalog(&folder);
+    let first = app.windows.keys()[0];
+    app.windows.open(
+        ChartView::new(vec![charts::close_of(app.source)]),
+        workspace::new_chart(),
+    );
+    let size = PhysicalSize::new(800, 600);
+    app.input(&mut host, first, &Input::Key(control_o()), size)
+        .unwrap();
+    app.before_step(&mut host, minutes(1)).unwrap();
+    let enter = key(Key::Named(NamedKey::Enter));
+    app.input(&mut host, first, &enter, size).unwrap();
+    let opened = host.graph().owned_by(achart_core::Owner::Chart(
+        host.graph().charts().next().unwrap().0,
+    ));
+    assert_eq!(opened.len(), 1);
+    app.close_requested(&mut host, first).unwrap();
+    assert!(host.graph().description(opened[0]).is_none());
+    assert!(host.graph().description(app.source).is_some());
+}
+
+#[test]
+fn an_entry_that_doesnt_open_keeps_the_picker_with_a_notice() {
+    let folder = empty_folder("picker-notice");
+    let (mut app, mut host) = app_with_catalog(&folder);
+    let window = app.windows.keys()[0];
+    let size = PhysicalSize::new(800, 600);
+    app.input(&mut host, window, &Input::Key(control_o()), size)
+        .unwrap();
+    app.before_step(&mut host, minutes(1)).unwrap();
+    // The chart goes before the entry opens.
+    let (chart, _) = app
+        .windows
+        .window(window)
+        .unwrap()
+        .layout()
+        .unwrap()
+        .charts()[0];
+    if let Some(picker) = &mut app.picker {
+        picker.chart = achart_core::ChartId(chart.0 + 1);
+    }
+    let enter = key(Key::Named(NamedKey::Enter));
+    assert!(app.input(&mut host, window, &enter, size).unwrap());
+    assert!(app.picker.is_some(), "it stays open");
+    assert!(draws_text(&mut app, &host, window, "Chart closed"));
 }
