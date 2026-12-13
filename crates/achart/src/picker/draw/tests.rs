@@ -273,3 +273,183 @@ fn tabs_that_dont_fit_are_left_out() {
     let last = tabs.last().unwrap();
     assert!(last.x + last.width <= panel.x + panel.width);
 }
+
+/// The origin of the first text the commands draw with `content`.
+fn origin_of(drawn: &Drawn, content: &str) -> Point {
+    drawn
+        .commands
+        .iter()
+        .find_map(|command| {
+            let Command::Text {
+                content: drawn,
+                origin,
+                ..
+            } = command
+            else {
+                return None;
+            };
+            (drawn == content).then_some(*origin)
+        })
+        .unwrap_or_else(|| panic!("no {content}"))
+}
+
+fn near(a: Point, b: Point) -> bool {
+    (a.x - b.x).abs() < 0.01 && (a.y - b.y).abs() < 0.01
+}
+
+fn near_rect(a: Rect, b: Rect) -> bool {
+    near(Point::new(a.x, a.y), Point::new(b.x, b.y))
+        && near(Point::new(a.width, a.height), Point::new(b.width, b.height))
+}
+
+/// Two rows, a query and a status line in a window of 800 by 800, in the base theme: text 12 px
+/// in lines of 18, gaps of 8, padding of 16. The picker is 560 wide, centred, an eighth of the
+/// way down. Each text's origin is on its baseline, 12 px below the top of its line, and a
+/// character is 7.2 px wide.
+fn laid_out() -> Drawn {
+    let theme = theme();
+    let rows = vec![row("SYM000", false), row("SYM001", false)];
+    let sources = sources();
+    let view = View {
+        sources: &sources,
+        source: 0,
+        query: "ab",
+        rows: &rows,
+        highlight: 0,
+        top: 0,
+        status: Some(Shown {
+            label: "Failed",
+            detail: "why".into(),
+        }),
+    };
+    draw(&view, surface(&theme, 800, 800))
+}
+
+#[test]
+fn the_panel_tabs_and_field_follow_the_themes_lengths() {
+    let drawn = laid_out();
+    // Tabs and the field take 84 px, then 12 rows of 26, then the status line and its padding.
+    let panel = Rect {
+        x: 120.0,
+        y: 100.0,
+        width: 560.0,
+        height: 84.0 + 12.0 * 26.0 + 42.0,
+    };
+    assert_eq!(drawn.hits.first(), Some(&(panel, Hit::Panel)));
+    let tab = |index| {
+        drawn
+            .hits
+            .iter()
+            .find(|(_, hit)| *hit == Hit::Source(index))
+            .map(|&(rect, _)| rect)
+            .unwrap()
+    };
+    let first_tab = Rect {
+        x: 136.0,
+        y: 116.0,
+        width: 12.0 * 7.2 + 16.0,
+        height: 26.0,
+    };
+    assert!(near_rect(tab(0), first_tab), "{:?}", tab(0));
+    assert!(
+        (tab(1).x - (136.0 + first_tab.width)).abs() < 0.01,
+        "side by side"
+    );
+    assert!(near(
+        origin_of(&drawn, "test.catalog"),
+        Point::new(144.0, 132.0)
+    ));
+    let field = Rect {
+        x: 136.0,
+        y: 150.0,
+        width: 528.0,
+        height: 26.0,
+    };
+    assert_eq!(fills(&drawn.commands, ColorToken::Surface3), [field]);
+    assert!(near(origin_of(&drawn, "ab"), Point::new(144.0, 166.0)));
+    let caret = fills(&drawn.commands, ColorToken::Text);
+    let [caret] = caret.as_slice() else {
+        panic!("one caret: {caret:?}");
+    };
+    let after_text = Rect {
+        x: 144.0 + 2.0 * 7.2,
+        y: 154.0,
+        width: 1.0,
+        height: 18.0,
+    };
+    assert!(near_rect(*caret, after_text), "{caret:?}");
+}
+
+#[test]
+fn rows_and_the_status_line_follow_the_themes_lengths() {
+    let drawn = laid_out();
+    let second = Rect {
+        x: 120.0,
+        y: 184.0 + 26.0,
+        width: 560.0,
+        height: 26.0,
+    };
+    assert!(drawn.hits.contains(&(second, Hit::Row(1))));
+    assert!(near(origin_of(&drawn, "SYM001"), Point::new(136.0, 226.0)));
+    // The detail after the title, and the timeframes at the right edge, 664.
+    let after_title = 136.0 + 6.0 * 7.2 + 8.0;
+    assert!(near(
+        origin_of(&drawn, "Test exchange"),
+        Point::new(after_title, 200.0)
+    ));
+    let first_timeframe = 664.0 - 2.0 * (14.4 + 8.0) + 8.0;
+    assert!(near(
+        origin_of(&drawn, "1m"),
+        Point::new(first_timeframe, 200.0)
+    ));
+    assert!(near(
+        origin_of(&drawn, "5m"),
+        Point::new(664.0 - 14.4, 200.0)
+    ));
+    assert!(near(origin_of(&drawn, "Failed"), Point::new(136.0, 512.0)));
+    assert!(near(
+        origin_of(&drawn, "why"),
+        Point::new(after_title, 512.0)
+    ));
+}
+
+#[test]
+fn rows_fit_to_the_pixel() {
+    let theme = theme();
+    // At 400 px the picker starts at 50, its rows at 134, and it may reach 384, less the
+    // status line's 42: 208 px, eight rows of 26.
+    assert_eq!(rows_that_fit(&theme, PhysicalSize::new(800, 400)), 8);
+    assert_eq!(rows_that_fit(&theme, PhysicalSize::new(800, 399)), 7);
+}
+
+#[test]
+fn a_click_on_a_rows_edge_hits_the_row_it_starts() {
+    let theme = theme();
+    let rows = vec![row("SYM000", false), row("SYM001", false)];
+    let view = View {
+        sources: &[],
+        source: 0,
+        query: "",
+        rows: &rows,
+        highlight: 0,
+        top: 0,
+        status: None,
+    };
+    let drawn = draw(&view, surface(&theme, 800, 800));
+    assert_eq!(
+        drawn.hit(Point::new(120.0, 210.0)),
+        Some(Hit::Row(1)),
+        "its top left"
+    );
+    assert_eq!(drawn.hit(Point::new(679.9, 209.9)), Some(Hit::Row(0)));
+    assert_eq!(
+        drawn.hit(Point::new(680.0, 200.0)),
+        None,
+        "past the right edge"
+    );
+    assert_eq!(
+        drawn.hit(Point::new(119.9, 200.0)),
+        None,
+        "before the left edge"
+    );
+}

@@ -390,13 +390,11 @@ fn text_width(text: &str, theme: &Theme) -> f32 {
 /// How many characters fit in `width`.
 fn chars_in(width: f32, theme: &Theme) -> usize {
     let per_char = theme.length(LengthToken::TextMd) * CHAR_WIDTH;
-    if per_char <= 0.0 || width <= 0.0 {
-        return 0;
-    }
+    // Saturates: a negative width gives 0, and text of no size fits without end.
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
-        reason = "a positive count of characters, rounded down"
+        reason = "a count of characters, rounded down and saturated"
     )]
     let fit = (width / per_char) as usize;
     fit

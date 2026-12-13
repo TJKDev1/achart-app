@@ -7,7 +7,7 @@ use achart_desktop::{Preferences, SavedWindow, WindowKey};
 use achart_host::catalog::{Entry, EntryKind};
 use achart_view::{ChartLayout, Viewport};
 
-use super::{ICONS, app, install_arg, open_windows, window_icon};
+use super::{ICONS, app, install_arg, open_windows, set_aside_message, window_icon};
 use crate::charts::{self, Picked};
 use crate::test_support::{CATALOG_ID, empty_folder, host_with_catalog, host_with_sample};
 use crate::workspace;
@@ -127,5 +127,30 @@ fn a_reopened_workspace_shows_the_source_an_entry_opened() {
         format!("{view:?}"),
         format!("{:?}", Some(&plotted)),
         "the chart plots it"
+    );
+}
+
+#[test]
+fn a_damaged_workspace_says_where_its_file_went() {
+    let folder = empty_folder("set-aside-message");
+    let preferences = Preferences::empty(folder.join("preferences.toml"));
+    let mut host = host_with_sample(&folder);
+    let started = workspace::open(&mut host, &preferences, &folder).unwrap();
+    assert_eq!(set_aside_message(&started), None, "a new workspace");
+    std::fs::write(
+        folder.join(achart_desktop::WORKSPACE_FILE),
+        "not a workspace",
+    )
+    .unwrap();
+    let mut host = host_with_sample(&folder);
+    let started = workspace::open(&mut host, &preferences, &folder).unwrap();
+    let message = set_aside_message(&started).unwrap();
+    let to = folder.join("workspace.json.damaged");
+    assert!(
+        message.ends_with(&format!(
+            "moved its file to {} and started a new one",
+            to.display()
+        )),
+        "{message}"
     );
 }

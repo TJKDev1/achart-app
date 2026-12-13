@@ -76,7 +76,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     let beside = bundled::folder_beside(&env::current_exe()?);
     load_plugins(&mut host, &beside, &installs, &table)?;
     let started = workspace::open(&mut host, &preferences, &folder)?;
-    report_set_aside(&started);
+    if let Some(message) = set_aside_message(&started) {
+        report(&message);
+    }
 
     let mut windows = open_windows(&host, &started)?;
     let (appearance, theme_files, theme, theme_problems) =
@@ -270,15 +272,14 @@ fn open_preferences(path: &Path) -> Preferences {
     }
 }
 
-/// Tells the user where the damaged workspace file went, if `started` set one aside.
-fn report_set_aside(started: &Started) {
-    if let Some(damaged) = &started.set_aside {
-        report(&format!(
-            "couldn't open the workspace ({}); moved its file to {} and started a new one",
-            damaged.error,
-            damaged.to.display()
-        ));
-    }
+/// What to tell the user if `started` set a damaged workspace file aside: why, and where it went.
+fn set_aside_message(started: &Started) -> Option<String> {
+    let damaged = started.set_aside.as_ref()?;
+    Some(format!(
+        "couldn't open the workspace ({}); moved its file to {} and started a new one",
+        damaged.error,
+        damaged.to.display()
+    ))
 }
 
 /// Tells the user about a problem the app carries on after.
