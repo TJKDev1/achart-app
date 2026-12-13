@@ -14,6 +14,7 @@ use achart_sdk::settings_schema::{FieldKind, ToSchema};
 use achart_sdk::{Settings, SettingsCodec};
 
 use crate::bars::bars_schema;
+use crate::catalog::{CACHE_FOR, decode_cache};
 use crate::kraken::{INTERVALS, Interval};
 use crate::{INTERVAL_CHOICES, SETTINGS, kraken_source, market};
 
@@ -26,6 +27,7 @@ const START: i64 = 1_794_603_600 * SECOND + 30 * SECOND;
 const HISTORY_URL: &str = "https://api.kraken.com/0/public/OHLC?pair=BTC%2FUSD&interval=60";
 const OHLC: &str = include_str!("fixtures/ohlc.json");
 const UNKNOWN_PAIR: &str = include_str!("fixtures/ohlc_unknown_pair.json");
+const RATE_LIMITED: &str = include_str!("fixtures/ohlc_rate_limited.json");
 const SUBSCRIBED: &str = include_str!("fixtures/ws_subscribed.json");
 const UPDATE: &str = include_str!("fixtures/ws_update.json");
 const HEARTBEAT: &str = include_str!("fixtures/ws_heartbeat.json");
@@ -144,20 +146,73 @@ impl Run {
 
     /// The bars' times in seconds and closes.
     fn closes(&self) -> Vec<(i64, f64)> {
+        self.column("close")
+    }
+
+    /// The bars' times in seconds and the values of column `name`.
+    fn column(&self, name: &str) -> Vec<(i64, f64)> {
         let output = self.graph.output(self.node.output(0)).expect("an output");
         let ColumnValues::Timestamp(times) = &output.column("time").unwrap().values else {
             panic!("time is a timestamp column");
         };
-        let ColumnValues::F64(closes) = &output.column("close").unwrap().values else {
-            panic!("close is an f64 column");
+        let ColumnValues::F64(values) = &output.column(name).unwrap().values else {
+            panic!("{name} is an f64 column");
         };
         times
             .iter()
             .map(|time| time.0 / SECOND)
-            .zip(closes.iter().copied())
+            .zip(values.iter().copied())
             .collect()
     }
+
+    /// Breaks the newest connection, as a network failure does.
+    fn break_feed(&self) {
+        let mut net = self.host.net.borrow_mut();
+        let socket = net.sockets().last_mut().expect("a connection");
+        let events = socket.events.take().expect("the connection is open");
+        events.fail(HostError {
+            kind: ErrorKind::Failed,
+            message: "connection reset".into(),
+        });
+    }
+
+    /// Steps by 250 ms from `from_ms` until the node opens a new connection, and returns when.
+    fn wait_for_connection(&mut self, from_ms: i64) -> i64 {
+        let before = self.socket_count();
+        let mut millis = from_ms;
+        loop {
+            self.step_ms(millis, true).unwrap();
+            if self.socket_count() > before {
+                return millis;
+            }
+            assert!(
+                millis < from_ms + 120_000,
+                "connected again within two minutes"
+            );
+            millis += 250;
+        }
+    }
+
+    /// Opens the newest connection and takes the subscription, at `millis`.
+    fn subscribe(&mut self, millis: i64) {
+        let index = self.socket_count() - 1;
+        self.report(index, |events| events.opened("").unwrap());
+        self.step_ms(millis, false).unwrap();
+        self.text(index, SUBSCRIBED);
+    }
 }
+
+/// A feed message with one bar of BTC/USD in 1 hour that opens at `begin`.
+fn feed_bar(begin: &str, close: f64) -> String {
+    format!(
+        r#"{{"channel":"ohlc","type":"update","timestamp":"{begin}","data":[{{"symbol":"BTC/USD","open":1.0,"high":{close},"low":1.0,"close":{close},"trades":3,"volume":2.5,"vwap":1.0,"interval_begin":"{begin}","interval":60,"timestamp":"{begin}"}}]}}"#
+    )
+}
+
+/// Times of the fixtures' hour bars, in seconds: the history's last, and the two after it.
+const NINE_PM: i64 = 1_794_603_600;
+const TEN_PM: i64 = NINE_PM + 3_600;
+const ELEVEN_PM: i64 = TEN_PM + 3_600;
 
 /// A run whose history has come and whose feed is subscribed.
 fn live_run() -> Run {
@@ -429,13 +484,21 @@ struct CatalogRun {
 
 impl CatalogRun {
     fn new(host: TestHost) -> Self {
+        Self::at(host, 0)
+    }
+
+    /// A catalog whose first update is just after `now`.
+    fn at(host: TestHost, now: i64) -> Self {
         let settings = defaults().encode().unwrap();
         let catalog = plugin_catalog_in(&host, &wasm(), &settings, FUEL, 5).unwrap();
-        Self {
-            host,
-            catalog,
-            now: 0,
-        }
+        Self { host, catalog, now }
+    }
+
+    /// When the stored list says it was fetched.
+    fn stored_at(&self) -> Option<i64> {
+        let storage = self.host.catalog_storage.borrow();
+        let stored = storage.get(ID, "pairs")?;
+        decode_cache(stored).map(|(at, _pairs)| at.0)
     }
 
     fn send(&self, request: &CatalogRequest) -> Reply {
@@ -538,8 +601,8 @@ fn a_failed_list_answers_unavailable_and_the_next_request_tries_again() {
         ids(&run.page("btc", None, 10)),
         ["BTC/EUR", "BTC/USD", "ETH/BTC"]
     );
-    // Once when it was built, once for the first request and once for the second.
-    assert_eq!(run.host.net.borrow().sent().len(), 3, "fetched again");
+    // Once when the store held no list, once for the second request.
+    assert_eq!(run.host.net.borrow().sent().len(), 2, "fetched again");
 }
 
 /// Breaks the feed of `run` and connects again once the backoff allows, stepping by 50 ms.
@@ -643,4 +706,232 @@ fn the_node_is_a_journaled_source_of_bars() {
         3_660 * 1_000_000_000,
         "an hour's bar plus a minute of delay"
     );
+}
+
+#[test]
+fn the_gap_fill_starts_from_the_last_bar_before_the_break() {
+    let mut run = live_run();
+    run.break_feed();
+    let at = run.wait_for_connection(10_000);
+    // The new feed's first bar comes with the subscription, before the fill is asked for.
+    run.subscribe(at);
+    run.text(1, &feed_bar("2026-11-13T23:00:00.000000000Z", 2.0));
+    let since = format!("{HISTORY_URL}&since={}", NINE_PM - 3_600);
+    let fill = format!(
+        r#"{{"error":[],"result":{{"BTC/USD":[
+[{NINE_PM},"68844.4","68844.4","68012.1","68300.0","68237.8","195.78506258",8276],
+[{TEN_PM},"68300.0","68500.0","68200.0","68450.0","68350.0","12.5",900],
+[{ELEVEN_PM},"68450.0","68460.0","68440.0","68455.0","68450.0","0.5",9]],"last":{TEN_PM}}}}}"#
+    );
+    run.host.net.borrow_mut().respond(&since, ok(&fill));
+    run.step_ms(at, false).unwrap();
+    assert_eq!(
+        run.requests().last(),
+        Some(&since),
+        "from the bar before the break"
+    );
+    // Another feed bar arrives before the fill's answer is read.
+    run.text(1, &feed_bar("2026-11-13T23:00:00.000000000Z", 2.5));
+    run.settle(at / 1_000 + 1);
+    assert_eq!(
+        run.closes().get(2..),
+        Some(&[(NINE_PM, 68_300.0), (TEN_PM, 68_450.0), (ELEVEN_PM, 2.5)][..]),
+        "the missed bar filled, and the feed's newer bar kept"
+    );
+}
+
+#[test]
+fn a_gap_past_the_history_keeps_the_new_feeds_bars() {
+    let mut run = live_run();
+    run.break_feed();
+    let at = run.wait_for_connection(10_000);
+    run.subscribe(at);
+    let later = 1_795_000_000;
+    let newest = later + 7_200;
+    run.text(1, &feed_bar("2026-11-18T13:06:40.000000000Z", 9.0));
+    let since = format!("{HISTORY_URL}&since={}", NINE_PM - 3_600);
+    let history = format!(
+        r#"{{"error":[],"result":{{"BTC/USD":[
+[{later},"1","2","0.5","1.5","1","10",5],
+[{},"1.5","2","1","1.8","1.6","11",6],
+[{newest},"1.8","2","1","1.9","1.6","11",6]],"last":{later}}}}}"#,
+        later + 3_600
+    );
+    run.host.net.borrow_mut().respond(&since, ok(&history));
+    run.step_ms(at, false).unwrap();
+    assert_eq!(run.requests().last(), Some(&since));
+    run.settle(at / 1_000 + 1);
+    assert_eq!(
+        run.closes(),
+        [(later, 1.5), (later + 3_600, 1.8), (newest, 9.0)],
+        "the bars before the gap go, the feed's bar stays"
+    );
+}
+
+#[test]
+fn history_never_overwrites_a_bar_the_feed_sent() {
+    let host = TestHost::default();
+    host.net.borrow_mut().respond(HISTORY_URL, ok(OHLC));
+    let mut run = Run::new(host, &defaults());
+    // The feed opens and sends the forming bar before the history is read.
+    run.step_at(0, true).unwrap();
+    run.report(0, |events| events.opened("").unwrap());
+    run.text(0, SUBSCRIBED);
+    run.text(0, UPDATE);
+    run.settle(0);
+    assert_eq!(
+        run.closes().last(),
+        Some(&(NINE_PM, 68_390.2)),
+        "the feed's close, not the history's 68322.6"
+    );
+    assert_eq!(run.closes().len(), 3);
+}
+
+#[test]
+fn intervals_without_trades_get_flat_bars() {
+    let mut run = live_run();
+    run.text(0, &feed_bar("2026-11-13T23:00:00.000000000Z", 2.0));
+    run.settle(1);
+    assert_eq!(
+        run.closes().get(2..),
+        Some(&[(NINE_PM, 68_322.6), (TEN_PM, 68_322.6), (ELEVEN_PM, 2.0)][..]),
+        "10 pm had no trades, so it stays at 9 pm's close"
+    );
+    assert_eq!(run.column("volume").get(3), Some(&(TEN_PM, 0.0)));
+    assert_eq!(run.column("open").get(3), Some(&(TEN_PM, 68_322.6)));
+    assert_eq!(run.column("high").get(3), Some(&(TEN_PM, 68_322.6)));
+    assert_eq!(run.column("low").get(3), Some(&(TEN_PM, 68_322.6)));
+}
+
+#[test]
+fn a_feed_that_drops_after_each_subscription_backs_off() {
+    let mut run = live_run();
+    let mut millis = 0;
+    let mut waits = Vec::new();
+    for _ in 0..5 {
+        run.break_feed();
+        let at = run.wait_for_connection(millis);
+        waits.push(at - millis);
+        run.subscribe(at);
+        millis = at;
+    }
+    assert!(
+        waits[4] >= 6_000,
+        "the fifth wait still doubles, though each subscription was taken: {waits:?}"
+    );
+
+    // A subscription that holds for a minute starts the waits over.
+    run.step_ms(millis, false).unwrap();
+    run.step_ms(millis + 61_000, true).unwrap();
+    run.break_feed();
+    let at = run.wait_for_connection(millis + 61_000);
+    assert!(
+        at - (millis + 61_000) <= 1_000,
+        "the first wait again: {} ms",
+        at - millis - 61_000
+    );
+}
+
+#[test]
+fn a_throttled_history_waits_five_seconds() {
+    let host = TestHost::default();
+    host.net.borrow_mut().respond(HISTORY_URL, ok(RATE_LIMITED));
+    let mut run = Run::new(host, &defaults());
+    run.settle(0);
+    assert_eq!(run.requests().len(), 1);
+    run.host.net.borrow_mut().respond(HISTORY_URL, ok(OHLC));
+    run.step_ms(4_900, true).unwrap();
+    assert_eq!(run.requests().len(), 1, "not before five seconds");
+    run.settle(5);
+    assert_eq!(run.requests().len(), 2);
+    assert_eq!(run.closes().len(), 3);
+}
+
+#[test]
+fn a_v1_pair_name_loads_its_v2_pair() {
+    let (pair, _interval) = market(&defaults().with("pair", "xbt/usd")).unwrap();
+    assert_eq!(pair, "BTC/USD");
+}
+
+#[test]
+fn the_catalog_stores_the_list_and_reads_it_next_time() {
+    let host = TestHost::default();
+    host.net
+        .borrow_mut()
+        .respond(ASSET_PAIRS_URL, ok(ASSET_PAIRS));
+    let mut first = CatalogRun::new(host.clone());
+    assert_eq!(first.page("", None, 50).entries.len(), 7);
+    assert!(first.stored_at().is_some(), "stored when it was fetched");
+
+    // The picker closes, and opens again an hour later: the stored list answers, with no
+    // request.
+    drop(first);
+    let mut second = CatalogRun::at(host.clone(), 3_600 * SECOND);
+    assert_eq!(
+        ids(&second.page("btc", None, 10)),
+        ["BTC/EUR", "BTC/USD", "ETH/BTC"]
+    );
+    assert_eq!(host.net.borrow().sent().len(), 1, "fetched once");
+}
+
+#[test]
+fn a_list_older_than_a_day_answers_while_a_new_one_comes() {
+    let host = TestHost::default();
+    host.net
+        .borrow_mut()
+        .respond(ASSET_PAIRS_URL, ok(ASSET_PAIRS));
+    let mut first = CatalogRun::new(host.clone());
+    let _page = first.page("", None, 5);
+    let stored = first.stored_at();
+    drop(first);
+    let down = HttpResponse {
+        status: 503,
+        headers: Vec::new(),
+        body: b"down".to_vec(),
+    };
+    host.net.borrow_mut().respond(ASSET_PAIRS_URL, Ok(down));
+    let mut stale = CatalogRun::at(host.clone(), CACHE_FOR + 10);
+    assert_eq!(
+        stale.page("", None, 50).entries.len(),
+        7,
+        "the old list still answers"
+    );
+    assert_eq!(
+        host.net.borrow().sent().len(),
+        2,
+        "and a new one was asked for"
+    );
+    assert_eq!(
+        stale.stored_at(),
+        stored,
+        "a failed fetch keeps the old copy"
+    );
+    drop(stale);
+
+    host.net
+        .borrow_mut()
+        .respond(ASSET_PAIRS_URL, ok(ASSET_PAIRS));
+    let mut refreshed = CatalogRun::at(host.clone(), CACHE_FOR + 100);
+    let _page = refreshed.page("", None, 5);
+    assert!(
+        refreshed.stored_at().is_some_and(|at| at > CACHE_FOR + 100),
+        "the new list is stored"
+    );
+}
+
+#[test]
+fn a_catalog_without_storage_fetches_each_time() {
+    let host = TestHost {
+        approved: Some(vec![Permission::Net(vec![
+            "api.kraken.com".into(),
+            "ws.kraken.com".into(),
+        ])]),
+        ..TestHost::default()
+    };
+    host.net
+        .borrow_mut()
+        .respond(ASSET_PAIRS_URL, ok(ASSET_PAIRS));
+    let mut run = CatalogRun::new(host.clone());
+    assert_eq!(run.page("", None, 50).entries.len(), 7);
+    assert_eq!(run.stored_at(), None);
 }

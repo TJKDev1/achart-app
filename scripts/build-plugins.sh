@@ -22,10 +22,10 @@ default_budget=72000
 # The budget of plugin $1.
 budget_for() {
   case $1 in
-    # About 10% above its 130,854 bytes when the budget was set. It holds a source node and a
-    # catalog node, a JSON reader for Kraken's answers, the SDK's network and service calls, and
-    # Rust's float parser for Kraken's decimal prices.
-    src.kraken) echo 144000 ;;
+    # About 10% above its 138,061 bytes when the budget was set. It holds a source node and a
+    # catalog node, a JSON reader for Kraken's answers, the SDK's network, storage and service
+    # calls, and Rust's float parser for Kraken's decimal prices.
+    src.kraken) echo 152000 ;;
     *) echo "$default_budget" ;;
   esac
 }

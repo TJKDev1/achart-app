@@ -1,13 +1,15 @@
 //! The catalog: Kraken's spot pairs, searched and paged for the app's picker (engine ADR 0067).
 //!
-//! When it is built, the catalog asks the REST API's `AssetPairs` for every pair, which is one
-//! request of about 650 KiB, and answers the picker's requests from that list once it arrives.
+//! The list of pairs comes from the REST API's `AssetPairs`, one request of about 650 KiB.
 //! Reading it takes 50 to 60 million of the 100 million instructions the desktop host gives an
 //! update (measured on 1,438 pairs, December 2026), 20 to 25 million of them decoding the
 //! response, so the list can grow by two thirds before it needs reading across updates.
-//! Requests that come first wait for it. If the request fails, the waiting ones get the problem,
-//! and the next request tries again. A catalog lives while the picker is open, so the list is
-//! fetched once each time the picker opens.
+//!
+//! So the catalog keeps the list it read in its own store (engine ADR 0067), about 30 KiB of
+//! names. When it is built, it reads that copy and answers from it. A copy older than a day is
+//! still used, while the catalog fetches a new list in the background and stores it. With no
+//! copy, the catalog fetches the list, and requests that come first wait for it. If the fetch
+//! fails, the waiting requests get the problem, and the next request tries again.
 //!
 //! A query matches a pair whose v2 name (`BTC/USD`) or v1 name (`XBT/USD`) holds it, ignoring
 //! case, spaces and the `/`, so `btcusd`, `btc usd` and `xbt` all find `BTC/USD`. Pairs whose
@@ -19,18 +21,32 @@ use achart_sdk::Settings;
 use achart_sdk::catalog::{
     CatalogAnswer, CatalogRequest, Entry, EntryKind, Page, Problem, TimeUnit, Timeframe,
 };
-use achart_sdk::core::{Change, Context, Input, Node, NodeError, Schema};
+use achart_sdk::core::{Change, Context, Input, Node, NodeError, Schema, Timestamp};
 use achart_sdk::host::service::{self, Serving};
-use achart_sdk::host::{ErrorKind, HostError, HttpResponse, Token, net};
+use achart_sdk::host::{ErrorKind, HostError, HttpResponse, Token, net, storage};
 
-use crate::kraken::{ASSET_PAIRS_URL, INTERVALS, Interval, Pair, Refusal, parse_asset_pairs};
+use crate::kraken::{
+    ASSET_PAIRS_URL, INTERVALS, Interval, Pair, Refusal, pair_name, parse_asset_pairs,
+};
 use crate::{DEFAULT_INTERVAL, SERVICE};
+
+/// The key of the stored list in the catalog's store.
+const CACHE_KEY: &str = "pairs";
+/// How old a stored list may be before the catalog fetches a new one: a day.
+pub(crate) const CACHE_FOR: i64 = 24 * 3_600 * 1_000_000_000;
+/// The first line of a stored list, before the time it was fetched. The number is the format's
+/// version, so a later plugin can tell an older copy apart and fetch again.
+const CACHE_HEADER: &str = "src.kraken pairs 1";
 
 /// The catalog's node, which has no ports and serves `source.catalog`.
 #[derive(Debug)]
 pub(crate) struct KrakenCatalog {
     serving: Option<Serving>,
     pairs: Option<Vec<Pair>>,
+    /// When the list in `pairs` was fetched.
+    fetched_at: Option<Timestamp>,
+    /// The read of the stored list, until it has come.
+    cache: Option<Token<Option<Vec<u8>>>>,
     fetch: Option<Token<HttpResponse>>,
     /// Requests that wait for the list, by id.
     waiting: Vec<(u64, CatalogRequest)>,
@@ -39,20 +55,47 @@ pub(crate) struct KrakenCatalog {
 }
 
 impl KrakenCatalog {
-    /// A catalog that starts fetching the list at once.
+    /// A catalog that starts reading its stored list, or fetching the list if it can't.
     pub(crate) fn new() -> Self {
         // Natively there's no host, so the catalog runs without serving.
         let serving = service::serve(SERVICE).ok();
+        let cache = storage::get(CACHE_KEY).ok();
         let mut catalog = Self {
             serving,
             pairs: None,
+            fetched_at: None,
+            cache,
             fetch: None,
             waiting: Vec::new(),
             refused: Vec::new(),
         };
-        // A failure here shows at the first request, which tries again.
-        let _started = catalog.start_fetch();
+        if catalog.cache.is_none() {
+            // A failure here shows at the first request, which tries again.
+            let _started = catalog.start_fetch();
+        }
         catalog
+    }
+
+    /// Takes the stored list if its read came: uses it, and fetches a new list if it is older
+    /// than [`CACHE_FOR`] or there is none.
+    fn read_cache(&mut self, now: Timestamp) {
+        let Some(read) = self.cache.as_mut().and_then(Token::take) else {
+            return;
+        };
+        self.cache = None;
+        if let Some((fetched_at, pairs)) =
+            read.ok().flatten().and_then(|bytes| decode_cache(&bytes))
+        {
+            self.pairs = Some(pairs);
+            self.fetched_at = Some(fetched_at);
+        }
+        let fresh = self
+            .fetched_at
+            .is_some_and(|at| now.0 < at.0.saturating_add(CACHE_FOR));
+        if !fresh && self.fetch.is_none() {
+            // A failure here shows at the next request, which tries again.
+            let _started = self.start_fetch();
+        }
     }
 
     /// Starts fetching the list.
@@ -72,8 +115,8 @@ impl KrakenCatalog {
         )
     }
 
-    /// Takes the list if it came, and answers what waits for it.
-    fn read_fetch(&mut self) -> Vec<(u64, CatalogAnswer)> {
+    /// Takes the list if it came, stores it, and answers what waits for it.
+    fn read_fetch(&mut self, now: Timestamp) -> Vec<(u64, CatalogAnswer)> {
         let Some(outcome) = self.fetch.as_mut().and_then(Token::take) else {
             return Vec::new();
         };
@@ -81,7 +124,11 @@ impl KrakenCatalog {
         let problem = match outcome {
             Ok(response) => match parse_asset_pairs(response.status, &response.body) {
                 Ok(pairs) => {
+                    // Nothing waits on the write: a list that isn't stored is fetched again
+                    // next time.
+                    let _stored = storage::set(CACHE_KEY, encode_cache(now, &pairs).as_bytes());
                     self.pairs = Some(pairs);
+                    self.fetched_at = Some(now);
                     None
                 }
                 Err(refusal) => Some(kraken_problem(&refusal)),
@@ -108,7 +155,8 @@ impl KrakenCatalog {
         if let Some(answer) = self.answer(&request) {
             return Some(answer);
         }
-        if self.fetch.is_none()
+        if self.cache.is_none()
+            && self.fetch.is_none()
             && let Err(error) = self.start_fetch()
         {
             return Some(host_problem(&error));
@@ -129,10 +177,18 @@ impl Node for KrakenCatalog {
 
     fn update(
         &mut self,
-        _context: &mut Context<'_>,
+        context: &mut Context<'_>,
         _inputs: &[Input<'_>],
     ) -> Result<Vec<Vec<Change>>, NodeError> {
-        let mut answers = self.read_fetch();
+        let now = context.now();
+        self.read_cache(now);
+        let mut answers = self.read_fetch(now);
+        // Requests that waited for the stored list.
+        if self.pairs.is_some() {
+            for (id, request) in std::mem::take(&mut self.waiting) {
+                answers.extend(self.answer(&request).map(|answer| (id, answer)));
+            }
+        }
         let mut requests = Vec::new();
         if let Some(serving) = &mut self.serving {
             while let Some(request) = serving.next_request() {
@@ -170,6 +226,44 @@ impl Node for KrakenCatalog {
     }
 }
 
+/// The stored form of `pairs`, fetched at `now`: [`CACHE_HEADER`] and the time in nanoseconds,
+/// then a line per pair of its v2 and v1 names. Neither holds a space or a line break.
+pub(crate) fn encode_cache(now: Timestamp, pairs: &[Pair]) -> String {
+    let mut text = format!("{CACHE_HEADER} {}\n", now.0);
+    for pair in pairs {
+        text.push_str(&pair.symbol);
+        text.push(' ');
+        text.push_str(&pair.v1);
+        text.push('\n');
+    }
+    text
+}
+
+/// The time and pairs of a stored list, or `None` if it isn't one in this format.
+pub(crate) fn decode_cache(bytes: &[u8]) -> Option<(Timestamp, Vec<Pair>)> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let mut lines = text.lines();
+    let fetched_at = lines
+        .next()?
+        .strip_prefix(CACHE_HEADER)?
+        .strip_prefix(' ')?;
+    let fetched_at = Timestamp(fetched_at.parse().ok()?);
+    let pairs = lines
+        .map(|line| {
+            let (symbol, v1) = line.split_once(' ')?;
+            // Only names a source takes, so a damaged copy can't list an entry that fails.
+            if pair_name(symbol)? != symbol {
+                return None;
+            }
+            Some(Pair {
+                symbol: symbol.into(),
+                v1: v1.into(),
+            })
+        })
+        .collect::<Option<Vec<Pair>>>()?;
+    Some((fetched_at, pairs))
+}
+
 /// Whether an answer the host refused with `error` may go through at the next update: Too large
 /// means the bus is full until its next delivery. Any other refusal, such as for a request the
 /// host already failed, would fail again.
@@ -202,7 +296,7 @@ fn host_problem(error: &HostError) -> CatalogAnswer {
 /// The problem Kraken's refusal gives: Unavailable if it may pass, Failed if not.
 fn kraken_problem(refusal: &Refusal) -> CatalogAnswer {
     let problem = match refusal {
-        Refusal::Transient(_) => Problem::Unavailable,
+        Refusal::Transient(_) | Refusal::Throttled(_) => Problem::Unavailable,
         Refusal::Permanent(_) => Problem::Failed,
     };
     CatalogAnswer::Problem {

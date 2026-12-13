@@ -45,9 +45,10 @@ pub(crate) fn table() -> Vec<Bundled> {
         },
         Bundled {
             id: KRAKEN_SOURCE,
-            grants: vec![Permission::Net(
-                KRAKEN_HOSTS.iter().map(|&host| host.into()).collect(),
-            )],
+            grants: vec![
+                Permission::Net(KRAKEN_HOSTS.iter().map(|&host| host.into()).collect()),
+                Permission::Storage,
+            ],
             required: false,
         },
     ]

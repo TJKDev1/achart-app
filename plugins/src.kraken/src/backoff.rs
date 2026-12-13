@@ -20,6 +20,13 @@ pub(crate) const FIRST_WAIT: i64 = SECOND;
 pub(crate) const MAX_WAIT: i64 = 60 * SECOND;
 /// The shortest wait after Kraken closed the connection, as after maintenance.
 pub(crate) const AFTER_CLOSE: i64 = 5 * SECOND;
+/// The shortest wait after Kraken said the requests come too fast.
+pub(crate) const AFTER_THROTTLE: i64 = 5 * SECOND;
+/// How long a subscription must hold before the next failure counts as a first one again.
+/// Kraken can take a subscription and drop the connection at once, over and over; resetting
+/// the wait at each subscription would then try about once a second, past the 150 attempts in
+/// 10 minutes that Cloudflare bans an IP for.
+pub(crate) const HELD: i64 = 60 * SECOND;
 
 /// Failures in a row, and when to try again.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -45,6 +45,16 @@ impl Bars {
         self.list.last().map(|bar| bar.time)
     }
 
+    pub(crate) fn last(&self) -> Option<Bar> {
+        self.list.last().copied()
+    }
+
+    /// The bars that open after `time`, oldest first.
+    pub(crate) fn after(&self, time: Timestamp) -> Vec<Bar> {
+        let first = self.list.partition_point(|bar| bar.time <= time);
+        self.list.get(first..).unwrap_or_default().to_vec()
+    }
+
     /// Puts each of `bars` in its place: a new open time adds a bar, a known one replaces it.
     /// For two bars of one time, the later in `bars` wins.
     pub(crate) fn merge(&mut self, bars: &[Bar]) {

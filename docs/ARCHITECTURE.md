@@ -126,7 +126,7 @@ app stops and says to run `scripts/build-plugins.sh`.
 | Id | Grants | Required |
 |---|---|---|
 | `src.sample` | none | yes |
-| `src.kraken` | `net` to `api.kraken.com` and `ws.kraken.com` | no |
+| `src.kraken` | `net` to `api.kraken.com` and `ws.kraken.com`; `storage`, for its catalog's copy of the pair list | no |
 
 Plugins the user installs go through the permission prompt instead, and live elsewhere (§6).
 
@@ -225,7 +225,7 @@ Apache-2.0, so authors can copy it into a plugin under any licence
 `scripts/build-plugins.sh` builds every plugin crate for `wasm32-unknown-unknown` in release
 mode, then copies each module beside both the debug and the release binary, so `cargo run` and
 `cargo run --release` find them. It also gzips each module and fails if one is over its budget:
-72,000 bytes by default, and 144,000 for `src.kraken`, which also holds a catalog, a JSON reader
+72,000 bytes by default, and 152,000 for `src.kraken`, which also holds a catalog, a JSON reader
 and the SDK's network calls. Every plugin carries the engine's core, ABI and SDK, so the budget
 catches size creeping in while it's still easy to take out. A change that grows a plugin for a
 good reason raises its budget in the same commit and says why.

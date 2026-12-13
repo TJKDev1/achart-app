@@ -99,8 +99,8 @@ pub(crate) const INTERVALS: [Interval; 9] = [
 /// The most bytes of a pair's name. Kraken's longest are about 14.
 pub(crate) const MAX_PAIR_BYTES: usize = 32;
 
-/// `text` as a pair's v2 name in upper case, such as `BTC/USD` from `btc/usd`, or `None` unless
-/// it is a base and a quote of `A-Z`, `0-9` and `.` joined by one `/`.
+/// `text` as a pair's v2 name in upper case, such as `BTC/USD` from `btc/usd` or `xbt/usd`, or
+/// `None` unless it is a base and a quote of `A-Z`, `0-9` and `.` joined by one `/`.
 pub(crate) fn pair_name(text: &str) -> Option<String> {
     let pair = text.trim().to_ascii_uppercase();
     let (base, quote) = pair.split_once('/')?;
@@ -110,7 +110,12 @@ pub(crate) fn pair_name(text: &str) -> Option<String> {
                 .bytes()
                 .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'.')
     };
-    (pair.len() <= MAX_PAIR_BYTES && part(base) && part(quote)).then_some(pair)
+    if pair.len() <= MAX_PAIR_BYTES && part(base) && part(quote) {
+        // Kraken's own pages and older tools use the v1 names, which the API refuses.
+        v2_symbol(&pair)
+    } else {
+        None
+    }
 }
 
 /// The OHLC request for `pair`, a [`pair_name`], in `interval`, with the bars after `since`
@@ -147,24 +152,50 @@ pub(crate) enum Refusal {
     Permanent(String),
     /// Kraken is busy or down, or the answer was cut off: ask again later.
     Transient(String),
+    /// Kraken says the requests come too fast: ask again, but not soon.
+    Throttled(String),
 }
 
 impl Refusal {
     pub(crate) fn message(&self) -> &str {
         match self {
-            Self::Permanent(message) | Self::Transient(message) => message,
+            Self::Permanent(message) | Self::Transient(message) | Self::Throttled(message) => {
+                message
+            }
         }
     }
 }
 
+/// HTTP's status for too many requests.
+const TOO_MANY_REQUESTS: u16 = 429;
+
+/// The refusal an answer with HTTP status `status` and no usable body gives.
+fn http_refusal(status: u16, message: String) -> Refusal {
+    if status == TOO_MANY_REQUESTS {
+        Refusal::Throttled(message)
+    } else {
+        Refusal::Transient(message)
+    }
+}
+
 /// What Kraken's REST errors say about asking again. `EQuery` errors and invalid arguments are
-/// about the request itself; rate limits, lockouts and `EService` errors pass.
+/// about the request itself. A rate limit, a throttle or a temporary lockout passes, but only
+/// with a longer wait. Anything else, such as `EService:Unavailable`, passes.
 fn refusal_for(errors: &[&str]) -> Refusal {
     let message = errors.join("; ");
-    if errors.iter().any(|error| {
-        error.starts_with("EQuery:") || error.starts_with("EGeneral:Invalid arguments")
-    }) {
+    let any = |prefixes: &[&str]| {
+        errors
+            .iter()
+            .any(|error| prefixes.iter().any(|prefix| error.starts_with(prefix)))
+    };
+    if any(&["EQuery:", "EGeneral:Invalid arguments"]) {
         Refusal::Permanent(message)
+    } else if any(&[
+        "EAPI:Rate limit exceeded",
+        "EService:Throttled",
+        "EGeneral:Temporary lockout",
+    ]) {
+        Refusal::Throttled(message)
     } else {
         Refusal::Transient(message)
     }
@@ -176,9 +207,10 @@ fn rest_result(status: u16, body: &[u8]) -> Result<Json, Refusal> {
         .map_err(|_not_utf8| Refusal::Transient("Kraken's answer isn't UTF-8".into()))?;
     let Ok(document) = Json::parse(text) else {
         // A proxy's error page, or an answer cut off.
-        return Err(Refusal::Transient(format!(
-            "Kraken answered HTTP {status} with something other than JSON"
-        )));
+        return Err(http_refusal(
+            status,
+            format!("Kraken answered HTTP {status} with something other than JSON"),
+        ));
     };
     let errors: Vec<&str> = document
         .get("error")
@@ -191,7 +223,10 @@ fn rest_result(status: u16, body: &[u8]) -> Result<Json, Refusal> {
         return Err(refusal_for(&errors));
     }
     if !(200..300).contains(&status) {
-        return Err(Refusal::Transient(format!("Kraken answered HTTP {status}")));
+        return Err(http_refusal(
+            status,
+            format!("Kraken answered HTTP {status}"),
+        ));
     }
     document
         .get("result")
@@ -457,12 +492,16 @@ pub(crate) fn parse_asset_pairs(status: u16, body: &[u8]) -> Result<Vec<Pair>, R
         return Err(refusal_for(&errors));
     }
     if read.is_err() {
-        return Err(Refusal::Transient(format!(
-            "Kraken answered HTTP {status} with something other than its pair list"
-        )));
+        return Err(http_refusal(
+            status,
+            format!("Kraken answered HTTP {status} with something other than its pair list"),
+        ));
     }
     if !(200..300).contains(&status) {
-        return Err(Refusal::Transient(format!("Kraken answered HTTP {status}")));
+        return Err(http_refusal(
+            status,
+            format!("Kraken answered HTTP {status}"),
+        ));
     }
     pairs.sort_unstable_by(|a, b| a.symbol.cmp(&b.symbol));
     pairs.dedup_by(|a, b| a.symbol == b.symbol);

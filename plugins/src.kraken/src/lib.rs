@@ -9,8 +9,9 @@
 //! Its catalog lists Kraken's spot pairs for the app's picker (the `catalog` module), and each
 //! entry sets `pair` and offers every interval.
 //!
-//! It needs the network to `api.kraken.com` and `ws.kraken.com` and nothing else, and no key:
-//! the data is public. The README says what Kraken's terms allow.
+//! It needs the network to `api.kraken.com` and `ws.kraken.com` and no other host, storage for
+//! the catalog's copy of the pair list, and no key: the data is public. The README says what
+//! Kraken's terms allow.
 
 use achart_sdk::Settings;
 use achart_sdk::services::{Provided, Services};
@@ -130,10 +131,11 @@ achart_sdk::compute_plugin!(
     settings = SETTINGS,
     services = SERVICES,
     catalog = kraken_catalog,
-    permissions = [achart_sdk::Permission::Net(&[
-        kraken::REST_HOST,
-        kraken::WS_HOST
-    ])],
+    permissions = [
+        achart_sdk::Permission::Net(&[kraken::REST_HOST, kraken::WS_HOST]),
+        // For the catalog's stored list of pairs; the nodes store nothing.
+        achart_sdk::Permission::Storage,
+    ],
 );
 
 #[cfg(test)]

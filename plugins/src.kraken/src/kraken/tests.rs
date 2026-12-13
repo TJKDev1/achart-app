@@ -50,7 +50,7 @@ fn kraken_errors_say_whether_to_ask_again() {
     );
     assert_eq!(
         parse_ohlc(200, RATE_LIMITED.as_bytes()),
-        Err(Refusal::Transient("EAPI:Rate limit exceeded".into()))
+        Err(Refusal::Throttled("EAPI:Rate limit exceeded".into()))
     );
     assert!(
         matches!(
@@ -263,7 +263,7 @@ fn asset_pairs_gives_v2_names_sorted() {
     );
     assert_eq!(
         parse_asset_pairs(200, RATE_LIMITED.as_bytes()),
-        Err(Refusal::Transient("EAPI:Rate limit exceeded".into()))
+        Err(Refusal::Throttled("EAPI:Rate limit exceeded".into()))
     );
 }
 
@@ -280,4 +280,51 @@ fn v2_symbols_rename_only_whole_assets() {
 fn a_refusal_carries_krakens_message() {
     assert_eq!(Refusal::Permanent("gone".into()).message(), "gone");
     assert_eq!(Refusal::Transient("busy".into()).message(), "busy");
+}
+
+#[test]
+fn throttling_is_its_own_refusal() {
+    let answer = |errors: &str| format!(r#"{{"error":[{errors}]}}"#);
+    for throttled in [
+        r#""EService:Throttled: 1794600000""#,
+        r#""EGeneral:Temporary lockout""#,
+    ] {
+        assert!(
+            matches!(
+                parse_ohlc(200, answer(throttled).as_bytes()),
+                Err(Refusal::Throttled(_))
+            ),
+            "{throttled}"
+        );
+    }
+    assert!(matches!(
+        parse_ohlc(200, answer(r#""EService:Unavailable""#).as_bytes()),
+        Err(Refusal::Transient(_))
+    ));
+    assert!(
+        matches!(
+            parse_ohlc(429, b"Too many requests"),
+            Err(Refusal::Throttled(_))
+        ),
+        "HTTP 429 without JSON"
+    );
+    assert!(
+        matches!(
+            parse_ohlc(429, br#"{"error":[],"result":{}}"#),
+            Err(Refusal::Throttled(_))
+        ),
+        "HTTP 429 with JSON"
+    );
+    assert!(matches!(
+        parse_asset_pairs(429, b"slow down"),
+        Err(Refusal::Throttled(_))
+    ));
+    assert_eq!(Refusal::Throttled("slow".into()).message(), "slow");
+}
+
+#[test]
+fn a_typed_v1_name_becomes_the_v2_name() {
+    assert_eq!(pair_name("XBT/USD").as_deref(), Some("BTC/USD"));
+    assert_eq!(pair_name("xdg/eur").as_deref(), Some("DOGE/EUR"));
+    assert_eq!(pair_name("AIXBT/USD").as_deref(), Some("AIXBT/USD"));
 }

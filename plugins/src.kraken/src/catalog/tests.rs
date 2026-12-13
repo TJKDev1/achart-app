@@ -4,7 +4,9 @@ use achart_sdk::catalog::{
 
 use achart_sdk::host::{ErrorKind, HostError};
 
-use super::{entry, page, send_again};
+use achart_sdk::core::Timestamp;
+
+use super::{decode_cache, encode_cache, entry, page, send_again};
 use crate::kraken::{INTERVALS, Pair, parse_asset_pairs};
 
 const ASSET_PAIRS: &str = include_str!("../fixtures/asset_pairs.json");
@@ -162,4 +164,25 @@ fn only_a_full_bus_sends_an_answer_again() {
     for kind in [ErrorKind::Failed, ErrorKind::Denied, ErrorKind::Malformed] {
         assert!(!send_again(&error(kind)), "{kind:?}");
     }
+}
+
+#[test]
+fn a_stored_list_reads_back_and_a_damaged_one_doesnt() {
+    let pairs = pairs();
+    let stored = encode_cache(Timestamp(42), &pairs);
+    assert_eq!(
+        decode_cache(stored.as_bytes()),
+        Some((Timestamp(42), pairs.clone()))
+    );
+    assert!(stored.len() < 300, "a few bytes a pair: {}", stored.len());
+    for damaged in [
+        stored.replace("src.kraken pairs 1", "src.kraken pairs 2"),
+        stored.replace(" 42\n", " soon\n"),
+        stored.replace("BTC/USD XBT/USD", "BTCUSD XBT/USD"),
+        stored.replace("BTC/USD XBT/USD", "BTC/USD"),
+        String::new(),
+    ] {
+        assert_eq!(decode_cache(damaged.as_bytes()), None, "{damaged:?}");
+    }
+    assert_eq!(decode_cache(&[0xff, 0xfe]), None, "not UTF-8");
 }
