@@ -38,7 +38,8 @@ impl Backoff {
     /// to a quarter of it, and at least `at_least`.
     pub(crate) fn failed(&mut self, now: Timestamp, rng: &mut Rng, at_least: i64) {
         let wait = wait(self.failures);
-        let off = i64::try_from(rng.next_u64() % (wait / 4 + 1).unsigned_abs()).unwrap_or(0);
+        // The first wait is a second, so a quarter of any wait is at least 250 ms, never 0.
+        let off = i64::try_from(rng.next_u64() % (wait / 4).unsigned_abs()).unwrap_or(0);
         let wait = (wait - off).max(at_least);
         self.retry_at = Some(Timestamp(now.0.saturating_add(wait)));
         self.failures = self.failures.saturating_add(1);

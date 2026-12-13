@@ -191,22 +191,25 @@ pub(crate) fn quote(text: &str) -> String {
 /// values it wants with [`value`](Self::value), and passes over the rest with
 /// [`skip`](Self::skip), which allocates nothing.
 pub(crate) struct Reader<'a> {
-    bytes: &'a [u8],
-    at: usize,
+    /// The document's length, to say where a problem is.
+    len: usize,
+    /// What is left to read. Each step takes bytes off its front, never adds any back, so a
+    /// read always ends.
+    rest: &'a [u8],
 }
 
 impl<'a> Reader<'a> {
     pub(crate) fn new(text: &'a str) -> Self {
         Self {
-            bytes: text.as_bytes(),
-            at: 0,
+            len: text.len(),
+            rest: text.as_bytes(),
         }
     }
 
     /// Checks that nothing but whitespace follows the value read.
     pub(crate) fn finish(&mut self) -> Result<(), JsonError> {
         self.skip_space();
-        if self.at == self.bytes.len() {
+        if self.rest.is_empty() {
             Ok(())
         } else {
             Err(self.error("text after the value"))
@@ -238,32 +241,37 @@ impl<'a> Reader<'a> {
 
     fn error(&self, problem: &'static str) -> JsonError {
         JsonError {
-            at: self.at,
+            at: self.len.saturating_sub(self.rest.len()),
             problem,
         }
     }
 
     fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.at).copied()
+        self.rest.first().copied()
+    }
+
+    /// Takes the byte [`peek`](Self::peek) saw.
+    fn take_byte(&mut self) {
+        self.rest = self.rest.get(1..).unwrap_or_default();
     }
 
     fn skip_space(&mut self) {
-        while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
-            self.at += 1;
-        }
+        let spaces = self
+            .rest
+            .iter()
+            .take_while(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r'))
+            .count();
+        self.rest = self.rest.get(spaces..).unwrap_or_default();
     }
 
     /// Reads the bytes `word` or fails.
     fn expect(&mut self, word: &[u8]) -> Result<(), JsonError> {
-        if self
-            .bytes
-            .get(self.at..)
-            .is_some_and(|rest| rest.starts_with(word))
-        {
-            self.at += word.len();
-            Ok(())
-        } else {
-            Err(self.error("an unknown word"))
+        match self.rest.strip_prefix(word) {
+            Some(after) => {
+                self.rest = after;
+                Ok(())
+            }
+            None => Err(self.error("an unknown word")),
         }
     }
 
@@ -344,19 +352,19 @@ impl<'a> Reader<'a> {
         mut item: impl FnMut(&mut Self, usize) -> Result<(), JsonError>,
     ) -> Result<(), JsonError> {
         let depth = self.nested(depth)?;
-        self.at += 1;
+        self.take_byte();
         self.skip_space();
         if self.peek() == Some(b']') {
-            self.at += 1;
+            self.take_byte();
             return Ok(());
         }
         loop {
             item(self, depth)?;
             self.skip_space();
             match self.peek() {
-                Some(b',') => self.at += 1,
+                Some(b',') => self.take_byte(),
                 Some(b']') => {
-                    self.at += 1;
+                    self.take_byte();
                     return Ok(());
                 }
                 _ => return Err(self.error("an array item not followed by `,` or `]`")),
@@ -372,10 +380,10 @@ impl<'a> Reader<'a> {
         mut member: impl FnMut(&mut Self, &str, usize) -> Result<(), JsonError>,
     ) -> Result<(), JsonError> {
         let depth = self.nested(depth)?;
-        self.at += 1;
+        self.take_byte();
         self.skip_space();
         if self.peek() == Some(b'}') {
-            self.at += 1;
+            self.take_byte();
             return Ok(());
         }
         let mut escaped = Vec::new();
@@ -384,12 +392,14 @@ impl<'a> Reader<'a> {
             if self.peek() != Some(b'"') {
                 return Err(self.error("a member name that isn't a string"));
             }
-            let start = self.at + 1;
+            let quoted = self.rest;
             escaped.clear();
             self.string(Some(&mut escaped))?;
-            // A name without escapes is its bytes in the document, which needs no copy.
-            let bytes = self.bytes;
-            let raw = bytes.get(start..self.at - 1).unwrap_or_default();
+            // A name without escapes is its bytes in the document, which needs no copy: what
+            // lies between the quotes, the string's length less the two quotes.
+            let raw = quoted
+                .get(1..quoted.len() - self.rest.len() - 1)
+                .unwrap_or_default();
             let name = if raw.contains(&b'\\') {
                 escaped.as_slice()
             } else {
@@ -401,13 +411,13 @@ impl<'a> Reader<'a> {
             if self.peek() != Some(b':') {
                 return Err(self.error("a member name not followed by `:`"));
             }
-            self.at += 1;
+            self.take_byte();
             member(self, name, depth)?;
             self.skip_space();
             match self.peek() {
-                Some(b',') => self.at += 1,
+                Some(b',') => self.take_byte(),
                 Some(b'}') => {
-                    self.at += 1;
+                    self.take_byte();
                     return Ok(());
                 }
                 _ => return Err(self.error("a member not followed by `,` or `}`")),
@@ -417,66 +427,62 @@ impl<'a> Reader<'a> {
 
     /// Reads a number's bytes.
     fn number(&mut self) -> Result<&'a [u8], JsonError> {
-        let start = self.at;
-        while matches!(
-            self.peek(),
-            Some(b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9')
-        ) {
-            self.at += 1;
-        }
-        let bytes = self.bytes.get(start..self.at).unwrap_or_default();
-        if is_json_number(bytes) {
-            Ok(bytes)
+        let length = self
+            .rest
+            .iter()
+            .take_while(|byte| matches!(byte, b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9'))
+            .count();
+        let (number, after) = self.rest.split_at_checked(length).unwrap_or_default();
+        if is_json_number(number) {
+            self.rest = after;
+            Ok(number)
         } else {
-            self.at = start;
             Err(self.error("a malformed number"))
         }
     }
 
     /// Reads a string, from its opening quote to past its closing one, into `text` if given.
     fn string(&mut self, mut text: Option<&mut Vec<u8>>) -> Result<(), JsonError> {
-        self.at += 1;
+        self.take_byte();
         loop {
             // Copies the run of plain bytes up to the next quote, backslash or control
             // character in one go, which costs far less fuel than a byte at a time.
-            let rest = self.bytes.get(self.at..).unwrap_or_default();
-            let run = rest
+            let run = self
+                .rest
                 .iter()
                 .position(|&byte| byte == b'"' || byte == b'\\' || byte < 0x20)
-                .unwrap_or(rest.len());
+                .ok_or_else(|| self.error("a string with no closing quote"))?;
+            let (plain, after) = self.rest.split_at_checked(run).unwrap_or_default();
             if let Some(text) = text.as_deref_mut() {
-                text.extend_from_slice(rest.get(..run).unwrap_or_default());
+                text.extend_from_slice(plain);
             }
-            self.at += run;
-            let Some(byte) = self.peek() else {
-                return Err(self.error("a string with no closing quote"));
-            };
-            self.at += 1;
-            match byte {
-                b'"' => return Ok(()),
-                b'\\' => {
+            self.rest = after;
+            match self.peek() {
+                Some(b'"') => {
+                    self.take_byte();
+                    return Ok(());
+                }
+                Some(b'\\') => {
+                    // Taken here rather than by `take_byte`, so the loop moves on through the
+                    // slice alone.
+                    self.rest = self.rest.get(1..).unwrap_or_default();
                     let character = self.escape()?;
                     if let Some(text) = text.as_deref_mut() {
                         let mut buffer = [0; 4];
                         text.extend_from_slice(character.encode_utf8(&mut buffer).as_bytes());
                     }
                 }
-                0x00..=0x1f => return Err(self.error("a control character in a string")),
-                other => {
-                    if let Some(text) = text.as_deref_mut() {
-                        text.push(other);
-                    }
-                }
+                _ => return Err(self.error("a control character in a string")),
             }
         }
     }
 
     /// Reads the escape after a backslash.
     fn escape(&mut self) -> Result<char, JsonError> {
-        let Some(byte) = self.peek() else {
+        let Some((&byte, after)) = self.rest.split_first() else {
             return Err(self.error("a string with no closing quote"));
         };
-        self.at += 1;
+        self.rest = after;
         match byte {
             b'"' => Ok('"'),
             b'\\' => Ok('\\'),
@@ -509,10 +515,9 @@ impl<'a> Reader<'a> {
     }
 
     fn hex4(&mut self) -> Result<u32, JsonError> {
-        let digits = self
-            .bytes
-            .get(self.at..self.at + 4)
-            .ok_or_else(|| self.error("a short `\\u` escape"))?;
+        let Some((digits, after)) = self.rest.split_first_chunk::<4>() else {
+            return Err(self.error("a short `\\u` escape"));
+        };
         let mut code = 0;
         for &digit in digits {
             let value = char::from(digit)
@@ -520,7 +525,7 @@ impl<'a> Reader<'a> {
                 .ok_or_else(|| self.error("a `\\u` escape that isn't hex"))?;
             code = code * 16 + value;
         }
-        self.at += 4;
+        self.rest = after;
         Ok(code)
     }
 }

@@ -214,11 +214,21 @@ fn rfc3339_reads_kraken_times() {
         Some(Timestamp(951_827_415_500_000_000))
     );
     assert_eq!(rfc3339("1969-12-31T23:59:59Z"), Some(seconds(-1)));
+    assert!(rfc3339("2024-02-29T00:00:00Z").is_some(), "a leap year");
+    assert!(
+        rfc3339("2026-03-31T00:00:00Z").is_some(),
+        "March has 31 days"
+    );
     for refused in [
         "2026-11-13T21:00:00",
         "2026-13-01T00:00:00Z",
         "2026-02-29T00:00:00Z",
         "2026-11-13T24:00:00Z",
+        "2026-11-13T21:60:00Z",
+        "2026-11-13T21:00:60Z",
+        "2026-04-31T00:00:00Z",
+        "1900-02-29T00:00:00Z",
+        "2026-1-13T00:00:00Z",
         "2026-11-13T21:00:00.0000000001Z",
         "2026-11-13 21:00:00Z",
         "26-11-13T21:00:00Z",
@@ -264,4 +274,10 @@ fn v2_symbols_rename_only_whole_assets() {
     assert_eq!(v2_symbol("XDG/EUR").as_deref(), Some("DOGE/EUR"));
     assert_eq!(v2_symbol("AIXBT/USD").as_deref(), Some("AIXBT/USD"));
     assert_eq!(v2_symbol("XBTUSD"), None);
+}
+
+#[test]
+fn a_refusal_carries_krakens_message() {
+    assert_eq!(Refusal::Permanent("gone".into()).message(), "gone");
+    assert_eq!(Refusal::Transient("busy".into()).message(), "busy");
 }

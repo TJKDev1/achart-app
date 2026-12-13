@@ -10,4 +10,9 @@ exclude_re = [
   # and a GPU that CI doesn't have, so no test can run it. Running the app is the check for it.
   # The functions it calls are tested.
   'crates/achart/src/main\.rs:.* replace main -> ',
+  # Sources and catalogs have no inputs, and a catalog no outputs, so replacing these with
+  # `vec![]` returns the same empty list and no test can tell. Add a node here only when the
+  # function is `Vec::new()`.
+  "<impl Node for (KrakenSource|KrakenCatalog)>::inputs",
+  "<impl Node for KrakenCatalog>::outputs",
 ]

@@ -55,3 +55,23 @@ fn ten_minutes_of_failures_stay_far_under_krakens_limit() {
         assert!(attempts <= 20, "seed {seed}: {attempts} attempts");
     }
 }
+
+#[test]
+fn the_jitter_spreads_over_a_quarter_of_the_wait() {
+    let retries: Vec<i64> = (0..200)
+        .map(|seed| {
+            let mut backoff = Backoff::default();
+            backoff.failed(Timestamp(0), &mut Rng::new(seed), 0);
+            backoff.retry_at().unwrap().0
+        })
+        .collect();
+    let earliest = retries.iter().min().unwrap();
+    let latest = retries.iter().max().unwrap();
+    assert!(*earliest >= FIRST_WAIT * 3 / 4, "{earliest}");
+    assert!(
+        *earliest < FIRST_WAIT * 4 / 5,
+        "some come early: {earliest}"
+    );
+    assert!(*latest <= FIRST_WAIT, "{latest}");
+    assert!(*latest > FIRST_WAIT * 19 / 20, "some come late: {latest}");
+}

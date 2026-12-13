@@ -6,11 +6,14 @@ use achart_host_wasmtime::testing::{
     HttpResponse, NodeLink, Permission, Reply, SentMessage, SocketEvents, SocketMessage,
     TestCatalog, TestHost, check_entry, plugin_catalog_in, plugin_node_in, read_settings_schema,
 };
-use achart_sdk::core::{ColumnValues, Graph, NodeDescription, NodeId, Timestamp};
+use achart_sdk::core::{
+    ColumnSpec, ColumnType, ColumnValues, Graph, Node, NodeDescription, NodeId, Timestamp,
+};
 use achart_sdk::host::{ErrorKind, HostError};
 use achart_sdk::settings_schema::{FieldKind, ToSchema};
 use achart_sdk::{Settings, SettingsCodec};
 
+use crate::bars::bars_schema;
 use crate::kraken::{INTERVALS, Interval};
 use crate::{INTERVAL_CHOICES, SETTINGS, kraken_source, market};
 
@@ -84,7 +87,12 @@ impl Run {
     /// Steps at `seconds` after the start, waking the node if its calls have results or if
     /// `wake`, as the app wakes its sources.
     fn step_at(&mut self, seconds: i64, wake: bool) -> Result<(), String> {
-        self.now = START + seconds * SECOND;
+        self.step_ms(seconds * 1_000, wake)
+    }
+
+    /// [`step_at`](Self::step_at) to the millisecond.
+    fn step_ms(&mut self, millis: i64, wake: bool) -> Result<(), String> {
+        self.now = START + millis * 1_000_000;
         if wake || self.link.has_results() {
             self.graph.wake(self.node);
         }
@@ -532,4 +540,107 @@ fn a_failed_list_answers_unavailable_and_the_next_request_tries_again() {
     );
     // Once when it was built, once for the first request and once for the second.
     assert_eq!(run.host.net.borrow().sent().len(), 3, "fetched again");
+}
+
+/// Breaks the feed of `run` and connects again once the backoff allows, stepping by 50 ms.
+/// Returns when, in milliseconds after the start.
+fn reconnect(run: &mut Run, from_ms: i64) -> i64 {
+    {
+        let mut net = run.host.net.borrow_mut();
+        let events = net.sockets()[0].events.take().unwrap();
+        events.fail(HostError {
+            kind: ErrorKind::Failed,
+            message: "connection reset".into(),
+        });
+    }
+    let mut millis = from_ms;
+    while run.socket_count() < 2 {
+        assert!(
+            millis < from_ms + 2_000,
+            "connected again within the first wait"
+        );
+        run.step_ms(millis, true).unwrap();
+        millis += 50;
+    }
+    let at = millis - 50;
+    run.report(1, |events| events.opened("").unwrap());
+    run.step_ms(at, false).unwrap();
+    run.text(1, SUBSCRIBED);
+    run.step_ms(at, false).unwrap();
+    at
+}
+
+#[test]
+fn history_requests_are_a_second_apart() {
+    let mut run = live_run();
+    // The feed breaks at once, so the reconnect comes within a second of the first request.
+    let at = reconnect(&mut run, 0);
+    assert!(at < 1_000, "the first wait is under a second here: {at} ms");
+    assert_eq!(
+        run.requests().len(),
+        1,
+        "not within a second of the last request"
+    );
+    run.step_ms(1_000, true).unwrap();
+    assert_eq!(
+        run.requests().len(),
+        2,
+        "the gap fill a second after the first"
+    );
+}
+
+#[test]
+fn a_gap_the_history_cant_fill_replaces_the_bars() {
+    let mut run = live_run();
+    // Days later, Kraken's newest bars start well after the last one the node has.
+    let since = format!("{HISTORY_URL}&since={}", 1_794_603_600 - 3_600);
+    let later = r#"{"error":[],"result":{"BTC/USD":[
+[1795000000,"1","2","0.5","1.5","1","10",5],
+[1795003600,"1.5","2","1","1.8","1.6","11",6]],"last":1795000000}}"#;
+    run.host.net.borrow_mut().respond(&since, ok(later));
+    let at = reconnect(&mut run, 10_000);
+    run.step_ms(at + 1_000, true).unwrap();
+    run.step_ms(at + 1_000, false).unwrap();
+    assert_eq!(
+        run.closes(),
+        [(1_795_000_000, 1.5), (1_795_003_600, 1.8)],
+        "only the new bars"
+    );
+}
+
+#[test]
+fn history_that_starts_right_after_the_last_bar_joins_it() {
+    let mut run = live_run();
+    let since = format!("{HISTORY_URL}&since={}", 1_794_603_600 - 3_600);
+    let next = r#"{"error":[],"result":{"BTC/USD":[
+[1794607200,"1","2","0.5","1.5","1","10",5]],"last":1794607200}}"#;
+    run.host.net.borrow_mut().respond(&since, ok(next));
+    let at = reconnect(&mut run, 10_000);
+    run.step_ms(at + 1_000, true).unwrap();
+    run.step_ms(at + 1_000, false).unwrap();
+    assert_eq!(run.closes().len(), 4, "the three bars and the next");
+}
+
+#[test]
+fn the_node_is_a_journaled_source_of_bars() {
+    let node = kraken_source(&defaults()).unwrap();
+    assert!(node.inputs().is_empty());
+    let outputs = node.outputs();
+    assert_eq!(outputs, [bars_schema()]);
+    let names: Vec<&str> = outputs[0]
+        .columns
+        .iter()
+        .map(|column: &ColumnSpec| column.name.as_str())
+        .collect();
+    assert_eq!(names, ["time", "open", "high", "low", "close", "volume"]);
+    assert_eq!(outputs[0].key, Some(ColumnType::Timestamp));
+    assert!(
+        node.journaled(),
+        "a replay reads Kraken's bars from the journal"
+    );
+    assert_eq!(
+        node.live_window(),
+        3_660 * 1_000_000_000,
+        "an hour's bar plus a minute of delay"
+    );
 }

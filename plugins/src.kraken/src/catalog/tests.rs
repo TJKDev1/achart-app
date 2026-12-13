@@ -2,7 +2,9 @@ use achart_sdk::catalog::{
     CatalogAnswer, CatalogRequest, MAX_PAGE_ENTRIES, Page, TimeUnit, Timeframe,
 };
 
-use super::{entry, page};
+use achart_sdk::host::{ErrorKind, HostError};
+
+use super::{entry, page, send_again};
 use crate::kraken::{INTERVALS, Pair, parse_asset_pairs};
 
 const ASSET_PAIRS: &str = include_str!("../fixtures/asset_pairs.json");
@@ -71,18 +73,18 @@ fn a_search_finds_v1_and_v2_names_whatever_the_case_and_separator() {
 }
 
 #[test]
-fn the_base_comes_first_then_a_prefix_then_the_rest() {
+fn a_prefix_comes_first_then_the_rest() {
     let pairs = pairs();
     assert_eq!(
         ids(&ask(&pairs, "btc", None, 50)),
         ["BTC/EUR", "BTC/USD", "ETH/BTC"],
-        "BTC as base, then as quote"
+        "BTC first, then as the quote"
     );
     assert_eq!(ids(&ask(&pairs, "eth", None, 50)), ["ETH/BTC", "ETH/USD"],);
     assert_eq!(
         ids(&ask(&pairs, "xbt", None, 50)),
         ["BTC/EUR", "BTC/USD", "AIXBT/USD", "ETH/BTC"],
-        "XBT is BTC's v1 base; AIXBT and ETH/XBT hold it"
+        "XBT starts BTC's v1 names; AIXBT and ETH/XBT hold it"
     );
     let page = ask(&pairs, "usd", None, 2);
     assert_eq!(ids(&page), ["USDT/USD", "AIXBT/USD"], "a prefix first");
@@ -148,4 +150,16 @@ fn an_entry_loads_its_pair_in_every_interval_the_default_first() {
     })
     .encode();
     assert!(encoded.is_ok(), "the entry fits the contract's limits");
+}
+
+#[test]
+fn only_a_full_bus_sends_an_answer_again() {
+    let error = |kind| HostError {
+        kind,
+        message: String::new(),
+    };
+    assert!(send_again(&error(ErrorKind::TooLarge)));
+    for kind in [ErrorKind::Failed, ErrorKind::Denied, ErrorKind::Malformed] {
+        assert!(!send_again(&error(kind)), "{kind:?}");
+    }
 }

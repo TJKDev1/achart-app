@@ -46,11 +46,11 @@ its digits past the 15th.
 The catalog fetches Kraken's [AssetPairs](https://docs.kraken.com/api/docs/rest-api/get-tradable-asset-pairs)
 list once each time the picker opens on it, about 650 KiB, and searches it locally. A query
 matches a pair's v2 name (`BTC/USD`) or its v1 name (`XBT/USD`), ignoring case, spaces and the
-`/`. Pairs whose base is the query come first, then pairs whose name starts with it, then the
-rest, each in alphabetical order. Every entry sets `pair` and offers every interval, 1 hour
-first.
+`/`. Pairs whose name starts with the query come first, then the rest, each in alphabetical
+order, so `btc` lists `BTC/EUR` before `ETH/BTC`. Every entry sets `pair` and offers every
+interval, 1 hour first.
 
-Reading the list takes about half the instructions the desktop host gives a plugin per update,
+Reading the list takes 50 to 60% of the instructions the desktop host gives a plugin per update,
 measured on 1,438 pairs in December 2026.
 
 ## Network and rate limits

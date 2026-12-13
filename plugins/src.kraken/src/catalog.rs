@@ -2,18 +2,18 @@
 //!
 //! When it is built, the catalog asks the REST API's `AssetPairs` for every pair, which is one
 //! request of about 650 KiB, and answers the picker's requests from that list once it arrives.
-//! Reading it takes 50 to 55 million of the 100 million instructions the desktop host gives an
-//! update (measured on 1,438 pairs, December 2026), most of it decoding the response, so the
-//! list can grow by half before it needs reading across updates.
+//! Reading it takes 50 to 60 million of the 100 million instructions the desktop host gives an
+//! update (measured on 1,438 pairs, December 2026), 20 to 25 million of them decoding the
+//! response, so the list can grow by two thirds before it needs reading across updates.
 //! Requests that come first wait for it. If the request fails, the waiting ones get the problem,
 //! and the next request tries again. A catalog lives while the picker is open, so the list is
 //! fetched once each time the picker opens.
 //!
 //! A query matches a pair whose v2 name (`BTC/USD`) or v1 name (`XBT/USD`) holds it, ignoring
 //! case, spaces and the `/`, so `btcusd`, `btc usd` and `xbt` all find `BTC/USD`. Pairs whose
-//! base is the query come first, then those whose name starts with it, then the rest, each
-//! alphabetically. An empty query lists every pair alphabetically. A cursor is the offset of
-//! the next page in decimal.
+//! name starts with the query come first, then those that hold it, each alphabetically, so
+//! `btc` lists `BTC/EUR` and `BTC/USD` before `ETH/BTC`. An empty query lists every pair
+//! alphabetically. A cursor is the offset of the next page in decimal.
 
 use achart_sdk::Settings;
 use achart_sdk::catalog::{
@@ -160,16 +160,21 @@ impl Node for KrakenCatalog {
             encoded.push((id, bytes));
         }
         for (id, bytes) in encoded {
-            // Too large means the bus is full until its next delivery. Any other refusal, such
-            // as for a request the host already failed, would fail again.
             if let Err(error) = service::respond(id, &bytes)
-                && error.kind == ErrorKind::TooLarge
+                && send_again(&error)
             {
                 self.refused.push((id, bytes));
             }
         }
         Ok(Vec::new())
     }
+}
+
+/// Whether an answer the host refused with `error` may go through at the next update: Too large
+/// means the bus is full until its next delivery. Any other refusal, such as for a request the
+/// host already failed, would fail again.
+fn send_again(error: &HostError) -> bool {
+    error.kind == ErrorKind::TooLarge
 }
 
 fn unavailable(message: &str) -> CatalogAnswer {
@@ -214,19 +219,14 @@ fn search_key(text: &str) -> String {
         .collect()
 }
 
-/// How well `pair` matches `query`, a [`search_key`], best first, or `None` if it doesn't.
+/// How well `pair` matches `query`, a [`search_key`]: 0 if one of its names starts with it, 1
+/// if one holds it, or `None` if neither does.
 fn rank(pair: &Pair, query: &str) -> Option<u8> {
-    let names = [pair.symbol.as_str(), pair.v1.as_str()];
-    let base_is = names
-        .iter()
-        .any(|name| name.split('/').next().is_some_and(|base| base == query));
-    let keys = names.map(search_key);
-    if query.is_empty() || base_is {
+    let keys = [pair.symbol.as_str(), pair.v1.as_str()].map(search_key);
+    if keys.iter().any(|key| key.starts_with(query)) {
         Some(0)
-    } else if keys.iter().any(|key| key.starts_with(query)) {
-        Some(1)
     } else if keys.iter().any(|key| key.contains(query)) {
-        Some(2)
+        Some(1)
     } else {
         None
     }
@@ -248,7 +248,7 @@ pub(crate) fn page(pairs: &[Pair], request: &CatalogRequest) -> Result<CatalogAn
     let query = search_key(&request.query);
     let ranks: Vec<Option<u8>> = pairs.iter().map(|pair| rank(pair, &query)).collect();
     // Best rank first, each rank in the list's alphabetical order.
-    let matching: Vec<&Pair> = (0..=2)
+    let matching: Vec<&Pair> = (0..=1)
         .flat_map(|best| {
             pairs
                 .iter()

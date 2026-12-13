@@ -19,6 +19,8 @@ fn it_reads_every_kind_of_value() {
 fn it_reads_escapes() {
     let value = Json::parse(r#""a\"b\\c\/d\n\u00e9\ud83d\ude00""#).unwrap();
     assert_eq!(value.as_str(), Some("a\"b\\c/d\n\u{e9}\u{1f600}"));
+    let value = Json::parse(r#""\b\f\r\t and spaces""#).unwrap();
+    assert_eq!(value.as_str(), Some("\u{8}\u{c}\r\t and spaces"));
 }
 
 #[test]
@@ -132,4 +134,22 @@ fn skipping_still_checks_the_document() {
     let mut reader = Reader::new("{} {}");
     reader.members(|reader, _name| reader.skip()).unwrap();
     assert!(reader.finish().is_err(), "text after the value");
+}
+
+#[test]
+fn an_error_says_what_and_where() {
+    let error = Json::parse("[1, 01]").unwrap_err();
+    assert_eq!(error.to_string(), "a malformed number at byte 4");
+    let error = Json::parse(r#"{"a": "b" "c"}"#).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "a member not followed by `,` or `}` at byte 10"
+    );
+}
+
+#[test]
+fn quote_escapes_only_what_json_needs() {
+    assert_eq!(quote("a b"), r#""a b""#, "a space stays");
+    assert_eq!(quote("\u{1f}"), r#""\u001f""#);
+    assert_eq!(quote("x\ny"), r#""x\ny""#);
 }
