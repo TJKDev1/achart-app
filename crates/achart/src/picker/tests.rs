@@ -483,3 +483,81 @@ fn clicks_pick_a_tab_or_a_row_and_close_outside() {
     assert_eq!(setup.picker.view().source, 1);
     assert_eq!(setup.input(&click(Point::new(1.0, 1.0))), Response::Close);
 }
+
+#[test]
+fn left_and_right_go_round_three_timeframes_and_one_doesnt_move() {
+    let mut setup = setup("picker-timeframes");
+    setup.step();
+    let mut three = setup.picker.rows[0].entry.timeframes.clone();
+    three.push(three[0].clone());
+    setup.picker.rows[0].entry.timeframes = three;
+    assert_eq!(setup.key(NamedKey::ArrowLeft), Response::Redraw(true));
+    assert_eq!(setup.picker.rows[0].timeframe, 2, "back round to the last");
+    setup.key(NamedKey::ArrowRight);
+    setup.key(NamedKey::ArrowRight);
+    assert_eq!(setup.picker.rows[0].timeframe, 1);
+    setup.picker.rows[0].entry.timeframes.truncate(1);
+    setup.picker.rows[0].timeframe = 0;
+    assert_eq!(setup.key(NamedKey::ArrowRight), Response::Redraw(false));
+    assert_eq!(setup.picker.rows[0].timeframe, 0);
+}
+
+#[test]
+fn tab_goes_round_three_sources_both_ways() {
+    let mut setup = setup("picker-three-tabs");
+    setup.picker.sources = vec![CATALOG_ID.into(), "test.b".into(), "test.c".into()];
+    let back = pressed(
+        Key::Named(NamedKey::Tab),
+        Modifiers {
+            shift: true,
+            ..Modifiers::NONE
+        },
+    );
+    setup.input(&back);
+    assert_eq!(setup.picker.view().source, 2, "back round to the last");
+    setup.input(&back);
+    assert_eq!(setup.picker.view().source, 1);
+    setup.key(NamedKey::Tab);
+    assert_eq!(setup.picker.view().source, 2);
+    setup.key(NamedKey::Tab);
+    assert_eq!(setup.picker.view().source, 0, "round to the first");
+}
+
+#[test]
+fn alt_and_meta_keys_dont_type() {
+    let mut setup = setup("picker-alt");
+    for modifiers in [
+        Modifiers {
+            alt: true,
+            ..Modifiers::NONE
+        },
+        Modifiers {
+            meta: true,
+            ..Modifiers::NONE
+        },
+    ] {
+        let input = pressed(Key::Character("a".into()), modifiers);
+        assert_eq!(setup.input(&input), Response::Redraw(false));
+    }
+    assert_eq!(setup.picker.view().query, "");
+}
+
+#[test]
+fn a_click_on_the_open_tab_keeps_its_list() {
+    let mut setup = setup("picker-same-tab");
+    setup.step();
+    let drawn = draw::draw(&setup.picker.view(), surface(&setup.theme));
+    let (rect, _) = drawn
+        .hits
+        .iter()
+        .find(|(_, hit)| *hit == Hit::Source(0))
+        .unwrap();
+    let click = Input::Pointer(PointerEvent {
+        action: PointerAction::Pressed(Button::Primary),
+        point: Point::new(rect.x + 1.0, rect.y + 1.0),
+        modifiers: Modifiers::NONE,
+    });
+    setup.input(&click);
+    assert_eq!(setup.titles().len(), 50, "nothing asked again");
+    assert_eq!(setup.status(), None);
+}

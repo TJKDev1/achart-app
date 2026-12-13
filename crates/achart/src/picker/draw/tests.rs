@@ -453,3 +453,119 @@ fn a_click_on_a_rows_edge_hits_the_row_it_starts() {
         "before the left edge"
     );
 }
+
+/// One row with a long title and a status with a long detail, in a window 151 px wide, whose
+/// picker's inside is 87 px: 9 characters of the search field, 5 of the title beside its
+/// timeframes, and none of the detail.
+fn narrow() -> Drawn {
+    let theme = theme();
+    let rows = vec![row("ABCDEFGHIJKLMNOP", false)];
+    let view = View {
+        sources: &[],
+        source: 0,
+        query: "0123456789",
+        rows: &rows,
+        highlight: 0,
+        top: 0,
+        status: Some(Shown {
+            label: "Failed",
+            detail: "abcdefghijklmnop".into(),
+        }),
+    };
+    draw(&view, surface(&theme, 151, 800))
+}
+
+#[test]
+fn a_narrow_picker_cuts_what_doesnt_fit() {
+    let drawn = narrow();
+    let texts: Vec<String> = texts(&drawn.commands)
+        .into_iter()
+        .map(|(content, _, _)| content)
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "\u{2026}23456789",
+            "1m",
+            "5m",
+            "ABCD\u{2026}",
+            "Failed",
+            "abc\u{2026}",
+        ],
+        "no room for the entry's detail"
+    );
+}
+
+#[test]
+fn a_tab_that_just_fits_is_drawn() {
+    let theme = theme();
+    // Ten characters are 72 px, and a tab 88 with its gaps: the inside of a picker in a window
+    // 152 px wide.
+    let sources = vec!["abcdefghij".to_owned(), "k".to_owned()];
+    let view = View {
+        sources: &sources,
+        source: 0,
+        query: "",
+        rows: &[],
+        highlight: 0,
+        top: 0,
+        status: None,
+    };
+    let drawn = draw(&view, surface(&theme, 152, 800));
+    let tabs: Vec<Hit> = drawn
+        .hits
+        .iter()
+        .map(|&(_, hit)| hit)
+        .filter(|hit| matches!(hit, Hit::Source(_)))
+        .collect();
+    assert_eq!(tabs, [Hit::Source(0)]);
+}
+
+#[test]
+fn the_track_spans_the_tabs_and_the_panel_is_outlined() {
+    let drawn = laid_out();
+    let tab_width = 12.0 * 7.2 + 16.0;
+    let track = fills(&drawn.commands, ColorToken::Track);
+    let [track] = track.as_slice() else {
+        panic!("one track: {track:?}");
+    };
+    let both = Rect {
+        x: 136.0,
+        y: 116.0,
+        width: tab_width + 10.0 * 7.2 + 16.0,
+        height: 26.0,
+    };
+    assert!(near_rect(*track, both), "{track:?}");
+    let outline = drawn.commands.iter().find_map(|command| {
+        let Command::Polyline { stroke, points } = command else {
+            return None;
+        };
+        (stroke.color == Paint::Token(ColorToken::Border)).then_some(points.clone())
+    });
+    let (left, top, right, bottom) = (120.0, 100.0, 680.0, 100.0 + 84.0 + 12.0 * 26.0 + 42.0);
+    assert_eq!(
+        outline,
+        Some(vec![
+            Point::new(left, top),
+            Point::new(right, top),
+            Point::new(right, bottom),
+            Point::new(left, bottom),
+            Point::new(left, top),
+        ])
+    );
+    // Below the last row is the picker, not the row.
+    assert_eq!(drawn.hit(Point::new(130.0, 236.0)), Some(Hit::Panel));
+    assert_eq!(drawn.hit(Point::new(130.0, 235.9)), Some(Hit::Row(1)));
+}
+
+#[test]
+fn only_the_chosen_timeframe_of_the_highlighted_row_stands_out() {
+    let theme = theme();
+    let drawn = three_rows(&theme);
+    let ones: Vec<_> = texts(&drawn.commands)
+        .into_iter()
+        .filter(|(content, _, _)| content == "1m")
+        .map(|(_, color, weight)| (color, weight))
+        .collect();
+    assert_eq!(ones, [(ColorToken::TextMuted, WeightToken::Text); 3]);
+}

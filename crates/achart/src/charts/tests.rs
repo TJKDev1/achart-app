@@ -260,3 +260,14 @@ fn each_error_has_a_short_label() {
         assert!(label.split(' ').count() <= 3, "{label} is a few words");
     }
 }
+
+#[test]
+fn each_error_says_what_went_wrong_in_full() {
+    assert_eq!(NotOpened::NoChart.to_string(), "the chart closed");
+    assert_eq!(
+        NotOpened::Graph("no window".into()).to_string(),
+        "no window"
+    );
+    let entry = NotOpened::Entry(EntryError::NoSuchTimeframe(3));
+    assert_eq!(entry.to_string(), "the entry has no timeframe 3");
+}

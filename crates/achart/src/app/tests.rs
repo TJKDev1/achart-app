@@ -460,6 +460,7 @@ fn the_picker_opens_an_entry_on_the_chart_and_closes() {
     assert_eq!(host.open_catalogs().collect::<Vec<_>>(), [CATALOG_ID]);
     app.before_step(&mut host, minutes(1)).unwrap();
     assert!(app.delivered(&mut host).unwrap(), "the first page draws");
+    assert!(!app.delivered(&mut host).unwrap(), "once");
     assert!(draws_text(&mut app, &host, window, "SYM000/USD"));
 
     let down = key(Key::Named(NamedKey::ArrowDown));

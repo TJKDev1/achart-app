@@ -80,13 +80,10 @@ pub(crate) fn rows_that_fit(theme: &Theme, size: PhysicalSize<u32>) -> usize {
 /// The first row to show so that `highlight` is among the `fit` rows shown, moving the list as
 /// little as it can from `top`.
 pub(crate) fn top_for(top: usize, highlight: usize, fit: usize) -> usize {
-    if highlight < top {
-        highlight
-    } else if fit > 0 && highlight >= top + fit {
-        highlight + 1 - fit
-    } else {
-        top
+    if fit == 0 {
+        return top;
     }
+    top.min(highlight).max((highlight + 1).saturating_sub(fit))
 }
 
 /// A window the picker draws in: the theme it draws with and its size.
@@ -269,7 +266,7 @@ impl<'t> Painter<'t> {
         let origin = Point::new(left, text_top);
         self.push(text(origin, title, self.theme, color, WeightToken::Text));
         let detail_room = room - title_width - self.space;
-        if !row.entry.detail.is_empty() && detail_room > 0.0 {
+        if !row.entry.detail.is_empty() && chars_in(detail_room, self.theme) > 0 {
             let origin = Point::new(left + title_width + self.space, text_top);
             let detail = cut(&row.entry.detail, detail_room, self.theme);
             self.push(text(

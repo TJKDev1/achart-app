@@ -490,8 +490,8 @@ impl Picker {
             Key::Named(NamedKey::PageUp) => Response::Redraw(self.move_by(-fit_rows, fit)),
             Key::Named(NamedKey::Home) => Response::Redraw(self.move_by(-all, fit)),
             Key::Named(NamedKey::End) => Response::Redraw(self.move_by(all, fit)),
-            Key::Named(NamedKey::ArrowRight) => Response::Redraw(self.step_timeframe(1)),
-            Key::Named(NamedKey::ArrowLeft) => Response::Redraw(self.step_timeframe(-1)),
+            Key::Named(NamedKey::ArrowRight) => Response::Redraw(self.step_timeframe(true)),
+            Key::Named(NamedKey::ArrowLeft) => Response::Redraw(self.step_timeframe(false)),
             Key::Named(NamedKey::Tab) => {
                 let count = self.sources.len();
                 if count < 2 {
@@ -591,8 +591,9 @@ impl Picker {
         true
     }
 
-    /// Moves the highlighted entry's timeframe `by` steps, round its timeframes.
-    fn step_timeframe(&mut self, by: isize) -> bool {
+    /// Moves the highlighted entry's timeframe to the next, or the one before, round its
+    /// timeframes, and says whether it moved.
+    fn step_timeframe(&mut self, forward: bool) -> bool {
         let Some(row) = self.rows.get_mut(self.highlight) else {
             return false;
         };
@@ -600,10 +601,10 @@ impl Picker {
         if count < 2 {
             return false;
         }
-        row.timeframe = if by < 0 {
-            (row.timeframe + count - 1) % count
-        } else {
+        row.timeframe = if forward {
             (row.timeframe + 1) % count
+        } else {
+            (row.timeframe + count - 1) % count
         };
         true
     }

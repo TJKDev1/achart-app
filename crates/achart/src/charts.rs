@@ -275,11 +275,7 @@ fn add_graph_chart(
         .iter()
         .position(|&id| id == chart)
         .ok_or(NotOpened::NoChart)?;
-    loop {
-        if let Some(&paired) = graph_charts_in(graph, key).get(position) {
-            return Ok(paired);
-        }
-        let added = graph_charts_in(graph, key).len();
+    for added in graph_charts_in(graph, key).len()..=position {
         let symbol = order
             .get(added)
             .and_then(|&id| layout.chart(id)?.symbol.clone())
@@ -293,6 +289,10 @@ fn add_graph_chart(
             .add_chart(state)
             .map_err(|error| NotOpened::Graph(error.to_string()))?;
     }
+    graph_charts_in(graph, key)
+        .get(position)
+        .copied()
+        .ok_or(NotOpened::NoChart)
 }
 
 /// Removes the graph's window for `key`, with its charts and the sources they own, after the
