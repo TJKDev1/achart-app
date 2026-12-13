@@ -1,0 +1,9 @@
+{"error":[],"result":{
+"XXBTZUSD":{"altname":"XBTUSD","wsname":"XBT/USD","base":"XXBT","quote":"ZUSD","pair_decimals":1,"lot_decimals":8,"status":"online"},
+"XXBTZEUR":{"altname":"XBTEUR","wsname":"XBT/EUR","base":"XXBT","quote":"ZEUR","pair_decimals":1,"lot_decimals":8,"status":"online"},
+"XETHXXBT":{"altname":"ETHXBT","wsname":"ETH/XBT","base":"XETH","quote":"XXBT","pair_decimals":5,"lot_decimals":8,"status":"online"},
+"XETHZUSD":{"altname":"ETHUSD","wsname":"ETH/USD","base":"XETH","quote":"ZUSD","pair_decimals":2,"lot_decimals":8,"status":"online"},
+"XDGUSD":{"altname":"XDGUSD","wsname":"XDG/USD","base":"XXDG","quote":"ZUSD","pair_decimals":7,"lot_decimals":8,"status":"online"},
+"AIXBTUSD":{"altname":"AIXBTUSD","wsname":"AIXBT/USD","base":"AIXBT","quote":"ZUSD","pair_decimals":5,"lot_decimals":8,"status":"online"},
+"USDTZUSD":{"altname":"USDTUSD","wsname":"USDT/USD","base":"USDT","quote":"ZUSD","pair_decimals":5,"lot_decimals":8,"status":"cancel_only"}
+}}

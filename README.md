@@ -58,7 +58,9 @@ so you can copy one to start your own. A bundled plugin also needs an entry in t
 `crates/achart/src/bundled.rs`, which lists the permissions the app grants it: the app skips a
 module whose id isn't there. `plugins/src.sample` is a source of made-up bars whose
 every number comes from its settings. Its tests run its wasm build through the engine's test
-harness, beside its native node.
+harness, beside its native node. `plugins/src.kraken` is a live source of Kraken's public market
+data, with a catalog of its spot pairs; [its README](plugins/src.kraken/README.md) covers
+Kraken's limits and terms.
 
 To install a plugin of your own, start the app with `cargo run -- --install <plugin.wasm>`. It
 shows what the plugin asks for and installs it into `plugins` in the data folder if you approve.

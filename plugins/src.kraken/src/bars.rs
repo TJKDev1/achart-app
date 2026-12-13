@@ -1,0 +1,146 @@
+//! The bars a source holds, and the changes that bring a chart up to them.
+//!
+//! Bars arrive from the REST history and the WebSocket in any order and overlap. [`Bars`] keeps
+//! one per open time and remembers what changed since the chart last heard, so an update sends
+//! the smallest changes: an append for a new bar, an update of the last row while a bar forms,
+//! and a revise only when an older bar changed.
+
+use achart_sdk::core::{
+    Change, Column, ColumnSpec, ColumnType, ColumnValues, Dataset, NodeError, Schema, Timestamp,
+};
+
+use crate::kraken::Bar;
+
+/// The engine's bar schema, which the app's charts and indicators read: keyed by `time`, when
+/// each bar opens.
+pub(crate) fn bars_schema() -> Schema {
+    Schema {
+        columns: vec![
+            ColumnSpec::new("time", ColumnType::Timestamp),
+            ColumnSpec::new("open", ColumnType::F64),
+            ColumnSpec::new("high", ColumnType::F64),
+            ColumnSpec::new("low", ColumnType::F64),
+            ColumnSpec::new("close", ColumnType::F64),
+            ColumnSpec::new("volume", ColumnType::F64),
+        ],
+        key: Some(ColumnType::Timestamp),
+        tags: Vec::new(),
+    }
+}
+
+/// The bars, oldest first, each open time once.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Bars {
+    list: Vec<Bar>,
+    /// How many rows the chart has: the length when changes were last taken.
+    sent: usize,
+    /// The first row that changed since then, if one did.
+    first_changed: Option<usize>,
+    /// Whether the bars were replaced whole since then.
+    replaced: bool,
+}
+
+impl Bars {
+    pub(crate) fn last_time(&self) -> Option<Timestamp> {
+        self.list.last().map(|bar| bar.time)
+    }
+
+    /// Puts each of `bars` in its place: a new open time adds a bar, a known one replaces it.
+    /// For two bars of one time, the later in `bars` wins.
+    pub(crate) fn merge(&mut self, bars: &[Bar]) {
+        for &bar in bars {
+            let at = match self
+                .list
+                .binary_search_by_key(&bar.time, |known| known.time)
+            {
+                Ok(at) => {
+                    if self.list.get(at) == Some(&bar) {
+                        continue;
+                    }
+                    if let Some(known) = self.list.get_mut(at) {
+                        *known = bar;
+                    }
+                    at
+                }
+                Err(at) => {
+                    self.list.insert(at, bar);
+                    at
+                }
+            };
+            self.first_changed = Some(self.first_changed.map_or(at, |first| first.min(at)));
+        }
+    }
+
+    /// Replaces every bar with `bars`, as after a gap the history can't fill.
+    pub(crate) fn replace(&mut self, bars: &[Bar]) {
+        self.list.clear();
+        self.merge(bars);
+        self.replaced = true;
+    }
+
+    /// The changes since they were last taken, oldest first, which bring a dataset of the bars
+    /// then up to the bars now. `reset` asks for the bars whole, as a node starting over must
+    /// send them.
+    ///
+    /// # Errors
+    ///
+    /// If the bars can't make a dataset, which a sorted key rules out.
+    pub(crate) fn take_changes(&mut self, reset: bool) -> Result<Vec<Change>, NodeError> {
+        let first = self.first_changed.take();
+        let replaced = std::mem::take(&mut self.replaced);
+        let sent = std::mem::replace(&mut self.sent, self.list.len());
+        let len = self.list.len();
+        if reset || replaced || sent == 0 {
+            // A chart that has nothing yet gets a reset too, since it may have none.
+            return Ok(if reset || replaced || len > 0 {
+                vec![Change::Reset(self.rows(0..len)?)]
+            } else {
+                Vec::new()
+            });
+        }
+        let Some(first) = first else {
+            return Ok(Vec::new());
+        };
+        let last = sent - 1;
+        Ok(if first >= sent {
+            vec![Change::Append(self.rows(sent..len)?)]
+        } else if first == last {
+            // The bar that was forming changed, and new ones may follow it.
+            let mut changes = vec![Change::UpdateLast(self.rows(last..sent)?)];
+            if len > sent {
+                changes.push(Change::Append(self.rows(sent..len)?));
+            }
+            changes
+        } else {
+            vec![Change::Revise {
+                rows: first..sent,
+                with: self.rows(first..len)?,
+            }]
+        })
+    }
+
+    /// The bars in `range` as a dataset of [`bars_schema`].
+    fn rows(&self, range: core::ops::Range<usize>) -> Result<Dataset, NodeError> {
+        let bars = self.list.get(range).unwrap_or_default();
+        let column = |name, value: fn(&Bar) -> f64| {
+            Column::new(name, ColumnValues::F64(bars.iter().map(value).collect()))
+        };
+        let columns = vec![
+            Column::new(
+                "time",
+                ColumnValues::Timestamp(bars.iter().map(|bar| bar.time).collect()),
+            ),
+            column("open", |bar| bar.open),
+            column("high", |bar| bar.high),
+            column("low", |bar| bar.low),
+            column("close", |bar| bar.close),
+            column("volume", |bar| bar.volume),
+        ];
+        Dataset::new(columns, Some("time")).map_err(|problem| NodeError {
+            message: format!("the bars aren't a dataset: {problem}"),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -27,7 +27,7 @@ achart-host.workspace = true
 achart-view.workspace = true
 
 [dev-dependencies]
-# Builds the sample source for wasm32, for the tests that load it into a host.
+# Builds the bundled plugins for wasm32, for the tests that load them into a host.
 achart-host-wasmtime = { workspace = true, features = ["testing"] }
 
 # Embeds the icon and version info in the Windows `.exe` (build.rs, ADR 0005). Without the

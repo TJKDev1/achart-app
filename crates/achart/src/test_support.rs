@@ -29,6 +29,11 @@ pub(crate) fn sample_wasm() -> Vec<u8> {
     achart_host_wasmtime::build_plugin!("achart-plugin-src-sample").unwrap()
 }
 
+/// The Kraken source's wasm build.
+pub(crate) fn kraken_wasm() -> Vec<u8> {
+    achart_host_wasmtime::build_plugin!("achart-plugin-src-kraken").unwrap()
+}
+
 /// A host whose plugins keep their stores in `workspace`, with the sample source loaded.
 pub(crate) fn host_with_sample(workspace: &Path) -> Host {
     let mut host = empty_host(workspace);
@@ -39,7 +44,8 @@ pub(crate) fn host_with_sample(workspace: &Path) -> Host {
 /// A host with no plugins, whose plugins would keep their stores in `workspace`.
 pub(crate) fn empty_host(workspace: &Path) -> Host {
     let storage = FileStorage::new(workspace.join(PLUGINS_FOLDER), 1 << 20);
-    Host::new(7, storage).unwrap()
+    let catalogs = FileStorage::new(workspace.join("catalogs"), 1 << 20);
+    Host::new(7, storage, catalogs).unwrap()
 }
 
 /// A plugin the user might install: the sample source's module under the id `test.feed`,

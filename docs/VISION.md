@@ -20,8 +20,9 @@ instruction budget a plugin gets per call; it stops when the budget runs out.
 ## 2. Feature list
 
 What v1 covers, as the first-party plugins that provide it. Most rows are still plans: the
-Milestone column says when each is due (§9), and only `src.sample` exists today. The role is the
-engine's plugin role (engine DESIGN §6.1).
+Milestone column says when each is due (§9), and only `src.sample` and `src.kraken`, the first
+of the `src.<exchange>` row, exist today. The role is the engine's plugin role (engine DESIGN
+§6.1).
 
 The Levels column lists the customization levels of §4 at which a user changes that plugin.
 Every plugin also follows the app's preferences, such as time zone and number format, and can

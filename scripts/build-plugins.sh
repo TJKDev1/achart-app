@@ -7,7 +7,8 @@
 # It also checks each module's release build against a size budget, gzipped, as the engine does
 # for its SMA plugin. Every plugin carries the engine's core, ABI and SDK, so the budget catches
 # code size creeping in while it's still easy to take out. When a change grows a plugin for a good
-# reason, raise the budget in the same commit and say why in the message.
+# reason, raise its budget in the same commit and say why in the message. A plugin without a
+# budget of its own below gets the default.
 #
 # Arguments go on to cargo, such as `--locked`, which CI passes. Leave it out with the README's
 # local [patch], which changes Cargo.lock.
@@ -16,7 +17,18 @@
 set -euo pipefail
 
 # About 10% above src.sample, which was 64,963 bytes when the budget was set.
-budget=72000
+default_budget=72000
+
+# The budget of plugin $1.
+budget_for() {
+  case $1 in
+    # About 10% above its 130,854 bytes when the budget was set. It holds a source node and a
+    # catalog node, a JSON reader for Kraken's answers, the SDK's network and service calls, and
+    # Rust's float parser for Kraken's decimal prices.
+    src.kraken) echo 144000 ;;
+    *) echo "$default_budget" ;;
+  esac
+}
 cd "$(dirname "$0")/.."
 target=${CARGO_TARGET_DIR:-target}
 
@@ -37,6 +49,7 @@ for i in "${!ids[@]}"; do
   id=${ids[$i]}
   wasm="$target/wasm32-unknown-unknown/release/${packages[$i]//-/_}.wasm"
   size=$(gzip -9c "$wasm" | wc -c | tr -d ' ')
+  budget=$(budget_for "$id")
   echo "$id: $size bytes gzipped (budget $budget)"
   if [ "$size" -gt "$budget" ]; then
     echo "error: $id is over the size budget by $((size - budget)) bytes" >&2
