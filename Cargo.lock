@@ -154,6 +154,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "achart-test-plugin-catalog"
+version = "0.0.0"
+dependencies = [
+ "achart-sdk",
+]
+
+[[package]]
 name = "achart-tools"
 version = "0.0.0"
 source = "git+https://github.com/TJKDev1/achartengine?rev=509aa2faddf60ec3c82fca70be5944cba459c4bc#509aa2faddf60ec3c82fca70be5944cba459c4bc"
