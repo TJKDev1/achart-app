@@ -1,13 +1,18 @@
-//! What the app's tests share: folders of their own, a host with the sample source, and a
-//! plugin to install.
+//! What the app's tests share: folders of their own, a host with the sample source and the
+//! candles, and a plugin to install.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use achart_desktop::{FileStorage, Host, PLUGINS_FOLDER};
+use achart_chart::ChartView;
+use achart_core::Walked;
+use achart_desktop::{FileStorage, Host, PLUGINS_FOLDER, Preferences, Windows};
 use achart_host::manifest::{self, Role, StaticManifest, StaticPermission};
+use achart_host::read_settings_schema;
+
+use crate::charts::Bars;
 
 /// A new empty folder for a test, under the system's temporary folder. The name holds the
 /// process id and a counter, so tests running side by side, in this process or another, never
@@ -34,11 +39,38 @@ pub(crate) fn kraken_wasm() -> Vec<u8> {
     achart_host_wasmtime::build_plugin!("achart-plugin-src-kraken").unwrap()
 }
 
-/// A host whose plugins keep their stores in `workspace`, with the sample source loaded.
+/// The candles' wasm build.
+pub(crate) fn candles_wasm() -> Vec<u8> {
+    achart_host_wasmtime::build_plugin!("achart-plugin-chart-candles").unwrap()
+}
+
+/// The line's wasm build.
+pub(crate) fn line_wasm() -> Vec<u8> {
+    achart_host_wasmtime::build_plugin!("achart-plugin-chart-line").unwrap()
+}
+
+/// Candles with their plugin's default settings.
+pub(crate) fn bars() -> Bars {
+    let schema = read_settings_schema(&candles_wasm()).unwrap().unwrap();
+    Bars::new(&schema, &Preferences::empty("unused")).unwrap()
+}
+
+/// A host whose plugins keep their stores in `workspace`, with the sample source and the
+/// candles loaded.
 pub(crate) fn host_with_sample(workspace: &Path) -> Host {
     let mut host = empty_host(workspace);
     host.load_plugin(&sample_wasm(), &[]).unwrap();
+    host.load_series_plugin(&candles_wasm()).unwrap();
     host
+}
+
+/// Undoes the graph's last step and lays `windows` out again, as an undo command would.
+pub(crate) fn undo(host: &mut Host, windows: &mut Windows) {
+    let Walked::Step { app_edits } = host.undo().unwrap() else {
+        panic!("there was a step to undo");
+    };
+    let others = windows.walked(host.graph(), &app_edits, |_, _, _| ChartView::new());
+    assert!(others.is_empty(), "the app makes no edits of its own");
 }
 
 /// The id of [`catalog_wasm`]'s plugin.

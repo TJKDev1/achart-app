@@ -1,63 +1,50 @@
-//! What each chart plots, and opening an entry of a source's catalog on a chart (engine
+//! What each chart draws, and opening an entry of a source's catalog on a chart (engine
 //! ADR 0067).
 //!
-//! A chart plots the closes of the source its chart in the graph owns, or the sample source's if
-//! it owns none. Opening an entry gives the chart such a source, or loads the entry in the one
-//! it has.
-//!
-//! Until the engine opens windows through the graph's chart edits (engine #357), a window's
-//! layout numbers its charts apart from the graph. The app pairs them: window `key` is the
-//! graph's window of the same id, and the layout's charts, in order of id, are the graph's charts
-//! in that window, in order of id. The app adds the graph's window and charts the first time an
-//! entry opens in them, and removes the window when the user closes it.
+//! A window's charts are the graph's charts, with the same ids (engine ADR 0066), and a chart
+//! draws the series the graph places on it (engine ADR 0065). Every chart gets a series of the
+//! bundled `chart.candles` on its main pane, owned by the chart, which draws the bars of the
+//! source the chart owns, or the sample source's if it owns none. Opening an entry gives the
+//! chart such a source, or loads the entry in the one it has, and points its candles at it.
 
-use achart_chart::{ChartView, Plot};
-use achart_core::Settings;
-use achart_core::{ChartId, ChartState, Graph, NodeId, Owner, WindowId};
-use achart_desktop::{
-    EntryError, Host, OpenEntry, Preferences, SavedWindow, WindowKey, Windows, YourDefaults,
+use achart_chart::ChartView;
+use achart_core::{
+    AxisId, ChartId, ColumnType, Graph, NodeId, OutputPort, Owner, PaneId, Placement, Schema,
+    Series, SeriesId, Settings,
 };
-use achart_draw::theme::{ColorToken, LengthToken};
-use achart_draw::{Dash, Length, Paint, Stroke};
+use achart_desktop::{
+    EntryError, Host, NewChart, OpenEntry, Preferences, WindowKey, Windows, YourDefaults,
+};
+use achart_host::SettingsCodec as _;
 use achart_host::catalog::Entry;
-use achart_view::ChartLayout;
+use achart_host::settings_schema::SettingsSchema;
+use achart_view::Chart;
 
-use crate::report;
+use crate::bundled::CANDLES;
+use crate::workspace;
 
-/// The graph's window for the app's window `key`.
-pub(crate) fn graph_window(key: WindowKey) -> WindowId {
-    WindowId(key.0)
+/// How every chart draws its source's bars: a series of [`CANDLES`] that starts with these
+/// settings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Bars {
+    /// The settings a new series starts with, encoded as the graph keeps them.
+    pub(crate) settings: Vec<u8>,
 }
 
-/// The graph's chart that the chart `chart` of window `key`, laid out by `layout`, pairs with,
-/// if the graph has it.
-pub(crate) fn graph_chart(
-    graph: &Graph,
-    key: WindowKey,
-    layout: &ChartLayout,
-    chart: ChartId,
-) -> Option<ChartId> {
-    let position = layout_order(layout).iter().position(|&id| id == chart)?;
-    graph_charts_in(graph, key).get(position).copied()
-}
-
-/// The chart ids of `layout`, in order.
-fn layout_order(layout: &ChartLayout) -> Vec<ChartId> {
-    let mut ids: Vec<ChartId> = layout.charts().into_iter().map(|(id, _)| id).collect();
-    ids.sort_unstable();
-    ids
-}
-
-/// The graph's charts in the graph's window for `key`, in order of id.
-fn graph_charts_in(graph: &Graph, key: WindowKey) -> Vec<ChartId> {
-    let window = graph_window(key);
-    let mut ids: Vec<ChartId> = graph
-        .charts()
-        .filter(|(_, state)| state.window == window)
-        .map(|(id, _)| id)
-        .collect();
-    ids.sort_unstable();
-    ids
+impl Bars {
+    /// Candles with the settings in `schema`, the plugin's, as the plugin's section of
+    /// `preferences` sets them.
+    ///
+    /// # Errors
+    ///
+    /// If the settings don't encode.
+    pub(crate) fn new(schema: &SettingsSchema, preferences: &Preferences) -> Result<Self, String> {
+        let settings = preferences
+            .plugin(CANDLES, schema)
+            .encode()
+            .map_err(|error| error.to_string())?;
+        Ok(Self { settings })
+    }
 }
 
 /// The source the graph's chart `chart` owns: its first node with no inputs.
@@ -77,88 +64,171 @@ pub(crate) fn sources(graph: &Graph) -> Vec<NodeId> {
         .collect()
 }
 
-/// The line of `source`'s closes, in the theme's line colour and width.
-pub(crate) fn close_of(source: NodeId) -> Plot {
-    Plot {
-        port: source.output(0),
-        column: "close".into(),
-        stroke: Stroke {
-            color: Paint::Token(ColorToken::Line),
-            width: Length::Token(LengthToken::LineWidth),
-            dash: Dash::SOLID,
-        },
+/// The candles the graph's chart `chart` owns, if it has them.
+pub(crate) fn candles_of(graph: &Graph, chart: ChartId) -> Option<(SeriesId, &Series)> {
+    graph
+        .series_in_order()
+        .find(|(_, series)| series.kind == CANDLES && series.owner == Some(Owner::Chart(chart)))
+}
+
+/// Where a chart laid out as `chart` puts its main series: its first pane's first axis.
+fn main_pane(chart: &Chart) -> Option<(PaneId, AxisId)> {
+    let pane = chart.panes.panes().first()?;
+    Some((pane.id, pane.axes.first()?.id))
+}
+
+/// The output of `source` the candles read: the first whose schema has a time key and the
+/// `f64` columns `open`, `high`, `low` and `close`, or the first output if none has, where the
+/// candles report the columns they miss.
+pub(crate) fn bars_port(graph: &Graph, source: NodeId) -> OutputPort {
+    let is_bars = |schema: &Schema| {
+        schema.key == Some(ColumnType::Timestamp)
+            && BARS.iter().all(|&name| {
+                schema
+                    .columns
+                    .iter()
+                    .any(|column| column.name == name && column.column_type == ColumnType::F64)
+            })
+    };
+    (0..)
+        .map(|port| source.output(port))
+        .map_while(|port| Some((port, graph.output_schema(port)?)))
+        .find(|(_, schema)| is_bars(schema))
+        .map_or_else(|| source.output(0), |(port, _)| port)
+}
+
+/// The columns of the bars the candles draw.
+const BARS: [&str; 4] = ["open", "high", "low", "close"];
+
+/// Points the candles of the graph's chart `chart`, laid out as `layout`, at the bars of
+/// `source` ([`bars_port`]), or places them on its main pane if it has none.
+///
+/// # Errors
+///
+/// If the layout has no pane, or the graph refuses the series.
+pub(crate) fn show_bars(
+    graph: &mut Graph,
+    bars: &Bars,
+    chart: ChartId,
+    layout: &Chart,
+    source: NodeId,
+) -> Result<(), String> {
+    let input = bars_port(graph, source);
+    if let Some((id, series)) = candles_of(graph, chart) {
+        if series.inputs == [input] {
+            return Ok(());
+        }
+        let series = Series {
+            inputs: vec![input],
+            ..series.clone()
+        };
+        return graph
+            .set_series(id, series)
+            .map_err(|error| error.to_string());
     }
+    let (pane, axis) = main_pane(layout).ok_or("the chart has no pane")?;
+    let series = Series {
+        kind: CANDLES.into(),
+        settings: bars.settings.clone(),
+        inputs: vec![input],
+        owner: Some(Owner::Chart(chart)),
+        placements: vec![Placement { chart, pane, axis }],
+    };
+    graph
+        .add_series(series)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
-/// The source the chart `chart` of window `key` shows, of the windows `saved`: the one its
-/// graph chart owns, if it has one.
-pub(crate) fn shown_source(
-    graph: &Graph,
-    saved: &[SavedWindow],
-    key: WindowKey,
-    chart: ChartId,
-) -> Option<NodeId> {
-    let layout = saved
-        .iter()
-        .find(|window| window.key == key.0)?
-        .layout
-        .as_ref()?;
-    source_of(graph, graph_chart(graph, key, layout, chart)?)
-}
-
-/// What the chart `chart` of window `key`, of the windows `saved`, plots: the closes of the
-/// source it shows ([`shown_source`]), or `sample`'s.
-pub(crate) fn view_in(
-    graph: &Graph,
-    saved: &[SavedWindow],
-    key: WindowKey,
-    chart: ChartId,
+/// Opens a window of a new chart of `sample`'s bars, as one undo step, and returns its key.
+///
+/// # Errors
+///
+/// If the graph refuses the chart or its candles. Nothing changes then.
+pub(crate) fn open_window(
+    host: &mut Host,
+    windows: &mut Windows,
+    bars: &Bars,
     sample: NodeId,
-) -> ChartView {
-    let source = shown_source(graph, saved, key, chart).unwrap_or(sample);
-    ChartView::new(vec![close_of(source)])
+) -> Result<WindowKey, String> {
+    let new = NewChart {
+        view: ChartView::new(),
+        chart: workspace::new_chart(),
+        symbol: String::new(),
+        timeframe: String::new(),
+    };
+    let layout = new.chart.clone();
+    host.graph_mut().begin_group();
+    let opened = windows
+        .open(host, new)
+        .map_err(|error| error.to_string())
+        .and_then(|(key, chart)| {
+            show_bars(host.graph_mut(), bars, chart, &layout, sample)?;
+            Ok(key)
+        });
+    if opened.is_err() {
+        abandon(host, windows);
+        return opened;
+    }
+    host.graph_mut().end_group();
+    opened
 }
 
-/// Makes every chart follow the graph, after an edit or an undo changed it: a chart with a graph
-/// chart takes that chart's symbol, which goes out on `symbol.1` to the charts linked to it if it
-/// changed, and plots the source it owns. Each window keeps its layout, theme layers and key, and
-/// the window that had the keyboard keeps it.
-pub(crate) fn refresh_views(graph: &Graph, windows: &mut Windows, sample: NodeId) {
-    for window in windows.saved() {
-        let key = WindowKey(window.key);
-        let Some(layout) = &window.layout else {
+/// Gives each chart the windows show that has no series the candles of the source it owns, or
+/// of `sample`, as one undo step, and returns how many it gave. A workspace saved before the
+/// charts drew series has none.
+///
+/// The step goes into the undo history, so a first undo after opening such a workspace would
+/// take the candles away. The engine has no way yet to make a load-time repair outside the
+/// history (TJKDev1/achartengine#465), which the app's undo command (#45) waits for.
+///
+/// # Errors
+///
+/// If the graph refuses a series. Nothing changes then.
+pub(crate) fn place_missing_bars(
+    host: &mut Host,
+    windows: &mut Windows,
+    bars: &Bars,
+    sample: NodeId,
+) -> Result<usize, String> {
+    let mut without = Vec::new();
+    for key in windows.keys() {
+        let Some(layout) = windows.window(key).and_then(|window| window.layout()) else {
             continue;
         };
         for (chart, state) in layout.charts() {
-            let Some(graph_chart) = graph_chart(graph, key, layout, chart) else {
-                continue;
-            };
-            let Some(symbol) = graph
-                .chart(graph_chart)
-                .map(|chart| chart.symbol.as_str())
-                .filter(|symbol| !symbol.is_empty())
-            else {
-                continue;
-            };
-            if state.symbol.as_deref() != Some(symbol) {
-                // The window and its chart are there, as `saved` gave them.
-                let _changed = windows.set_symbol(key, chart, symbol);
+            let placed = host.graph().series_in_order().any(|(_, series)| {
+                series
+                    .placements
+                    .iter()
+                    .any(|placement| placement.chart == chart)
+            });
+            if !placed {
+                without.push((chart, state.clone()));
             }
         }
     }
-    let saved = windows.saved();
-    let focused = windows.focused();
-    // `Windows` has no call to give one chart a new view, so every window is built again
-    // (TJKDev1/achartengine#443).
-    let restored = windows.restore(&saved, |key, chart, _| {
-        view_in(graph, &saved, key, chart, sample)
-    });
-    // The windows are the ones `saved` gave, which pass the checks `restore` makes.
-    if let Err(error) = restored {
-        report(&format!("couldn't show the charts' new sources: {error}"));
+    // A group with no edits leaves no step.
+    host.graph_mut().begin_group();
+    for (chart, layout) in &without {
+        let source = source_of(host.graph(), *chart).unwrap_or(sample);
+        if let Err(error) = show_bars(host.graph_mut(), bars, *chart, layout, source) {
+            abandon(host, windows);
+            return Err(error);
+        }
     }
-    if let Some(key) = focused {
-        windows.set_focused(key, true);
+    host.graph_mut().end_group();
+    Ok(without.len())
+}
+
+/// Takes back the undo group the graph has open, and the windows with it. A failure to is
+/// reported, and the edits stay.
+fn abandon(host: &mut Host, windows: &mut Windows) {
+    match host.with_factory(|graph, factory| graph.abandon_group(factory)) {
+        Ok(()) => {
+            let _others = windows.walked(host.graph(), &[], |_, _, _| ChartView::new());
+        }
+        Err(error) => crate::report(&format!("couldn't take back a part-made edit: {error}")),
     }
 }
 
@@ -170,7 +240,7 @@ pub(crate) struct Picked {
     pub(crate) entry: Entry,
     /// The timeframe the user chose, by its index in the entry's.
     pub(crate) timeframe: Option<usize>,
-    /// The window and the chart of its layout to open it on.
+    /// The window and the chart to open it on.
     pub(crate) window: WindowKey,
     pub(crate) chart: ChartId,
 }
@@ -180,7 +250,7 @@ pub(crate) struct Picked {
 pub(crate) enum NotOpened {
     /// The window or its chart closed while the picker was open.
     NoChart,
-    /// The graph refused to add the chart's window or chart.
+    /// The graph refused the chart's candles or its symbol.
     Graph(String),
     /// The host refused the entry.
     Entry(EntryError),
@@ -229,14 +299,13 @@ pub(crate) fn your_defaults(
         )
 }
 
-/// Opens `picked` on its chart as one undo step: the graph's window and chart if the chart has
-/// none yet, and the edits of [`Host::open_entry`], which loads the entry in the chart's source
-/// or adds one. Then every chart follows the graph ([`refresh_views`]): a symbol entry's symbol
-/// becomes the chart's in its window too, which publishes it on `symbol.1` for the charts linked
-/// to it.
+/// Opens `picked` on its chart as one undo step: the edits of [`Host::open_entry`], which
+/// loads the entry in the chart's source or adds one, then the chart's candles on that source
+/// ([`show_bars`]), then a symbol entry's symbol on the charts linked to it, which goes out on
+/// `symbol.1`.
 ///
-/// The charts linked to it take the symbol only in their layouts. Loading it in their own
-/// sources, which the graph's charts and the undo step would hold, is achart-app #27.
+/// The charts linked to it take the symbol only. Loading it in their own sources, which the
+/// undo step would hold too, is achart-app #27.
 ///
 /// # Errors
 ///
@@ -245,96 +314,58 @@ pub(crate) fn open(
     host: &mut Host,
     windows: &mut Windows,
     preferences: &Preferences,
+    bars: &Bars,
     picked: &Picked,
-    sample: NodeId,
 ) -> Result<(), NotOpened> {
     let layout = windows
         .window(picked.window)
-        .and_then(|window| window.layout())
-        .filter(|layout| layout.chart(picked.chart).is_some())
+        .and_then(|window| window.layout()?.chart(picked.chart))
         .cloned()
+        .filter(|_| host.graph().chart(picked.chart).is_some())
         .ok_or(NotOpened::NoChart)?;
     let (version, values) = your_defaults(host, preferences, &picked.plugin);
+    let chart = picked.chart;
     host.graph_mut().begin_group();
     let opened = (|| {
-        let chart = add_graph_chart(host.graph_mut(), picked.window, &layout, picked.chart)?;
-        let source = source_of(host.graph(), chart);
-        host.open_entry(&OpenEntry {
-            plugin: &picked.plugin,
-            entry: &picked.entry,
-            timeframe: picked.timeframe,
-            chart,
-            source,
-            linked: &[],
-            your_defaults: YourDefaults {
-                version,
-                values: &values,
-                variants: &[],
-            },
-            pane: None,
-        })
-        .map_err(NotOpened::Entry)
+        let opened = host
+            .open_entry(&OpenEntry {
+                plugin: &picked.plugin,
+                entry: &picked.entry,
+                timeframe: picked.timeframe,
+                chart,
+                source: source_of(host.graph(), chart),
+                linked: &[],
+                your_defaults: YourDefaults {
+                    version,
+                    values: &values,
+                    variants: &[],
+                },
+                pane: None,
+            })
+            .map_err(NotOpened::Entry)?;
+        show_bars(host.graph_mut(), bars, chart, &layout, opened.node).map_err(NotOpened::Graph)?;
+        let symbol = host
+            .graph()
+            .chart(chart)
+            .map(|state| state.symbol.clone())
+            .unwrap_or_default();
+        if !symbol.is_empty() {
+            windows
+                .set_symbol(host, picked.window, chart, &symbol)
+                .map_err(|error| NotOpened::Graph(error.to_string()))?;
+        }
+        Ok(())
     })();
     if let Err(error) = opened {
-        // Takes back the graph's window and chart, if the group added them.
         if let Err(undo) = host.with_factory(|graph, factory| graph.abandon_group(factory)) {
             return Err(NotOpened::Graph(format!(
-                "{error}, and the chart it added stays: {undo}"
+                "{error}, and the edits it made stay: {undo}"
             )));
         }
         return Err(error);
     }
     host.graph_mut().end_group();
-    refresh_views(host.graph(), windows, sample);
     Ok(())
-}
-
-/// The graph's chart for the chart `chart` of window `key`, laid out by `layout`, adding the
-/// graph's window and as many charts as the pairing needs.
-fn add_graph_chart(
-    graph: &mut Graph,
-    key: WindowKey,
-    layout: &ChartLayout,
-    chart: ChartId,
-) -> Result<ChartId, NotOpened> {
-    let window = graph_window(key);
-    if !graph.has_window(window) && !graph.add_window(window) {
-        return Err(NotOpened::Graph(format!("couldn't add {window}")));
-    }
-    let order = layout_order(layout);
-    let position = order
-        .iter()
-        .position(|&id| id == chart)
-        .ok_or(NotOpened::NoChart)?;
-    for added in graph_charts_in(graph, key).len()..=position {
-        let symbol = order
-            .get(added)
-            .and_then(|&id| layout.chart(id)?.symbol.clone())
-            .unwrap_or_default();
-        let state = ChartState {
-            symbol,
-            timeframe: String::new(),
-            window,
-        };
-        graph
-            .add_chart(state)
-            .map_err(|error| NotOpened::Graph(error.to_string()))?;
-    }
-    graph_charts_in(graph, key)
-        .get(position)
-        .copied()
-        .ok_or(NotOpened::NoChart)
-}
-
-/// Removes the graph's window for `key`, with its charts and the sources they own, after the
-/// app closed that window, so its sources stop.
-///
-/// The removal goes into the undo history, but an undo wouldn't open the app's window again.
-/// The app has no undo command yet; closing a window becomes undoable as a whole, or leaves the
-/// history, before it gets one (achart-app #40).
-pub(crate) fn remove_graph_window(graph: &mut Graph, key: WindowKey) {
-    // A window no entry opened in has none.
-    let _removed = graph.remove_window(graph_window(key));
 }
 
 #[cfg(test)]

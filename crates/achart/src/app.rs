@@ -2,18 +2,19 @@
 
 use std::path::PathBuf;
 
-use achart_core::{NodeId, Timestamp};
+use achart_core::Timestamp;
 use achart_desktop::{
-    Appearance, DesktopError, Host, Keymap, ModeSetting, MultiWindowApp, Owner, PhysicalSize,
-    Preferences, SavedWindow, ThemeFiles, ThemeOptions, ThemeProblem, ThemeStack, WindowKey,
-    Windows, WorkspaceError, chord_from_text,
+    Appearance, ChartWindow, DesktopError, Host, Keymap, ModeSetting, MultiWindowApp, Owner,
+    PhysicalSize, Preferences, SavedWindow, ThemeFiles, ThemeOptions, ThemeProblem, ThemeStack,
+    WindowKey, Windows, WorkspaceError, chord_from_text,
 };
 use achart_draw::Command;
 use achart_draw::input::Input;
 use achart_draw::theme::{Mode, Theme};
 use achart_host::{Commands, Keybinding};
 
-use crate::charts::{self, Picked};
+use crate::charts::{self, Bars, Picked};
+use crate::notice::Notices;
 use crate::picker::draw::{self, Surface};
 use crate::picker::{Picker, Response};
 use crate::report;
@@ -26,11 +27,11 @@ pub(crate) const TITLE: &str = "AChart";
 /// this much work.
 pub(crate) const AUTOSAVE_EVERY: i64 = 5 * 60 * 1_000_000_000;
 
-/// The app while it runs: the source it wakes, its windows, and the workspace it saves to.
+/// The app while it runs: its windows, how they draw, and the workspace it saves to.
 #[derive(Debug)]
 pub(crate) struct AChart {
-    /// The node of the sample source, which the charts show until an entry opens on them.
-    pub(crate) source: NodeId,
+    /// How a chart draws its source's bars.
+    pub(crate) bars: Bars,
     pub(crate) windows: Windows,
     /// The theme, overlays and mode the user picked, which [`theme`](Self::theme) is built from.
     pub(crate) appearance: Appearance,
@@ -60,6 +61,8 @@ pub(crate) struct AChart {
     pub(crate) preferences: Preferences,
     /// The source picker, while it's open.
     pub(crate) picker: Option<Picker>,
+    /// The series problems each window shows.
+    pub(crate) notices: Notices,
 }
 
 /// The theme for `appearance` from the theme files in `files`, where the system shows
@@ -175,16 +178,11 @@ impl AChart {
         let Some(key) = self.trust_window() else {
             return false;
         };
-        let Some((chart, layout)) = self
-            .windows
-            .window(key)
-            .and_then(|window| Some((window.focus()?, window.layout()?)))
-        else {
+        let Some(chart) = self.windows.window(key).and_then(ChartWindow::focus) else {
             return false;
         };
         let graph = host.graph();
-        let current = charts::graph_chart(graph, key, layout, chart)
-            .and_then(|graph_chart| charts::source_of(graph, graph_chart))
+        let current = charts::source_of(graph, chart)
             .and_then(|node| graph.description(node))
             .map(|description| description.kind.clone());
         self.picker = Some(Picker::open(
@@ -204,14 +202,21 @@ impl AChart {
         }
     }
 
+    /// Closes `window`. The graph's window goes with it, with its charts and the sources and
+    /// series they own, so the sources stop; one undo would open it again.
+    fn close(&mut self, host: &mut Host, window: WindowKey) {
+        self.windows.close(host, window);
+        self.notices.close(window);
+    }
+
     /// Opens `picked` on its chart and closes the picker, or shows why it didn't open.
     fn open_picked(&mut self, host: &mut Host, picked: &Picked) {
         match charts::open(
             host,
             &mut self.windows,
             &self.preferences,
+            &self.bars,
             picked,
-            self.source,
         ) {
             Ok(()) => self.close_picker(host),
             Err(error) => {
@@ -239,6 +244,7 @@ impl MultiWindowApp for AChart {
         if let Some(picker) = &mut self.picker {
             picker.step(host, &self.preferences, now);
         }
+        self.notices.step(now, host.graph(), host.series());
         match self.saver.autosave(host, &self.windows, now) {
             // The work is saved, so the next close saves again rather than quit without it.
             Ok(true) => self.close_save_failed = false,
@@ -313,22 +319,27 @@ impl MultiWindowApp for AChart {
         self.windows.input(host.graph(), window, input, size)
     }
 
-    fn delivered(&mut self, _: &mut Host) -> Result<bool, DesktopError> {
+    fn delivered(&mut self, host: &mut Host) -> Result<bool, DesktopError> {
         self.failures.delivered();
-        // Linked charts take a symbol in their layouts only; loading it in their own sources
-        // is #27.
-        let (changed, _symbols) = self.windows.receive();
+        // Linked charts take a symbol only; loading it in their own sources is #27.
+        let (changed, _symbols) = self.windows.receive(host);
         let picked = self.picker.as_mut().is_some_and(Picker::take_changed);
-        Ok(changed || picked)
+        let noticed = self.notices.take_changed();
+        Ok(changed || picked || noticed)
     }
 
     fn draw(
         &mut self,
-        host: &Host,
+        host: &mut Host,
         window: WindowKey,
         size: PhysicalSize<u32>,
     ) -> Result<Vec<Command>, DesktopError> {
-        let mut commands = self.windows.draw(host.graph(), window, size)?;
+        host.before_frame(&self.windows.shown_charts(window));
+        let (graph, series) = host.draw_parts();
+        let mut commands = self.windows.draw(graph, series, window, size)?;
+        let problems = series.take_problems();
+        self.notices.add(graph, window, &problems);
+        commands.extend(self.notices.draw(window, &self.theme, size));
         if let Some(picker) = &self.picker
             && picker.window == window
         {
@@ -360,18 +371,15 @@ impl MultiWindowApp for AChart {
         let last = self.windows.keys() == [window];
         if !last {
             self.close_save_failed = false;
-            self.windows.close(window);
-            charts::remove_graph_window(host.graph_mut(), window);
+            self.close(host, window);
             return Ok(());
         }
         if self.close_save_failed {
-            self.windows.close(window);
+            self.close(host, window);
             return Ok(());
         }
         match self.saver.save(host, &self.windows) {
-            Ok(()) => {
-                self.windows.close(window);
-            }
+            Ok(()) => self.close(host, window),
             Err(error) => {
                 report(&format!(
                     "couldn't save the workspace in {}: {error}. The window stays open; close \

@@ -1,14 +1,17 @@
 use std::fs;
 use std::path::Path;
 
+use achart_desktop::DesktopError;
 use achart_host::manifest::Permission;
-use achart_host::read_manifest;
+use achart_host::{read_manifest, read_settings_schema};
 
 use super::{
-    Bundled, KRAKEN_HOSTS, KRAKEN_SOURCE, SAMPLE_SOURCE, folder_beside, granted, load, modules,
-    table,
+    Bundled, CANDLES, KRAKEN_HOSTS, KRAKEN_SOURCE, LINE, SAMPLE_SOURCE, folder_beside, granted,
+    load, modules, series_title, table,
 };
-use crate::test_support::{empty_folder, empty_host, kraken_wasm, sample_wasm};
+use crate::test_support::{
+    candles_wasm, empty_folder, empty_host, kraken_wasm, line_wasm, sample_wasm,
+};
 
 #[test]
 fn the_plugins_sit_beside_the_executable() {
@@ -47,11 +50,12 @@ fn modules_lists_the_wasm_files_in_order() {
 fn load_skips_a_bad_module_and_loads_the_rest() {
     let folder = empty_folder("bad-module");
     fs::write(folder.join("src.sample.wasm"), sample_wasm()).unwrap();
+    fs::write(folder.join("chart.candles.wasm"), candles_wasm()).unwrap();
     fs::write(folder.join("zz-notes.wasm"), b"not a module").unwrap();
     let mut host = empty_host(&folder);
     let table = table();
     let loaded = load(&mut host, &folder, &table);
-    assert_eq!(loaded.ids, [SAMPLE_SOURCE], "the sample source loaded");
+    assert_eq!(loaded.ids, [CANDLES, SAMPLE_SOURCE], "the others loaded");
     let [problem] = &loaded.problems[..] else {
         panic!("one problem: {:?}", loaded.problems);
     };
@@ -104,8 +108,8 @@ fn a_missing_folder_leaves_the_required_plugins_missing() {
     assert_eq!(loaded.problems.len(), 1, "the folder couldn't be listed");
     assert_eq!(
         loaded.missing(&table),
-        [SAMPLE_SOURCE],
-        "the sample is missing"
+        [SAMPLE_SOURCE, CANDLES],
+        "the sample and the candles are missing"
     );
 }
 
@@ -179,4 +183,51 @@ fn the_kraken_source_gets_exactly_what_it_asks_for() {
         "{:?}",
         loaded.problems
     );
+}
+
+#[test]
+fn the_series_load_as_series_with_their_settings_and_no_grants() {
+    let candles = table()
+        .into_iter()
+        .find(|plugin| plugin.id == CANDLES)
+        .unwrap();
+    assert!(candles.required, "the app can't draw a chart without them");
+    assert!(candles.grants.is_empty(), "a series gets no permissions");
+    let line = table()
+        .into_iter()
+        .find(|plugin| plugin.id == LINE)
+        .unwrap();
+    assert!(!line.required, "the app starts without it");
+    assert!(line.grants.is_empty());
+
+    let folder = empty_folder("series");
+    fs::write(folder.join("chart.candles.wasm"), candles_wasm()).unwrap();
+    fs::write(folder.join("chart.line.wasm"), line_wasm()).unwrap();
+    let mut host = empty_host(&folder);
+    let loaded = load(&mut host, &folder, &table());
+    assert_eq!(loaded.ids, [CANDLES, LINE], "{:?}", loaded.problems);
+    for (id, wasm) in [(CANDLES, candles_wasm()), (LINE, line_wasm())] {
+        assert_eq!(
+            loaded.series_schema(id),
+            read_settings_schema(&wasm).unwrap().as_ref(),
+            "{id} keeps its settings schema"
+        );
+        assert!(host.manifest(id).is_none(), "{id} isn't a node plugin");
+        assert!(
+            matches!(
+                host.load_series_plugin(&wasm),
+                Err(DesktopError::AlreadyLoaded(_))
+            ),
+            "{id} is a kind of series the host runs"
+        );
+    }
+    assert_eq!(loaded.series_schema(SAMPLE_SOURCE), None, "a source isn't");
+}
+
+#[test]
+fn each_bundled_series_has_a_title_and_any_other_is_a_series() {
+    assert_eq!(series_title(CANDLES), "Candles");
+    assert_eq!(series_title(LINE), "Line");
+    assert_eq!(series_title("chart.volume"), "Series");
+    assert_eq!(series_title(""), "Series", "a series that's gone");
 }

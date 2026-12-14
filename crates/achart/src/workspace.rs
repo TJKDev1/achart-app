@@ -5,10 +5,10 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use achart_core::NodeId;
+use achart_core::{ChartId, Graph, NodeId};
 use achart_desktop::{Host, Preferences, SavedWindow, WORKSPACE_FILE, WorkspaceError};
 use achart_host::SettingsCodec;
-use achart_view::{Chart, PaneLayout};
+use achart_view::{Beside, Chart, ChartLayout, Direction, PaneLayout, Place};
 
 use crate::bundled::SAMPLE_SOURCE;
 use crate::report;
@@ -55,6 +55,7 @@ pub(crate) fn open(
     let file = folder.join(WORKSPACE_FILE);
     let mut windows = Vec::new();
     let mut set_aside_to = None;
+    let mut all_shown = true;
     if file.is_file() {
         match host.open_workspace(folder) {
             Ok(opened) => {
@@ -64,12 +65,13 @@ pub(crate) fn open(
                     ));
                 }
                 windows = opened.windows;
+                all_shown = !show_unshown(host.graph(), &mut windows, &opened.unshown);
             }
             Err(error) => set_aside_to = Some(set_aside_damaged(&file, error)?),
         }
     }
     let saved_source = sample_node(host);
-    let as_saved = file.is_file() && saved_source.is_some();
+    let as_saved = file.is_file() && saved_source.is_some() && all_shown;
     let source = match saved_source {
         Some(node) => node,
         None => add_sample(host, preferences)?,
@@ -130,6 +132,53 @@ pub(crate) fn add_sample(
     Ok(host.add_node(SAMPLE_SOURCE, settings.encode()?)?)
 }
 
+/// Puts each of `charts`, the graph's charts no window shows, in the window of `windows` for
+/// its graph window, after the window's last chart, or in a new window of its own, showing
+/// every bar. Returns whether it put any. A chart that doesn't fit its window's layout, such as
+/// one that would be too deep, stays unshown and is reported.
+///
+/// A workspace saved before its windows' charts were the graph's can have them: the conversion
+/// pairs the graph's charts with a window's where it can (engine ADR 0066). Showing them keeps
+/// the user's charts and sources, where closing them would lose them.
+pub(crate) fn show_unshown(
+    graph: &Graph,
+    windows: &mut Vec<SavedWindow>,
+    charts: &[ChartId],
+) -> bool {
+    let mut shown = false;
+    for &chart in charts {
+        let Some(state) = graph.chart(chart) else {
+            continue;
+        };
+        let key = state.window.0;
+        let Some(window) = windows.iter_mut().find(|window| window.key == key) else {
+            let layout = ChartLayout::single(chart, new_chart());
+            windows.push(SavedWindow::new(key, Some(layout), Vec::new()));
+            shown = true;
+            continue;
+        };
+        let Some(layout) = &mut window.layout else {
+            window.layout = Some(ChartLayout::single(chart, new_chart()));
+            shown = true;
+            continue;
+        };
+        let Some(&(last, _)) = layout.charts().last() else {
+            continue;
+        };
+        let beside = Beside {
+            next_to: last,
+            direction: Direction::LeftToRight,
+            place: Place::After,
+        };
+        match layout.split(beside, chart, new_chart()) {
+            Ok(()) => shown = true,
+            Err(error) => report(&format!("couldn't show {chart}: {error}")),
+        }
+    }
+    windows.sort_by_key(|window| window.key);
+    shown
+}
+
 /// Moves the damaged `file` aside after `error`.
 fn set_aside_damaged(file: &Path, error: WorkspaceError) -> Result<SetAside, Box<dyn Error>> {
     match set_aside(file) {
@@ -143,13 +192,12 @@ fn set_aside_damaged(file: &Path, error: WorkspaceError) -> Result<SetAside, Box
     }
 }
 
-/// A chart that shows every bar, with no symbol or link group yet.
+/// A chart that shows every bar, with one pane and no link group yet.
 pub(crate) fn new_chart() -> Chart {
     Chart {
         viewport: None,
         panes: PaneLayout::default(),
         link: None,
-        symbol: None,
     }
 }
 

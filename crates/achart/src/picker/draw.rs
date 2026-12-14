@@ -19,7 +19,7 @@ const MAX_ROWS: usize = 12;
 const LINE_HEIGHT: f32 = 1.5;
 /// How wide a character is on average, as a share of the font size, as the engine's trust
 /// screens estimate it: the draw list can't measure text.
-const CHAR_WIDTH: f32 = 0.6;
+pub(crate) const CHAR_WIDTH: f32 = 0.6;
 /// The text that stands for what a cut line leaves out.
 const ELLIPSIS: char = '\u{2026}';
 
