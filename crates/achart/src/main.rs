@@ -81,9 +81,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .ok_or("can't find the data folder: the variable that names it is unset")?;
     let folder = data.join("workspaces").join("default");
     let preferences = open_preferences(&data.join("preferences.toml"));
-    let unsaved = claim_unsaved(&data)?;
-
-    let stores = workspace::stores_before_open(&folder, unsaved.folder());
+    let (stores, unsaved) = stores_before_open(&data, &folder);
     let mut host = new_host(&data, &stores)?;
     let table = bundled::table();
     let installs = installed::folder_in(&data);
@@ -100,7 +98,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let (appearance, theme_files, theme, theme_problems) =
         open_theme(&preferences, theme_folder(&started, &folder), &mut windows);
     let notices = start_notices(&started, &windows);
-    let saver = saver_for(started, as_saved, folder, &host);
+    let saver = saver_for(started, as_saved, folder, &mut host, &windows);
     let mut trust = Trust::new(installs, table);
     if let Some(path) = install
         && let Err(error) = trust.start_install(&path)
@@ -133,7 +131,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         icon: Some(window_icon()?),
     };
     let ran = run_windows(host, app, options);
-    release_unsaved(unsaved);
+    if let Some(unsaved) = unsaved {
+        release_unsaved(unsaved);
+    }
     ran?;
     Ok(())
 }
@@ -141,33 +141,49 @@ fn main() -> Result<(), Box<dyn Error>> {
 /// The saver of the workspace `started` in `folder`, `None` if the app saves nothing this run.
 /// `as_saved` says whether the host's graph and `started`'s windows are still what the folder
 /// holds, so nothing needs saving until they change.
-fn saver_for(started: Started, as_saved: bool, folder: PathBuf, host: &Host) -> Option<Saver> {
-    if !started.saves() {
-        return None;
+///
+/// A new workspace in place of a damaged one is saved at once with `windows`, which switches the
+/// stores to its folder: until then they are in the unsaved stores, which a crash would lose. If
+/// that save fails, it's reported and the first autosave tries again.
+fn saver_for(
+    started: Started,
+    as_saved: bool,
+    folder: PathBuf,
+    host: &mut Host,
+    windows: &Windows,
+) -> Option<Saver> {
+    match started.unopened {
+        Some(Unopened::LeftAlone(_)) => None,
+        Some(Unopened::SetAside { .. }) => {
+            let mut saver = Saver::unsaved(folder);
+            if let Err(error) = saver.save(host, windows) {
+                report(&format!(
+                    "couldn't save the new workspace in {}: {error}",
+                    saver.folder.display()
+                ));
+            }
+            Some(saver)
+        }
+        None if as_saved => Some(Saver::new(folder, host, started.windows)),
+        None => Some(Saver::unsaved(folder)),
     }
-    if as_saved {
-        return Some(Saver::new(folder, host, started.windows));
-    }
-    Some(Saver::unsaved(folder))
 }
 
-/// This run's folder for the plugins' unsaved stores in the data folder `data`, after reporting
-/// each earlier run's folder it couldn't delete.
-///
-/// # Errors
-///
-/// If the folder can't be locked or emptied.
-fn claim_unsaved(data: &Path) -> Result<Unsaved, Box<dyn Error>> {
-    let (unsaved, left) = Unsaved::claim(data, process::id()).map_err(|error| {
-        format!(
-            "can't use the unsaved stores' folder in {}: {error}",
-            data.display()
-        )
-    })?;
-    for (folder, error) in left {
-        report(&format!("couldn't delete {}: {error}", folder.display()));
+/// Where the host keeps the plugins' stores until the workspace in `folder` opens
+/// ([`workspace::stores_before_open`]), and this run's claim on its unsaved stores in the data
+/// folder `data` if that's where. Reports what went wrong claiming them, and carries on.
+fn stores_before_open(data: &Path, folder: &Path) -> (PathBuf, Option<Unsaved>) {
+    let id = process::id();
+    let unsaved = unsaved::folder_of(data, id);
+    let stores = workspace::stores_before_open(folder, &unsaved);
+    if stores != unsaved {
+        return (stores, None);
     }
-    Ok(unsaved)
+    let (unsaved, problems) = Unsaved::claim(data, id);
+    for problem in problems {
+        report(&problem);
+    }
+    (stores, Some(unsaved))
 }
 
 /// Deletes `unsaved`, reporting a failure: a save copied what it held into the workspace, and the
@@ -384,7 +400,8 @@ fn unopened_message(started: &Started, folder: &Path) -> Option<String> {
         )),
         Unopened::LeftAlone(error) => Some(format!(
             "couldn't open the workspace in {folder} ({error}); left it as it is, and this run \
-             saves nothing. To start a new workspace, move or delete {folder}"
+             saves nothing. To start a new workspace, quit, move or delete {folder}, and start \
+             again"
         )),
     }
 }

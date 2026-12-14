@@ -175,12 +175,20 @@ fn a_lasting_problem_stays_until_its_series_binds_or_goes() {
 }
 
 #[test]
-fn the_apps_passing_notice_goes_after_five_seconds() {
-    let graph = Graph::new();
+fn the_apps_passing_notice_comes_before_a_problem_and_goes_after_five_seconds() {
+    let (graph, candles) = graph();
     let series = SeriesInstances::new();
     let mut notices = Notices::default();
-    notices.show_passing(WindowKey(1), "Passing");
+    let window = WindowKey(2);
+    notices.show_passing(window, "Passing");
     assert!(notices.take_changed(), "the window draws it");
+    notices.add(&graph, window, &[problem(candles, unfit())]);
+    assert_eq!(
+        shown(&notices, window).as_deref(),
+        Some("Passing"),
+        "a problem doesn't hide it"
+    );
+    let _ = notices.take_changed();
     for at in [0, NOTICE_FOR - 1] {
         notices.step(Timestamp(at), &graph, &series);
     }
@@ -190,7 +198,18 @@ fn the_apps_passing_notice_goes_after_five_seconds() {
     );
     notices.step(Timestamp(NOTICE_FOR), &graph, &series);
     assert!(notices.take_changed(), "it went");
-    assert_eq!(shown(&notices, WindowKey(1)), None);
+    assert_eq!(
+        shown(&notices, window).as_deref(),
+        Some("Data doesn't fit"),
+        "the problem shows once it went"
+    );
+    notices.show_passing(WindowKey(1), "Closed");
+    notices.close(WindowKey(1));
+    assert_eq!(
+        shown(&notices, WindowKey(1)),
+        None,
+        "a closed window drops it"
+    );
 }
 
 #[test]

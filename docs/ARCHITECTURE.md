@@ -216,11 +216,18 @@ so stores already there, such as those a save wrote before a crash stopped it ah
 `workspace.json`, are kept and used: a first save from elsewhere would delete them (engine
 ADR 0055). With a `workspace.json`, the host exists before the app knows whether it may write
 in the folder, so the stores start in `unsaved/<process id>` in the data folder. Opening the
-workspace moves them into the folder, and the first save of a new workspace after a damaged one
-copies them there. A run holds a lock on `unsaved/<process id>.lock` while it lives, deletes
-its own folder when it quits, and at the start deletes its own folder and every other run's
-whose lock nobody holds, so a crashed run's stores go at the next start (`unsaved.rs`). What a
-run kept there before it crashed is lost, as its unsaved workspace is.
+workspace switches the stores to its folder. A new workspace in place of a damaged one is saved
+as soon as its window opens, which copies the stores to its folder and switches them there, so
+a crash can't lose them; if that save fails, the first autosave tries again.
+
+A run that starts with its stores in `unsaved` holds a lock on `unsaved/<process id>.lock`
+while it lives and deletes its folder and lock file when it quits (`unsaved.rs`). At the start
+it empties its own folder, left by an earlier run with its process id, then deletes every other
+run's folder and lock file whose lock it can take, so a crashed run's leftovers go. Once it
+holds a lock it checks that the file is still the one at that path (its device and inode on
+Unix), since a sweep may delete it and another run make it again meanwhile; on Windows, lock
+files are opened so that nobody can delete one while it's open. Where the file system can't
+lock, as on some network shares, the run reports it and carries on without the sweep.
 
 A saved workspace that has no sample node gets one added, as a new workspace does.
 

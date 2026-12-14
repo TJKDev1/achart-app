@@ -16,8 +16,8 @@ use crate::bundled::{self, CANDLES, SAMPLE_SOURCE};
 use crate::charts::{self, Picked};
 use crate::installed;
 use crate::test_support::{
-    CATALOG_ID, bars, candles_wasm, empty_folder, empty_host, host_with_catalog, host_with_sample,
-    redo, sample_wasm, undo,
+    CATALOG_ID, bars, candles_wasm, empty_folder, empty_host, host_for, host_with_catalog,
+    host_with_sample, redo, run_catalog, sample_wasm, store_at, undo,
 };
 use crate::workspace::{self, Started};
 
@@ -246,8 +246,8 @@ fn a_workspace_left_alone_says_the_run_saves_nothing() {
     );
     assert!(
         message.ends_with(&format!(
-            "left it as it is, and this run saves nothing. To start a new workspace, move or \
-             delete {shown}"
+            "left it as it is, and this run saves nothing. To start a new workspace, quit, move \
+             or delete {shown}, and start again"
         )),
         "{message}"
     );
@@ -274,20 +274,68 @@ fn only_a_workspace_the_app_may_write_gets_a_saver() {
     let preferences = Preferences::empty(folder.join("preferences.toml"));
     let mut host = host_with_sample(&folder);
     let (started, windows, as_saved) = start(&mut host, &preferences, &folder, &bars()).unwrap();
-    let mut saver = saver_for(started, as_saved, folder.clone(), &host).unwrap();
+    let mut saver = saver_for(started, as_saved, folder.clone(), &mut host, &windows).unwrap();
     assert!(writes(&mut saver, &mut host, &windows), "a new workspace");
 
     let mut host = host_with_sample(&folder);
     let (started, windows, as_saved) = start(&mut host, &preferences, &folder, &bars()).unwrap();
-    let mut saver = saver_for(started, as_saved, folder.clone(), &host).unwrap();
+    let mut saver = saver_for(started, as_saved, folder.clone(), &mut host, &windows).unwrap();
     assert!(!writes(&mut saver, &mut host, &windows), "as saved");
 
     let left_alone = empty_folder("saver-for-left-alone");
-    let (started, _) = started_with(&left_alone, br#"{"version": 4000000000}"#);
+    let (started, windows) = started_with(&left_alone, br#"{"version": 4000000000}"#);
     assert!(
-        saver_for(started, false, left_alone, &host).is_none(),
+        saver_for(started, false, left_alone, &mut host, &windows).is_none(),
         "a workspace left alone"
     );
+}
+
+#[test]
+fn a_new_workspace_after_a_damaged_one_saves_at_once_and_keeps_its_stores_there() {
+    let folder = empty_folder("set-aside-saves");
+    std::fs::write(folder.join(achart_desktop::WORKSPACE_FILE), b"\xFF").unwrap();
+    let preferences = Preferences::empty(folder.join("app").join("preferences.toml"));
+    let (mut host, unsaved) = host_for(&folder);
+    let (started, windows, as_saved) = start(&mut host, &preferences, &folder, &bars()).unwrap();
+    let saver = saver_for(started, as_saved, folder.clone(), &mut host, &windows);
+    assert!(
+        folder.join(achart_desktop::WORKSPACE_FILE).is_file(),
+        "saved at once"
+    );
+    run_catalog(&mut host);
+    let store = store_at(
+        &folder
+            .join(achart_desktop::PLUGINS_FOLDER)
+            .join(CATALOG_ID)
+            .join("store"),
+    );
+    assert_eq!(
+        store.get("updates").map(String::as_str),
+        Some("2"),
+        "in the folder"
+    );
+    assert!(!unsaved.exists(), "not in the unsaved stores");
+    assert!(saver.is_some(), "the new workspace saves");
+}
+
+#[test]
+fn a_failed_save_after_a_damaged_one_leaves_the_saver_to_try_again() {
+    let folder = empty_folder("set-aside-save-fails");
+    let workspace = folder.join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(workspace.join(achart_desktop::WORKSPACE_FILE), b"\xFF").unwrap();
+    let preferences = Preferences::empty(folder.join("app").join("preferences.toml"));
+    let (mut host, _) = host_for(&workspace);
+    let (started, windows, as_saved) = start(&mut host, &preferences, &workspace, &bars()).unwrap();
+    // A file where the new workspace's folder goes, so the save can't write it.
+    std::fs::write(&workspace, b"").unwrap();
+    let mut saver = saver_for(started, as_saved, workspace.clone(), &mut host, &windows).unwrap();
+    std::fs::remove_file(&workspace).unwrap();
+    saver.autosave(&mut host, &windows, Timestamp(0)).unwrap();
+    let wrote = saver
+        .autosave(&mut host, &windows, Timestamp(300_000_000_000))
+        .unwrap();
+    assert!(wrote, "the first autosave writes it");
 }
 
 #[test]

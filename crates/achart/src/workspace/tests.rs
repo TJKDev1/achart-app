@@ -4,24 +4,22 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use achart_core::{
-    AppEdit, ChartId, ChartState, Graph, LoadError, NodeId, Repaired, SavedEdit, Settings,
-    Timestamp, WindowId,
+    AppEdit, ChartId, ChartState, Graph, LoadError, NodeId, Repaired, SavedEdit, Timestamp,
+    WindowId,
 };
 use achart_desktop::{
-    FileStorage, Host, PLUGINS_FOLDER, Preferences, SavedWindow, WORKSPACE_FILE, WindowKey,
-    WorkspaceError,
+    PLUGINS_FOLDER, Preferences, SavedWindow, WORKSPACE_FILE, WindowKey, WorkspaceError,
 };
-use achart_host::SettingsCodec;
-use achart_host::manifest::Permission;
 use achart_view::{ChartLayout, Viewport};
 
 use super::{
     Unopened, dropped_message, end_repair, is_damaged, lays_out, new_chart, open, sample_node,
-    set_aside, show_unshown, stores_before_open,
+    set_aside, show_unshown,
 };
 use crate::bundled::SAMPLE_SOURCE;
 use crate::test_support::{
-    CATALOG_ID, candles_wasm, catalog_wasm, empty_folder, empty_host, host_with_sample, sample_wasm,
+    CATALOG_ID, catalog_store, empty_folder, empty_host, host_for, host_with_sample, run_catalog,
+    store_at,
 };
 
 fn preferences(folder: &Path) -> Preferences {
@@ -213,69 +211,6 @@ fn workspace_with_store(test: &str, file: &[u8]) -> PathBuf {
     fs::create_dir_all(&store).unwrap();
     fs::write(store.join("store"), b"the feed's store").unwrap();
     folder
-}
-
-/// A host as `main` makes it for the workspace in `folder`, with its stores where
-/// [`stores_before_open`] says, the sample source, the candles, and the catalog test plugin with
-/// the storage grant. Returns it and where its unsaved stores would go.
-fn host_for(folder: &Path) -> (Host, PathBuf) {
-    let mut unsaved = folder.as_os_str().to_owned();
-    unsaved.push(".unsaved");
-    let unsaved = PathBuf::from(unsaved);
-    let stores = FileStorage::new(stores_before_open(folder, &unsaved), 1 << 20);
-    let catalogs = FileStorage::new(unsaved.join("catalogs"), 1 << 20);
-    let mut host = Host::new(7, stores, catalogs).unwrap();
-    host.load_plugin(&sample_wasm(), &[]).unwrap();
-    host.load_series_plugin(&candles_wasm()).unwrap();
-    host.load_plugin(&catalog_wasm(), &[Permission::Storage])
-        .unwrap();
-    (host, unsaved)
-}
-
-/// Adds a node of the catalog test plugin and steps it twice, so it stores `updates` = 2.
-fn run_catalog(host: &mut Host) {
-    let settings = Settings::new()
-        .with("symbol", "SYM000")
-        .with("minutes", 1_i64)
-        .encode()
-        .unwrap();
-    let node = host.add_node(CATALOG_ID, settings).unwrap();
-    for at in [1, 2] {
-        host.graph_mut().wake(node);
-        host.step(Timestamp(at)).unwrap();
-    }
-}
-
-/// The keys and values of the store at `path`, as `FileStorage` writes one: `ACHS`, a version,
-/// then each key and value with a little-endian `u32` length before it.
-fn store_at(path: &Path) -> BTreeMap<String, String> {
-    let bytes = fs::read(path).unwrap();
-    let mut rest = bytes.get(5..).unwrap();
-    let mut store = BTreeMap::new();
-    while !rest.is_empty() {
-        let key = take_text(&mut rest);
-        store.insert(key, take_text(&mut rest));
-    }
-    store
-}
-
-/// The text at the start of `rest`, after its `u32` length, taking both off.
-fn take_text(rest: &mut &[u8]) -> String {
-    let (length, after) = rest.split_first_chunk::<4>().unwrap();
-    let length = usize::try_from(u32::from_le_bytes(*length)).unwrap();
-    let (text, after) = after.split_at(length);
-    *rest = after;
-    String::from_utf8(text.to_vec()).unwrap()
-}
-
-/// The catalog test plugin's store with `updates` already at `count`, as a run keeps it.
-fn catalog_store(count: &str) -> Vec<u8> {
-    let mut bytes = b"ACHS\x01".to_vec();
-    for text in ["updates", count] {
-        bytes.extend(u32::try_from(text.len()).unwrap().to_le_bytes());
-        bytes.extend(text.as_bytes());
-    }
-    bytes
 }
 
 #[test]

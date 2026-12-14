@@ -68,8 +68,8 @@ impl Started {
 /// `plugins`. Stores already there, such as those a save wrote before a crash stopped it ahead of
 /// `workspace.json`, are kept and used, where a save from elsewhere would delete them (engine
 /// ADR 0055). With a `workspace.json` the app may not write in the folder until it opens, so
-/// it is `unsaved`; opening the workspace moves the stores into its folder, and the first save
-/// of a new one copies them there.
+/// it is `unsaved`. Opening the workspace switches the stores to its folder, and so does the save
+/// that `main` makes as soon as a new workspace replaces a damaged one, which copies them there.
 pub(crate) fn stores_before_open(folder: &Path, unsaved: &Path) -> PathBuf {
     if folder.join(WORKSPACE_FILE).is_file() {
         unsaved.to_path_buf()

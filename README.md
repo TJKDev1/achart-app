@@ -38,8 +38,9 @@ folder: `%APPDATA%\AChart` on Windows, `~/Library/Application Support/AChart` on
 minutes if it changed, and saves it when you close the last window. If the workspace file is
 damaged, the app renames the folder to `default.damaged`, with what the plugins stored in it,
 and starts a new workspace; rename it back to restore it, or delete it. A workspace file the app
-can't read, such as one from a newer version, stays as it is, and the app saves nothing until
-you quit; move or delete `workspaces/default` to start a new workspace. To start over yourself,
+can't read, such as one from a newer version, stays as it is, and the app saves nothing while it
+runs. To start a new workspace, quit, move or delete `workspaces/default`, and start the app
+again. To start over yourself,
 delete `workspaces/default/workspace.json`: the new workspace keeps what the plugins stored in
 the folder. Deleting the whole folder deletes that too.
 
