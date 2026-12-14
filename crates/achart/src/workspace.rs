@@ -106,14 +106,23 @@ pub(crate) fn end_repair(host: &mut Host, relaid: &BTreeSet<u64>) -> Repaired {
     let repaired = host
         .graph_mut()
         .end_repair_with(|step| lays_out(step, relaid));
-    let dropped = repaired.undo_dropped + repaired.redo_dropped;
-    if dropped > 0 {
-        let steps = if dropped == 1 { "step" } else { "steps" };
-        report(&format!(
-            "dropped {dropped} saved undo {steps} that no longer apply to the workspace as opened"
-        ));
+    if let Some(message) = dropped_message(repaired) {
+        report(&message);
     }
     repaired
+}
+
+/// What to tell the user if `repaired` dropped saved steps: how many.
+pub(crate) fn dropped_message(repaired: Repaired) -> Option<String> {
+    let dropped = repaired.undo_dropped + repaired.redo_dropped;
+    let steps = match dropped {
+        0 => return None,
+        1 => "step",
+        _ => "steps",
+    };
+    Some(format!(
+        "dropped {dropped} saved undo {steps} that no longer apply to the workspace as opened"
+    ))
 }
 
 /// The tag the app edits of `Windows` start with when they lay windows out, in the version this

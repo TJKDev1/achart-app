@@ -922,3 +922,37 @@ fn the_pointer_moving_onto_the_toasts_button_draws_again() {
         "and nothing changes the second time"
     );
 }
+
+#[test]
+fn an_undo_that_closes_the_pickers_window_closes_the_picker() {
+    let folder = empty_folder("undo-picker");
+    let (mut app, mut host) = app_with_catalog(&folder);
+    let first = app.windows.keys()[0];
+    let other = open_other(&mut app, &mut host);
+    app.windows.set_focused(other, true);
+    assert!(app.open_picker(&mut host));
+    assert_eq!(app.picker.as_ref().map(|picker| picker.window), Some(other));
+    // The picker takes its window's keys, so the undo comes from the other window.
+    assert!(press(&mut app, &mut host, first, &primary_key("z", false)));
+    assert!(app.windows.window(other).is_none());
+    assert!(app.picker.is_none(), "it closed with its window");
+}
+
+#[test]
+fn a_toast_going_draws_again() {
+    let folder = empty_folder("toast-goes");
+    let (mut app, mut host) = app(&folder);
+    app.rebuild_keymap(&host);
+    let window = app.windows.keys()[0];
+    let chart = app.windows.window(window).unwrap().focus().unwrap();
+    app.windows
+        .set_symbol(&mut host, window, chart, "BTC")
+        .unwrap();
+    press(&mut app, &mut host, window, &primary_key("z", false));
+    app.delivered(&mut host).unwrap();
+    assert!(!app.delivered(&mut host).unwrap(), "nothing changed");
+    app.toasts.step(minutes(0));
+    app.toasts.step(minutes(1));
+    assert!(app.delivered(&mut host).unwrap(), "the toast went");
+    assert!(!draws_text(&mut app, &mut host, window, "Undone"));
+}

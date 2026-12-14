@@ -2,11 +2,11 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 
-use achart_core::{AppEdit, ChartId, ChartState, Graph, SavedEdit, Timestamp, WindowId};
+use achart_core::{AppEdit, ChartId, ChartState, Graph, Repaired, SavedEdit, Timestamp, WindowId};
 use achart_desktop::{Preferences, SavedWindow, WORKSPACE_FILE};
 use achart_view::{ChartLayout, Viewport};
 
-use super::{lays_out, new_chart, open, sample_node, set_aside, show_unshown};
+use super::{dropped_message, lays_out, new_chart, open, sample_node, set_aside, show_unshown};
 use crate::bundled::SAMPLE_SOURCE;
 use crate::test_support::{empty_folder, empty_host, host_with_sample};
 
@@ -273,4 +273,28 @@ fn a_step_lays_out_a_window_only_through_a_layout_edit_naming_it() {
         take_back: b"24:achart-desktop.layouts.1,1:2,4:null,".to_vec(),
     });
     assert!(lays_out(&[take_back], &relaid), "either side");
+}
+
+#[test]
+fn dropped_steps_are_reported_with_their_count() {
+    let message = |undo_dropped, redo_dropped| {
+        dropped_message(Repaired {
+            undo_dropped,
+            redo_dropped,
+        })
+    };
+    assert_eq!(message(0, 0), None, "nothing dropped");
+    let end = "that no longer apply to the workspace as opened";
+    assert_eq!(
+        message(1, 0),
+        Some(format!("dropped 1 saved undo step {end}"))
+    );
+    assert_eq!(
+        message(0, 1),
+        Some(format!("dropped 1 saved undo step {end}"))
+    );
+    assert_eq!(
+        message(2, 3),
+        Some(format!("dropped 5 saved undo steps {end}"))
+    );
 }

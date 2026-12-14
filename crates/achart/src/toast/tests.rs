@@ -2,7 +2,7 @@ use achart_core::Timestamp;
 use achart_desktop::{PhysicalSize, WindowKey};
 use achart_draw::input::{Button, Modifiers, PointerAction, PointerEvent};
 use achart_draw::theme::{LengthToken, Mode, Theme};
-use achart_draw::{Command, Point};
+use achart_draw::{Command, Point, Rect};
 
 use super::{Pointed, TOAST_FOR, Toasts, Walk};
 use crate::picker::draw::Surface;
@@ -201,7 +201,7 @@ fn the_toast_sits_centred_around_its_label_and_button() {
     let commands = toasts.draw(WINDOW, surface(&theme), 0.0);
     let [
         Command::FillRects { rects, .. },
-        Command::Polyline { points, .. },
+        Command::Polyline { .. },
         Command::Text {
             origin: label,
             weight: label_weight,
@@ -251,7 +251,39 @@ fn the_toast_sits_centred_around_its_label_and_button() {
     for (got, want, what) in checks {
         assert!((got - want).abs() < 0.01, "{what}: {got} for {want}");
     }
-    assert_eq!(points.first(), points.last(), "the border closes");
-    assert_eq!(points.len(), 5);
     assert_ne!(label_weight, button_weight, "the button stands out");
+}
+
+#[test]
+fn the_border_goes_round_the_toast() {
+    let theme = theme();
+    let mut toasts = Toasts::default();
+    toasts.walked(WINDOW, Walk::Redo);
+    let commands = toasts.draw(WINDOW, surface(&theme), 0.0);
+    let [
+        Command::FillRects { rects, .. },
+        Command::Polyline { points, .. },
+        ..,
+    ] = &commands[..]
+    else {
+        panic!("a surface and its border first: {commands:?}");
+    };
+    assert_eq!(corners(points), corners_of(rects[0]));
+}
+
+/// Each of `points` as its coordinates.
+fn corners(points: &[Point]) -> Vec<(f32, f32)> {
+    points.iter().map(|point| (point.x, point.y)).collect()
+}
+
+/// The corners of `rect` clockwise from the top left, back to it.
+fn corners_of(rect: Rect) -> Vec<(f32, f32)> {
+    let (right, bottom) = (rect.x + rect.width, rect.y + rect.height);
+    vec![
+        (rect.x, rect.y),
+        (right, rect.y),
+        (right, bottom),
+        (rect.x, bottom),
+        (rect.x, rect.y),
+    ]
 }
