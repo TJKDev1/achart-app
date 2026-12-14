@@ -373,47 +373,57 @@ nearly every app, and here it opens what a source can load. The user can rebind 
 **Sources.** The picker has a tab for each loaded plugin that provides `source.catalog` in a
 version `^0.1` takes, from `Bus::providers`: the pinned ones first, in pin order, then the rest
 in the order of their ids. It opens at the tab of the source the chart shows, or the first. It
-starts that source's catalog and each pinned source's with `Host::open_catalog`, with the
-plugin's section of `preferences.toml` as your defaults, and asks each for its first page; the
-catalog of another tab starts when the user moves to it. Closing the picker stops them all with
-`Host::close_catalogs`. Each catalog keeps its store in `catalogs/<id>` in the data folder,
-outside every workspace. A tab shows the plugin's id until manifests carry a name for people
-(engine #444).
+starts that source's catalog and those of the first four pinned sources with
+`Host::open_catalog`, with the plugin's section of `preferences.toml` as your defaults, and asks
+each for its first page. Each catalog runs a plugin instance and may reach the network, so the
+catalogs of later pins, and of other tabs, start when the user moves to them. Closing the
+picker stops them all with `Host::close_catalogs`. Each catalog keeps its store in
+`catalogs/<id>` in the data folder, outside every workspace. A tab shows the plugin's id until
+manifests carry a name for people (engine #444).
 
-**Pins.** Primary+P (Ctrl+P, ⌘P on macOS) pins the tab the user is on after the pinned ones,
-or unpins it, and the tabs take their new order at once (#37). No app command uses that chord,
-and the picker takes its window's keys before the keymap. The pins are the app setting
-`picker.pinned` in `[app]` of `preferences.toml`: plugin ids in pin order, between spaces, read
-and written through the app's settings schema. A pin whose plugin isn't loaded keeps its place
-and has no tab. A bundled source can be pinned like any other. A pinned tab has a small square
-in the accent colour in its top right corner. `Preferences::set_app` writes every app setting,
-so the first pin also writes the appearance's defaults to the file.
+**Pins.** The `pin` command, bound to Ctrl+P (⌘P on macOS), and a secondary click on a tab pin
+the tab after the pinned ones, or unpin it, and the tabs take their new order at once (#37).
+`pin` is an app command like `open`, so the user can rebind it. It acts only while the picker
+is open: the app looks it up in the keymap before the picker takes its window's keys. The pins are the app
+setting `picker.pinned` in `[app]` of `preferences.toml`: plugin ids in pin order, between
+spaces. It lives in a schema of its own, `picker::PICKER_STATE`, which the app doesn't pass to
+the settings pages, since users never see ids (SETTINGS.md §1). The picker writes it alone with
+`Preferences::set_app_value`, and takes it out with `reset_app_value` once nothing is pinned, so
+a pin leaves the rest of `[app]` as it was (engine #480). A pin whose plugin isn't loaded keeps
+its place and has no tab. A bundled source can be pinned like any other. A pinned tab has a
+small square in the accent colour in its top right corner. If the file can't be written, the
+pins stay as they were and the status line says Not saved for 5 seconds.
 
-**Searching and paging.** What the user types goes out to the tab the user is on at the first step
-that passes without a key, so a burst of keys sends one query. Each tab keeps its own list, for the
-query it was asked; moving to a tab whose list is for another query asks it again. Each request asks for 50 entries, and the next page is asked for
-once the highlight is 10 rows from the end of the list. The app checks each entry against the
-plugin's settings schema (`check_entry`) and shows one that fails faint; it can't be opened. The
-engine reads no clock, so the app keeps the time: a page not answered 10 seconds after it went out
-shows as Unavailable, and its `Reply` is dropped, which drops an answer that comes later. A source's
-problem shows as Not allowed, Unavailable or Failed, with the source's message after it. Enter tries
-again when nothing is listed. A catalog that stopped, such as one that trapped, starts again with
-the next request.
+**Searching and paging.** What the user types goes out to the tab the user is on at the first
+step that passes without a key, so a burst of keys sends one query. Each tab keeps its own list,
+for the query it was asked; moving to a tab whose list is for another query asks it again. Each
+request asks for 50 entries, and the next page is asked for once the highlight is 10 rows from
+the end of the list. The app checks each entry against the plugin's settings schema
+(`check_entry`) and shows one that fails faint; it can't be opened. The engine reads no clock,
+so the app keeps the time: a page not answered 10 seconds after it went out shows as
+Unavailable, and its `Reply` is dropped, which drops an answer that comes later. A source's
+problem shows as Not allowed, Unavailable or Failed, with the source's message after it. Enter
+tries again when nothing is listed. A catalog that stopped, such as one that trapped, starts
+again with the next request.
 
-**Not allowed.** When a catalog answers `Denied`, Enter or a click on the status line opens the
-permission prompt for the plugin, as the plugin manager's Review does (#41, engine ADR 0067,
-ADR 0059). The picker stays open under it, and shows again as it was when the prompt closes. If
-the user changed what the plugin may do, its catalog starts again. The host can't change a
-loaded plugin's grants yet (engine #364), so until then the new grants apply from the next
-start. A bundled plugin's grants come from the bundled table, so it gets no review, and Enter
-tries again.
+**Not allowed.** When a catalog answers `Denied`, the status line shows Not allowed and the
+source's message as plain text, and a Review control at its right end, in the accent colour
+(#41, engine ADR 0067, ADR 0059). A click on Review, or Enter when nothing is listed, opens the
+permission prompt for the plugin, as the plugin manager's Review does; with entries listed,
+Enter opens the highlighted one. The picker stays open under the prompt, and shows again as it
+was when the prompt closes. If the plugin can't be reviewed, such as one no longer installed,
+the status line says Can't review. A bundled plugin's grants come from the bundled table, so
+its line has no Review, and Enter tries again. If the user changed what the plugin may do, the
+line says Restart to apply: the host can't change a loaded plugin's grants yet (engine #364),
+so the catalog would start again with the old ones (#57). The app can't yet tell a host's
+refusal from a catalog that only says `Denied` (engine #481).
 
 **Keys.** Typing searches, Backspace deletes, the arrows, Page Up, Page Down, Home and End move
 the highlight, Left and Right choose the highlighted entry's timeframe, Tab and Shift+Tab move
-between sources, Primary+P pins or unpins a source, Enter opens the entry and Escape closes the
-picker. A click on an entry opens
-it, a click on a tab moves to it, the wheel moves the highlight and a click outside closes the
-picker. Only the picker's window sends it input; the other windows work as before.
+between sources, Ctrl+P pins or unpins a source, Enter opens the entry and Escape closes the
+picker. A click on an entry opens it, a click on a tab moves to it, a secondary click on a tab
+pins it, the wheel moves the highlight and a click outside closes the picker. Only the
+picker's window sends it input; the other windows work as before.
 
 **Opening an entry.** `charts::open` makes one undo step of three edits. `Host::open_entry`
 loads the entry in the chart's source, or adds a new source the chart owns if it has none, so the

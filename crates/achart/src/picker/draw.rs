@@ -9,7 +9,7 @@ use achart_desktop::PhysicalSize;
 use achart_draw::theme::{ColorToken, FontToken, LengthToken, Theme, WeightToken};
 use achart_draw::{Command, Dash, Length, Paint, Point, Rect, Stroke};
 
-use super::{Row, Shown, View};
+use super::{Row, Shown, Tab, View};
 
 /// The widest the picker gets, in pixels.
 const MAX_WIDTH: f32 = 560.0;
@@ -22,6 +22,8 @@ const LINE_HEIGHT: f32 = 1.5;
 pub(crate) const CHAR_WIDTH: f32 = 0.6;
 /// The text that stands for what a cut line leaves out.
 const ELLIPSIS: char = '\u{2026}';
+/// The label of the status line's control that opens the review of a source's grants.
+const REVIEW: &str = "Review";
 
 /// The picker as drawn: its commands, and what a click can hit.
 #[derive(Debug, Default)]
@@ -40,8 +42,7 @@ pub(crate) enum Hit {
     Source(usize),
     /// An entry, by its index in the list.
     Row(usize),
-    /// The status line, when it says the source's catalog isn't allowed something and a click
-    /// opens the review of its grants.
+    /// The status line's Review control, which opens the review of the source's grants.
     Review,
 }
 
@@ -110,7 +111,7 @@ pub(crate) fn draw(view: &View<'_>, surface: Surface<'_>) -> Drawn {
         height: rows_bottom - frame.top + footer(theme),
     };
     let mut painter = Painter::new(theme, panel);
-    painter.tabs(&view.sources, view.pinned, view.source);
+    painter.tabs(view.tabs, view.pinned, view.source);
     painter.search_field(view.query);
     let top = top_for(view.top, view.highlight, fit);
     for (offset, (index, row)) in view.rows.iter().enumerate().skip(top).take(fit).enumerate() {
@@ -166,22 +167,22 @@ impl<'t> Painter<'t> {
         self.drawn.commands.push(command);
     }
 
-    /// A tab for each of `sources`, as a segmented control on its track, `selected` chosen, and
+    /// A tab for each of `tabs`, as a segmented control on its track, `selected` chosen, and
     /// the first `pinned` marked as pinned ([`pin_mark`](Self::pin_mark)). When they don't all fit
     /// the panel's width, the strip starts as far left as it can while `selected` still shows,
     /// and the tabs past its end are left out.
-    fn tabs(&mut self, sources: &[&str], pinned: usize, selected: usize) {
+    fn tabs(&mut self, tabs: &[Tab], pinned: usize, selected: usize) {
         let (left, width) = self.inner();
         let top = self.panel.y + self.padding;
         let height = line_height(self.theme) + self.space;
-        let widths: Vec<f32> = sources
+        let widths: Vec<f32> = tabs
             .iter()
-            .map(|source| text_width(source, self.theme) + 2.0 * self.space)
+            .map(|tab| text_width(&tab.plugin, self.theme) + 2.0 * self.space)
             .collect();
         let mut x = left;
-        let mut tabs = Vec::new();
+        let mut shown = Vec::new();
         let first = first_tab(&widths, selected, width);
-        for ((index, source), &tab_width) in sources.iter().enumerate().zip(&widths).skip(first) {
+        for ((index, tab), &tab_width) in tabs.iter().enumerate().zip(&widths).skip(first) {
             if x + tab_width > left + width {
                 break;
             }
@@ -191,17 +192,17 @@ impl<'t> Painter<'t> {
                 width: tab_width,
                 height,
             };
-            tabs.push((index, source, rect));
+            shown.push((index, tab.plugin.as_str(), rect));
             x += tab_width;
         }
-        if let Some(&(_, _, first)) = tabs.first() {
+        if let Some(&(_, _, first)) = shown.first() {
             let track = Rect {
                 width: x - first.x,
                 ..first
             };
             self.push(fill(track, ColorToken::Track));
         }
-        for (index, source, rect) in tabs {
+        for (index, source, rect) in shown {
             let (color, weight) = if index == selected {
                 self.push(fill(rect, ColorToken::SelectedOption));
                 self.push(outline(
@@ -214,13 +215,7 @@ impl<'t> Painter<'t> {
                 (ColorToken::TextMuted, WeightToken::Text)
             };
             let origin = Point::new(rect.x + self.space, rect.y + self.space / 2.0);
-            self.push(text(
-                origin,
-                (*source).to_owned(),
-                self.theme,
-                color,
-                weight,
-            ));
+            self.push(text(origin, source.to_owned(), self.theme, color, weight));
             if index < pinned {
                 self.pin_mark(rect);
             }
@@ -359,18 +354,28 @@ impl<'t> Painter<'t> {
         widths
     }
 
-    /// The status line, whose top is `y`: a strong label and the words that came with it. With
-    /// `review`, a click on it opens the review of the source's grants.
+    /// The status line, whose top is `y`: a strong label and the words that came with it, and
+    /// with `review` the Review control at its right end, apart from the source's words.
     fn status(&mut self, status: &Shown, y: f32, review: bool) {
-        let (left, width) = self.inner();
+        let (left, mut width) = self.inner();
         if review {
-            let line = Rect {
-                x: self.panel.x,
+            let control_width = text_width(REVIEW, self.theme);
+            let control = Rect {
+                x: left + width - control_width - self.space,
                 y,
-                width: self.panel.width,
+                width: control_width + 2.0 * self.space,
                 height: line_height(self.theme) + self.space,
             };
-            self.drawn.hits.push((line, Hit::Review));
+            let origin = Point::new(control.x + self.space, y + self.space / 2.0);
+            self.push(text(
+                origin,
+                REVIEW.to_owned(),
+                self.theme,
+                ColorToken::Accent,
+                WeightToken::Strong,
+            ));
+            self.drawn.hits.push((control, Hit::Review));
+            width = (control.x - left - self.space).max(0.0);
         }
         let y = y + self.space / 2.0;
         let label_width = text_width(status.label, self.theme);

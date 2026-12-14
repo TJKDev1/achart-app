@@ -2,10 +2,11 @@
 //! entries, and hands the entry the user picks to the app to open (engine ADR 0067).
 //!
 //! The picker opens on the chart that has the keyboard, at the tab of the source that chart
-//! shows, or the first source. It starts that source's catalog and those of the sources the
-//! user pinned, which load their first pages, and the catalog of each source the user moves
-//! to; closing the picker stops them all. Pinned tabs come first, in pin order, and Primary+P
-//! pins or unpins the tab the user is on; the pins are an app setting, [`PINNED`]. What the
+//! shows, or the first source. It starts that source's catalog and those of the first
+//! [`MAX_PINNED_STARTED`] sources the user pinned, which load their first pages, and the
+//! catalog of each source the user moves to; closing the picker stops them all. Pinned tabs
+//! come first, in pin order. The app's `pin` command (Primary+P) and a secondary click on a tab
+//! pin or unpin it; the pins are an app setting no settings page shows, [`PINNED`]. What the
 //! user types goes to the catalog of the tab they are on at the first step that passes without
 //! a key, so a burst of keys sends one query; another tab is asked for it when the user moves
 //! there.
@@ -15,9 +16,12 @@
 //! The engine reads no clock, so the app keeps the time: a page not answered in [`TIMEOUT`]
 //! shows as Unavailable, and its answer is dropped if it comes later.
 //!
-//! When a catalog answers Not allowed, because the host refused a call it needs, Enter or a
-//! click on the status line opens the permission prompt for the plugin, as the plugin
-//! manager's Review does, unless the app bundles it (engine ADR 0067, ADR 0059).
+//! When a catalog answers Denied, because the host refused a call it needs, the status line
+//! shows Not allowed with the source's message and a Review control, which opens the
+//! permission prompt for the plugin as the plugin manager's Review does (engine ADR 0067,
+//! ADR 0059). Enter opens it too when nothing is listed. A bundled plugin's grants come from
+//! the bundled table, so it gets no Review. The app can't yet tell a host's refusal from a
+//! catalog that only says Denied (engine #481).
 //!
 //! The model here talks to the host and acts on input; [`draw`] lays it out from a [`View`].
 //! The model draws nothing, so the layout can move to an `achart-ui` panel (engine #300, #303)
@@ -26,20 +30,16 @@
 use std::cmp::Ordering;
 
 use achart_core::{ChartId, Timestamp};
-use achart_desktop::{
-    Host, KeyOverrides, Keymap, Preferences, PreferencesError, WindowKey, YourDefaults,
-    chord_from_text,
-};
+use achart_desktop::{Host, Preferences, PreferencesError, WindowKey, YourDefaults};
 use achart_draw::input::{
     Button, Input, Key, KeyEvent, KeyState, NamedKey, PointerAction, WheelDelta,
 };
 use achart_host::catalog::{
     CatalogAnswer, CatalogRequest, Entry, MAX_QUERY_BYTES, Page, Problem, SERVICE,
 };
-use achart_host::settings_schema::{StaticField, StaticGroup, ToSchema};
-use achart_host::{Commands, Keybinding, Reply, VersionRange, check_entry};
+use achart_host::settings_schema::{StaticField, StaticGroup, StaticSettingsSchema, ToSchema};
+use achart_host::{Reply, VersionRange, check_entry};
 
-use crate::app::SETTINGS;
 use crate::bundled;
 use crate::charts::{Picked, your_defaults};
 use crate::installed::is_bundled;
@@ -61,18 +61,21 @@ pub(crate) const NOTICE_FOR: i64 = 5_000_000_000;
 const MORE_WITHIN: usize = 10;
 /// How many rows a notch of the mouse wheel moves the highlight.
 const ROWS_PER_NOTCH: f32 = 3.0;
-/// What the status line says when a catalog answers `Denied`.
-const NOT_ALLOWED: &str = "Not allowed";
-/// The picker's command that pins or unpins the tab the user is on.
-const PIN: &str = "pin";
+/// The most pinned catalogs the picker starts when it opens. Each runs a plugin instance and
+/// may reach the network, so a long list of pins doesn't start them all at once; the rest
+/// start when the user moves to their tabs.
+pub(crate) const MAX_PINNED_STARTED: usize = 4;
 
 /// The app setting that holds the pinned sources: their plugin ids, in pin order, between
 /// spaces.
 pub(crate) const PINNED: &str = "picker.pinned";
-/// The picker's group of the app's settings.
-pub(crate) const PICKER_SETTINGS: StaticGroup = StaticGroup {
-    label: "Source picker",
-    fields: &[StaticField::text(PINNED, "Pinned sources", "")],
+/// The picker's app settings. The app doesn't pass them to the settings pages: the pins are
+/// plugin ids, which users never see (SETTINGS.md §1), and are changed in the picker.
+pub(crate) const PICKER_STATE: StaticSettingsSchema = StaticSettingsSchema {
+    groups: &[StaticGroup {
+        label: "Source picker",
+        fields: &[StaticField::text(PINNED, "Pinned sources", "")],
+    }],
 };
 
 /// The picker while it's open.
@@ -98,14 +101,12 @@ pub(crate) struct Picker {
     notice: Option<(Shown, Option<Timestamp>)>,
     /// Whether anything shown changed since [`take_changed`](Self::take_changed).
     changed: bool,
-    /// The picker's own keys: [`PIN`].
-    keys: Keymap,
 }
 
 /// A source's tab: its catalog's list for one query, and where the user is in it.
 #[derive(Debug)]
-struct Tab {
-    plugin: String,
+pub(crate) struct Tab {
+    pub(crate) plugin: String,
     /// Whether the app bundles the plugin, so its grants come from the bundled table and the
     /// user can't review them.
     bundled: bool,
@@ -121,10 +122,19 @@ struct Tab {
     /// The request to send at the next step.
     wanted: Option<Wanted>,
     /// What went wrong with the last request, if anything.
-    problem: Option<Shown>,
+    problem: Option<Failure>,
     /// The highlighted row, and the first row shown.
     highlight: usize,
     top: usize,
+}
+
+/// What went wrong with a tab's last request.
+#[derive(Clone, Debug)]
+struct Failure {
+    shown: Shown,
+    /// The problem the catalog answered with, or `None` if it didn't answer, such as when it
+    /// didn't start or the page timed out.
+    answer: Option<Problem>,
 }
 
 /// An entry the picker lists.
@@ -179,8 +189,8 @@ pub(crate) enum Response {
 /// What [`draw`] draws: a snapshot of the picker.
 #[derive(Debug)]
 pub(crate) struct View<'a> {
-    /// The tabs' plugins, in order.
-    pub(crate) sources: Vec<&'a str>,
+    /// The tabs, in order.
+    pub(crate) tabs: &'a [Tab],
     /// How many of the first tabs are pinned.
     pub(crate) pinned: usize,
     pub(crate) source: usize,
@@ -190,7 +200,8 @@ pub(crate) struct View<'a> {
     pub(crate) top: usize,
     /// What the line under the rows says, if anything.
     pub(crate) status: Option<Shown>,
-    /// Whether a click on the status line opens the review of the source's grants.
+    /// Whether the status line has the Review control, which opens the review of the source's
+    /// grants.
     pub(crate) review: bool,
 }
 
@@ -210,7 +221,7 @@ pub(crate) fn sources(host: &Host) -> Vec<String> {
 
 /// The plugins pinned in `preferences`, in pin order.
 pub(crate) fn pinned(preferences: &Preferences) -> Vec<String> {
-    let settings = preferences.app(&SETTINGS.to_schema());
+    let settings = preferences.app(&PICKER_STATE.to_schema());
     let mut pinned: Vec<String> = Vec::new();
     for plugin in settings.str(PINNED).unwrap_or_default().split_whitespace() {
         if !pinned.iter().any(|seen| seen == plugin) {
@@ -220,40 +231,23 @@ pub(crate) fn pinned(preferences: &Preferences) -> Vec<String> {
     pinned
 }
 
-/// Saves `pinned` in `preferences`, in pin order.
+/// Saves `pinned` in `preferences`, in pin order, and nothing else: no pins take the setting
+/// out of the file.
 ///
 /// # Errors
 ///
 /// If the preferences file can't be written. The pins stay as they were.
 fn save_pinned(preferences: &mut Preferences, pinned: &[String]) -> Result<(), PreferencesError> {
-    let schema = SETTINGS.to_schema();
-    let settings = preferences.app(&schema).with(PINNED, pinned.join(" "));
-    preferences.set_app(&schema, settings)
-}
-
-/// The picker's keys: [`PIN`] on Primary+P, which no app command takes.
-fn picker_keys() -> Keymap {
-    let commands = Commands {
-        commands: vec![achart_host::Command {
-            id: PIN.into(),
-            title: "Pin".into(),
-        }],
-        keybindings: chord_from_text("primary+p")
-            .map(|chord| Keybinding {
-                chord,
-                command: PIN.into(),
-            })
-            .into_iter()
-            .collect(),
-        menu: Vec::new(),
-    };
-    Keymap::new(&commands, &[], &KeyOverrides::new())
+    if pinned.is_empty() {
+        return preferences.reset_app_value(PINNED);
+    }
+    preferences.set_app_value(&PICKER_STATE.to_schema(), PINNED, pinned.join(" "))
 }
 
 impl Picker {
     /// Opens the picker in `window` on its chart `chart`, at the tab of `current`, the plugin
     /// of the source the chart shows, if it has a catalog. Starts that catalog and those of the
-    /// pinned sources.
+    /// first [`MAX_PINNED_STARTED`] pinned sources.
     pub(crate) fn open(
         host: &mut Host,
         preferences: &Preferences,
@@ -276,7 +270,6 @@ impl Picker {
             typing: false,
             notice: None,
             changed: true,
-            keys: picker_keys(),
         };
         picker.order();
         picker.source = current
@@ -284,7 +277,8 @@ impl Picker {
             .unwrap_or(0);
         picker.start(host, preferences, picker.source);
         let current = picker.source;
-        for index in (0..picker.pinned_tabs()).filter(|&index| index != current) {
+        let pinned = picker.pinned_tabs().min(MAX_PINNED_STARTED);
+        for index in (0..pinned).filter(|&index| index != current) {
             picker.start(host, preferences, index);
         }
         picker
@@ -356,23 +350,8 @@ impl Picker {
                     "couldn't start the catalog of {}: {error}",
                     tab.plugin
                 ));
-                tab.problem = Some(Shown {
-                    label: "Didn't start",
-                    detail: String::new(),
-                });
+                tab.problem = Some(Failure::new("Didn't start", None));
             }
-        }
-    }
-
-    /// Starts the catalog of `plugin` again, if its tab started it, as after the user changed
-    /// what the plugin may do.
-    pub(crate) fn restart(&mut self, host: &mut Host, preferences: &Preferences, plugin: &str) {
-        let Some(index) = self.tabs.iter().position(|tab| tab.plugin == plugin) else {
-            return;
-        };
-        if self.tabs.get(index).is_some_and(|tab| tab.started) {
-            host.close_catalog(plugin);
-            self.start(host, preferences, index);
         }
     }
 
@@ -479,10 +458,7 @@ impl Picker {
             if now.0.saturating_sub(asking.sent.0) >= TIMEOUT {
                 // Dropping the reply drops an answer that comes later.
                 tab.asking = None;
-                tab.problem = Some(Shown {
-                    label: "Unavailable",
-                    detail: String::new(),
-                });
+                tab.problem = Some(Failure::new("Unavailable", None));
                 self.changed = true;
             }
             return;
@@ -500,13 +476,16 @@ impl Picker {
             },
             Ok(CatalogAnswer::Problem { problem, message }) => {
                 let label = match problem {
-                    Problem::Denied => NOT_ALLOWED,
+                    Problem::Denied => "Not allowed",
                     Problem::Unavailable => "Unavailable",
                     Problem::Failed => "Failed",
                 };
-                tab.problem = Some(Shown {
-                    label,
-                    detail: message,
+                tab.problem = Some(Failure {
+                    shown: Shown {
+                        label,
+                        detail: message,
+                    },
+                    answer: Some(problem),
                 });
             }
             Err(error) => tab.failed(&error),
@@ -534,7 +513,7 @@ impl Picker {
     pub(crate) fn view(&self) -> View<'_> {
         let tab = self.tab();
         View {
-            sources: self.tabs.iter().map(|tab| tab.plugin.as_str()).collect(),
+            tabs: &self.tabs,
             pinned: self.pinned_tabs(),
             source: self.source,
             query: &self.query,
@@ -542,7 +521,7 @@ impl Picker {
             highlight: tab.map_or(0, |tab| tab.highlight),
             top: tab.map_or(0, |tab| tab.top),
             status: self.status(),
-            review: self.notice.is_none() && self.reviewable().is_some(),
+            review: self.review_offered().is_some(),
         }
     }
 
@@ -561,7 +540,7 @@ impl Picker {
             return label("No sources");
         };
         if let Some(problem) = &tab.problem {
-            return Some(problem.clone());
+            return Some(problem.shown.clone());
         }
         if tab.asking.is_some() || tab.wanted.is_some() {
             return label("Loading");
@@ -572,15 +551,16 @@ impl Picker {
         None
     }
 
-    /// The plugin of the tab the user is on, if its catalog answered Not allowed and the user
-    /// can review what it may do: it isn't bundled.
-    fn reviewable(&self) -> Option<&str> {
+    /// The plugin of the tab the user is on, if the status line offers to review what it may
+    /// do: its catalog answered Denied, the app doesn't bundle it, and no notice covers the
+    /// line.
+    fn review_offered(&self) -> Option<&str> {
         let tab = self.tab()?;
         let denied = tab
             .problem
             .as_ref()
-            .is_some_and(|problem| problem.label == NOT_ALLOWED);
-        (denied && !tab.bundled).then_some(tab.plugin.as_str())
+            .is_some_and(|problem| problem.answer == Some(Problem::Denied));
+        (denied && !tab.bundled && self.notice.is_none()).then_some(tab.plugin.as_str())
     }
 
     /// Acts on `input` in the window the picker shows in, `surface`. A pin or an unpin is
@@ -609,8 +589,20 @@ impl Picker {
                             }
                             self.choose()
                         }
-                        Some(draw::Hit::Review) => self.choose(),
+                        Some(draw::Hit::Review) => self.review(),
                         Some(draw::Hit::Panel) => Response::Redraw(false),
+                        None => Response::Close,
+                    }
+                }
+                PointerAction::Pressed(Button::Secondary) => {
+                    let drawn = draw::draw(&self.view(), surface);
+                    match drawn.hit(event.point) {
+                        Some(draw::Hit::Source(index)) => {
+                            Response::Redraw(self.toggle_pin_of(preferences, index))
+                        }
+                        Some(draw::Hit::Row(_) | draw::Hit::Review | draw::Hit::Panel) => {
+                            Response::Redraw(false)
+                        }
                         None => Response::Close,
                     }
                 }
@@ -644,13 +636,6 @@ impl Picker {
     ) -> Response {
         if key.state == KeyState::Released {
             return Response::Redraw(false);
-        }
-        if self
-            .keys
-            .command_for(key)
-            .is_some_and(|command| command.command == PIN)
-        {
-            return Response::Redraw(self.toggle_pin(preferences));
         }
         let fit_rows = i64::try_from(fit.max(1)).unwrap_or(i64::MAX);
         let all = i64::try_from(self.tab().map_or(0, |tab| tab.rows.len())).unwrap_or(i64::MAX);
@@ -695,11 +680,20 @@ impl Picker {
         }
     }
 
-    /// Pins the tab the user is on after the pinned ones, or unpins it, saves the pins in
-    /// `preferences`, and says whether they changed. The tabs move to their new order, and the
-    /// user stays on the same one.
-    fn toggle_pin(&mut self, preferences: &mut Preferences) -> bool {
-        let Some(plugin) = self.plugin().map(str::to_owned) else {
+    /// Pins the tab the user is on after the pinned ones, or unpins it, as the app's `pin`
+    /// command does, and says whether the picker should draw again ([`toggle_pin_of`]).
+    ///
+    /// [`toggle_pin_of`]: Self::toggle_pin_of
+    pub(crate) fn toggle_pin(&mut self, preferences: &mut Preferences) -> bool {
+        self.toggle_pin_of(preferences, self.source)
+    }
+
+    /// Pins the tab `index` after the pinned ones, or unpins it, saves the pins in
+    /// `preferences`, and says whether the picker should draw again. The tabs move to their
+    /// new order, and the user stays on the tab they are on. If the pins can't be saved, they
+    /// stay as they were and a notice says so.
+    fn toggle_pin_of(&mut self, preferences: &mut Preferences, index: usize) -> bool {
+        let Some(plugin) = self.tabs.get(index).map(|tab| tab.plugin.clone()) else {
             return false;
         };
         let mut pinned = self.pinned.clone();
@@ -758,17 +752,16 @@ impl Picker {
     }
 
     /// Opens the highlighted entry. With nothing listed, opens the review of the source's
-    /// grants if its catalog answered Not allowed and it isn't bundled, or tries the query
-    /// again after another problem.
+    /// grants if the status line offers it, or tries the query again after another problem.
     fn choose(&mut self) -> Response {
-        if let Some(plugin) = self.reviewable() {
-            return Response::Review(plugin.to_owned());
-        }
         let Some(tab) = self.tab() else {
             return Response::Redraw(false);
         };
         let Some(row) = tab.rows.get(tab.highlight) else {
-            if tab.problem.is_some() {
+            if let Some(plugin) = self.review_offered() {
+                return Response::Review(plugin.to_owned());
+            }
+            if self.tab().is_some_and(|tab| tab.problem.is_some()) {
                 self.search();
                 return Response::Redraw(true);
             }
@@ -785,6 +778,14 @@ impl Picker {
             window: self.window,
             chart: self.chart,
         }))
+    }
+
+    /// Opens the review of the source's grants, if the status line offers it.
+    fn review(&self) -> Response {
+        self.review_offered()
+            .map_or(Response::Redraw(false), |plugin| {
+                Response::Review(plugin.to_owned())
+            })
     }
 
     /// Moves the highlight `by` rows, within the list, keeps it among the `fit` rows shown, and
@@ -831,9 +832,22 @@ impl Picker {
     }
 }
 
+impl Failure {
+    /// A failure shown as `label`, with the catalog's `answer`, if it gave one.
+    fn new(label: &'static str, answer: Option<Problem>) -> Self {
+        Self {
+            shown: Shown {
+                label,
+                detail: String::new(),
+            },
+            answer,
+        }
+    }
+}
+
 impl Tab {
     /// The tab of `plugin`, whose catalog hasn't started.
-    fn new(bundled: bool, plugin: String) -> Self {
+    pub(crate) fn new(bundled: bool, plugin: String) -> Self {
         Self {
             plugin,
             bundled,
@@ -878,10 +892,7 @@ impl Tab {
 
     fn failed(&mut self, error: &str) {
         report(&format!("the catalog of {} failed: {error}", self.plugin));
-        self.problem = Some(Shown {
-            label: "Failed",
-            detail: String::new(),
-        });
+        self.problem = Some(Failure::new("Failed", None));
     }
 
     /// Asks for the next page if the highlight is near the end of the list and there is one.

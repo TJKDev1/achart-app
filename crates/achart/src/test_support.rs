@@ -112,6 +112,43 @@ pub(crate) fn second_catalog_wasm() -> Vec<u8> {
     )
 }
 
+/// The catalog test plugin under the id `test.catalog-<n>`, for a digit `n` from 3 to 9: the
+/// id of [`second_catalog_wasm`]'s plugin with its last character changed, which keeps the
+/// manifest's length.
+pub(crate) fn numbered_catalog_wasm(n: u8) -> Vec<u8> {
+    assert!(
+        (3..=9).contains(&n),
+        "one digit, other than the second catalog's"
+    );
+    let mut wasm = second_catalog_wasm();
+    let from = SECOND_CATALOG_ID.as_bytes();
+    let at = wasm
+        .windows(from.len())
+        .position(|window| window == from)
+        .unwrap();
+    wasm[at + from.len() - 1] = b'0' + n;
+    wasm
+}
+
+/// The id of [`net_catalog_wasm`]'s plugin.
+pub(crate) const NET_CATALOG_ID: &str = "test.net-catalog";
+
+/// The catalog test plugin under the id [`NET_CATALOG_ID`], asking to reach a host, so its
+/// permission prompt has something to change.
+pub(crate) fn net_catalog_wasm() -> Vec<u8> {
+    const NET: StaticManifest = StaticManifest {
+        id: NET_CATALOG_ID,
+        version: "1.0.0",
+        roles: &[Role::Compute],
+        permissions: &[StaticPermission::Net(&["api.example.com"])],
+    };
+    const LEN: usize = NET.encoded_len();
+    with_sections(
+        &catalog_wasm(),
+        &[(manifest::SECTION, NET.encode::<LEN>().unwrap().to_vec())],
+    )
+}
+
 /// The id of [`broken_catalog_wasm`]'s plugin.
 pub(crate) const BROKEN_CATALOG_ID: &str = "test.broken-catalog";
 

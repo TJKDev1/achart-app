@@ -10,6 +10,7 @@
 //!
 //! - `silent` is never answered;
 //! - `denied` is answered with `Denied`, and `down` with `Unavailable`;
+//! - `paged-denied` lists every symbol's first page, and answers the next with `Denied`;
 //! - `bad` lists one entry whose values name a setting the schema doesn't have;
 //! - `trap` makes the catalog trap, so the host closes it.
 
@@ -133,6 +134,9 @@ fn answer(request: &CatalogRequest) -> CatalogAnswer {
         "denied" => return problem(Problem::Denied, "no key"),
         "down" => return problem(Problem::Unavailable, "the server is down"),
         "trap" => trap(),
+        "paged-denied" if request.after.is_some() => {
+            return problem(Problem::Denied, "no key for more");
+        }
         "bad" => {
             let mut entry = entry("SYM000");
             entry.settings = entry.settings.with("colour", "red");
@@ -143,7 +147,10 @@ fn answer(request: &CatalogRequest) -> CatalogAnswer {
         }
         _ => {}
     }
-    let query = request.query.to_uppercase();
+    let query = match request.query.as_str() {
+        "paged-denied" => String::new(),
+        query => query.to_uppercase(),
+    };
     let offset = request
         .after
         .as_deref()

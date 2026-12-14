@@ -15,9 +15,11 @@ use achart_draw::input::{
 };
 use achart_draw::theme::{LengthToken, Mode, Theme};
 
-use super::{AChart, AUTOSAVE_EVERY, Failures, OPEN, PLUGINS, REDO, Saver};
+use super::{AChart, AUTOSAVE_EVERY, Failures, OPEN, PIN, PLUGINS, REDO, Saver};
 use crate::notice::Notices;
-use crate::test_support::{CATALOG_ID, bars, catalog_wasm, feed_wasm};
+use crate::test_support::{
+    CATALOG_ID, NET_CATALOG_ID, bars, catalog_wasm, feed_wasm, net_catalog_wasm,
+};
 use crate::test_support::{empty_folder, host_with_sample};
 use crate::toast::{Toasts, Walk, toast_height};
 use crate::trust::{Shown, Trust};
@@ -1160,27 +1162,170 @@ fn enter_on_not_allowed_opens_the_review_and_the_picker_comes_back() {
     assert!(draws_text(&mut app, &mut host, window, "Not allowed"));
 }
 
+/// Primary+P going down.
+fn primary_p() -> Input {
+    primary_key("p", false)
+}
+
+/// Types `text` into the picker in `window`, one key at a time.
+fn type_in(app: &mut AChart, host: &mut Host, window: WindowKey, text: &str) {
+    let size = PhysicalSize::new(800, 600);
+    for character in text.chars() {
+        app.input(host, window, &key(Key::Character(character.into())), size)
+            .unwrap();
+    }
+}
+
+/// Opens the picker in `window` and searches it for `query`, which the test catalog answers
+/// with Denied when it's `denied`.
+fn search(app: &mut AChart, host: &mut Host, window: WindowKey, query: &str) {
+    let size = PhysicalSize::new(800, 600);
+    app.input(host, window, &Input::Key(primary_o()), size)
+        .unwrap();
+    type_in(app, host, window, query);
+    app.before_step(host, minutes(1)).unwrap();
+    app.before_step(host, minutes(2)).unwrap();
+}
+
 #[test]
-fn pins_survive_closing_and_opening_the_picker() {
+fn primary_p_pins_in_the_picker_and_writes_only_the_pins() {
     let folder = empty_folder("picker-pins-app");
     let (mut app, mut host) = app_with_catalog(&folder);
+    let path = folder.join("preferences.toml");
+    fs::write(&path, "version = 1\n[app]\nmode = \"dark\"\nnewer = 2\n").unwrap();
+    app.preferences = achart_desktop::Preferences::open(&path).unwrap();
+    app.rebuild_keymap(&host);
+    let window = app.windows.keys()[0];
+    let size = PhysicalSize::new(800, 600);
+    assert!(
+        !app.input(&mut host, window, &primary_p(), size).unwrap(),
+        "with the picker closed, nothing to pin"
+    );
+    app.input(&mut host, window, &Input::Key(primary_o()), size)
+        .unwrap();
+    assert!(app.input(&mut host, window, &primary_p(), size).unwrap());
+    assert_eq!(
+        app.picker.as_ref().unwrap().view().query,
+        "",
+        "the key doesn't type"
+    );
+    let escape = key(Key::Named(NamedKey::Escape));
+    app.input(&mut host, window, &escape, size).unwrap();
+    let saved = fs::read_to_string(&path).unwrap();
+    let app_lines: Vec<&str> = saved
+        .lines()
+        .skip_while(|line| *line != "[app]")
+        .skip(1)
+        .take_while(|line| !line.is_empty())
+        .collect();
+    assert_eq!(
+        app_lines,
+        [
+            "mode = \"dark\"",
+            "newer = 2",
+            "\"picker.pinned\" = \"test.catalog\""
+        ],
+        "no defaults, and the other settings kept, a newer version's too"
+    );
+
+    app.input(&mut host, window, &Input::Key(primary_o()), size)
+        .unwrap();
+    assert_eq!(
+        app.picker.as_ref().unwrap().view().pinned,
+        1,
+        "the pin stays"
+    );
+    app.input(&mut host, window, &primary_p(), size).unwrap();
+    let saved = fs::read_to_string(&path).unwrap();
+    assert!(
+        !saved.contains("picker.pinned"),
+        "no pins, no line: {saved}"
+    );
+}
+
+#[test]
+fn the_pin_key_can_be_bound_to_another_chord() {
+    let folder = empty_folder("pin-rebind");
+    let (mut app, mut host) = app_with_catalog(&folder);
+    let path = folder.join("preferences.toml");
+    let keys = "version = 1\n[keys]\n\"primary+k\" = \"app/pin\"\n\"primary+p\" = \"\"\n";
+    fs::write(&path, keys).unwrap();
+    app.preferences = achart_desktop::Preferences::open(&path).unwrap();
+    app.rebuild_keymap(&host);
+    let pin = |app: &AChart, input: &Input| {
+        let Input::Key(key) = input else {
+            panic!("a key");
+        };
+        app.keymap.command_for(key).cloned()
+    };
+    let bound = Some(CommandRef {
+        owner: Owner::App,
+        command: PIN.into(),
+    });
+    assert_eq!(pin(&app, &primary_key("k", false)), bound, "Primary+K pins");
+    assert_eq!(pin(&app, &primary_p()), None, "Primary+P is free");
     let window = app.windows.keys()[0];
     let size = PhysicalSize::new(800, 600);
     app.input(&mut host, window, &Input::Key(primary_o()), size)
         .unwrap();
-    let primary_p = Input::Key(KeyEvent {
-        key: Key::Character("p".into()),
-        unmodified: Key::Character("p".into()),
-        state: KeyState::Pressed,
-        modifiers: primary(),
-    });
-    assert!(app.input(&mut host, window, &primary_p, size).unwrap());
-    let escape = key(Key::Named(NamedKey::Escape));
-    app.input(&mut host, window, &escape, size).unwrap();
-    let saved = fs::read_to_string(app.preferences.path()).unwrap();
-    assert!(saved.contains(CATALOG_ID), "{saved}");
-
-    app.input(&mut host, window, &Input::Key(primary_o()), size)
+    app.input(&mut host, window, &primary_p(), size).unwrap();
+    assert_eq!(app.picker.as_ref().unwrap().view().pinned, 0);
+    app.input(&mut host, window, &primary_key("k", false), size)
         .unwrap();
     assert_eq!(app.picker.as_ref().unwrap().view().pinned, 1);
+}
+
+#[test]
+fn a_review_that_cant_open_says_so_in_the_picker() {
+    let folder = empty_folder("picker-review-none");
+    // The catalog test plugin is loaded, not installed, so there's nothing to review.
+    let (mut app, mut host) = app_with_catalog(&folder);
+    let window = app.windows.keys()[0];
+    search(&mut app, &mut host, window, "denied");
+    let enter = key(Key::Named(NamedKey::Enter));
+    let size = PhysicalSize::new(800, 600);
+    assert!(app.input(&mut host, window, &enter, size).unwrap());
+    assert!(!app.trust.is_open());
+    assert!(draws_text(&mut app, &mut host, window, "Can't review"));
+}
+
+#[test]
+fn a_review_that_changes_grants_says_they_apply_after_a_restart() {
+    let folder = empty_folder("picker-review-change");
+    let (mut app, mut host) = app(&folder);
+    let file = folder.join("net-catalog.wasm");
+    fs::write(&file, net_catalog_wasm()).unwrap();
+    app.trust.start_install(&file).unwrap();
+    let Some(Shown::Install { prompt, .. }) = &mut app.trust.shown else {
+        panic!("the install prompt is open");
+    };
+    prompt.approve();
+    app.trust.settle(&mut host);
+    assert!(host.manifest(NET_CATALOG_ID).is_some());
+    app.rebuild_keymap(&host);
+    let window = app.windows.keys()[0];
+    search(&mut app, &mut host, window, "denied");
+    let size = PhysicalSize::new(800, 600);
+    let enter = key(Key::Named(NamedKey::Enter));
+    app.input(&mut host, window, &enter, size).unwrap();
+    let Some(Shown::Review { prompt, .. }) = &mut app.trust.shown else {
+        panic!("the review is open");
+    };
+    assert!(prompt.choose(0, achart_desktop::Choice::Refuse));
+    prompt.approve();
+    // The decision is carried out at the next input the prompt takes.
+    let moved = Input::Pointer(PointerEvent {
+        action: PointerAction::Moved,
+        point: Point::new(1.0, 1.0),
+        modifiers: Modifiers::default(),
+    });
+    app.input(&mut host, window, &moved, size).unwrap();
+    assert!(!app.trust.is_open());
+    assert!(app.picker.is_some());
+    assert!(draws_text(&mut app, &mut host, window, "Restart to apply"));
+    assert_eq!(
+        host.open_catalogs().collect::<Vec<_>>(),
+        [NET_CATALOG_ID],
+        "its catalog runs on, as a restart of it would get the old grants"
+    );
 }

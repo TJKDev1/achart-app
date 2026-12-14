@@ -8,7 +8,7 @@ use super::{
     Drawn, Hit, MAX_ROWS, Surface, cut, cut_start, draw, first_tab, row_height, rows_that_fit,
     text_width, top_for,
 };
-use crate::picker::{Row, Shown, View};
+use crate::picker::{Row, Shown, Tab, View};
 
 fn theme() -> Theme {
     Theme::new(Mode::Dark)
@@ -41,8 +41,16 @@ fn row(title: &str, invalid: bool) -> Row {
     }
 }
 
-fn sources() -> Vec<&'static str> {
-    vec!["test.catalog", "test.other"]
+/// A tab for each of `plugins`, none bundled.
+fn tabs_of(plugins: &[&str]) -> Vec<Tab> {
+    plugins
+        .iter()
+        .map(|&plugin| Tab::new(false, plugin.into()))
+        .collect()
+}
+
+fn sources() -> Vec<Tab> {
+    tabs_of(&["test.catalog", "test.other"])
 }
 
 /// Each text the commands draw, with its colour and weight.
@@ -107,7 +115,7 @@ fn three_rows(theme: &Theme) -> Drawn {
     let rows = vec![row("SYM000", false), row("SYM001", false), row("BAD", true)];
     let sources = sources();
     let view = View {
-        sources: sources.clone(),
+        tabs: &sources,
         pinned: 0,
         source: 1,
         query: "",
@@ -198,7 +206,7 @@ fn only_the_rows_in_view_are_drawn() {
     let theme = theme();
     let rows: Vec<Row> = (0..40).map(|n| row(&format!("SYM{n:03}"), false)).collect();
     let view = View {
-        sources: Vec::new(),
+        tabs: &[],
         pinned: 0,
         source: 0,
         query: "sym",
@@ -256,9 +264,12 @@ fn long_text_is_cut_with_an_ellipsis() {
 fn tabs_that_dont_fit_are_left_out() {
     let theme = theme();
     let names: Vec<String> = (0..20).map(|n| format!("source.number-{n}")).collect();
-    let sources: Vec<&str> = names.iter().map(String::as_str).collect();
+    let sources: Vec<Tab> = names
+        .iter()
+        .map(|name| Tab::new(false, name.clone()))
+        .collect();
     let view = View {
-        sources: sources.clone(),
+        tabs: &sources,
         pinned: 0,
         source: 0,
         query: "",
@@ -318,7 +329,7 @@ fn laid_out() -> Drawn {
     let rows = vec![row("SYM000", false), row("SYM001", false)];
     let sources = sources();
     let view = View {
-        sources: sources.clone(),
+        tabs: &sources,
         pinned: 0,
         source: 0,
         query: "ab",
@@ -436,7 +447,7 @@ fn a_click_on_a_rows_edge_hits_the_row_it_starts() {
     let theme = theme();
     let rows = vec![row("SYM000", false), row("SYM001", false)];
     let view = View {
-        sources: Vec::new(),
+        tabs: &[],
         pinned: 0,
         source: 0,
         query: "",
@@ -472,7 +483,7 @@ fn narrow() -> Drawn {
     let theme = theme();
     let rows = vec![row("ABCDEFGHIJKLMNOP", false)];
     let view = View {
-        sources: Vec::new(),
+        tabs: &[],
         pinned: 0,
         source: 0,
         query: "0123456789",
@@ -514,9 +525,9 @@ fn a_tab_that_just_fits_is_drawn() {
     let theme = theme();
     // Ten characters are 72 px, and a tab 88 with its gaps: the inside of a picker in a window
     // 152 px wide.
-    let sources = vec!["abcdefghij", "k"];
+    let sources = tabs_of(&["abcdefghij", "k"]);
     let view = View {
-        sources: sources.clone(),
+        tabs: &sources,
         pinned: 0,
         source: 0,
         query: "",
@@ -639,9 +650,12 @@ fn the_tab_strip_moves_to_show_the_chosen_tab() {
 
     let theme = theme();
     let names: Vec<String> = (0..20).map(|n| format!("source.number-{n}")).collect();
-    let sources: Vec<&str> = names.iter().map(String::as_str).collect();
+    let sources: Vec<Tab> = names
+        .iter()
+        .map(|name| Tab::new(false, name.clone()))
+        .collect();
     let view = View {
-        sources: sources.clone(),
+        tabs: &sources,
         pinned: 0,
         source: 19,
         query: "",
@@ -662,4 +676,139 @@ fn the_tab_strip_moves_to_show_the_chosen_tab() {
         .collect();
     assert_eq!(shown.last(), Some(&19), "the chosen tab, last: {shown:?}");
     assert!(shown.first() > Some(&0), "the first ones scrolled out");
+}
+
+/// A status line that says the source isn't allowed something, with a long message, `review`
+/// offered or not, in a window 400 px wide.
+fn not_allowed(theme: &Theme, review: bool) -> Drawn {
+    let sources = sources();
+    let view = View {
+        tabs: &sources,
+        pinned: 0,
+        source: 0,
+        query: "",
+        rows: &[],
+        highlight: 0,
+        top: 0,
+        status: Some(Shown {
+            label: "Not allowed",
+            detail: "a long message from the source about its key".into(),
+        }),
+        review,
+    };
+    draw(&view, surface(theme, 400, 800))
+}
+
+#[test]
+fn the_review_control_stands_apart_from_the_sources_words() {
+    let theme = theme();
+    let drawn = not_allowed(&theme, true);
+    let drawn_texts = texts(&drawn.commands);
+    let review = drawn_texts
+        .iter()
+        .find(|(content, _, _)| content == "Review");
+    assert_eq!(
+        review.map(|&(_, color, weight)| (color, weight)),
+        Some((ColorToken::Accent, WeightToken::Strong))
+    );
+    let control = drawn
+        .hits
+        .iter()
+        .find(|(_, hit)| *hit == Hit::Review)
+        .map(|&(rect, _)| rect)
+        .unwrap();
+    let message = drawn
+        .commands
+        .iter()
+        .find_map(|command| match command {
+            Command::Text {
+                origin, content, ..
+            } if content.starts_with("a long") => Some((*origin, content.clone())),
+            Command::Text { .. }
+            | Command::FillRects { .. }
+            | Command::FillTriangles { .. }
+            | Command::Segments { .. }
+            | Command::Polyline { .. }
+            | Command::StrokeRects { .. }
+            | Command::Clip { .. } => None,
+        })
+        .unwrap();
+    let (origin, content) = message;
+    assert!(content.ends_with('\u{2026}'), "cut to make room: {content}");
+    let message_end = origin.x + text_width(&content, &theme);
+    assert!(
+        message_end <= control.x,
+        "{message_end} runs into {control:?}"
+    );
+    assert_eq!(
+        drawn.hit(Point::new(origin.x + 1.0, control.y + 1.0)),
+        Some(Hit::Panel),
+        "the message isn't a control"
+    );
+
+    let without = not_allowed(&theme, false);
+    assert!(without.hits.iter().all(|(_, hit)| *hit != Hit::Review));
+    assert!(
+        texts(&without.commands)
+            .iter()
+            .all(|(content, _, _)| content != "Review")
+    );
+}
+
+#[test]
+fn only_pinned_tabs_carry_the_pin_mark() {
+    let theme = theme();
+    let sources = sources();
+    let marks = |pinned| {
+        let view = View {
+            tabs: &sources,
+            pinned,
+            source: 0,
+            query: "",
+            rows: &[],
+            highlight: 0,
+            top: 0,
+            status: None,
+            review: false,
+        };
+        fills(
+            &draw(&view, surface(&theme, 800, 800)).commands,
+            ColorToken::Accent,
+        )
+    };
+    assert!(marks(0).is_empty());
+    let one = marks(1);
+    let [mark] = one.as_slice() else {
+        panic!("one mark: {one:?}");
+    };
+    let drawn = draw(
+        &View {
+            tabs: &sources,
+            pinned: 1,
+            source: 0,
+            query: "",
+            rows: &[],
+            highlight: 0,
+            top: 0,
+            status: None,
+            review: false,
+        },
+        surface(&theme, 800, 800),
+    );
+    let (tab, _) = drawn
+        .hits
+        .iter()
+        .find(|(_, hit)| *hit == Hit::Source(0))
+        .unwrap();
+    let side = theme.length(LengthToken::SmallSpace);
+    assert!(near(
+        Point::new(mark.width, mark.height),
+        Point::new(side, side)
+    ));
+    assert!(mark.x > tab.x + tab.width / 2.0 && mark.x + mark.width < tab.x + tab.width);
+    assert!(
+        mark.y > tab.y && mark.y < tab.y + tab.height / 2.0,
+        "top right"
+    );
+    assert_eq!(marks(2).len(), 2);
 }

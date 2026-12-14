@@ -258,12 +258,14 @@ impl Trust {
     }
 
     /// Saves what the user approved in a review, and says whether it changed what the plugin
-    /// may do.
+    /// may do: the grants its manifest and the approval give, which hold each permission once
+    /// and don't depend on the order the user's answers were listed in.
     fn save_review(&self, file: &PluginFile, decision: &Decision) -> bool {
         let Decision::Approved(approval) = decision else {
             return false;
         };
-        let id = &file.manifest().id;
+        let manifest = file.manifest();
+        let id = &manifest.id;
         let before = self.installs.approval(id).ok().flatten();
         match self.installs.set_approval(file, approval) {
             // The host can't change a loaded plugin's grants, so they apply from the next start.
@@ -271,7 +273,7 @@ impl Trust {
                 report(&format!(
                     "saved what {id} may do; it applies from the next start"
                 ));
-                before.is_none_or(|before| before.approved != approval.approved)
+                before.is_none_or(|before| before.grants(manifest) != approval.grants(manifest))
             }
             Err(error) => {
                 report(&format!("couldn't save what {id} may do: {error}"));
