@@ -254,9 +254,12 @@ impl AChart {
             self.notices.close(gone);
             self.toasts.close(gone);
         }
+        // `Windows::walked` takes out of each layout the charts the graph no longer has there.
         let picker_gone = self.picker.as_ref().is_some_and(|picker| {
-            let shown = self.windows.shown_charts(picker.window);
-            !shown.contains(&picker.chart) || host.graph().chart(picker.chart).is_none()
+            !self
+                .windows
+                .shown_charts(picker.window)
+                .contains(&picker.chart)
         });
         if picker_gone {
             self.close_picker(host);

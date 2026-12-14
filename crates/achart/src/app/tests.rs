@@ -1047,7 +1047,11 @@ fn an_undo_that_takes_the_pickers_chart_closes_the_picker() {
         split,
         None,
     ));
-    // The picker takes its window's keys, so the walk comes as the toast's button would.
+    let other = open_other(&mut app, &mut host);
+    // The picker takes its window's keys, so the walks come as the toast's button would.
+    assert!(app.walk(&mut host, other, Walk::Undo));
+    assert!(app.windows.window(other).is_none());
+    assert!(app.picker.is_some(), "its window and chart stay");
     assert!(app.walk(&mut host, window, Walk::Undo));
     assert_eq!(app.windows.keys(), [window], "the window stays");
     assert!(app.picker.is_none(), "its chart went");
