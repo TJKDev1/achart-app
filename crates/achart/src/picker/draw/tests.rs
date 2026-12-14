@@ -974,10 +974,13 @@ fn only_pinned_tabs_carry_the_pin_mark() {
         Point::new(mark.width, mark.height),
         Point::new(side, side)
     ));
-    assert!(mark.x > tab.x + tab.width / 2.0 && mark.x + mark.width < tab.x + tab.width);
+    let inset = theme.length(LengthToken::ThinLineWidth) * 2.0;
     assert!(
-        mark.y > tab.y && mark.y < tab.y + tab.height / 2.0,
-        "top right"
+        near(
+            Point::new(mark.x + mark.width, mark.y),
+            Point::new(tab.x + tab.width - inset, tab.y + inset)
+        ),
+        "the mark sits two thin lines in from the tab's top right corner: {mark:?} in {tab:?}"
     );
     assert_eq!(marks(2).len(), 2);
 }
