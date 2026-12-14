@@ -18,14 +18,16 @@ authors = ["AChart contributors"]
 # The engine, pinned to a commit on its `main`. To build against a local checkout instead, see
 # "Working on the app and the engine together" in the README.
 [workspace.dependencies]
-achart-chart = { git = "https://github.com/TJKDev1/achartengine", rev = "05206c1efed2b8d7fdbcd3dfccb45f61ed2d91d9" }
-achart-core = { git = "https://github.com/TJKDev1/achartengine", rev = "05206c1efed2b8d7fdbcd3dfccb45f61ed2d91d9" }
-achart-desktop = { git = "https://github.com/TJKDev1/achartengine", rev = "05206c1efed2b8d7fdbcd3dfccb45f61ed2d91d9" }
-achart-draw = { git = "https://github.com/TJKDev1/achartengine", rev = "05206c1efed2b8d7fdbcd3dfccb45f61ed2d91d9" }
-achart-host = { git = "https://github.com/TJKDev1/achartengine", rev = "05206c1efed2b8d7fdbcd3dfccb45f61ed2d91d9" }
-achart-host-wasmtime = { git = "https://github.com/TJKDev1/achartengine", rev = "05206c1efed2b8d7fdbcd3dfccb45f61ed2d91d9" }
-achart-sdk = { git = "https://github.com/TJKDev1/achartengine", rev = "05206c1efed2b8d7fdbcd3dfccb45f61ed2d91d9" }
-achart-view = { git = "https://github.com/TJKDev1/achartengine", rev = "05206c1efed2b8d7fdbcd3dfccb45f61ed2d91d9" }
+achart-chart = { git = "https://github.com/TJKDev1/achartengine", rev = "7a3098cf00ebe53994e5d4aa92522140b1ce1387" }
+achart-core = { git = "https://github.com/TJKDev1/achartengine", rev = "7a3098cf00ebe53994e5d4aa92522140b1ce1387" }
+achart-desktop = { git = "https://github.com/TJKDev1/achartengine", rev = "7a3098cf00ebe53994e5d4aa92522140b1ce1387" }
+achart-draw = { git = "https://github.com/TJKDev1/achartengine", rev = "7a3098cf00ebe53994e5d4aa92522140b1ce1387" }
+achart-host = { git = "https://github.com/TJKDev1/achartengine", rev = "7a3098cf00ebe53994e5d4aa92522140b1ce1387" }
+achart-host-wasmtime = { git = "https://github.com/TJKDev1/achartengine", rev = "7a3098cf00ebe53994e5d4aa92522140b1ce1387" }
+achart-market-series = { git = "https://github.com/TJKDev1/achartengine", rev = "7a3098cf00ebe53994e5d4aa92522140b1ce1387" }
+achart-sdk = { git = "https://github.com/TJKDev1/achartengine", rev = "7a3098cf00ebe53994e5d4aa92522140b1ce1387" }
+achart-series = { git = "https://github.com/TJKDev1/achartengine", rev = "7a3098cf00ebe53994e5d4aa92522140b1ce1387" }
+achart-view = { git = "https://github.com/TJKDev1/achartengine", rev = "7a3098cf00ebe53994e5d4aa92522140b1ce1387" }
 
 # The engine's lints, so code reads the same in both repos. CI runs clippy with `-D warnings`, so
 # every `warn` below fails CI. To silence a lint locally, use `#[expect(lint, reason = "...")]`,
@@ -149,4 +151,29 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.wasmtime-internal-cranelift]
+opt-level = 3
+
+# The host's side of each series Draw: encoding the request, decoding the plugin's draw list,
+# checking its outputs and laying out the frame. Unoptimized, a chart of 2,000 candles took
+# over the 2 ms budget in a debug build and showed "Candles slow" though the release build
+# keeps well inside it. The candles themselves run in wasm, built in release mode.
+[profile.dev.package.achart-abi]
+opt-level = 3
+
+[profile.dev.package.achart-chart]
+opt-level = 3
+
+[profile.dev.package.achart-core]
+opt-level = 3
+
+[profile.dev.package.achart-draw]
+opt-level = 3
+
+[profile.dev.package.achart-host]
+opt-level = 3
+
+[profile.dev.package.achart-series]
+opt-level = 3
+
+[profile.dev.package.achart-view]
 opt-level = 3

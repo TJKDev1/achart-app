@@ -29,6 +29,8 @@ achart-view.workspace = true
 [dev-dependencies]
 # Builds the bundled plugins for wasm32, for the tests that load them into a host.
 achart-host-wasmtime = { workspace = true, features = ["testing"] }
+# What a series' outputs lack, which the notice tests build a problem of.
+achart-series.workspace = true
 
 # Embeds the icon and version info in the Windows `.exe` (build.rs, ADR 0005). Without the
 # `toml` feature, which reads settings from Cargo.toml that build.rs sets itself.

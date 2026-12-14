@@ -1,22 +1,31 @@
 use achart_chart::ChartView;
-use achart_core::{ChartId, NodeId, Owner, Settings};
-use achart_desktop::{EntryError, Host, Preferences, WindowKey, Windows};
+use achart_core::{
+    Change, ChartId, ColumnSpec, ColumnType, Context, Graph, Input, Node, NodeDescription,
+    NodeError, NodeId, Owner, Placement, Schema, Settings, Timestamp,
+};
+use achart_desktop::{EntryError, Host, NewChart, PhysicalSize, Preferences, WindowKey, Windows};
+use achart_draw::theme::ColorToken;
+use achart_draw::{Command, Paint};
 use achart_host::SettingsCodec as _;
 use achart_host::catalog::{Entry, EntryKind, TimeUnit, Timeframe};
+use achart_host::manifest::Permission;
+
+use achart_view::{Chart, LinkGroup};
 
 use super::{
-    NotOpened, Picked, close_of, graph_window, open, remove_graph_window, shown_source, source_of,
-    your_defaults,
+    Bars, NotOpened, Picked, bars_port, candles_of, open, open_window, place_missing_bars,
+    source_of, your_defaults,
 };
-use crate::bundled::SAMPLE_SOURCE;
-use crate::test_support::{CATALOG_ID, empty_folder, host_with_catalog};
+use crate::bundled::{CANDLES, KRAKEN_HOSTS, KRAKEN_SOURCE, SAMPLE_SOURCE};
+use crate::test_support::{CATALOG_ID, bars, empty_folder, host_with_catalog, kraken_wasm, undo};
 use crate::workspace;
 
-/// A host with the sample source and the catalog test plugin, the sample's node, and one
-/// window of one chart, which plots the sample.
+/// A host with the sample source, the candles and the catalog test plugin, the sample's node,
+/// and one window of one chart, which draws the sample's candles.
 struct Setup {
     host: Host,
     sample: NodeId,
+    bars: Bars,
     windows: Windows,
     key: WindowKey,
     chart: ChartId,
@@ -28,15 +37,14 @@ fn setup(name: &str) -> Setup {
     let mut host = host_with_catalog(&folder);
     let preferences = Preferences::empty(folder.join("preferences.toml"));
     let sample = workspace::add_sample(&mut host, &preferences).unwrap();
+    let bars = bars();
     let mut windows = Windows::new(host.bus());
-    let key = windows.open(
-        ChartView::new(vec![close_of(sample)]),
-        workspace::new_chart(),
-    );
+    let key = open_window(&mut host, &mut windows, &bars, sample).unwrap();
     let chart = windows.window(key).unwrap().focus().unwrap();
     Setup {
         host,
         sample,
+        bars,
         windows,
         key,
         chart,
@@ -77,80 +85,137 @@ impl Setup {
             &mut self.host,
             &mut self.windows,
             &self.preferences,
+            &self.bars,
             picked,
-            self.sample,
         )
     }
 
-    /// The source the chart shows, if not the sample.
+    /// The source the chart owns, if any.
     fn shown(&self) -> Option<NodeId> {
-        shown_source(
-            self.host.graph(),
-            &self.windows.saved(),
-            self.key,
-            self.chart,
-        )
+        source_of(self.host.graph(), self.chart)
     }
 
-    fn symbol(&self) -> Option<String> {
-        let layout = self.windows.window(self.key)?.layout()?;
-        layout.chart(self.chart)?.symbol.clone()
+    /// The node whose bars the chart's candles draw.
+    fn candles_on(&self) -> Option<NodeId> {
+        let (_, series) = candles_of(self.host.graph(), self.chart)?;
+        let [input] = series.inputs[..] else {
+            panic!("candles read one input: {series:?}");
+        };
+        Some(input.node)
+    }
+
+    fn symbol(&self) -> String {
+        self.host.graph().chart(self.chart).unwrap().symbol.clone()
     }
 
     fn settings(&self, node: NodeId) -> Settings {
         Settings::decode(&self.host.graph().description(node).unwrap().settings).unwrap()
     }
 
-    /// The view the chart draws, as its debug text, since a view shows nothing else.
-    fn view(&self) -> String {
-        let view = self.windows.window(self.key).unwrap().view(self.chart);
-        format!("{view:?}")
+    /// The window's draw list, after the series on its charts got ready, as the app draws it.
+    fn draw(&mut self) -> Vec<Command> {
+        self.host.before_frame(&self.windows.shown_charts(self.key));
+        let (graph, series) = self.host.draw_parts();
+        let commands = self
+            .windows
+            .draw(graph, series, self.key, PhysicalSize::new(800, 600))
+            .unwrap();
+        let problems = series.take_problems();
+        assert!(problems.is_empty(), "{problems:?}");
+        commands
     }
 }
 
-fn view_of(source: NodeId) -> String {
-    format!("{:?}", Some(&ChartView::new(vec![close_of(source)])))
+/// Whether `commands`, or those they clip, hold candle bodies, which only the candles draw.
+fn draws_candles(commands: &[Command]) -> bool {
+    commands.iter().any(|command| {
+        if let Command::Clip { commands, .. } = command {
+            return draws_candles(commands);
+        }
+        matches!(
+            command,
+            Command::FillRects {
+                color: Paint::Token(ColorToken::CandleUpBody | ColorToken::CandleDownBody),
+                rects,
+            } if !rects.is_empty()
+        )
+    })
+}
+
+#[test]
+fn a_new_window_draws_the_samples_bars_as_candles_through_the_plugin() {
+    let mut setup = setup("charts-candles");
+    let graph = setup.host.graph();
+    let (_, series) = candles_of(graph, setup.chart).unwrap();
+    assert_eq!(series.kind, CANDLES);
+    assert_eq!(series.inputs, [setup.sample.output(0)], "the sample's bars");
+    assert_eq!(series.owner, Some(Owner::Chart(setup.chart)));
+    let layout = setup.windows.window(setup.key).unwrap().layout().unwrap();
+    let pane = &layout.chart(setup.chart).unwrap().panes.panes()[0];
+    assert_eq!(
+        series.placements,
+        [Placement {
+            chart: setup.chart,
+            pane: pane.id,
+            axis: pane.axes[0].id,
+        }],
+        "on the main pane"
+    );
+    assert_eq!(series.settings, setup.bars.settings);
+    assert!(!draws_candles(&setup.draw()), "no bars yet");
+
+    setup.host.graph_mut().wake(setup.sample);
+    setup.host.step(Timestamp(60_000_000_000)).unwrap();
+    assert!(draws_candles(&setup.draw()), "the sample's bars as candles");
+}
+
+#[test]
+fn one_undo_takes_back_a_new_window_with_its_candles() {
+    let mut setup = setup("charts-undo-window");
+    undo(&mut setup.host, &mut setup.windows);
+    let graph = setup.host.graph();
+    assert_eq!(graph.series_in_order().count(), 0, "the candles");
+    assert_eq!(graph.charts().count(), 0, "the chart");
+    assert!(setup.windows.keys().is_empty(), "and the window");
 }
 
 #[test]
 fn an_entry_gives_a_chart_with_no_source_one_and_one_undo_takes_it_back() {
     let mut setup = setup("charts-add");
     assert_eq!(setup.shown(), None, "a new chart shows the sample");
+    assert_eq!(setup.candles_on(), Some(setup.sample));
     let picked = setup.picked(entry("SYM042"), Some(1));
     setup.open(&picked).unwrap();
 
     let graph = setup.host.graph();
-    let window = graph_window(setup.key);
-    assert!(graph.has_window(window), "the window is the graph's too");
-    let (graph_chart, state) = graph.charts().next().unwrap();
-    assert_eq!(state.window, window);
+    let state = graph.chart(setup.chart).unwrap();
     assert_eq!(
         (state.symbol.as_str(), state.timeframe.as_str()),
         ("SYM042", "5m"),
         "the entry's symbol and the chosen timeframe"
     );
-    let node = source_of(graph, graph_chart).unwrap();
-    assert_eq!(graph.owner(node), Some(Owner::Chart(graph_chart)));
+    let node = setup.shown().unwrap();
+    assert_eq!(graph.owner(node), Some(Owner::Chart(setup.chart)));
     assert_eq!(graph.description(node).unwrap().kind, CATALOG_ID);
     let settings = setup.settings(node);
     assert_eq!(settings.get("symbol"), Some(&"SYM042".into()));
     assert_eq!(settings.get("minutes"), Some(&5_i64.into()));
-    assert_eq!(setup.shown(), Some(node), "the chart shows the new source");
-    assert_eq!(setup.view(), view_of(node), "and plots its closes");
-    assert_eq!(setup.symbol().as_deref(), Some("SYM042"));
+    assert_eq!(setup.candles_on(), Some(node), "the candles draw its bars");
+    assert_eq!(graph.series_in_order().count(), 1, "the same candles");
     assert!(
         graph.description(setup.sample).is_some(),
         "the sample stays for the other charts"
     );
 
-    let _step = setup.host.undo().unwrap();
+    undo(&mut setup.host, &mut setup.windows);
     let graph = setup.host.graph();
     assert!(
         graph.description(node).is_none(),
         "one undo removes the source"
     );
-    assert_eq!(graph.charts().count(), 0, "and the chart");
-    assert!(!graph.has_window(window), "and the window");
+    assert_eq!(setup.candles_on(), Some(setup.sample), "the sample's again");
+    assert_eq!(setup.symbol(), "", "and the symbol");
+    assert_eq!(setup.windows.keys(), [setup.key], "the window stays");
 }
 
 #[test]
@@ -165,21 +230,53 @@ fn a_second_entry_loads_in_the_source_the_first_added() {
     );
     setup.open(&setup.picked(entry("SYM002"), Some(1))).unwrap();
     assert_eq!(setup.shown(), Some(node), "the same node");
+    assert_eq!(setup.candles_on(), Some(node));
     assert_eq!(setup.settings(node).get("symbol"), Some(&"SYM002".into()));
-    assert_eq!(setup.host.graph().charts().count(), 1, "the same chart");
-    assert_eq!(setup.symbol().as_deref(), Some("SYM002"));
+    assert_eq!(setup.symbol(), "SYM002");
 
-    let _step = setup.host.undo().unwrap();
+    undo(&mut setup.host, &mut setup.windows);
     assert_eq!(
         setup.settings(node).get("symbol"),
         Some(&"SYM001".into()),
         "one undo takes back the second entry only"
     );
+    assert_eq!(setup.symbol(), "SYM001");
+    assert_eq!(setup.candles_on(), Some(node));
+}
+
+#[test]
+fn a_kraken_entry_puts_the_charts_candles_on_a_kraken_source() {
+    let mut setup = setup("charts-kraken");
+    let grants = [
+        Permission::Net(KRAKEN_HOSTS.iter().map(|&host| host.into()).collect()),
+        Permission::Storage,
+    ];
+    setup.host.load_plugin(&kraken_wasm(), &grants).unwrap();
+    // As the Kraken catalog lists the pair.
+    let entry = Entry {
+        id: "BTC/USD".into(),
+        title: "BTC/USD".into(),
+        detail: "Kraken spot".into(),
+        kind: EntryKind::Symbol("BTC/USD".into()),
+        settings: Settings::new().with("pair", "BTC/USD"),
+        timeframes: Vec::new(),
+    };
+    let picked = Picked {
+        plugin: KRAKEN_SOURCE.into(),
+        ..setup.picked(entry, None)
+    };
+    setup.open(&picked).unwrap();
+    let node = setup.shown().unwrap();
+    let graph = setup.host.graph();
+    assert_eq!(graph.description(node).unwrap().kind, KRAKEN_SOURCE);
+    assert_eq!(setup.candles_on(), Some(node), "its candles");
+    assert_eq!(setup.symbol(), "BTC/USD");
 }
 
 #[test]
 fn an_entry_that_fails_leaves_the_graph_as_it_was() {
     let mut setup = setup("charts-invalid");
+    let revision = setup.host.graph().revision();
     let mut bad = entry("SYM000");
     bad.settings = bad.settings.with("colour", "red");
     let error = setup.open(&setup.picked(bad, None)).unwrap_err();
@@ -188,20 +285,15 @@ fn an_entry_that_fails_leaves_the_graph_as_it_was() {
         "{error:?}"
     );
     assert_eq!(error.label(), "Invalid entry");
-    let graph = setup.host.graph();
-    assert!(
-        !graph.has_window(graph_window(setup.key)),
-        "the window it added is taken back"
-    );
-    assert_eq!(graph.charts().count(), 0);
-    assert_eq!(setup.symbol(), None, "the layout's symbol stays");
+    assert_eq!(setup.host.graph().revision(), revision, "no edit");
+    assert_eq!(setup.candles_on(), Some(setup.sample));
 }
 
 #[test]
 fn a_closed_chart_opens_nothing() {
     let mut setup = setup("charts-closed");
     let picked = setup.picked(entry("SYM000"), None);
-    setup.windows.close(setup.key);
+    setup.windows.close(&mut setup.host, setup.key);
     let error = setup.open(&picked).unwrap_err();
     assert!(matches!(error, NotOpened::NoChart), "{error:?}");
     assert_eq!(error.label(), "Chart closed");
@@ -209,15 +301,66 @@ fn a_closed_chart_opens_nothing() {
 }
 
 #[test]
-fn removing_the_window_removes_its_sources() {
-    let mut setup = setup("charts-remove");
+fn closing_the_window_stops_its_sources_and_one_undo_opens_it_again() {
+    let mut setup = setup("charts-close");
     setup.open(&setup.picked(entry("SYM000"), None)).unwrap();
     let node = setup.shown().unwrap();
-    remove_graph_window(setup.host.graph_mut(), setup.key);
+    let before = setup.windows.saved();
+    setup.windows.close(&mut setup.host, setup.key);
     let graph = setup.host.graph();
     assert!(graph.description(node).is_none(), "the source stops");
-    assert!(!graph.has_window(graph_window(setup.key)));
+    assert_eq!(graph.series_in_order().count(), 0, "the candles go");
     assert!(graph.description(setup.sample).is_some());
+
+    undo(&mut setup.host, &mut setup.windows);
+    assert_eq!(setup.windows.saved(), before, "the window, with its layout");
+    assert!(setup.host.graph().description(node).is_some(), "the source");
+    assert_eq!(setup.candles_on(), Some(node), "and its candles");
+}
+
+#[test]
+fn charts_without_series_get_candles_in_one_step() {
+    let mut setup = setup("charts-missing");
+    setup.open(&setup.picked(entry("SYM000"), None)).unwrap();
+    let node = setup.shown().unwrap();
+    let (id, _) = candles_of(setup.host.graph(), setup.chart).unwrap();
+    setup.host.graph_mut().remove_series(id);
+    let second = open_window(
+        &mut setup.host,
+        &mut setup.windows,
+        &setup.bars,
+        setup.sample,
+    )
+    .unwrap();
+    let (second_id, _) = candles_of(
+        setup.host.graph(),
+        setup.windows.window(second).unwrap().focus().unwrap(),
+    )
+    .unwrap();
+    setup.host.graph_mut().remove_series(second_id);
+
+    let placed = place_missing_bars(
+        &mut setup.host,
+        &mut setup.windows,
+        &setup.bars,
+        setup.sample,
+    )
+    .unwrap();
+    assert_eq!(placed, 2);
+    assert_eq!(setup.candles_on(), Some(node), "the chart's own source");
+    let second_chart = setup.windows.window(second).unwrap().focus().unwrap();
+    let (_, series) = candles_of(setup.host.graph(), second_chart).unwrap();
+    assert_eq!(series.inputs, [setup.sample.output(0)], "or the sample");
+    let again = place_missing_bars(
+        &mut setup.host,
+        &mut setup.windows,
+        &setup.bars,
+        setup.sample,
+    );
+    assert_eq!(again, Ok(0), "each chart has its candles");
+
+    undo(&mut setup.host, &mut setup.windows);
+    assert_eq!(setup.host.graph().series_in_order().count(), 0, "one step");
 }
 
 #[test]
@@ -272,25 +415,156 @@ fn each_error_says_what_went_wrong_in_full() {
     assert_eq!(entry.to_string(), "the entry has no timeframe 3");
 }
 
+/// Opens a window of a chart in link group 1, with no series, and returns its key and chart.
+fn open_linked(setup: &mut Setup) -> (WindowKey, ChartId) {
+    let new = NewChart {
+        view: ChartView::new(),
+        chart: Chart {
+            link: Some(LinkGroup(1)),
+            ..workspace::new_chart()
+        },
+        symbol: String::new(),
+        timeframe: String::new(),
+    };
+    setup.windows.open(&mut setup.host, new).unwrap()
+}
+
 #[test]
-fn after_an_undo_the_chart_follows_the_graph_again() {
-    let mut setup = setup("charts-undo-follows");
-    setup.open(&setup.picked(entry("SYM001"), None)).unwrap();
-    let node = setup.shown().unwrap();
-    setup.open(&setup.picked(entry("SYM002"), None)).unwrap();
-    assert_eq!(setup.symbol().as_deref(), Some("SYM002"));
-
-    let _step = setup.host.undo().unwrap();
-    super::refresh_views(setup.host.graph(), &mut setup.windows, setup.sample);
+fn a_symbol_entry_sets_the_linked_charts_symbol_in_the_same_step() {
+    let mut setup = setup("charts-linked");
+    let (key, chart) = open_linked(&mut setup);
+    let (_, other) = open_linked(&mut setup);
+    let picked = Picked {
+        window: key,
+        chart,
+        ..setup.picked(entry("SYM042"), None)
+    };
+    setup.open(&picked).unwrap();
+    let symbol = |setup: &Setup, chart| setup.host.graph().chart(chart).unwrap().symbol.clone();
+    assert_eq!(symbol(&setup, chart), "SYM042");
+    assert_eq!(symbol(&setup, other), "SYM042", "the linked chart follows");
     assert_eq!(
-        setup.symbol().as_deref(),
-        Some("SYM001"),
-        "the layout's symbol"
+        symbol(&setup, setup.chart),
+        "",
+        "a chart in no group doesn't"
     );
-    assert_eq!(setup.view(), view_of(node), "the same source");
+    assert!(
+        candles_of(setup.host.graph(), chart).is_some(),
+        "candles placed"
+    );
 
-    let _step = setup.host.undo().unwrap();
-    super::refresh_views(setup.host.graph(), &mut setup.windows, setup.sample);
-    assert_eq!(setup.shown(), None);
-    assert_eq!(setup.view(), view_of(setup.sample), "the sample again");
+    undo(&mut setup.host, &mut setup.windows);
+    assert_eq!(symbol(&setup, chart), "", "one undo takes back both");
+    assert_eq!(symbol(&setup, other), "");
+    assert!(candles_of(setup.host.graph(), chart).is_none());
+}
+
+#[test]
+fn a_refused_series_takes_back_every_candle_the_step_placed() {
+    let mut setup = setup("charts-refused");
+    let (first, _) = candles_of(setup.host.graph(), setup.chart).unwrap();
+    setup.host.graph_mut().remove_series(first);
+    let second = open_window(
+        &mut setup.host,
+        &mut setup.windows,
+        &setup.bars,
+        setup.sample,
+    )
+    .unwrap();
+    let gone = setup.windows.window(second).unwrap().focus().unwrap();
+    // The window still lays the chart out, but the graph no longer has it to own a series.
+    setup.host.graph_mut().remove_chart(gone);
+    let series = setup.host.graph().series_in_order().count();
+
+    let error = place_missing_bars(
+        &mut setup.host,
+        &mut setup.windows,
+        &setup.bars,
+        setup.sample,
+    )
+    .unwrap_err();
+    assert!(error.contains("chart"), "{error}");
+    assert_eq!(
+        setup.host.graph().series_in_order().count(),
+        series,
+        "no series stays"
+    );
+    assert!(
+        candles_of(setup.host.graph(), setup.chart).is_none(),
+        "the first chart's candles went back"
+    );
+    assert!(
+        setup.windows.keys().contains(&setup.key),
+        "its window stays"
+    );
+}
+
+/// A node with the outputs it's given and no inputs, which never changes them.
+#[derive(Debug)]
+struct Outputs(Vec<Schema>);
+
+impl Node for Outputs {
+    fn inputs(&self) -> Vec<Schema> {
+        Vec::new()
+    }
+
+    fn outputs(&self) -> Vec<Schema> {
+        self.0.clone()
+    }
+
+    fn update(
+        &mut self,
+        _: &mut Context<'_>,
+        _: &[Input<'_>],
+    ) -> Result<Vec<Vec<Change>>, NodeError> {
+        Ok(vec![Vec::new(); self.0.len()])
+    }
+}
+
+/// A schema keyed by `key` with `columns`, each a name and a type.
+fn schema(key: Option<ColumnType>, columns: &[(&str, ColumnType)]) -> Schema {
+    Schema {
+        columns: columns
+            .iter()
+            .map(|&(name, column_type)| ColumnSpec::new(name, column_type))
+            .collect(),
+        key,
+        tags: Vec::new(),
+    }
+}
+
+#[test]
+fn the_candles_read_the_first_output_of_bars() {
+    use ColumnType::{F64, I64, Timestamp as Time};
+    let bars = [("open", F64), ("high", F64), ("low", F64), ("close", F64)];
+    let mut ints = bars;
+    ints[0].1 = I64;
+    let outputs = vec![
+        schema(Some(Time), &[("close", F64)]),
+        schema(Some(Time), &ints),
+        schema(None, &bars),
+        schema(Some(I64), &bars),
+        schema(Some(Time), &bars),
+        schema(Some(Time), &bars),
+    ];
+    let mut graph = Graph::new();
+    let description = |kind: &str| NodeDescription {
+        kind: kind.into(),
+        settings: Vec::new(),
+        settings_version: 1,
+    };
+    let node = graph.add_node(Box::new(Outputs(outputs)), description("bars"));
+    assert_eq!(
+        bars_port(&graph, node),
+        node.output(4),
+        "time-keyed f64 prices"
+    );
+
+    let closes = vec![schema(Some(Time), &[("close", F64)])];
+    let other = graph.add_node(Box::new(Outputs(closes)), description("closes"));
+    assert_eq!(
+        bars_port(&graph, other),
+        other.output(0),
+        "the first if none"
+    );
 }

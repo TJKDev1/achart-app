@@ -2,10 +2,10 @@ use std::fs;
 use std::path::Path;
 
 use achart_chart::ChartView;
-use achart_core::{HostEdit, Timestamp};
+use achart_core::{HostEdit, NodeId, Timestamp};
 use achart_desktop::{
-    Appearance, CommandRef, Host, Keymap, ModeSetting, MultiWindowApp, Owner, PhysicalSize,
-    ThemeFiles, WORKSPACE_FILE, WindowKey, Windows,
+    Appearance, CommandRef, Host, Keymap, ModeSetting, MultiWindowApp, NewChart, Owner,
+    PhysicalSize, ThemeFiles, WORKSPACE_FILE, WindowKey, Windows,
 };
 use achart_draw::Command;
 use achart_draw::Point;
@@ -15,7 +15,8 @@ use achart_draw::input::{
 use achart_draw::theme::{Mode, Theme};
 
 use super::{AChart, AUTOSAVE_EVERY, Failures, OPEN, PLUGINS, Saver};
-use crate::test_support::{CATALOG_ID, catalog_wasm, feed_wasm};
+use crate::notice::Notices;
+use crate::test_support::{CATALOG_ID, bars, catalog_wasm, feed_wasm};
 use crate::test_support::{empty_folder, host_with_sample};
 use crate::trust::{Shown, Trust};
 use crate::{bundled, charts, installed, workspace};
@@ -26,12 +27,10 @@ fn app(folder: &Path) -> (AChart, Host) {
     let preferences = achart_desktop::Preferences::empty(folder.join("preferences.toml"));
     let started = workspace::open(&mut host, &preferences, folder).unwrap();
     let mut windows = Windows::new(host.bus());
-    windows.open(
-        ChartView::new(vec![charts::close_of(started.source)]),
-        workspace::new_chart(),
-    );
+    let bars = bars();
+    charts::open_window(&mut host, &mut windows, &bars, started.source).unwrap();
     let app = AChart {
-        source: started.source,
+        bars,
         windows,
         appearance: Appearance::default(),
         theme_files: ThemeFiles::beside(preferences.path(), Some(folder)),
@@ -45,8 +44,25 @@ fn app(folder: &Path) -> (AChart, Host) {
         keymap: Keymap::default(),
         preferences,
         picker: None,
+        notices: Notices::default(),
     };
     (app, host)
+}
+
+/// The node of the sample source.
+fn sample(host: &Host) -> NodeId {
+    workspace::sample_node(host).unwrap()
+}
+
+/// Opens another window of a chart with no series.
+fn open_other(app: &mut AChart, host: &mut Host) -> WindowKey {
+    let new = NewChart {
+        view: ChartView::new(),
+        chart: workspace::new_chart(),
+        symbol: String::new(),
+        timeframe: String::new(),
+    };
+    app.windows.open(host, new).unwrap().0
 }
 
 fn minutes(count: i64) -> Timestamp {
@@ -124,7 +140,8 @@ fn panning_a_chart_counts_as_a_change() {
     let folder = empty_folder("pan");
     let (mut app, mut host) = app(&folder);
     for minute in 0..10 {
-        host.graph_mut().wake(app.source);
+        let sample = sample(&host);
+        host.graph_mut().wake(sample);
         host.step(minutes(minute)).unwrap();
     }
     app.saver.save(&mut host, &app.windows).unwrap();
@@ -153,7 +170,9 @@ fn a_saver_for_an_opened_workspace_waits_for_a_change() {
     let opened = reopened.open_workspace(&folder).unwrap();
     let mut windows = Windows::new(reopened.bus());
     windows
-        .restore(&opened.windows, |_, _, _| ChartView::new(Vec::new()))
+        .restore(reopened.graph(), &opened.windows, |_, _, _| {
+            ChartView::new()
+        })
         .unwrap();
     fs::remove_file(folder.join(WORKSPACE_FILE)).unwrap();
     let mut saver = Saver::new(folder.clone(), &reopened, opened.windows);
@@ -177,9 +196,7 @@ fn closing_the_last_window_saves_then_closes() {
 fn closing_another_window_closes_it_without_saving() {
     let folder = empty_folder("close-other");
     let (mut app, mut host) = app(&folder);
-    let other = app
-        .windows
-        .open(ChartView::new(Vec::new()), workspace::new_chart());
+    let other = open_other(&mut app, &mut host);
     app.close_requested(&mut host, other).unwrap();
     assert_eq!(app.windows().len(), 1, "the other window closed");
     assert!(!folder.join(WORKSPACE_FILE).exists(), "nothing saved yet");
@@ -215,7 +232,8 @@ fn a_successful_autosave_after_a_failed_close_makes_the_next_close_save() {
     // The user keeps working, the folder becomes writable, and an autosave succeeds.
     fs::remove_file(&blocked).unwrap();
     for minute in 0..10 {
-        host.graph_mut().wake(app.source);
+        let sample = sample(&host);
+        host.graph_mut().wake(sample);
         host.step(minutes(minute)).unwrap();
     }
     app.before_step(&mut host, minutes(10)).unwrap();
@@ -244,9 +262,7 @@ fn closing_another_window_after_a_failed_close_makes_the_next_close_save() {
     app.saver = Saver::unsaved(blocked);
     let window = app.windows.keys()[0];
     app.close_requested(&mut host, window).unwrap();
-    let other = app
-        .windows
-        .open(ChartView::new(Vec::new()), workspace::new_chart());
+    let other = open_other(&mut app, &mut host);
     app.close_requested(&mut host, other).unwrap();
     assert!(!app.close_save_failed, "another close starts over");
     app.close_requested(&mut host, window).unwrap();
@@ -425,7 +441,7 @@ fn app_with_catalog(folder: &Path) -> (AChart, Host) {
 }
 
 /// Whether the window draws the text `text`.
-fn draws_text(app: &mut AChart, host: &Host, window: WindowKey, text: &str) -> bool {
+fn draws_text(app: &mut AChart, host: &mut Host, window: WindowKey, text: &str) -> bool {
     let size = PhysicalSize::new(800, 600);
     app.draw(host, window, size)
         .unwrap()
@@ -461,7 +477,7 @@ fn the_picker_opens_an_entry_on_the_chart_and_closes() {
     app.before_step(&mut host, minutes(1)).unwrap();
     assert!(app.delivered(&mut host).unwrap(), "the first page draws");
     assert!(!app.delivered(&mut host).unwrap(), "once");
-    assert!(draws_text(&mut app, &host, window, "SYM000/USD"));
+    assert!(draws_text(&mut app, &mut host, window, "SYM000/USD"));
 
     let down = key(Key::Named(NamedKey::ArrowDown));
     assert!(app.input(&mut host, window, &down, size).unwrap());
@@ -469,13 +485,18 @@ fn the_picker_opens_an_entry_on_the_chart_and_closes() {
     assert!(app.input(&mut host, window, &enter, size).unwrap());
     assert!(app.picker.is_none(), "it closes");
     assert_eq!(host.open_catalogs().count(), 0, "with its catalogs");
-    assert!(!draws_text(&mut app, &host, window, "SYM000/USD"));
+    assert!(!draws_text(&mut app, &mut host, window, "SYM000/USD"));
     let layout = app.windows.window(window).unwrap().layout().unwrap();
-    let (chart, state) = layout.charts()[0];
-    assert_eq!(state.symbol.as_deref(), Some("SYM001"));
-    let source = charts::shown_source(host.graph(), &app.windows.saved(), window, chart);
-    let node = source.unwrap();
+    let (chart, _) = layout.charts()[0];
+    assert_eq!(host.graph().chart(chart).unwrap().symbol, "SYM001");
+    let node = charts::source_of(host.graph(), chart).unwrap();
     assert_eq!(host.graph().description(node).unwrap().kind, CATALOG_ID);
+    let (_, candles) = charts::candles_of(host.graph(), chart).unwrap();
+    assert_eq!(
+        candles.inputs,
+        [node.output(0)],
+        "its candles draw the entry"
+    );
 
     // The picker opens again at the source the chart shows.
     app.input(&mut host, window, &Input::Key(control_o()), size)
@@ -491,10 +512,7 @@ fn the_picker_takes_only_its_windows_input() {
     let folder = empty_folder("picker-windows");
     let (mut app, mut host) = app_with_catalog(&folder);
     let first = app.windows.keys()[0];
-    let second = app.windows.open(
-        ChartView::new(vec![charts::close_of(app.source)]),
-        workspace::new_chart(),
-    );
+    let second = open_other(&mut app, &mut host);
     app.focused(second, true);
     let size = PhysicalSize::new(800, 600);
     app.input(&mut host, second, &Input::Key(control_o()), size)
@@ -509,8 +527,8 @@ fn the_picker_takes_only_its_windows_input() {
         app.picker.is_some(),
         "another window's key goes to its chart"
     );
-    assert!(!draws_text(&mut app, &host, first, "Search"));
-    assert!(draws_text(&mut app, &host, second, "Search"));
+    assert!(!draws_text(&mut app, &mut host, first, "Search"));
+    assert!(draws_text(&mut app, &mut host, second, "Search"));
 
     app.close_requested(&mut host, second).unwrap();
     assert!(app.picker.is_none(), "closing its window closes it");
@@ -522,10 +540,7 @@ fn closing_a_window_stops_the_sources_opened_in_it() {
     let folder = empty_folder("picker-close-window");
     let (mut app, mut host) = app_with_catalog(&folder);
     let first = app.windows.keys()[0];
-    app.windows.open(
-        ChartView::new(vec![charts::close_of(app.source)]),
-        workspace::new_chart(),
-    );
+    open_other(&mut app, &mut host);
     let size = PhysicalSize::new(800, 600);
     app.input(&mut host, first, &Input::Key(control_o()), size)
         .unwrap();
@@ -538,7 +553,7 @@ fn closing_a_window_stops_the_sources_opened_in_it() {
     assert_eq!(opened.len(), 1);
     app.close_requested(&mut host, first).unwrap();
     assert!(host.graph().description(opened[0]).is_none());
-    assert!(host.graph().description(app.source).is_some());
+    assert!(host.graph().description(sample(&host)).is_some());
 }
 
 #[test]
@@ -564,7 +579,7 @@ fn an_entry_that_doesnt_open_keeps_the_picker_with_a_notice() {
     let enter = key(Key::Named(NamedKey::Enter));
     assert!(app.input(&mut host, window, &enter, size).unwrap());
     assert!(app.picker.is_some(), "it stays open");
-    assert!(draws_text(&mut app, &host, window, "Chart closed"));
+    assert!(draws_text(&mut app, &mut host, window, "Chart closed"));
 }
 
 #[test]
@@ -597,7 +612,7 @@ fn every_source_wakes_at_each_step_the_one_an_entry_added_too() {
         .collect();
     // The step's edits start with the first step's wake, which no step took yet.
     assert!(
-        woken.ends_with(&[app.source, added]),
+        woken.ends_with(&[sample(&host), added]),
         "the sample and the added source: {woken:?}"
     );
 }

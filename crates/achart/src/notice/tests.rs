@@ -1,0 +1,260 @@
+use achart_chart::{Problem, SeriesInstances, SeriesProblem};
+use achart_core::{
+    AxisId, ChartId, ChartState, Graph, Owner, PaneId, Placement, SchemaMismatch, Series, SeriesId,
+    Timestamp, WindowId,
+};
+use achart_desktop::{PhysicalSize, WindowKey};
+use achart_draw::Command;
+use achart_draw::theme::{LengthToken, Mode, Theme};
+use achart_series::Unfit;
+
+use super::{Notices, label};
+use crate::bundled::CANDLES;
+use crate::picker::NOTICE_FOR;
+
+fn problem(series: SeriesId, kind: Problem) -> SeriesProblem {
+    SeriesProblem { series, kind }
+}
+
+/// The text `notices` draw in `window`.
+fn shown(notices: &Notices, window: WindowKey) -> Option<String> {
+    let theme = Theme::new(Mode::Dark);
+    notices
+        .draw(window, &theme, PhysicalSize::new(800, 600))
+        .into_iter()
+        .find_map(|command| {
+            let Command::Text { content, .. } = command else {
+                return None;
+            };
+            Some(content)
+        })
+}
+
+/// A graph of windows 1 and 2, a chart in each, and candles on window 2's chart.
+fn graph() -> (Graph, SeriesId) {
+    let mut graph = Graph::new();
+    let mut charts = Vec::new();
+    for window in [WindowId(1), WindowId(2)] {
+        assert!(graph.add_window(window));
+        let state = ChartState {
+            symbol: String::new(),
+            timeframe: String::new(),
+            window,
+        };
+        charts.push(graph.add_chart(state).unwrap());
+    }
+    let chart: ChartId = charts[1];
+    let series = Series {
+        kind: CANDLES.into(),
+        settings: Vec::new(),
+        inputs: Vec::new(),
+        owner: Some(Owner::Chart(chart)),
+        placements: vec![Placement {
+            chart,
+            pane: PaneId(0),
+            axis: AxisId(1),
+        }],
+    };
+    let id = graph.add_series(series).unwrap();
+    (graph, id)
+}
+
+/// What a series reports when its source's bars have no `open`.
+fn unfit() -> Problem {
+    Problem::Unfit(Unfit::Input {
+        input: 0,
+        mismatch: SchemaMismatch::MissingColumn {
+            column: "open".into(),
+        },
+    })
+}
+
+#[test]
+fn a_problem_shows_in_the_window_of_its_series_named_for_it() {
+    let (graph, candles) = graph();
+    let mut notices = Notices::default();
+    let drawn = WindowKey(1);
+    notices.add(
+        &graph,
+        drawn,
+        &[problem(candles, Problem::Draw("x".into()))],
+    );
+    assert!(notices.take_changed(), "a window draws it");
+    assert!(!notices.take_changed(), "once");
+    assert_eq!(
+        shown(&notices, WindowKey(2)).as_deref(),
+        Some("Candles failed"),
+        "in the window that shows the candles"
+    );
+    assert_eq!(shown(&notices, drawn), None, "not the one that drew");
+
+    notices.add(
+        &graph,
+        drawn,
+        &[problem(SeriesId(9), Problem::Draw("x".into()))],
+    );
+    assert_eq!(
+        shown(&notices, drawn).as_deref(),
+        Some("Series failed"),
+        "a series that's gone shows where it was drawn"
+    );
+}
+
+#[test]
+fn a_passing_problem_shows_until_five_seconds_pass() {
+    let (graph, candles) = graph();
+    let series = SeriesInstances::new();
+    let mut notices = Notices::default();
+    let window = WindowKey(2);
+    let problems = [
+        problem(candles, Problem::Draw("x".into())),
+        problem(candles, Problem::OverBudget { ticks: 3 }),
+    ];
+    notices.add(&graph, window, &problems);
+    assert_eq!(
+        shown(&notices, window).as_deref(),
+        Some("Candles slow"),
+        "the last"
+    );
+    let _ = notices.take_changed();
+
+    notices.step(Timestamp(100), &graph, &series);
+    notices.step(Timestamp(100 + NOTICE_FOR - 1), &graph, &series);
+    assert!(
+        !notices.take_changed(),
+        "the clock starts at the first step"
+    );
+    assert!(shown(&notices, window).is_some());
+    notices.step(Timestamp(100 + NOTICE_FOR), &graph, &series);
+    assert!(notices.take_changed(), "the window draws without it");
+    assert_eq!(shown(&notices, window), None);
+}
+
+#[test]
+fn a_lasting_problem_stays_until_its_series_binds_or_goes() {
+    let (mut graph, candles) = graph();
+    let series = SeriesInstances::new();
+    let mut notices = Notices::default();
+    let window = WindowKey(2);
+    notices.add(&graph, window, &[problem(candles, unfit())]);
+    let _ = notices.take_changed();
+    for at in [0, NOTICE_FOR, 10 * NOTICE_FOR] {
+        notices.step(Timestamp(at), &graph, &series);
+    }
+    assert_eq!(
+        shown(&notices, window).as_deref(),
+        Some("Data doesn't fit"),
+        "the series never bound"
+    );
+    assert!(!notices.take_changed());
+
+    graph.remove_series(candles);
+    notices.step(Timestamp(11 * NOTICE_FOR), &graph, &series);
+    assert!(notices.take_changed());
+    assert_eq!(shown(&notices, window), None, "the series went");
+}
+
+#[test]
+fn no_problems_change_nothing_and_a_closed_window_drops_its_notice() {
+    let mut notices = Notices::default();
+    notices.add(&Graph::new(), WindowKey(1), &[]);
+    assert!(!notices.take_changed());
+    notices.add(
+        &Graph::new(),
+        WindowKey(1),
+        &[problem(SeriesId(4), Problem::Draw("x".into()))],
+    );
+    notices.close(WindowKey(1));
+    assert_eq!(shown(&notices, WindowKey(1)), None);
+}
+
+#[test]
+fn every_label_is_a_few_words() {
+    let problems = [
+        Problem::UnknownKind("chart.bars".into()),
+        Problem::Start("trap".into()),
+        Problem::Bind("no column".into()),
+        unfit(),
+        Problem::Feed("trap".into()),
+        Problem::Draw("trap".into()),
+        Problem::OverBudget { ticks: 3 },
+    ];
+    let labels: Vec<String> = problems
+        .iter()
+        .map(|problem| label(problem, "Candles"))
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "Candles missing",
+            "Candles didn't start",
+            "Candles failed",
+            "Data doesn't fit",
+            "Candles failed",
+            "Candles failed",
+            "Candles slow",
+        ]
+    );
+    for label in labels {
+        assert!(label.split(' ').count() <= 3, "{label} is a few words");
+    }
+}
+
+#[test]
+fn the_notice_sits_centred_above_the_windows_foot_around_its_label() {
+    let mut notices = Notices::default();
+    let window = WindowKey(1);
+    notices.add(
+        &Graph::new(),
+        window,
+        &[problem(SeriesId(4), Problem::Draw("x".into()))],
+    );
+    let theme = Theme::new(Mode::Dark);
+    let commands = notices.draw(window, &theme, PhysicalSize::new(800, 600));
+    let [
+        Command::FillRects { rects, .. },
+        Command::Polyline { points, .. },
+        Command::Text { origin, .. },
+    ] = &commands[..]
+    else {
+        panic!("a surface, its border and the label: {commands:?}");
+    };
+    let [rect] = rects[..] else {
+        panic!("one surface: {rects:?}");
+    };
+    let font = theme.length(LengthToken::TextMd);
+    let padding = theme.length(LengthToken::MediumSpace);
+    let text_width = 13.0 * font * 0.6;
+    let checks = [
+        (
+            rect.width,
+            text_width + 2.0 * padding,
+            "around \"Series failed\"",
+        ),
+        (rect.height, font + 2.0 * padding, "a line high"),
+        (rect.x + rect.width / 2.0, 400.0, "centred"),
+        (
+            rect.y + rect.height,
+            600.0 - theme.length(LengthToken::LargeSpace),
+            "above the foot",
+        ),
+        (origin.x, rect.x + padding, "the label inside the padding"),
+        (
+            origin.y,
+            rect.y + rect.height - padding - font * 0.25,
+            "on its baseline",
+        ),
+    ];
+    for (got, want, what) in checks {
+        assert!((got - want).abs() < 0.01, "{what}: {got} for {want}");
+    }
+    let corners = [
+        (rect.x, rect.y),
+        (rect.x + rect.width, rect.y),
+        (rect.x + rect.width, rect.y + rect.height),
+        (rect.x, rect.y + rect.height),
+        (rect.x, rect.y),
+    ];
+    let drawn: Vec<(f32, f32)> = points.iter().map(|point| (point.x, point.y)).collect();
+    assert_eq!(drawn, corners, "the border goes round the surface");
+}

@@ -16,9 +16,9 @@ achart-app
 The host is small on purpose. It finds the data folder, loads the bundled plugins, opens the
 workspace, opens a window and saves. Everything a user sees inside the window is meant to come
 from plugins written against the engine's public plugin API, the same API anyone can use
-(VISION §3). Today that is two sources, `src.sample` and `src.kraken`, and the chart in the
-window is drawn by the engine's `ChartView` until the shell and series plugins exist (#18, #19).
-Nothing opens a chart on `src.kraken` until the picker does (#1).
+(VISION §3). Today that is two sources, `src.sample` and `src.kraken`, and two series,
+`chart.candles` and `chart.line`. The engine's `ChartView` lays each chart out and draws the
+series the graph places on it; the shell that lays out the window is #18.
 
 Code goes in the engine when a second app on the engine would otherwise write it again; code
 that decides how AChart looks or which markets it trades on stays here (engine ADR 0023). When
@@ -31,13 +31,15 @@ The app uses only the engine's public API, through these crates:
 | Crate | What the app takes from it |
 |---|---|
 | `achart-desktop` | The window and event loop (`run_windows`, `MultiWindowApp`), the wasmtime host, workspaces, file storage for plugins, preferences, the theme stack |
-| `achart-chart` | The chart view each window shows and the lines it plots (`ChartView`, `Plot`) |
+| `achart-chart` | The chart view each window shows (`ChartView`), the draw budget, and the problems of the series it draws |
 | `achart-host` | Plugin manifests, permissions and settings schemas |
 | `achart-core` | Node ids, timestamps and the saved graph |
 | `achart-draw` | Draw commands, theme tokens and input events |
 | `achart-view` | The chart layout a window shows and saves (engine ADR 0058) |
-| `achart-sdk` | Used by plugins only, to export a node to the host |
+| `achart-sdk` | Used by plugins only, to export a node or a series to the host |
+| `achart-market-series` | Used by `chart.candles` only, for the engine's candles |
 | `achart-host-wasmtime` | Used by tests only, to build a plugin for wasm32 and run it |
+| `achart-series` | Used by tests only, to build the problem of a series whose outputs don't fit |
 
 `Cargo.toml` pins every engine crate to one commit of the engine's `main`. Moving to a newer
 engine is a pull request that changes the pin. The README explains how to build against a local
@@ -56,8 +58,9 @@ copy engine code or reach into its private modules.
    in each.
 3. Load the bundled plugins (§5), then the plugins the user installed (§6).
 4. Open the workspace, or start a new one (§7).
-5. Open the windows the workspace saved, each chart showing the closes of the source an entry
-   opened on it (§12), or the sample source's, or one window with a new chart if it saved none.
+5. Open the windows the workspace saved, or one window with a new chart if it saved none. Each
+   chart draws candles of the source an entry opened on it (§12), or of the sample source
+   (§11).
 6. Hand the host and the app to `run_windows`, which steps the graph every 250 ms and draws.
    Every window has the brand mark as its icon (§13).
 
@@ -128,6 +131,13 @@ app stops and says to run `scripts/build-plugins.sh`.
 |---|---|---|
 | `src.sample` | none | yes |
 | `src.kraken` | `net` to `api.kraken.com` and `ws.kraken.com`; `storage`, for its catalog's copy of the pair list | no |
+| `chart.candles` | none | yes |
+| `chart.line` | none | no |
+
+A series plugin loads with `Host::load_series_plugin`, as a kind of series rather than of node.
+It gets no permissions whatever its row says, since the host refuses every call a series makes
+(engine ADR 0065). The host keeps the settings schemas of node plugins only, so the load keeps
+each series plugin's, which a new series of it starts from.
 
 Plugins the user installs go through the permission prompt instead, and live elsewhere (§6).
 
@@ -175,7 +185,13 @@ place for it (#31).
   node whose plugin isn't loaded is left out and reported. Every saved window opens again with
   its key and its charts, each with the range the user panned and zoomed to, its panes, link
   group and symbol (engine ADR 0066). A chart that showed every bar still does, as new bars
-  arrive.
+  arrive. A chart saved without series, as every chart was before the app drew them, gets the
+  candles of §11 in one undo step. That step lands in the undo history, so a first undo after
+  opening would take the candles away; applying load-time repairs outside the history waits on
+  the engine (TJKDev1/achartengine#465), and so does the app's undo command (#45). Each of the
+  graph's charts no window shows, which an older file can hold (engine ADR 0066), opens in the
+  window of its graph window after that window's last chart, or in a new window of its own,
+  showing every bar, so no chart or source the user had is lost or runs unseen.
 - **A new workspace.** With no `workspace.json`, the app adds a node of `src.sample` with the
   settings from `preferences.toml`, and opens one window with a chart of every bar.
 - **A damaged workspace.** If `workspace.json` can't be read or loaded, the app renames it to
@@ -203,9 +219,12 @@ writes. A failed autosave is reported, and the next one tries again.
 there and then, and the window closes once the save is written. If that save fails, the window
 stays open and the error is reported; closing it again quits without saving. Closing a window
 that isn't the last closes it without a save, and the next autosave leaves it out of the
-workspace. The graph's window for it goes too, with the sources that entries opened in it
-(§12), so they stop. That removal goes into the undo history, though an undo wouldn't open the
-window again; #40 settles it before the app gets an undo command.
+workspace. `Windows::close` removes the graph's window for it too, with its charts and the
+sources and series they own (§11, §12), so the sources stop. It records the window's layout in
+the same undo group, so one undo opens the window again with its charts, sources and series,
+showing every bar. The pan and zoom and the window's theme layer don't come back. The app has
+no undo command yet (#45); when it does, it passes each undo and redo through
+`Windows::walked`, as the tests do.
 
 ## 9. Each step
 
@@ -217,6 +236,7 @@ Before each step the app:
   whose wait to reconnect is over;
 - while the source picker is open, sends it the query or page it waits for, steps the catalogs
   and takes their answers (§12);
+- takes down a series problem that showed for 5 seconds (§11);
 - autosaves, as §8 says.
 
 A step that fails doesn't close the app: the chart keeps the last bars it had, and the next step
@@ -225,27 +245,71 @@ tries again. The same failure at every step is reported once, until a step succe
 ## 10. Plugins and their build
 
 Each first-party plugin is a crate in `plugins/<id>/`, where `<id>` is the plugin's id, such as
-`src.sample`. It is a `cdylib`, depends on `achart-sdk` alone, and is licensed MIT OR
-Apache-2.0, so authors can copy it into a plugin under any licence
+`src.sample`. It is a `cdylib` and depends on `achart-sdk`. A series the engine already draws
+natively also depends on the engine crate that has it, such as `achart-market-series`. It is
+licensed MIT OR Apache-2.0, so authors can copy it into a plugin under any licence
 ([ADR 0001](adr/0001-plugin-crates-are-permissive.md)).
 
 `scripts/build-plugins.sh` builds every plugin crate for `wasm32-unknown-unknown` in release
 mode, then copies each module beside both the debug and the release binary, so `cargo run` and
 `cargo run --release` find them. It also gzips each module and fails if one is over its budget:
-72,000 bytes by default, and 152,000 for `src.kraken`, which also holds a catalog, a JSON reader
-and the SDK's network calls. Every plugin carries the engine's core, ABI and SDK, so the budget
-catches size creeping in while it's still easy to take out. A change that grows a plugin for a
-good reason raises its budget in the same commit and says why.
+72,000 bytes by default, 152,000 for `src.kraken`, which also holds a catalog, a JSON reader
+and the SDK's network calls, and 62,000 and 59,000 for `chart.candles` and `chart.line`. Every
+plugin carries the engine's core, ABI and SDK, so the budget catches size creeping in while it's
+still easy to take out. A change that grows a plugin for a good reason raises its budget in the
+same commit and says why.
 
 `scripts/wasm-clippy.sh` runs clippy on the plugins and the test plugins for wasm32, because the
 SDK's exports exist only there. A plugin's tests run its native node and also build it for wasm32
-and run that through the engine's test harness, so the module the app loads is tested too.
+and run that through the engine's test harness, so the module the app loads is tested too. The
+series plugins' code is the engine's, which the engine's own `plugins/candles` and
+`plugins/line` test against the native series; the app's tests check their ids and settings,
+and that a chart draws candles through `chart.candles`.
 
 To add a first-party plugin:
 
 1. Copy `plugins/src.sample` to `plugins/<id>/` and rename the package.
 2. Add a row to `bundled::table()` with only the permissions it needs.
 3. Meet the plugin definition of done (DESIGN-SYSTEM §5).
+
+## 11. The charts' series
+
+A window's charts are the graph's charts, with the same ids, and the window's key is the id of
+its graph window (engine ADR 0066). `Windows::open` adds both in one undo group with the
+window's layout. A chart draws the series the graph places on it (engine ADR 0065), each a
+`Series` of a kind, its settings, the outputs it reads, its owner and its placements.
+
+Every chart gets one series of `chart.candles`, owned by the chart and placed on the first axis
+of its first pane, which reads the bars of the source the chart owns, or of the sample source
+if it owns none: the source's first output with a time key and `f64` columns `open`, `high`,
+`low` and `close`, or its first output if none has them. It starts with the plugin's defaults under its section of `preferences.toml`.
+`charts::open_window` opens a window of such a chart as one undo step; opening an entry points
+the candles at the entry's source in the entry's undo step (§12). `chart.line` is bundled for
+the series that draw one value, such as another symbol compared on a chart, and nothing places
+one yet.
+
+**Drawing.** Before each window draws, `Host::before_frame` gets the series on its charts ready:
+it starts each new series, binds it, and feeds it the changes of the outputs it reads. Then
+`Windows::draw` draws each chart with the series the host runs, through `Host::draw_parts`. A
+chart draws a series again only when its frame, rows or settings changed.
+
+**Budget.** The host times each Draw with `monotonic_clock`, outside the journal, against the
+engine's budget of 2 ms (`DRAW_BUDGET_NANOS`). A series over it in 60 frames running is reported
+as a problem, and `run_windows` ends each frame once every window drew.
+
+**Problems.** A series that can't start, bind, read its outputs or draw, or that runs over its
+budget, is a problem the series instances keep until the app takes them, after each window
+draws. The whole message goes to stderr. Each window that shows the series, by the charts it is
+placed on, shows a few words on a raised surface at its foot, such as "Candles failed" or "Data
+doesn't fit", in the theme's surface, border and text tokens (DESIGN-SYSTEM §4). A bundled
+series goes by its name, and any other by "Series" until manifests carry a name for people
+(engine #444). A problem that lasts until the series' kind, settings or outputs change (it
+can't start, its kind is missing, Bind fails, or its outputs don't fit) stays until the series
+binds again or goes. A failed Feed or Draw, or a slow Draw, shows for 5 seconds. A Draw that
+fails the same way again isn't reported again until a Draw works.
+
+A debug build optimizes the engine crates on the host's side of a Draw, so the budget measures
+what a release build does there and "Candles slow" isn't a false alarm while developing.
 
 ## 12. The source picker
 
@@ -279,21 +343,14 @@ between sources, Enter opens the entry and Escape closes the picker. A click on 
 it, a click on a tab moves to it, the wheel moves the highlight and a click outside closes the
 picker. Only the picker's window sends it input; the other windows work as before.
 
-**Opening an entry.** `charts::open` makes one undo step of `Host::open_entry` on the chart's
-source, or a new source the chart owns if it has none, so the sample source stays for the other
-charts. Then every chart follows the graph, which is the source of truth: a chart takes its graph
-chart's symbol in its layout, which publishes a change on `symbol.1`, so linked charts take the
-symbol, and plots the closes of the source its graph chart owns, or the sample source's. An undo
-followed by the same refresh takes both back. Loading the symbol in linked charts' own sources is
-#27. `Windows` has no call to give one chart a new view, so every window is built again with
-`Windows::restore` (engine #443). If the entry doesn't open, the picker stays open and shows
-why in a few words for 5 seconds, and the whole error goes to stderr.
-
-Until the engine opens windows through the graph's chart edits (engine #357), a window's layout
-numbers its charts apart from the graph's. The app pairs them: a window is the graph's window
-with the same id, and the layout's charts, in order of id, are the graph's charts in that window,
-in order of id. The first entry opened in a chart adds them, in the same undo step. The app's
-windows have one chart each today, so the pairing can't drift; it goes with #357.
+**Opening an entry.** `charts::open` makes one undo step of three edits. `Host::open_entry`
+loads the entry in the chart's source, or adds a new source the chart owns if it has none, so the
+sample source stays for the other charts, and sets a symbol entry's symbol and timeframe on the
+chart. The chart's candles then read the new source's bars (§11); a source of another plugin
+in the chart's place takes them over by itself. Last, `Windows::set_symbol` sets the symbol on
+the charts linked to the chart and publishes it on `symbol.1`. One undo takes all three back.
+Loading the symbol in linked charts' own sources is #27. If the entry doesn't open, the picker
+stays open and shows why in a few words for 5 seconds, and the whole error goes to stderr.
 
 **Drawing.** The picker is drawn as a popover over the chart: a tab for each source on a track, the
 search field with the 2 px focus ring, up to 12 entries with `color.list-rule` between them and a

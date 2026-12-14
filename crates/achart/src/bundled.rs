@@ -8,14 +8,19 @@
 //! make a plugin trusted. [`table`] lists the plugins the app bundles, with the permissions it
 //! grants each, and a module whose id isn't there doesn't load. Plugins the user installs get
 //! the permission prompt instead, and live in the data folder ([`installed`](crate::installed)).
+//!
+//! A series plugin, such as [`CANDLES`], loads as a kind of series rather than of node. It gets
+//! no permissions whatever its row says: the host refuses every call a series makes (engine
+//! ADR 0065).
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use achart_desktop::Host;
-use achart_host::manifest::Permission;
-use achart_host::read_manifest;
+use achart_host::manifest::{Permission, Role};
+use achart_host::settings_schema::SettingsSchema;
+use achart_host::{read_manifest, read_settings_schema};
 
 /// The id of the sample source, which a new workspace charts until the picker (#1) exists.
 pub(crate) const SAMPLE_SOURCE: &str = "src.sample";
@@ -23,6 +28,20 @@ pub(crate) const SAMPLE_SOURCE: &str = "src.sample";
 pub(crate) const KRAKEN_SOURCE: &str = "src.kraken";
 /// The hosts the Kraken source may reach: Kraken's REST API and its WebSocket.
 pub(crate) const KRAKEN_HOSTS: [&str; 2] = ["api.kraken.com", "ws.kraken.com"];
+/// The id of the candles, the series every chart draws its source's bars with.
+pub(crate) const CANDLES: &str = "chart.candles";
+/// The id of the line, a series of one column of a source.
+pub(crate) const LINE: &str = "chart.line";
+
+/// What a notice calls a series of kind `kind`: the name of a bundled series, or "Series".
+/// Plugins name themselves once manifests carry a name for people (TJKDev1/achartengine#444).
+pub(crate) fn series_title(kind: &str) -> &'static str {
+    match kind {
+        CANDLES => "Candles",
+        LINE => "Line",
+        _ => "Series",
+    }
+}
 
 /// A plugin the app bundles.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,6 +70,17 @@ pub(crate) fn table() -> Vec<Bundled> {
             ],
             required: false,
         },
+        // The app can't draw a chart without its candles (VISION §3).
+        Bundled {
+            id: CANDLES,
+            grants: Vec::new(),
+            required: true,
+        },
+        Bundled {
+            id: LINE,
+            grants: Vec::new(),
+            required: false,
+        },
     ]
 }
 
@@ -64,11 +94,22 @@ pub(crate) fn folder_beside(exe: &Path) -> PathBuf {
 pub(crate) struct Loaded {
     /// The ids of the plugins it loaded, in the order it loaded them.
     pub(crate) ids: Vec<String>,
+    /// The settings schema of each series plugin it loaded, by id, which a new series of the
+    /// plugin starts from: the host keeps the schemas of node plugins only.
+    pub(crate) series: Vec<(String, SettingsSchema)>,
     /// Why each module it skipped didn't load, or why the folder couldn't be listed.
     pub(crate) problems: Vec<String>,
 }
 
 impl Loaded {
+    /// The settings schema of the series plugin `id`, if it loaded.
+    pub(crate) fn series_schema(&self, id: &str) -> Option<&SettingsSchema> {
+        self.series
+            .iter()
+            .find(|(loaded, _)| loaded == id)
+            .map(|(_, schema)| schema)
+    }
+
     /// The required plugins of `table` that didn't load.
     pub(crate) fn missing<'a>(&self, table: &'a [Bundled]) -> Vec<&'a str> {
         table
@@ -96,7 +137,12 @@ pub(crate) fn load(host: &mut Host, folder: &Path, table: &[Bundled]) -> Loaded 
     };
     for path in modules {
         match load_one(host, &path, table) {
-            Ok(id) => loaded.ids.push(id),
+            Ok((id, series)) => {
+                if let Some(schema) = series {
+                    loaded.series.push((id.clone(), schema));
+                }
+                loaded.ids.push(id);
+            }
             Err(problem) => loaded
                 .problems
                 .push(format!("skipped {}: {problem}", path.display())),
@@ -137,17 +183,33 @@ pub(crate) fn modules(folder: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(modules)
 }
 
-/// Loads the module at `path` if `table` lists its plugin, and returns the plugin's id.
-fn load_one(host: &mut Host, path: &Path, table: &[Bundled]) -> Result<String, String> {
+/// Loads the module at `path` if `table` lists its plugin, and returns the plugin's id, with its
+/// settings schema if it's a series plugin.
+fn load_one(
+    host: &mut Host,
+    path: &Path,
+    table: &[Bundled],
+) -> Result<(String, Option<SettingsSchema>), String> {
     let wasm = fs::read(path).map_err(|error| error.to_string())?;
     let manifest = read_manifest(&wasm).map_err(|error| error.to_string())?;
     let bundled = table
         .iter()
         .find(|plugin| plugin.id == manifest.id)
         .ok_or_else(|| format!("`{}` isn't a plugin the app bundles", manifest.id))?;
+    if manifest.roles.contains(&Role::Series) {
+        let schema = read_settings_schema(&wasm)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("`{}` declares no settings", manifest.id))?;
+        let id = host
+            .load_series_plugin(&wasm)
+            .map_err(|error| error.to_string())?;
+        return Ok((id, Some(schema)));
+    }
     let approved = granted(&manifest.permissions, &bundled.grants);
-    host.load_plugin(&wasm, &approved)
-        .map_err(|error| error.to_string())
+    let id = host
+        .load_plugin(&wasm, &approved)
+        .map_err(|error| error.to_string())?;
+    Ok((id, None))
 }
 
 #[cfg(test)]

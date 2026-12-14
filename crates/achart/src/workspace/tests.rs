@@ -1,11 +1,11 @@
 use std::fs;
 use std::path::PathBuf;
 
-use achart_core::Timestamp;
+use achart_core::{ChartId, ChartState, Graph, Timestamp, WindowId};
 use achart_desktop::{Preferences, SavedWindow, WORKSPACE_FILE};
 use achart_view::{ChartLayout, Viewport};
 
-use super::{new_chart, open, sample_node, set_aside};
+use super::{new_chart, open, sample_node, set_aside, show_unshown};
 use crate::bundled::SAMPLE_SOURCE;
 use crate::test_support::{empty_folder, empty_host, host_with_sample};
 
@@ -34,11 +34,18 @@ fn a_saved_workspace_opens_with_its_source_and_chart() {
     let mut host = host_with_sample(&folder);
     let first = open(&mut host, &preferences(&folder), &folder).unwrap();
     let mut chart = new_chart();
-    chart.symbol = Some("SAMPLE".into());
     chart.viewport = Some(Viewport::new(Timestamp(10), Timestamp(20)).unwrap());
+    let window = WindowId(3);
+    assert!(host.graph_mut().add_window(window));
+    let state = ChartState {
+        symbol: "SAMPLE".into(),
+        timeframe: String::new(),
+        window,
+    };
+    let id = host.graph_mut().add_chart(state).unwrap();
     let windows = [SavedWindow::new(
         3,
-        Some(ChartLayout::single(chart)),
+        Some(ChartLayout::single(id, chart)),
         Vec::new(),
     )];
     host.save_workspace(&folder, &windows).unwrap();
@@ -59,6 +66,90 @@ fn a_saved_workspace_opens_with_its_source_and_chart() {
         "the saved window, with its range"
     );
     assert!(reopened.as_saved, "the graph is the saved one");
+    assert_eq!(
+        reopened_host.graph().chart(id).unwrap().symbol,
+        "SAMPLE",
+        "the graph keeps the chart's symbol"
+    );
+}
+
+#[test]
+fn a_chart_no_window_shows_opens_in_a_window_of_its_own() {
+    let folder = empty_folder("unshown");
+    let mut host = host_with_sample(&folder);
+    open(&mut host, &preferences(&folder), &folder).unwrap();
+    let window = WindowId(4);
+    assert!(host.graph_mut().add_window(window));
+    let state = ChartState {
+        symbol: "SAMPLE".into(),
+        timeframe: String::new(),
+        window,
+    };
+    let chart = host.graph_mut().add_chart(state).unwrap();
+    // No layout shows the chart.
+    host.save_workspace(&folder, &[]).unwrap();
+
+    let mut reopened_host = host_with_sample(&folder);
+    let reopened = open(&mut reopened_host, &preferences(&folder), &folder).unwrap();
+    let layout = ChartLayout::single(chart, new_chart());
+    assert_eq!(
+        reopened.windows,
+        [SavedWindow::new(4, Some(layout), Vec::new())],
+        "its graph window's, showing every bar"
+    );
+    assert!(
+        reopened_host.graph().chart(chart).is_some(),
+        "the chart stays"
+    );
+    assert!(!reopened.as_saved, "the windows changed since the save");
+}
+
+#[test]
+fn an_unshown_chart_joins_its_windows_layout() {
+    let mut graph = Graph::new();
+    let window = WindowId(2);
+    assert!(graph.add_window(window));
+    let state = ChartState {
+        symbol: String::new(),
+        timeframe: String::new(),
+        window,
+    };
+    let shown_chart = graph.add_chart(state.clone()).unwrap();
+    let unshown = graph.add_chart(state.clone()).unwrap();
+    assert!(graph.add_window(WindowId(5)));
+    let panels_only = graph
+        .add_chart(ChartState {
+            window: WindowId(5),
+            ..state
+        })
+        .unwrap();
+    let mut windows = vec![
+        SavedWindow::new(5, None, Vec::new()),
+        SavedWindow::new(
+            2,
+            Some(ChartLayout::single(shown_chart, new_chart())),
+            Vec::new(),
+        ),
+    ];
+    let unshown_charts = [unshown, ChartId(99), panels_only];
+    assert!(show_unshown(&graph, &mut windows, &unshown_charts));
+    assert_eq!(
+        windows.iter().map(|window| window.key).collect::<Vec<_>>(),
+        [2, 5],
+        "in order of key"
+    );
+    let layout = windows[0].layout.as_ref().unwrap();
+    let ids: Vec<ChartId> = layout.charts().iter().map(|&(id, _)| id).collect();
+    assert_eq!(ids, [shown_chart, unshown], "beside the chart it had");
+    assert_eq!(
+        windows[1].layout,
+        Some(ChartLayout::single(panels_only, new_chart())),
+        "a window of panels alone takes it as its only chart"
+    );
+    assert!(
+        !show_unshown(&graph, &mut windows, &[ChartId(99)]),
+        "a chart the graph doesn't have shows nowhere"
+    );
 }
 
 #[test]

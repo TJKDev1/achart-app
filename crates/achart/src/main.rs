@@ -3,9 +3,10 @@
 //! On start the app loads the bundled plugins from the `plugins` folder beside the executable
 //! ([`bundled`]) and opens the workspace in the user's data folder
 //! ([`data_folder`](mod@data_folder)). The first time, the workspace is new, and the app adds a
-//! node of the sample source with the settings in the user's preferences. Each window shows the
-//! source's closes on a chart, which the user pans with a drag and zooms with the wheel. The
-//! workspace keeps the windows with each chart's range, and closing the last window saves it.
+//! node of the sample source with the settings in the user's preferences. Each window shows a
+//! chart of the source's bars as candles, drawn by the bundled `chart.candles`, which the user
+//! pans with a drag and zooms with the wheel. The workspace keeps the windows with each chart's
+//! range and series, and closing the last window saves it.
 //!
 //! The data folder holds `preferences.toml`, the user's settings for the app and each plugin,
 //! `workspaces/default`, the one workspace until the app can open others (#20), and `plugins`,
@@ -19,18 +20,20 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use achart_chart::ChartView;
+use achart_chart::{ChartView, DRAW_BUDGET_NANOS};
 use achart_desktop::{
     APPEARANCE, Appearance, DesktopError, FileStorage, Host, Keymap, PLUGINS_FOLDER, PluginFolder,
-    Preferences, ThemeFiles, ThemeProblem, WindowError, WindowIcon, WindowOptions, Windows,
+    Preferences, ThemeFiles, ThemeProblem, WindowIcon, WindowOptions, Windows, monotonic_clock,
     run_windows,
 };
 use achart_draw::theme::{Mode, Theme};
 use achart_host::settings_schema::{StaticSettingsSchema, ToSchema};
 
 use crate::app::{AChart, Failures, Saver, TITLE, build_theme};
-use crate::bundled::Bundled;
+use crate::bundled::{Bundled, CANDLES};
+use crate::charts::Bars;
 use crate::data_folder::{System, data_folder};
+use crate::notice::Notices;
 use crate::trust::Trust;
 use crate::workspace::Started;
 
@@ -39,6 +42,7 @@ mod bundled;
 mod charts;
 mod data_folder;
 mod installed;
+mod notice;
 mod picker;
 #[cfg(test)]
 mod test_support;
@@ -74,16 +78,23 @@ fn main() -> Result<(), Box<dyn Error>> {
     let table = bundled::table();
     let installs = installed::folder_in(&data);
     let beside = bundled::folder_beside(&env::current_exe()?);
-    load_plugins(&mut host, &beside, &installs, &table)?;
+    let loaded = load_plugins(&mut host, &beside, &installs, &table)?;
+    let candles = loaded
+        .series_schema(CANDLES)
+        .ok_or_else(|| format!("{CANDLES} has no settings schema"))?;
+    let bars = Bars::new(candles, &preferences)?;
+    // The host reports a series whose Draw takes over 2 ms in 60 frames running.
+    host.series_mut()
+        .set_clock(monotonic_clock(), DRAW_BUDGET_NANOS);
     let started = workspace::open(&mut host, &preferences, &folder)?;
     if let Some(message) = set_aside_message(&started) {
         report(&message);
     }
 
-    let mut windows = open_windows(&host, &started)?;
+    let (mut windows, as_saved) = open_windows(&mut host, &started, &bars)?;
     let (appearance, theme_files, theme, theme_problems) =
         open_theme(&preferences, &folder, &mut windows);
-    let saver = if started.as_saved {
+    let saver = if as_saved {
         Saver::new(folder, &host, started.windows)
     } else {
         Saver::unsaved(folder)
@@ -95,7 +106,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         report(&error);
     }
     let mut app = AChart {
-        source: started.source,
+        bars,
         windows,
         appearance,
         theme_files,
@@ -109,6 +120,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         keymap: Keymap::default(),
         preferences,
         picker: None,
+        notices: Notices::default(),
     };
     app.rebuild_keymap(&host);
     let options = WindowOptions {
@@ -152,26 +164,30 @@ fn open_theme(
     (appearance, files, theme, problems)
 }
 
-/// The windows of the workspace `started`, or one window with a new chart if it saved none.
+/// The windows of the workspace `started`, or one window with a new chart if it saved none,
+/// each chart drawing its source's bars with `bars`. Returns them, and whether the graph is
+/// still the one `workspace.json` holds: charts saved before they drew series get candles.
 ///
 /// # Errors
 ///
-/// If the saved windows break a rule of the engine's `check_windows`, which opening the
-/// workspace already checked.
-fn open_windows(host: &Host, started: &Started) -> Result<Windows, WindowError> {
+/// If the saved windows break a rule of the engine's `check_windows` or don't fit the graph,
+/// which opening the workspace already checked, or the graph refuses a chart or its candles.
+fn open_windows(
+    host: &mut Host,
+    started: &Started,
+    bars: &Bars,
+) -> Result<(Windows, bool), String> {
     let mut windows = Windows::new(host.bus());
     let sample = started.source;
-    // A chart shows the source an entry opened on it, or the sample source's closes.
-    windows.restore(&started.windows, |key, chart, _| {
-        charts::view_in(host.graph(), &started.windows, key, chart, sample)
-    })?;
+    windows
+        .restore(host.graph(), &started.windows, |_, _, _| ChartView::new())
+        .map_err(|error| error.to_string())?;
     if windows.keys().is_empty() {
-        windows.open(
-            ChartView::new(vec![charts::close_of(sample)]),
-            workspace::new_chart(),
-        );
+        charts::open_window(host, &mut windows, bars, sample)?;
+        return Ok((windows, false));
     }
-    Ok(windows)
+    let placed = charts::place_missing_bars(host, &mut windows, bars, sample)?;
+    Ok((windows, started.as_saved && placed == 0))
 }
 
 /// The brand mark in white on a teal tile, which `scripts/rasterise-icon.py` draws in each size
@@ -223,7 +239,7 @@ fn install_arg(mut args: impl Iterator<Item = OsString>) -> Result<Option<PathBu
 }
 
 /// Loads the bundled plugins of `table` in `folder`, then the plugins the user installed in
-/// `installs`, and reports each plugin it skipped.
+/// `installs`, reports each plugin it skipped, and returns what the bundled load did.
 ///
 /// # Errors
 ///
@@ -233,7 +249,7 @@ fn load_plugins(
     folder: &Path,
     installs: &PluginFolder,
     table: &[Bundled],
-) -> Result<(), String> {
+) -> Result<bundled::Loaded, String> {
     let loaded = bundled::load(host, folder, table);
     let installed = installed::load(host, installs, table);
     for problem in loaded.problems.iter().chain(&installed.problems) {
@@ -241,7 +257,7 @@ fn load_plugins(
     }
     let missing = loaded.missing(table);
     if missing.is_empty() {
-        return Ok(());
+        return Ok(loaded);
     }
     Err(format!(
         "the app needs {} from {}. Build the plugins with scripts/build-plugins.sh",

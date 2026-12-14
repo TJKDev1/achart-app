@@ -1,0 +1,199 @@
+//! The problems of the graph's series: a few words at the foot of each window that shows the
+//! series, and the whole message on stderr (DESIGN-SYSTEM §4).
+//!
+//! A problem that lasts until something changes, such as a source whose bars lack a column,
+//! stays until the series binds again. One that may pass by itself, such as a failed Draw or a
+//! slow one, shows for [`NOTICE_FOR`].
+
+use std::collections::BTreeMap;
+
+use achart_chart::{Problem, SeriesInstances, SeriesProblem};
+use achart_core::{Graph, SeriesId, Timestamp};
+use achart_desktop::{PhysicalSize, WindowKey};
+use achart_draw::theme::{ColorToken, FontToken, LengthToken, Theme, WeightToken};
+use achart_draw::{Command, Dash, Length, Paint, Point, Rect, Stroke};
+
+use crate::bundled::series_title;
+use crate::picker::NOTICE_FOR;
+use crate::picker::draw::CHAR_WIDTH;
+use crate::report;
+
+/// A notice a window shows.
+#[derive(Debug)]
+struct Shown {
+    label: String,
+    until: Until,
+}
+
+/// How long a notice stays.
+#[derive(Clone, Copy, Debug)]
+enum Until {
+    /// Until the series binds again and its outputs fit, or goes.
+    Bound(SeriesId),
+    /// For [`NOTICE_FOR`] from when it first showed, `None` until the next step.
+    Shown(Option<Timestamp>),
+}
+
+/// The notice each window shows, if any.
+#[derive(Debug, Default)]
+pub(crate) struct Notices {
+    shown: BTreeMap<WindowKey, Shown>,
+    /// Whether a notice came or went since [`take_changed`](Self::take_changed).
+    changed: bool,
+}
+
+/// The windows that show series `id` on `graph`: the windows of the charts it is placed on.
+fn windows_of(graph: &Graph, id: SeriesId) -> Vec<WindowKey> {
+    let mut windows: Vec<WindowKey> = graph
+        .series(id)
+        .into_iter()
+        .flat_map(|series| &series.placements)
+        .filter_map(|placement| graph.chart(placement.chart))
+        .map(|state| WindowKey(state.window.0))
+        .collect();
+    windows.sort_unstable();
+    windows.dedup();
+    windows
+}
+
+impl Notices {
+    /// Reports each of `problems` in full, and shows each one's label in the windows that show
+    /// its series on `graph`, or in `drawn`, the window whose draw found it, if the series is
+    /// gone. A window shows the last problem it got.
+    pub(crate) fn add(&mut self, graph: &Graph, drawn: WindowKey, problems: &[SeriesProblem]) {
+        for problem in problems {
+            let kind = graph
+                .series(problem.series)
+                .map(|series| series.kind.as_str());
+            report(&format!(
+                "{} ({}): {}",
+                kind.unwrap_or("a removed series"),
+                problem.series,
+                problem.kind
+            ));
+            let label = label(&problem.kind, series_title(kind.unwrap_or_default()));
+            let until = if lasts(&problem.kind) {
+                Until::Bound(problem.series)
+            } else {
+                Until::Shown(None)
+            };
+            let mut windows = windows_of(graph, problem.series);
+            if windows.is_empty() {
+                windows.push(drawn);
+            }
+            for window in windows {
+                let shown = Shown {
+                    label: label.clone(),
+                    until,
+                };
+                self.shown.insert(window, shown);
+                self.changed = true;
+            }
+        }
+    }
+
+    /// Takes down each notice whose series bound again or went, as `graph` and `series` say,
+    /// starts the clock of each new passing notice at `now`, and takes down each that showed for
+    /// [`NOTICE_FOR`].
+    pub(crate) fn step(&mut self, now: Timestamp, graph: &Graph, series: &SeriesInstances) {
+        let before = self.shown.len();
+        self.shown.retain(|_, shown| match &mut shown.until {
+            Until::Bound(id) => graph.series(*id).is_some() && series.bound(*id).is_none(),
+            Until::Shown(at) => now.0.saturating_sub(at.get_or_insert(now).0) < NOTICE_FOR,
+        });
+        self.changed |= self.shown.len() != before;
+    }
+
+    /// Whether a notice came or went since the last call.
+    pub(crate) fn take_changed(&mut self) -> bool {
+        std::mem::take(&mut self.changed)
+    }
+
+    /// Forgets the notice of `window`, which closed.
+    pub(crate) fn close(&mut self, window: WindowKey) {
+        self.shown.remove(&window);
+    }
+
+    /// The notice of `window`, of `size`, drawn in `theme`: its label on a raised surface,
+    /// centred above the window's foot. Empty if it has none.
+    pub(crate) fn draw(
+        &self,
+        window: WindowKey,
+        theme: &Theme,
+        size: PhysicalSize<u32>,
+    ) -> Vec<Command> {
+        let Some(Shown { label, .. }) = self.shown.get(&window) else {
+            return Vec::new();
+        };
+        let font = theme.length(LengthToken::TextMd);
+        let padding = theme.length(LengthToken::MediumSpace);
+        // Labels are a few words, far below where `f32` loses whole numbers.
+        #[expect(clippy::cast_precision_loss, reason = "a label of a few words")]
+        let text_width = label.chars().count() as f32 * font * CHAR_WIDTH;
+        let (width, height) = (text_width + 2.0 * padding, font + 2.0 * padding);
+        // Window sizes are far below where `f32` loses whole pixels.
+        #[expect(clippy::cast_precision_loss, reason = "window sizes fit in f32")]
+        let (window_width, window_height) = (size.width as f32, size.height as f32);
+        let x = (window_width - width) / 2.0;
+        let y = window_height - height - theme.length(LengthToken::LargeSpace);
+        let (right, bottom) = (x + width, y + height);
+        let corner = Point::new(x, y);
+        vec![
+            Command::FillRects {
+                color: Paint::Token(ColorToken::Surface2),
+                rects: vec![Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                }],
+            },
+            Command::Polyline {
+                stroke: Stroke {
+                    color: Paint::Token(ColorToken::Border),
+                    width: Length::Token(LengthToken::ThinLineWidth),
+                    dash: Dash::SOLID,
+                },
+                points: vec![
+                    corner,
+                    Point::new(right, y),
+                    Point::new(right, bottom),
+                    Point::new(x, bottom),
+                    corner,
+                ],
+            },
+            Command::Text {
+                // The baseline sits about a quarter of a font size above the text's foot.
+                origin: Point::new(x + padding, bottom - padding - font * 0.25),
+                content: label.clone(),
+                size: Length::Token(LengthToken::TextMd),
+                color: Paint::Token(ColorToken::Text),
+                font: FontToken::Ui.into(),
+                weight: WeightToken::Text.into(),
+            },
+        ]
+    }
+}
+
+/// Whether `problem` lasts until the series binds again: until its kind, settings or outputs
+/// change. A failed Feed or Draw, or a slow Draw, may pass by itself.
+fn lasts(problem: &Problem) -> bool {
+    match problem {
+        Problem::UnknownKind(_) | Problem::Start(_) | Problem::Bind(_) | Problem::Unfit(_) => true,
+        Problem::Feed(_) | Problem::Draw(_) | Problem::OverBudget { .. } => false,
+    }
+}
+
+/// A few words for `problem` of a series called `title`, for a notice.
+pub(crate) fn label(problem: &Problem, title: &str) -> String {
+    match problem {
+        Problem::UnknownKind(_) => format!("{title} missing"),
+        Problem::Start(_) => format!("{title} didn't start"),
+        Problem::Unfit(_) => "Data doesn't fit".into(),
+        Problem::Bind(_) | Problem::Feed(_) | Problem::Draw(_) => format!("{title} failed"),
+        Problem::OverBudget { .. } => format!("{title} slow"),
+    }
+}
+
+#[cfg(test)]
+mod tests;
