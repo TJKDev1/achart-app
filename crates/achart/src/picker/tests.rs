@@ -452,6 +452,18 @@ fn tab_moves_between_sources_and_starts_their_catalogs() {
 }
 
 #[test]
+fn moving_to_a_tab_that_isnt_there_changes_nothing() {
+    let mut setup = setup("picker-no-such-tab");
+    let tabs = setup.picker.view().tabs.len();
+    setup.picker.take_changed();
+    setup
+        .picker
+        .switch_to(&mut setup.host, &setup.preferences, tabs);
+    assert_eq!(setup.picker.view().source, 0, "still on the first tab");
+    assert!(!setup.picker.take_changed(), "nothing to draw again");
+}
+
+#[test]
 fn one_source_has_nowhere_to_tab() {
     let mut setup = setup("picker-one-tab");
     assert_eq!(setup.key(NamedKey::Tab), Response::Redraw(false));
