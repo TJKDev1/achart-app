@@ -223,7 +223,7 @@ fn an_app_without_a_saver_never_saves() {
     let (mut app, mut host) = app(&folder);
     app.saver = None;
     let window = app.windows.keys()[0];
-    pan(&mut app, &host, window);
+    pan(&mut app, &mut host, window);
     for minute in [0, 5, 10] {
         app.before_step(&mut host, minutes(minute)).unwrap();
     }
