@@ -92,7 +92,7 @@ fn a_run_that_cant_lock_carries_on_without_deleting_other_runs() {
     );
 }
 
-#[cfg(unix)]
+#[cfg(not(windows))]
 #[test]
 fn a_lock_counts_only_while_its_file_is_the_one_at_its_path() {
     let folder = empty_folder("unsaved-still-at");
@@ -105,4 +105,51 @@ fn a_lock_counts_only_while_its_file_is_the_one_at_its_path() {
     assert!(!super::still_at(&lock, &path).unwrap(), "made again");
     let again = super::lock_waiting(&path).unwrap();
     assert!(super::still_at(&again, &path).unwrap(), "the new one");
+}
+
+#[cfg(not(windows))]
+#[test]
+fn a_lock_whose_path_cant_be_read_is_an_error() {
+    let folder = empty_folder("unsaved-still-at-error");
+    let lock = super::open_lock(&folder.join("1.lock")).unwrap();
+    // A path inside a file, which the system can't look up, as it can a missing file.
+    let file = folder.join("a file");
+    fs::write(&file, b"").unwrap();
+    let error = super::still_at(&lock, &file.join("1.lock")).unwrap_err();
+    assert_ne!(error.kind(), std::io::ErrorKind::NotFound, "{error}");
+}
+
+#[test]
+fn only_a_missing_file_counts_as_removed() {
+    let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+    assert!(super::remove(Err(missing)).is_ok(), "missing");
+    let refused = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+    let error = super::remove(Err(refused)).unwrap_err();
+    assert_eq!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied,
+        "passed on"
+    );
+}
+
+#[test]
+fn a_lock_file_that_keeps_being_replaced_is_an_error_after_a_few_tries() {
+    let folder = empty_folder("unsaved-replaced");
+    let path = folder.join("1.lock");
+    let tries = std::cell::Cell::new(0);
+    let replaced = |_: &fs::File, _: &Path| {
+        tries.set(tries.get() + 1);
+        Ok(false)
+    };
+    let error = super::lock_checked(&path, replaced).unwrap_err();
+    assert_eq!(tries.get(), super::LOCK_TRIES, "{error}");
+    assert!(error.to_string().contains("replaced"), "{error}");
+
+    let second = std::cell::Cell::new(0);
+    let replaced_once = |_: &fs::File, _: &Path| {
+        second.set(second.get() + 1);
+        Ok(second.get() > 1)
+    };
+    super::lock_checked(&path, replaced_once).unwrap();
+    assert_eq!(second.get(), 2, "locked on the second try");
 }

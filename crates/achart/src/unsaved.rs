@@ -17,6 +17,9 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 
+#[cfg(windows)]
+use windows::{delete_lock, share_without_delete, still_at};
+
 /// The folder in the data folder that holds each run's unsaved stores.
 const UNSAVED_FOLDER: &str = "unsaved";
 
@@ -147,19 +150,37 @@ fn lock_path_of(root: &Path, name: &str) -> PathBuf {
     root.join(format!("{name}.lock"))
 }
 
+/// How many times a run takes its lock before it gives up because a sweep keeps replacing the
+/// file. Each sweep replaces it at most once, so this many sweeps would have to run at the same
+/// moment.
+const LOCK_TRIES: usize = 4;
+
 /// Locks the lock file at `path`, making it if it's missing, and waits while another run holds
 /// it: a sweep holds a lock only while it deletes.
 ///
 /// A sweep may delete the file while this waits, and another run make a new one, so once it
-/// holds the lock it checks the file is still the one at `path`, and tries again if not.
+/// holds the lock it checks the file is still the one at `path` ([`still_at`]), and tries again
+/// if not.
+///
+/// # Errors
+///
+/// If the file can't be made or locked, or was replaced on each of [`LOCK_TRIES`] tries.
 fn lock_waiting(path: &Path) -> io::Result<File> {
-    loop {
+    lock_checked(path, still_at)
+}
+
+/// [`lock_waiting`], with `is_at` to tell whether the locked file is the one at `path`.
+fn lock_checked(path: &Path, is_at: impl Fn(&File, &Path) -> io::Result<bool>) -> io::Result<File> {
+    for _ in 0..LOCK_TRIES {
         let lock = open_lock(path)?;
         lock.lock()?;
-        if still_at(&lock, path)? {
+        if is_at(&lock, path)? {
             return Ok(lock);
         }
     }
+    Err(io::Error::other(format!(
+        "it was replaced each of the {LOCK_TRIES} times it was locked"
+    )))
 }
 
 /// Locks the lock file at `path`, making it if it's missing, if nobody holds it. `None` if
@@ -191,7 +212,7 @@ fn remove(removed: io::Result<()>) -> io::Result<()> {
 
 /// Whether `lock` is the file at `path`, which a sweep may have deleted and another run made
 /// again while `lock` waited.
-#[cfg(unix)]
+#[cfg(not(windows))]
 fn still_at(lock: &File, path: &Path) -> io::Result<bool> {
     use std::os::unix::fs::MetadataExt as _;
 
@@ -203,17 +224,6 @@ fn still_at(lock: &File, path: &Path) -> io::Result<bool> {
     }
 }
 
-/// Whether `lock` is the file at `path`. Always: Windows refuses to delete a lock file while any
-/// run has it open ([`share_without_delete`]), so the file a run opened stays the one there.
-#[cfg(not(unix))]
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "the same signature as the Unix check"
-)]
-fn still_at(_lock: &File, _path: &Path) -> io::Result<bool> {
-    Ok(true)
-}
-
 /// Deletes the lock file at `path`, which `lock` holds. It goes while still locked, so a run
 /// waiting for it then finds it gone ([`still_at`]).
 #[cfg(not(windows))]
@@ -223,33 +233,11 @@ fn delete_lock(lock: File, path: &Path) -> io::Result<()> {
     removed
 }
 
-/// Deletes the lock file at `path`, which `lock` holds, after unlocking it: Windows can't
-/// delete it while it's open. If another run opened it in between, it stays theirs.
-#[cfg(windows)]
-fn delete_lock(lock: File, path: &Path) -> io::Result<()> {
-    /// What Windows reports for a file another process has open without letting it be deleted.
-    const SHARING_VIOLATION: i32 = 32;
-    drop(lock);
-    match fs::remove_file(path) {
-        Err(error) if error.raw_os_error() == Some(SHARING_VIOLATION) => Ok(()),
-        removed => remove(removed),
-    }
-}
-
-/// Lets other runs open a lock file to read and write but not delete it while it's open, so the
-/// file a run locked can't be swapped for another (std lets them delete it by default).
-#[cfg(windows)]
-fn share_without_delete(options: &mut OpenOptions) {
-    use std::os::windows::fs::OpenOptionsExt as _;
-
-    /// `FILE_SHARE_READ | FILE_SHARE_WRITE`, leaving out `FILE_SHARE_DELETE`.
-    const SHARE_READ_WRITE: u32 = 0x1 | 0x2;
-    options.share_mode(SHARE_READ_WRITE);
-}
-
 /// Other systems let a lock file be deleted while it's open, and [`still_at`] checks for that.
 #[cfg(not(windows))]
 fn share_without_delete(_options: &mut OpenOptions) {}
 
 #[cfg(test)]
 mod tests;
+#[cfg(windows)]
+mod windows;

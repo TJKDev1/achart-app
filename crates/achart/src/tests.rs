@@ -8,8 +8,9 @@ use achart_host::catalog::{Entry, EntryKind};
 use achart_view::{Beside, ChartLayout, Direction, Place, Viewport};
 
 use super::{
-    ICONS, app, install_arg, load_plugins, open_theme, open_windows, saver_for, start,
-    start_notices, theme_folder, unopened_message, window_icon,
+    ICONS, app, install_arg, load_plugins, new_host, open_theme, open_windows, release_unsaved,
+    saver_for, start, start_notices, stores_before_open, theme_folder, unopened_message,
+    window_icon,
 };
 use crate::app::Saver;
 use crate::bundled::{self, CANDLES, SAMPLE_SOURCE};
@@ -369,6 +370,91 @@ fn a_run_that_leaves_its_workspace_alone_reads_none_of_its_theme() {
     );
     assert_eq!(files.workspace, None, "not that workspace's");
     assert!(problems.is_empty(), "didn't read it: {problems:?}");
+}
+
+#[test]
+fn releasing_the_unsaved_stores_deletes_their_folder_and_lock_file() {
+    let data = empty_folder("release-unsaved");
+    let (unsaved, _) = crate::unsaved::Unsaved::claim(&data, 5);
+    let store = unsaved.folder().join("test.feed");
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::write(store.join("store"), b"unsaved").unwrap();
+    release_unsaved(unsaved);
+    let left: Vec<_> = std::fs::read_dir(data.join("unsaved"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn only_a_workspace_with_a_file_claims_the_unsaved_stores() {
+    let data = empty_folder("stores-before-open");
+    let folder = data.join("workspaces").join("default");
+    let (stores, unsaved) = stores_before_open(&data, &folder);
+    assert_eq!(
+        stores,
+        folder.join(achart_desktop::PLUGINS_FOLDER),
+        "a new workspace"
+    );
+    assert!(unsaved.is_none(), "no claim");
+    assert!(!data.join("unsaved").exists(), "nothing made");
+
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(achart_desktop::WORKSPACE_FILE), b"{}").unwrap();
+    let (stores, unsaved) = stores_before_open(&data, &folder);
+    let unsaved = unsaved.expect("a claim");
+    assert_eq!(stores, unsaved.folder(), "the claimed folder");
+    assert_eq!(stores, crate::unsaved::folder_of(&data, std::process::id()));
+    release_unsaved(unsaved);
+}
+
+#[test]
+fn a_start_that_changed_a_saved_workspace_saves_at_the_first_autosave() {
+    let folder = empty_folder("saver-for-repaired");
+    let preferences = Preferences::empty(folder.join("preferences.toml"));
+    let mut host = host_with_sample(&folder);
+    let mut started = workspace::open(&mut host, &preferences, &folder).unwrap();
+    // A window whose chart has no candles, as charts were saved before they drew series.
+    let window = WindowId(2);
+    assert!(host.graph_mut().add_window(window));
+    let state = ChartState {
+        symbol: String::new(),
+        timeframe: String::new(),
+        window,
+    };
+    let chart = host.graph_mut().add_chart(state).unwrap();
+    let layout = ChartLayout::single(chart, workspace::new_chart());
+    started.windows = vec![SavedWindow::new(2, Some(layout), Vec::new())];
+    host.save_workspace(&folder, &started.windows).unwrap();
+
+    let mut host = host_with_sample(&folder);
+    let (started, windows, as_saved) = start(&mut host, &preferences, &folder, &bars()).unwrap();
+    assert!(!as_saved, "the chart got candles");
+    assert_eq!(windows.saved(), started.windows, "the windows are as saved");
+    let mut saver = saver_for(started, as_saved, folder, &mut host, &windows).unwrap();
+    saver.autosave(&mut host, &windows, Timestamp(0)).unwrap();
+    let wrote = saver
+        .autosave(&mut host, &windows, Timestamp(300_000_000_000))
+        .unwrap();
+    assert!(wrote, "the candles need saving");
+}
+
+#[test]
+fn the_apps_host_keeps_a_plugins_store_in_the_folder_it_is_given() {
+    let data = empty_folder("new-host");
+    let stores = data.join("stores");
+    let mut host = new_host(&data, &stores).unwrap();
+    let storage = [achart_host::manifest::Permission::Storage];
+    host.load_plugin(&crate::test_support::catalog_wasm(), &storage)
+        .unwrap();
+    run_catalog(&mut host);
+    let store = store_at(&stores.join(CATALOG_ID).join("store"));
+    assert_eq!(
+        store.get("updates").map(String::as_str),
+        Some("2"),
+        "within the quota"
+    );
 }
 
 #[test]

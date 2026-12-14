@@ -225,9 +225,10 @@ while it lives and deletes its folder and lock file when it quits (`unsaved.rs`)
 it empties its own folder, left by an earlier run with its process id, then deletes every other
 run's folder and lock file whose lock it can take, so a crashed run's leftovers go. Once it
 holds a lock it checks that the file is still the one at that path (its device and inode on
-Unix), since a sweep may delete it and another run make it again meanwhile; on Windows, lock
-files are opened so that nobody can delete one while it's open. Where the file system can't
-lock, as on some network shares, the run reports it and carries on without the sweep.
+Unix), since a sweep may delete it and another run make it again meanwhile, and tries again,
+up to four times; on Windows, lock files are opened so that nobody can delete one while it's
+open (`unsaved/windows.rs`). Where the file system can't lock, as on some network shares, or the
+tries run out, the run reports it and carries on without the sweep.
 
 A saved workspace that has no sample node gets one added, as a new workspace does.
 
