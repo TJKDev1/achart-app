@@ -1,6 +1,8 @@
 //! The problems of the graph's series: a few words at the foot of each window that shows the
 //! series, and the whole message on stderr (DESIGN-SYSTEM §4). The app's own notices, such as
-//! one for a workspace that didn't open, show the same way.
+//! one for a workspace that didn't open, show the same way. A standing notice, such as one that
+//! the app saves nothing this run, shows in every window that shows no other, so a problem that
+//! clears brings it back.
 //!
 //! A problem that lasts until something changes, such as a source whose bars lack a column,
 //! stays until the series binds again. One that may pass by itself, such as a failed Draw or a
@@ -34,14 +36,14 @@ enum Until {
     Bound(SeriesId),
     /// For [`NOTICE_FOR`] from when it first showed, `None` until the next step.
     Shown(Option<Timestamp>),
-    /// Until the app quits, or another notice takes its window.
-    Quit,
 }
 
 /// The notice each window shows, if any.
 #[derive(Debug, Default)]
 pub(crate) struct Notices {
     shown: BTreeMap<WindowKey, Shown>,
+    /// The label every window shows while it shows no other notice, until the app quits.
+    standing: Option<String>,
     /// Whether a notice came or went since [`take_changed`](Self::take_changed).
     changed: bool,
 }
@@ -101,9 +103,10 @@ impl Notices {
         self.show(window, label, Until::Shown(None));
     }
 
-    /// Shows `label` in `window` until the app quits or another notice takes the window.
-    pub(crate) fn show_until_quit(&mut self, window: WindowKey, label: &str) {
-        self.show(window, label, Until::Quit);
+    /// Shows `label` in every window that shows no other notice, until the app quits.
+    pub(crate) fn show_standing(&mut self, label: &str) {
+        self.standing = Some(label.to_owned());
+        self.changed = true;
     }
 
     fn show(&mut self, window: WindowKey, label: &str, until: Until) {
@@ -120,7 +123,6 @@ impl Notices {
         self.shown.retain(|_, shown| match &mut shown.until {
             Until::Bound(id) => graph.series(*id).is_some() && series.bound(*id).is_none(),
             Until::Shown(at) => now.0.saturating_sub(at.get_or_insert(now).0) < NOTICE_FOR,
-            Until::Quit => true,
         });
         self.changed |= self.shown.len() != before;
     }
@@ -132,7 +134,13 @@ impl Notices {
 
     /// Whether `window` shows a notice.
     pub(crate) fn shows(&self, window: WindowKey) -> bool {
-        self.shown.contains_key(&window)
+        self.label(window).is_some()
+    }
+
+    /// The label `window` shows: its own notice's, or else the standing one.
+    fn label(&self, window: WindowKey) -> Option<&str> {
+        let own = self.shown.get(&window).map(|shown| shown.label.as_str());
+        own.or(self.standing.as_deref())
     }
 
     /// Forgets the notice of `window`, which closed.
@@ -148,7 +156,7 @@ impl Notices {
         theme: &Theme,
         size: PhysicalSize<u32>,
     ) -> Vec<Command> {
-        let Some(Shown { label, .. }) = self.shown.get(&window) else {
+        let Some(label) = self.label(window) else {
             return Vec::new();
         };
         let font = theme.length(LengthToken::TextMd);
@@ -191,7 +199,7 @@ impl Notices {
             Command::Text {
                 // The baseline sits about a quarter of a font size above the text's foot.
                 origin: Point::new(x + padding, bottom - padding - font * 0.25),
-                content: label.clone(),
+                content: label.to_owned(),
                 size: Length::Token(LengthToken::TextMd),
                 color: Paint::Token(ColorToken::Text),
                 font: FontToken::Ui.into(),

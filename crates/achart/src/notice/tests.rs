@@ -175,13 +175,12 @@ fn a_lasting_problem_stays_until_its_series_binds_or_goes() {
 }
 
 #[test]
-fn the_apps_own_notice_passes_or_stays_until_the_app_quits() {
+fn the_apps_passing_notice_goes_after_five_seconds() {
     let graph = Graph::new();
     let series = SeriesInstances::new();
     let mut notices = Notices::default();
     notices.show_passing(WindowKey(1), "Passing");
-    notices.show_until_quit(WindowKey(2), "Staying");
-    assert!(notices.take_changed(), "both windows draw them");
+    assert!(notices.take_changed(), "the window draws it");
     for at in [0, NOTICE_FOR - 1] {
         notices.step(Timestamp(at), &graph, &series);
     }
@@ -190,10 +189,42 @@ fn the_apps_own_notice_passes_or_stays_until_the_app_quits() {
         "the clock starts at the first step"
     );
     notices.step(Timestamp(NOTICE_FOR), &graph, &series);
-    assert!(notices.take_changed(), "the passing one went");
+    assert!(notices.take_changed(), "it went");
     assert_eq!(shown(&notices, WindowKey(1)), None);
+}
+
+#[test]
+fn a_standing_notice_shows_in_every_window_and_comes_back_after_a_problem() {
+    let (mut graph, candles) = graph();
+    let series = SeriesInstances::new();
+    let mut notices = Notices::default();
+    notices.show_standing("Standing");
+    assert!(notices.take_changed(), "the windows draw it");
+    for window in [WindowKey(1), WindowKey(2), WindowKey(9)] {
+        assert_eq!(shown(&notices, window).as_deref(), Some("Standing"));
+        assert!(notices.shows(window), "{window:?}");
+    }
+
+    notices.add(&graph, WindowKey(2), &[problem(candles, unfit())]);
+    assert_eq!(
+        shown(&notices, WindowKey(2)).as_deref(),
+        Some("Data doesn't fit"),
+        "a problem takes its window"
+    );
+    assert_eq!(shown(&notices, WindowKey(1)).as_deref(), Some("Standing"));
+    graph.remove_series(candles);
     notices.step(Timestamp(100 * NOTICE_FOR), &graph, &series);
-    assert_eq!(shown(&notices, WindowKey(2)).as_deref(), Some("Staying"));
+    assert_eq!(
+        shown(&notices, WindowKey(2)).as_deref(),
+        Some("Standing"),
+        "back once the problem cleared"
+    );
+    notices.close(WindowKey(2));
+    assert_eq!(
+        shown(&notices, WindowKey(3)).as_deref(),
+        Some("Standing"),
+        "a new window shows it too"
+    );
 }
 
 #[test]

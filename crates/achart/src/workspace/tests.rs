@@ -4,20 +4,25 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use achart_core::{
-    AppEdit, ChartId, ChartState, Graph, LoadError, NodeId, Repaired, SavedEdit, Timestamp,
-    WindowId,
+    AppEdit, ChartId, ChartState, Graph, LoadError, NodeId, Repaired, SavedEdit, Settings,
+    Timestamp, WindowId,
 };
 use achart_desktop::{
-    Host, PLUGINS_FOLDER, Preferences, SavedWindow, WORKSPACE_FILE, WindowKey, WorkspaceError,
+    FileStorage, Host, PLUGINS_FOLDER, Preferences, SavedWindow, WORKSPACE_FILE, WindowKey,
+    WorkspaceError,
 };
+use achart_host::SettingsCodec;
+use achart_host::manifest::Permission;
 use achart_view::{ChartLayout, Viewport};
 
 use super::{
     Unopened, dropped_message, end_repair, is_damaged, lays_out, new_chart, open, sample_node,
-    set_aside, show_unshown,
+    set_aside, show_unshown, stores_before_open,
 };
 use crate::bundled::SAMPLE_SOURCE;
-use crate::test_support::{empty_folder, empty_host, host_with_sample};
+use crate::test_support::{
+    CATALOG_ID, candles_wasm, catalog_wasm, empty_folder, empty_host, host_with_sample, sample_wasm,
+};
 
 fn preferences(folder: &Path) -> Preferences {
     Preferences::empty(folder.join("preferences.toml"))
@@ -210,18 +215,106 @@ fn workspace_with_store(test: &str, file: &[u8]) -> PathBuf {
     folder
 }
 
-/// A host with the sample source whose stores are outside `workspace`, as `main` makes it.
-fn host_outside(workspace: &Path) -> Host {
-    let mut unsaved = workspace.as_os_str().to_owned();
+/// A host as `main` makes it for the workspace in `folder`, with its stores where
+/// [`stores_before_open`] says, the sample source, the candles, and the catalog test plugin with
+/// the storage grant. Returns it and where its unsaved stores would go.
+fn host_for(folder: &Path) -> (Host, PathBuf) {
+    let mut unsaved = folder.as_os_str().to_owned();
     unsaved.push(".unsaved");
-    host_with_sample(Path::new(&unsaved))
+    let unsaved = PathBuf::from(unsaved);
+    let stores = FileStorage::new(stores_before_open(folder, &unsaved), 1 << 20);
+    let catalogs = FileStorage::new(unsaved.join("catalogs"), 1 << 20);
+    let mut host = Host::new(7, stores, catalogs).unwrap();
+    host.load_plugin(&sample_wasm(), &[]).unwrap();
+    host.load_series_plugin(&candles_wasm()).unwrap();
+    host.load_plugin(&catalog_wasm(), &[Permission::Storage])
+        .unwrap();
+    (host, unsaved)
+}
+
+/// Adds a node of the catalog test plugin and steps it twice, so it stores `updates` = 2.
+fn run_catalog(host: &mut Host) {
+    let settings = Settings::new()
+        .with("symbol", "SYM000")
+        .with("minutes", 1_i64)
+        .encode()
+        .unwrap();
+    let node = host.add_node(CATALOG_ID, settings).unwrap();
+    for at in [1, 2] {
+        host.graph_mut().wake(node);
+        host.step(Timestamp(at)).unwrap();
+    }
+}
+
+/// The keys and values of the store at `path`, as `FileStorage` writes one: `ACHS`, a version,
+/// then each key and value with a little-endian `u32` length before it.
+fn store_at(path: &Path) -> BTreeMap<String, String> {
+    let bytes = fs::read(path).unwrap();
+    let mut rest = bytes.get(5..).unwrap();
+    let mut store = BTreeMap::new();
+    while !rest.is_empty() {
+        let key = take_text(&mut rest);
+        store.insert(key, take_text(&mut rest));
+    }
+    store
+}
+
+/// The text at the start of `rest`, after its `u32` length, taking both off.
+fn take_text(rest: &mut &[u8]) -> String {
+    let (length, after) = rest.split_first_chunk::<4>().unwrap();
+    let length = usize::try_from(u32::from_le_bytes(*length)).unwrap();
+    let (text, after) = after.split_at(length);
+    *rest = after;
+    String::from_utf8(text.to_vec()).unwrap()
+}
+
+/// The catalog test plugin's store with `updates` already at `count`, as a run keeps it.
+fn catalog_store(count: &str) -> Vec<u8> {
+    let mut bytes = b"ACHS\x01".to_vec();
+    for text in ["updates", count] {
+        bytes.extend(u32::try_from(text.len()).unwrap().to_le_bytes());
+        bytes.extend(text.as_bytes());
+    }
+    bytes
+}
+
+#[test]
+fn stores_in_a_folder_without_a_workspace_file_are_kept_and_used() {
+    // What a save that a crash stopped before `workspace.json` leaves.
+    let folder = empty_folder("stores-without-file");
+    let plugins = folder.join(PLUGINS_FOLDER);
+    for (plugin, store) in [
+        ("test.feed", b"feed".to_vec()),
+        (CATALOG_ID, catalog_store("9")),
+    ] {
+        fs::create_dir_all(plugins.join(plugin)).unwrap();
+        fs::write(plugins.join(plugin).join("store"), store).unwrap();
+    }
+    let (mut host, unsaved) = host_for(&folder);
+    let started = open(&mut host, &preferences(&folder), &folder).unwrap();
+    assert!(started.unopened.is_none(), "a new workspace");
+    run_catalog(&mut host);
+    host.save_workspace(&folder, &[]).unwrap();
+
+    let catalog = store_at(&plugins.join(CATALOG_ID).join("store"));
+    assert_eq!(
+        catalog.get("updates").map(String::as_str),
+        Some("2"),
+        "its own store"
+    );
+    assert_eq!(
+        fs::read(plugins.join("test.feed").join("store")).unwrap(),
+        b"feed",
+        "the save kept another plugin's store"
+    );
+    assert!(!unsaved.exists(), "nothing went to the unsaved stores");
 }
 
 #[test]
 fn a_workspace_from_a_newer_app_is_left_as_it_was() {
     let folder = workspace_with_store("newer", br#"{"version": 4000000000}"#);
     let before = files_in(&folder);
-    let mut host = host_outside(&folder);
+    let (mut host, unsaved) = host_for(&folder);
     let started = open(&mut host, &preferences(&folder), &folder).unwrap();
     assert!(
         matches!(started.unopened, Some(Unopened::LeftAlone(_))),
@@ -232,13 +325,10 @@ fn a_workspace_from_a_newer_app_is_left_as_it_was() {
     assert_eq!(sample_node(&host), Some(started.source), "a new workspace");
     assert!(!started.as_saved, "the new workspace isn't saved");
 
-    // The new workspace runs, and keeps its stores where the host had them.
-    let elsewhere = empty_folder("newer-elsewhere");
-    host.save_workspace(&elsewhere, &[]).unwrap();
-    assert!(
-        !elsewhere.join(PLUGINS_FOLDER).exists(),
-        "the newer workspace's stores aren't the host's"
-    );
+    // The new workspace runs, and a plugin keeps its store in the unsaved stores.
+    run_catalog(&mut host);
+    let store = store_at(&unsaved.join(CATALOG_ID).join("store"));
+    assert_eq!(store.get("updates").map(String::as_str), Some("2"));
     assert_eq!(files_in(&folder), before, "nothing in the folder changed");
 }
 
@@ -248,7 +338,7 @@ fn a_damaged_workspace_is_set_aside_with_its_stores_and_a_new_one_starts() {
     let damaged = b"{\"version\": 7, \"nodes\": [\xE2\x82";
     let folder = workspace_with_store("damaged", damaged);
     let before = files_in(&folder);
-    let mut host = host_outside(&folder);
+    let (mut host, _) = host_for(&folder);
     let started = open(&mut host, &preferences(&folder), &folder).unwrap();
     let Some(Unopened::SetAside { to, .. }) = &started.unopened else {
         panic!("the folder was set aside: {:?}", started.unopened);
@@ -273,8 +363,15 @@ fn a_damaged_workspace_is_set_aside_with_its_stores_and_a_new_one_starts() {
     );
     assert!(!started.as_saved, "the new workspace isn't saved");
 
+    run_catalog(&mut host);
     host.save_workspace(&folder, &[]).unwrap();
     assert!(folder.join(WORKSPACE_FILE).is_file(), "the new one saved");
+    let store = store_at(&folder.join(PLUGINS_FOLDER).join(CATALOG_ID).join("store"));
+    assert_eq!(
+        store.get("updates").map(String::as_str),
+        Some("2"),
+        "copied in"
+    );
     assert_eq!(files_in(to), before, "the save left the old stores alone");
 }
 

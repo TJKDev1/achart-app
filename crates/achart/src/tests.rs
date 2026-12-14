@@ -8,8 +8,8 @@ use achart_host::catalog::{Entry, EntryKind};
 use achart_view::{Beside, ChartLayout, Direction, Place, Viewport};
 
 use super::{
-    ICONS, app, delete_unsaved, install_arg, load_plugins, open_windows, saver_for, start,
-    start_notices, unopened_message, window_icon,
+    ICONS, app, install_arg, load_plugins, open_theme, open_windows, saver_for, start,
+    start_notices, theme_folder, unopened_message, window_icon,
 };
 use crate::app::Saver;
 use crate::bundled::{self, CANDLES, SAMPLE_SOURCE};
@@ -196,7 +196,7 @@ fn a_workspace_that_opens_has_no_message_or_notice() {
     let preferences = Preferences::empty(folder.join("preferences.toml"));
     let mut host = host_with_sample(&folder);
     let (started, windows, _) = start(&mut host, &preferences, &folder, &bars()).unwrap();
-    assert_eq!(unopened_message(&started), None, "a new workspace");
+    assert_eq!(unopened_message(&started, &folder), None, "a new workspace");
     let window = windows.keys()[0];
     assert_eq!(notice_in(&start_notices(&started, &windows), window), None);
 }
@@ -205,7 +205,14 @@ fn a_workspace_that_opens_has_no_message_or_notice() {
 fn a_damaged_workspace_says_where_it_went() {
     let folder = empty_folder("set-aside-message");
     let (started, windows) = started_with(&folder, b"\xFF");
-    let message = unopened_message(&started).unwrap();
+    let message = unopened_message(&started, &folder).unwrap();
+    assert!(
+        message.starts_with(&format!(
+            "couldn't open the workspace in {} (",
+            folder.display()
+        )),
+        "{message}"
+    );
     let mut to = folder.into_os_string();
     to.push(".damaged");
     assert!(
@@ -221,27 +228,37 @@ fn a_damaged_workspace_says_where_it_went() {
         notice_in(&notices, window).as_deref(),
         Some("Damaged workspace set aside")
     );
+    let other = WindowKey(window.0 + 1);
+    assert_eq!(notice_in(&notices, other), None, "only the first window");
 }
 
 #[test]
 fn a_workspace_left_alone_says_the_run_saves_nothing() {
     let folder = empty_folder("left-alone-message");
     let (started, windows) = started_with(&folder, br#"{"version": 4000000000}"#);
-    let message = unopened_message(&started).unwrap();
+    let message = unopened_message(&started, &folder).unwrap();
+    let shown = folder.display();
     assert!(
-        message.starts_with("couldn't open the workspace (workspace.json has format version"),
+        message.starts_with(&format!(
+            "couldn't open the workspace in {shown} (workspace.json has format version"
+        )),
         "{message}"
     );
     assert!(
-        message.ends_with("left it as it is, and this run saves nothing"),
+        message.ends_with(&format!(
+            "left it as it is, and this run saves nothing. To start a new workspace, move or \
+             delete {shown}"
+        )),
         "{message}"
     );
     let notices = start_notices(&started, &windows);
-    let window = windows.keys()[0];
-    assert_eq!(
-        notice_in(&notices, window).as_deref(),
-        Some("Workspace not opened, not saving")
-    );
+    for window in [windows.keys()[0], WindowKey(windows.keys()[0].0 + 1)] {
+        assert_eq!(
+            notice_in(&notices, window).as_deref(),
+            Some("Workspace not opened, not saving"),
+            "every window, {window:?}"
+        );
+    }
 }
 
 #[test]
@@ -274,17 +291,36 @@ fn only_a_workspace_the_app_may_write_gets_a_saver() {
 }
 
 #[test]
-fn deleting_the_unsaved_stores_deletes_their_folder_if_there_is_one() {
-    let folder = empty_folder("delete-unsaved");
-    let unsaved = folder.join("unsaved");
-    std::fs::create_dir_all(unsaved.join("test.feed")).unwrap();
-    std::fs::write(unsaved.join("test.feed").join("store"), b"store").unwrap();
-    delete_unsaved(&unsaved).unwrap();
-    assert!(!unsaved.exists(), "deleted");
-    delete_unsaved(&unsaved).unwrap();
-    let file = folder.join("a file");
-    std::fs::write(&file, b"").unwrap();
-    assert!(delete_unsaved(&file).is_err(), "not a folder");
+fn a_run_that_leaves_its_workspace_alone_reads_none_of_its_theme() {
+    // Not text, so a theme file the app reads is reported as left out.
+    let unreadable = [0xFF, 0xFE];
+    let opened = empty_folder("theme-opened");
+    std::fs::write(opened.join("theme.toml"), unreadable).unwrap();
+    // Beside its own `theme.toml`, which isn't there.
+    let preferences = Preferences::empty(opened.join("app").join("preferences.toml"));
+    let mut host = host_with_sample(&opened);
+    let (started, mut windows, _) = start(&mut host, &preferences, &opened, &bars()).unwrap();
+    let (_, files, _, problems) =
+        open_theme(&preferences, theme_folder(&started, &opened), &mut windows);
+    assert_eq!(
+        files.workspace,
+        Some(opened.join("theme.toml")),
+        "a new one"
+    );
+    assert_eq!(problems.len(), 1, "read it: {problems:?}");
+
+    let left_alone = empty_folder("theme-left-alone");
+    let (started, mut windows) = started_with(&left_alone, br#"{"version": 4000000000}"#);
+    std::fs::write(left_alone.join("theme.toml"), unreadable).unwrap();
+    // Beside its own `theme.toml`, which isn't there.
+    let preferences = Preferences::empty(left_alone.join("app").join("preferences.toml"));
+    let (_, files, _, problems) = open_theme(
+        &preferences,
+        theme_folder(&started, &left_alone),
+        &mut windows,
+    );
+    assert_eq!(files.workspace, None, "not that workspace's");
+    assert!(problems.is_empty(), "didn't read it: {problems:?}");
 }
 
 #[test]

@@ -9,19 +9,18 @@
 //! range and series, and closing the last window saves it.
 //!
 //! The data folder holds `preferences.toml`, the user's settings for the app and each plugin,
-//! `workspaces/default`, the one workspace until the app can open others (#20), and `plugins`,
-//! the plugins the user installed ([`installed`]). Until the workspace opens or first saves, the
-//! plugins keep their stores in `unsaved/<process id>`, which the app deletes when it quits.
-//! `achart --install <plugin.wasm>` shows the permission prompt for a plugin and installs it
-//! there if the user approves. Ctrl+Shift+X
-//! opens the plugin manager ([`trust`]), and Ctrl+Z and Ctrl+Shift+Z undo and redo the
-//! workspace's edits. On macOS each of these holds Command in place of Ctrl.
+//! `workspaces/default`, the one workspace until the app can open others (#20), `plugins`, the
+//! plugins the user installed ([`installed`]), and `unsaved`, the plugins' stores of runs whose
+//! workspace hasn't opened or saved yet ([`unsaved`](mod@unsaved)).
+//!
+//! `achart --install <plugin.wasm>` shows the permission prompt for a plugin and installs it in
+//! `plugins` if the user approves. Ctrl+Shift+X opens the plugin manager ([`trust`]), and Ctrl+Z
+//! and Ctrl+Shift+Z undo and redo the workspace's edits. On macOS each of these holds Command in
+//! place of Ctrl.
 
 use std::env;
 use std::error::Error;
 use std::ffi::OsString;
-use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::time::Duration;
@@ -41,6 +40,7 @@ use crate::data_folder::{System, data_folder};
 use crate::notice::Notices;
 use crate::toast::Toasts;
 use crate::trust::Trust;
+use crate::unsaved::Unsaved;
 use crate::workspace::{Started, Unopened};
 
 mod app;
@@ -56,6 +56,7 @@ mod test_support;
 mod tests;
 mod toast;
 mod trust;
+mod unsaved;
 mod workspace;
 
 /// The graph's random numbers, which the sample source draws its prices from. Any seed works.
@@ -65,9 +66,6 @@ const STORE_QUOTA: usize = 1 << 20;
 /// The folder in the data folder that holds each source catalog's store, outside every
 /// workspace so a save never deletes it (engine ADR 0067).
 const CATALOGS_FOLDER: &str = "catalogs";
-/// The folder in the data folder that holds the plugins' stores of each run whose workspace
-/// hasn't opened or saved yet, in a folder named after the process id.
-const UNSAVED_FOLDER: &str = "unsaved";
 /// How long from one step to the next. The sample source adds at most one bar a minute.
 const STEP_EVERY: Duration = Duration::from_millis(250);
 /// The app's own settings: the engine's theme, overlays and mode, until AChart's themes (#7).
@@ -83,9 +81,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         .ok_or("can't find the data folder: the variable that names it is unset")?;
     let folder = data.join("workspaces").join("default");
     let preferences = open_preferences(&data.join("preferences.toml"));
-    let unsaved = data.join(UNSAVED_FOLDER).join(process::id().to_string());
+    let unsaved = claim_unsaved(&data)?;
 
-    let mut host = new_host(&data, &unsaved)?;
+    let stores = workspace::stores_before_open(&folder, unsaved.folder());
+    let mut host = new_host(&data, &stores)?;
     let table = bundled::table();
     let installs = installed::folder_in(&data);
     let beside = bundled::folder_beside(&env::current_exe()?);
@@ -98,9 +97,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     host.series_mut()
         .set_clock(monotonic_clock(), DRAW_BUDGET_NANOS);
     let (started, mut windows, as_saved) = start(&mut host, &preferences, &folder, &bars)?;
-    let workspace_themes = started.saves().then_some(folder.as_path());
     let (appearance, theme_files, theme, theme_problems) =
-        open_theme(&preferences, workspace_themes, &mut windows);
+        open_theme(&preferences, theme_folder(&started, &folder), &mut windows);
     let notices = start_notices(&started, &windows);
     let saver = saver_for(started, as_saved, folder, &host);
     let mut trust = Trust::new(installs, table);
@@ -135,9 +133,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         icon: Some(window_icon()?),
     };
     let ran = run_windows(host, app, options);
-    if let Err(error) = delete_unsaved(&unsaved) {
-        report(&format!("couldn't delete {}: {error}", unsaved.display()));
-    }
+    release_unsaved(unsaved);
     ran?;
     Ok(())
 }
@@ -155,32 +151,49 @@ fn saver_for(started: Started, as_saved: bool, folder: PathBuf, host: &Host) -> 
     Some(Saver::unsaved(folder))
 }
 
-/// Deletes the stores the plugins kept in `unsaved` before the workspace opened or saved, if
-/// they kept any. A save copied them into the workspace; the rest are what the user quit without
-/// saving.
+/// This run's folder for the plugins' unsaved stores in the data folder `data`, after reporting
+/// each earlier run's folder it couldn't delete.
 ///
 /// # Errors
 ///
-/// If `unsaved` is there but can't be deleted.
-fn delete_unsaved(unsaved: &Path) -> io::Result<()> {
-    match fs::remove_dir_all(unsaved) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        deleted => deleted,
+/// If the folder can't be locked or emptied.
+fn claim_unsaved(data: &Path) -> Result<Unsaved, Box<dyn Error>> {
+    let (unsaved, left) = Unsaved::claim(data, process::id()).map_err(|error| {
+        format!(
+            "can't use the unsaved stores' folder in {}: {error}",
+            data.display()
+        )
+    })?;
+    for (folder, error) in left {
+        report(&format!("couldn't delete {}: {error}", folder.display()));
+    }
+    Ok(unsaved)
+}
+
+/// Deletes `unsaved`, reporting a failure: a save copied what it held into the workspace, and the
+/// rest is what the user quit without saving.
+fn release_unsaved(unsaved: Unsaved) {
+    let folder = unsaved.folder().to_path_buf();
+    if let Err(error) = unsaved.release() {
+        report(&format!("couldn't delete {}: {error}", folder.display()));
     }
 }
 
-/// A host whose nodes keep their stores in `unsaved` until a workspace opens or saves, and
-/// whose source catalogs keep theirs in the data folder `data`, outside every workspace
-/// (engine ADR 0067).
-///
-/// The stores start outside the workspace's folder, since the host is made before the app knows
-/// whether it may write there ([`workspace::open`]).
-fn new_host(data: &Path, unsaved: &Path) -> Result<Host, DesktopError> {
+/// A host whose nodes keep their stores in `stores` until a workspace opens or saves
+/// ([`workspace::stores_before_open`]), and whose source catalogs keep theirs in the data folder
+/// `data`, outside every workspace (engine ADR 0067).
+fn new_host(data: &Path, stores: &Path) -> Result<Host, DesktopError> {
     Host::new(
         SEED,
-        FileStorage::new(unsaved, STORE_QUOTA),
+        FileStorage::new(stores, STORE_QUOTA),
         FileStorage::new(data.join(CATALOGS_FOLDER), STORE_QUOTA),
     )
+}
+
+/// The workspace folder whose theme file the app reads: `folder`, unless the app left the
+/// workspace there alone, so the run isn't that workspace.
+fn theme_folder<'a>(started: &Started, folder: &'a Path) -> Option<&'a Path> {
+    started.saves().then_some(folder)
 }
 
 /// The appearance `preferences` hold, where the theme files are, beside the preferences and in
@@ -221,7 +234,7 @@ fn start(
     bars: &Bars,
 ) -> Result<(Started, Windows, bool), Box<dyn Error>> {
     let started = workspace::open(host, preferences, folder)?;
-    if let Some(message) = unopened_message(&started) {
+    if let Some(message) = unopened_message(&started, folder) {
         report(&message);
     }
     let (windows, as_saved) = open_windows(host, &started, bars)?;
@@ -359,35 +372,36 @@ fn open_preferences(path: &Path) -> Preferences {
     }
 }
 
-/// What to tell the user in full if `started` has a workspace file that didn't open: why, and
-/// where its folder went or that nothing will be saved.
-fn unopened_message(started: &Started) -> Option<String> {
+/// What to tell the user in full if `started` has a workspace in `folder` whose file didn't open:
+/// why, and where the folder went, or that nothing will be saved and how to start a new workspace.
+fn unopened_message(started: &Started, folder: &Path) -> Option<String> {
+    let folder = folder.display();
     match started.unopened.as_ref()? {
         Unopened::SetAside { to, error } => Some(format!(
-            "couldn't open the workspace ({error}); moved it to {} and started a new one",
+            "couldn't open the workspace in {folder} ({error}); moved it to {} and started a new \
+             one",
             to.display()
         )),
         Unopened::LeftAlone(error) => Some(format!(
-            "couldn't open the workspace ({error}); left it as it is, and this run saves nothing"
+            "couldn't open the workspace in {folder} ({error}); left it as it is, and this run \
+             saves nothing. To start a new workspace, move or delete {folder}"
         )),
     }
 }
 
-/// The notice the first of `windows` shows if `started` has a workspace file that didn't open,
-/// in a few words: a passing one if the app set it aside, and one that stays if the app saves
-/// nothing this run.
+/// The notices if `started` has a workspace file that didn't open, in a few words: a passing one
+/// in the first of `windows` if the app set it aside, and a standing one in every window if the
+/// app saves nothing this run.
 fn start_notices(started: &Started, windows: &Windows) -> Notices {
     let mut notices = Notices::default();
-    let first = windows.keys().first().copied();
-    if let (Some(unopened), Some(window)) = (&started.unopened, first) {
-        match unopened {
-            Unopened::SetAside { .. } => {
+    match &started.unopened {
+        None => {}
+        Some(Unopened::SetAside { .. }) => {
+            if let Some(&window) = windows.keys().first() {
                 notices.show_passing(window, "Damaged workspace set aside");
             }
-            Unopened::LeftAlone(_) => {
-                notices.show_until_quit(window, "Workspace not opened, not saving");
-            }
         }
+        Some(Unopened::LeftAlone(_)) => notices.show_standing("Workspace not opened, not saving"),
     }
     notices
 }

@@ -39,8 +39,9 @@ minutes if it changed, and saves it when you close the last window. If the works
 damaged, the app renames the folder to `default.damaged`, with what the plugins stored in it,
 and starts a new workspace; rename it back to restore it, or delete it. A workspace file the app
 can't read, such as one from a newer version, stays as it is, and the app saves nothing until
-you quit. To start over yourself, delete `workspaces/default/workspace.json`; deleting the
-whole folder also deletes what the plugins stored in it.
+you quit; move or delete `workspaces/default` to start a new workspace. To start over yourself,
+delete `workspaces/default/workspace.json`: the new workspace keeps what the plugins stored in
+the folder. Deleting the whole folder deletes that too.
 
 The window icons are `assets/brand/icon-16.rgba` to `icon-64.rgba`, raw pixels of the brand
 mark on a teal tile, and the `.exe` icon is `assets/brand/achart.ico`, which `build.rs` embeds on

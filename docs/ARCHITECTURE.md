@@ -205,14 +205,22 @@ place for it (#31).
 - **A workspace the app leaves alone.** A file of a format version the engine doesn't read may
   come from a newer app, and saving over it would lose what the newer app keeps. The engine
   gives a file that isn't JSON the same error (engine #479), so the app treats both alike: it
-  leaves the folder as it is, starts a new workspace that it never saves, and shows a notice
-  that stays until it quits. A file the app isn't allowed to read is left alone too.
+  leaves the folder as it is, starts a new workspace that it never saves, and shows a notice in
+  every window that shows no other, until it quits. Its report names the folder and says to
+  move or delete it to start a new workspace. A file the app isn't allowed to read is left
+  alone too. Once engine #479 tells a newer file apart, a file that isn't JSON is set aside.
 
-Until the workspace opens or first saves, the plugins keep their stores in `unsaved/<process
-id>` in the data folder, since the host exists before the app knows whether it may write in
-the workspace's folder. Opening the workspace moves the stores into the folder, as does the
-first save of a new one, which copies them there (engine ADR 0055). The app deletes the
-`unsaved` folder of its process when it quits.
+**Where the stores are before the open** (`workspace::stores_before_open`). With no
+`workspace.json`, the host keeps the plugins' stores in the folder's `plugins` from the start,
+so stores already there, such as those a save wrote before a crash stopped it ahead of
+`workspace.json`, are kept and used: a first save from elsewhere would delete them (engine
+ADR 0055). With a `workspace.json`, the host exists before the app knows whether it may write
+in the folder, so the stores start in `unsaved/<process id>` in the data folder. Opening the
+workspace moves them into the folder, and the first save of a new workspace after a damaged one
+copies them there. A run holds a lock on `unsaved/<process id>.lock` while it lives, deletes
+its own folder when it quits, and at the start deletes its own folder and every other run's
+whose lock nobody holds, so a crashed run's stores go at the next start (`unsaved.rs`). What a
+run kept there before it crashed is lost, as its unsaved workspace is.
 
 A saved workspace that has no sample node gets one added, as a new workspace does.
 

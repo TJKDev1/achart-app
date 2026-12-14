@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 
 use achart_core::{ChartId, Graph, NodeId, Repaired, SavedEdit};
 use achart_desktop::{
-    Host, Preferences, SavedWindow, WORKSPACE_FILE, WindowKey, WorkspaceError, layout_edit_windows,
+    Host, PLUGINS_FOLDER, Preferences, SavedWindow, WORKSPACE_FILE, WindowKey, WorkspaceError,
+    layout_edit_windows,
 };
 use achart_host::SettingsCodec;
 use achart_view::{Beside, Chart, ChartLayout, Direction, PaneLayout, Place};
@@ -61,6 +62,22 @@ impl Started {
     }
 }
 
+/// Where the host keeps the plugins' stores until [`open`] opens the workspace in `folder`.
+///
+/// With no `workspace.json`, a new workspace starts in the folder, so it is the folder's
+/// `plugins`. Stores already there, such as those a save wrote before a crash stopped it ahead of
+/// `workspace.json`, are kept and used, where a save from elsewhere would delete them (engine
+/// ADR 0055). With a `workspace.json` the app may not write in the folder until it opens, so
+/// it is `unsaved`; opening the workspace moves the stores into its folder, and the first save
+/// of a new one copies them there.
+pub(crate) fn stores_before_open(folder: &Path, unsaved: &Path) -> PathBuf {
+    if folder.join(WORKSPACE_FILE).is_file() {
+        unsaved.to_path_buf()
+    } else {
+        folder.join(PLUGINS_FOLDER)
+    }
+}
+
 /// Opens the workspace in `folder` if it was saved before, and returns the sample source's node
 /// and the windows to restore.
 ///
@@ -70,9 +87,9 @@ impl Started {
 /// left as it was. Either way a damaged or newer file doesn't stop every start, and no store of
 /// the old workspace is lost.
 ///
-/// The host has to keep its stores outside `folder` until the open, as `main` does, so that a
-/// folder left alone stays as it was while the new workspace runs. Opening the workspace moves
-/// them into it, and so does the first save of a new one.
+/// The host has to keep its stores where [`stores_before_open`] says, so that a folder left alone
+/// stays as it was while the new workspace runs, and stores in a folder without a
+/// `workspace.json` are kept.
 ///
 /// It leaves a repair open on the graph, with the sample source in it if it added one, for the
 /// rest of the start's fixes. [`end_repair`] ends it. A graph edited before the open refuses a
