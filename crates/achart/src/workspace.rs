@@ -1,11 +1,16 @@
 //! Opening the workspace the app starts with, and building the graph a new one needs.
+//!
+//! What the app fixes in the graph it opens goes in a repair (engine ADR 0045), outside the undo
+//! history, so the user's first undo takes back the latest step the workspace saved. [`open`]
+//! starts the repair and [`end_repair`] ends it, once the windows are open.
 
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use achart_core::{ChartId, Graph, NodeId};
+use achart_core::{ChartId, Graph, NodeId, Repaired, SavedEdit};
 use achart_desktop::{Host, Preferences, SavedWindow, WORKSPACE_FILE, WorkspaceError};
 use achart_host::SettingsCodec;
 use achart_view::{Beside, Chart, ChartLayout, Direction, PaneLayout, Place};
@@ -25,6 +30,9 @@ pub(crate) struct Started {
     pub(crate) set_aside: Option<SetAside>,
     /// Whether the graph is the one `workspace.json` holds, with nothing added since.
     pub(crate) as_saved: bool,
+    /// The keys of the windows whose layouts the repair changed: those that took a chart no
+    /// window showed ([`show_unshown`]).
+    pub(crate) relaid: BTreeSet<u64>,
 }
 
 /// A damaged `workspace.json` that [`open`] moved aside.
@@ -44,9 +52,13 @@ pub(crate) struct SetAside {
 /// [`set_aside`]) and a new workspace starts, so a damaged file doesn't stop every start. The
 /// plugins' stores in the folder stay where they are.
 ///
+/// It leaves a repair open on the graph, with the sample source in it if it added one, for the
+/// rest of the start's fixes. [`end_repair`] ends it.
+///
 /// # Errors
 ///
-/// If a damaged `workspace.json` can't be moved aside, or the sample source can't be added.
+/// If a damaged `workspace.json` can't be moved aside, the graph refuses the repair, or the
+/// sample source can't be added.
 pub(crate) fn open(
     host: &mut Host,
     preferences: &Preferences,
@@ -55,7 +67,7 @@ pub(crate) fn open(
     let file = folder.join(WORKSPACE_FILE);
     let mut windows = Vec::new();
     let mut set_aside_to = None;
-    let mut all_shown = true;
+    let mut relaid = BTreeSet::new();
     if file.is_file() {
         match host.open_workspace(folder) {
             Ok(opened) => {
@@ -65,13 +77,15 @@ pub(crate) fn open(
                     ));
                 }
                 windows = opened.windows;
-                all_shown = !show_unshown(host.graph(), &mut windows, &opened.unshown);
+                relaid = show_unshown(host.graph(), &mut windows, &opened.unshown);
             }
             Err(error) => set_aside_to = Some(set_aside_damaged(&file, error)?),
         }
     }
+    // Before any edit, which would close the graph to repairs.
+    host.graph_mut().begin_repair()?;
     let saved_source = sample_node(host);
-    let as_saved = file.is_file() && saved_source.is_some() && all_shown;
+    let as_saved = file.is_file() && saved_source.is_some() && relaid.is_empty();
     let source = match saved_source {
         Some(node) => node,
         None => add_sample(host, preferences)?,
@@ -81,7 +95,81 @@ pub(crate) fn open(
         windows,
         set_aside: set_aside_to,
         as_saved,
+        relaid,
     })
+}
+
+/// Ends the repair [`open`] started, dropping the saved steps that no longer apply: those the
+/// graph finds clash with the repair, and those that lay out a window of `relaid`, whose layout
+/// the repair changed. Reports how many steps it dropped.
+pub(crate) fn end_repair(host: &mut Host, relaid: &BTreeSet<u64>) -> Repaired {
+    let repaired = host
+        .graph_mut()
+        .end_repair_with(|step| lays_out(step, relaid));
+    let dropped = repaired.undo_dropped + repaired.redo_dropped;
+    if dropped > 0 {
+        let steps = if dropped == 1 { "step" } else { "steps" };
+        report(&format!(
+            "dropped {dropped} saved undo {steps} that no longer apply to the workspace as opened"
+        ));
+    }
+    repaired
+}
+
+/// The tag the app edits of `Windows` start with when they lay windows out, in the version this
+/// engine writes (engine ADR 0066).
+const LAYOUTS_TAG: &[u8] = b"achart-desktop.layouts.1";
+
+/// Whether `step`, as the graph's history saves it, lays out one of `windows`: whether one of its
+/// app edits is a layout edit of `Windows` that names one of them.
+///
+/// The engine keeps no public reader of those edits, so this reads the format ADR 0066 gives:
+/// netstrings, `<length>:<bytes>,`, the first [`LAYOUTS_TAG`] and then each window's key in
+/// decimal followed by its layout. An edit under another tag, or one that doesn't read, is one
+/// `Windows::walked` skips too, so it can't apply a stale layout.
+pub(crate) fn lays_out(step: &[SavedEdit], windows: &BTreeSet<u64>) -> bool {
+    step.iter().any(|edit| {
+        let SavedEdit::App(app) = edit else {
+            return false;
+        };
+        [&app.apply, &app.take_back]
+            .into_iter()
+            .filter_map(|bytes| layout_keys(bytes))
+            .flatten()
+            .any(|key| windows.contains(&key))
+    })
+}
+
+/// The keys of the windows a layout edit of `Windows` names, or `None` if `bytes` aren't one in
+/// the version of [`LAYOUTS_TAG`] or don't read.
+fn layout_keys(bytes: &[u8]) -> Option<Vec<u64>> {
+    let mut rest = bytes;
+    if netstring(&mut rest)? != LAYOUTS_TAG {
+        return None;
+    }
+    let mut keys = Vec::new();
+    while !rest.is_empty() {
+        let key = std::str::from_utf8(netstring(&mut rest)?).ok()?;
+        keys.push(key.parse().ok()?);
+        // The window's layout, which only says the key names a window.
+        netstring(&mut rest)?;
+    }
+    Some(keys)
+}
+
+/// The netstring at the start of `rest`, which then starts after it, or `None` if there isn't
+/// one.
+fn netstring<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
+    let colon = rest.iter().position(|&byte| byte == b':')?;
+    let length: usize = std::str::from_utf8(rest.get(..colon)?).ok()?.parse().ok()?;
+    let start = colon.checked_add(1)?;
+    let end = start.checked_add(length)?;
+    let bytes = rest.get(start..end)?;
+    if rest.get(end) != Some(&b',') {
+        return None;
+    }
+    *rest = rest.get(end.checked_add(1)?..)?;
+    Some(bytes)
 }
 
 /// Moves `path` to the first free name of `<name>.damaged`, `<name>.damaged.1`,
@@ -134,7 +222,7 @@ pub(crate) fn add_sample(
 
 /// Puts each of `charts`, the graph's charts no window shows, in the window of `windows` for
 /// its graph window, after the window's last chart, or in a new window of its own, showing
-/// every bar. Returns whether it put any. A chart that doesn't fit its window's layout, such as
+/// every bar. Returns the keys of the windows it put one in. A chart that doesn't fit its window's layout, such as
 /// one that would be too deep, stays unshown and is reported.
 ///
 /// A workspace saved before its windows' charts were the graph's can have them: the conversion
@@ -144,8 +232,8 @@ pub(crate) fn show_unshown(
     graph: &Graph,
     windows: &mut Vec<SavedWindow>,
     charts: &[ChartId],
-) -> bool {
-    let mut shown = false;
+) -> BTreeSet<u64> {
+    let mut relaid = BTreeSet::new();
     for &chart in charts {
         let Some(state) = graph.chart(chart) else {
             continue;
@@ -154,12 +242,12 @@ pub(crate) fn show_unshown(
         let Some(window) = windows.iter_mut().find(|window| window.key == key) else {
             let layout = ChartLayout::single(chart, new_chart());
             windows.push(SavedWindow::new(key, Some(layout), Vec::new()));
-            shown = true;
+            relaid.insert(key);
             continue;
         };
         let Some(layout) = &mut window.layout else {
             window.layout = Some(ChartLayout::single(chart, new_chart()));
-            shown = true;
+            relaid.insert(key);
             continue;
         };
         let Some(&(last, _)) = layout.charts().last() else {
@@ -171,12 +259,14 @@ pub(crate) fn show_unshown(
             place: Place::After,
         };
         match layout.split(beside, chart, new_chart()) {
-            Ok(()) => shown = true,
+            Ok(()) => {
+                relaid.insert(key);
+            }
             Err(error) => report(&format!("couldn't show {chart}: {error}")),
         }
     }
     windows.sort_by_key(|window| window.key);
-    shown
+    relaid
 }
 
 /// Moves the damaged `file` aside after `error`.

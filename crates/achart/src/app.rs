@@ -2,7 +2,8 @@
 
 use std::path::PathBuf;
 
-use achart_core::Timestamp;
+use achart_chart::ChartView;
+use achart_core::{Timestamp, Walked};
 use achart_desktop::{
     Appearance, ChartWindow, DesktopError, Host, Keymap, ModeSetting, MultiWindowApp, Owner,
     PhysicalSize, Preferences, SavedWindow, ThemeFiles, ThemeOptions, ThemeProblem, ThemeStack,
@@ -10,7 +11,7 @@ use achart_desktop::{
 };
 use achart_draw::Command;
 use achart_draw::input::Input;
-use achart_draw::theme::{Mode, Theme};
+use achart_draw::theme::{LengthToken, Mode, Theme};
 use achart_host::{Commands, Keybinding};
 
 use crate::charts::{self, Bars, Picked};
@@ -18,6 +19,7 @@ use crate::notice::Notices;
 use crate::picker::draw::{self, Surface};
 use crate::picker::{Picker, Response};
 use crate::report;
+use crate::toast::{Pointed, Toasts, Walk, toast_height};
 use crate::trust::Trust;
 
 /// The title of every AChart window.
@@ -63,6 +65,8 @@ pub(crate) struct AChart {
     pub(crate) picker: Option<Picker>,
     /// The series problems each window shows.
     pub(crate) notices: Notices,
+    /// The toast after an undo or a redo.
+    pub(crate) toasts: Toasts,
 }
 
 /// The theme for `appearance` from the theme files in `files`, where the system shows
@@ -98,15 +102,30 @@ pub(crate) fn build_theme(
 pub(crate) const PLUGINS: &str = "plugins";
 /// The app's command that opens the source picker.
 pub(crate) const OPEN: &str = "open";
+/// The app's command that takes back the workspace's last edit (SETTINGS.md §6).
+pub(crate) const UNDO: &str = "undo";
+/// The app's command that makes the last edit taken back again.
+pub(crate) const REDO: &str = "redo";
+
+/// The modifier every app command's chord holds: Command on macOS, as its apps' shortcuts do,
+/// and Control elsewhere.
+pub(crate) const PRIMARY: &str = if cfg!(target_os = "macos") {
+    "meta"
+} else {
+    "control"
+};
 
 /// The app's commands, each with the chord it comes bound to, which the user can change in
-/// `preferences.toml`.
+/// `preferences.toml`. Each chord is [`PRIMARY`] and the rest written after it.
 pub(crate) fn commands() -> Commands {
     // Control+Shift+X opens the extensions in other editors and browsers, and Control+O opens
-    // a file in nearly every app.
+    // a file, Control+Z undoes and Control+Shift+Z redoes in nearly every app; on macOS, with
+    // Command.
     let bound = [
-        (PLUGINS, "Plugins", "control+shift+x"),
-        (OPEN, "Open", "control+o"),
+        (PLUGINS, "Plugins", "shift+x"),
+        (OPEN, "Open", "o"),
+        (UNDO, "Undo", "z"),
+        (REDO, "Redo", "shift+z"),
     ];
     Commands {
         commands: bound
@@ -120,7 +139,7 @@ pub(crate) fn commands() -> Commands {
             .iter()
             .filter_map(|&(id, _, chord)| {
                 Some(Keybinding {
-                    chord: chord_from_text(chord)?,
+                    chord: chord_from_text(&format!("{PRIMARY}+{chord}"))?,
                     command: id.into(),
                 })
             })
@@ -156,8 +175,9 @@ impl AChart {
             .or_else(|| self.windows.keys().first().copied())
     }
 
-    /// Runs the app's command `command`, and says whether the windows should draw again.
-    fn run_command(&mut self, host: &mut Host, command: &str) -> bool {
+    /// Runs the app's command `command`, pressed in `window`, and says whether the windows
+    /// should draw again.
+    fn run_command(&mut self, host: &mut Host, window: WindowKey, command: &str) -> bool {
         match command {
             PLUGINS => {
                 if let Err(error) = self.trust.open_manager() {
@@ -167,7 +187,82 @@ impl AChart {
                 true
             }
             OPEN => self.open_picker(host),
+            UNDO => self.walk(host, window, Walk::Undo),
+            REDO => self.walk(host, window, Walk::Redo),
             _ => false,
+        }
+    }
+
+    /// Walks the workspace's undo history one step, `walk`, from a key or a toast in `window`,
+    /// shows the toast for it, and says whether the windows should draw again. With nothing to
+    /// walk, nothing happens.
+    ///
+    /// The step's app edits go through [`Windows::walked`] first, which lays the windows out
+    /// again. The app records no app edits of its own yet, so any left over come from a later
+    /// version of it, and it skips them.
+    ///
+    /// A step that would leave no window, such as the open of the only one in a workspace saved
+    /// before its first window opened outside the history, is walked back at once, so the app
+    /// never loses its last window to an undo. It counts as nothing to walk.
+    fn walk(&mut self, host: &mut Host, window: WindowKey, walk: Walk) -> bool {
+        let walked = match walk_once(host, walk) {
+            Ok(walked) => walked,
+            Err(error) => {
+                report(&format!("couldn't {}: {error}", walk.verb()));
+                self.toasts.failed(window, walk);
+                return true;
+            }
+        };
+        let Walked::Step { app_edits } = walked else {
+            return false;
+        };
+        self.lay_out(host, &app_edits);
+        if self.windows.keys().is_empty() {
+            match walk_once(host, walk.back()) {
+                Ok(Walked::Step { app_edits }) => self.lay_out(host, &app_edits),
+                Ok(_) => report("couldn't open the last window again: no step to walk back"),
+                Err(error) => report(&format!("couldn't open the last window again: {error}")),
+            }
+            return true;
+        }
+        let shown_in = if self.windows.window(window).is_some() {
+            Some(window)
+        } else {
+            self.trust_window()
+        };
+        if let Some(shown_in) = shown_in {
+            self.toasts.walked(shown_in, walk);
+        }
+        true
+    }
+
+    /// Lays the windows out again after an undo or a redo that walked `app_edits`, and forgets
+    /// what the windows it closed showed: their notices, their toast and the picker.
+    fn lay_out(&mut self, host: &mut Host, app_edits: &[Vec<u8>]) {
+        let before = self.windows.keys();
+        let _later_versions = self
+            .windows
+            .walked(host.graph(), app_edits, |_, _, _| ChartView::new());
+        let after = self.windows.keys();
+        for gone in before.into_iter().filter(|key| !after.contains(key)) {
+            if self
+                .picker
+                .as_ref()
+                .is_some_and(|picker| picker.window == gone)
+            {
+                self.close_picker(host);
+            }
+            self.notices.close(gone);
+            self.toasts.close(gone);
+        }
+    }
+
+    /// How far above the foot of `window` its toast goes: clear of its notice, if it shows one.
+    fn toast_above(&self, window: WindowKey) -> f32 {
+        if self.notices.shows(window) {
+            toast_height(&self.theme) + self.theme.length(LengthToken::SmallSpace)
+        } else {
+            0.0
         }
     }
 
@@ -207,6 +302,7 @@ impl AChart {
     fn close(&mut self, host: &mut Host, window: WindowKey) {
         self.windows.close(host, window);
         self.notices.close(window);
+        self.toasts.close(window);
     }
 
     /// Opens `picked` on its chart and closes the picker, or shows why it didn't open.
@@ -245,6 +341,7 @@ impl MultiWindowApp for AChart {
             picker.step(host, &self.preferences, now);
         }
         self.notices.step(now, host.graph(), host.series());
+        self.toasts.step(now);
         match self.saver.autosave(host, &self.windows, now) {
             // The work is saved, so the next close saves again rather than quit without it.
             Ok(true) => self.close_save_failed = false,
@@ -300,6 +397,21 @@ impl MultiWindowApp for AChart {
             }
             return Ok(true);
         }
+        if let Input::Pointer(event) = input {
+            let above = self.toast_above(window);
+            let surface = Surface {
+                theme: &self.theme,
+                size,
+            };
+            match self.toasts.pointer(window, event, surface, above) {
+                Pointed::Passed => {}
+                Pointed::Taken => return Ok(true),
+                Pointed::Pressed(walk) => {
+                    self.walk(host, window, walk);
+                    return Ok(true);
+                }
+            }
+        }
         if let Input::Key(key) = input {
             // A plugin's command goes out on the bus, and reaches its nodes at the next step.
             match self.keymap.press(key, host.bus()) {
@@ -307,7 +419,7 @@ impl MultiWindowApp for AChart {
                 Ok(Some(command)) => {
                     let app_command =
                         (command.owner == Owner::App).then(|| command.command.clone());
-                    return Ok(app_command.is_some_and(|id| self.run_command(host, &id)));
+                    return Ok(app_command.is_some_and(|id| self.run_command(host, window, &id)));
                 }
                 Ok(None) => {}
                 Err(error) => {
@@ -316,7 +428,9 @@ impl MultiWindowApp for AChart {
                 }
             }
         }
-        self.windows.input(host.graph(), window, input, size)
+        // A toast the pointer moved onto or off draws again.
+        let toast = self.toasts.take_changed();
+        Ok(self.windows.input(host.graph(), window, input, size)? || toast)
     }
 
     fn delivered(&mut self, host: &mut Host) -> Result<bool, DesktopError> {
@@ -325,7 +439,8 @@ impl MultiWindowApp for AChart {
         let (changed, _symbols) = self.windows.receive(host);
         let picked = self.picker.as_mut().is_some_and(Picker::take_changed);
         let noticed = self.notices.take_changed();
-        Ok(changed || picked || noticed)
+        let toasted = self.toasts.take_changed();
+        Ok(changed || picked || noticed || toasted)
     }
 
     fn draw(
@@ -340,13 +455,15 @@ impl MultiWindowApp for AChart {
         let problems = series.take_problems();
         self.notices.add(graph, window, &problems);
         commands.extend(self.notices.draw(window, &self.theme, size));
+        let above = self.toast_above(window);
+        let surface = Surface {
+            theme: &self.theme,
+            size,
+        };
+        commands.extend(self.toasts.draw(window, surface, above));
         if let Some(picker) = &self.picker
             && picker.window == window
         {
-            let surface = Surface {
-                theme: &self.theme,
-                size,
-            };
             commands.extend(draw::draw(&picker.view(), surface).commands);
         }
         if self.trust_window() == Some(window) {
@@ -425,6 +542,14 @@ impl MultiWindowApp for AChart {
             report(&message);
         }
         Ok(())
+    }
+}
+
+/// Takes back the graph's last step, or makes the last one taken back again, as `walk` says.
+fn walk_once(host: &mut Host, walk: Walk) -> Result<Walked, achart_core::UndoError> {
+    match walk {
+        Walk::Undo => host.undo(),
+        Walk::Redo => host.redo(),
     }
 }
 

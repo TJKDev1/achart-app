@@ -60,7 +60,7 @@ copy engine code or reach into its private modules.
 4. Open the workspace, or start a new one (§7).
 5. Open the windows the workspace saved, or one window with a new chart if it saved none. Each
    chart draws candles of the source an entry opened on it (§12), or of the sample source
-   (§11).
+   (§11). What steps 4 and 5 add goes in one repair, outside the undo history (§7).
 6. Hand the host and the app to `run_windows`, which steps the graph every 250 ms and draws.
    Every window has the brand mark as its icon (§13).
 
@@ -169,7 +169,9 @@ the plugin is installed and, unless a plugin with its id already runs, loaded at
 
 The `plugins` command, bound to Control+Shift+X, opens the engine's `PluginManager`. The app's
 commands go into the engine's `Keymap` with the plugins' commands, so the user can rebind the key
-in `preferences.toml`. From the manager the user reviews a plugin's permissions in the prompt or
+in `preferences.toml`. On macOS every app command's chord holds Command where it says Control
+here, as macOS apps' shortcuts do; the engine's keymap has no modifier that means either, so
+`app::commands` picks one when it is built. From the manager the user reviews a plugin's permissions in the prompt or
 removes the plugin. The host can't unload a plugin or change a loaded plugin's grants, so a
 removal, a review or an upgrade of a running plugin takes effect at the next start, and the app
 says so.
@@ -186,12 +188,10 @@ place for it (#31).
   its key and its charts, each with the range the user panned and zoomed to, its panes, link
   group and symbol (engine ADR 0066). A chart that showed every bar still does, as new bars
   arrive. A chart saved without series, as every chart was before the app drew them, gets the
-  candles of §11 in one undo step. That step lands in the undo history, so a first undo after
-  opening would take the candles away; applying load-time repairs outside the history waits on
-  the engine (TJKDev1/achartengine#465), and so does the app's undo command (#45). Each of the
-  graph's charts no window shows, which an older file can hold (engine ADR 0066), opens in the
-  window of its graph window after that window's last chart, or in a new window of its own,
-  showing every bar, so no chart or source the user had is lost or runs unseen.
+  candles of §11. Each of the graph's charts no window shows, which an older file can hold
+  (engine ADR 0066), opens in the window of its graph window after that window's last chart,
+  or in a new window of its own, showing every bar, so no chart or source the user had is lost
+  or runs unseen.
 - **A new workspace.** With no `workspace.json`, the app adds a node of `src.sample` with the
   settings from `preferences.toml`, and opens one window with a chart of every bar.
 - **A damaged workspace.** If `workspace.json` can't be read or loaded, the app renames it to
@@ -201,6 +201,24 @@ place for it (#31).
   overwrite a file it couldn't read.
 
 A saved workspace that has no sample node gets one added, as a new workspace does.
+
+**The repair.** What the app adds or changes at the start goes in one repair (engine ADR 0045):
+the sample source, the candles, the charts adopted into windows and a new workspace's first
+window. Its edits change the graph but leave no undo step, so the user's first undo takes back
+the latest step the workspace saved, and nothing undoes a new workspace's only window.
+`workspace::open` starts the repair right after `Host::open_workspace`, before any other edit,
+since the graph refuses one after that, and `open_windows` in `main.rs` ends it once the windows
+are open.
+
+The saved steps were recorded against the graph without the repair, so ending it drops those
+that no longer apply. The graph finds the steps that name what the repair's edits touched, such
+as the add of a chart that now has candles. The layouts are the app's, so `workspace::end_repair`
+also drops each step with a layout app edit (`achart-desktop.layouts.1`, engine ADR 0066) that
+names a window which adopted a chart: undoing or redoing it would lay that window out without
+the chart. A dropped step takes every step beyond it, so the repair is the floor of the history.
+The app reports how many steps it dropped. The engine has no public reader of the layout edits,
+so `workspace::lays_out` reads their netstrings itself; a later tag, which `Windows::walked`
+skips too, never counts.
 
 ## 8. Saving
 
@@ -222,9 +240,7 @@ that isn't the last closes it without a save, and the next autosave leaves it ou
 workspace. `Windows::close` removes the graph's window for it too, with its charts and the
 sources and series they own (§11, §12), so the sources stop. It records the window's layout in
 the same undo group, so one undo opens the window again with its charts, sources and series,
-showing every bar. The pan and zoom and the window's theme layer don't come back. The app has
-no undo command yet (#45); when it does, it passes each undo and redo through
-`Windows::walked`, as the tests do.
+showing every bar. The pan and zoom and the window's theme layer don't come back.
 
 ## 9. Each step
 
@@ -236,7 +252,8 @@ Before each step the app:
   whose wait to reconnect is over;
 - while the source picker is open, sends it the query or page it waits for, steps the catalogs
   and takes their answers (§12);
-- takes down a series problem that showed for 5 seconds (§11);
+- takes down a series problem that showed for 5 seconds (§11), and the toast of an undo or a
+  redo once it showed for 6 (§14);
 - autosaves, as §8 says.
 
 A step that fails doesn't close the app: the chart keeps the last bars it had, and the next step
@@ -313,7 +330,7 @@ what a release build does there and "Candles slow" isn't a false alarm while dev
 
 ## 12. The source picker
 
-The `open` command, bound to Control+O, opens the source picker in the window with the keyboard,
+The `open` command, bound to Control+O (Command+O on macOS), opens the source picker in the window with the keyboard,
 on the chart that has its focus (#1, engine ADR 0067). Control+O opens a file in nearly every
 app, and here it opens what a source can load. The user can rebind it in `preferences.toml`, as
 any command.
@@ -387,7 +404,31 @@ resource compiler does. On other systems the build script does nothing.
 
 Run the script again after the mark changes, and commit the new files.
 
-## 14. Checks
+## 14. Undo and redo
+
+The `undo` command, bound to Control+Z, takes back the workspace's last step, and `redo`, bound
+to Control+Shift+Z, makes the last step taken back again (SETTINGS.md §6); on macOS both hold
+Command, and the user can rebind them as any command. There is one history per workspace, the
+graph's (engine ADR 0045), and it is saved with the workspace, so an undo after a restart takes
+back the last step before it.
+
+Each walk goes through `Host::undo` or `Host::redo`, then hands the step's app edits to
+`Windows::walked`, which lays the windows out again, before the app would apply its own. The app
+records no app edits of its own yet, so any `walked` hands back come from a later version and are
+skipped. A window the step closed takes its notice, its toast and the picker with it. With
+nothing to walk, nothing happens. A step that would close the last window, which only a workspace
+saved before the start's repair can hold, is walked back at once, so an undo never leaves the app
+without a window.
+
+**The toast.** After an undo the window where the key was pressed shows "Undone" with a Redo
+button, and after a redo "Redone" with Undo; the button walks the other way. One toast shows at a
+time, centred above the window's foot and above a series problem's notice, and goes after 6
+seconds of the pointer being elsewhere. A walk that fails shows "Couldn't undo" or "Couldn't
+redo" and reports the error in full. SETTINGS.md's toast names the action, as in "Undone: hollow
+up candles"; the history's steps carry no names yet, so the toast says only "Undone" until they
+do.
+
+## 15. Checks
 
 CI runs on every pull request: clippy, tests and docs on Linux, Windows and macOS; formatting,
 `cargo deny`, `cargo shear`, the plugin build with its budget, the wasm32 clippy, spelling and

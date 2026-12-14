@@ -109,6 +109,11 @@ impl Notices {
         std::mem::take(&mut self.changed)
     }
 
+    /// Whether `window` shows a notice.
+    pub(crate) fn shows(&self, window: WindowKey) -> bool {
+        self.shown.contains_key(&window)
+    }
+
     /// Forgets the notice of `window`, which closed.
     pub(crate) fn close(&mut self, window: WindowKey) {
         self.shown.remove(&window);

@@ -140,7 +140,8 @@ pub(crate) fn show_bars(
         .map_err(|error| error.to_string())
 }
 
-/// Opens a window of a new chart of `sample`'s bars, as one undo step, and returns its key.
+/// Opens a window of a new chart of `sample`'s bars, as one undo step, and returns its key. The
+/// first window of a new workspace opens in the start's repair, so no undo closes it.
 ///
 /// # Errors
 ///
@@ -178,9 +179,8 @@ pub(crate) fn open_window(
 /// of `sample`, as one undo step, and returns how many it gave. A workspace saved before the
 /// charts drew series has none.
 ///
-/// The step goes into the undo history, so a first undo after opening such a workspace would
-/// take the candles away. The engine has no way yet to make a load-time repair outside the
-/// history (TJKDev1/achartengine#465), which the app's undo command (#45) waits for.
+/// At the start the app makes it in the repair [`workspace::open`] starts, outside the undo
+/// history, so a first undo after opening such a workspace keeps the candles.
 ///
 /// # Errors
 ///

@@ -2,7 +2,8 @@ use std::fs;
 use std::path::Path;
 
 use achart_chart::ChartView;
-use achart_core::{HostEdit, NodeId, Timestamp};
+use achart_chart::{Problem, SeriesProblem};
+use achart_core::{HostEdit, NodeId, SeriesId, Timestamp};
 use achart_desktop::{
     Appearance, CommandRef, Host, Keymap, ModeSetting, MultiWindowApp, NewChart, Owner,
     PhysicalSize, ThemeFiles, WORKSPACE_FILE, WindowKey, Windows,
@@ -12,12 +13,13 @@ use achart_draw::Point;
 use achart_draw::input::{
     Button, Input, Key, KeyEvent, KeyState, Modifiers, NamedKey, PointerAction, PointerEvent,
 };
-use achart_draw::theme::{Mode, Theme};
+use achart_draw::theme::{LengthToken, Mode, Theme};
 
-use super::{AChart, AUTOSAVE_EVERY, Failures, OPEN, PLUGINS, Saver};
+use super::{AChart, AUTOSAVE_EVERY, Failures, OPEN, PLUGINS, PRIMARY, REDO, Saver};
 use crate::notice::Notices;
 use crate::test_support::{CATALOG_ID, bars, catalog_wasm, feed_wasm};
 use crate::test_support::{empty_folder, host_with_sample};
+use crate::toast::{Toasts, toast_height};
 use crate::trust::{Shown, Trust};
 use crate::{bundled, charts, installed, workspace};
 
@@ -25,10 +27,8 @@ use crate::{bundled, charts, installed, workspace};
 fn app(folder: &Path) -> (AChart, Host) {
     let mut host = host_with_sample(folder);
     let preferences = achart_desktop::Preferences::empty(folder.join("preferences.toml"));
-    let started = workspace::open(&mut host, &preferences, folder).unwrap();
-    let mut windows = Windows::new(host.bus());
     let bars = bars();
-    charts::open_window(&mut host, &mut windows, &bars, started.source).unwrap();
+    let (_, windows, _) = crate::start(&mut host, &preferences, folder, &bars).unwrap();
     let app = AChart {
         bars,
         windows,
@@ -45,6 +45,7 @@ fn app(folder: &Path) -> (AChart, Host) {
         preferences,
         picker: None,
         notices: Notices::default(),
+        toasts: Toasts::default(),
     };
     (app, host)
 }
@@ -303,27 +304,35 @@ fn delivering_after_input_doesnt_count_as_a_successful_step() {
     assert_eq!(failures.failed("a".into()), None, "no step succeeded");
 }
 
-/// Control+Shift+X going down, as a US layout reports it.
-fn control_shift_x() -> KeyEvent {
+/// The modifier the app's commands hold: Command on macOS, Control elsewhere.
+fn primary() -> Modifiers {
+    if cfg!(target_os = "macos") {
+        Modifiers::META
+    } else {
+        Modifiers::CONTROL
+    }
+}
+
+/// Primary+Shift+X going down, as a US layout reports it.
+fn primary_shift_x() -> KeyEvent {
     KeyEvent {
         key: Key::Character("X".into()),
         unmodified: Key::Character("x".into()),
         state: KeyState::Pressed,
         modifiers: Modifiers {
             shift: true,
-            control: true,
-            ..Modifiers::default()
+            ..primary()
         },
     }
 }
 
 #[test]
-fn control_shift_x_runs_the_plugins_command() {
+fn primary_shift_x_runs_the_plugins_command() {
     let folder = empty_folder("keymap");
     let (mut app, host) = app(&folder);
     app.rebuild_keymap(&host);
     assert_eq!(
-        app.keymap.command_for(&control_shift_x()),
+        app.keymap.command_for(&primary_shift_x()),
         Some(&CommandRef {
             owner: Owner::App,
             command: PLUGINS.into(),
@@ -342,7 +351,7 @@ fn the_key_opens_the_manager_and_a_trust_screen_eats_keys() {
     let file = folder.join("feed.wasm");
     fs::write(&file, feed_wasm()).unwrap();
     app.trust.start_install(&file).unwrap();
-    app.input(&mut host, window, &Input::Key(control_shift_x()), size)
+    app.input(&mut host, window, &Input::Key(primary_shift_x()), size)
         .unwrap();
     assert!(
         matches!(app.trust.shown, Some(Shown::Install { .. })),
@@ -350,7 +359,7 @@ fn the_key_opens_the_manager_and_a_trust_screen_eats_keys() {
     );
     app.trust.shown = None;
     assert!(
-        app.input(&mut host, window, &Input::Key(control_shift_x()), size)
+        app.input(&mut host, window, &Input::Key(primary_shift_x()), size)
             .unwrap(),
         "redraws"
     );
@@ -419,16 +428,13 @@ fn key(key: Key) -> Input {
     })
 }
 
-/// Control+O going down.
-fn control_o() -> KeyEvent {
+/// Primary+O going down.
+fn primary_o() -> KeyEvent {
     KeyEvent {
         key: Key::Character("o".into()),
         unmodified: Key::Character("o".into()),
         state: KeyState::Pressed,
-        modifiers: Modifiers {
-            control: true,
-            ..Modifiers::default()
-        },
+        modifiers: primary(),
     }
 }
 
@@ -450,11 +456,11 @@ fn draws_text(app: &mut AChart, host: &mut Host, window: WindowKey, text: &str) 
 }
 
 #[test]
-fn control_o_runs_the_open_command() {
+fn primary_o_runs_the_open_command() {
     let folder = empty_folder("open-key");
     let (app, _host) = app_with_catalog(&folder);
     assert_eq!(
-        app.keymap.command_for(&control_o()),
+        app.keymap.command_for(&primary_o()),
         Some(&CommandRef {
             owner: Owner::App,
             command: OPEN.into(),
@@ -469,7 +475,7 @@ fn the_picker_opens_an_entry_on_the_chart_and_closes() {
     let window = app.windows.keys()[0];
     let size = PhysicalSize::new(800, 600);
     assert!(
-        app.input(&mut host, window, &Input::Key(control_o()), size)
+        app.input(&mut host, window, &Input::Key(primary_o()), size)
             .unwrap()
     );
     assert!(app.picker.is_some());
@@ -499,7 +505,7 @@ fn the_picker_opens_an_entry_on_the_chart_and_closes() {
     );
 
     // The picker opens again at the source the chart shows.
-    app.input(&mut host, window, &Input::Key(control_o()), size)
+    app.input(&mut host, window, &Input::Key(primary_o()), size)
         .unwrap();
     let escape = key(Key::Named(NamedKey::Escape));
     assert!(app.input(&mut host, window, &escape, size).unwrap());
@@ -515,7 +521,7 @@ fn the_picker_takes_only_its_windows_input() {
     let second = open_other(&mut app, &mut host);
     app.focused(second, true);
     let size = PhysicalSize::new(800, 600);
-    app.input(&mut host, second, &Input::Key(control_o()), size)
+    app.input(&mut host, second, &Input::Key(primary_o()), size)
         .unwrap();
     assert_eq!(
         app.picker.as_ref().map(|picker| picker.window),
@@ -542,7 +548,7 @@ fn closing_a_window_stops_the_sources_opened_in_it() {
     let first = app.windows.keys()[0];
     open_other(&mut app, &mut host);
     let size = PhysicalSize::new(800, 600);
-    app.input(&mut host, first, &Input::Key(control_o()), size)
+    app.input(&mut host, first, &Input::Key(primary_o()), size)
         .unwrap();
     app.before_step(&mut host, minutes(1)).unwrap();
     let enter = key(Key::Named(NamedKey::Enter));
@@ -562,7 +568,7 @@ fn an_entry_that_doesnt_open_keeps_the_picker_with_a_notice() {
     let (mut app, mut host) = app_with_catalog(&folder);
     let window = app.windows.keys()[0];
     let size = PhysicalSize::new(800, 600);
-    app.input(&mut host, window, &Input::Key(control_o()), size)
+    app.input(&mut host, window, &Input::Key(primary_o()), size)
         .unwrap();
     app.before_step(&mut host, minutes(1)).unwrap();
     // The chart goes before the entry opens.
@@ -588,7 +594,7 @@ fn every_source_wakes_at_each_step_the_one_an_entry_added_too() {
     let (mut app, mut host) = app_with_catalog(&folder);
     let window = app.windows.keys()[0];
     let size = PhysicalSize::new(800, 600);
-    app.input(&mut host, window, &Input::Key(control_o()), size)
+    app.input(&mut host, window, &Input::Key(primary_o()), size)
         .unwrap();
     app.before_step(&mut host, minutes(1)).unwrap();
     let enter = key(Key::Named(NamedKey::Enter));
@@ -614,5 +620,305 @@ fn every_source_wakes_at_each_step_the_one_an_entry_added_too() {
     assert!(
         woken.ends_with(&[sample(&host), added]),
         "the sample and the added source: {woken:?}"
+    );
+}
+
+/// A key going down with the primary modifier held, and Shift if `shift`, as a US layout
+/// reports it.
+fn primary_key(character: &str, shift: bool) -> Input {
+    let key = if shift {
+        character.to_uppercase()
+    } else {
+        character.into()
+    };
+    Input::Key(KeyEvent {
+        key: Key::Character(key),
+        unmodified: Key::Character(character.into()),
+        state: KeyState::Pressed,
+        modifiers: Modifiers { shift, ..primary() },
+    })
+}
+
+/// Presses `input` in `window`, and returns whether the windows draw again.
+fn press(app: &mut AChart, host: &mut Host, window: WindowKey, input: &Input) -> bool {
+    app.input(host, window, input, PhysicalSize::new(800, 600))
+        .unwrap()
+}
+
+/// The symbol of the chart `window` shows first.
+fn first_symbol(app: &AChart, host: &Host, window: WindowKey) -> String {
+    let chart = app.windows.window(window).unwrap().focus().unwrap();
+    host.graph().chart(chart).unwrap().symbol.clone()
+}
+
+#[test]
+fn primary_z_undoes_and_primary_shift_z_redoes() {
+    let folder = empty_folder("undo-keys");
+    let (mut app, mut host) = app(&folder);
+    app.rebuild_keymap(&host);
+    let window = app.windows.keys()[0];
+    let chart = app.windows.window(window).unwrap().focus().unwrap();
+    for symbol in ["BTC", "ETH"] {
+        app.windows
+            .set_symbol(&mut host, window, chart, symbol)
+            .unwrap();
+    }
+    assert!(press(&mut app, &mut host, window, &primary_key("z", false)));
+    assert_eq!(first_symbol(&app, &host, window), "BTC");
+    assert!(draws_text(&mut app, &mut host, window, "Undone"));
+    assert!(
+        draws_text(&mut app, &mut host, window, "Redo"),
+        "the toast's button"
+    );
+    assert!(press(&mut app, &mut host, window, &primary_key("z", true)));
+    assert_eq!(first_symbol(&app, &host, window), "ETH");
+    assert!(draws_text(&mut app, &mut host, window, "Redone"));
+    assert!(draws_text(&mut app, &mut host, window, "Undo"));
+    assert!(
+        !press(&mut app, &mut host, window, &primary_key("z", true)),
+        "nothing to redo, so nothing draws again"
+    );
+    assert!(
+        draws_text(&mut app, &mut host, window, "Redone"),
+        "and the toast stays as it was"
+    );
+}
+
+#[test]
+fn the_undo_keys_can_be_bound_to_other_chords() {
+    let folder = empty_folder("undo-rebind");
+    let (mut app, mut host) = app(&folder);
+    let path = folder.join("preferences.toml");
+    let keys = format!(
+        "version = 1\n[keys]\n\"{PRIMARY}+y\" = \"app/redo\"\n\"{PRIMARY}+shift+z\" = \"\"\n"
+    );
+    fs::write(&path, keys).unwrap();
+    app.preferences = achart_desktop::Preferences::open(&path).unwrap();
+    app.rebuild_keymap(&host);
+    let redo = |key: &Input| {
+        let Input::Key(key) = key else {
+            panic!("a key");
+        };
+        app.keymap.command_for(key).cloned()
+    };
+    let bound = Some(CommandRef {
+        owner: Owner::App,
+        command: REDO.into(),
+    });
+    assert_eq!(redo(&primary_key("y", false)), bound, "Primary+Y redoes");
+    assert_eq!(
+        redo(&primary_key("z", true)),
+        None,
+        "Primary+Shift+Z is free"
+    );
+    let window = app.windows.keys()[0];
+    assert!(
+        !press(&mut app, &mut host, window, &primary_key("y", false)),
+        "nothing to redo"
+    );
+}
+
+#[test]
+fn nothing_to_undo_changes_nothing() {
+    let folder = empty_folder("undo-nothing");
+    let (mut app, mut host) = app(&folder);
+    app.rebuild_keymap(&host);
+    let window = app.windows.keys()[0];
+    assert!(
+        !press(&mut app, &mut host, window, &primary_key("z", false)),
+        "the first window is outside the history"
+    );
+    assert_eq!(app.windows.keys(), [window], "it stays");
+    assert!(
+        !draws_text(&mut app, &mut host, window, "Undone"),
+        "no toast"
+    );
+}
+
+#[test]
+fn an_undo_that_would_close_the_last_window_is_walked_back() {
+    let folder = empty_folder("undo-last-window");
+    let mut host = host_with_sample(&folder);
+    let preferences = achart_desktop::Preferences::empty(folder.join("preferences.toml"));
+    let started = workspace::open(&mut host, &preferences, &folder).unwrap();
+    workspace::end_repair(&mut host, &started.relaid);
+    // A first window opened in the history, as an app before the repair opened one.
+    let mut windows = Windows::new(host.bus());
+    let bars = bars();
+    charts::open_window(&mut host, &mut windows, &bars, started.source).unwrap();
+    let (mut app, _) = app(&empty_folder("undo-last-window-app"));
+    app.windows = windows;
+    app.rebuild_keymap(&host);
+    let window = app.windows.keys()[0];
+    assert!(press(&mut app, &mut host, window, &primary_key("z", false)));
+    assert_eq!(app.windows.keys(), [window], "the window stays");
+    assert!(
+        charts::candles_of(
+            host.graph(),
+            app.windows.window(window).unwrap().focus().unwrap()
+        )
+        .is_some(),
+        "with its chart and candles"
+    );
+    assert!(host.graph().can_undo(), "the step is there to undo again");
+    assert!(!host.graph().can_redo(), "and was made again");
+    assert!(
+        !draws_text(&mut app, &mut host, window, "Undone"),
+        "no toast"
+    );
+}
+
+#[test]
+fn an_undo_that_closes_a_window_forgets_what_it_showed() {
+    let folder = empty_folder("undo-close");
+    let (mut app, mut host) = app(&folder);
+    app.rebuild_keymap(&host);
+    let first = app.windows.keys()[0];
+    let other = open_other(&mut app, &mut host);
+    for window in [first, other] {
+        let failed = SeriesProblem {
+            series: SeriesId(99),
+            kind: Problem::Draw("failed".into()),
+        };
+        app.notices.add(host.graph(), window, &[failed]);
+    }
+    assert!(press(&mut app, &mut host, other, &primary_key("z", false)));
+    assert!(app.windows.window(other).is_none(), "the open taken back");
+    assert!(!app.notices.shows(other), "its notice went with it");
+    assert!(app.notices.shows(first), "the other window's stays");
+    assert!(
+        draws_text(&mut app, &mut host, first, "Undone"),
+        "the toast moves to a window that's open"
+    );
+    assert!(press(&mut app, &mut host, first, &primary_key("z", true)));
+    assert!(app.windows.window(other).is_some(), "and opened again");
+}
+
+#[test]
+fn the_toast_sits_above_a_notice() {
+    let folder = empty_folder("toast-notice");
+    let (mut app, mut host) = app(&folder);
+    app.rebuild_keymap(&host);
+    let window = app.windows.keys()[0];
+    let chart = app.windows.window(window).unwrap().focus().unwrap();
+    app.windows
+        .set_symbol(&mut host, window, chart, "BTC")
+        .unwrap();
+    press(&mut app, &mut host, window, &primary_key("z", false));
+    let top_of = |app: &mut AChart, host: &mut Host, text: &str| {
+        let size = PhysicalSize::new(800, 600);
+        app.draw(host, window, size)
+            .unwrap()
+            .into_iter()
+            .find_map(|command| {
+                let Command::Text {
+                    content, origin, ..
+                } = command
+                else {
+                    return None;
+                };
+                (content == text).then_some(origin.y)
+            })
+            .unwrap()
+    };
+    let alone = top_of(&mut app, &mut host, "Undone");
+    let failed = SeriesProblem {
+        series: SeriesId(99),
+        kind: Problem::Draw("failed".into()),
+    };
+    app.notices.add(host.graph(), window, &[failed]);
+    let notice = top_of(&mut app, &mut host, "Series failed");
+    let above = top_of(&mut app, &mut host, "Undone");
+    assert!((notice - alone).abs() < 0.001, "the notice takes the foot");
+    let theme = &app.theme;
+    let gap = toast_height(theme) + theme.length(LengthToken::SmallSpace);
+    assert!((notice - above - gap).abs() < 0.001, "the toast clears it");
+}
+
+#[test]
+fn the_toasts_button_walks_back_and_the_toast_keeps_the_click() {
+    let folder = empty_folder("toast-click");
+    let (mut app, mut host) = app(&folder);
+    app.rebuild_keymap(&host);
+    let window = app.windows.keys()[0];
+    let chart = app.windows.window(window).unwrap().focus().unwrap();
+    app.windows
+        .set_symbol(&mut host, window, chart, "BTC")
+        .unwrap();
+    press(&mut app, &mut host, window, &primary_key("z", false));
+    let size = PhysicalSize::new(800, 600);
+    let commands = app.draw(&mut host, window, size).unwrap();
+    let Some(origin) = commands.iter().find_map(|command| {
+        let Command::Text {
+            content, origin, ..
+        } = command
+        else {
+            return None;
+        };
+        (content == "Redo").then_some(*origin)
+    }) else {
+        panic!("the toast draws Redo");
+    };
+    let click = Input::Pointer(PointerEvent {
+        action: PointerAction::Pressed(Button::Primary),
+        point: Point::new(origin.x + 1.0, origin.y - 2.0),
+        modifiers: Modifiers::default(),
+    });
+    assert!(press(&mut app, &mut host, window, &click));
+    assert_eq!(first_symbol(&app, &host, window), "BTC", "redone");
+    assert!(draws_text(&mut app, &mut host, window, "Redone"));
+}
+
+#[test]
+fn the_pointer_moving_onto_the_toasts_button_draws_again() {
+    let folder = empty_folder("toast-hover");
+    let (mut app, mut host) = app(&folder);
+    app.rebuild_keymap(&host);
+    let window = app.windows.keys()[0];
+    let chart = app.windows.window(window).unwrap().focus().unwrap();
+    app.windows
+        .set_symbol(&mut host, window, chart, "BTC")
+        .unwrap();
+    press(&mut app, &mut host, window, &primary_key("z", false));
+    let commands = app
+        .draw(&mut host, window, PhysicalSize::new(800, 600))
+        .unwrap();
+    let origin_of = |text: &str| {
+        commands
+            .iter()
+            .find_map(|command| {
+                let Command::Text {
+                    content, origin, ..
+                } = command
+                else {
+                    return None;
+                };
+                (content == text).then_some(Point::new(origin.x + 1.0, origin.y - 2.0))
+            })
+            .unwrap()
+    };
+    let (label, button) = (origin_of("Undone"), origin_of("Redo"));
+    let pointer = |action, point| {
+        Input::Pointer(PointerEvent {
+            action,
+            point,
+            modifiers: Modifiers::default(),
+        })
+    };
+    press(
+        &mut app,
+        &mut host,
+        window,
+        &pointer(PointerAction::Moved, label),
+    );
+    // A release the chart ignores, which only the toast's hover sees.
+    let release = pointer(PointerAction::Released(Button::Secondary), button);
+    assert!(
+        press(&mut app, &mut host, window, &release),
+        "the button lights up"
+    );
+    assert!(
+        !press(&mut app, &mut host, window, &release),
+        "and nothing changes the second time"
     );
 }

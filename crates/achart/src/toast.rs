@@ -1,0 +1,300 @@
+//! The toast after an undo or a redo: a few words and the button that walks the other way, at
+//! the foot of the window where the user pressed the key (SETTINGS.md §6, §10).
+//!
+//! One shows at a time, for [`TOAST_FOR`] of the time the pointer isn't over it. A new toast
+//! takes the place of the one before, in whichever window.
+
+use achart_core::Timestamp;
+use achart_desktop::WindowKey;
+use achart_draw::input::{Button, PointerAction, PointerEvent};
+use achart_draw::theme::{ColorToken, FontToken, LengthToken, Theme, WeightToken};
+use achart_draw::{Command, Dash, Length, Paint, Point, Rect, Stroke};
+
+use crate::picker::draw::{Surface, contains, fill, text_width};
+
+/// How long a toast shows, in nanoseconds of the time the pointer isn't over it: six seconds.
+pub(crate) const TOAST_FOR: i64 = 6_000_000_000;
+
+/// A walk through the undo history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Walk {
+    Undo,
+    Redo,
+}
+
+impl Walk {
+    /// The walk that takes this one back.
+    pub(crate) fn back(self) -> Self {
+        match self {
+            Self::Undo => Self::Redo,
+            Self::Redo => Self::Undo,
+        }
+    }
+
+    /// The verb for this walk: "undo" or "redo".
+    pub(crate) fn verb(self) -> &'static str {
+        match self {
+            Self::Undo => "undo",
+            Self::Redo => "redo",
+        }
+    }
+
+    /// The label of the button that makes this walk.
+    fn button(self) -> &'static str {
+        match self {
+            Self::Undo => "Undo",
+            Self::Redo => "Redo",
+        }
+    }
+}
+
+/// The toast on show.
+#[derive(Debug)]
+struct Shown {
+    window: WindowKey,
+    label: String,
+    /// The walk its button makes, if it has one.
+    button: Option<Walk>,
+    /// How long it has shown with the pointer elsewhere, in nanoseconds.
+    elapsed: i64,
+    /// When the last step came, `None` until the first since it showed.
+    last_step: Option<Timestamp>,
+    /// Whether the pointer is over it, which stops its clock.
+    hovered: bool,
+    /// Whether the pointer is over its button.
+    on_button: bool,
+}
+
+/// What a pointer event did to the toast.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pointed {
+    /// It isn't a press of the primary button on the toast, so the chart gets it too.
+    Passed,
+    /// A press on the toast, outside its button, which the chart doesn't get.
+    Taken,
+    /// A press on the toast's button, which makes this walk.
+    Pressed(Walk),
+}
+
+/// The toast, if one shows.
+#[derive(Debug, Default)]
+pub(crate) struct Toasts {
+    shown: Option<Shown>,
+    /// Whether a toast came, went or changed since [`take_changed`](Self::take_changed).
+    changed: bool,
+}
+
+impl Toasts {
+    /// Shows in `window` that `walk` went through: "Undone" with a Redo button, or "Redone"
+    /// with an Undo button.
+    pub(crate) fn walked(&mut self, window: WindowKey, walk: Walk) {
+        let label = match walk {
+            Walk::Undo => "Undone",
+            Walk::Redo => "Redone",
+        };
+        self.show(window, label.into(), Some(walk.back()));
+    }
+
+    /// Shows in `window` that `walk` failed.
+    pub(crate) fn failed(&mut self, window: WindowKey, walk: Walk) {
+        self.show(window, format!("Couldn't {}", walk.verb()), None);
+    }
+
+    fn show(&mut self, window: WindowKey, label: String, button: Option<Walk>) {
+        self.shown = Some(Shown {
+            window,
+            label,
+            button,
+            elapsed: 0,
+            last_step: None,
+            hovered: false,
+            on_button: false,
+        });
+        self.changed = true;
+    }
+
+    /// Counts the time since the last step at `now` towards [`TOAST_FOR`], unless the pointer
+    /// is over the toast, and takes the toast down once it has shown that long.
+    pub(crate) fn step(&mut self, now: Timestamp) {
+        let Some(shown) = &mut self.shown else {
+            return;
+        };
+        if let Some(last) = shown.last_step
+            && !shown.hovered
+        {
+            shown.elapsed = shown.elapsed.saturating_add(now.0.saturating_sub(last.0));
+        }
+        shown.last_step = Some(now);
+        if shown.elapsed >= TOAST_FOR {
+            self.shown = None;
+            self.changed = true;
+        }
+    }
+
+    /// Whether a toast came, went or changed since the last call.
+    pub(crate) fn take_changed(&mut self) -> bool {
+        std::mem::take(&mut self.changed)
+    }
+
+    /// Takes the toast down if it shows in `window`, which closed.
+    pub(crate) fn close(&mut self, window: WindowKey) {
+        if self
+            .shown
+            .as_ref()
+            .is_some_and(|shown| shown.window == window)
+        {
+            self.shown = None;
+        }
+    }
+
+    /// Follows `event` in `window`, where the toast is drawn on `surface` `above`
+    /// pixels higher than the window's foot allows (see [`draw`](Self::draw)). A press of the
+    /// primary button on the toast is the toast's; every other event passes to the chart.
+    pub(crate) fn pointer(
+        &mut self,
+        window: WindowKey,
+        event: &PointerEvent,
+        surface: Surface<'_>,
+        above: f32,
+    ) -> Pointed {
+        let Some(shown) = self.shown.as_mut().filter(|shown| shown.window == window) else {
+            return Pointed::Passed;
+        };
+        let place = Place::new(shown, surface, above);
+        let left = event.action == PointerAction::Left;
+        let hovered = !left && contains(place.toast, event.point);
+        let on_button = !left
+            && place
+                .button
+                .is_some_and(|button| contains(button, event.point));
+        if (hovered, on_button) != (shown.hovered, shown.on_button) {
+            shown.hovered = hovered;
+            shown.on_button = on_button;
+            self.changed = true;
+        }
+        if !hovered || event.action != PointerAction::Pressed(Button::Primary) {
+            return Pointed::Passed;
+        }
+        match shown.button {
+            Some(walk) if on_button => Pointed::Pressed(walk),
+            _ => Pointed::Taken,
+        }
+    }
+
+    /// The toast of `window`, drawn on `surface`: its label and button on a raised
+    /// surface, centred `above` pixels higher than the window's foot allows, so it clears what
+    /// is drawn there. Empty if `window` has none.
+    pub(crate) fn draw(&self, window: WindowKey, surface: Surface<'_>, above: f32) -> Vec<Command> {
+        let Some(shown) = self.shown.as_ref().filter(|shown| shown.window == window) else {
+            return Vec::new();
+        };
+        let theme = surface.theme;
+        let place = Place::new(shown, surface, above);
+        let Rect {
+            x,
+            y,
+            width,
+            height,
+        } = place.toast;
+        let (right, bottom) = (x + width, y + height);
+        let corner = Point::new(x, y);
+        let text_y = baseline(bottom, place.padding, theme);
+        let button = shown.button.zip(place.button);
+        let mut commands = vec![fill(place.toast, ColorToken::Surface2)];
+        if let Some((_, rect)) = button
+            && shown.on_button
+        {
+            commands.push(fill(rect, ColorToken::Hover));
+        }
+        commands.push(Command::Polyline {
+            stroke: Stroke {
+                color: Paint::Token(ColorToken::Border),
+                width: Length::Token(LengthToken::ThinLineWidth),
+                dash: Dash::SOLID,
+            },
+            points: vec![
+                corner,
+                Point::new(right, y),
+                Point::new(right, bottom),
+                Point::new(x, bottom),
+                corner,
+            ],
+        });
+        let origin = Point::new(x + place.padding, text_y);
+        commands.push(text(&shown.label, origin, WeightToken::Text));
+        if let Some((walk, rect)) = button {
+            let origin = Point::new(rect.x + place.padding, text_y);
+            commands.push(text(walk.button(), origin, WeightToken::Strong));
+        }
+        commands
+    }
+}
+
+/// Where a toast and its button go in a window.
+struct Place {
+    toast: Rect,
+    button: Option<Rect>,
+    /// The space around the text.
+    padding: f32,
+}
+
+impl Place {
+    /// Where `shown` goes on `surface`, `above` pixels higher than the
+    /// window's foot allows.
+    fn new(shown: &Shown, surface: Surface<'_>, above: f32) -> Self {
+        let Surface { theme, size } = surface;
+        let padding = theme.length(LengthToken::MediumSpace);
+        let height = toast_height(theme);
+        let label = text_width(&shown.label, theme) + 2.0 * padding;
+        let button = shown
+            .button
+            .map_or(0.0, |walk| text_width(walk.button(), theme) + 2.0 * padding);
+        let width = label + button;
+        // Window sizes are far below where `f32` loses whole pixels.
+        #[expect(clippy::cast_precision_loss, reason = "window sizes fit in f32")]
+        let (window_width, window_height) = (size.width as f32, size.height as f32);
+        let x = (window_width - width) / 2.0;
+        let y = window_height - height - theme.length(LengthToken::LargeSpace) - above;
+        Self {
+            toast: Rect {
+                x,
+                y,
+                width,
+                height,
+            },
+            button: shown.button.map(|_| Rect {
+                x: x + label,
+                y,
+                width: button,
+                height,
+            }),
+            padding,
+        }
+    }
+}
+
+/// The height of a toast, and of a notice, in `theme`: a line of text and the space around it.
+pub(crate) fn toast_height(theme: &Theme) -> f32 {
+    theme.length(LengthToken::TextMd) + 2.0 * theme.length(LengthToken::MediumSpace)
+}
+
+/// The baseline of a line of text whose box ends at `bottom` with `padding` below it: about a
+/// quarter of a font size above the text's foot.
+fn baseline(bottom: f32, padding: f32, theme: &Theme) -> f32 {
+    bottom - padding - theme.length(LengthToken::TextMd) * 0.25
+}
+
+/// `content` at `origin` in the UI font at `weight`.
+fn text(content: &str, origin: Point, weight: WeightToken) -> Command {
+    Command::Text {
+        origin,
+        content: content.into(),
+        size: Length::Token(LengthToken::TextMd),
+        color: Paint::Token(ColorToken::Text),
+        font: FontToken::Ui.into(),
+        weight: weight.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests;
