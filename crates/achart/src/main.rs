@@ -11,9 +11,9 @@
 //! The data folder holds `preferences.toml`, the user's settings for the app and each plugin,
 //! `workspaces/default`, the one workspace until the app can open others (#20), and `plugins`,
 //! the plugins the user installed ([`installed`]). `achart --install <plugin.wasm>` shows the
-//! permission prompt for a plugin and installs it there if the user approves. Control+Shift+X
-//! opens the plugin manager ([`trust`]), and Control+Z and Control+Shift+Z undo and redo the
-//! workspace's edits. On macOS each of these holds Command in place of Control.
+//! permission prompt for a plugin and installs it there if the user approves. Ctrl+Shift+X
+//! opens the plugin manager ([`trust`]), and Ctrl+Z and Ctrl+Shift+Z undo and redo the
+//! workspace's edits. On macOS each of these holds Command in place of Ctrl.
 
 use std::env;
 use std::error::Error;

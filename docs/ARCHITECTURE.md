@@ -167,17 +167,15 @@ can be clicked. If the user approves,
 the plugin is installed and, unless a plugin with its id already runs, loaded at once. Dropping a
 `.wasm` file on a window would do the same, but the engine doesn't pass dropped files on yet.
 
-The `plugins` command, bound to Control+Shift+X, opens the engine's `PluginManager`. The app's
-commands go into the engine's `Keymap` with the plugins' commands, so the user can rebind the
-key in `preferences.toml`. On macOS every app command's chord holds Command where it says
-Control here, as macOS apps' shortcuts do; the engine's keymap has no modifier that means
-either, so `app::commands` picks one when it is built. A macOS user's `[keys]` lines for
-`control+o` or `control+shift+x` still bind or free those chords, but the defaults are on
-Command now, so a line that freed Control+O leaves Command+O opening the picker. Before the
-launch nobody has a setup to keep, so that loss is fine. From the manager the user reviews a
-plugin's permissions in the prompt or removes the plugin. The host can't unload a plugin or
-change a loaded plugin's grants, so a removal, a review or an upgrade of a running plugin takes
-effect at the next start, and the app says so.
+The `plugins` command, bound to Ctrl+Shift+X (⇧⌘X on macOS), opens the engine's `PluginManager`. The
+app's commands go into the engine's `Keymap` with the plugins' commands, so the user can rebind the
+key in `preferences.toml`. Every app command's chord holds the engine's primary modifier, `primary`
+in `preferences.toml` (engine #474): Command on macOS, as its apps' shortcuts do, and Control
+elsewhere. A `[keys]` line for `primary+o` binds or frees the same keys on every platform; one for
+`control+o` names Control on macOS too. From the manager the user reviews a plugin's permissions in
+the prompt or removes the plugin. The host can't unload a plugin or change a loaded plugin's grants,
+so a removal, a review or an upgrade of a running plugin takes effect at the next start, and the app
+says so.
 
 The trust mark the user picks at setup (VISION §3) isn't drawn yet: the engine's screens have no
 place for it (#31).
@@ -338,9 +336,9 @@ what a release build does there and "Candles slow" isn't a false alarm while dev
 
 ## 12. The source picker
 
-The `open` command, bound to Control+O (Command+O on macOS), opens the source picker in the
-window with the keyboard, on the chart that has its focus (#1, engine ADR 0067). Control+O opens
-a file in nearly every app, and here it opens what a source can load. The user can rebind it in
+The `open` command, bound to Ctrl+O (⌘O on macOS), opens the source picker in the window with
+the keyboard, on the chart that has its focus (#1, engine ADR 0067). That chord opens a file in
+nearly every app, and here it opens what a source can load. The user can rebind it in
 `preferences.toml`, as any command.
 
 **Sources.** The picker has a tab for each loaded plugin that provides `source.catalog` in a
@@ -414,9 +412,9 @@ Run the script again after the mark changes, and commit the new files.
 
 ## 14. Undo and redo
 
-The `undo` command, bound to Control+Z, takes back the workspace's last step, and `redo`, bound
-to Control+Shift+Z, makes the last step taken back again (SETTINGS.md §6); on macOS both hold
-Command, and the user can rebind them as any command. There is one history per workspace, the
+The `undo` command, bound to Ctrl+Z (⌘Z on macOS), takes back the workspace's last step, and
+`redo`, bound to Ctrl+Shift+Z (⇧⌘Z), makes the last step taken back again (SETTINGS.md §6). Both
+chords are `primary+z` and `primary+shift+z`, and the user can rebind them as any command. There is one history per workspace, the
 graph's (engine ADR 0045), and it is saved with the workspace, so an undo after a restart takes
 back the last step before it.
 

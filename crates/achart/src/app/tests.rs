@@ -6,7 +6,7 @@ use achart_chart::{Problem, SeriesProblem};
 use achart_core::{HostEdit, NodeId, SeriesId, Timestamp};
 use achart_desktop::{
     Appearance, CommandRef, Host, Keymap, ModeSetting, MultiWindowApp, NewChart, Owner,
-    PhysicalSize, ThemeFiles, WORKSPACE_FILE, WindowKey, Windows,
+    PhysicalSize, Platform, ThemeFiles, WORKSPACE_FILE, WindowKey, Windows, chord_label,
 };
 use achart_draw::Command;
 use achart_draw::Point;
@@ -15,7 +15,7 @@ use achart_draw::input::{
 };
 use achart_draw::theme::{LengthToken, Mode, Theme};
 
-use super::{AChart, AUTOSAVE_EVERY, Failures, OPEN, PLUGINS, PRIMARY, REDO, Saver};
+use super::{AChart, AUTOSAVE_EVERY, Failures, OPEN, PLUGINS, REDO, Saver};
 use crate::notice::Notices;
 use crate::test_support::{CATALOG_ID, bars, catalog_wasm, feed_wasm};
 use crate::test_support::{empty_folder, host_with_sample};
@@ -302,6 +302,34 @@ fn delivering_after_input_doesnt_count_as_a_successful_step() {
     failures.delivered();
     failures.stepping();
     assert_eq!(failures.failed("a".into()), None, "no step succeeded");
+}
+
+#[test]
+fn every_app_chord_holds_the_primary_modifier_alone() {
+    let commands = super::commands();
+    assert_eq!(
+        commands.keybindings.len(),
+        commands.commands.len(),
+        "all bound"
+    );
+    for binding in &commands.keybindings {
+        let chord = &binding.chord;
+        assert!(chord.primary, "{}", binding.command);
+        assert!(
+            !(chord.modifiers.control || chord.modifiers.meta || chord.modifiers.alt),
+            "{}",
+            binding.command
+        );
+    }
+    let label = |platform| {
+        let redo = commands
+            .keybindings
+            .iter()
+            .find(|binding| binding.command == REDO);
+        chord_label(&redo.unwrap().chord, platform)
+    };
+    assert_eq!(label(Platform::MacOs), "\u{21e7}\u{2318}Z");
+    assert_eq!(label(Platform::Windows), "Ctrl+Shift+Z");
 }
 
 /// The modifier the app's commands hold: Command on macOS, Control elsewhere.
@@ -689,9 +717,7 @@ fn the_undo_keys_can_be_bound_to_other_chords() {
     let folder = empty_folder("undo-rebind");
     let (mut app, mut host) = app(&folder);
     let path = folder.join("preferences.toml");
-    let keys = format!(
-        "version = 1\n[keys]\n\"{PRIMARY}+y\" = \"app/redo\"\n\"{PRIMARY}+shift+z\" = \"\"\n"
-    );
+    let keys = "version = 1\n[keys]\n\"primary+y\" = \"app/redo\"\n\"primary+shift+z\" = \"\"\n";
     fs::write(&path, keys).unwrap();
     app.preferences = achart_desktop::Preferences::open(&path).unwrap();
     app.rebuild_keymap(&host);

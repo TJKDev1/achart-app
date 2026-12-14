@@ -107,25 +107,17 @@ pub(crate) const UNDO: &str = "undo";
 /// The app's command that makes the last edit taken back again.
 pub(crate) const REDO: &str = "redo";
 
-/// The modifier every app command's chord holds: Command on macOS, as its apps' shortcuts do,
-/// and Control elsewhere.
-pub(crate) const PRIMARY: &str = if cfg!(target_os = "macos") {
-    "meta"
-} else {
-    "control"
-};
-
 /// The app's commands, each with the chord it comes bound to, which the user can change in
-/// `preferences.toml`. Each chord is [`PRIMARY`] and the rest written after it.
+/// `preferences.toml`. Each chord holds the primary modifier: Command on macOS, as its apps'
+/// shortcuts do, and Control elsewhere.
 pub(crate) fn commands() -> Commands {
-    // Control+Shift+X opens the extensions in other editors and browsers, and Control+O opens
-    // a file, Control+Z undoes and Control+Shift+Z redoes in nearly every app; on macOS, with
-    // Command.
+    // Primary+Shift+X opens the extensions in other editors and browsers, and Primary+O opens a
+    // file, Primary+Z undoes and Primary+Shift+Z redoes in nearly every app.
     let bound = [
-        (PLUGINS, "Plugins", "shift+x"),
-        (OPEN, "Open", "o"),
-        (UNDO, "Undo", "z"),
-        (REDO, "Redo", "shift+z"),
+        (PLUGINS, "Plugins", "primary+shift+x"),
+        (OPEN, "Open", "primary+o"),
+        (UNDO, "Undo", "primary+z"),
+        (REDO, "Redo", "primary+shift+z"),
     ];
     Commands {
         commands: bound
@@ -139,7 +131,7 @@ pub(crate) fn commands() -> Commands {
             .iter()
             .filter_map(|&(id, _, chord)| {
                 Some(Keybinding {
-                    chord: chord_from_text(&format!("{PRIMARY}+{chord}"))?,
+                    chord: chord_from_text(chord)?,
                     command: id.into(),
                 })
             })
