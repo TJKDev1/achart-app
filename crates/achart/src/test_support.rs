@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process;
+use std::sync::Once;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, SystemTime};
 
 use achart_chart::ChartView;
 use achart_core::{Settings, Timestamp, Walked};
@@ -17,19 +19,50 @@ use achart_host::read_settings_schema;
 use crate::charts::Bars;
 use crate::workspace::stores_before_open;
 
+/// How old a test's folder must be before a later run deletes it. A test run, mutation runs
+/// included, finishes well within it, so no running test loses its folder.
+const LEFT_OVER_AFTER: Duration = Duration::from_hours(1);
+
 /// A new empty folder for a test, under the system's temporary folder. The name holds the
 /// process id and a counter, so tests running side by side, in this process or another, never
 /// share one.
+///
+/// Tests don't delete their folders, so the first call in each process deletes the ones
+/// [`LEFT_OVER_AFTER`] old: without that, every run and every mutant leaves its folders behind,
+/// and a mutation run fills the disk.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a folder's age is wall-clock time; nothing a test checks depends on it"
+)]
 pub(crate) fn empty_folder(test: &str) -> PathBuf {
     static NEXT: AtomicU32 = AtomicU32::new(0);
+    static SWEPT: Once = Once::new();
+    let root = std::env::temp_dir().join("achart-tests");
+    SWEPT.call_once(|| delete_left_over(&root, SystemTime::now()));
     let number = NEXT.fetch_add(1, Ordering::Relaxed);
-    let folder = std::env::temp_dir()
-        .join("achart-tests")
-        .join(format!("{}-{number}-{test}", process::id()));
+    let folder = root.join(format!("{}-{number}-{test}", process::id()));
     // Left over from an earlier run whose process had the same id.
     let _missing = fs::remove_dir_all(&folder);
     fs::create_dir_all(&folder).unwrap();
     folder
+}
+
+/// Deletes each test folder under `root` last changed [`LEFT_OVER_AFTER`] or more before `now`.
+/// A folder another process is deleting at the same time may already be gone, which is fine.
+fn delete_left_over(root: &Path, now: SystemTime) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let changed = entry.metadata().and_then(|metadata| metadata.modified());
+        let old = changed.is_ok_and(|changed| {
+            now.duration_since(changed)
+                .is_ok_and(|age| age >= LEFT_OVER_AFTER)
+        });
+        if old {
+            let _gone = fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 /// The sample source's wasm build.
@@ -384,4 +417,21 @@ pub(crate) fn catalog_store(count: &str) -> Vec<u8> {
         bytes.extend(text.as_bytes());
     }
     bytes
+}
+
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a folder's age is wall-clock time, compared with the same clock"
+)]
+fn only_old_test_folders_are_deleted() {
+    let root = empty_folder("left-over");
+    let folder = root.join("1-0-a-test");
+    fs::create_dir_all(folder.join("inside")).unwrap();
+    let now = SystemTime::now();
+    delete_left_over(&root, now);
+    assert!(folder.is_dir(), "a folder from now is kept");
+    delete_left_over(&root, now + LEFT_OVER_AFTER + Duration::from_mins(1));
+    assert!(!folder.exists(), "a folder past the limit is deleted");
+    fs::remove_dir_all(&root).unwrap();
 }
