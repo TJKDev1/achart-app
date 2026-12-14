@@ -6,7 +6,9 @@ use achart_core::{AppEdit, ChartId, ChartState, Graph, Repaired, SavedEdit, Time
 use achart_desktop::{Preferences, SavedWindow, WORKSPACE_FILE};
 use achart_view::{ChartLayout, Viewport};
 
-use super::{dropped_message, lays_out, new_chart, open, sample_node, set_aside, show_unshown};
+use super::{
+    dropped_message, end_repair, lays_out, new_chart, open, sample_node, set_aside, show_unshown,
+};
 use crate::bundled::SAMPLE_SOURCE;
 use crate::test_support::{empty_folder, empty_host, host_with_sample};
 
@@ -297,4 +299,20 @@ fn dropped_steps_are_reported_with_their_count() {
         message(2, 3),
         Some(format!("dropped 5 saved undo steps {end}"))
     );
+}
+
+#[test]
+fn a_graph_edited_before_the_open_still_starts_without_a_repair() {
+    let folder = empty_folder("edited-first");
+    let mut host = host_with_sample(&folder);
+    assert!(host.graph_mut().add_window(WindowId(1)));
+    let started = open(&mut host, &preferences(&folder), &folder).unwrap();
+    assert_eq!(
+        sample_node(&host),
+        Some(started.source),
+        "the sample was added"
+    );
+    let repaired = end_repair(&mut host, &started.relaid);
+    assert_eq!(repaired, Repaired::default(), "no repair was open");
+    assert!(host.graph().can_undo(), "the add is an ordinary step");
 }

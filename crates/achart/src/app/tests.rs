@@ -19,7 +19,7 @@ use super::{AChart, AUTOSAVE_EVERY, Failures, OPEN, PLUGINS, PRIMARY, REDO, Save
 use crate::notice::Notices;
 use crate::test_support::{CATALOG_ID, bars, catalog_wasm, feed_wasm};
 use crate::test_support::{empty_folder, host_with_sample};
-use crate::toast::{Toasts, toast_height};
+use crate::toast::{Toasts, Walk, toast_height};
 use crate::trust::{Shown, Trust};
 use crate::{bundled, charts, installed, workspace};
 
@@ -951,8 +951,104 @@ fn a_toast_going_draws_again() {
     press(&mut app, &mut host, window, &primary_key("z", false));
     app.delivered(&mut host).unwrap();
     assert!(!app.delivered(&mut host).unwrap(), "nothing changed");
-    app.toasts.step(minutes(0));
-    app.toasts.step(minutes(1));
+    let revision = host.graph().revision();
+    app.toasts.step(minutes(0), revision);
+    app.toasts.step(minutes(1), revision);
     assert!(app.delivered(&mut host).unwrap(), "the toast went");
     assert!(!draws_text(&mut app, &mut host, window, "Undone"));
+}
+
+#[test]
+fn an_edit_after_an_undo_takes_its_toast_and_button_away() {
+    let folder = empty_folder("toast-stale");
+    let (mut app, mut host) = app(&folder);
+    app.rebuild_keymap(&host);
+    let window = app.windows.keys()[0];
+    let chart = app.windows.window(window).unwrap().focus().unwrap();
+    app.windows
+        .set_symbol(&mut host, window, chart, "BTC")
+        .unwrap();
+    press(&mut app, &mut host, window, &primary_key("z", false));
+    let commands = app
+        .draw(&mut host, window, PhysicalSize::new(800, 600))
+        .unwrap();
+    let Some(redo) = commands.iter().find_map(|command| {
+        let Command::Text {
+            content, origin, ..
+        } = command
+        else {
+            return None;
+        };
+        (content == "Redo").then_some(Point::new(origin.x + 1.0, origin.y - 2.0))
+    }) else {
+        panic!("the toast draws Redo");
+    };
+    app.windows
+        .set_symbol(&mut host, window, chart, "ETH")
+        .unwrap();
+    let click = Input::Pointer(PointerEvent {
+        action: PointerAction::Pressed(Button::Primary),
+        point: redo,
+        modifiers: Modifiers::default(),
+    });
+    press(&mut app, &mut host, window, &click);
+    assert_eq!(first_symbol(&app, &host, window), "ETH", "nothing redone");
+    assert!(
+        !draws_text(&mut app, &mut host, window, "Undone"),
+        "the toast went"
+    );
+}
+
+#[test]
+fn a_walked_back_last_window_keeps_its_notice() {
+    let folder = empty_folder("undo-last-notice");
+    let mut host = host_with_sample(&folder);
+    let preferences = achart_desktop::Preferences::empty(folder.join("preferences.toml"));
+    let started = workspace::open(&mut host, &preferences, &folder).unwrap();
+    workspace::end_repair(&mut host, &started.relaid);
+    let mut windows = Windows::new(host.bus());
+    let bars = bars();
+    charts::open_window(&mut host, &mut windows, &bars, started.source).unwrap();
+    let (mut app, _) = app(&empty_folder("undo-last-notice-app"));
+    app.windows = windows;
+    app.rebuild_keymap(&host);
+    let window = app.windows.keys()[0];
+    let failed = SeriesProblem {
+        series: SeriesId(99),
+        kind: Problem::Draw("failed".into()),
+    };
+    app.notices.add(host.graph(), window, &[failed]);
+    press(&mut app, &mut host, window, &primary_key("z", false));
+    assert!(app.notices.shows(window), "the window never really went");
+}
+
+#[test]
+fn an_undo_that_takes_the_pickers_chart_closes_the_picker() {
+    let folder = empty_folder("undo-picker-chart");
+    let (mut app, mut host) = app_with_catalog(&folder);
+    let window = app.windows.keys()[0];
+    let first = app.windows.window(window).unwrap().focus().unwrap();
+    let beside = achart_view::Beside {
+        next_to: first,
+        direction: achart_view::Direction::LeftToRight,
+        place: achart_view::Place::After,
+    };
+    let new = NewChart {
+        view: ChartView::new(),
+        chart: workspace::new_chart(),
+        symbol: String::new(),
+        timeframe: String::new(),
+    };
+    let split = app.windows.split(&mut host, window, beside, new).unwrap();
+    app.picker = Some(crate::picker::Picker::open(
+        &mut host,
+        &app.preferences,
+        window,
+        split,
+        None,
+    ));
+    // The picker takes its window's keys, so the walk comes as the toast's button would.
+    assert!(app.walk(&mut host, window, Walk::Undo));
+    assert_eq!(app.windows.keys(), [window], "the window stays");
+    assert!(app.picker.is_none(), "its chart went");
 }

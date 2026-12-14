@@ -17,6 +17,7 @@ use crate::bundled::series_title;
 use crate::picker::NOTICE_FOR;
 use crate::picker::draw::CHAR_WIDTH;
 use crate::report;
+use crate::toast::toast_height;
 
 /// A notice a window shows.
 #[derive(Debug)]
@@ -135,7 +136,7 @@ impl Notices {
         // Labels are a few words, far below where `f32` loses whole numbers.
         #[expect(clippy::cast_precision_loss, reason = "a label of a few words")]
         let text_width = label.chars().count() as f32 * font * CHAR_WIDTH;
-        let (width, height) = (text_width + 2.0 * padding, font + 2.0 * padding);
+        let (width, height) = (text_width + 2.0 * padding, toast_height(theme));
         // Window sizes are far below where `f32` loses whole pixels.
         #[expect(clippy::cast_precision_loss, reason = "window sizes fit in f32")]
         let (window_width, window_height) = (size.width as f32, size.height as f32);

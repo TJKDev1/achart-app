@@ -205,11 +205,12 @@ impl AChart {
     /// before its first window opened outside the history, is walked back at once, so the app
     /// never loses its last window to an undo. It counts as nothing to walk.
     fn walk(&mut self, host: &mut Host, window: WindowKey, walk: Walk) -> bool {
+        let before = self.windows.keys();
         let walked = match walk_once(host, walk) {
             Ok(walked) => walked,
             Err(error) => {
                 report(&format!("couldn't {}: {error}", walk.verb()));
-                self.toasts.failed(window, walk);
+                self.toasts.failed(window, walk, host.graph().revision());
                 return true;
             }
         };
@@ -223,37 +224,42 @@ impl AChart {
                 Ok(_) => report("couldn't open the last window again: no step to walk back"),
                 Err(error) => report(&format!("couldn't open the last window again: {error}")),
             }
+            self.forget_gone(host, &before);
             return true;
         }
+        self.forget_gone(host, &before);
         let shown_in = if self.windows.window(window).is_some() {
             Some(window)
         } else {
             self.trust_window()
         };
         if let Some(shown_in) = shown_in {
-            self.toasts.walked(shown_in, walk);
+            self.toasts.walked(shown_in, walk, host.graph().revision());
         }
         true
     }
 
-    /// Lays the windows out again after an undo or a redo that walked `app_edits`, and forgets
-    /// what the windows it closed showed: their notices, their toast and the picker.
-    fn lay_out(&mut self, host: &mut Host, app_edits: &[Vec<u8>]) {
-        let before = self.windows.keys();
+    /// Lays the windows out again after an undo or a redo that walked `app_edits`.
+    fn lay_out(&mut self, host: &Host, app_edits: &[Vec<u8>]) {
         let _later_versions = self
             .windows
             .walked(host.graph(), app_edits, |_, _, _| ChartView::new());
+    }
+
+    /// Forgets what each window of `before` that is no longer open showed: its notice and its
+    /// toast. Closes the picker if its window went or its chart did.
+    fn forget_gone(&mut self, host: &mut Host, before: &[WindowKey]) {
         let after = self.windows.keys();
-        for gone in before.into_iter().filter(|key| !after.contains(key)) {
-            if self
-                .picker
-                .as_ref()
-                .is_some_and(|picker| picker.window == gone)
-            {
-                self.close_picker(host);
-            }
+        for &gone in before.iter().filter(|key| !after.contains(key)) {
             self.notices.close(gone);
             self.toasts.close(gone);
+        }
+        let picker_gone = self.picker.as_ref().is_some_and(|picker| {
+            let shown = self.windows.shown_charts(picker.window);
+            !shown.contains(&picker.chart) || host.graph().chart(picker.chart).is_none()
+        });
+        if picker_gone {
+            self.close_picker(host);
         }
     }
 
@@ -341,7 +347,7 @@ impl MultiWindowApp for AChart {
             picker.step(host, &self.preferences, now);
         }
         self.notices.step(now, host.graph(), host.series());
-        self.toasts.step(now);
+        self.toasts.step(now, host.graph().revision());
         match self.saver.autosave(host, &self.windows, now) {
             // The work is saved, so the next close saves again rather than quit without it.
             Ok(true) => self.close_save_failed = false,
@@ -397,6 +403,8 @@ impl MultiWindowApp for AChart {
             }
             return Ok(true);
         }
+        // A toast whose step an edit has since followed walks nothing.
+        self.toasts.follow(host.graph().revision());
         if let Input::Pointer(event) = input {
             let above = self.toast_above(window);
             let surface = Surface {

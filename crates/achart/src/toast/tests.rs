@@ -8,6 +8,8 @@ use super::{Pointed, TOAST_FOR, Toasts, Walk};
 use crate::picker::draw::Surface;
 
 const WINDOW: WindowKey = WindowKey(3);
+/// The graph's revision after each walk the tests show.
+const REVISION: u64 = 7;
 
 fn theme() -> Theme {
     Theme::new(Mode::Dark)
@@ -67,15 +69,15 @@ fn a_toast_shows_for_six_seconds() {
 #[test]
 fn an_undo_shows_undone_with_redo_and_a_redo_the_reverse() {
     let mut toasts = Toasts::default();
-    toasts.walked(WINDOW, Walk::Undo);
+    toasts.walked(WINDOW, Walk::Undo, REVISION);
     assert_eq!(labels(&toasts, WINDOW), ["Undone", "Redo"]);
     assert!(
         labels(&toasts, WindowKey(4)).is_empty(),
         "in its window only"
     );
-    toasts.walked(WINDOW, Walk::Redo);
+    toasts.walked(WINDOW, Walk::Redo, REVISION);
     assert_eq!(labels(&toasts, WINDOW), ["Redone", "Undo"], "one at a time");
-    toasts.failed(WINDOW, Walk::Undo);
+    toasts.failed(WINDOW, Walk::Undo, REVISION);
     assert_eq!(labels(&toasts, WINDOW), ["Couldn't undo"], "with no button");
     assert!(toasts.take_changed());
     assert!(!toasts.take_changed(), "until the next change");
@@ -85,9 +87,9 @@ fn an_undo_shows_undone_with_redo_and_a_redo_the_reverse() {
 fn every_label_is_a_few_words() {
     let mut toasts = Toasts::default();
     for walk in [Walk::Undo, Walk::Redo] {
-        toasts.walked(WINDOW, walk);
+        toasts.walked(WINDOW, walk, REVISION);
         let mut all = labels(&toasts, WINDOW);
-        toasts.failed(WINDOW, walk);
+        toasts.failed(WINDOW, walk, REVISION);
         all.extend(labels(&toasts, WINDOW));
         for label in all {
             assert!(label.split(' ').count() <= 3, "{label}");
@@ -98,22 +100,22 @@ fn every_label_is_a_few_words() {
 #[test]
 fn a_toast_goes_after_six_seconds_not_counting_the_hover() {
     let mut toasts = Toasts::default();
-    toasts.walked(WINDOW, Walk::Undo);
-    toasts.step(seconds(10));
-    toasts.step(seconds(13));
+    toasts.walked(WINDOW, Walk::Undo, REVISION);
+    toasts.step(seconds(10), REVISION);
+    toasts.step(seconds(13), REVISION);
     let (_, label) = texts(&toasts, WINDOW)[0];
     assert_eq!(
         pointer(&mut toasts, PointerAction::Moved, label),
         Pointed::Passed,
         "a move reaches the chart too"
     );
-    toasts.step(seconds(30));
+    toasts.step(seconds(30), REVISION);
     assert!(!labels(&toasts, WINDOW).is_empty(), "paused while hovered");
     pointer(&mut toasts, PointerAction::Left, label);
-    toasts.step(seconds(32));
+    toasts.step(seconds(32), REVISION);
     assert!(!labels(&toasts, WINDOW).is_empty(), "five seconds shown");
     toasts.take_changed();
-    toasts.step(seconds(33));
+    toasts.step(seconds(33), REVISION);
     assert!(labels(&toasts, WINDOW).is_empty(), "six seconds shown");
     assert!(toasts.take_changed(), "the window draws again");
 }
@@ -121,7 +123,7 @@ fn a_toast_goes_after_six_seconds_not_counting_the_hover() {
 #[test]
 fn a_press_on_the_button_walks_and_one_beside_it_is_kept() {
     let mut toasts = Toasts::default();
-    toasts.walked(WINDOW, Walk::Undo);
+    toasts.walked(WINDOW, Walk::Undo, REVISION);
     let drawn = texts(&toasts, WINDOW);
     let (_, label) = drawn[0];
     let (_, button) = drawn[1];
@@ -137,7 +139,7 @@ fn a_press_on_the_button_walks_and_one_beside_it_is_kept() {
         Pointed::Passed,
         "away from the toast"
     );
-    toasts.failed(WINDOW, Walk::Undo);
+    toasts.failed(WINDOW, Walk::Undo, REVISION);
     let (_, label) = texts(&toasts, WINDOW)[0];
     assert_eq!(
         pointer(&mut toasts, press, on(label)),
@@ -150,7 +152,7 @@ fn a_press_on_the_button_walks_and_one_beside_it_is_kept() {
 fn the_hovered_button_is_filled_and_a_closed_window_drops_its_toast() {
     let theme = theme();
     let mut toasts = Toasts::default();
-    toasts.walked(WINDOW, Walk::Undo);
+    toasts.walked(WINDOW, Walk::Undo, REVISION);
     let fills = |toasts: &Toasts| {
         toasts
             .draw(WINDOW, surface(&theme), 0.0)
@@ -176,7 +178,7 @@ fn the_hovered_button_is_filled_and_a_closed_window_drops_its_toast() {
 fn a_toast_sits_above_the_windows_foot_and_clears_what_is_below() {
     let theme = theme();
     let mut toasts = Toasts::default();
-    toasts.walked(WINDOW, Walk::Undo);
+    toasts.walked(WINDOW, Walk::Undo, REVISION);
     let top = |above: f32| {
         toasts
             .draw(WINDOW, surface(&theme), above)
@@ -197,7 +199,7 @@ fn a_toast_sits_above_the_windows_foot_and_clears_what_is_below() {
 fn the_toast_sits_centred_around_its_label_and_button() {
     let theme = theme();
     let mut toasts = Toasts::default();
-    toasts.walked(WINDOW, Walk::Undo);
+    toasts.walked(WINDOW, Walk::Undo, REVISION);
     let commands = toasts.draw(WINDOW, surface(&theme), 0.0);
     let [
         Command::FillRects { rects, .. },
@@ -258,7 +260,7 @@ fn the_toast_sits_centred_around_its_label_and_button() {
 fn the_border_goes_round_the_toast() {
     let theme = theme();
     let mut toasts = Toasts::default();
-    toasts.walked(WINDOW, Walk::Redo);
+    toasts.walked(WINDOW, Walk::Redo, REVISION);
     let commands = toasts.draw(WINDOW, surface(&theme), 0.0);
     let [
         Command::FillRects { rects, .. },
@@ -286,4 +288,22 @@ fn corners_of(rect: Rect) -> Vec<(f32, f32)> {
         (rect.x, bottom),
         (rect.x, rect.y),
     ]
+}
+
+#[test]
+fn an_edit_after_the_walk_takes_the_toast_down() {
+    let mut toasts = Toasts::default();
+    toasts.walked(WINDOW, Walk::Undo, REVISION);
+    toasts.follow(REVISION);
+    assert!(
+        !labels(&toasts, WINDOW).is_empty(),
+        "nothing since the walk"
+    );
+    toasts.take_changed();
+    toasts.follow(REVISION + 1);
+    assert!(labels(&toasts, WINDOW).is_empty(), "an edit followed it");
+    assert!(toasts.take_changed(), "the window draws again");
+    toasts.failed(WINDOW, Walk::Redo, REVISION);
+    toasts.step(seconds(1), REVISION + 1);
+    assert!(labels(&toasts, WINDOW).is_empty(), "a step sees it too");
 }

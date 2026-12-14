@@ -2,7 +2,8 @@
 //! the foot of the window where the user pressed the key (SETTINGS.md §6, §10).
 //!
 //! One shows at a time, for [`TOAST_FOR`] of the time the pointer isn't over it. A new toast
-//! takes the place of the one before, in whichever window.
+//! takes the place of the one before, in whichever window. It goes as soon as the graph's
+//! revision moves on from the walk's, so its button never walks back an edit made after it.
 
 use achart_core::Timestamp;
 use achart_desktop::WindowKey;
@@ -63,6 +64,8 @@ struct Shown {
     hovered: bool,
     /// Whether the pointer is over its button.
     on_button: bool,
+    /// The graph's revision after the walk it shows.
+    revision: u64,
 }
 
 /// What a pointer event did to the toast.
@@ -85,22 +88,22 @@ pub(crate) struct Toasts {
 }
 
 impl Toasts {
-    /// Shows in `window` that `walk` went through: "Undone" with a Redo button, or "Redone"
-    /// with an Undo button.
-    pub(crate) fn walked(&mut self, window: WindowKey, walk: Walk) {
+    /// Shows in `window` that `walk` went through, leaving the graph at `revision`: "Undone"
+    /// with a Redo button, or "Redone" with an Undo button.
+    pub(crate) fn walked(&mut self, window: WindowKey, walk: Walk, revision: u64) {
         let label = match walk {
             Walk::Undo => "Undone",
             Walk::Redo => "Redone",
         };
-        self.show(window, label.into(), Some(walk.back()));
+        self.show(window, label.into(), Some(walk.back()), revision);
     }
 
-    /// Shows in `window` that `walk` failed.
-    pub(crate) fn failed(&mut self, window: WindowKey, walk: Walk) {
-        self.show(window, format!("Couldn't {}", walk.verb()), None);
+    /// Shows in `window` that `walk` failed, with the graph at `revision`.
+    pub(crate) fn failed(&mut self, window: WindowKey, walk: Walk, revision: u64) {
+        self.show(window, format!("Couldn't {}", walk.verb()), None, revision);
     }
 
-    fn show(&mut self, window: WindowKey, label: String, button: Option<Walk>) {
+    fn show(&mut self, window: WindowKey, label: String, button: Option<Walk>, revision: u64) {
         self.shown = Some(Shown {
             window,
             label,
@@ -109,13 +112,28 @@ impl Toasts {
             last_step: None,
             hovered: false,
             on_button: false,
+            revision,
         });
         self.changed = true;
     }
 
+    /// Takes the toast down if the graph's revision moved on to `revision` since its walk.
+    pub(crate) fn follow(&mut self, revision: u64) {
+        if self
+            .shown
+            .as_ref()
+            .is_some_and(|shown| shown.revision != revision)
+        {
+            self.shown = None;
+            self.changed = true;
+        }
+    }
+
     /// Counts the time since the last step at `now` towards [`TOAST_FOR`], unless the pointer
-    /// is over the toast, and takes the toast down once it has shown that long.
-    pub(crate) fn step(&mut self, now: Timestamp) {
+    /// is over the toast, and takes the toast down once it has shown that long, or once the
+    /// graph's revision moved on to `revision` ([`follow`](Self::follow)).
+    pub(crate) fn step(&mut self, now: Timestamp, revision: u64) {
+        self.follow(revision);
         let Some(shown) = &mut self.shown else {
             return;
         };
@@ -147,8 +165,8 @@ impl Toasts {
         }
     }
 
-    /// Follows `event` in `window`, where the toast is drawn on `surface` `above`
-    /// pixels higher than the window's foot allows (see [`draw`](Self::draw)). A press of the
+    /// Follows `event` in `window`, where the toast is drawn on `surface`, raised by `above`
+    /// pixels (see [`draw`](Self::draw)). A press of the
     /// primary button on the toast is the toast's; every other event passes to the chart.
     pub(crate) fn pointer(
         &mut self,
@@ -181,9 +199,9 @@ impl Toasts {
         }
     }
 
-    /// The toast of `window`, drawn on `surface`: its label and button on a raised
-    /// surface, centred `above` pixels higher than the window's foot allows, so it clears what
-    /// is drawn there. Empty if `window` has none.
+    /// The toast of `window`, drawn on `surface`, raised by `above` pixels: its label and button
+    /// on a raised surface, centred above the window's foot and higher by `above`, so it clears
+    /// what is drawn there. Empty if `window` has none.
     pub(crate) fn draw(&self, window: WindowKey, surface: Surface<'_>, above: f32) -> Vec<Command> {
         let Some(shown) = self.shown.as_ref().filter(|shown| shown.window == window) else {
             return Vec::new();

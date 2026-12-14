@@ -53,12 +53,12 @@ pub(crate) struct SetAside {
 /// plugins' stores in the folder stay where they are.
 ///
 /// It leaves a repair open on the graph, with the sample source in it if it added one, for the
-/// rest of the start's fixes. [`end_repair`] ends it.
+/// rest of the start's fixes. [`end_repair`] ends it. A graph edited before the open refuses a
+/// repair; that is reported, and the fixes go in the undo history.
 ///
 /// # Errors
 ///
-/// If a damaged `workspace.json` can't be moved aside, the graph refuses the repair, or the
-/// sample source can't be added.
+/// If a damaged `workspace.json` can't be moved aside, or the sample source can't be added.
 pub(crate) fn open(
     host: &mut Host,
     preferences: &Preferences,
@@ -82,8 +82,13 @@ pub(crate) fn open(
             Err(error) => set_aside_to = Some(set_aside_damaged(&file, error)?),
         }
     }
-    // Before any edit, which would close the graph to repairs.
-    host.graph_mut().begin_repair()?;
+    // Before any edit, which would close the graph to repairs. If the graph refuses one, its
+    // fixes go in the history instead, where an undo can take them back, but the app starts.
+    if let Err(error) = host.graph_mut().begin_repair() {
+        report(&format!(
+            "the start's fixes go in the undo history, since the graph can't repair: {error}"
+        ));
+    }
     let saved_source = sample_node(host);
     let as_saved = file.is_file() && saved_source.is_some() && relaid.is_empty();
     let source = match saved_source {
@@ -101,7 +106,7 @@ pub(crate) fn open(
 
 /// Ends the repair [`open`] started, dropping the saved steps that no longer apply: those the
 /// graph finds clash with the repair, and those that lay out a window of `relaid`, whose layout
-/// the repair changed. Reports how many steps it dropped.
+/// the repair changed. Reports how many steps it dropped. With no repair open it does nothing.
 pub(crate) fn end_repair(host: &mut Host, relaid: &BTreeSet<u64>) -> Repaired {
     let repaired = host
         .graph_mut()
@@ -132,10 +137,11 @@ const LAYOUTS_TAG: &[u8] = b"achart-desktop.layouts.1";
 /// Whether `step`, as the graph's history saves it, lays out one of `windows`: whether one of its
 /// app edits is a layout edit of `Windows` that names one of them.
 ///
-/// The engine keeps no public reader of those edits, so this reads the format ADR 0066 gives:
-/// netstrings, `<length>:<bytes>,`, the first [`LAYOUTS_TAG`] and then each window's key in
-/// decimal followed by its layout. An edit under another tag, or one that doesn't read, is one
-/// `Windows::walked` skips too, so it can't apply a stale layout.
+/// The engine keeps no public reader of those edits yet (TJKDev1/achartengine#473), so until it
+/// has one this reads the format ADR 0066 gives: netstrings, `<length>:<bytes>,`, the first
+/// [`LAYOUTS_TAG`] and then each window's key in decimal followed by its layout. An edit under
+/// another tag, or one that doesn't read, is one `Windows::walked` skips too, so it can't apply
+/// a stale layout.
 pub(crate) fn lays_out(step: &[SavedEdit], windows: &BTreeSet<u64>) -> bool {
     step.iter().any(|edit| {
         let SavedEdit::App(app) = edit else {
@@ -231,8 +237,8 @@ pub(crate) fn add_sample(
 
 /// Puts each of `charts`, the graph's charts no window shows, in the window of `windows` for
 /// its graph window, after the window's last chart, or in a new window of its own, showing
-/// every bar. Returns the keys of the windows it put one in. A chart that doesn't fit its window's layout, such as
-/// one that would be too deep, stays unshown and is reported.
+/// every bar. Returns the keys of the windows it put one in. A chart that doesn't fit its
+/// window's layout, such as one that would be too deep, stays unshown and is reported.
 ///
 /// A workspace saved before its windows' charts were the graph's can have them: the conversion
 /// pairs the graph's charts with a window's where it can (engine ADR 0066). Showing them keeps

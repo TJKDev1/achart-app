@@ -168,13 +168,16 @@ the plugin is installed and, unless a plugin with its id already runs, loaded at
 `.wasm` file on a window would do the same, but the engine doesn't pass dropped files on yet.
 
 The `plugins` command, bound to Control+Shift+X, opens the engine's `PluginManager`. The app's
-commands go into the engine's `Keymap` with the plugins' commands, so the user can rebind the key
-in `preferences.toml`. On macOS every app command's chord holds Command where it says Control
-here, as macOS apps' shortcuts do; the engine's keymap has no modifier that means either, so
-`app::commands` picks one when it is built. From the manager the user reviews a plugin's permissions in the prompt or
-removes the plugin. The host can't unload a plugin or change a loaded plugin's grants, so a
-removal, a review or an upgrade of a running plugin takes effect at the next start, and the app
-says so.
+commands go into the engine's `Keymap` with the plugins' commands, so the user can rebind the
+key in `preferences.toml`. On macOS every app command's chord holds Command where it says
+Control here, as macOS apps' shortcuts do; the engine's keymap has no modifier that means
+either, so `app::commands` picks one when it is built. A macOS user's `[keys]` lines for
+`control+o` or `control+shift+x` still bind or free those chords, but the defaults are on
+Command now, so a line that freed Control+O leaves Command+O opening the picker. Before the
+launch nobody has a setup to keep, so that loss is fine. From the manager the user reviews a
+plugin's permissions in the prompt or removes the plugin. The host can't unload a plugin or
+change a loaded plugin's grants, so a removal, a review or an upgrade of a running plugin takes
+effect at the next start, and the app says so.
 
 The trust mark the user picks at setup (VISION §3) isn't drawn yet: the engine's screens have no
 place for it (#31).
@@ -216,9 +219,14 @@ as the add of a chart that now has candles. The layouts are the app's, so `works
 also drops each step with a layout app edit (`achart-desktop.layouts.1`, engine ADR 0066) that
 names a window which adopted a chart: undoing or redoing it would lay that window out without
 the chart. A dropped step takes every step beyond it, so the repair is the floor of the history.
-The app reports how many steps it dropped. The engine has no public reader of the layout edits,
-so `workspace::lays_out` reads their netstrings itself; a later tag, which `Windows::walked`
-skips too, never counts.
+The app reports how many steps it dropped. The engine has no public reader of the layout edits
+yet (TJKDev1/achartengine#473), so until it has one `workspace::lays_out` reads their netstrings
+itself; a later tag, which `Windows::walked` skips too, never counts. A kept step of such a tag,
+such as `achart-desktop.layouts.2` from a later version, is harmless: `walked` skips it, so it
+can't lay a window out at all, and the windows only follow the graph.
+
+If the graph was edited before the open, it refuses the repair. The app reports that and starts
+anyway, with the fixes as ordinary steps an undo can take back.
 
 ## 8. Saving
 
@@ -330,10 +338,10 @@ what a release build does there and "Candles slow" isn't a false alarm while dev
 
 ## 12. The source picker
 
-The `open` command, bound to Control+O (Command+O on macOS), opens the source picker in the window with the keyboard,
-on the chart that has its focus (#1, engine ADR 0067). Control+O opens a file in nearly every
-app, and here it opens what a source can load. The user can rebind it in `preferences.toml`, as
-any command.
+The `open` command, bound to Control+O (Command+O on macOS), opens the source picker in the
+window with the keyboard, on the chart that has its focus (#1, engine ADR 0067). Control+O opens
+a file in nearly every app, and here it opens what a source can load. The user can rebind it in
+`preferences.toml`, as any command.
 
 **Sources.** The picker has a tab for each loaded plugin that provides `source.catalog` in a
 version `^0.1` takes, from `Bus::providers`, in the order of their ids. It opens at the tab of
@@ -415,18 +423,27 @@ back the last step before it.
 Each walk goes through `Host::undo` or `Host::redo`, then hands the step's app edits to
 `Windows::walked`, which lays the windows out again, before the app would apply its own. The app
 records no app edits of its own yet, so any `walked` hands back come from a later version and are
-skipped. A window the step closed takes its notice, its toast and the picker with it. With
-nothing to walk, nothing happens. A step that would close the last window, which only a workspace
-saved before the start's repair can hold, is walked back at once, so an undo never leaves the app
-without a window.
+skipped. A window the walk closed takes its notice and its toast with it, and the picker closes
+if its window or its chart went. With nothing to walk, nothing happens.
+
+A step that would close the last window, which only a workspace saved before the start's repair
+can hold, is walked back at once, so an undo never leaves the app without a window. The app
+compares the windows before the first walk with those after the second, so the window keeps its
+notice and its toast. `Windows::walked` opens it again as a new window, though: its charts show
+every bar, since viewports stay out of the history, and its theme layer and its charts' are gone
+(engine ADR 0066).
 
 **The toast.** After an undo the window where the key was pressed shows "Undone" with a Redo
 button, and after a redo "Redone" with Undo; the button walks the other way. One toast shows at a
 time, centred above the window's foot and above a series problem's notice, and goes after 6
 seconds of the pointer being elsewhere. A walk that fails shows "Couldn't undo" or "Couldn't
-redo" and reports the error in full. SETTINGS.md's toast names the action, as in "Undone: hollow
-up candles"; the history's steps carry no names yet, so the toast says only "Undone" until they
-do.
+redo" and reports the error in full. The toast keeps the graph's revision after its walk and
+goes as soon as the revision moves on, so its button never walks back an edit made after it.
+SETTINGS.md's toast names the action, as in "Undone: hollow up candles"; the history's steps
+carry no names yet, so the toast says only "Undone" until they do.
+
+Two of SETTINGS.md §10's toast rules wait: it pauses while focused, but the app has no keyboard
+focus outside the picker yet, and its button has no pressed state, since a press acts at once.
 
 ## 15. Checks
 
