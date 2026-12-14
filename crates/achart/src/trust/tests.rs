@@ -7,7 +7,7 @@ use achart_desktop::{
 };
 use achart_host::manifest::Permission;
 
-use super::{Shown, Trust};
+use super::{Origin, Shown, Trust};
 use crate::bundled;
 use crate::installed::{self, approved};
 use crate::test_support::{
@@ -162,6 +162,58 @@ fn reviewing_in_the_manager_saves_the_new_answer_and_returns_to_it() {
 }
 
 #[test]
+fn a_review_from_the_picker_closes_and_reports_a_change_of_grants() {
+    let folder = empty_folder("review-picker");
+    let (mut host, mut trust, file) = setup(&folder);
+    trust.start_install(&file).unwrap();
+    prompt(&mut trust).approve();
+    trust.settle(&mut host);
+    assert_eq!(trust.take_regranted(), None, "an install isn't a review");
+
+    trust.review(FEED_ID).unwrap();
+    assert!(matches!(
+        trust.shown,
+        Some(Shown::Review {
+            from: Origin::Picker,
+            ..
+        })
+    ));
+    prompt(&mut trust).approve();
+    trust.settle(&mut host);
+    assert!(!trust.is_open(), "the picker shows again, not the manager");
+    assert_eq!(
+        trust.take_regranted(),
+        None,
+        "the same answer changes nothing"
+    );
+
+    trust.review(FEED_ID).unwrap();
+    prompt(&mut trust).choose(0, Choice::Refuse);
+    prompt(&mut trust).approve();
+    trust.settle(&mut host);
+    assert_eq!(trust.take_regranted().as_deref(), Some(FEED_ID));
+    assert_eq!(trust.take_regranted(), None, "once");
+
+    trust.review(FEED_ID).unwrap();
+    prompt(&mut trust).choose(0, Choice::Allow);
+    prompt(&mut trust).refuse();
+    trust.settle(&mut host);
+    assert!(!trust.is_open());
+    assert_eq!(trust.take_regranted(), None, "Escape keeps the grants");
+}
+
+#[test]
+fn the_picker_cant_review_a_bundled_or_missing_plugin() {
+    let folder = empty_folder("review-picker-none");
+    let (_, mut trust, _) = setup(&folder);
+    let bundled = trust.review(bundled::SAMPLE_SOURCE).unwrap_err();
+    assert!(bundled.contains("bundles"), "{bundled}");
+    let missing = trust.review(FEED_ID).unwrap_err();
+    assert!(missing.contains("isn't installed"), "{missing}");
+    assert!(!trust.is_open());
+}
+
+#[test]
 fn removing_in_the_manager_deletes_the_install() {
     let folder = empty_folder("remove");
     let (mut host, mut trust, file) = setup(&folder);
@@ -181,6 +233,12 @@ fn removing_in_the_manager_deletes_the_install() {
         panic!("the manager stays open");
     };
     assert!(manager.rows().is_empty(), "and lists nothing");
+    assert_eq!(
+        trust.take_removed().as_deref(),
+        Some(FEED_ID),
+        "the app hears of it"
+    );
+    assert_eq!(trust.take_removed(), None, "once");
     trust.request(&host, ManagerRequest::Close);
     assert!(!trust.is_open(), "closed");
 }

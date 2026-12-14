@@ -9,7 +9,7 @@ use achart_desktop::PhysicalSize;
 use achart_draw::theme::{ColorToken, FontToken, LengthToken, Theme, WeightToken};
 use achart_draw::{Command, Dash, Length, Paint, Point, Rect, Stroke};
 
-use super::{Row, Shown, View};
+use super::{Aside, Row, Shown, Tab, View};
 
 /// The widest the picker gets, in pixels.
 const MAX_WIDTH: f32 = 560.0;
@@ -22,6 +22,10 @@ const LINE_HEIGHT: f32 = 1.5;
 pub(crate) const CHAR_WIDTH: f32 = 0.6;
 /// The text that stands for what a cut line leaves out.
 const ELLIPSIS: char = '\u{2026}';
+/// The label of the status line's control that opens the review of a source's grants.
+const REVIEW: &str = "Review";
+/// What the status line says in place of [`REVIEW`] once the user changed the source's grants.
+const RESTART: &str = "Restart to apply";
 
 /// The picker as drawn: its commands, and what a click can hit.
 #[derive(Debug, Default)]
@@ -40,6 +44,8 @@ pub(crate) enum Hit {
     Source(usize),
     /// An entry, by its index in the list.
     Row(usize),
+    /// The status line's Review control, which opens the review of the source's grants.
+    Review,
 }
 
 impl Drawn {
@@ -107,7 +113,7 @@ pub(crate) fn draw(view: &View<'_>, surface: Surface<'_>) -> Drawn {
         height: rows_bottom - frame.top + footer(theme),
     };
     let mut painter = Painter::new(theme, panel);
-    painter.tabs(view.sources, view.source);
+    painter.tabs(view.tabs, view.pinned, view.source);
     painter.search_field(view.query);
     let top = top_for(view.top, view.highlight, fit);
     for (offset, (index, row)) in view.rows.iter().enumerate().skip(top).take(fit).enumerate() {
@@ -118,7 +124,7 @@ pub(crate) fn draw(view: &View<'_>, surface: Surface<'_>) -> Drawn {
         painter.entry_row(index, row, index == view.highlight, y);
     }
     if let Some(status) = &view.status {
-        painter.status(status, rows_bottom);
+        painter.status(status, rows_bottom, view.aside);
     }
     painter.drawn
 }
@@ -163,21 +169,22 @@ impl<'t> Painter<'t> {
         self.drawn.commands.push(command);
     }
 
-    /// A tab for each of `sources`, as a segmented control on its track, `selected` chosen.
-    /// When they don't all fit the panel's width, the strip starts as far left as it can while
-    /// `selected` still shows, and the tabs past its end are left out.
-    fn tabs(&mut self, sources: &[String], selected: usize) {
+    /// A tab for each of `tabs`, as a segmented control on its track, `selected` chosen, and
+    /// the first `pinned` marked as pinned ([`pin_mark`](Self::pin_mark)). When they don't all fit
+    /// the panel's width, the strip starts as far left as it can while `selected` still shows,
+    /// and the tabs past its end are left out.
+    fn tabs(&mut self, tabs: &[Tab], pinned: usize, selected: usize) {
         let (left, width) = self.inner();
         let top = self.panel.y + self.padding;
         let height = line_height(self.theme) + self.space;
-        let widths: Vec<f32> = sources
+        let widths: Vec<f32> = tabs
             .iter()
-            .map(|source| text_width(source, self.theme) + 2.0 * self.space)
+            .map(|tab| text_width(&tab.plugin, self.theme) + 2.0 * self.space)
             .collect();
         let mut x = left;
-        let mut tabs = Vec::new();
+        let mut shown = Vec::new();
         let first = first_tab(&widths, selected, width);
-        for ((index, source), &tab_width) in sources.iter().enumerate().zip(&widths).skip(first) {
+        for ((index, tab), &tab_width) in tabs.iter().enumerate().zip(&widths).skip(first) {
             if x + tab_width > left + width {
                 break;
             }
@@ -187,17 +194,17 @@ impl<'t> Painter<'t> {
                 width: tab_width,
                 height,
             };
-            tabs.push((index, source, rect));
+            shown.push((index, tab.plugin.as_str(), rect));
             x += tab_width;
         }
-        if let Some(&(_, _, first)) = tabs.first() {
+        if let Some(&(_, _, first)) = shown.first() {
             let track = Rect {
                 width: x - first.x,
                 ..first
             };
             self.push(fill(track, ColorToken::Track));
         }
-        for (index, source, rect) in tabs {
+        for (index, source, rect) in shown {
             let (color, weight) = if index == selected {
                 self.push(fill(rect, ColorToken::SelectedOption));
                 self.push(outline(
@@ -210,9 +217,26 @@ impl<'t> Painter<'t> {
                 (ColorToken::TextMuted, WeightToken::Text)
             };
             let origin = Point::new(rect.x + self.space, rect.y + self.space / 2.0);
-            self.push(text(origin, source.clone(), self.theme, color, weight));
+            self.push(text(origin, source.to_owned(), self.theme, color, weight));
+            if index < pinned {
+                self.pin_mark(rect);
+            }
             self.drawn.hits.push((rect, Hit::Source(index)));
         }
+    }
+
+    /// The mark of a pinned tab: a small square in the accent colour, inset in the top right
+    /// corner of the tab at `rect`.
+    fn pin_mark(&mut self, rect: Rect) {
+        let side = self.theme.length(LengthToken::SmallSpace);
+        let inset = self.theme.length(LengthToken::ThinLineWidth) * 2.0;
+        let mark = Rect {
+            x: rect.x + rect.width - side - inset,
+            y: rect.y + inset,
+            width: side,
+            height: side,
+        };
+        self.push(fill(mark, ColorToken::Accent));
     }
 
     /// The search field under the tabs, with what the user typed and a caret after it, or a
@@ -332,9 +356,16 @@ impl<'t> Painter<'t> {
         widths
     }
 
-    /// The status line, whose top is `y`: a strong label and the words that came with it.
-    fn status(&mut self, status: &Shown, y: f32) {
+    /// The status line, whose top is `y`: a strong label and the words that came with it,
+    /// and `aside` at its right end. The words are clipped where `aside` starts, so a message
+    /// whose characters are wider than the estimate can't draw over it.
+    fn status(&mut self, status: &Shown, y: f32, aside: Option<Aside>) {
         let (left, width) = self.inner();
+        let right = match aside {
+            Some(aside) => self.aside(aside, y) - self.space,
+            None => left + width,
+        };
+        let top = y;
         let y = y + self.space / 2.0;
         let label_width = text_width(status.label, self.theme);
         let origin = Point::new(left, y);
@@ -347,16 +378,51 @@ impl<'t> Painter<'t> {
             WeightToken::Strong,
         ));
         if !status.detail.is_empty() {
-            let origin = Point::new(left + label_width + self.space, y);
-            let detail = cut(&status.detail, width - label_width - self.space, self.theme);
-            self.push(text(
-                origin,
+            let start = left + label_width + self.space;
+            let detail = cut(&status.detail, right - start, self.theme);
+            let words = text(
+                Point::new(start, y),
                 detail,
                 self.theme,
                 ColorToken::TextMuted,
                 WeightToken::Text,
-            ));
+            );
+            self.push(Command::Clip {
+                offset: Point::new(0.0, 0.0),
+                rect: Rect {
+                    x: start,
+                    y: top,
+                    width: (right - start).max(0.0),
+                    height: line_height(self.theme) + self.space,
+                },
+                commands: vec![words],
+            });
         }
+    }
+
+    /// `aside` at the right end of the status line whose top is `y`: the Review control in the
+    /// accent colour, which a click hits, or Restart to apply in muted text. Returns where it
+    /// starts.
+    fn aside(&mut self, aside: Aside, y: f32) -> f32 {
+        let (left, width) = self.inner();
+        let (label, color, weight) = match aside {
+            Aside::Review => (REVIEW, ColorToken::Accent, WeightToken::Strong),
+            Aside::Restart => (RESTART, ColorToken::TextMuted, WeightToken::Text),
+        };
+        let label_width = text_width(label, self.theme);
+        let rect = Rect {
+            x: left + width - label_width - self.space,
+            y,
+            width: label_width + 2.0 * self.space,
+            height: line_height(self.theme) + self.space,
+        };
+        let origin = Point::new(rect.x + self.space, y + self.space / 2.0);
+        self.push(text(origin, label.to_owned(), self.theme, color, weight));
+        match aside {
+            Aside::Review => self.drawn.hits.push((rect, Hit::Review)),
+            Aside::Restart => {}
+        }
+        rect.x
     }
 }
 

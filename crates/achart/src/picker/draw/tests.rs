@@ -8,7 +8,7 @@ use super::{
     Drawn, Hit, MAX_ROWS, Surface, cut, cut_start, draw, first_tab, row_height, rows_that_fit,
     text_width, top_for,
 };
-use crate::picker::{Row, Shown, View};
+use crate::picker::{Aside, Row, Shown, Tab, View};
 
 fn theme() -> Theme {
     Theme::new(Mode::Dark)
@@ -41,25 +41,36 @@ fn row(title: &str, invalid: bool) -> Row {
     }
 }
 
-fn sources() -> Vec<String> {
-    vec!["test.catalog".into(), "test.other".into()]
+/// A tab for each of `plugins`, none bundled.
+fn tabs_of(plugins: &[&str]) -> Vec<Tab> {
+    plugins
+        .iter()
+        .map(|&plugin| Tab::new(false, plugin.into()))
+        .collect()
+}
+
+fn sources() -> Vec<Tab> {
+    tabs_of(&["test.catalog", "test.other"])
 }
 
 /// Each text the commands draw, with its colour and weight.
 fn texts(commands: &[Command]) -> Vec<(String, ColorToken, WeightToken)> {
     commands
         .iter()
-        .filter_map(|command| {
-            let Command::Text {
+        .flat_map(|command| match command {
+            Command::Text {
                 content,
                 color: Paint::Token(color),
                 weight: Weight::Token(weight),
                 ..
-            } = command
-            else {
-                return None;
-            };
-            Some((content.clone(), *color, *weight))
+            } => vec![(content.clone(), *color, *weight)],
+            Command::Clip { commands, .. } => texts(commands),
+            Command::Text { .. }
+            | Command::FillRects { .. }
+            | Command::FillTriangles { .. }
+            | Command::Segments { .. }
+            | Command::Polyline { .. }
+            | Command::StrokeRects { .. } => Vec::new(),
         })
         .collect()
 }
@@ -107,13 +118,15 @@ fn three_rows(theme: &Theme) -> Drawn {
     let rows = vec![row("SYM000", false), row("SYM001", false), row("BAD", true)];
     let sources = sources();
     let view = View {
-        sources: &sources,
+        tabs: &sources,
+        pinned: 0,
         source: 1,
         query: "",
         rows: &rows,
         highlight: 1,
         top: 0,
         status: None,
+        aside: None,
     };
     draw(&view, surface(theme, 800, 800))
 }
@@ -196,7 +209,8 @@ fn only_the_rows_in_view_are_drawn() {
     let theme = theme();
     let rows: Vec<Row> = (0..40).map(|n| row(&format!("SYM{n:03}"), false)).collect();
     let view = View {
-        sources: &[],
+        tabs: &[],
+        pinned: 0,
         source: 0,
         query: "sym",
         rows: &rows,
@@ -206,6 +220,7 @@ fn only_the_rows_in_view_are_drawn() {
             label: "Unavailable",
             detail: "the server is down".into(),
         }),
+        aside: None,
     };
     let drawn = draw(&view, surface(&theme, 800, 2000));
     let rows_hit: Vec<usize> = drawn
@@ -213,7 +228,7 @@ fn only_the_rows_in_view_are_drawn() {
         .iter()
         .filter_map(|(_, hit)| match hit {
             Hit::Row(index) => Some(*index),
-            Hit::Panel | Hit::Source(_) => None,
+            Hit::Panel | Hit::Source(_) | Hit::Review => None,
         })
         .collect();
     assert_eq!(
@@ -251,15 +266,21 @@ fn long_text_is_cut_with_an_ellipsis() {
 #[test]
 fn tabs_that_dont_fit_are_left_out() {
     let theme = theme();
-    let sources: Vec<String> = (0..20).map(|n| format!("source.number-{n}")).collect();
+    let names: Vec<String> = (0..20).map(|n| format!("source.number-{n}")).collect();
+    let sources: Vec<Tab> = names
+        .iter()
+        .map(|name| Tab::new(false, name.clone()))
+        .collect();
     let view = View {
-        sources: &sources,
+        tabs: &sources,
+        pinned: 0,
         source: 0,
         query: "",
         rows: &[],
         highlight: 0,
         top: 0,
         status: None,
+        aside: None,
     };
     let drawn = draw(&view, surface(&theme, 800, 800));
     let tabs: Vec<Rect> = drawn
@@ -274,23 +295,25 @@ fn tabs_that_dont_fit_are_left_out() {
     assert!(last.x + last.width <= panel.x + panel.width);
 }
 
-/// The origin of the first text the commands draw with `content`.
+/// The origin of the first text the commands draw with `content`, in a clip or not.
 fn origin_of(drawn: &Drawn, content: &str) -> Point {
-    drawn
-        .commands
-        .iter()
-        .find_map(|command| {
-            let Command::Text {
-                content: drawn,
-                origin,
-                ..
-            } = command
-            else {
-                return None;
-            };
-            (drawn == content).then_some(*origin)
-        })
-        .unwrap_or_else(|| panic!("no {content}"))
+    find_origin(&drawn.commands, content).unwrap_or_else(|| panic!("no {content}"))
+}
+
+fn find_origin(commands: &[Command], content: &str) -> Option<Point> {
+    commands.iter().find_map(|command| match command {
+        Command::Text {
+            content: drawn,
+            origin,
+            ..
+        } => (drawn == content).then_some(*origin),
+        Command::Clip { commands, .. } => find_origin(commands, content),
+        Command::FillRects { .. }
+        | Command::FillTriangles { .. }
+        | Command::Segments { .. }
+        | Command::Polyline { .. }
+        | Command::StrokeRects { .. } => None,
+    })
 }
 
 fn near(a: Point, b: Point) -> bool {
@@ -311,7 +334,8 @@ fn laid_out() -> Drawn {
     let rows = vec![row("SYM000", false), row("SYM001", false)];
     let sources = sources();
     let view = View {
-        sources: &sources,
+        tabs: &sources,
+        pinned: 0,
         source: 0,
         query: "ab",
         rows: &rows,
@@ -321,6 +345,7 @@ fn laid_out() -> Drawn {
             label: "Failed",
             detail: "why".into(),
         }),
+        aside: None,
     };
     draw(&view, surface(&theme, 800, 800))
 }
@@ -413,6 +438,100 @@ fn rows_and_the_status_line_follow_the_themes_lengths() {
     ));
 }
 
+/// The status line of [`laid_out`], with `label`, `detail` and `aside`.
+fn status_line(label: &'static str, detail: &str, aside: Option<Aside>) -> Drawn {
+    let theme = theme();
+    let sources = sources();
+    let view = View {
+        tabs: &sources,
+        pinned: 0,
+        source: 0,
+        query: "",
+        rows: &[],
+        highlight: 0,
+        top: 0,
+        status: Some(Shown {
+            label,
+            detail: detail.into(),
+        }),
+        aside,
+    };
+    draw(&view, surface(&theme, 800, 800))
+}
+
+/// The clip the commands draw `content` in.
+fn clip_of(drawn: &Drawn, content: &str) -> Option<Rect> {
+    clipped_texts(&drawn.commands, &|text| text == content)
+        .into_iter()
+        .find_map(|(_, clip)| clip)
+}
+
+#[test]
+fn the_status_line_and_its_aside_follow_the_themes_lengths() {
+    // The line's top is at 496, under 12 rows from 184; its text's baseline at 512. Inside the
+    // padding it runs from 136 to 664. "Review" is 6 characters of 7.2 px, with 8 px each side.
+    let drawn = status_line("Not allowed", "no key", Some(Aside::Review));
+    let review = Rect {
+        x: 664.0 - 43.2 - 8.0,
+        y: 496.0,
+        width: 43.2 + 16.0,
+        height: 26.0,
+    };
+    let control = review_control(&drawn).unwrap();
+    assert!(near_rect(control, review), "Review's control: {control:?}");
+    assert!(
+        near(
+            origin_of(&drawn, "Review"),
+            Point::new(review.x + 8.0, 512.0)
+        ),
+        "Review's label sits inside its control"
+    );
+    assert!(
+        near(origin_of(&drawn, "Not allowed"), Point::new(136.0, 512.0)),
+        "the label starts the line"
+    );
+    // The words start a gap after the 11 characters of the label, and are clipped a gap
+    // before the control.
+    let start = 136.0 + 11.0 * 7.2 + 8.0;
+    assert!(
+        near(origin_of(&drawn, "no key"), Point::new(start, 512.0)),
+        "the words follow the label"
+    );
+    let clip = clip_of(&drawn, "no key").unwrap();
+    let expected = Rect {
+        x: start,
+        y: 496.0,
+        width: review.x - 8.0 - start,
+        height: 26.0,
+    };
+    assert!(near_rect(clip, expected), "the words' clip: {clip:?}");
+
+    let drawn = status_line("Not allowed", "no key", Some(Aside::Restart));
+    let restart_at = 664.0 - 16.0 * 7.2 - 8.0;
+    assert!(
+        near(
+            origin_of(&drawn, "Restart to apply"),
+            Point::new(restart_at + 8.0, 512.0)
+        ),
+        "Restart to apply ends at the line's right edge"
+    );
+    let clip = clip_of(&drawn, "no key").unwrap();
+    assert!(
+        near(
+            Point::new(clip.width, 0.0),
+            Point::new(restart_at - 8.0 - start, 0.0)
+        ),
+        "the words' clip ends a gap before Restart to apply: {clip:?}"
+    );
+
+    let drawn = status_line("Not allowed", "no key", None);
+    let clip = clip_of(&drawn, "no key").unwrap();
+    assert!(
+        near(Point::new(clip.width, 0.0), Point::new(664.0 - start, 0.0)),
+        "without an aside the clip reaches the line's right edge: {clip:?}"
+    );
+}
+
 #[test]
 fn rows_fit_to_the_pixel() {
     let theme = theme();
@@ -427,13 +546,15 @@ fn a_click_on_a_rows_edge_hits_the_row_it_starts() {
     let theme = theme();
     let rows = vec![row("SYM000", false), row("SYM001", false)];
     let view = View {
-        sources: &[],
+        tabs: &[],
+        pinned: 0,
         source: 0,
         query: "",
         rows: &rows,
         highlight: 0,
         top: 0,
         status: None,
+        aside: None,
     };
     let drawn = draw(&view, surface(&theme, 800, 800));
     assert_eq!(
@@ -461,7 +582,8 @@ fn narrow() -> Drawn {
     let theme = theme();
     let rows = vec![row("ABCDEFGHIJKLMNOP", false)];
     let view = View {
-        sources: &[],
+        tabs: &[],
+        pinned: 0,
         source: 0,
         query: "0123456789",
         rows: &rows,
@@ -471,6 +593,7 @@ fn narrow() -> Drawn {
             label: "Failed",
             detail: "abcdefghijklmnop".into(),
         }),
+        aside: None,
     };
     draw(&view, surface(&theme, 151, 800))
 }
@@ -501,15 +624,17 @@ fn a_tab_that_just_fits_is_drawn() {
     let theme = theme();
     // Ten characters are 72 px, and a tab 88 with its gaps: the inside of a picker in a window
     // 152 px wide.
-    let sources = vec!["abcdefghij".to_owned(), "k".to_owned()];
+    let sources = tabs_of(&["abcdefghij", "k"]);
     let view = View {
-        sources: &sources,
+        tabs: &sources,
+        pinned: 0,
         source: 0,
         query: "",
         rows: &[],
         highlight: 0,
         top: 0,
         status: None,
+        aside: None,
     };
     let drawn = draw(&view, surface(&theme, 152, 800));
     let tabs: Vec<Hit> = drawn
@@ -623,15 +748,21 @@ fn the_tab_strip_moves_to_show_the_chosen_tab() {
     assert_eq!(first_tab(&[50.0], 3, 100.0), 0, "no such tab");
 
     let theme = theme();
-    let sources: Vec<String> = (0..20).map(|n| format!("source.number-{n}")).collect();
+    let names: Vec<String> = (0..20).map(|n| format!("source.number-{n}")).collect();
+    let sources: Vec<Tab> = names
+        .iter()
+        .map(|name| Tab::new(false, name.clone()))
+        .collect();
     let view = View {
-        sources: &sources,
+        tabs: &sources,
+        pinned: 0,
         source: 19,
         query: "",
         rows: &[],
         highlight: 0,
         top: 0,
         status: None,
+        aside: None,
     };
     let drawn = draw(&view, surface(&theme, 800, 800));
     let shown: Vec<usize> = drawn
@@ -639,9 +770,217 @@ fn the_tab_strip_moves_to_show_the_chosen_tab() {
         .iter()
         .filter_map(|&(_, hit)| match hit {
             Hit::Source(index) => Some(index),
-            Hit::Panel | Hit::Row(_) => None,
+            Hit::Panel | Hit::Row(_) | Hit::Review => None,
         })
         .collect();
     assert_eq!(shown.last(), Some(&19), "the chosen tab, last: {shown:?}");
     assert!(shown.first() > Some(&0), "the first ones scrolled out");
+}
+
+/// A status line that says the source isn't allowed something, with `detail` after it and
+/// `aside` at its end, in a window 400 px wide.
+fn not_allowed(theme: &Theme, detail: &str, aside: Option<Aside>) -> Drawn {
+    let sources = sources();
+    let view = View {
+        tabs: &sources,
+        pinned: 0,
+        source: 0,
+        query: "",
+        rows: &[],
+        highlight: 0,
+        top: 0,
+        status: Some(Shown {
+            label: "Not allowed",
+            detail: detail.into(),
+        }),
+        aside,
+    };
+    draw(&view, surface(theme, 400, 800))
+}
+
+/// Each text that `matches`, with the clip it's drawn in, if any.
+fn clipped_texts(
+    commands: &[Command],
+    matches: &dyn Fn(&str) -> bool,
+) -> Vec<(String, Option<Rect>)> {
+    let mut found = Vec::new();
+    for command in commands {
+        match command {
+            Command::Text { content, .. } if matches(content) => {
+                found.push((content.clone(), None));
+            }
+            Command::Clip { rect, commands, .. } => {
+                for (content, _) in clipped_texts(commands, matches) {
+                    found.push((content, Some(*rect)));
+                }
+            }
+            Command::Text { .. }
+            | Command::FillRects { .. }
+            | Command::FillTriangles { .. }
+            | Command::Segments { .. }
+            | Command::Polyline { .. }
+            | Command::StrokeRects { .. } => {}
+        }
+    }
+    found
+}
+
+/// The rectangle a click on Review hits in `drawn`.
+fn review_control(drawn: &Drawn) -> Option<Rect> {
+    drawn
+        .hits
+        .iter()
+        .find(|(_, hit)| *hit == Hit::Review)
+        .map(|&(rect, _)| rect)
+}
+
+#[test]
+fn the_review_control_stands_apart_from_the_sources_words() {
+    let theme = theme();
+    let drawn = not_allowed(
+        &theme,
+        "a long message from the source about its key",
+        Some(Aside::Review),
+    );
+    let review = texts(&drawn.commands)
+        .into_iter()
+        .find(|(content, _, _)| content == "Review");
+    assert_eq!(
+        review.map(|(_, color, weight)| (color, weight)),
+        Some((ColorToken::Accent, WeightToken::Strong)),
+        "Review is in the accent colour, strong"
+    );
+    let control = review_control(&drawn).unwrap();
+    let message = clipped_texts(&drawn.commands, &|content| content.starts_with("a long"));
+    let [(content, Some(clip))] = message.as_slice() else {
+        panic!("the message, once, in a clip: {message:?}");
+    };
+    assert!(content.ends_with('\u{2026}'), "cut to make room: {content}");
+    assert!(
+        clip.x + clip.width <= control.x,
+        "the clip {clip:?} ends before the control {control:?}"
+    );
+    assert_eq!(
+        drawn.hit(Point::new(clip.x + 1.0, control.y + 1.0)),
+        Some(Hit::Panel),
+        "the message isn't a control"
+    );
+
+    let without = not_allowed(&theme, "a message", None);
+    assert_eq!(
+        review_control(&without),
+        None,
+        "no Review control without the aside"
+    );
+    assert!(
+        texts(&without.commands)
+            .iter()
+            .all(|(content, _, _)| content != "Review"),
+        "no Review label without the aside"
+    );
+}
+
+#[test]
+fn a_message_of_wide_characters_cant_draw_over_review() {
+    let theme = theme();
+    // Full-width letters are about twice as wide as the estimate, and an override reverses the
+    // run, so only the clip keeps the message off the control.
+    let wide = format!("\u{202E}{}", "\u{FF37}".repeat(50));
+    let drawn = not_allowed(&theme, &wide, Some(Aside::Review));
+    let control = review_control(&drawn).unwrap();
+    let message = clipped_texts(&drawn.commands, &|content| content.contains('\u{FF37}'));
+    assert!(!message.is_empty(), "the message is drawn");
+    for (content, clip) in &message {
+        let clip = clip.unwrap_or_else(|| panic!("{content} is drawn outside a clip"));
+        assert!(
+            clip.x + clip.width <= control.x,
+            "the clip {clip:?} ends before the control {control:?}"
+        );
+    }
+}
+
+#[test]
+fn restart_to_apply_takes_reviews_place_and_isnt_a_control() {
+    let theme = theme();
+    let drawn = not_allowed(&theme, "no key", Some(Aside::Restart));
+    let restart = texts(&drawn.commands)
+        .into_iter()
+        .find(|(content, _, _)| content == "Restart to apply");
+    assert_eq!(
+        restart.map(|(_, color, weight)| (color, weight)),
+        Some((ColorToken::TextMuted, WeightToken::Text)),
+        "Restart to apply is muted text"
+    );
+    assert_eq!(
+        review_control(&drawn),
+        None,
+        "no Review control with Restart to apply"
+    );
+    assert!(
+        texts(&drawn.commands)
+            .iter()
+            .all(|(content, _, _)| content != "Review"),
+        "no Review label with Restart to apply"
+    );
+}
+
+#[test]
+fn only_pinned_tabs_carry_the_pin_mark() {
+    let theme = theme();
+    let sources = sources();
+    let marks = |pinned| {
+        let view = View {
+            tabs: &sources,
+            pinned,
+            source: 0,
+            query: "",
+            rows: &[],
+            highlight: 0,
+            top: 0,
+            status: None,
+            aside: None,
+        };
+        fills(
+            &draw(&view, surface(&theme, 800, 800)).commands,
+            ColorToken::Accent,
+        )
+    };
+    assert!(marks(0).is_empty());
+    let one = marks(1);
+    let [mark] = one.as_slice() else {
+        panic!("one mark: {one:?}");
+    };
+    let drawn = draw(
+        &View {
+            tabs: &sources,
+            pinned: 1,
+            source: 0,
+            query: "",
+            rows: &[],
+            highlight: 0,
+            top: 0,
+            status: None,
+            aside: None,
+        },
+        surface(&theme, 800, 800),
+    );
+    let (tab, _) = drawn
+        .hits
+        .iter()
+        .find(|(_, hit)| *hit == Hit::Source(0))
+        .unwrap();
+    let side = theme.length(LengthToken::SmallSpace);
+    assert!(near(
+        Point::new(mark.width, mark.height),
+        Point::new(side, side)
+    ));
+    let inset = theme.length(LengthToken::ThinLineWidth) * 2.0;
+    assert!(
+        near(
+            Point::new(mark.x + mark.width, mark.y),
+            Point::new(tab.x + tab.width - inset, tab.y + inset)
+        ),
+        "the mark sits two thin lines in from the tab's top right corner: {mark:?} in {tab:?}"
+    );
+    assert_eq!(marks(2).len(), 2);
 }

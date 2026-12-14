@@ -68,7 +68,8 @@ const STORE_QUOTA: usize = 1 << 20;
 const CATALOGS_FOLDER: &str = "catalogs";
 /// How long from one step to the next. The sample source adds at most one bar a minute.
 const STEP_EVERY: Duration = Duration::from_millis(250);
-/// The app's own settings: the engine's theme, overlays and mode, until AChart's themes (#7).
+/// The app's own settings that its settings pages show: the engine's theme, overlays and mode,
+/// until AChart's themes (#7). The picker keeps its pins apart, in `picker::PICKER_STATE`.
 const SETTINGS: StaticSettingsSchema = StaticSettingsSchema {
     groups: &[APPEARANCE],
 };
@@ -120,6 +121,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         keymap: Keymap::default(),
         preferences,
         picker: None,
+        regranted: Vec::new(),
         notices,
         toasts: Toasts::default(),
     };
