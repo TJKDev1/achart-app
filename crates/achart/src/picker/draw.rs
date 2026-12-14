@@ -40,6 +40,9 @@ pub(crate) enum Hit {
     Source(usize),
     /// An entry, by its index in the list.
     Row(usize),
+    /// The status line, when it says the source's catalog isn't allowed something and a click
+    /// opens the review of its grants.
+    Review,
 }
 
 impl Drawn {
@@ -107,7 +110,7 @@ pub(crate) fn draw(view: &View<'_>, surface: Surface<'_>) -> Drawn {
         height: rows_bottom - frame.top + footer(theme),
     };
     let mut painter = Painter::new(theme, panel);
-    painter.tabs(view.sources, view.source);
+    painter.tabs(&view.sources, view.pinned, view.source);
     painter.search_field(view.query);
     let top = top_for(view.top, view.highlight, fit);
     for (offset, (index, row)) in view.rows.iter().enumerate().skip(top).take(fit).enumerate() {
@@ -118,7 +121,7 @@ pub(crate) fn draw(view: &View<'_>, surface: Surface<'_>) -> Drawn {
         painter.entry_row(index, row, index == view.highlight, y);
     }
     if let Some(status) = &view.status {
-        painter.status(status, rows_bottom);
+        painter.status(status, rows_bottom, view.review);
     }
     painter.drawn
 }
@@ -163,10 +166,11 @@ impl<'t> Painter<'t> {
         self.drawn.commands.push(command);
     }
 
-    /// A tab for each of `sources`, as a segmented control on its track, `selected` chosen.
-    /// When they don't all fit the panel's width, the strip starts as far left as it can while
-    /// `selected` still shows, and the tabs past its end are left out.
-    fn tabs(&mut self, sources: &[String], selected: usize) {
+    /// A tab for each of `sources`, as a segmented control on its track, `selected` chosen, and
+    /// the first `pinned` marked as pinned ([`pin_mark`](Self::pin_mark)). When they don't all fit
+    /// the panel's width, the strip starts as far left as it can while `selected` still shows,
+    /// and the tabs past its end are left out.
+    fn tabs(&mut self, sources: &[&str], pinned: usize, selected: usize) {
         let (left, width) = self.inner();
         let top = self.panel.y + self.padding;
         let height = line_height(self.theme) + self.space;
@@ -210,9 +214,32 @@ impl<'t> Painter<'t> {
                 (ColorToken::TextMuted, WeightToken::Text)
             };
             let origin = Point::new(rect.x + self.space, rect.y + self.space / 2.0);
-            self.push(text(origin, source.clone(), self.theme, color, weight));
+            self.push(text(
+                origin,
+                (*source).to_owned(),
+                self.theme,
+                color,
+                weight,
+            ));
+            if index < pinned {
+                self.pin_mark(rect);
+            }
             self.drawn.hits.push((rect, Hit::Source(index)));
         }
+    }
+
+    /// The mark of a pinned tab: a small square in the accent colour, inset in the top right
+    /// corner of the tab at `rect`.
+    fn pin_mark(&mut self, rect: Rect) {
+        let side = self.theme.length(LengthToken::SmallSpace);
+        let inset = self.theme.length(LengthToken::ThinLineWidth) * 2.0;
+        let mark = Rect {
+            x: rect.x + rect.width - side - inset,
+            y: rect.y + inset,
+            width: side,
+            height: side,
+        };
+        self.push(fill(mark, ColorToken::Accent));
     }
 
     /// The search field under the tabs, with what the user typed and a caret after it, or a
@@ -332,9 +359,19 @@ impl<'t> Painter<'t> {
         widths
     }
 
-    /// The status line, whose top is `y`: a strong label and the words that came with it.
-    fn status(&mut self, status: &Shown, y: f32) {
+    /// The status line, whose top is `y`: a strong label and the words that came with it. With
+    /// `review`, a click on it opens the review of the source's grants.
+    fn status(&mut self, status: &Shown, y: f32, review: bool) {
         let (left, width) = self.inner();
+        if review {
+            let line = Rect {
+                x: self.panel.x,
+                y,
+                width: self.panel.width,
+                height: line_height(self.theme) + self.space,
+            };
+            self.drawn.hits.push((line, Hit::Review));
+        }
         let y = y + self.space / 2.0;
         let label_width = text_width(status.label, self.theme);
         let origin = Point::new(left, y);

@@ -5,22 +5,29 @@ use std::path::PathBuf;
 use achart_chart::ChartView;
 use achart_core::{Timestamp, Walked};
 use achart_desktop::{
-    Appearance, ChartWindow, DesktopError, Host, Keymap, ModeSetting, MultiWindowApp, Owner,
-    PhysicalSize, Preferences, SavedWindow, ThemeFiles, ThemeOptions, ThemeProblem, ThemeStack,
-    WindowKey, Windows, WorkspaceError, chord_from_text,
+    APPEARANCE, Appearance, ChartWindow, DesktopError, Host, Keymap, ModeSetting, MultiWindowApp,
+    Owner, PhysicalSize, Preferences, SavedWindow, ThemeFiles, ThemeOptions, ThemeProblem,
+    ThemeStack, WindowKey, Windows, WorkspaceError, chord_from_text,
 };
 use achart_draw::Command;
 use achart_draw::input::Input;
 use achart_draw::theme::{LengthToken, Mode, Theme};
+use achart_host::settings_schema::StaticSettingsSchema;
 use achart_host::{Commands, Keybinding};
 
 use crate::charts::{self, Bars, Picked};
 use crate::notice::Notices;
 use crate::picker::draw::{self, Surface};
-use crate::picker::{Picker, Response};
+use crate::picker::{PICKER_SETTINGS, Picker, Response};
 use crate::report;
 use crate::toast::{Pointed, Toasts, Walk, toast_height};
 use crate::trust::Trust;
+
+/// The app's own settings: the engine's theme, overlays and mode, until AChart's themes (#7),
+/// and the source picker's pins.
+pub(crate) const SETTINGS: StaticSettingsSchema = StaticSettingsSchema {
+    groups: &[APPEARANCE, PICKER_SETTINGS],
+};
 
 /// The title of every AChart window.
 pub(crate) const TITLE: &str = "AChart";
@@ -61,9 +68,10 @@ pub(crate) struct AChart {
     /// Which command each key runs: the app's [`commands`], the plugins' and the user's
     /// changes in `preferences.toml`.
     pub(crate) keymap: Keymap,
-    /// The user's settings: their changes to the keybindings, which the keymap is built again
-    /// with when a plugin is installed, and the plugins' sections, which are your defaults for
-    /// a source's catalog and for the node an entry adds.
+    /// The user's settings: the app's, such as the picker's pins, their changes to the
+    /// keybindings, which the keymap is built again with when a plugin is installed, and the
+    /// plugins' sections, which are your defaults for a source's catalog and for the node an
+    /// entry adds.
     pub(crate) preferences: Preferences,
     /// The source picker, while it's open.
     pub(crate) picker: Option<Picker>,
@@ -310,6 +318,23 @@ impl AChart {
         self.toasts.close(window);
     }
 
+    /// Applies `input` to the open trust screen in a window of `size`, and says whether the
+    /// windows should draw again. A review that changed what a plugin may do starts the
+    /// plugin's catalog again, if the picker under the prompt runs it.
+    fn trust_input(&mut self, host: &mut Host, input: &Input, size: PhysicalSize<u32>) -> bool {
+        let redraw = self.trust.input(host, input, &self.theme, size);
+        if self.trust.take_loaded() {
+            // The plugin may bring commands of its own.
+            self.rebuild_keymap(host);
+        }
+        if let Some(plugin) = self.trust.take_regranted()
+            && let Some(picker) = &mut self.picker
+        {
+            picker.restart(host, &self.preferences, &plugin);
+        }
+        redraw
+    }
+
     /// Opens `picked` on its chart and closes the picker, or shows why it didn't open.
     fn open_picked(&mut self, host: &mut Host, picked: &Picked) {
         match charts::open(
@@ -383,12 +408,7 @@ impl MultiWindowApp for AChart {
             if self.trust_window() != Some(window) {
                 return Ok(false);
             }
-            let redraw = self.trust.input(host, input, &self.theme, size);
-            if self.trust.take_loaded() {
-                // The plugin may bring commands of its own.
-                self.rebuild_keymap(host);
-            }
-            return Ok(redraw);
+            return Ok(self.trust_input(host, input, size));
         }
         if let Some(picker) = &mut self.picker
             && picker.window == window
@@ -397,10 +417,16 @@ impl MultiWindowApp for AChart {
                 theme: &self.theme,
                 size,
             };
-            match picker.input(host, &self.preferences, input, surface) {
+            match picker.input(host, &mut self.preferences, input, surface) {
                 Response::Redraw(redraw) => return Ok(redraw),
                 Response::Close => self.close_picker(host),
                 Response::Open(picked) => self.open_picked(host, &picked),
+                Response::Review(plugin) => {
+                    // The picker stays open under the prompt, and shows again when it closes.
+                    if let Err(error) = self.trust.review(&plugin) {
+                        report(&error);
+                    }
+                }
             }
             return Ok(true);
         }

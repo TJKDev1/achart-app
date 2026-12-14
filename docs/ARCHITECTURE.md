@@ -371,27 +371,47 @@ nearly every app, and here it opens what a source can load. The user can rebind 
 `preferences.toml`, as any command.
 
 **Sources.** The picker has a tab for each loaded plugin that provides `source.catalog` in a
-version `^0.1` takes, from `Bus::providers`, in the order of their ids. It opens at the tab of
-the source the chart shows, or the first. It starts that source's catalog with
-`Host::open_catalog`, with the plugin's section of `preferences.toml` as your defaults, and the
-catalog of each tab the user moves to; closing the picker stops them all with
+version `^0.1` takes, from `Bus::providers`: the pinned ones first, in pin order, then the rest
+in the order of their ids. It opens at the tab of the source the chart shows, or the first. It
+starts that source's catalog and each pinned source's with `Host::open_catalog`, with the
+plugin's section of `preferences.toml` as your defaults, and asks each for its first page; the
+catalog of another tab starts when the user moves to it. Closing the picker stops them all with
 `Host::close_catalogs`. Each catalog keeps its store in `catalogs/<id>` in the data folder,
-outside every workspace. Pinned sources, whose catalogs would start with the picker, are #37.
-A tab shows the plugin's id until manifests carry a name for people (engine #444).
+outside every workspace. A tab shows the plugin's id until manifests carry a name for people
+(engine #444).
 
-**Searching and paging.** What the user types goes out at the first step that passes without a key,
-so a burst of keys sends one query. Each request asks for 50 entries, and the next page is asked for
+**Pins.** Primary+P (Ctrl+P, ⌘P on macOS) pins the tab the user is on after the pinned ones,
+or unpins it, and the tabs take their new order at once (#37). No app command uses that chord,
+and the picker takes its window's keys before the keymap. The pins are the app setting
+`picker.pinned` in `[app]` of `preferences.toml`: plugin ids in pin order, between spaces, read
+and written through the app's settings schema. A pin whose plugin isn't loaded keeps its place
+and has no tab. A bundled source can be pinned like any other. A pinned tab has a small square
+in the accent colour in its top right corner. `Preferences::set_app` writes every app setting,
+so the first pin also writes the appearance's defaults to the file.
+
+**Searching and paging.** What the user types goes out to the tab the user is on at the first step
+that passes without a key, so a burst of keys sends one query. Each tab keeps its own list, for the
+query it was asked; moving to a tab whose list is for another query asks it again. Each request asks for 50 entries, and the next page is asked for
 once the highlight is 10 rows from the end of the list. The app checks each entry against the
 plugin's settings schema (`check_entry`) and shows one that fails faint; it can't be opened. The
 engine reads no clock, so the app keeps the time: a page not answered 10 seconds after it went out
 shows as Unavailable, and its `Reply` is dropped, which drops an answer that comes later. A source's
 problem shows as Not allowed, Unavailable or Failed, with the source's message after it. Enter tries
 again when nothing is listed. A catalog that stopped, such as one that trapped, starts again with
-the next request. Offering to review a source's grants after Not allowed is #41.
+the next request.
+
+**Not allowed.** When a catalog answers `Denied`, Enter or a click on the status line opens the
+permission prompt for the plugin, as the plugin manager's Review does (#41, engine ADR 0067,
+ADR 0059). The picker stays open under it, and shows again as it was when the prompt closes. If
+the user changed what the plugin may do, its catalog starts again. The host can't change a
+loaded plugin's grants yet (engine #364), so until then the new grants apply from the next
+start. A bundled plugin's grants come from the bundled table, so it gets no review, and Enter
+tries again.
 
 **Keys.** Typing searches, Backspace deletes, the arrows, Page Up, Page Down, Home and End move
 the highlight, Left and Right choose the highlighted entry's timeframe, Tab and Shift+Tab move
-between sources, Enter opens the entry and Escape closes the picker. A click on an entry opens
+between sources, Primary+P pins or unpins a source, Enter opens the entry and Escape closes the
+picker. A click on an entry opens
 it, a click on a tab moves to it, the wheel moves the highlight and a click outside closes the
 picker. Only the picker's window sends it input; the other windows work as before.
 

@@ -41,8 +41,8 @@ fn row(title: &str, invalid: bool) -> Row {
     }
 }
 
-fn sources() -> Vec<String> {
-    vec!["test.catalog".into(), "test.other".into()]
+fn sources() -> Vec<&'static str> {
+    vec!["test.catalog", "test.other"]
 }
 
 /// Each text the commands draw, with its colour and weight.
@@ -107,13 +107,15 @@ fn three_rows(theme: &Theme) -> Drawn {
     let rows = vec![row("SYM000", false), row("SYM001", false), row("BAD", true)];
     let sources = sources();
     let view = View {
-        sources: &sources,
+        sources: sources.clone(),
+        pinned: 0,
         source: 1,
         query: "",
         rows: &rows,
         highlight: 1,
         top: 0,
         status: None,
+        review: false,
     };
     draw(&view, surface(theme, 800, 800))
 }
@@ -196,7 +198,8 @@ fn only_the_rows_in_view_are_drawn() {
     let theme = theme();
     let rows: Vec<Row> = (0..40).map(|n| row(&format!("SYM{n:03}"), false)).collect();
     let view = View {
-        sources: &[],
+        sources: Vec::new(),
+        pinned: 0,
         source: 0,
         query: "sym",
         rows: &rows,
@@ -206,6 +209,7 @@ fn only_the_rows_in_view_are_drawn() {
             label: "Unavailable",
             detail: "the server is down".into(),
         }),
+        review: false,
     };
     let drawn = draw(&view, surface(&theme, 800, 2000));
     let rows_hit: Vec<usize> = drawn
@@ -213,7 +217,7 @@ fn only_the_rows_in_view_are_drawn() {
         .iter()
         .filter_map(|(_, hit)| match hit {
             Hit::Row(index) => Some(*index),
-            Hit::Panel | Hit::Source(_) => None,
+            Hit::Panel | Hit::Source(_) | Hit::Review => None,
         })
         .collect();
     assert_eq!(
@@ -251,15 +255,18 @@ fn long_text_is_cut_with_an_ellipsis() {
 #[test]
 fn tabs_that_dont_fit_are_left_out() {
     let theme = theme();
-    let sources: Vec<String> = (0..20).map(|n| format!("source.number-{n}")).collect();
+    let names: Vec<String> = (0..20).map(|n| format!("source.number-{n}")).collect();
+    let sources: Vec<&str> = names.iter().map(String::as_str).collect();
     let view = View {
-        sources: &sources,
+        sources: sources.clone(),
+        pinned: 0,
         source: 0,
         query: "",
         rows: &[],
         highlight: 0,
         top: 0,
         status: None,
+        review: false,
     };
     let drawn = draw(&view, surface(&theme, 800, 800));
     let tabs: Vec<Rect> = drawn
@@ -311,7 +318,8 @@ fn laid_out() -> Drawn {
     let rows = vec![row("SYM000", false), row("SYM001", false)];
     let sources = sources();
     let view = View {
-        sources: &sources,
+        sources: sources.clone(),
+        pinned: 0,
         source: 0,
         query: "ab",
         rows: &rows,
@@ -321,6 +329,7 @@ fn laid_out() -> Drawn {
             label: "Failed",
             detail: "why".into(),
         }),
+        review: false,
     };
     draw(&view, surface(&theme, 800, 800))
 }
@@ -427,13 +436,15 @@ fn a_click_on_a_rows_edge_hits_the_row_it_starts() {
     let theme = theme();
     let rows = vec![row("SYM000", false), row("SYM001", false)];
     let view = View {
-        sources: &[],
+        sources: Vec::new(),
+        pinned: 0,
         source: 0,
         query: "",
         rows: &rows,
         highlight: 0,
         top: 0,
         status: None,
+        review: false,
     };
     let drawn = draw(&view, surface(&theme, 800, 800));
     assert_eq!(
@@ -461,7 +472,8 @@ fn narrow() -> Drawn {
     let theme = theme();
     let rows = vec![row("ABCDEFGHIJKLMNOP", false)];
     let view = View {
-        sources: &[],
+        sources: Vec::new(),
+        pinned: 0,
         source: 0,
         query: "0123456789",
         rows: &rows,
@@ -471,6 +483,7 @@ fn narrow() -> Drawn {
             label: "Failed",
             detail: "abcdefghijklmnop".into(),
         }),
+        review: false,
     };
     draw(&view, surface(&theme, 151, 800))
 }
@@ -501,15 +514,17 @@ fn a_tab_that_just_fits_is_drawn() {
     let theme = theme();
     // Ten characters are 72 px, and a tab 88 with its gaps: the inside of a picker in a window
     // 152 px wide.
-    let sources = vec!["abcdefghij".to_owned(), "k".to_owned()];
+    let sources = vec!["abcdefghij", "k"];
     let view = View {
-        sources: &sources,
+        sources: sources.clone(),
+        pinned: 0,
         source: 0,
         query: "",
         rows: &[],
         highlight: 0,
         top: 0,
         status: None,
+        review: false,
     };
     let drawn = draw(&view, surface(&theme, 152, 800));
     let tabs: Vec<Hit> = drawn
@@ -623,15 +638,18 @@ fn the_tab_strip_moves_to_show_the_chosen_tab() {
     assert_eq!(first_tab(&[50.0], 3, 100.0), 0, "no such tab");
 
     let theme = theme();
-    let sources: Vec<String> = (0..20).map(|n| format!("source.number-{n}")).collect();
+    let names: Vec<String> = (0..20).map(|n| format!("source.number-{n}")).collect();
+    let sources: Vec<&str> = names.iter().map(String::as_str).collect();
     let view = View {
-        sources: &sources,
+        sources: sources.clone(),
+        pinned: 0,
         source: 19,
         query: "",
         rows: &[],
         highlight: 0,
         top: 0,
         status: None,
+        review: false,
     };
     let drawn = draw(&view, surface(&theme, 800, 800));
     let shown: Vec<usize> = drawn
@@ -639,7 +657,7 @@ fn the_tab_strip_moves_to_show_the_chosen_tab() {
         .iter()
         .filter_map(|&(_, hit)| match hit {
             Hit::Source(index) => Some(index),
-            Hit::Panel | Hit::Row(_) => None,
+            Hit::Panel | Hit::Row(_) | Hit::Review => None,
         })
         .collect();
     assert_eq!(shown.last(), Some(&19), "the chosen tab, last: {shown:?}");

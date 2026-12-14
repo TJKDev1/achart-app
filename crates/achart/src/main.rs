@@ -27,13 +27,13 @@ use std::time::Duration;
 
 use achart_chart::{ChartView, DRAW_BUDGET_NANOS};
 use achart_desktop::{
-    APPEARANCE, Appearance, DesktopError, FileStorage, Host, Keymap, PluginFolder, Preferences,
-    ThemeFiles, ThemeProblem, WindowIcon, WindowOptions, Windows, monotonic_clock, run_windows,
+    Appearance, DesktopError, FileStorage, Host, Keymap, PluginFolder, Preferences, ThemeFiles,
+    ThemeProblem, WindowIcon, WindowOptions, Windows, monotonic_clock, run_windows,
 };
 use achart_draw::theme::{Mode, Theme};
-use achart_host::settings_schema::{StaticSettingsSchema, ToSchema};
+use achart_host::settings_schema::ToSchema;
 
-use crate::app::{AChart, Failures, Saver, TITLE, build_theme};
+use crate::app::{AChart, Failures, SETTINGS, Saver, TITLE, build_theme};
 use crate::bundled::{Bundled, CANDLES};
 use crate::charts::Bars;
 use crate::data_folder::{System, data_folder};
@@ -68,10 +68,6 @@ const STORE_QUOTA: usize = 1 << 20;
 const CATALOGS_FOLDER: &str = "catalogs";
 /// How long from one step to the next. The sample source adds at most one bar a minute.
 const STEP_EVERY: Duration = Duration::from_millis(250);
-/// The app's own settings: the engine's theme, overlays and mode, until AChart's themes (#7).
-const SETTINGS: StaticSettingsSchema = StaticSettingsSchema {
-    groups: &[APPEARANCE],
-};
 /// The system's mode until a window reports it, and for good where the system never does (X11).
 const SYSTEM_MODE_AT_START: Mode = Mode::Dark;
 

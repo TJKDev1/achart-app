@@ -1108,3 +1108,79 @@ fn an_undo_that_takes_the_pickers_chart_closes_the_picker() {
     assert_eq!(app.windows.keys(), [window], "the window stays");
     assert!(app.picker.is_none(), "its chart went");
 }
+
+#[test]
+fn enter_on_not_allowed_opens_the_review_and_the_picker_comes_back() {
+    let folder = empty_folder("picker-review-app");
+    let (mut app, mut host) = app(&folder);
+    // The catalog test plugin, installed as a user would.
+    let file = folder.join("catalog.wasm");
+    fs::write(&file, catalog_wasm()).unwrap();
+    app.trust.start_install(&file).unwrap();
+    let window = app.windows.keys()[0];
+    let size = PhysicalSize::new(800, 600);
+    let Some(Shown::Install { prompt, .. }) = &mut app.trust.shown else {
+        panic!("the install prompt is open");
+    };
+    prompt.approve();
+    app.trust.settle(&mut host);
+    app.rebuild_keymap(&host);
+
+    app.input(&mut host, window, &Input::Key(primary_o()), size)
+        .unwrap();
+    for character in "denied".chars() {
+        app.input(
+            &mut host,
+            window,
+            &key(Key::Character(character.into())),
+            size,
+        )
+        .unwrap();
+    }
+    app.before_step(&mut host, minutes(1)).unwrap();
+    app.before_step(&mut host, minutes(2)).unwrap();
+    assert!(draws_text(&mut app, &mut host, window, "Not allowed"));
+
+    let enter = key(Key::Named(NamedKey::Enter));
+    assert!(app.input(&mut host, window, &enter, size).unwrap());
+    assert!(
+        matches!(app.trust.shown, Some(Shown::Review { .. })),
+        "the permission prompt opened"
+    );
+    assert!(app.picker.is_some(), "the picker stays under it");
+
+    let escape = key(Key::Named(NamedKey::Escape));
+    assert!(app.input(&mut host, window, &escape, size).unwrap());
+    assert!(
+        !app.trust.is_open(),
+        "Escape closed the prompt, and the manager didn't open"
+    );
+    let picker = app.picker.as_ref().expect("the picker came back");
+    assert_eq!(picker.view().query, "denied", "as it was");
+    assert!(draws_text(&mut app, &mut host, window, "Not allowed"));
+}
+
+#[test]
+fn pins_survive_closing_and_opening_the_picker() {
+    let folder = empty_folder("picker-pins-app");
+    let (mut app, mut host) = app_with_catalog(&folder);
+    let window = app.windows.keys()[0];
+    let size = PhysicalSize::new(800, 600);
+    app.input(&mut host, window, &Input::Key(primary_o()), size)
+        .unwrap();
+    let primary_p = Input::Key(KeyEvent {
+        key: Key::Character("p".into()),
+        unmodified: Key::Character("p".into()),
+        state: KeyState::Pressed,
+        modifiers: primary(),
+    });
+    assert!(app.input(&mut host, window, &primary_p, size).unwrap());
+    let escape = key(Key::Named(NamedKey::Escape));
+    app.input(&mut host, window, &escape, size).unwrap();
+    let saved = fs::read_to_string(app.preferences.path()).unwrap();
+    assert!(saved.contains(CATALOG_ID), "{saved}");
+
+    app.input(&mut host, window, &Input::Key(primary_o()), size)
+        .unwrap();
+    assert_eq!(app.picker.as_ref().unwrap().view().pinned, 1);
+}
