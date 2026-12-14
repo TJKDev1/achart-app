@@ -3,7 +3,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use achart_core::{AppEdit, ChartId, ChartState, Graph, Repaired, SavedEdit, Timestamp, WindowId};
-use achart_desktop::{Preferences, SavedWindow, WORKSPACE_FILE};
+use achart_desktop::{Preferences, SavedWindow, WORKSPACE_FILE, WindowKey};
 use achart_view::{ChartLayout, Viewport};
 
 use super::{
@@ -137,7 +137,7 @@ fn an_unshown_chart_joins_its_windows_layout() {
     let unshown_charts = [unshown, ChartId(99), panels_only];
     assert_eq!(
         show_unshown(&graph, &mut windows, &unshown_charts),
-        BTreeSet::from([2, 5]),
+        BTreeSet::from([WindowKey(2), WindowKey(5)]),
         "both windows changed"
     );
     assert_eq!(
@@ -246,7 +246,7 @@ fn layout_edit(tag: &str, keys: &[u64]) -> SavedEdit {
 
 #[test]
 fn a_step_lays_out_a_window_only_through_a_layout_edit_naming_it() {
-    let relaid = BTreeSet::from([2]);
+    let relaid = BTreeSet::from([WindowKey(2)]);
     let tag = "achart-desktop.layouts.1";
     assert!(lays_out(&[layout_edit(tag, &[1, 2])], &relaid));
     assert!(

@@ -361,7 +361,7 @@ fn a_layout_step_of_a_window_that_adopted_a_chart_is_dropped() {
     host.save_workspace(&folder, &windows.saved()).unwrap();
 
     let (mut host, started, mut windows) = reopen(&folder);
-    assert_eq!(started.relaid, [key.0].into(), "window 0 adopted the chart");
+    assert_eq!(started.relaid, [key].into(), "window 0 adopted the chart");
     assert_eq!(shown(&windows, key), [first, split, unshown]);
     undo(&mut host, &mut windows);
     assert_eq!(symbol(&host, first), "", "the symbol was the last step");

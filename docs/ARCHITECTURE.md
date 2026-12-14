@@ -219,9 +219,9 @@ as the add of a chart that now has candles. The layouts are the app's, so `works
 also drops each step with a layout app edit (`achart-desktop.layouts.1`, engine ADR 0066) that
 names a window which adopted a chart: undoing or redoing it would lay that window out without
 the chart. A dropped step takes every step beyond it, so the repair is the floor of the history.
-The app reports how many steps it dropped. The engine has no public reader of the layout edits
-yet (TJKDev1/achartengine#473), so until it has one `workspace::lays_out` reads their netstrings
-itself; a later tag, which `Windows::walked` skips too, never counts. A kept step of such a tag,
+The app reports how many steps it dropped. `workspace::lays_out` reads the windows each app edit
+names with the engine's `layout_edit_windows` (engine #473), which gives none for a later tag
+that `Windows::walked` skips too, so such an edit never counts. A kept step of such a tag,
 such as `achart-desktop.layouts.2` from a later version, is harmless: `walked` skips it, so it
 can't lay a window out at all, and the windows only follow the graph.
 

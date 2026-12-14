@@ -11,7 +11,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use achart_core::{ChartId, Graph, NodeId, Repaired, SavedEdit};
-use achart_desktop::{Host, Preferences, SavedWindow, WORKSPACE_FILE, WorkspaceError};
+use achart_desktop::{
+    Host, Preferences, SavedWindow, WORKSPACE_FILE, WindowKey, WorkspaceError, layout_edit_windows,
+};
 use achart_host::SettingsCodec;
 use achart_view::{Beside, Chart, ChartLayout, Direction, PaneLayout, Place};
 
@@ -32,7 +34,7 @@ pub(crate) struct Started {
     pub(crate) as_saved: bool,
     /// The keys of the windows whose layouts the repair changed: those that took a chart no
     /// window showed ([`show_unshown`]).
-    pub(crate) relaid: BTreeSet<u64>,
+    pub(crate) relaid: BTreeSet<WindowKey>,
 }
 
 /// A damaged `workspace.json` that [`open`] moved aside.
@@ -107,7 +109,7 @@ pub(crate) fn open(
 /// Ends the repair [`open`] started, dropping the saved steps that no longer apply: those the
 /// graph finds clash with the repair, and those that lay out a window of `relaid`, whose layout
 /// the repair changed. Reports how many steps it dropped. With no repair open it does nothing.
-pub(crate) fn end_repair(host: &mut Host, relaid: &BTreeSet<u64>) -> Repaired {
+pub(crate) fn end_repair(host: &mut Host, relaid: &BTreeSet<WindowKey>) -> Repaired {
     let repaired = host
         .graph_mut()
         .end_repair_with(|step| lays_out(step, relaid));
@@ -130,61 +132,20 @@ pub(crate) fn dropped_message(repaired: Repaired) -> Option<String> {
     ))
 }
 
-/// The tag the app edits of `Windows` start with when they lay windows out, in the version this
-/// engine writes (engine ADR 0066).
-const LAYOUTS_TAG: &[u8] = b"achart-desktop.layouts.1";
-
 /// Whether `step`, as the graph's history saves it, lays out one of `windows`: whether one of its
-/// app edits is a layout edit of `Windows` that names one of them.
-///
-/// The engine keeps no public reader of those edits yet (TJKDev1/achartengine#473), so until it
-/// has one this reads the format ADR 0066 gives: netstrings, `<length>:<bytes>,`, the first
-/// [`LAYOUTS_TAG`] and then each window's key in decimal followed by its layout. An edit under
-/// another tag, or one that doesn't read, is one `Windows::walked` skips too, so it can't apply
-/// a stale layout.
-pub(crate) fn lays_out(step: &[SavedEdit], windows: &BTreeSet<u64>) -> bool {
+/// app edits is a layout edit of `Windows` that names one of them. An edit under another tag, or
+/// one that doesn't read, is one `Windows::walked` skips too, so it can't apply a stale layout.
+pub(crate) fn lays_out(step: &[SavedEdit], windows: &BTreeSet<WindowKey>) -> bool {
     step.iter().any(|edit| {
         let SavedEdit::App(app) = edit else {
             return false;
         };
         [&app.apply, &app.take_back]
             .into_iter()
-            .filter_map(|bytes| layout_keys(bytes))
+            .filter_map(|bytes| layout_edit_windows(bytes))
             .flatten()
             .any(|key| windows.contains(&key))
     })
-}
-
-/// The keys of the windows a layout edit of `Windows` names, or `None` if `bytes` aren't one in
-/// the version of [`LAYOUTS_TAG`] or don't read.
-fn layout_keys(bytes: &[u8]) -> Option<Vec<u64>> {
-    let mut rest = bytes;
-    if netstring(&mut rest)? != LAYOUTS_TAG {
-        return None;
-    }
-    let mut keys = Vec::new();
-    while !rest.is_empty() {
-        let key = std::str::from_utf8(netstring(&mut rest)?).ok()?;
-        keys.push(key.parse().ok()?);
-        // The window's layout, which only says the key names a window.
-        netstring(&mut rest)?;
-    }
-    Some(keys)
-}
-
-/// The netstring at the start of `rest`, which then starts after it, or `None` if there isn't
-/// one.
-fn netstring<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
-    let colon = rest.iter().position(|&byte| byte == b':')?;
-    let length: usize = std::str::from_utf8(rest.get(..colon)?).ok()?.parse().ok()?;
-    let start = colon.checked_add(1)?;
-    let end = start.checked_add(length)?;
-    let bytes = rest.get(start..end)?;
-    if rest.get(end) != Some(&b',') {
-        return None;
-    }
-    *rest = rest.get(end.checked_add(1)?..)?;
-    Some(bytes)
 }
 
 /// Moves `path` to the first free name of `<name>.damaged`, `<name>.damaged.1`,
@@ -247,7 +208,7 @@ pub(crate) fn show_unshown(
     graph: &Graph,
     windows: &mut Vec<SavedWindow>,
     charts: &[ChartId],
-) -> BTreeSet<u64> {
+) -> BTreeSet<WindowKey> {
     let mut relaid = BTreeSet::new();
     for &chart in charts {
         let Some(state) = graph.chart(chart) else {
@@ -257,12 +218,12 @@ pub(crate) fn show_unshown(
         let Some(window) = windows.iter_mut().find(|window| window.key == key) else {
             let layout = ChartLayout::single(chart, new_chart());
             windows.push(SavedWindow::new(key, Some(layout), Vec::new()));
-            relaid.insert(key);
+            relaid.insert(WindowKey(key));
             continue;
         };
         let Some(layout) = &mut window.layout else {
             window.layout = Some(ChartLayout::single(chart, new_chart()));
-            relaid.insert(key);
+            relaid.insert(WindowKey(key));
             continue;
         };
         let Some(&(last, _)) = layout.charts().last() else {
@@ -275,7 +236,7 @@ pub(crate) fn show_unshown(
         };
         match layout.split(beside, chart, new_chart()) {
             Ok(()) => {
-                relaid.insert(key);
+                relaid.insert(WindowKey(key));
             }
             Err(error) => report(&format!("couldn't show {chart}: {error}")),
         }
