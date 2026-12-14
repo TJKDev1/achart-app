@@ -1,5 +1,6 @@
 //! The problems of the graph's series: a few words at the foot of each window that shows the
-//! series, and the whole message on stderr (DESIGN-SYSTEM §4).
+//! series, and the whole message on stderr (DESIGN-SYSTEM §4). The app's own notices, such as
+//! one for a workspace that didn't open, show the same way.
 //!
 //! A problem that lasts until something changes, such as a source whose bars lack a column,
 //! stays until the series binds again. One that may pass by itself, such as a failed Draw or a
@@ -33,6 +34,8 @@ enum Until {
     Bound(SeriesId),
     /// For [`NOTICE_FOR`] from when it first showed, `None` until the next step.
     Shown(Option<Timestamp>),
+    /// Until the app quits, or another notice takes its window.
+    Quit,
 }
 
 /// The notice each window shows, if any.
@@ -93,6 +96,22 @@ impl Notices {
         }
     }
 
+    /// Shows `label` in `window` for [`NOTICE_FOR`] from the next step.
+    pub(crate) fn show_passing(&mut self, window: WindowKey, label: &str) {
+        self.show(window, label, Until::Shown(None));
+    }
+
+    /// Shows `label` in `window` until the app quits or another notice takes the window.
+    pub(crate) fn show_until_quit(&mut self, window: WindowKey, label: &str) {
+        self.show(window, label, Until::Quit);
+    }
+
+    fn show(&mut self, window: WindowKey, label: &str, until: Until) {
+        let label = label.to_owned();
+        self.shown.insert(window, Shown { label, until });
+        self.changed = true;
+    }
+
     /// Takes down each notice whose series bound again or went, as `graph` and `series` say,
     /// starts the clock of each new passing notice at `now`, and takes down each that showed for
     /// [`NOTICE_FOR`].
@@ -101,6 +120,7 @@ impl Notices {
         self.shown.retain(|_, shown| match &mut shown.until {
             Until::Bound(id) => graph.series(*id).is_some() && series.bound(*id).is_none(),
             Until::Shown(at) => now.0.saturating_sub(at.get_or_insert(now).0) < NOTICE_FOR,
+            Until::Quit => true,
         });
         self.changed |= self.shown.len() != before;
     }

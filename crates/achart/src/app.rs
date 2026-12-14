@@ -48,7 +48,11 @@ pub(crate) struct AChart {
     /// The theme files the last build of [`theme`](Self::theme) left out, which the app
     /// reported.
     pub(crate) theme_problems: Vec<ThemeProblem>,
-    pub(crate) saver: Saver,
+    /// Saves the workspace. `None` if the app saves nothing this run, because the workspace's
+    /// file didn't open and its folder is left as it was ([`Unopened::LeftAlone`]).
+    ///
+    /// [`Unopened::LeftAlone`]: crate::workspace::Unopened::LeftAlone
+    pub(crate) saver: Option<Saver>,
     /// Whether the save when the user closed the last window failed, and nothing was saved or
     /// closed since. The window stayed open, and closing it again quits without saving.
     pub(crate) close_save_failed: bool,
@@ -63,7 +67,7 @@ pub(crate) struct AChart {
     pub(crate) preferences: Preferences,
     /// The source picker, while it's open.
     pub(crate) picker: Option<Picker>,
-    /// The series problems each window shows.
+    /// The notice each window shows: a series problem, or one of the app's own.
     pub(crate) notices: Notices,
     /// The toast after an undo or a redo.
     pub(crate) toasts: Toasts,
@@ -343,14 +347,16 @@ impl MultiWindowApp for AChart {
         }
         self.notices.step(now, host.graph(), host.series());
         self.toasts.step(now, host.graph().revision());
-        match self.saver.autosave(host, &self.windows, now) {
-            // The work is saved, so the next close saves again rather than quit without it.
-            Ok(true) => self.close_save_failed = false,
-            Ok(false) => {}
-            Err(error) => report(&format!(
-                "couldn't autosave the workspace in {}: {error}",
-                self.saver.folder.display()
-            )),
+        if let Some(saver) = &mut self.saver {
+            match saver.autosave(host, &self.windows, now) {
+                // The work is saved, so the next close saves again rather than quit without it.
+                Ok(true) => self.close_save_failed = false,
+                Ok(false) => {}
+                Err(error) => report(&format!(
+                    "couldn't autosave the workspace in {}: {error}",
+                    saver.folder.display()
+                )),
+            }
         }
         self.failures.stepping();
         Ok(())
@@ -477,9 +483,9 @@ impl MultiWindowApp for AChart {
 
     /// Closing a window that isn't the last closes it; the next autosave drops it from the
     /// workspace. Closing the last one saves the workspace first, because the app quits with
-    /// it. If that save fails, the window stays open and the error is reported, and the very
-    /// next close of the last window quits without saving. A save or another close in between
-    /// starts over, so a later close saves again.
+    /// it, unless the app saves nothing this run. If that save fails, the window stays open and
+    /// the error is reported, and the very next close of the last window quits without saving. A
+    /// save or another close in between starts over, so a later close saves again.
     fn close_requested(&mut self, host: &mut Host, window: WindowKey) -> Result<(), DesktopError> {
         if self
             .picker
@@ -498,13 +504,17 @@ impl MultiWindowApp for AChart {
             self.close(host, window);
             return Ok(());
         }
-        match self.saver.save(host, &self.windows) {
+        let Some(saver) = &mut self.saver else {
+            self.close(host, window);
+            return Ok(());
+        };
+        match saver.save(host, &self.windows) {
             Ok(()) => self.close(host, window),
             Err(error) => {
                 report(&format!(
                     "couldn't save the workspace in {}: {error}. The window stays open; close \
                      it again to quit without saving",
-                    self.saver.folder.display()
+                    saver.folder.display()
                 ));
                 self.close_save_failed = true;
             }

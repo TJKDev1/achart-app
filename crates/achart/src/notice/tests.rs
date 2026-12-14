@@ -175,6 +175,28 @@ fn a_lasting_problem_stays_until_its_series_binds_or_goes() {
 }
 
 #[test]
+fn the_apps_own_notice_passes_or_stays_until_the_app_quits() {
+    let graph = Graph::new();
+    let series = SeriesInstances::new();
+    let mut notices = Notices::default();
+    notices.show_passing(WindowKey(1), "Passing");
+    notices.show_until_quit(WindowKey(2), "Staying");
+    assert!(notices.take_changed(), "both windows draw them");
+    for at in [0, NOTICE_FOR - 1] {
+        notices.step(Timestamp(at), &graph, &series);
+    }
+    assert!(
+        !notices.take_changed(),
+        "the clock starts at the first step"
+    );
+    notices.step(Timestamp(NOTICE_FOR), &graph, &series);
+    assert!(notices.take_changed(), "the passing one went");
+    assert_eq!(shown(&notices, WindowKey(1)), None);
+    notices.step(Timestamp(100 * NOTICE_FOR), &graph, &series);
+    assert_eq!(shown(&notices, WindowKey(2)).as_deref(), Some("Staying"));
+}
+
+#[test]
 fn no_problems_change_nothing_and_a_closed_window_drops_its_notice() {
     let mut notices = Notices::default();
     notices.add(&Graph::new(), WindowKey(1), &[]);

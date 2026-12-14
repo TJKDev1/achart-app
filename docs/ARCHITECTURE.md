@@ -195,11 +195,24 @@ place for it (#31).
   or runs unseen.
 - **A new workspace.** With no `workspace.json`, the app adds a node of `src.sample` with the
   settings from `preferences.toml`, and opens one window with a chart of every bar.
-- **A damaged workspace.** If `workspace.json` can't be read or loaded, the app renames it to
-  `workspace.json.damaged`, or `.damaged.1`, `.damaged.2` and so on, so an older damaged file
-  is never overwritten. Then it starts a new workspace and reports where the file went. The
-  plugins' stores stay where they are. If the rename fails too, the app stops rather than
-  overwrite a file it couldn't read.
+- **A damaged workspace.** If `workspace.json` isn't text or its graph doesn't load, the app
+  renames the workspace's folder to `default.damaged`, or `.damaged.1`, `.damaged.2` and so on,
+  so an older damaged one is never overwritten. The plugins' stores go with it, so a save of the
+  new workspace can't replace or drop them, and renaming the folder back restores the old
+  workspace whole. Then it starts a new workspace, reports where the folder went, and shows a
+  passing notice. If the rename fails too, the app stops rather than overwrite a file it
+  couldn't read.
+- **A workspace the app leaves alone.** A file of a format version the engine doesn't read may
+  come from a newer app, and saving over it would lose what the newer app keeps. The engine
+  gives a file that isn't JSON the same error (engine #479), so the app treats both alike: it
+  leaves the folder as it is, starts a new workspace that it never saves, and shows a notice
+  that stays until it quits. A file the app isn't allowed to read is left alone too.
+
+Until the workspace opens or first saves, the plugins keep their stores in `unsaved/<process
+id>` in the data folder, since the host exists before the app knows whether it may write in
+the workspace's folder. Opening the workspace moves the stores into the folder, as does the
+first save of a new one, which copies them there (engine ADR 0055). The app deletes the
+`unsaved` folder of its process when it quits.
 
 A saved workspace that has no sample node gets one added, as a new workspace does.
 

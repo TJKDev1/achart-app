@@ -37,7 +37,7 @@ fn app(folder: &Path) -> (AChart, Host) {
         system_mode: Mode::Dark,
         theme: Theme::new(Mode::Dark),
         theme_problems: Vec::new(),
-        saver: Saver::unsaved(folder.to_path_buf()),
+        saver: Some(Saver::unsaved(folder.to_path_buf())),
         close_save_failed: false,
         failures: Failures::default(),
         trust: Trust::new(installed::folder_in(folder), bundled::table()),
@@ -123,7 +123,11 @@ fn autosave_waits_for_its_interval_and_a_change() {
 fn steps_dont_count_as_changes() {
     let folder = empty_folder("steps");
     let (mut app, mut host) = app(&folder);
-    app.saver.save(&mut host, &app.windows).unwrap();
+    app.saver
+        .as_mut()
+        .unwrap()
+        .save(&mut host, &app.windows)
+        .unwrap();
     app.before_step(&mut host, minutes(0)).unwrap();
     for minute in 1..=5 {
         host.step(minutes(minute)).unwrap();
@@ -145,12 +149,18 @@ fn panning_a_chart_counts_as_a_change() {
         host.graph_mut().wake(sample);
         host.step(minutes(minute)).unwrap();
     }
-    app.saver.save(&mut host, &app.windows).unwrap();
+    app.saver
+        .as_mut()
+        .unwrap()
+        .save(&mut host, &app.windows)
+        .unwrap();
     app.before_step(&mut host, minutes(0)).unwrap();
     let window = app.windows.keys()[0];
     pan(&mut app, &host, window);
     assert!(
         app.saver
+            .as_mut()
+            .unwrap()
             .autosave(&mut host, &app.windows, minutes(5))
             .unwrap(),
         "the chart's viewport changed"
@@ -204,13 +214,29 @@ fn closing_another_window_closes_it_without_saving() {
 }
 
 #[test]
+fn an_app_without_a_saver_never_saves() {
+    let folder = empty_folder("no-saver");
+    let (mut app, mut host) = app(&folder);
+    app.saver = None;
+    let window = app.windows.keys()[0];
+    pan(&mut app, &host, window);
+    for minute in [0, 5, 10] {
+        app.before_step(&mut host, minutes(minute)).unwrap();
+    }
+    app.close_requested(&mut host, window).unwrap();
+    assert!(app.windows().is_empty(), "the last close quits");
+    assert!(!app.close_save_failed, "with nothing to fail");
+    assert!(!folder.join(WORKSPACE_FILE).exists(), "nothing was saved");
+}
+
+#[test]
 fn a_failed_save_at_close_keeps_the_window_until_a_second_close() {
     let folder = empty_folder("close-fails");
     let (mut app, mut host) = app(&folder);
     // A file where the workspace's folder should be, so the save can't write into it.
     let blocked = folder.join("blocked");
     fs::write(&blocked, b"").unwrap();
-    app.saver = Saver::unsaved(blocked);
+    app.saver = Some(Saver::unsaved(blocked));
     let window = app.windows.keys()[0];
     app.close_requested(&mut host, window).unwrap();
     assert!(app.close_save_failed, "the save failed");
@@ -225,7 +251,7 @@ fn a_successful_autosave_after_a_failed_close_makes_the_next_close_save() {
     let (mut app, mut host) = app(&folder);
     let blocked = folder.join("blocked");
     fs::write(&blocked, b"").unwrap();
-    app.saver = Saver::unsaved(blocked.clone());
+    app.saver = Some(Saver::unsaved(blocked.clone()));
     let window = app.windows.keys()[0];
     app.close_requested(&mut host, window).unwrap();
     assert!(app.close_save_failed, "the save at close failed");
@@ -260,7 +286,7 @@ fn closing_another_window_after_a_failed_close_makes_the_next_close_save() {
     let (mut app, mut host) = app(&folder);
     let blocked = folder.join("blocked");
     fs::write(&blocked, b"").unwrap();
-    app.saver = Saver::unsaved(blocked);
+    app.saver = Some(Saver::unsaved(blocked));
     let window = app.windows.keys()[0];
     app.close_requested(&mut host, window).unwrap();
     let other = open_other(&mut app, &mut host);

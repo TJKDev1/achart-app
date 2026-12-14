@@ -8,8 +8,10 @@ use achart_host::catalog::{Entry, EntryKind};
 use achart_view::{Beside, ChartLayout, Direction, Place, Viewport};
 
 use super::{
-    ICONS, app, install_arg, load_plugins, open_windows, set_aside_message, start, window_icon,
+    ICONS, app, delete_unsaved, install_arg, load_plugins, open_windows, saver_for, start,
+    start_notices, unopened_message, window_icon,
 };
+use crate::app::Saver;
 use crate::bundled::{self, CANDLES, SAMPLE_SOURCE};
 use crate::charts::{self, Picked};
 use crate::installed;
@@ -162,29 +164,127 @@ fn a_reopened_workspace_draws_the_candles_of_the_source_an_entry_opened() {
     assert_eq!(candles.inputs, [started.source.output(0)], "the sample's");
 }
 
+/// What `start` gives for the workspace in `folder` after `workspace.json` is set to `file`.
+fn started_with(folder: &Path, file: &[u8]) -> (Started, Windows) {
+    std::fs::write(folder.join(achart_desktop::WORKSPACE_FILE), file).unwrap();
+    let preferences = Preferences::empty(folder.join("preferences.toml"));
+    let mut unsaved = folder.as_os_str().to_owned();
+    unsaved.push(".unsaved");
+    let mut host = host_with_sample(Path::new(&unsaved));
+    let (started, windows, _) = start(&mut host, &preferences, folder, &bars()).unwrap();
+    (started, windows)
+}
+
+/// The label of the notice `notices` draw in `window`, if any.
+fn notice_in(notices: &crate::notice::Notices, window: WindowKey) -> Option<String> {
+    let theme = achart_draw::theme::Theme::new(achart_draw::theme::Mode::Dark);
+    let size = achart_desktop::PhysicalSize::new(800, 600);
+    notices
+        .draw(window, &theme, size)
+        .into_iter()
+        .find_map(|command| {
+            let achart_draw::Command::Text { content, .. } = command else {
+                return None;
+            };
+            Some(content)
+        })
+}
+
 #[test]
-fn a_damaged_workspace_says_where_its_file_went() {
-    let folder = empty_folder("set-aside-message");
+fn a_workspace_that_opens_has_no_message_or_notice() {
+    let folder = empty_folder("opens-quietly");
     let preferences = Preferences::empty(folder.join("preferences.toml"));
     let mut host = host_with_sample(&folder);
-    let started = workspace::open(&mut host, &preferences, &folder).unwrap();
-    assert_eq!(set_aside_message(&started), None, "a new workspace");
-    std::fs::write(
-        folder.join(achart_desktop::WORKSPACE_FILE),
-        "not a workspace",
-    )
-    .unwrap();
-    let mut host = host_with_sample(&folder);
-    let started = workspace::open(&mut host, &preferences, &folder).unwrap();
-    let message = set_aside_message(&started).unwrap();
-    let to = folder.join("workspace.json.damaged");
+    let (started, windows, _) = start(&mut host, &preferences, &folder, &bars()).unwrap();
+    assert_eq!(unopened_message(&started), None, "a new workspace");
+    let window = windows.keys()[0];
+    assert_eq!(notice_in(&start_notices(&started, &windows), window), None);
+}
+
+#[test]
+fn a_damaged_workspace_says_where_it_went() {
+    let folder = empty_folder("set-aside-message");
+    let (started, windows) = started_with(&folder, b"\xFF");
+    let message = unopened_message(&started).unwrap();
+    let mut to = folder.into_os_string();
+    to.push(".damaged");
     assert!(
         message.ends_with(&format!(
-            "moved its file to {} and started a new one",
-            to.display()
+            "moved it to {} and started a new one",
+            PathBuf::from(to).display()
         )),
         "{message}"
     );
+    let notices = start_notices(&started, &windows);
+    let window = windows.keys()[0];
+    assert_eq!(
+        notice_in(&notices, window).as_deref(),
+        Some("Damaged workspace set aside")
+    );
+}
+
+#[test]
+fn a_workspace_left_alone_says_the_run_saves_nothing() {
+    let folder = empty_folder("left-alone-message");
+    let (started, windows) = started_with(&folder, br#"{"version": 4000000000}"#);
+    let message = unopened_message(&started).unwrap();
+    assert!(
+        message.starts_with("couldn't open the workspace (workspace.json has format version"),
+        "{message}"
+    );
+    assert!(
+        message.ends_with("left it as it is, and this run saves nothing"),
+        "{message}"
+    );
+    let notices = start_notices(&started, &windows);
+    let window = windows.keys()[0];
+    assert_eq!(
+        notice_in(&notices, window).as_deref(),
+        Some("Workspace not opened, not saving")
+    );
+}
+
+#[test]
+fn only_a_workspace_the_app_may_write_gets_a_saver() {
+    let minutes = |count: i64| Timestamp(count * 60_000_000_000);
+    // Whether the saver's first due autosave writes, with nothing changed since the start.
+    let writes = |saver: &mut Saver, host: &mut Host, windows: &Windows| {
+        saver.autosave(host, windows, minutes(0)).unwrap();
+        saver.autosave(host, windows, minutes(5)).unwrap()
+    };
+
+    let folder = empty_folder("saver-for");
+    let preferences = Preferences::empty(folder.join("preferences.toml"));
+    let mut host = host_with_sample(&folder);
+    let (started, windows, as_saved) = start(&mut host, &preferences, &folder, &bars()).unwrap();
+    let mut saver = saver_for(started, as_saved, folder.clone(), &host).unwrap();
+    assert!(writes(&mut saver, &mut host, &windows), "a new workspace");
+
+    let mut host = host_with_sample(&folder);
+    let (started, windows, as_saved) = start(&mut host, &preferences, &folder, &bars()).unwrap();
+    let mut saver = saver_for(started, as_saved, folder.clone(), &host).unwrap();
+    assert!(!writes(&mut saver, &mut host, &windows), "as saved");
+
+    let left_alone = empty_folder("saver-for-left-alone");
+    let (started, _) = started_with(&left_alone, br#"{"version": 4000000000}"#);
+    assert!(
+        saver_for(started, false, left_alone, &host).is_none(),
+        "a workspace left alone"
+    );
+}
+
+#[test]
+fn deleting_the_unsaved_stores_deletes_their_folder_if_there_is_one() {
+    let folder = empty_folder("delete-unsaved");
+    let unsaved = folder.join("unsaved");
+    std::fs::create_dir_all(unsaved.join("test.feed")).unwrap();
+    std::fs::write(unsaved.join("test.feed").join("store"), b"store").unwrap();
+    delete_unsaved(&unsaved).unwrap();
+    assert!(!unsaved.exists(), "deleted");
+    delete_unsaved(&unsaved).unwrap();
+    let file = folder.join("a file");
+    std::fs::write(&file, b"").unwrap();
+    assert!(delete_unsaved(&file).is_err(), "not a folder");
 }
 
 #[test]

@@ -1,18 +1,25 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 
-use achart_core::{AppEdit, ChartId, ChartState, Graph, Repaired, SavedEdit, Timestamp, WindowId};
-use achart_desktop::{Preferences, SavedWindow, WORKSPACE_FILE, WindowKey};
+use achart_core::{
+    AppEdit, ChartId, ChartState, Graph, LoadError, NodeId, Repaired, SavedEdit, Timestamp,
+    WindowId,
+};
+use achart_desktop::{
+    Host, PLUGINS_FOLDER, Preferences, SavedWindow, WORKSPACE_FILE, WindowKey, WorkspaceError,
+};
 use achart_view::{ChartLayout, Viewport};
 
 use super::{
-    dropped_message, end_repair, lays_out, new_chart, open, sample_node, set_aside, show_unshown,
+    Unopened, dropped_message, end_repair, is_damaged, lays_out, new_chart, open, sample_node,
+    set_aside, show_unshown,
 };
 use crate::bundled::SAMPLE_SOURCE;
 use crate::test_support::{empty_folder, empty_host, host_with_sample};
 
-fn preferences(folder: &std::path::Path) -> Preferences {
+fn preferences(folder: &Path) -> Preferences {
     Preferences::empty(folder.join("preferences.toml"))
 }
 
@@ -28,7 +35,8 @@ fn the_first_run_starts_a_workspace_with_the_sample_source() {
     );
     assert_eq!(host.graph().descriptions().count(), 1, "one node");
     assert!(!started.as_saved, "nothing was saved yet");
-    assert!(started.set_aside.is_none(), "nothing was damaged");
+    assert!(started.unopened.is_none(), "nothing was damaged");
+    assert!(started.saves(), "the new workspace saves");
 }
 
 #[test]
@@ -173,25 +181,88 @@ fn a_saved_workspace_without_the_sample_gets_one() {
     assert!(!started.as_saved, "the added node isn't saved yet");
 }
 
+/// Each file under `folder` by its path inside it, with its bytes.
+fn files_in(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(next) = folders.pop() {
+        for entry in fs::read_dir(&next).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let inside = path.strip_prefix(folder).unwrap().to_path_buf();
+                files.insert(inside, fs::read(&path).unwrap());
+            }
+        }
+    }
+    files
+}
+
+/// A workspace folder holding `file` as its `workspace.json`, and a store of `test.feed`, a
+/// plugin the app doesn't load.
+fn workspace_with_store(test: &str, file: &[u8]) -> PathBuf {
+    let folder = empty_folder(test);
+    fs::write(folder.join(WORKSPACE_FILE), file).unwrap();
+    let store = folder.join(PLUGINS_FOLDER).join("test.feed");
+    fs::create_dir_all(&store).unwrap();
+    fs::write(store.join("store"), b"the feed's store").unwrap();
+    folder
+}
+
+/// A host with the sample source whose stores are outside `workspace`, as `main` makes it.
+fn host_outside(workspace: &Path) -> Host {
+    let mut unsaved = workspace.as_os_str().to_owned();
+    unsaved.push(".unsaved");
+    host_with_sample(Path::new(&unsaved))
+}
+
 #[test]
-fn a_damaged_workspace_is_set_aside_and_a_new_one_starts() {
-    let folder = empty_folder("damaged");
-    let file = folder.join(WORKSPACE_FILE);
-    fs::write(&file, "not a workspace").unwrap();
-    let mut host = host_with_sample(&folder);
+fn a_workspace_from_a_newer_app_is_left_as_it_was() {
+    let folder = workspace_with_store("newer", br#"{"version": 4000000000}"#);
+    let before = files_in(&folder);
+    let mut host = host_outside(&folder);
     let started = open(&mut host, &preferences(&folder), &folder).unwrap();
-    let set_aside = started.set_aside.expect("the file was set aside");
-    assert_eq!(
-        set_aside.to,
-        folder.join("workspace.json.damaged"),
-        "beside the old name"
+    assert!(
+        matches!(started.unopened, Some(Unopened::LeftAlone(_))),
+        "{:?}",
+        started.unopened
     );
-    assert_eq!(
-        fs::read_to_string(&set_aside.to).unwrap(),
-        "not a workspace",
-        "the damaged file is kept as it was"
+    assert!(!started.saves(), "the app saves nothing this run");
+    assert_eq!(sample_node(&host), Some(started.source), "a new workspace");
+    assert!(!started.as_saved, "the new workspace isn't saved");
+
+    // The new workspace runs, and keeps its stores where the host had them.
+    let elsewhere = empty_folder("newer-elsewhere");
+    host.save_workspace(&elsewhere, &[]).unwrap();
+    assert!(
+        !elsewhere.join(PLUGINS_FOLDER).exists(),
+        "the newer workspace's stores aren't the host's"
     );
-    assert!(!file.exists(), "the damaged file is gone from its place");
+    assert_eq!(files_in(&folder), before, "nothing in the folder changed");
+}
+
+#[test]
+fn a_damaged_workspace_is_set_aside_with_its_stores_and_a_new_one_starts() {
+    // Not UTF-8, so not text: a file cut short in the middle of a character.
+    let damaged = b"{\"version\": 7, \"nodes\": [\xE2\x82";
+    let folder = workspace_with_store("damaged", damaged);
+    let before = files_in(&folder);
+    let mut host = host_outside(&folder);
+    let started = open(&mut host, &preferences(&folder), &folder).unwrap();
+    let Some(Unopened::SetAside { to, .. }) = &started.unopened else {
+        panic!("the folder was set aside: {:?}", started.unopened);
+    };
+    let mut beside = folder.as_os_str().to_owned();
+    beside.push(".damaged");
+    assert_eq!(*to, PathBuf::from(beside), "beside the old name");
+    assert_eq!(
+        files_in(to),
+        before,
+        "the file and its stores, as they were"
+    );
+    assert!(!folder.exists(), "gone from its place");
+    assert!(started.saves(), "the new workspace saves");
     assert_eq!(
         host.graph()
             .descriptions()
@@ -201,6 +272,48 @@ fn a_damaged_workspace_is_set_aside_and_a_new_one_starts() {
         "a new workspace with the sample"
     );
     assert!(!started.as_saved, "the new workspace isn't saved");
+
+    host.save_workspace(&folder, &[]).unwrap();
+    assert!(folder.join(WORKSPACE_FILE).is_file(), "the new one saved");
+    assert_eq!(files_in(to), before, "the save left the old stores alone");
+}
+
+#[test]
+fn only_a_file_that_isnt_text_or_doesnt_load_counts_as_damaged() {
+    let io = |kind| WorkspaceError::Io {
+        path: PathBuf::from(WORKSPACE_FILE),
+        error: io::Error::from(kind),
+    };
+    let load = WorkspaceError::Load(LoadError::IdTooHigh {
+        node: NodeId::from_index(1 << 20),
+    });
+    let read = |text: &str| {
+        let folder = empty_folder("read-error");
+        fs::write(folder.join(WORKSPACE_FILE), text).unwrap();
+        empty_host(&folder).open_workspace(&folder).unwrap_err()
+    };
+    let cases = [
+        (io(io::ErrorKind::InvalidData), true, "not UTF-8"),
+        (
+            io(io::ErrorKind::PermissionDenied),
+            false,
+            "not allowed to read",
+        ),
+        (load, true, "a graph that doesn't load"),
+        (
+            read(r#"{"version": 4000000000}"#),
+            false,
+            "a newer format version",
+        ),
+        (
+            read("not a workspace"),
+            false,
+            "not JSON, an error the engine gives a newer file too",
+        ),
+    ];
+    for (error, damaged, case) in cases {
+        assert_eq!(is_damaged(&error), damaged, "{case}: {error}");
+    }
 }
 
 #[test]
