@@ -6,10 +6,10 @@
 //! [`MAX_PINNED_STARTED`] sources the user pinned, which load their first pages, and the
 //! catalog of each source the user moves to; closing the picker stops them all. Pinned tabs
 //! come first, in pin order. The app's `pin` command (Primary+P) and a secondary click on a tab
-//! pin or unpin it; the pins are an app setting no settings page shows, [`PINNED`]. What the
-//! user types goes to the catalog of the tab they are on at the first step that passes without
-//! a key, so a burst of keys sends one query; another tab is asked for it when the user moves
-//! there.
+//! pin or unpin it; the pins are an app setting no settings page shows, [`PINNED`], and a
+//! plugin the user removes loses its pin ([`unpin`]). What the user types goes to the catalog
+//! of the tab they are on at the first step that passes without a key, so a burst of keys sends
+//! one query; another tab is asked for it when the user moves there.
 //! Each request asks for [`PAGE`] entries, and the next page is asked for as the highlight
 //! nears the end of the list. A catalog that stopped, such as one that trapped, starts again
 //! with the next request.
@@ -20,7 +20,9 @@
 //! shows Not allowed with the source's message and a Review control, which opens the
 //! permission prompt for the plugin as the plugin manager's Review does (engine ADR 0067,
 //! ADR 0059). Enter opens it too when nothing is listed. A bundled plugin's grants come from
-//! the bundled table, so it gets no Review. The app can't yet tell a host's refusal from a
+//! the bundled table, so it gets no Review. Once the user changed a plugin's grants, its line
+//! says Restart to apply in place of Review until the app starts again: a loaded plugin keeps
+//! the grants it started with (engine #364). The app can't yet tell a host's refusal from a
 //! catalog that only says Denied (engine #481).
 //!
 //! The model here talks to the host and acts on input; [`draw`] lays it out from a [`View`].
@@ -94,6 +96,9 @@ pub(crate) struct Picker {
     /// The plugins the user pinned, in pin order, as the app setting [`PINNED`] holds them.
     /// A plugin that isn't loaded keeps its pin.
     pinned: Vec<String>,
+    /// The plugins whose grants the user changed since the app started. Their catalogs run
+    /// with the old grants until the next start.
+    regranted: Vec<String>,
     /// Whether the user typed since the last step. The query goes out at the first step after
     /// the user stops typing.
     typing: bool,
@@ -200,9 +205,17 @@ pub(crate) struct View<'a> {
     pub(crate) top: usize,
     /// What the line under the rows says, if anything.
     pub(crate) status: Option<Shown>,
-    /// Whether the status line has the Review control, which opens the review of the source's
-    /// grants.
-    pub(crate) review: bool,
+    /// What the status line shows at its right end, if anything.
+    pub(crate) aside: Option<Aside>,
+}
+
+/// What the status line of a source that answered Denied shows at its right end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Aside {
+    /// The Review control, which opens the review of the source's grants.
+    Review,
+    /// Restart to apply: the user changed the source's grants, which apply from the next start.
+    Restart,
 }
 
 /// The plugins that provide `source.catalog` in a version the picker reads, in the order of
@@ -220,7 +233,7 @@ pub(crate) fn sources(host: &Host) -> Vec<String> {
 }
 
 /// The plugins pinned in `preferences`, in pin order.
-pub(crate) fn pinned(preferences: &Preferences) -> Vec<String> {
+pub(crate) fn read_pins(preferences: &Preferences) -> Vec<String> {
     let settings = preferences.app(&PICKER_STATE.to_schema());
     let mut pinned: Vec<String> = Vec::new();
     for plugin in settings.str(PINNED).unwrap_or_default().split_whitespace() {
@@ -237,11 +250,47 @@ pub(crate) fn pinned(preferences: &Preferences) -> Vec<String> {
 /// # Errors
 ///
 /// If the preferences file can't be written. The pins stay as they were.
-fn save_pinned(preferences: &mut Preferences, pinned: &[String]) -> Result<(), PreferencesError> {
+fn save_pins(preferences: &mut Preferences, pinned: &[String]) -> Result<(), PreferencesError> {
     if pinned.is_empty() {
         return preferences.reset_app_value(PINNED);
     }
     preferences.set_app_value(&PICKER_STATE.to_schema(), PINNED, pinned.join(" "))
+}
+
+/// Takes `plugin`'s pin out of `preferences`, as when the user removes the plugin, which then
+/// has no tab to unpin it from. Writes nothing if it isn't pinned.
+///
+/// # Errors
+///
+/// If the preferences file can't be written. The pins stay as they were.
+pub(crate) fn unpin(preferences: &mut Preferences, plugin: &str) -> Result<(), PreferencesError> {
+    let pins = read_pins(preferences);
+    if !pins.iter().any(|pin| pin == plugin) {
+        return Ok(());
+    }
+    let kept: Vec<String> = pins.into_iter().filter(|pin| pin != plugin).collect();
+    save_pins(preferences, &kept)
+}
+
+/// `message` with what would change how a line of text reads taken out: control characters,
+/// line breaks among them, and the bidirectional marks, embeddings, overrides and isolates
+/// (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069). A source's message is shown
+/// on one line beside the app's controls, so it mustn't break the line or reorder what's
+/// drawn around it. A line break or tab becomes a space.
+pub(crate) fn plain(message: &str) -> String {
+    message
+        .chars()
+        .filter_map(|character| match character {
+            '\n' | '\r' | '\t' => Some(' '),
+            '\u{061C}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}' => None,
+            other if other.is_control() => None,
+            other => Some(other),
+        })
+        .collect()
 }
 
 impl Picker {
@@ -266,7 +315,8 @@ impl Picker {
             tabs,
             source: 0,
             query: String::new(),
-            pinned: pinned(preferences),
+            pinned: read_pins(preferences),
+            regranted: Vec::new(),
             typing: false,
             notice: None,
             changed: true,
@@ -483,7 +533,7 @@ impl Picker {
                 tab.problem = Some(Failure {
                     shown: Shown {
                         label,
-                        detail: message,
+                        detail: plain(&message),
                     },
                     answer: Some(problem),
                 });
@@ -504,6 +554,21 @@ impl Picker {
         self.changed = true;
     }
 
+    /// Notes that the user changed `plugin`'s grants, so its line says Restart to apply in
+    /// place of Review. A plugin noted twice is listed twice, which changes nothing.
+    pub(crate) fn mark_regranted(&mut self, plugin: &str) {
+        self.regranted.push(plugin.to_owned());
+        self.changed = true;
+    }
+
+    /// Reads the pins from `preferences` again, as after a removed plugin lost its pin, and
+    /// puts the tabs in their order.
+    pub(crate) fn reload_pins(&mut self, preferences: &Preferences) {
+        self.pinned = read_pins(preferences);
+        self.order();
+        self.changed = true;
+    }
+
     /// Whether anything shown changed since the last call.
     pub(crate) fn take_changed(&mut self) -> bool {
         std::mem::take(&mut self.changed)
@@ -521,7 +586,7 @@ impl Picker {
             highlight: tab.map_or(0, |tab| tab.highlight),
             top: tab.map_or(0, |tab| tab.top),
             status: self.status(),
-            review: self.review_offered().is_some(),
+            aside: self.aside(),
         }
     }
 
@@ -551,16 +616,31 @@ impl Picker {
         None
     }
 
-    /// The plugin of the tab the user is on, if the status line offers to review what it may
-    /// do: its catalog answered Denied, the app doesn't bundle it, and no notice covers the
-    /// line.
-    fn review_offered(&self) -> Option<&str> {
+    /// What the status line shows at its right end: for a source whose catalog answered
+    /// Denied and that the app doesn't bundle, Review, or Restart to apply once the user
+    /// changed its grants. A notice on the line leaves it.
+    fn aside(&self) -> Option<Aside> {
         let tab = self.tab()?;
         let denied = tab
             .problem
             .as_ref()
             .is_some_and(|problem| problem.answer == Some(Problem::Denied));
-        (denied && !tab.bundled && self.notice.is_none()).then_some(tab.plugin.as_str())
+        if !denied || tab.bundled {
+            return None;
+        }
+        if self.regranted.contains(&tab.plugin) {
+            Some(Aside::Restart)
+        } else {
+            Some(Aside::Review)
+        }
+    }
+
+    /// The plugin of the tab the user is on, if the status line offers to review its grants.
+    fn review_offered(&self) -> Option<&str> {
+        if self.aside() != Some(Aside::Review) {
+            return None;
+        }
+        self.plugin()
     }
 
     /// Acts on `input` in the window the picker shows in, `surface`. A pin or an unpin is
@@ -680,10 +760,8 @@ impl Picker {
         }
     }
 
-    /// Pins the tab the user is on after the pinned ones, or unpins it, as the app's `pin`
-    /// command does, and says whether the picker should draw again ([`toggle_pin_of`]).
-    ///
-    /// [`toggle_pin_of`]: Self::toggle_pin_of
+    /// Pins or unpins the tab the user is on, for the app's `pin` command, as
+    /// [`toggle_pin_of`](Self::toggle_pin_of) does.
     pub(crate) fn toggle_pin(&mut self, preferences: &mut Preferences) -> bool {
         self.toggle_pin_of(preferences, self.source)
     }
@@ -702,7 +780,7 @@ impl Picker {
         } else {
             pinned.push(plugin);
         }
-        if let Err(error) = save_pinned(preferences, &pinned) {
+        if let Err(error) = save_pins(preferences, &pinned) {
             report(&format!("couldn't save the pinned sources: {error}"));
             self.notice("Not saved");
             return true;
@@ -752,7 +830,8 @@ impl Picker {
     }
 
     /// Opens the highlighted entry. With nothing listed, opens the review of the source's
-    /// grants if the status line offers it, or tries the query again after another problem.
+    /// grants if the status line offers it, even under a notice, or tries the query again
+    /// after another problem.
     fn choose(&mut self) -> Response {
         let Some(tab) = self.tab() else {
             return Response::Redraw(false);

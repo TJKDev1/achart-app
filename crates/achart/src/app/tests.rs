@@ -17,6 +17,7 @@ use achart_draw::theme::{LengthToken, Mode, Theme};
 
 use super::{AChart, AUTOSAVE_EVERY, Failures, OPEN, PIN, PLUGINS, REDO, Saver};
 use crate::notice::Notices;
+use crate::picker::{PICKER_STATE, PINNED};
 use crate::test_support::{
     CATALOG_ID, NET_CATALOG_ID, bars, catalog_wasm, feed_wasm, net_catalog_wasm,
 };
@@ -24,6 +25,8 @@ use crate::test_support::{empty_folder, host_with_sample};
 use crate::toast::{Toasts, Walk, toast_height};
 use crate::trust::{Shown, Trust};
 use crate::{bundled, charts, installed, workspace};
+use achart_desktop::ManagerRequest;
+use achart_host::settings_schema::ToSchema;
 
 /// The app on a new workspace in `folder`, as `main` starts it, with its host.
 fn app(folder: &Path) -> (AChart, Host) {
@@ -46,6 +49,7 @@ fn app(folder: &Path) -> (AChart, Host) {
         keymap: Keymap::default(),
         preferences,
         picker: None,
+        regranted: Vec::new(),
         notices: Notices::default(),
         toasts: Toasts::default(),
     };
@@ -73,7 +77,7 @@ fn minutes(count: i64) -> Timestamp {
 }
 
 /// Drags across the middle of `window`, as a user pans its chart.
-fn pan(app: &mut AChart, host: &Host, window: WindowKey) {
+fn pan(app: &mut AChart, host: &mut Host, window: WindowKey) {
     let size = PhysicalSize::new(800, 600);
     let at = |x| Point::new(x, 300.0);
     let pointer = |action, x| {
@@ -89,9 +93,7 @@ fn pan(app: &mut AChart, host: &Host, window: WindowKey) {
         pointer(PointerAction::Moved, 200.0),
         pointer(PointerAction::Released(Button::Primary), 200.0),
     ] {
-        app.windows
-            .input(host.graph(), window, &input, size)
-            .unwrap();
+        app.windows.input(host, window, &input, size).unwrap();
     }
 }
 
@@ -158,7 +160,7 @@ fn panning_a_chart_counts_as_a_change() {
         .unwrap();
     app.before_step(&mut host, minutes(0)).unwrap();
     let window = app.windows.keys()[0];
-    pan(&mut app, &host, window);
+    pan(&mut app, &mut host, window);
     assert!(
         app.saver
             .as_mut()
@@ -271,7 +273,7 @@ fn a_successful_autosave_after_a_failed_close_makes_the_next_close_save() {
     assert!(!app.close_save_failed, "and cleared the failure");
 
     // A pan after the autosave, which only the close can have saved.
-    pan(&mut app, &host, window);
+    pan(&mut app, &mut host, window);
     let panned = app.windows.saved();
     app.close_requested(&mut host, window).unwrap();
     assert!(app.windows().is_empty(), "closed");
@@ -575,7 +577,7 @@ fn the_picker_takes_only_its_windows_input() {
     let (mut app, mut host) = app_with_catalog(&folder);
     let first = app.windows.keys()[0];
     let second = open_other(&mut app, &mut host);
-    app.focused(second, true);
+    app.focused(&mut host, second, true);
     let size = PhysicalSize::new(800, 600);
     app.input(&mut host, second, &Input::Key(primary_o()), size)
         .unwrap();
@@ -983,7 +985,7 @@ fn an_undo_that_closes_the_pickers_window_closes_the_picker() {
     let (mut app, mut host) = app_with_catalog(&folder);
     let first = app.windows.keys()[0];
     let other = open_other(&mut app, &mut host);
-    app.windows.set_focused(other, true);
+    app.windows.set_focused(&mut host, other, true);
     assert!(app.open_picker(&mut host));
     assert_eq!(app.picker.as_ref().map(|picker| picker.window), Some(other));
     // The picker takes its window's keys, so the undo comes from the other window.
@@ -1323,9 +1325,91 @@ fn a_review_that_changes_grants_says_they_apply_after_a_restart() {
     assert!(!app.trust.is_open());
     assert!(app.picker.is_some());
     assert!(draws_text(&mut app, &mut host, window, "Restart to apply"));
+    assert!(
+        !draws_text(&mut app, &mut host, window, "Review"),
+        "in Review's place"
+    );
     assert_eq!(
         host.open_catalogs().collect::<Vec<_>>(),
         [NET_CATALOG_ID],
         "its catalog runs on, as a restart of it would get the old grants"
     );
+    app.before_step(&mut host, minutes(5)).unwrap();
+    assert!(
+        draws_text(&mut app, &mut host, window, "Restart to apply"),
+        "it stays, unlike a notice"
+    );
+    let escape = key(Key::Named(NamedKey::Escape));
+    app.input(&mut host, window, &escape, size).unwrap();
+    assert!(app.picker.is_none());
+    search(&mut app, &mut host, window, "denied");
+    assert!(
+        draws_text(&mut app, &mut host, window, "Restart to apply"),
+        "until the app starts again"
+    );
+}
+
+#[test]
+fn removing_a_plugin_in_the_manager_unpins_it() {
+    let folder = empty_folder("picker-unpin-removed-app");
+    let (mut app, mut host) = app(&folder);
+    let file = folder.join("net-catalog.wasm");
+    fs::write(&file, net_catalog_wasm()).unwrap();
+    app.trust.start_install(&file).unwrap();
+    let Some(Shown::Install { prompt, .. }) = &mut app.trust.shown else {
+        panic!("the install prompt is open");
+    };
+    prompt.approve();
+    app.trust.settle(&mut host);
+    let schema = PICKER_STATE.to_schema();
+    app.preferences
+        .set_app_value(&schema, PINNED, format!("{NET_CATALOG_ID} other"))
+        .unwrap();
+    app.trust.open_manager().unwrap();
+    app.trust
+        .request(&host, ManagerRequest::Remove(NET_CATALOG_ID.into()));
+    let window = app.windows.keys()[0];
+    let moved = Input::Pointer(PointerEvent {
+        action: PointerAction::Moved,
+        point: Point::new(1.0, 1.0),
+        modifiers: Modifiers::default(),
+    });
+    app.input(&mut host, window, &moved, PhysicalSize::new(800, 600))
+        .unwrap();
+    let saved = achart_desktop::Preferences::open(app.preferences.path()).unwrap();
+    assert_eq!(
+        saved.app(&schema).str(PINNED),
+        Ok("other"),
+        "the removed plugin's pin is gone, the others stay"
+    );
+}
+
+#[test]
+fn the_pins_never_reach_the_settings_pages() {
+    let folder = empty_folder("picker-pins-pages");
+    let (mut app, host) = app_with_catalog(&folder);
+    app.preferences
+        .set_app_value(&PICKER_STATE.to_schema(), PINNED, CATALOG_ID)
+        .unwrap();
+    let schema = crate::SETTINGS.to_schema();
+    assert!(
+        schema.field(PINNED).is_none(),
+        "the schema the pages show has no pins"
+    );
+    let pages = app.preferences.pages(&schema, host.settings_schemas());
+    assert!(pages.len() > 1, "the app's page and the plugins'");
+    for page in &pages {
+        let names: Vec<String> = page
+            .form
+            .sections
+            .iter()
+            .flat_map(|section| &section.entries)
+            .map(|entry| entry.field.name.clone())
+            .collect();
+        assert!(
+            names.iter().all(|name| name != PINNED),
+            "{:?} shows the pins: {names:?}",
+            page.owner
+        );
+    }
 }

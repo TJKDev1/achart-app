@@ -18,16 +18,16 @@ authors = ["AChart contributors"]
 # The engine, pinned to a commit on its `main`. To build against a local checkout instead, see
 # "Working on the app and the engine together" in the README.
 [workspace.dependencies]
-achart-chart = { git = "https://github.com/TJKDev1/achartengine", rev = "4498d898ef42105c58dded4a4c5bfabd51fcca19" }
-achart-core = { git = "https://github.com/TJKDev1/achartengine", rev = "4498d898ef42105c58dded4a4c5bfabd51fcca19" }
-achart-desktop = { git = "https://github.com/TJKDev1/achartengine", rev = "4498d898ef42105c58dded4a4c5bfabd51fcca19" }
-achart-draw = { git = "https://github.com/TJKDev1/achartengine", rev = "4498d898ef42105c58dded4a4c5bfabd51fcca19" }
-achart-host = { git = "https://github.com/TJKDev1/achartengine", rev = "4498d898ef42105c58dded4a4c5bfabd51fcca19" }
-achart-host-wasmtime = { git = "https://github.com/TJKDev1/achartengine", rev = "4498d898ef42105c58dded4a4c5bfabd51fcca19" }
-achart-market-series = { git = "https://github.com/TJKDev1/achartengine", rev = "4498d898ef42105c58dded4a4c5bfabd51fcca19" }
-achart-sdk = { git = "https://github.com/TJKDev1/achartengine", rev = "4498d898ef42105c58dded4a4c5bfabd51fcca19" }
-achart-series = { git = "https://github.com/TJKDev1/achartengine", rev = "4498d898ef42105c58dded4a4c5bfabd51fcca19" }
-achart-view = { git = "https://github.com/TJKDev1/achartengine", rev = "4498d898ef42105c58dded4a4c5bfabd51fcca19" }
+achart-chart = { git = "https://github.com/TJKDev1/achartengine", rev = "d6e57b234cb050d5c713e7a26f647d5624d8ecd0" }
+achart-core = { git = "https://github.com/TJKDev1/achartengine", rev = "d6e57b234cb050d5c713e7a26f647d5624d8ecd0" }
+achart-desktop = { git = "https://github.com/TJKDev1/achartengine", rev = "d6e57b234cb050d5c713e7a26f647d5624d8ecd0" }
+achart-draw = { git = "https://github.com/TJKDev1/achartengine", rev = "d6e57b234cb050d5c713e7a26f647d5624d8ecd0" }
+achart-host = { git = "https://github.com/TJKDev1/achartengine", rev = "d6e57b234cb050d5c713e7a26f647d5624d8ecd0" }
+achart-host-wasmtime = { git = "https://github.com/TJKDev1/achartengine", rev = "d6e57b234cb050d5c713e7a26f647d5624d8ecd0" }
+achart-market-series = { git = "https://github.com/TJKDev1/achartengine", rev = "d6e57b234cb050d5c713e7a26f647d5624d8ecd0" }
+achart-sdk = { git = "https://github.com/TJKDev1/achartengine", rev = "d6e57b234cb050d5c713e7a26f647d5624d8ecd0" }
+achart-series = { git = "https://github.com/TJKDev1/achartengine", rev = "d6e57b234cb050d5c713e7a26f647d5624d8ecd0" }
+achart-view = { git = "https://github.com/TJKDev1/achartengine", rev = "d6e57b234cb050d5c713e7a26f647d5624d8ecd0" }
 
 # The engine's lints, so code reads the same in both repos. CI runs clippy with `-D warnings`, so
 # every `warn` below fails CI. To silence a lint locally, use `#[expect(lint, reason = "...")]`,

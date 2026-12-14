@@ -121,6 +121,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         keymap: Keymap::default(),
         preferences,
         picker: None,
+        regranted: Vec::new(),
         notices,
         toasts: Toasts::default(),
     };

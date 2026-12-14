@@ -11,6 +11,9 @@
 //! - `silent` is never answered;
 //! - `denied` is answered with `Denied`, and `down` with `Unavailable`;
 //! - `paged-denied` lists every symbol's first page, and answers the next with `Denied`;
+//! - `wide-denied` is answered with `Denied` and a message of 50 full-width letters, wider
+//!   than the app's estimate, inside a right-to-left override and an isolate, then a line
+//!   break, `key` and a control character;
 //! - `bad` lists one entry whose values name a setting the schema doesn't have;
 //! - `trap` makes the catalog trap, so the host closes it.
 
@@ -132,6 +135,11 @@ impl Node for Symbols {
 fn answer(request: &CatalogRequest) -> CatalogAnswer {
     match request.query.as_str() {
         "denied" => return problem(Problem::Denied, "no key"),
+        "wide-denied" => {
+            let letters = "\u{FF37}".repeat(50);
+            let message = format!("\u{202E}\u{2067}{letters}\u{2069}\u{202C}\nkey\u{7}");
+            return problem(Problem::Denied, &message);
+        }
         "down" => return problem(Problem::Unavailable, "the server is down"),
         "trap" => trap(),
         "paged-denied" if request.after.is_some() => {

@@ -233,6 +233,12 @@ fn removing_in_the_manager_deletes_the_install() {
         panic!("the manager stays open");
     };
     assert!(manager.rows().is_empty(), "and lists nothing");
+    assert_eq!(
+        trust.take_removed().as_deref(),
+        Some(FEED_ID),
+        "the app hears of it"
+    );
+    assert_eq!(trust.take_removed(), None, "once");
     trust.request(&host, ManagerRequest::Close);
     assert!(!trust.is_open(), "closed");
 }

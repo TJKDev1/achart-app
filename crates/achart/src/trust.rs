@@ -33,6 +33,8 @@ pub(crate) struct Trust {
     /// The plugin whose grants a review changed, until
     /// [`take_regranted`](Self::take_regranted) asks.
     regranted: Option<String>,
+    /// The plugin the user removed, until [`take_removed`](Self::take_removed) asks.
+    removed: Option<String>,
 }
 
 /// A trust screen.
@@ -70,6 +72,7 @@ impl Trust {
             shown: None,
             loaded: false,
             regranted: None,
+            removed: None,
         }
     }
 
@@ -227,6 +230,12 @@ impl Trust {
         self.regranted.take()
     }
 
+    /// The plugin the user removed since the last call, so the app can drop what it kept for
+    /// it, such as its pin.
+    pub(crate) fn take_removed(&mut self) -> Option<String> {
+        self.removed.take()
+    }
+
     fn install(&mut self, host: &mut Host, file: &PluginFile, decision: &Decision) {
         let manifest = file.manifest();
         let Decision::Approved(approval) = decision else {
@@ -283,7 +292,7 @@ impl Trust {
     }
 
     /// Carries out what the user asked the manager for.
-    fn request(&mut self, host: &Host, request: ManagerRequest) {
+    pub(crate) fn request(&mut self, host: &Host, request: ManagerRequest) {
         match request {
             ManagerRequest::Close => self.shown = None,
             ManagerRequest::Review(id) => match self.installs.plugin(&id) {
@@ -310,6 +319,7 @@ impl Trust {
     fn removed(&mut self, id: &str) {
         // The host can't unload a plugin, so it runs until the app quits.
         report(&format!("removed {id}; it stops at the next start"));
+        self.removed = Some(id.to_owned());
         self.reopen_manager();
     }
 

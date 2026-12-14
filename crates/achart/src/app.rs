@@ -17,7 +17,7 @@ use achart_host::{Commands, Keybinding};
 use crate::charts::{self, Bars, Picked};
 use crate::notice::Notices;
 use crate::picker::draw::{self, Surface};
-use crate::picker::{Picker, Response};
+use crate::picker::{self, Picker, Response};
 use crate::report;
 use crate::toast::{Pointed, Toasts, Walk, toast_height};
 use crate::trust::Trust;
@@ -62,13 +62,15 @@ pub(crate) struct AChart {
     /// changes in `preferences.toml`.
     pub(crate) keymap: Keymap,
     /// The user's settings: the app's, such as the appearance and the picker's pins, their
-    /// changes to the
-    /// keybindings, which the keymap is built again with when a plugin is installed, and the
-    /// plugins' sections, which are your defaults for a source's catalog and for the node an
-    /// entry adds.
+    /// changes to the keybindings, which the keymap is built again with when a plugin is
+    /// installed, and the plugins' sections, which are your defaults for a source's catalog
+    /// and for the node an entry adds.
     pub(crate) preferences: Preferences,
     /// The source picker, while it's open.
     pub(crate) picker: Option<Picker>,
+    /// The plugins whose grants the user changed since the app started, which apply from the
+    /// next start (engine #364).
+    pub(crate) regranted: Vec<String>,
     /// The notice each window shows: a series problem, or one of the app's own.
     pub(crate) notices: Notices,
     /// The toast after an undo or a redo.
@@ -293,13 +295,11 @@ impl AChart {
         let current = charts::source_of(graph, chart)
             .and_then(|node| graph.description(node))
             .map(|description| description.kind.clone());
-        self.picker = Some(Picker::open(
-            host,
-            &self.preferences,
-            key,
-            chart,
-            current.as_deref(),
-        ));
+        let mut picker = Picker::open(host, &self.preferences, key, chart, current.as_deref());
+        for plugin in &self.regranted {
+            picker.mark_regranted(plugin);
+        }
+        self.picker = Some(picker);
         true
     }
 
@@ -320,7 +320,8 @@ impl AChart {
 
     /// Applies `input` to the open trust screen in a window of `size`, and says whether the
     /// windows should draw again. After a review that changed what a plugin may do, the
-    /// picker under the prompt says the change applies from the next start.
+    /// picker says the change applies from the next start, until then. A removed plugin loses
+    /// its pin.
     fn trust_input(&mut self, host: &mut Host, input: &Input, size: PhysicalSize<u32>) -> bool {
         let redraw = self.trust.input(host, input, &self.theme, size);
         if self.trust.take_loaded() {
@@ -329,10 +330,21 @@ impl AChart {
         }
         // The host can't change a loaded plugin's grants yet (engine #364), so its catalog
         // would start again with the old ones and answer as before.
-        if self.trust.take_regranted().is_some()
-            && let Some(picker) = &mut self.picker
-        {
-            picker.notice("Restart to apply");
+        if let Some(plugin) = self.trust.take_regranted() {
+            if let Some(picker) = &mut self.picker {
+                picker.mark_regranted(&plugin);
+            }
+            if !self.regranted.contains(&plugin) {
+                self.regranted.push(plugin);
+            }
+        }
+        if let Some(plugin) = self.trust.take_removed() {
+            if let Err(error) = picker::unpin(&mut self.preferences, &plugin) {
+                report(&format!("couldn't unpin {plugin}: {error}"));
+            }
+            if let Some(picker) = &mut self.picker {
+                picker.reload_pins(&self.preferences);
+            }
         }
         redraw
     }
@@ -487,7 +499,10 @@ impl MultiWindowApp for AChart {
         }
         // A toast the pointer moved onto or off draws again.
         let toast = self.toasts.take_changed();
-        Ok(self.windows.input(host.graph(), window, input, size)? || toast)
+        // The app has no panels yet, so the keymap above runs first and a key a chart doesn't
+        // use goes nowhere else.
+        let routed = self.windows.input(host, window, input, size)?;
+        Ok(routed.redraw || toast)
     }
 
     fn delivered(&mut self, host: &mut Host) -> Result<bool, DesktopError> {
@@ -570,8 +585,8 @@ impl MultiWindowApp for AChart {
         Ok(())
     }
 
-    fn focused(&mut self, window: WindowKey, focused: bool) {
-        self.windows.set_focused(window, focused);
+    fn focused(&mut self, host: &mut Host, window: WindowKey, focused: bool) -> bool {
+        self.windows.set_focused(host, window, focused)
     }
 
     fn theme(&self) -> Option<&Theme> {

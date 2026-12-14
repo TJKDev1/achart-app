@@ -1,17 +1,17 @@
 use achart_core::{ChartId, Timestamp};
 use achart_desktop::{Host, PhysicalSize, Preferences, WindowKey};
-use achart_draw::Point;
 use achart_draw::input::{
     Button, Input, Key, KeyEvent, KeyState, Modifiers, NamedKey, PointerAction, PointerEvent,
     WheelDelta, WheelEvent,
 };
 use achart_draw::theme::{Mode, Theme};
+use achart_draw::{Command, Point};
 use achart_host::settings_schema::ToSchema;
 
 use super::draw::{self, Hit, Surface};
 use super::{
-    Failure, MAX_PINNED_STARTED, NOTICE_FOR, PICKER_STATE, PINNED, Picker, Response, Shown,
-    TIMEOUT, pinned, sources,
+    Aside, Failure, MAX_PINNED_STARTED, NOTICE_FOR, PICKER_STATE, PINNED, Picker, Response, Shown,
+    TIMEOUT, plain, read_pins, sources, unpin,
 };
 use crate::bundled::SAMPLE_SOURCE;
 use crate::test_support::{
@@ -163,7 +163,7 @@ impl Setup {
 
     /// The pins as the preferences file holds them, read back from it.
     fn saved_pins(&self) -> Vec<String> {
-        pinned(&Preferences::open(self.preferences.path()).unwrap())
+        read_pins(&Preferences::open(self.preferences.path()).unwrap())
     }
 
     fn opened(&mut self) -> super::Picked {
@@ -781,11 +781,11 @@ fn a_bundled_source_can_be_pinned_and_pins_keep_what_isnt_loaded() {
 fn pins_read_once_each_and_in_order() {
     let folder = empty_folder("picker-pins-read");
     let mut preferences = Preferences::empty(folder.join("preferences.toml"));
-    assert!(pinned(&preferences).is_empty(), "none by default");
+    assert!(read_pins(&preferences).is_empty(), "none by default");
     preferences
         .set_app_value(&PICKER_STATE.to_schema(), PINNED, " b  a b ")
         .unwrap();
-    assert_eq!(pinned(&preferences), ["b", "a"]);
+    assert_eq!(read_pins(&preferences), ["b", "a"]);
 }
 
 #[test]
@@ -804,7 +804,7 @@ fn enter_on_not_allowed_asks_to_review_the_sources_grants() {
     setup.type_text("denied");
     setup.settle();
     assert_eq!(setup.status(), Some("Not allowed"));
-    assert!(setup.picker.view().review);
+    assert_eq!(setup.picker.view().aside, Some(Aside::Review));
     assert_eq!(
         setup.key(NamedKey::Enter),
         Response::Review(CATALOG_ID.into())
@@ -830,7 +830,7 @@ fn a_bundled_source_that_isnt_allowed_gets_no_review() {
     setup.type_text("denied");
     setup.settle();
     assert_eq!(setup.status(), Some("Not allowed"));
-    assert!(!setup.picker.view().review);
+    assert_eq!(setup.picker.view().aside, None);
     let drawn = draw::draw(&setup.picker.view(), surface(&setup.theme));
     assert!(drawn.hits.iter().all(|(_, hit)| *hit != Hit::Review));
     assert_eq!(
@@ -842,23 +842,36 @@ fn a_bundled_source_that_isnt_allowed_gets_no_review() {
 }
 
 #[test]
-fn other_problems_and_notices_offer_no_review() {
+fn other_problems_offer_no_review() {
     let mut setup = setup("picker-review-other");
     setup.type_text("down");
     setup.settle();
-    assert!(!setup.picker.view().review, "Unavailable");
-    setup.picker.query.clear();
-    setup.type_text("denied");
-    setup.settle();
-    setup.picker.notice("Invalid entry");
-    assert!(
-        !setup.picker.view().review,
-        "a notice covers the status line"
-    );
+    assert_eq!(setup.status(), Some("Unavailable"));
+    assert_eq!(setup.picker.view().aside, None, "Unavailable has no Review");
     assert_eq!(
         setup.key(NamedKey::Enter),
         Response::Redraw(true),
-        "so Enter tries again, as the line shows no Review"
+        "Enter tries again"
+    );
+    assert_eq!(setup.status(), Some("Loading"));
+}
+
+#[test]
+fn a_notice_on_a_denied_line_keeps_review() {
+    let mut setup = setup("picker-review-notice");
+    setup.type_text("denied");
+    setup.settle();
+    setup.picker.notice("Can't review");
+    assert_eq!(setup.status(), Some("Can't review"));
+    assert_eq!(
+        setup.picker.view().aside,
+        Some(Aside::Review),
+        "the control stays beside the notice"
+    );
+    assert_eq!(
+        setup.key(NamedKey::Enter),
+        Response::Review(CATALOG_ID.into()),
+        "Enter reviews, as the line shows"
     );
 }
 
@@ -876,7 +889,11 @@ fn enter_opens_the_highlighted_row_even_when_a_later_page_is_denied() {
         "the next page was denied"
     );
     assert_eq!(setup.titles().len(), 50, "the rows stay");
-    assert!(setup.picker.view().review, "the line offers Review");
+    assert_eq!(
+        setup.picker.view().aside,
+        Some(Aside::Review),
+        "the line offers Review"
+    );
     assert_eq!(setup.opened().entry.id, "SYM049", "Enter opens the row");
     let row = setup.point_of(Hit::Row(setup.picker.view().top));
     let Response::Open(_) = setup.input(&click_with(Button::Primary, row)) else {
@@ -894,8 +911,9 @@ fn enter_opens_the_highlighted_row_even_when_a_later_page_is_denied() {
 fn a_denied_answer_that_isnt_the_catalogs_offers_no_review() {
     let mut setup = setup("picker-denied-label");
     setup.picker.tabs[0].problem = Some(Failure::new("Not allowed", None));
-    assert!(
-        !setup.picker.view().review,
+    assert_eq!(
+        setup.picker.view().aside,
+        None,
         "the kind decides, not the words"
     );
 }
@@ -950,5 +968,158 @@ fn only_the_first_pinned_catalogs_start_with_the_picker() {
             "test.catalog-6"
         ],
         "the chart's source and the first four pins"
+    );
+}
+
+#[test]
+fn restart_to_apply_takes_reviews_place_for_the_regranted_source_only() {
+    let mut setup = setup_with("picker-regranted", &[second_catalog_wasm()], None);
+    setup.type_text("denied");
+    setup.settle();
+    setup.picker.mark_regranted(CATALOG_ID);
+    assert!(setup.picker.take_changed(), "the line changes");
+    assert_eq!(setup.picker.view().aside, Some(Aside::Restart));
+    setup.step_after(NOTICE_FOR * 2);
+    assert_eq!(
+        setup.picker.view().aside,
+        Some(Aside::Restart),
+        "it stays, unlike a notice"
+    );
+    assert_eq!(
+        setup.key(NamedKey::Enter),
+        Response::Redraw(true),
+        "Enter tries again rather than review"
+    );
+    assert_eq!(setup.status(), Some("Loading"));
+    setup.settle();
+    assert_eq!(
+        setup.picker.view().aside,
+        Some(Aside::Restart),
+        "the answer after the retry keeps it"
+    );
+
+    setup.key(NamedKey::Tab);
+    setup.settle();
+    assert_eq!(
+        setup.sources()[setup.picker.view().source],
+        SECOND_CATALOG_ID
+    );
+    assert_eq!(setup.status(), Some("Not allowed"));
+    assert_eq!(
+        setup.picker.view().aside,
+        Some(Aside::Review),
+        "another source still offers Review"
+    );
+}
+
+#[test]
+fn a_sources_message_shows_on_one_line_in_its_own_order() {
+    let mut setup = setup("picker-wide-message");
+    setup.type_text("wide-denied");
+    setup.settle();
+    let status = setup.picker.view().status.unwrap();
+    assert_eq!(status.label, "Not allowed");
+    assert_eq!(
+        status.detail,
+        format!("{} key", "\u{FF37}".repeat(50)),
+        "the overrides, isolates, line break and control character are gone"
+    );
+    let drawn = draw::draw(&setup.picker.view(), surface(&setup.theme));
+    let review = setup.point_of(Hit::Review);
+    let clip = drawn
+        .commands
+        .iter()
+        .find_map(|command| {
+            match command {
+            Command::Clip { rect, commands, .. }
+                if commands.iter().any(|inner| {
+                    matches!(inner, Command::Text { content, .. } if content.contains('\u{FF37}'))
+                }) =>
+            {
+                Some(*rect)
+            }
+            Command::Clip { .. }
+            | Command::Text { .. }
+            | Command::FillRects { .. }
+            | Command::FillTriangles { .. }
+            | Command::Segments { .. }
+            | Command::Polyline { .. }
+            | Command::StrokeRects { .. } => None,
+        }
+        })
+        .unwrap();
+    assert!(
+        clip.x + clip.width < review.x,
+        "the message's clip {clip:?} ends before Review at {review:?}"
+    );
+}
+
+#[test]
+fn plain_takes_out_what_would_change_how_the_line_reads() {
+    assert_eq!(plain("no key"), "no key", "plain words stay");
+    assert_eq!(
+        plain("\u{FF37}\u{0645}\u{1F511}"),
+        "\u{FF37}\u{0645}\u{1F511}",
+        "wide, right-to-left and emoji letters stay"
+    );
+    assert_eq!(
+        plain("a\nb\rc\td"),
+        "a b c d",
+        "breaks and tabs become spaces"
+    );
+    assert_eq!(plain("a\u{7}b\u{85}c\u{0}"), "abc", "control characters go");
+    for mark in [
+        '\u{061C}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}',
+        '\u{202E}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
+    ] {
+        assert_eq!(
+            plain(&format!("a{mark}b")),
+            "ab",
+            "{:X} goes",
+            u32::from(mark)
+        );
+    }
+    assert_eq!(
+        plain("a\u{2029}b\u{200D}c"),
+        "a\u{2029}b\u{200D}c",
+        "only the listed marks go"
+    );
+}
+
+#[test]
+fn removing_a_plugin_takes_its_pin_out() {
+    let mut setup = setup_pinned(
+        "picker-unpin-removed",
+        &[second_catalog_wasm()],
+        None,
+        &[CATALOG_ID, SECOND_CATALOG_ID],
+    );
+    assert_eq!(setup.picker.view().pinned, 2);
+    unpin(&mut setup.preferences, CATALOG_ID).unwrap();
+    assert_eq!(
+        setup.saved_pins(),
+        [SECOND_CATALOG_ID],
+        "the file loses the pin"
+    );
+    setup.picker.reload_pins(&setup.preferences);
+    assert!(setup.picker.take_changed(), "the tabs redraw");
+    assert_eq!(
+        setup.picker.view().pinned,
+        1,
+        "the open picker loses it too"
+    );
+    assert_eq!(
+        setup.sources(),
+        [SECOND_CATALOG_ID, CATALOG_ID],
+        "in their new order"
+    );
+
+    unpin(&mut setup.preferences, SECOND_CATALOG_ID).unwrap();
+    assert!(setup.saved_pins().is_empty(), "the last pin goes");
+    std::fs::remove_file(setup.preferences.path()).unwrap();
+    unpin(&mut setup.preferences, CATALOG_ID).unwrap();
+    assert!(
+        !setup.preferences.path().exists(),
+        "a plugin that isn't pinned writes nothing"
     );
 }
