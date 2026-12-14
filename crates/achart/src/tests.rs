@@ -8,14 +8,17 @@ use achart_host::catalog::{Entry, EntryKind};
 use achart_view::{Beside, ChartLayout, Direction, Place, Viewport};
 
 use super::{
-    ICONS, app, install_arg, load_plugins, open_windows, set_aside_message, start, window_icon,
+    ICONS, app, install_arg, load_plugins, new_host, open_theme, open_windows, release_unsaved,
+    saver_for, start, start_notices, stores_before_open, theme_folder, unopened_message,
+    window_icon,
 };
+use crate::app::Saver;
 use crate::bundled::{self, CANDLES, SAMPLE_SOURCE};
 use crate::charts::{self, Picked};
 use crate::installed;
 use crate::test_support::{
-    CATALOG_ID, bars, candles_wasm, empty_folder, empty_host, host_with_catalog, host_with_sample,
-    redo, sample_wasm, undo,
+    CATALOG_ID, bars, candles_wasm, empty_folder, empty_host, host_for, host_with_catalog,
+    host_with_sample, redo, run_catalog, sample_wasm, store_at, undo,
 };
 use crate::workspace::{self, Started};
 
@@ -162,28 +165,295 @@ fn a_reopened_workspace_draws_the_candles_of_the_source_an_entry_opened() {
     assert_eq!(candles.inputs, [started.source.output(0)], "the sample's");
 }
 
+/// What `start` gives for the workspace in `folder` after `workspace.json` is set to `file`.
+fn started_with(folder: &Path, file: &[u8]) -> (Started, Windows) {
+    std::fs::write(folder.join(achart_desktop::WORKSPACE_FILE), file).unwrap();
+    let preferences = Preferences::empty(folder.join("preferences.toml"));
+    let mut unsaved = folder.as_os_str().to_owned();
+    unsaved.push(".unsaved");
+    let mut host = host_with_sample(Path::new(&unsaved));
+    let (started, windows, _) = start(&mut host, &preferences, folder, &bars()).unwrap();
+    (started, windows)
+}
+
+/// The label of the notice `notices` draw in `window`, if any.
+fn notice_in(notices: &crate::notice::Notices, window: WindowKey) -> Option<String> {
+    let theme = achart_draw::theme::Theme::new(achart_draw::theme::Mode::Dark);
+    let size = achart_desktop::PhysicalSize::new(800, 600);
+    notices
+        .draw(window, &theme, size)
+        .into_iter()
+        .find_map(|command| {
+            let achart_draw::Command::Text { content, .. } = command else {
+                return None;
+            };
+            Some(content)
+        })
+}
+
 #[test]
-fn a_damaged_workspace_says_where_its_file_went() {
-    let folder = empty_folder("set-aside-message");
+fn a_workspace_that_opens_has_no_message_or_notice() {
+    let folder = empty_folder("opens-quietly");
     let preferences = Preferences::empty(folder.join("preferences.toml"));
     let mut host = host_with_sample(&folder);
-    let started = workspace::open(&mut host, &preferences, &folder).unwrap();
-    assert_eq!(set_aside_message(&started), None, "a new workspace");
-    std::fs::write(
-        folder.join(achart_desktop::WORKSPACE_FILE),
-        "not a workspace",
-    )
-    .unwrap();
-    let mut host = host_with_sample(&folder);
-    let started = workspace::open(&mut host, &preferences, &folder).unwrap();
-    let message = set_aside_message(&started).unwrap();
-    let to = folder.join("workspace.json.damaged");
+    let (started, windows, _) = start(&mut host, &preferences, &folder, &bars()).unwrap();
+    assert_eq!(unopened_message(&started, &folder), None, "a new workspace");
+    let window = windows.keys()[0];
+    assert_eq!(notice_in(&start_notices(&started, &windows), window), None);
+}
+
+#[test]
+fn a_damaged_workspace_says_where_it_went() {
+    let folder = empty_folder("set-aside-message");
+    let (started, windows) = started_with(&folder, b"\xFF");
+    let message = unopened_message(&started, &folder).unwrap();
     assert!(
-        message.ends_with(&format!(
-            "moved its file to {} and started a new one",
-            to.display()
+        message.starts_with(&format!(
+            "couldn't open the workspace in {} (",
+            folder.display()
         )),
         "{message}"
+    );
+    let mut to = folder.into_os_string();
+    to.push(".damaged");
+    assert!(
+        message.ends_with(&format!(
+            "moved it to {} and started a new one",
+            PathBuf::from(to).display()
+        )),
+        "{message}"
+    );
+    let notices = start_notices(&started, &windows);
+    let window = windows.keys()[0];
+    assert_eq!(
+        notice_in(&notices, window).as_deref(),
+        Some("Damaged workspace set aside")
+    );
+    let other = WindowKey(window.0 + 1);
+    assert_eq!(notice_in(&notices, other), None, "only the first window");
+}
+
+#[test]
+fn a_workspace_left_alone_says_the_run_saves_nothing() {
+    let folder = empty_folder("left-alone-message");
+    let (started, windows) = started_with(&folder, br#"{"version": 4000000000}"#);
+    let message = unopened_message(&started, &folder).unwrap();
+    let shown = folder.display();
+    assert!(
+        message.starts_with(&format!(
+            "couldn't open the workspace in {shown} (workspace.json has format version"
+        )),
+        "{message}"
+    );
+    assert!(
+        message.ends_with(&format!(
+            "left it as it is, and this run saves nothing. To start a new workspace, quit, move \
+             or delete {shown}, and start again"
+        )),
+        "{message}"
+    );
+    let notices = start_notices(&started, &windows);
+    for window in [windows.keys()[0], WindowKey(windows.keys()[0].0 + 1)] {
+        assert_eq!(
+            notice_in(&notices, window).as_deref(),
+            Some("Workspace not opened, not saving"),
+            "every window, {window:?}"
+        );
+    }
+}
+
+#[test]
+fn only_a_workspace_the_app_may_write_gets_a_saver() {
+    let minutes = |count: i64| Timestamp(count * 60_000_000_000);
+    // Whether the saver's first due autosave writes, with nothing changed since the start.
+    let writes = |saver: &mut Saver, host: &mut Host, windows: &Windows| {
+        saver.autosave(host, windows, minutes(0)).unwrap();
+        saver.autosave(host, windows, minutes(5)).unwrap()
+    };
+
+    let folder = empty_folder("saver-for");
+    let preferences = Preferences::empty(folder.join("preferences.toml"));
+    let mut host = host_with_sample(&folder);
+    let (started, windows, as_saved) = start(&mut host, &preferences, &folder, &bars()).unwrap();
+    let mut saver = saver_for(started, as_saved, folder.clone(), &mut host, &windows).unwrap();
+    assert!(writes(&mut saver, &mut host, &windows), "a new workspace");
+
+    let mut host = host_with_sample(&folder);
+    let (started, windows, as_saved) = start(&mut host, &preferences, &folder, &bars()).unwrap();
+    let mut saver = saver_for(started, as_saved, folder.clone(), &mut host, &windows).unwrap();
+    assert!(!writes(&mut saver, &mut host, &windows), "as saved");
+
+    let left_alone = empty_folder("saver-for-left-alone");
+    let (started, windows) = started_with(&left_alone, br#"{"version": 4000000000}"#);
+    assert!(
+        saver_for(started, false, left_alone, &mut host, &windows).is_none(),
+        "a workspace left alone"
+    );
+}
+
+#[test]
+fn a_new_workspace_after_a_damaged_one_saves_at_once_and_keeps_its_stores_there() {
+    let folder = empty_folder("set-aside-saves");
+    std::fs::write(folder.join(achart_desktop::WORKSPACE_FILE), b"\xFF").unwrap();
+    let preferences = Preferences::empty(folder.join("app").join("preferences.toml"));
+    let (mut host, unsaved) = host_for(&folder);
+    let (started, windows, as_saved) = start(&mut host, &preferences, &folder, &bars()).unwrap();
+    let saver = saver_for(started, as_saved, folder.clone(), &mut host, &windows);
+    assert!(
+        folder.join(achart_desktop::WORKSPACE_FILE).is_file(),
+        "saved at once"
+    );
+    run_catalog(&mut host);
+    let store = store_at(
+        &folder
+            .join(achart_desktop::PLUGINS_FOLDER)
+            .join(CATALOG_ID)
+            .join("store"),
+    );
+    assert_eq!(
+        store.get("updates").map(String::as_str),
+        Some("2"),
+        "in the folder"
+    );
+    assert!(!unsaved.exists(), "not in the unsaved stores");
+    assert!(saver.is_some(), "the new workspace saves");
+}
+
+#[test]
+fn a_failed_save_after_a_damaged_one_leaves_the_saver_to_try_again() {
+    let folder = empty_folder("set-aside-save-fails");
+    let workspace = folder.join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(workspace.join(achart_desktop::WORKSPACE_FILE), b"\xFF").unwrap();
+    let preferences = Preferences::empty(folder.join("app").join("preferences.toml"));
+    let (mut host, _) = host_for(&workspace);
+    let (started, windows, as_saved) = start(&mut host, &preferences, &workspace, &bars()).unwrap();
+    // A file where the new workspace's folder goes, so the save can't write it.
+    std::fs::write(&workspace, b"").unwrap();
+    let mut saver = saver_for(started, as_saved, workspace.clone(), &mut host, &windows).unwrap();
+    std::fs::remove_file(&workspace).unwrap();
+    saver.autosave(&mut host, &windows, Timestamp(0)).unwrap();
+    let wrote = saver
+        .autosave(&mut host, &windows, Timestamp(300_000_000_000))
+        .unwrap();
+    assert!(wrote, "the first autosave writes it");
+}
+
+#[test]
+fn a_run_that_leaves_its_workspace_alone_reads_none_of_its_theme() {
+    // Not text, so a theme file the app reads is reported as left out.
+    let unreadable = [0xFF, 0xFE];
+    let opened = empty_folder("theme-opened");
+    std::fs::write(opened.join("theme.toml"), unreadable).unwrap();
+    // Beside its own `theme.toml`, which isn't there.
+    let preferences = Preferences::empty(opened.join("app").join("preferences.toml"));
+    let mut host = host_with_sample(&opened);
+    let (started, mut windows, _) = start(&mut host, &preferences, &opened, &bars()).unwrap();
+    let (_, files, _, problems) =
+        open_theme(&preferences, theme_folder(&started, &opened), &mut windows);
+    assert_eq!(
+        files.workspace,
+        Some(opened.join("theme.toml")),
+        "a new one"
+    );
+    assert_eq!(problems.len(), 1, "read it: {problems:?}");
+
+    let left_alone = empty_folder("theme-left-alone");
+    let (started, mut windows) = started_with(&left_alone, br#"{"version": 4000000000}"#);
+    std::fs::write(left_alone.join("theme.toml"), unreadable).unwrap();
+    // Beside its own `theme.toml`, which isn't there.
+    let preferences = Preferences::empty(left_alone.join("app").join("preferences.toml"));
+    let (_, files, _, problems) = open_theme(
+        &preferences,
+        theme_folder(&started, &left_alone),
+        &mut windows,
+    );
+    assert_eq!(files.workspace, None, "not that workspace's");
+    assert!(problems.is_empty(), "didn't read it: {problems:?}");
+}
+
+#[test]
+fn releasing_the_unsaved_stores_deletes_their_folder_and_lock_file() {
+    let data = empty_folder("release-unsaved");
+    let (unsaved, _) = crate::unsaved::Unsaved::claim(&data, 5);
+    let store = unsaved.folder().join("test.feed");
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::write(store.join("store"), b"unsaved").unwrap();
+    release_unsaved(unsaved);
+    let left: Vec<_> = std::fs::read_dir(data.join("unsaved"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn only_a_workspace_with_a_file_claims_the_unsaved_stores() {
+    let data = empty_folder("stores-before-open");
+    let folder = data.join("workspaces").join("default");
+    let (stores, unsaved) = stores_before_open(&data, &folder);
+    assert_eq!(
+        stores,
+        folder.join(achart_desktop::PLUGINS_FOLDER),
+        "a new workspace"
+    );
+    assert!(unsaved.is_none(), "no claim");
+    assert!(!data.join("unsaved").exists(), "nothing made");
+
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(achart_desktop::WORKSPACE_FILE), b"{}").unwrap();
+    let (stores, unsaved) = stores_before_open(&data, &folder);
+    let unsaved = unsaved.expect("a claim");
+    assert_eq!(stores, unsaved.folder(), "the claimed folder");
+    assert_eq!(stores, crate::unsaved::folder_of(&data, std::process::id()));
+    release_unsaved(unsaved);
+}
+
+#[test]
+fn a_start_that_changed_a_saved_workspace_saves_at_the_first_autosave() {
+    let folder = empty_folder("saver-for-repaired");
+    let preferences = Preferences::empty(folder.join("preferences.toml"));
+    let mut host = host_with_sample(&folder);
+    let mut started = workspace::open(&mut host, &preferences, &folder).unwrap();
+    // A window whose chart has no candles, as charts were saved before they drew series.
+    let window = WindowId(2);
+    assert!(host.graph_mut().add_window(window));
+    let state = ChartState {
+        symbol: String::new(),
+        timeframe: String::new(),
+        window,
+    };
+    let chart = host.graph_mut().add_chart(state).unwrap();
+    let layout = ChartLayout::single(chart, workspace::new_chart());
+    started.windows = vec![SavedWindow::new(2, Some(layout), Vec::new())];
+    host.save_workspace(&folder, &started.windows).unwrap();
+
+    let mut host = host_with_sample(&folder);
+    let (started, windows, as_saved) = start(&mut host, &preferences, &folder, &bars()).unwrap();
+    assert!(!as_saved, "the chart got candles");
+    assert_eq!(windows.saved(), started.windows, "the windows are as saved");
+    let mut saver = saver_for(started, as_saved, folder, &mut host, &windows).unwrap();
+    saver.autosave(&mut host, &windows, Timestamp(0)).unwrap();
+    let wrote = saver
+        .autosave(&mut host, &windows, Timestamp(300_000_000_000))
+        .unwrap();
+    assert!(wrote, "the candles need saving");
+}
+
+#[test]
+fn the_apps_host_keeps_a_plugins_store_in_the_folder_it_is_given() {
+    let data = empty_folder("new-host");
+    let stores = data.join("stores");
+    let mut host = new_host(&data, &stores).unwrap();
+    let storage = [achart_host::manifest::Permission::Storage];
+    host.load_plugin(&crate::test_support::catalog_wasm(), &storage)
+        .unwrap();
+    run_catalog(&mut host);
+    let store = store_at(&stores.join(CATALOG_ID).join("store"));
+    assert_eq!(
+        store.get("updates").map(String::as_str),
+        Some("2"),
+        "within the quota"
     );
 }
 

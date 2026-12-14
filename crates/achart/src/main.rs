@@ -9,23 +9,26 @@
 //! range and series, and closing the last window saves it.
 //!
 //! The data folder holds `preferences.toml`, the user's settings for the app and each plugin,
-//! `workspaces/default`, the one workspace until the app can open others (#20), and `plugins`,
-//! the plugins the user installed ([`installed`]). `achart --install <plugin.wasm>` shows the
-//! permission prompt for a plugin and installs it there if the user approves. Ctrl+Shift+X
-//! opens the plugin manager ([`trust`]), and Ctrl+Z and Ctrl+Shift+Z undo and redo the
-//! workspace's edits. On macOS each of these holds Command in place of Ctrl.
+//! `workspaces/default`, the one workspace until the app can open others (#20), `plugins`, the
+//! plugins the user installed ([`installed`]), and `unsaved`, the plugins' stores of runs whose
+//! workspace hasn't opened or saved yet ([`unsaved`](mod@unsaved)).
+//!
+//! `achart --install <plugin.wasm>` shows the permission prompt for a plugin and installs it in
+//! `plugins` if the user approves. Ctrl+Shift+X opens the plugin manager ([`trust`]), and Ctrl+Z
+//! and Ctrl+Shift+Z undo and redo the workspace's edits. On macOS each of these holds Command in
+//! place of Ctrl.
 
 use std::env;
 use std::error::Error;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::process;
 use std::time::Duration;
 
 use achart_chart::{ChartView, DRAW_BUDGET_NANOS};
 use achart_desktop::{
-    APPEARANCE, Appearance, DesktopError, FileStorage, Host, Keymap, PLUGINS_FOLDER, PluginFolder,
-    Preferences, ThemeFiles, ThemeProblem, WindowIcon, WindowOptions, Windows, monotonic_clock,
-    run_windows,
+    APPEARANCE, Appearance, DesktopError, FileStorage, Host, Keymap, PluginFolder, Preferences,
+    ThemeFiles, ThemeProblem, WindowIcon, WindowOptions, Windows, monotonic_clock, run_windows,
 };
 use achart_draw::theme::{Mode, Theme};
 use achart_host::settings_schema::{StaticSettingsSchema, ToSchema};
@@ -37,7 +40,8 @@ use crate::data_folder::{System, data_folder};
 use crate::notice::Notices;
 use crate::toast::Toasts;
 use crate::trust::Trust;
-use crate::workspace::Started;
+use crate::unsaved::Unsaved;
+use crate::workspace::{Started, Unopened};
 
 mod app;
 mod bundled;
@@ -52,6 +56,7 @@ mod test_support;
 mod tests;
 mod toast;
 mod trust;
+mod unsaved;
 mod workspace;
 
 /// The graph's random numbers, which the sample source draws its prices from. Any seed works.
@@ -76,8 +81,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         .ok_or("can't find the data folder: the variable that names it is unset")?;
     let folder = data.join("workspaces").join("default");
     let preferences = open_preferences(&data.join("preferences.toml"));
-
-    let mut host = new_host(&data, &folder)?;
+    let (stores, unsaved) = stores_before_open(&data, &folder);
+    let mut host = new_host(&data, &stores)?;
     let table = bundled::table();
     let installs = installed::folder_in(&data);
     let beside = bundled::folder_beside(&env::current_exe()?);
@@ -91,12 +96,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         .set_clock(monotonic_clock(), DRAW_BUDGET_NANOS);
     let (started, mut windows, as_saved) = start(&mut host, &preferences, &folder, &bars)?;
     let (appearance, theme_files, theme, theme_problems) =
-        open_theme(&preferences, &folder, &mut windows);
-    let saver = if as_saved {
-        Saver::new(folder, &host, started.windows)
-    } else {
-        Saver::unsaved(folder)
-    };
+        open_theme(&preferences, theme_folder(&started, &folder), &mut windows);
+    let notices = start_notices(&started, &windows);
+    let saver = saver_for(started, as_saved, folder, &mut host, &windows);
     let mut trust = Trust::new(installs, table);
     if let Some(path) = install
         && let Err(error) = trust.start_install(&path)
@@ -118,7 +120,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         keymap: Keymap::default(),
         preferences,
         picker: None,
-        notices: Notices::default(),
+        notices,
         toasts: Toasts::default(),
     };
     app.rebuild_keymap(&host);
@@ -128,30 +130,98 @@ fn main() -> Result<(), Box<dyn Error>> {
         theme: app.theme.clone(),
         icon: Some(window_icon()?),
     };
-    run_windows(host, app, options)?;
+    let ran = run_windows(host, app, options);
+    if let Some(unsaved) = unsaved {
+        release_unsaved(unsaved);
+    }
+    ran?;
     Ok(())
 }
 
-/// A host whose nodes keep their stores in the workspace in `folder` and whose source catalogs
-/// keep theirs in the data folder `data`, outside every workspace (engine ADR 0067).
-fn new_host(data: &Path, folder: &Path) -> Result<Host, DesktopError> {
+/// The saver of the workspace `started` in `folder`, `None` if the app saves nothing this run.
+/// `as_saved` says whether the host's graph and `started`'s windows are still what the folder
+/// holds, so nothing needs saving until they change.
+///
+/// A new workspace in place of a damaged one is saved at once with `windows`, which switches the
+/// stores to its folder: until then they are in the unsaved stores, which a crash would lose. If
+/// that save fails, it's reported and the first autosave tries again.
+fn saver_for(
+    started: Started,
+    as_saved: bool,
+    folder: PathBuf,
+    host: &mut Host,
+    windows: &Windows,
+) -> Option<Saver> {
+    match started.unopened {
+        Some(Unopened::LeftAlone(_)) => None,
+        Some(Unopened::SetAside { .. }) => {
+            let mut saver = Saver::unsaved(folder);
+            if let Err(error) = saver.save(host, windows) {
+                report(&format!(
+                    "couldn't save the new workspace in {}: {error}",
+                    saver.folder.display()
+                ));
+            }
+            Some(saver)
+        }
+        None if as_saved => Some(Saver::new(folder, host, started.windows)),
+        None => Some(Saver::unsaved(folder)),
+    }
+}
+
+/// Where the host keeps the plugins' stores until the workspace in `folder` opens
+/// ([`workspace::stores_before_open`]), and this run's claim on its unsaved stores in the data
+/// folder `data` if that's where. Reports what went wrong claiming them, and carries on.
+fn stores_before_open(data: &Path, folder: &Path) -> (PathBuf, Option<Unsaved>) {
+    let id = process::id();
+    let unsaved = unsaved::folder_of(data, id);
+    let stores = workspace::stores_before_open(folder, &unsaved);
+    if stores != unsaved {
+        return (stores, None);
+    }
+    let (unsaved, problems) = Unsaved::claim(data, id);
+    for problem in problems {
+        report(&problem);
+    }
+    (stores, Some(unsaved))
+}
+
+/// Deletes `unsaved`, reporting a failure: a save copied what it held into the workspace, and the
+/// rest is what the user quit without saving.
+fn release_unsaved(unsaved: Unsaved) {
+    let folder = unsaved.folder().to_path_buf();
+    if let Err(error) = unsaved.release() {
+        report(&format!("couldn't delete {}: {error}", folder.display()));
+    }
+}
+
+/// A host whose nodes keep their stores in `stores` until a workspace opens or saves
+/// ([`workspace::stores_before_open`]), and whose source catalogs keep theirs in the data folder
+/// `data`, outside every workspace (engine ADR 0067).
+fn new_host(data: &Path, stores: &Path) -> Result<Host, DesktopError> {
     Host::new(
         SEED,
-        FileStorage::new(folder.join(PLUGINS_FOLDER), STORE_QUOTA),
+        FileStorage::new(stores, STORE_QUOTA),
         FileStorage::new(data.join(CATALOGS_FOLDER), STORE_QUOTA),
     )
 }
 
+/// The workspace folder whose theme file the app reads: `folder`, unless the app left the
+/// workspace there alone, so the run isn't that workspace.
+fn theme_folder<'a>(started: &Started, folder: &'a Path) -> Option<&'a Path> {
+    started.saves().then_some(folder)
+}
+
 /// The appearance `preferences` hold, where the theme files are, beside the preferences and in
-/// the workspace in `folder`, the theme they give, which `windows` draw their own layers on, and
-/// the theme files it left out, which [`build_theme`] reported.
+/// the workspace's `folder` if the app opened it, the theme they give, which `windows` draw their
+/// own layers on, and the theme files it left out, which [`build_theme`] reported.
 fn open_theme(
     preferences: &Preferences,
-    folder: &Path,
+    folder: Option<&Path>,
     windows: &mut Windows,
 ) -> (Appearance, ThemeFiles, Theme, Vec<ThemeProblem>) {
     let appearance = Appearance::from_settings(&preferences.app(&SETTINGS.to_schema()));
-    let files = ThemeFiles::beside(preferences.path(), Some(folder));
+    let files = ThemeFiles::beside(preferences.path(), folder);
     let mut problems = Vec::new();
     let theme = build_theme(
         &appearance,
@@ -164,7 +234,7 @@ fn open_theme(
 }
 
 /// Opens the workspace in `folder` and its windows, each chart drawing its source's bars with
-/// `bars`, and reports a damaged file it set aside. What the workspace lacks, the sample source,
+/// `bars`, and reports a file that didn't open. What the workspace lacks, the sample source,
 /// the candles, the windows of charts no window showed and a new workspace's first window, is
 /// made in one repair, outside the undo history: [`workspace::open`] starts it and
 /// [`open_windows`] ends it. Returns what opened, the windows, and whether the graph is still the
@@ -180,7 +250,7 @@ fn start(
     bars: &Bars,
 ) -> Result<(Started, Windows, bool), Box<dyn Error>> {
     let started = workspace::open(host, preferences, folder)?;
-    if let Some(message) = set_aside_message(&started) {
+    if let Some(message) = unopened_message(&started, folder) {
         report(&message);
     }
     let (windows, as_saved) = open_windows(host, &started, bars)?;
@@ -318,14 +388,39 @@ fn open_preferences(path: &Path) -> Preferences {
     }
 }
 
-/// What to tell the user if `started` set a damaged workspace file aside: why, and where it went.
-fn set_aside_message(started: &Started) -> Option<String> {
-    let damaged = started.set_aside.as_ref()?;
-    Some(format!(
-        "couldn't open the workspace ({}); moved its file to {} and started a new one",
-        damaged.error,
-        damaged.to.display()
-    ))
+/// What to tell the user in full if `started` has a workspace in `folder` whose file didn't open:
+/// why, and where the folder went, or that nothing will be saved and how to start a new workspace.
+fn unopened_message(started: &Started, folder: &Path) -> Option<String> {
+    let folder = folder.display();
+    match started.unopened.as_ref()? {
+        Unopened::SetAside { to, error } => Some(format!(
+            "couldn't open the workspace in {folder} ({error}); moved it to {} and started a new \
+             one",
+            to.display()
+        )),
+        Unopened::LeftAlone(error) => Some(format!(
+            "couldn't open the workspace in {folder} ({error}); left it as it is, and this run \
+             saves nothing. To start a new workspace, quit, move or delete {folder}, and start \
+             again"
+        )),
+    }
+}
+
+/// The notices if `started` has a workspace file that didn't open, in a few words: a passing one
+/// in the first of `windows` if the app set it aside, and a standing one in every window if the
+/// app saves nothing this run.
+fn start_notices(started: &Started, windows: &Windows) -> Notices {
+    let mut notices = Notices::default();
+    match &started.unopened {
+        None => {}
+        Some(Unopened::SetAside { .. }) => {
+            if let Some(&window) = windows.keys().first() {
+                notices.show_passing(window, "Damaged workspace set aside");
+            }
+        }
+        Some(Unopened::LeftAlone(_)) => notices.show_standing("Workspace not opened, not saving"),
+    }
+    notices
 }
 
 /// Tells the user about a problem the app carries on after.

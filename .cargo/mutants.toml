@@ -10,6 +10,9 @@ exclude_re = [
   # and a GPU that CI doesn't have, so no test can run it. Running the app is the check for it.
   # The functions it calls are tested.
   'crates/achart/src/main\.rs:.* replace main -> ',
+  # `report` only writes to stderr, which a test can't read without a new dependency to capture
+  # it. Nothing the app does next depends on it.
+  'crates/achart/src/main\.rs:.* replace report with \(\)',
   # Sources and catalogs have no inputs, and a catalog no outputs, so replacing these with
   # `vec![]` returns the same empty list and no test can tell. Add a node here only when the
   # function is `Vec::new()`.
@@ -17,6 +20,11 @@ exclude_re = [
   "<impl Node for KrakenCatalog>::outputs",
 ]
 
-# The test plugins only play their part in the app's tests; a mutant of one tests nothing of the
-# app.
-exclude_globs = ["test-plugins/**"]
+exclude_globs = [
+  # The test plugins only play their part in the app's tests; a mutant of one tests nothing of the
+  # app.
+  "test-plugins/**",
+  # Compiled only on Windows, and CI runs mutants on Linux, so its mutants are never built. The
+  # lock code for other systems is in `unsaved.rs` and is tested.
+  "crates/achart/src/unsaved/windows.rs",
+]

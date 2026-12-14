@@ -35,10 +35,14 @@ folder: `%APPDATA%\AChart` on Windows, `~/Library/Application Support/AChart` on
 `$XDG_DATA_HOME/achart` (or `~/.local/share/achart`) on Linux. Theme files you add go in
 `themes`, and `theme.toml` holds your changes to the theme. The app opens the workspace in
 `workspaces/default` on start, with its windows and each chart's range, saves it every five
-minutes if it changed, and saves it when you close the last window. If the workspace file
-can't be opened, the app renames it to `workspace.json.damaged` and starts a new one. To start
-over yourself, delete `workspaces/default/workspace.json`; deleting the whole folder also
-deletes what the plugins stored in it.
+minutes if it changed, and saves it when you close the last window. If the workspace file is
+damaged, the app renames the folder to `default.damaged`, with what the plugins stored in it,
+and starts a new workspace; rename it back to restore it, or delete it. A workspace file the app
+can't read, such as one from a newer version, stays as it is, and the app saves nothing while it
+runs. To start a new workspace, quit, move or delete `workspaces/default`, and start the app
+again. To start over yourself,
+delete `workspaces/default/workspace.json`: the new workspace keeps what the plugins stored in
+the folder. Deleting the whole folder deletes that too.
 
 The window icons are `assets/brand/icon-16.rgba` to `icon-64.rgba`, raw pixels of the brand
 mark on a teal tile, and the `.exe` icon is `assets/brand/achart.ico`, which `build.rs` embeds on

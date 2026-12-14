@@ -1,5 +1,8 @@
 //! The problems of the graph's series: a few words at the foot of each window that shows the
-//! series, and the whole message on stderr (DESIGN-SYSTEM §4).
+//! series, and the whole message on stderr (DESIGN-SYSTEM §4). The app's own notices, such as
+//! one for a workspace that didn't open, show the same way, and come before a series problem while
+//! they last. A standing notice, such as one that the app saves nothing this run, shows in every
+//! window that shows no other, so a problem that clears brings it back.
 //!
 //! A problem that lasts until something changes, such as a source whose bars lack a column,
 //! stays until the series binds again. One that may pass by itself, such as a failed Draw or a
@@ -39,6 +42,10 @@ enum Until {
 #[derive(Debug, Default)]
 pub(crate) struct Notices {
     shown: BTreeMap<WindowKey, Shown>,
+    /// The app's own passing notices, which a window shows before its series problem.
+    app: BTreeMap<WindowKey, Shown>,
+    /// The label every window shows while it shows no other notice, until the app quits.
+    standing: Option<String>,
     /// Whether a notice came or went since [`take_changed`](Self::take_changed).
     changed: bool,
 }
@@ -93,16 +100,33 @@ impl Notices {
         }
     }
 
+    /// Shows `label` in `window` for [`NOTICE_FOR`] from the next step, before any series
+    /// problem the window shows.
+    pub(crate) fn show_passing(&mut self, window: WindowKey, label: &str) {
+        let label = label.to_owned();
+        let until = Until::Shown(None);
+        self.app.insert(window, Shown { label, until });
+        self.changed = true;
+    }
+
+    /// Shows `label` in every window that shows no other notice, until the app quits.
+    pub(crate) fn show_standing(&mut self, label: &str) {
+        self.standing = Some(label.to_owned());
+        self.changed = true;
+    }
+
     /// Takes down each notice whose series bound again or went, as `graph` and `series` say,
     /// starts the clock of each new passing notice at `now`, and takes down each that showed for
     /// [`NOTICE_FOR`].
     pub(crate) fn step(&mut self, now: Timestamp, graph: &Graph, series: &SeriesInstances) {
-        let before = self.shown.len();
-        self.shown.retain(|_, shown| match &mut shown.until {
+        let before = self.shown.len() + self.app.len();
+        let mut stays = |_: &WindowKey, shown: &mut Shown| match &mut shown.until {
             Until::Bound(id) => graph.series(*id).is_some() && series.bound(*id).is_none(),
             Until::Shown(at) => now.0.saturating_sub(at.get_or_insert(now).0) < NOTICE_FOR,
-        });
-        self.changed |= self.shown.len() != before;
+        };
+        self.shown.retain(&mut stays);
+        self.app.retain(stays);
+        self.changed |= self.shown.len() + self.app.len() != before;
     }
 
     /// Whether a notice came or went since the last call.
@@ -112,12 +136,21 @@ impl Notices {
 
     /// Whether `window` shows a notice.
     pub(crate) fn shows(&self, window: WindowKey) -> bool {
-        self.shown.contains_key(&window)
+        self.label(window).is_some()
+    }
+
+    /// The label `window` shows: the app's passing notice's, or else its series problem's, or
+    /// else the standing one.
+    fn label(&self, window: WindowKey) -> Option<&str> {
+        let own = self.app.get(&window).or_else(|| self.shown.get(&window));
+        own.map(|shown| shown.label.as_str())
+            .or(self.standing.as_deref())
     }
 
     /// Forgets the notice of `window`, which closed.
     pub(crate) fn close(&mut self, window: WindowKey) {
         self.shown.remove(&window);
+        self.app.remove(&window);
     }
 
     /// The notice of `window`, of `size`, drawn in `theme`: its label on a raised surface,
@@ -128,7 +161,7 @@ impl Notices {
         theme: &Theme,
         size: PhysicalSize<u32>,
     ) -> Vec<Command> {
-        let Some(Shown { label, .. }) = self.shown.get(&window) else {
+        let Some(label) = self.label(window) else {
             return Vec::new();
         };
         let font = theme.length(LengthToken::TextMd);
@@ -171,7 +204,7 @@ impl Notices {
             Command::Text {
                 // The baseline sits about a quarter of a font size above the text's foot.
                 origin: Point::new(x + padding, bottom - padding - font * 0.25),
-                content: label.clone(),
+                content: label.to_owned(),
                 size: Length::Token(LengthToken::TextMd),
                 color: Paint::Token(ColorToken::Text),
                 font: FontToken::Ui.into(),

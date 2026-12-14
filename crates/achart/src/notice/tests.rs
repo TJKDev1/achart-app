@@ -175,6 +175,78 @@ fn a_lasting_problem_stays_until_its_series_binds_or_goes() {
 }
 
 #[test]
+fn the_apps_passing_notice_comes_before_a_problem_and_goes_after_five_seconds() {
+    let (graph, candles) = graph();
+    let series = SeriesInstances::new();
+    let mut notices = Notices::default();
+    let window = WindowKey(2);
+    notices.show_passing(window, "Passing");
+    assert!(notices.take_changed(), "the window draws it");
+    notices.add(&graph, window, &[problem(candles, unfit())]);
+    assert_eq!(
+        shown(&notices, window).as_deref(),
+        Some("Passing"),
+        "a problem doesn't hide it"
+    );
+    let _ = notices.take_changed();
+    for at in [0, NOTICE_FOR - 1] {
+        notices.step(Timestamp(at), &graph, &series);
+    }
+    assert!(
+        !notices.take_changed(),
+        "the clock starts at the first step"
+    );
+    notices.step(Timestamp(NOTICE_FOR), &graph, &series);
+    assert!(notices.take_changed(), "it went");
+    assert_eq!(
+        shown(&notices, window).as_deref(),
+        Some("Data doesn't fit"),
+        "the problem shows once it went"
+    );
+    notices.show_passing(WindowKey(1), "Closed");
+    notices.close(WindowKey(1));
+    assert_eq!(
+        shown(&notices, WindowKey(1)),
+        None,
+        "a closed window drops it"
+    );
+}
+
+#[test]
+fn a_standing_notice_shows_in_every_window_and_comes_back_after_a_problem() {
+    let (mut graph, candles) = graph();
+    let series = SeriesInstances::new();
+    let mut notices = Notices::default();
+    notices.show_standing("Standing");
+    assert!(notices.take_changed(), "the windows draw it");
+    for window in [WindowKey(1), WindowKey(2), WindowKey(9)] {
+        assert_eq!(shown(&notices, window).as_deref(), Some("Standing"));
+        assert!(notices.shows(window), "{window:?}");
+    }
+
+    notices.add(&graph, WindowKey(2), &[problem(candles, unfit())]);
+    assert_eq!(
+        shown(&notices, WindowKey(2)).as_deref(),
+        Some("Data doesn't fit"),
+        "a problem takes its window"
+    );
+    assert_eq!(shown(&notices, WindowKey(1)).as_deref(), Some("Standing"));
+    graph.remove_series(candles);
+    notices.step(Timestamp(100 * NOTICE_FOR), &graph, &series);
+    assert_eq!(
+        shown(&notices, WindowKey(2)).as_deref(),
+        Some("Standing"),
+        "back once the problem cleared"
+    );
+    notices.close(WindowKey(2));
+    assert_eq!(
+        shown(&notices, WindowKey(3)).as_deref(),
+        Some("Standing"),
+        "a new window shows it too"
+    );
+}
+
+#[test]
 fn no_problems_change_nothing_and_a_closed_window_drops_its_notice() {
     let mut notices = Notices::default();
     notices.add(&Graph::new(), WindowKey(1), &[]);

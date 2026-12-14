@@ -1,7 +1,9 @@
 //! `test.catalog`: a source whose catalog lists made-up symbols, for the app's picker tests
 //! (engine ADR 0067). The app never bundles it.
 //!
-//! Its node outputs bars with no rows. Its catalog lists the 120 symbols `SYM000` to `SYM119`,
+//! Its node outputs bars with no rows, and keeps how many times it updated under `updates` in its
+//! store if the host grants it storage, so the tests can see where the host keeps its store. Its
+//! catalog lists the 120 symbols `SYM000` to `SYM119`,
 //! each in 1 or 5 minutes. A query matches each symbol that holds it, in any case, and a cursor
 //! is the offset of the next page in decimal. A few queries make the catalog misbehave, so the
 //! tests can see what the picker does then:
@@ -16,8 +18,8 @@ use achart_sdk::catalog::{
     self, CatalogAnswer, CatalogRequest, Entry, EntryKind, Page, Problem, TimeUnit, Timeframe,
 };
 use achart_sdk::core::{Change, ColumnSpec, ColumnType, Context, Input, Node, NodeError, Schema};
-use achart_sdk::host::HostError;
 use achart_sdk::host::service::{self, Serving};
+use achart_sdk::host::{HostError, storage};
 use achart_sdk::services::{Provided, Services};
 use achart_sdk::settings_schema::{Field, Group, SettingsSchema};
 
@@ -44,7 +46,9 @@ const SERVICES: Services = Services {
 
 /// The source's node, which outputs bars with no rows.
 #[derive(Debug)]
-struct Bars;
+struct Bars {
+    updates: u64,
+}
 
 impl Node for Bars {
     fn inputs(&self) -> Vec<Schema> {
@@ -67,6 +71,9 @@ impl Node for Bars {
         _context: &mut Context<'_>,
         _inputs: &[Input<'_>],
     ) -> Result<Vec<Vec<Change>>, NodeError> {
+        self.updates += 1;
+        // Refused without the storage grant, which most tests don't give it.
+        let _stored = storage::set("updates", self.updates.to_string().as_bytes());
         Ok(vec![Vec::new()])
     }
 }
@@ -76,7 +83,7 @@ impl Node for Bars {
     reason = "the SDK's macro takes a function that can refuse the settings"
 )]
 fn bars(_settings: &Settings) -> Result<Bars, String> {
-    Ok(Bars)
+    Ok(Bars { updates: 0 })
 }
 
 /// The catalog, which answers each request as it arrives.
@@ -208,4 +215,5 @@ achart_sdk::compute_plugin!(
     settings = SETTINGS,
     services = SERVICES,
     catalog = symbols,
+    permissions = [achart_sdk::Permission::Storage],
 );

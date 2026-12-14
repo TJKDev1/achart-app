@@ -195,11 +195,40 @@ place for it (#31).
   or runs unseen.
 - **A new workspace.** With no `workspace.json`, the app adds a node of `src.sample` with the
   settings from `preferences.toml`, and opens one window with a chart of every bar.
-- **A damaged workspace.** If `workspace.json` can't be read or loaded, the app renames it to
-  `workspace.json.damaged`, or `.damaged.1`, `.damaged.2` and so on, so an older damaged file
-  is never overwritten. Then it starts a new workspace and reports where the file went. The
-  plugins' stores stay where they are. If the rename fails too, the app stops rather than
-  overwrite a file it couldn't read.
+- **A damaged workspace.** If `workspace.json` isn't text or its graph doesn't load, the app
+  renames the workspace's folder to `default.damaged`, or `.damaged.1`, `.damaged.2` and so on,
+  so an older damaged one is never overwritten. The plugins' stores go with it, so a save of the
+  new workspace can't replace or drop them, and renaming the folder back restores the old
+  workspace whole. Then it starts a new workspace, reports where the folder went, and shows a
+  passing notice. If the rename fails too, the app stops rather than overwrite a file it
+  couldn't read.
+- **A workspace the app leaves alone.** A file of a format version the engine doesn't read may
+  come from a newer app, and saving over it would lose what the newer app keeps. The engine
+  gives a file that isn't JSON the same error (engine #479), so the app treats both alike: it
+  leaves the folder as it is, starts a new workspace that it never saves, and shows a notice in
+  every window that shows no other, until it quits. Its report names the folder and says to
+  move or delete it to start a new workspace. A file the app isn't allowed to read is left
+  alone too. Once engine #479 tells a newer file apart, a file that isn't JSON is set aside.
+
+**Where the stores are before the open** (`workspace::stores_before_open`). With no
+`workspace.json`, the host keeps the plugins' stores in the folder's `plugins` from the start,
+so stores already there, such as those a save wrote before a crash stopped it ahead of
+`workspace.json`, are kept and used: a first save from elsewhere would delete them (engine
+ADR 0055). With a `workspace.json`, the host exists before the app knows whether it may write
+in the folder, so the stores start in `unsaved/<process id>` in the data folder. Opening the
+workspace switches the stores to its folder. A new workspace in place of a damaged one is saved
+as soon as its window opens, which copies the stores to its folder and switches them there, so
+a crash can't lose them; if that save fails, the first autosave tries again.
+
+A run that starts with its stores in `unsaved` holds a lock on `unsaved/<process id>.lock`
+while it lives and deletes its folder and lock file when it quits (`unsaved.rs`). At the start
+it empties its own folder, left by an earlier run with its process id, then deletes every other
+run's folder and lock file whose lock it can take, so a crashed run's leftovers go. Once it
+holds a lock it checks that the file is still the one at that path (its device and inode on
+Unix), since a sweep may delete it and another run make it again meanwhile, and tries again,
+up to four times; on Windows, lock files are opened so that nobody can delete one while it's
+open (`unsaved/windows.rs`). Where the file system can't lock, as on some network shares, or the
+tries run out, the run reports it and carries on without the sweep.
 
 A saved workspace that has no sample node gets one added, as a new workspace does.
 
