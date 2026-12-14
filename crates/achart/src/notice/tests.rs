@@ -9,7 +9,7 @@ use achart_draw::theme::{LengthToken, Mode, Theme};
 use achart_series::Unfit;
 
 use super::{Notices, label};
-use crate::bundled::CANDLES;
+use crate::bundled::{CANDLES, LINE};
 use crate::picker::NOTICE_FOR;
 
 fn problem(series: SeriesId, kind: Problem) -> SeriesProblem {
@@ -32,6 +32,11 @@ fn shown(notices: &Notices, window: WindowKey) -> Option<String> {
 
 /// A graph of windows 1 and 2, a chart in each, and candles on window 2's chart.
 fn graph() -> (Graph, SeriesId) {
+    graph_of(CANDLES)
+}
+
+/// A graph of windows 1 and 2, a chart in each, and a series of `kind` on window 2's chart.
+fn graph_of(kind: &str) -> (Graph, SeriesId) {
     let mut graph = Graph::new();
     let mut charts = Vec::new();
     for window in [WindowId(1), WindowId(2)] {
@@ -45,7 +50,7 @@ fn graph() -> (Graph, SeriesId) {
     }
     let chart: ChartId = charts[1];
     let series = Series {
-        kind: CANDLES.into(),
+        kind: kind.into(),
         settings: Vec::new(),
         inputs: Vec::new(),
         owner: Some(Owner::Chart(chart)),
@@ -97,6 +102,21 @@ fn a_problem_shows_in_the_window_of_its_series_named_for_it() {
         shown(&notices, drawn).as_deref(),
         Some("Series failed"),
         "a series that's gone shows where it was drawn"
+    );
+}
+
+#[test]
+fn a_line_problem_names_the_line() {
+    let (graph, line) = graph_of(LINE);
+    let mut notices = Notices::default();
+    notices.add(
+        &graph,
+        WindowKey(1),
+        &[problem(line, Problem::Bind("x".into()))],
+    );
+    assert_eq!(
+        shown(&notices, WindowKey(2)).as_deref(),
+        Some("Line failed")
     );
 }
 

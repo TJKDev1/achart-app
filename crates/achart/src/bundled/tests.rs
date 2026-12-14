@@ -7,7 +7,7 @@ use achart_host::{read_manifest, read_settings_schema};
 
 use super::{
     Bundled, CANDLES, KRAKEN_HOSTS, KRAKEN_SOURCE, LINE, SAMPLE_SOURCE, folder_beside, granted,
-    load, modules, table,
+    load, modules, series_title, table,
 };
 use crate::test_support::{
     candles_wasm, empty_folder, empty_host, kraken_wasm, line_wasm, sample_wasm,
@@ -222,4 +222,12 @@ fn the_series_load_as_series_with_their_settings_and_no_grants() {
         );
     }
     assert_eq!(loaded.series_schema(SAMPLE_SOURCE), None, "a source isn't");
+}
+
+#[test]
+fn each_bundled_series_has_a_title_and_any_other_is_a_series() {
+    assert_eq!(series_title(CANDLES), "Candles");
+    assert_eq!(series_title(LINE), "Line");
+    assert_eq!(series_title("chart.volume"), "Series");
+    assert_eq!(series_title(""), "Series", "a series that's gone");
 }
