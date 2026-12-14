@@ -192,7 +192,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        # A change as large as a new screen has about 400 mutants at about 50 s each, which four
+        # shards can't test within the 90 minutes.
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     env:
       # Each mutant changes one crate, and an incremental build rebuilds only what changed. The
       # toolchain action turns incremental builds off unless this is set.

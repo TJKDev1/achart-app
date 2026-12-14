@@ -596,6 +596,17 @@ fn the_field_has_the_focus_ring_and_rows_have_rules_between() {
         [&(ColorToken::ListRule, LengthToken::ThinLineWidth, 2)],
         "one rule between two rows"
     );
+    // Across the inside of the picker, where the second row starts.
+    let rule = drawn.commands.iter().find_map(|command| {
+        let Command::Polyline { stroke, points } = command else {
+            return None;
+        };
+        (stroke.color == Paint::Token(ColorToken::ListRule)).then_some(points.clone())
+    });
+    assert_eq!(
+        rule,
+        Some(vec![Point::new(136.0, 210.0), Point::new(664.0, 210.0)])
+    );
 }
 
 #[test]
@@ -608,6 +619,7 @@ fn the_tab_strip_moves_to_show_the_chosen_tab() {
         2,
         "only the chosen one"
     );
+    assert_eq!(first_tab(&[50.0, 50.0, 50.0], 2, 150.0), 0, "all three");
     assert_eq!(first_tab(&[50.0], 3, 100.0), 0, "no such tab");
 
     let theme = theme();
