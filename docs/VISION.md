@@ -241,18 +241,19 @@ The proposals are in the full draft in the [ChartScript repo](https://github.com
 - Scripts compile to bytecode for a VM inside a WASM plugin, which gives them the sandbox and
   determinism. A language server (LSP) gives completion, hover and errors.
 
-```
+```chartscript
+chartscript 1
 indicator "RSI signal" in pane
 
-input length = 14 in 2..=200 "Length"
-input upper  = 70 "Overbought"
-input lower  = 30 "Oversold"
+input length = 14 from 2 to 200 "Length"
+input upper  = 70 from 50 to 100 "Overbought"
+input lower  = 30 from 0 to 50 "Oversold"
 
 let r = rsi(close, length)
 
 plot(r, "RSI", color: if r > upper then down else if r < lower then up else muted)
-hline(upper, "Overbought", style: dashed)
-hline(lower, "Oversold", style: dashed)
+hline(upper, "Overbought", dash: dashed)
+hline(lower, "Oversold", dash: dashed)
 
 when crossover(r, lower) {
     alert("RSI back above {lower}")
@@ -265,8 +266,9 @@ Strategies can be ChartScript or full plugins (proposed). Both become a `strateg
 order intents (buy and sell requests) to a broker: an exchange plugin when live, the backtest
 simulator otherwise. Backtests, replay, results and safety limits then serve both.
 
-```
-strategy "MA cross" on chart, capital: 10_000, fees: 0.05%
+```chartscript
+chartscript 1
+strategy "MA cross" on chart, capital: 10_000, fees: 0.05%, slippage: 0.02%
 
 input fast = 20
 input slow = 50
