@@ -9,7 +9,8 @@ did. When a change makes a section here wrong, fix the section in the same pull 
 ```
 achart-app
 ├── crates/achart       the host: the `achart` binary, GPL-3.0
-└── plugins/<id>        first-party plugins, one crate each, MIT OR Apache-2.0
+├── plugins/<id>        first-party plugins, one crate each, MIT OR Apache-2.0
+└── test-plugins/<name> plugins only the tests load, such as a source with a catalog
 ```
 
 The host is small on purpose. It finds the data folder, loads the bundled plugins, opens the
@@ -55,10 +56,10 @@ copy engine code or reach into its private modules.
    in each.
 3. Load the bundled plugins (§5), then the plugins the user installed (§6).
 4. Open the workspace, or start a new one (§7).
-5. Open the windows the workspace saved, each chart showing the sample source's closes, or one
-   window with a new chart if it saved none.
+5. Open the windows the workspace saved, each chart showing the closes of the source an entry
+   opened on it (§12), or the sample source's, or one window with a new chart if it saved none.
 6. Hand the host and the app to `run_windows`, which steps the graph every 250 ms and draws.
-   Every window has the brand mark as its icon (§11).
+   Every window has the brand mark as its icon (§13).
 
 Until AChart's own themes arrive (#7), the windows use the engine's theme stack (engine ADR
 0060). The app's `theme`, `overlays` and `mode` settings in `preferences.toml` pick a theme and
@@ -202,14 +203,20 @@ writes. A failed autosave is reported, and the next one tries again.
 there and then, and the window closes once the save is written. If that save fails, the window
 stays open and the error is reported; closing it again quits without saving. Closing a window
 that isn't the last closes it without a save, and the next autosave leaves it out of the
-workspace.
+workspace. The graph's window for it goes too, with the sources that entries opened in it
+(§12), so they stop. That removal goes into the undo history, though an undo wouldn't open the
+window again; #40 settles it before the app gets an undo command.
 
 ## 9. Each step
 
 Before each step the app:
 
-- wakes the sample source, which adds a bar for each interval that started since the last one;
 - drops the step's journal, since nothing reads it yet;
+- wakes every source, each node with no inputs: the sample source, which adds a bar for each
+  interval that started since the last one, and the sources entries opened (§12), such as one
+  whose wait to reconnect is over;
+- while the source picker is open, sends it the query or page it waits for, steps the catalogs
+  and takes their answers (§12);
 - autosaves, as §8 says.
 
 A step that fails doesn't close the app: the chart keeps the last bars it had, and the next step
@@ -230,9 +237,9 @@ and the SDK's network calls. Every plugin carries the engine's core, ABI and SDK
 catches size creeping in while it's still easy to take out. A change that grows a plugin for a
 good reason raises its budget in the same commit and says why.
 
-`scripts/wasm-clippy.sh` runs clippy on the plugins for wasm32, because the SDK's exports exist
-only there. A plugin's tests run its native node and also build it for wasm32 and run that
-through the engine's test harness, so the module the app loads is tested too.
+`scripts/wasm-clippy.sh` runs clippy on the plugins and the test plugins for wasm32, because the
+SDK's exports exist only there. A plugin's tests run its native node and also build it for wasm32
+and run that through the engine's test harness, so the module the app loads is tested too.
 
 To add a first-party plugin:
 
@@ -240,7 +247,62 @@ To add a first-party plugin:
 2. Add a row to `bundled::table()` with only the permissions it needs.
 3. Meet the plugin definition of done (DESIGN-SYSTEM §5).
 
-## 11. The window icon
+## 12. The source picker
+
+The `open` command, bound to Control+O, opens the source picker in the window with the keyboard,
+on the chart that has its focus (#1, engine ADR 0067). Control+O opens a file in nearly every
+app, and here it opens what a source can load. The user can rebind it in `preferences.toml`, as
+any command.
+
+**Sources.** The picker has a tab for each loaded plugin that provides `source.catalog` in a
+version `^0.1` takes, from `Bus::providers`, in the order of their ids. It opens at the tab of
+the source the chart shows, or the first. It starts that source's catalog with
+`Host::open_catalog`, with the plugin's section of `preferences.toml` as your defaults, and the
+catalog of each tab the user moves to; closing the picker stops them all with
+`Host::close_catalogs`. Each catalog keeps its store in `catalogs/<id>` in the data folder,
+outside every workspace. Pinned sources, whose catalogs would start with the picker, are #37.
+A tab shows the plugin's id until manifests carry a name for people (engine #444).
+
+**Searching and paging.** What the user types goes out at the first step that passes without a key,
+so a burst of keys sends one query. Each request asks for 50 entries, and the next page is asked for
+once the highlight is 10 rows from the end of the list. The app checks each entry against the
+plugin's settings schema (`check_entry`) and shows one that fails faint; it can't be opened. The
+engine reads no clock, so the app keeps the time: a page not answered 10 seconds after it went out
+shows as Unavailable, and its `Reply` is dropped, which drops an answer that comes later. A source's
+problem shows as Not allowed, Unavailable or Failed, with the source's message after it. Enter tries
+again when nothing is listed. A catalog that stopped, such as one that trapped, starts again with
+the next request. Offering to review a source's grants after Not allowed is #41.
+
+**Keys.** Typing searches, Backspace deletes, the arrows, Page Up, Page Down, Home and End move
+the highlight, Left and Right choose the highlighted entry's timeframe, Tab and Shift+Tab move
+between sources, Enter opens the entry and Escape closes the picker. A click on an entry opens
+it, a click on a tab moves to it, the wheel moves the highlight and a click outside closes the
+picker. Only the picker's window sends it input; the other windows work as before.
+
+**Opening an entry.** `charts::open` makes one undo step of `Host::open_entry` on the chart's
+source, or a new source the chart owns if it has none, so the sample source stays for the other
+charts. Then every chart follows the graph, which is the source of truth: a chart takes its graph
+chart's symbol in its layout, which publishes a change on `symbol.1`, so linked charts take the
+symbol, and plots the closes of the source its graph chart owns, or the sample source's. An undo
+followed by the same refresh takes both back. Loading the symbol in linked charts' own sources is
+#27. `Windows` has no call to give one chart a new view, so every window is built again with
+`Windows::restore` (engine #443). If the entry doesn't open, the picker stays open and shows
+why in a few words for 5 seconds, and the whole error goes to stderr.
+
+Until the engine opens windows through the graph's chart edits (engine #357), a window's layout
+numbers its charts apart from the graph's. The app pairs them: a window is the graph's window
+with the same id, and the layout's charts, in order of id, are the graph's charts in that window,
+in order of id. The first entry opened in a chart adds them, in the same undo step. The app's
+windows have one chart each today, so the pairing can't drift; it goes with #357.
+
+**Drawing.** The picker is drawn as a popover over the chart: a tab for each source on a track, the
+search field with the 2 px focus ring, up to 12 entries with `color.list-rule` between them and a
+status line, in the theme's surface, selected-row and selected-option tokens (DESIGN-SYSTEM §3, §4).
+When the tabs don't all fit, the strip moves so the chosen one shows. `picker::draw` reads only a
+snapshot of the picker, so it can move to an `achart-ui` panel once panels exist (engine #300, #303)
+without changing the model.
+
+## 13. The window icon
 
 Every window shows the brand mark in white on a rounded tile of the brand teal (DESIGN-SYSTEM
 §6), which reads on light and dark title bars alike, in its title bar and, on Windows, the
@@ -268,7 +330,7 @@ resource compiler does. On other systems the build script does nothing.
 
 Run the script again after the mark changes, and commit the new files.
 
-## 12. Checks
+## 14. Checks
 
 CI runs on every pull request: clippy, tests and docs on Linux, Windows and macOS; formatting,
 `cargo deny`, `cargo shear`, the plugin build with its budget, the wasm32 clippy, spelling and

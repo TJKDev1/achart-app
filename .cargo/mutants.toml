@@ -16,3 +16,7 @@ exclude_re = [
   "<impl Node for (KrakenSource|KrakenCatalog)>::inputs",
   "<impl Node for KrakenCatalog>::outputs",
 ]
+
+# The test plugins only play their part in the app's tests; a mutant of one tests nothing of the
+# app.
+exclude_globs = ["test-plugins/**"]

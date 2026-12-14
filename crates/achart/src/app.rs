@@ -4,8 +4,8 @@ use std::path::PathBuf;
 
 use achart_core::{NodeId, Timestamp};
 use achart_desktop::{
-    Appearance, DesktopError, Host, KeyOverrides, Keymap, ModeSetting, MultiWindowApp, Owner,
-    PhysicalSize, SavedWindow, ThemeFiles, ThemeOptions, ThemeProblem, ThemeStack, WindowKey,
+    Appearance, DesktopError, Host, Keymap, ModeSetting, MultiWindowApp, Owner, PhysicalSize,
+    Preferences, SavedWindow, ThemeFiles, ThemeOptions, ThemeProblem, ThemeStack, WindowKey,
     Windows, WorkspaceError, chord_from_text,
 };
 use achart_draw::Command;
@@ -13,6 +13,9 @@ use achart_draw::input::Input;
 use achart_draw::theme::{Mode, Theme};
 use achart_host::{Commands, Keybinding};
 
+use crate::charts::{self, Picked};
+use crate::picker::draw::{self, Surface};
+use crate::picker::{Picker, Response};
 use crate::report;
 use crate::trust::Trust;
 
@@ -26,7 +29,7 @@ pub(crate) const AUTOSAVE_EVERY: i64 = 5 * 60 * 1_000_000_000;
 /// The app while it runs: the source it wakes, its windows, and the workspace it saves to.
 #[derive(Debug)]
 pub(crate) struct AChart {
-    /// The node of the source the charts show, which makes new bars when it's woken.
+    /// The node of the sample source, which the charts show until an entry opens on them.
     pub(crate) source: NodeId,
     pub(crate) windows: Windows,
     /// The theme, overlays and mode the user picked, which [`theme`](Self::theme) is built from.
@@ -51,9 +54,12 @@ pub(crate) struct AChart {
     /// Which command each key runs: the app's [`commands`], the plugins' and the user's
     /// changes in `preferences.toml`.
     pub(crate) keymap: Keymap,
-    /// The user's changes to the keybindings, which the keymap is built again with when a
-    /// plugin is installed.
-    pub(crate) key_changes: KeyOverrides,
+    /// The user's settings: their changes to the keybindings, which the keymap is built again
+    /// with when a plugin is installed, and the plugins' sections, which are your defaults for
+    /// a source's catalog and for the node an entry adds.
+    pub(crate) preferences: Preferences,
+    /// The source picker, while it's open.
+    pub(crate) picker: Option<Picker>,
 }
 
 /// The theme for `appearance` from the theme files in `files`, where the system shows
@@ -87,12 +93,18 @@ pub(crate) fn build_theme(
 
 /// The app's command that opens the plugin manager.
 pub(crate) const PLUGINS: &str = "plugins";
+/// The app's command that opens the source picker.
+pub(crate) const OPEN: &str = "open";
 
 /// The app's commands, each with the chord it comes bound to, which the user can change in
 /// `preferences.toml`.
 pub(crate) fn commands() -> Commands {
-    // Control+Shift+X opens the extensions in other editors and browsers.
-    let bound = [(PLUGINS, "Plugins", "control+shift+x")];
+    // Control+Shift+X opens the extensions in other editors and browsers, and Control+O opens
+    // a file in nearly every app.
+    let bound = [
+        (PLUGINS, "Plugins", "control+shift+x"),
+        (OPEN, "Open", "control+o"),
+    ];
     Commands {
         commands: bound
             .iter()
@@ -118,7 +130,7 @@ impl AChart {
     /// Builds the keymap again from the app's commands, those of the plugins loaded on `host`,
     /// and the user's changes.
     pub(crate) fn rebuild_keymap(&mut self, host: &Host) {
-        self.keymap = Keymap::new(&commands(), &host.bus().commands(), &self.key_changes);
+        self.keymap = Keymap::new(&commands(), &host.bus().commands(), self.preferences.keys());
     }
 
     /// Builds the theme again, as the appearance, the theme files and the system's mode give
@@ -142,23 +154,91 @@ impl AChart {
     }
 
     /// Runs the app's command `command`, and says whether the windows should draw again.
-    fn run_command(&mut self, command: &str) -> bool {
-        if command != PLUGINS {
-            return false;
+    fn run_command(&mut self, host: &mut Host, command: &str) -> bool {
+        match command {
+            PLUGINS => {
+                if let Err(error) = self.trust.open_manager() {
+                    report(&format!("can't open the plugin manager: {error}"));
+                    return false;
+                }
+                true
+            }
+            OPEN => self.open_picker(host),
+            _ => false,
         }
-        if let Err(error) = self.trust.open_manager() {
-            report(&format!("can't open the plugin manager: {error}"));
+    }
+
+    /// Opens the source picker on the chart that has the keyboard, at the tab of the source it
+    /// shows, and says whether it opened. A picker open in another window closes first.
+    pub(crate) fn open_picker(&mut self, host: &mut Host) -> bool {
+        self.close_picker(host);
+        let Some(key) = self.trust_window() else {
             return false;
-        }
+        };
+        let Some((chart, layout)) = self
+            .windows
+            .window(key)
+            .and_then(|window| Some((window.focus()?, window.layout()?)))
+        else {
+            return false;
+        };
+        let graph = host.graph();
+        let current = charts::graph_chart(graph, key, layout, chart)
+            .and_then(|graph_chart| charts::source_of(graph, graph_chart))
+            .and_then(|node| graph.description(node))
+            .map(|description| description.kind.clone());
+        self.picker = Some(Picker::open(
+            host,
+            &self.preferences,
+            key,
+            chart,
+            current.as_deref(),
+        ));
         true
+    }
+
+    /// Closes the source picker, if it's open, and stops the catalogs it started.
+    pub(crate) fn close_picker(&mut self, host: &mut Host) {
+        if self.picker.take().is_some() {
+            host.close_catalogs();
+        }
+    }
+
+    /// Opens `picked` on its chart and closes the picker, or shows why it didn't open.
+    fn open_picked(&mut self, host: &mut Host, picked: &Picked) {
+        match charts::open(
+            host,
+            &mut self.windows,
+            &self.preferences,
+            picked,
+            self.source,
+        ) {
+            Ok(()) => self.close_picker(host),
+            Err(error) => {
+                report(&format!(
+                    "couldn't open {} from {}: {error}",
+                    picked.entry.id, picked.plugin
+                ));
+                if let Some(picker) = &mut self.picker {
+                    picker.notice(error.label());
+                }
+            }
+        }
     }
 }
 
 impl MultiWindowApp for AChart {
     fn before_step(&mut self, host: &mut Host, now: Timestamp) -> Result<(), DesktopError> {
-        host.graph_mut().wake(self.source);
         // The app keeps no journal yet, so it drops each step's to keep memory flat.
         drop(host.take_journal());
+        // Every source, the sample and those entries opened, decides at each step whether it
+        // has something to do, such as a bar to add or a reconnect whose wait is over.
+        for source in charts::sources(host.graph()) {
+            host.graph_mut().wake(source);
+        }
+        if let Some(picker) = &mut self.picker {
+            picker.step(host, &self.preferences, now);
+        }
         match self.saver.autosave(host, &self.windows, now) {
             // The work is saved, so the next close saves again rather than quit without it.
             Ok(true) => self.close_save_failed = false,
@@ -200,6 +280,20 @@ impl MultiWindowApp for AChart {
             }
             return Ok(redraw);
         }
+        if let Some(picker) = &mut self.picker
+            && picker.window == window
+        {
+            let surface = Surface {
+                theme: &self.theme,
+                size,
+            };
+            match picker.input(host, &self.preferences, input, surface) {
+                Response::Redraw(redraw) => return Ok(redraw),
+                Response::Close => self.close_picker(host),
+                Response::Open(picked) => self.open_picked(host, &picked),
+            }
+            return Ok(true);
+        }
         if let Input::Key(key) = input {
             // A plugin's command goes out on the bus, and reaches its nodes at the next step.
             match self.keymap.press(key, host.bus()) {
@@ -207,7 +301,7 @@ impl MultiWindowApp for AChart {
                 Ok(Some(command)) => {
                     let app_command =
                         (command.owner == Owner::App).then(|| command.command.clone());
-                    return Ok(app_command.is_some_and(|id| self.run_command(&id)));
+                    return Ok(app_command.is_some_and(|id| self.run_command(host, &id)));
                 }
                 Ok(None) => {}
                 Err(error) => {
@@ -221,9 +315,11 @@ impl MultiWindowApp for AChart {
 
     fn delivered(&mut self, _: &mut Host) -> Result<bool, DesktopError> {
         self.failures.delivered();
-        // The chart has no symbol yet, so no source follows one.
+        // Linked charts take a symbol in their layouts only; loading it in their own sources
+        // is #27.
         let (changed, _symbols) = self.windows.receive();
-        Ok(changed)
+        let picked = self.picker.as_mut().is_some_and(Picker::take_changed);
+        Ok(changed || picked)
     }
 
     fn draw(
@@ -233,6 +329,15 @@ impl MultiWindowApp for AChart {
         size: PhysicalSize<u32>,
     ) -> Result<Vec<Command>, DesktopError> {
         let mut commands = self.windows.draw(host.graph(), window, size)?;
+        if let Some(picker) = &self.picker
+            && picker.window == window
+        {
+            let surface = Surface {
+                theme: &self.theme,
+                size,
+            };
+            commands.extend(draw::draw(&picker.view(), surface).commands);
+        }
         if self.trust_window() == Some(window) {
             commands.extend(self.trust.draw(&self.theme, size));
         }
@@ -245,10 +350,18 @@ impl MultiWindowApp for AChart {
     /// next close of the last window quits without saving. A save or another close in between
     /// starts over, so a later close saves again.
     fn close_requested(&mut self, host: &mut Host, window: WindowKey) -> Result<(), DesktopError> {
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.window == window)
+        {
+            self.close_picker(host);
+        }
         let last = self.windows.keys() == [window];
         if !last {
             self.close_save_failed = false;
             self.windows.close(window);
+            charts::remove_graph_window(host.graph_mut(), window);
             return Ok(());
         }
         if self.close_save_failed {

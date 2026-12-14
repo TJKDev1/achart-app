@@ -19,15 +19,13 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use achart_chart::{ChartView, Plot};
-use achart_core::NodeId;
+use achart_chart::ChartView;
 use achart_desktop::{
     APPEARANCE, Appearance, DesktopError, FileStorage, Host, Keymap, PLUGINS_FOLDER, PluginFolder,
     Preferences, ThemeFiles, ThemeProblem, WindowError, WindowIcon, WindowOptions, Windows,
     run_windows,
 };
-use achart_draw::theme::{ColorToken, LengthToken, Mode, Theme};
-use achart_draw::{Dash, Length, Paint, Stroke};
+use achart_draw::theme::{Mode, Theme};
 use achart_host::settings_schema::{StaticSettingsSchema, ToSchema};
 
 use crate::app::{AChart, Failures, Saver, TITLE, build_theme};
@@ -38,8 +36,10 @@ use crate::workspace::Started;
 
 mod app;
 mod bundled;
+mod charts;
 mod data_folder;
 mod installed;
+mod picker;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]
@@ -76,12 +76,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let beside = bundled::folder_beside(&env::current_exe()?);
     load_plugins(&mut host, &beside, &installs, &table)?;
     let started = workspace::open(&mut host, &preferences, &folder)?;
-    if let Some(damaged) = &started.set_aside {
-        report(&format!(
-            "couldn't open the workspace ({}); moved its file to {} and started a new one",
-            damaged.error,
-            damaged.to.display()
-        ));
+    if let Some(message) = set_aside_message(&started) {
+        report(&message);
     }
 
     let mut windows = open_windows(&host, &started)?;
@@ -98,7 +94,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     {
         report(&error);
     }
-    let key_changes = preferences.keys().clone();
     let mut app = AChart {
         source: started.source,
         windows,
@@ -112,7 +107,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         failures: Failures::default(),
         trust,
         keymap: Keymap::default(),
-        key_changes,
+        preferences,
+        picker: None,
     };
     app.rebuild_keymap(&host);
     let options = WindowOptions {
@@ -164,11 +160,16 @@ fn open_theme(
 /// workspace already checked.
 fn open_windows(host: &Host, started: &Started) -> Result<Windows, WindowError> {
     let mut windows = Windows::new(host.bus());
-    let plots = vec![close_of(started.source)];
-    // Every chart shows the sample source's closes until the chart has a symbol (#1).
-    windows.restore(&started.windows, |_, _, _| ChartView::new(plots.clone()))?;
+    let sample = started.source;
+    // A chart shows the source an entry opened on it, or the sample source's closes.
+    windows.restore(&started.windows, |key, chart, _| {
+        charts::view_in(host.graph(), &started.windows, key, chart, sample)
+    })?;
     if windows.keys().is_empty() {
-        windows.open(ChartView::new(plots), workspace::new_chart());
+        windows.open(
+            ChartView::new(vec![charts::close_of(sample)]),
+            workspace::new_chart(),
+        );
     }
     Ok(windows)
 }
@@ -249,19 +250,6 @@ fn load_plugins(
     ))
 }
 
-/// The line of `source`'s closes, in the theme's line colour and width.
-fn close_of(source: NodeId) -> Plot {
-    Plot {
-        port: source.output(0),
-        column: "close".into(),
-        stroke: Stroke {
-            color: Paint::Token(ColorToken::Line),
-            width: Length::Token(LengthToken::LineWidth),
-            dash: Dash::SOLID,
-        },
-    }
-}
-
 /// The preferences in the file at `path`. Until the app has a settings screen (#16), it
 /// reports a damaged line or a file it can't read, and carries on without it.
 fn open_preferences(path: &Path) -> Preferences {
@@ -282,6 +270,16 @@ fn open_preferences(path: &Path) -> Preferences {
             Preferences::empty(path)
         }
     }
+}
+
+/// What to tell the user if `started` set a damaged workspace file aside: why, and where it went.
+fn set_aside_message(started: &Started) -> Option<String> {
+    let damaged = started.set_aside.as_ref()?;
+    Some(format!(
+        "couldn't open the workspace ({}); moved its file to {} and started a new one",
+        damaged.error,
+        damaged.to.display()
+    ))
 }
 
 /// Tells the user about a problem the app carries on after.

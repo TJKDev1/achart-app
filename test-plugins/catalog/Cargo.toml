@@ -1,0 +1,23 @@
+[package]
+name = "achart-test-plugin-catalog"
+description = "A source with a catalog of made-up symbols, for the app's picker tests."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT OR Apache-2.0"
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+authors.workspace = true
+# Only the app's tests load it.
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+achart-sdk.workspace = true

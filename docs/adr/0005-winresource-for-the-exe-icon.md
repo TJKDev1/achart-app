@@ -6,7 +6,7 @@
 
 ## Context
 
-The window icon comes from raw pixels the app passes to the engine (ARCHITECTURE §11), but the
+The window icon comes from raw pixels the app passes to the engine (ARCHITECTURE §13), but the
 icon Explorer, the Start menu and shortcuts show for `achart.exe` is a resource inside the file.
 Putting one there takes a resource script, a resource compiler (`rc.exe` from the Windows SDK,
 or `windres` with MinGW) and a link argument, all from a build script. Finding `rc.exe` means

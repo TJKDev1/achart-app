@@ -1,0 +1,647 @@
+use achart_core::Settings;
+use achart_desktop::PhysicalSize;
+use achart_draw::theme::{ColorToken, LengthToken, Mode, Theme, WeightToken};
+use achart_draw::{Command, Length, Paint, Point, Rect, Weight};
+use achart_host::catalog::{Entry, EntryKind, TimeUnit, Timeframe};
+
+use super::{
+    Drawn, Hit, MAX_ROWS, Surface, cut, cut_start, draw, first_tab, row_height, rows_that_fit,
+    text_width, top_for,
+};
+use crate::picker::{Row, Shown, View};
+
+fn theme() -> Theme {
+    Theme::new(Mode::Dark)
+}
+
+fn surface(theme: &Theme, width: u32, height: u32) -> Surface<'_> {
+    Surface {
+        theme,
+        size: PhysicalSize::new(width, height),
+    }
+}
+
+fn row(title: &str, invalid: bool) -> Row {
+    let minutes = |count| Timeframe {
+        count,
+        unit: TimeUnit::Minutes,
+        settings: Settings::new(),
+    };
+    Row {
+        entry: Entry {
+            id: title.into(),
+            title: title.into(),
+            detail: "Test exchange".into(),
+            kind: EntryKind::Symbol(title.into()),
+            settings: Settings::new(),
+            timeframes: vec![minutes(1), minutes(5)],
+        },
+        timeframe: 1,
+        invalid,
+    }
+}
+
+fn sources() -> Vec<String> {
+    vec!["test.catalog".into(), "test.other".into()]
+}
+
+/// Each text the commands draw, with its colour and weight.
+fn texts(commands: &[Command]) -> Vec<(String, ColorToken, WeightToken)> {
+    commands
+        .iter()
+        .filter_map(|command| {
+            let Command::Text {
+                content,
+                color: Paint::Token(color),
+                weight: Weight::Token(weight),
+                ..
+            } = command
+            else {
+                return None;
+            };
+            Some((content.clone(), *color, *weight))
+        })
+        .collect()
+}
+
+/// The rectangles the commands fill with `color`.
+fn fills(commands: &[Command], color: ColorToken) -> Vec<Rect> {
+    commands
+        .iter()
+        .filter_map(|command| {
+            let Command::FillRects {
+                color: Paint::Token(token),
+                rects,
+            } = command
+            else {
+                return None;
+            };
+            (*token == color).then(|| rects.clone())
+        })
+        .flatten()
+        .collect()
+}
+
+#[test]
+fn the_top_row_moves_only_to_show_the_highlight() {
+    assert_eq!(top_for(5, 3, 10), 3, "up to a row above");
+    assert_eq!(top_for(5, 5, 10), 5);
+    assert_eq!(top_for(5, 14, 10), 5, "the last row shown");
+    assert_eq!(top_for(5, 15, 10), 6, "down to a row below");
+    assert_eq!(top_for(5, 30, 0), 5, "no rows shown");
+}
+
+#[test]
+fn a_tall_window_shows_twelve_rows_and_a_short_one_fewer() {
+    let theme = theme();
+    let tall = PhysicalSize::new(800, 2000);
+    assert_eq!(rows_that_fit(&theme, tall), MAX_ROWS);
+    let short = rows_that_fit(&theme, PhysicalSize::new(800, 400));
+    assert!(short > 0 && short < MAX_ROWS, "{short}");
+    assert_eq!(rows_that_fit(&theme, PhysicalSize::new(800, 100)), 0);
+    assert!(row_height(&theme) > theme.length(LengthToken::TextMd));
+}
+
+/// Three rows, the second highlighted and the third invalid, with the second source chosen.
+fn three_rows(theme: &Theme) -> Drawn {
+    let rows = vec![row("SYM000", false), row("SYM001", false), row("BAD", true)];
+    let sources = sources();
+    let view = View {
+        sources: &sources,
+        source: 1,
+        query: "",
+        rows: &rows,
+        highlight: 1,
+        top: 0,
+        status: None,
+    };
+    draw(&view, surface(theme, 800, 800))
+}
+
+#[test]
+fn the_highlighted_row_reads_as_selected_and_an_invalid_one_faint() {
+    let theme = theme();
+    let drawn = three_rows(&theme);
+    let texts = texts(&drawn.commands);
+    let find = |text: &str| {
+        texts
+            .iter()
+            .find(|(content, _, _)| content == text)
+            .map(|&(_, color, weight)| (color, weight))
+    };
+    assert_eq!(find("SYM000"), Some((ColorToken::Text, WeightToken::Text)));
+    assert_eq!(
+        find("SYM001"),
+        Some((ColorToken::SelectedRowText, WeightToken::Text))
+    );
+    assert_eq!(
+        find("BAD"),
+        Some((ColorToken::TextFaint, WeightToken::Text))
+    );
+    assert_eq!(
+        find("Search"),
+        Some((ColorToken::TextMuted, WeightToken::Text)),
+        "the placeholder"
+    );
+    assert_eq!(
+        find("test.other"),
+        Some((ColorToken::SelectedOptionText, WeightToken::Selected)),
+        "the chosen source"
+    );
+    assert_eq!(
+        find("test.catalog"),
+        Some((ColorToken::TextMuted, WeightToken::Text))
+    );
+    let chosen: Vec<_> = texts
+        .iter()
+        .filter(|(content, _, _)| content == "5m")
+        .map(|&(_, color, weight)| (color, weight))
+        .collect();
+    assert_eq!(
+        chosen,
+        [
+            (ColorToken::TextMuted, WeightToken::Text),
+            (ColorToken::SelectedRowText, WeightToken::Selected),
+            (ColorToken::TextMuted, WeightToken::Text),
+        ],
+        "the chosen timeframe stands out on the highlighted row only"
+    );
+}
+
+#[test]
+fn the_highlighted_row_is_filled_and_marked() {
+    let theme = theme();
+    let drawn = three_rows(&theme);
+    let selected = fills(&drawn.commands, ColorToken::SelectedRow);
+    let [highlighted] = selected.as_slice() else {
+        panic!("one selected row: {selected:?}");
+    };
+    let mark = fills(&drawn.commands, ColorToken::SelectedRowMark);
+    assert_eq!(
+        mark,
+        [Rect {
+            width: theme.length(LengthToken::SelectedRowMarkWidth),
+            ..*highlighted
+        }]
+    );
+    let inside = Point::new(highlighted.x + 1.0, highlighted.y + 1.0);
+    assert_eq!(drawn.hit(inside), Some(Hit::Row(1)));
+    assert_eq!(drawn.hit(Point::new(0.0, 0.0)), None, "outside");
+    assert_eq!(fills(&drawn.commands, ColorToken::Surface2).len(), 1);
+    assert_eq!(fills(&drawn.commands, ColorToken::Track).len(), 1);
+}
+
+#[test]
+fn only_the_rows_in_view_are_drawn() {
+    let theme = theme();
+    let rows: Vec<Row> = (0..40).map(|n| row(&format!("SYM{n:03}"), false)).collect();
+    let view = View {
+        sources: &[],
+        source: 0,
+        query: "sym",
+        rows: &rows,
+        highlight: 30,
+        top: 0,
+        status: Some(Shown {
+            label: "Unavailable",
+            detail: "the server is down".into(),
+        }),
+    };
+    let drawn = draw(&view, surface(&theme, 800, 2000));
+    let rows_hit: Vec<usize> = drawn
+        .hits
+        .iter()
+        .filter_map(|(_, hit)| match hit {
+            Hit::Row(index) => Some(*index),
+            Hit::Panel | Hit::Source(_) => None,
+        })
+        .collect();
+    assert_eq!(
+        rows_hit,
+        (19..31).collect::<Vec<_>>(),
+        "the highlight in view"
+    );
+    let texts = texts(&drawn.commands);
+    let has = |text: &str, color| {
+        texts
+            .iter()
+            .any(|(content, found, _)| content == text && *found == color)
+    };
+    assert!(has("sym", ColorToken::Text), "what the user typed");
+    assert!(has("Unavailable", ColorToken::Text));
+    assert!(has("the server is down", ColorToken::TextMuted));
+    assert!(!has("Search", ColorToken::TextMuted));
+}
+
+#[test]
+fn long_text_is_cut_with_an_ellipsis() {
+    let theme = theme();
+    let ten = text_width("0123456789", &theme);
+    assert_eq!(cut("0123456789", ten, &theme), "0123456789");
+    assert_eq!(cut("0123456789", ten - 1.0, &theme), "01234567\u{2026}");
+    assert_eq!(cut("0123", 0.0, &theme), "\u{2026}");
+    assert_eq!(cut_start("0123456789", ten, &theme), "0123456789");
+    assert_eq!(
+        cut_start("0123456789", ten - 1.0, &theme),
+        "\u{2026}23456789",
+        "the end the user types at stays"
+    );
+}
+
+#[test]
+fn tabs_that_dont_fit_are_left_out() {
+    let theme = theme();
+    let sources: Vec<String> = (0..20).map(|n| format!("source.number-{n}")).collect();
+    let view = View {
+        sources: &sources,
+        source: 0,
+        query: "",
+        rows: &[],
+        highlight: 0,
+        top: 0,
+        status: None,
+    };
+    let drawn = draw(&view, surface(&theme, 800, 800));
+    let tabs: Vec<Rect> = drawn
+        .hits
+        .iter()
+        .filter(|(_, hit)| matches!(hit, Hit::Source(_)))
+        .map(|&(rect, _)| rect)
+        .collect();
+    assert!(tabs.len() > 1 && tabs.len() < 20, "{}", tabs.len());
+    let panel = drawn.hits.first().unwrap().0;
+    let last = tabs.last().unwrap();
+    assert!(last.x + last.width <= panel.x + panel.width);
+}
+
+/// The origin of the first text the commands draw with `content`.
+fn origin_of(drawn: &Drawn, content: &str) -> Point {
+    drawn
+        .commands
+        .iter()
+        .find_map(|command| {
+            let Command::Text {
+                content: drawn,
+                origin,
+                ..
+            } = command
+            else {
+                return None;
+            };
+            (drawn == content).then_some(*origin)
+        })
+        .unwrap_or_else(|| panic!("no {content}"))
+}
+
+fn near(a: Point, b: Point) -> bool {
+    (a.x - b.x).abs() < 0.01 && (a.y - b.y).abs() < 0.01
+}
+
+fn near_rect(a: Rect, b: Rect) -> bool {
+    near(Point::new(a.x, a.y), Point::new(b.x, b.y))
+        && near(Point::new(a.width, a.height), Point::new(b.width, b.height))
+}
+
+/// Two rows, a query and a status line in a window of 800 by 800, in the base theme: text 12 px
+/// in lines of 18, gaps of 8, padding of 16. The picker is 560 wide, centred, an eighth of the
+/// way down. Each text's origin is on its baseline, 12 px below the top of its line, and a
+/// character is 7.2 px wide.
+fn laid_out() -> Drawn {
+    let theme = theme();
+    let rows = vec![row("SYM000", false), row("SYM001", false)];
+    let sources = sources();
+    let view = View {
+        sources: &sources,
+        source: 0,
+        query: "ab",
+        rows: &rows,
+        highlight: 0,
+        top: 0,
+        status: Some(Shown {
+            label: "Failed",
+            detail: "why".into(),
+        }),
+    };
+    draw(&view, surface(&theme, 800, 800))
+}
+
+#[test]
+fn the_panel_tabs_and_field_follow_the_themes_lengths() {
+    let drawn = laid_out();
+    // Tabs and the field take 84 px, then 12 rows of 26, then the status line and its padding.
+    let panel = Rect {
+        x: 120.0,
+        y: 100.0,
+        width: 560.0,
+        height: 84.0 + 12.0 * 26.0 + 42.0,
+    };
+    assert_eq!(drawn.hits.first(), Some(&(panel, Hit::Panel)));
+    let tab = |index| {
+        drawn
+            .hits
+            .iter()
+            .find(|(_, hit)| *hit == Hit::Source(index))
+            .map(|&(rect, _)| rect)
+            .unwrap()
+    };
+    let first_tab = Rect {
+        x: 136.0,
+        y: 116.0,
+        width: 12.0 * 7.2 + 16.0,
+        height: 26.0,
+    };
+    assert!(near_rect(tab(0), first_tab), "{:?}", tab(0));
+    assert!(
+        (tab(1).x - (136.0 + first_tab.width)).abs() < 0.01,
+        "side by side"
+    );
+    assert!(near(
+        origin_of(&drawn, "test.catalog"),
+        Point::new(144.0, 132.0)
+    ));
+    let field = Rect {
+        x: 136.0,
+        y: 150.0,
+        width: 528.0,
+        height: 26.0,
+    };
+    assert_eq!(fills(&drawn.commands, ColorToken::Surface3), [field]);
+    assert!(near(origin_of(&drawn, "ab"), Point::new(144.0, 166.0)));
+    let caret = fills(&drawn.commands, ColorToken::Text);
+    let [caret] = caret.as_slice() else {
+        panic!("one caret: {caret:?}");
+    };
+    let after_text = Rect {
+        x: 144.0 + 2.0 * 7.2,
+        y: 154.0,
+        width: 1.0,
+        height: 18.0,
+    };
+    assert!(near_rect(*caret, after_text), "{caret:?}");
+}
+
+#[test]
+fn rows_and_the_status_line_follow_the_themes_lengths() {
+    let drawn = laid_out();
+    let second = Rect {
+        x: 120.0,
+        y: 184.0 + 26.0,
+        width: 560.0,
+        height: 26.0,
+    };
+    assert!(drawn.hits.contains(&(second, Hit::Row(1))));
+    assert!(near(origin_of(&drawn, "SYM001"), Point::new(136.0, 226.0)));
+    // The detail after the title, and the timeframes at the right edge, 664.
+    let after_title = 136.0 + 6.0 * 7.2 + 8.0;
+    assert!(near(
+        origin_of(&drawn, "Test exchange"),
+        Point::new(after_title, 200.0)
+    ));
+    let first_timeframe = 664.0 - 2.0 * (14.4 + 8.0) + 8.0;
+    assert!(near(
+        origin_of(&drawn, "1m"),
+        Point::new(first_timeframe, 200.0)
+    ));
+    assert!(near(
+        origin_of(&drawn, "5m"),
+        Point::new(664.0 - 14.4, 200.0)
+    ));
+    assert!(near(origin_of(&drawn, "Failed"), Point::new(136.0, 512.0)));
+    assert!(near(
+        origin_of(&drawn, "why"),
+        Point::new(after_title, 512.0)
+    ));
+}
+
+#[test]
+fn rows_fit_to_the_pixel() {
+    let theme = theme();
+    // At 400 px the picker starts at 50, its rows at 134, and it may reach 384, less the
+    // status line's 42: 208 px, eight rows of 26.
+    assert_eq!(rows_that_fit(&theme, PhysicalSize::new(800, 400)), 8);
+    assert_eq!(rows_that_fit(&theme, PhysicalSize::new(800, 399)), 7);
+}
+
+#[test]
+fn a_click_on_a_rows_edge_hits_the_row_it_starts() {
+    let theme = theme();
+    let rows = vec![row("SYM000", false), row("SYM001", false)];
+    let view = View {
+        sources: &[],
+        source: 0,
+        query: "",
+        rows: &rows,
+        highlight: 0,
+        top: 0,
+        status: None,
+    };
+    let drawn = draw(&view, surface(&theme, 800, 800));
+    assert_eq!(
+        drawn.hit(Point::new(120.0, 210.0)),
+        Some(Hit::Row(1)),
+        "its top left"
+    );
+    assert_eq!(drawn.hit(Point::new(679.9, 209.9)), Some(Hit::Row(0)));
+    assert_eq!(
+        drawn.hit(Point::new(680.0, 200.0)),
+        None,
+        "past the right edge"
+    );
+    assert_eq!(
+        drawn.hit(Point::new(119.9, 200.0)),
+        None,
+        "before the left edge"
+    );
+}
+
+/// One row with a long title and a status with a long detail, in a window 151 px wide, whose
+/// picker's inside is 87 px: 9 characters of the search field, 5 of the title beside its
+/// timeframes, and none of the detail.
+fn narrow() -> Drawn {
+    let theme = theme();
+    let rows = vec![row("ABCDEFGHIJKLMNOP", false)];
+    let view = View {
+        sources: &[],
+        source: 0,
+        query: "0123456789",
+        rows: &rows,
+        highlight: 0,
+        top: 0,
+        status: Some(Shown {
+            label: "Failed",
+            detail: "abcdefghijklmnop".into(),
+        }),
+    };
+    draw(&view, surface(&theme, 151, 800))
+}
+
+#[test]
+fn a_narrow_picker_cuts_what_doesnt_fit() {
+    let drawn = narrow();
+    let texts: Vec<String> = texts(&drawn.commands)
+        .into_iter()
+        .map(|(content, _, _)| content)
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "\u{2026}23456789",
+            "1m",
+            "5m",
+            "ABCD\u{2026}",
+            "Failed",
+            "abc\u{2026}",
+        ],
+        "no room for the entry's detail"
+    );
+}
+
+#[test]
+fn a_tab_that_just_fits_is_drawn() {
+    let theme = theme();
+    // Ten characters are 72 px, and a tab 88 with its gaps: the inside of a picker in a window
+    // 152 px wide.
+    let sources = vec!["abcdefghij".to_owned(), "k".to_owned()];
+    let view = View {
+        sources: &sources,
+        source: 0,
+        query: "",
+        rows: &[],
+        highlight: 0,
+        top: 0,
+        status: None,
+    };
+    let drawn = draw(&view, surface(&theme, 152, 800));
+    let tabs: Vec<Hit> = drawn
+        .hits
+        .iter()
+        .map(|&(_, hit)| hit)
+        .filter(|hit| matches!(hit, Hit::Source(_)))
+        .collect();
+    assert_eq!(tabs, [Hit::Source(0)]);
+}
+
+#[test]
+fn the_track_spans_the_tabs_and_the_panel_is_outlined() {
+    let drawn = laid_out();
+    let tab_width = 12.0 * 7.2 + 16.0;
+    let track = fills(&drawn.commands, ColorToken::Track);
+    let [track] = track.as_slice() else {
+        panic!("one track: {track:?}");
+    };
+    let both = Rect {
+        x: 136.0,
+        y: 116.0,
+        width: tab_width + 10.0 * 7.2 + 16.0,
+        height: 26.0,
+    };
+    assert!(near_rect(*track, both), "{track:?}");
+    let outline = drawn.commands.iter().find_map(|command| {
+        let Command::Polyline { stroke, points } = command else {
+            return None;
+        };
+        (stroke.color == Paint::Token(ColorToken::Border)).then_some(points.clone())
+    });
+    let (left, top, right, bottom) = (120.0, 100.0, 680.0, 100.0 + 84.0 + 12.0 * 26.0 + 42.0);
+    assert_eq!(
+        outline,
+        Some(vec![
+            Point::new(left, top),
+            Point::new(right, top),
+            Point::new(right, bottom),
+            Point::new(left, bottom),
+            Point::new(left, top),
+        ])
+    );
+    // Below the last row is the picker, not the row.
+    assert_eq!(drawn.hit(Point::new(130.0, 236.0)), Some(Hit::Panel));
+    assert_eq!(drawn.hit(Point::new(130.0, 235.9)), Some(Hit::Row(1)));
+}
+
+#[test]
+fn only_the_chosen_timeframe_of_the_highlighted_row_stands_out() {
+    let theme = theme();
+    let drawn = three_rows(&theme);
+    let ones: Vec<_> = texts(&drawn.commands)
+        .into_iter()
+        .filter(|(content, _, _)| content == "1m")
+        .map(|(_, color, weight)| (color, weight))
+        .collect();
+    assert_eq!(ones, [(ColorToken::TextMuted, WeightToken::Text); 3]);
+}
+
+#[test]
+fn the_field_has_the_focus_ring_and_rows_have_rules_between() {
+    let drawn = laid_out();
+    let polylines: Vec<(ColorToken, LengthToken, usize)> = drawn
+        .commands
+        .iter()
+        .filter_map(|command| {
+            let Command::Polyline { stroke, points } = command else {
+                return None;
+            };
+            let (Paint::Token(color), Length::Token(width)) = (stroke.color, stroke.width) else {
+                return None;
+            };
+            Some((color, width, points.len()))
+        })
+        .collect();
+    assert!(polylines.contains(&(ColorToken::Focus, LengthToken::FocusWidth, 5)));
+    let rules: Vec<_> = polylines
+        .iter()
+        .filter(|(color, _, _)| *color == ColorToken::ListRule)
+        .collect();
+    assert_eq!(
+        rules,
+        [&(ColorToken::ListRule, LengthToken::ThinLineWidth, 2)],
+        "one rule between two rows"
+    );
+    // Across the inside of the picker, where the second row starts.
+    let rule = drawn.commands.iter().find_map(|command| {
+        let Command::Polyline { stroke, points } = command else {
+            return None;
+        };
+        (stroke.color == Paint::Token(ColorToken::ListRule)).then_some(points.clone())
+    });
+    assert_eq!(
+        rule,
+        Some(vec![Point::new(136.0, 210.0), Point::new(664.0, 210.0)])
+    );
+}
+
+#[test]
+fn the_tab_strip_moves_to_show_the_chosen_tab() {
+    assert_eq!(first_tab(&[50.0, 50.0, 50.0], 0, 100.0), 0);
+    assert_eq!(first_tab(&[50.0, 50.0, 50.0], 1, 100.0), 0, "both fit");
+    assert_eq!(first_tab(&[50.0, 50.0, 50.0], 2, 100.0), 1);
+    assert_eq!(
+        first_tab(&[50.0, 50.0, 50.0], 2, 99.0),
+        2,
+        "only the chosen one"
+    );
+    assert_eq!(first_tab(&[50.0, 50.0, 50.0], 2, 150.0), 0, "all three");
+    assert_eq!(first_tab(&[50.0], 3, 100.0), 0, "no such tab");
+
+    let theme = theme();
+    let sources: Vec<String> = (0..20).map(|n| format!("source.number-{n}")).collect();
+    let view = View {
+        sources: &sources,
+        source: 19,
+        query: "",
+        rows: &[],
+        highlight: 0,
+        top: 0,
+        status: None,
+    };
+    let drawn = draw(&view, surface(&theme, 800, 800));
+    let shown: Vec<usize> = drawn
+        .hits
+        .iter()
+        .filter_map(|&(_, hit)| match hit {
+            Hit::Source(index) => Some(index),
+            Hit::Panel | Hit::Row(_) => None,
+        })
+        .collect();
+    assert_eq!(shown.last(), Some(&19), "the chosen tab, last: {shown:?}");
+    assert!(shown.first() > Some(&0), "the first ones scrolled out");
+}

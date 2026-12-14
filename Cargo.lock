@@ -19,7 +19,7 @@ dependencies = [
 [[package]]
 name = "achart-abi"
 version = "0.0.0"
-source = "git+https://github.com/TJKDev1/achartengine?rev=509aa2faddf60ec3c82fca70be5944cba459c4bc#509aa2faddf60ec3c82fca70be5944cba459c4bc"
+source = "git+https://github.com/TJKDev1/achartengine?rev=05206c1efed2b8d7fdbcd3dfccb45f61ed2d91d9#05206c1efed2b8d7fdbcd3dfccb45f61ed2d91d9"
 dependencies = [
  "achart-core",
  "achart-draw",
@@ -32,7 +32,7 @@ dependencies = [
 [[package]]
 name = "achart-chart"
 version = "0.0.0"
-source = "git+https://github.com/TJKDev1/achartengine?rev=509aa2faddf60ec3c82fca70be5944cba459c4bc#509aa2faddf60ec3c82fca70be5944cba459c4bc"
+source = "git+https://github.com/TJKDev1/achartengine?rev=05206c1efed2b8d7fdbcd3dfccb45f61ed2d91d9#05206c1efed2b8d7fdbcd3dfccb45f61ed2d91d9"
 dependencies = [
  "achart-core",
  "achart-draw",
@@ -43,12 +43,12 @@ dependencies = [
 [[package]]
 name = "achart-core"
 version = "0.0.0"
-source = "git+https://github.com/TJKDev1/achartengine?rev=509aa2faddf60ec3c82fca70be5944cba459c4bc#509aa2faddf60ec3c82fca70be5944cba459c4bc"
+source = "git+https://github.com/TJKDev1/achartengine?rev=05206c1efed2b8d7fdbcd3dfccb45f61ed2d91d9#05206c1efed2b8d7fdbcd3dfccb45f61ed2d91d9"
 
 [[package]]
 name = "achart-desktop"
 version = "0.0.0"
-source = "git+https://github.com/TJKDev1/achartengine?rev=509aa2faddf60ec3c82fca70be5944cba459c4bc#509aa2faddf60ec3c82fca70be5944cba459c4bc"
+source = "git+https://github.com/TJKDev1/achartengine?rev=05206c1efed2b8d7fdbcd3dfccb45f61ed2d91d9#05206c1efed2b8d7fdbcd3dfccb45f61ed2d91d9"
 dependencies = [
  "achart-abi",
  "achart-chart",
@@ -69,7 +69,7 @@ dependencies = [
 [[package]]
 name = "achart-draw"
 version = "0.0.0"
-source = "git+https://github.com/TJKDev1/achartengine?rev=509aa2faddf60ec3c82fca70be5944cba459c4bc#509aa2faddf60ec3c82fca70be5944cba459c4bc"
+source = "git+https://github.com/TJKDev1/achartengine?rev=05206c1efed2b8d7fdbcd3dfccb45f61ed2d91d9#05206c1efed2b8d7fdbcd3dfccb45f61ed2d91d9"
 dependencies = [
  "libm",
 ]
@@ -77,7 +77,7 @@ dependencies = [
 [[package]]
 name = "achart-frontend-wgpu"
 version = "0.0.0"
-source = "git+https://github.com/TJKDev1/achartengine?rev=509aa2faddf60ec3c82fca70be5944cba459c4bc#509aa2faddf60ec3c82fca70be5944cba459c4bc"
+source = "git+https://github.com/TJKDev1/achartengine?rev=05206c1efed2b8d7fdbcd3dfccb45f61ed2d91d9#05206c1efed2b8d7fdbcd3dfccb45f61ed2d91d9"
 dependencies = [
  "achart-draw",
  "harfrust",
@@ -91,7 +91,7 @@ dependencies = [
 [[package]]
 name = "achart-host"
 version = "0.0.0"
-source = "git+https://github.com/TJKDev1/achartengine?rev=509aa2faddf60ec3c82fca70be5944cba459c4bc#509aa2faddf60ec3c82fca70be5944cba459c4bc"
+source = "git+https://github.com/TJKDev1/achartengine?rev=05206c1efed2b8d7fdbcd3dfccb45f61ed2d91d9#05206c1efed2b8d7fdbcd3dfccb45f61ed2d91d9"
 dependencies = [
  "achart-abi",
  "achart-core",
@@ -105,10 +105,11 @@ dependencies = [
 [[package]]
 name = "achart-host-wasmtime"
 version = "0.0.0"
-source = "git+https://github.com/TJKDev1/achartengine?rev=509aa2faddf60ec3c82fca70be5944cba459c4bc#509aa2faddf60ec3c82fca70be5944cba459c4bc"
+source = "git+https://github.com/TJKDev1/achartengine?rev=05206c1efed2b8d7fdbcd3dfccb45f61ed2d91d9#05206c1efed2b8d7fdbcd3dfccb45f61ed2d91d9"
 dependencies = [
  "achart-core",
  "achart-host",
+ "achart-view",
  "hmac",
  "sha2 0.11.3",
  "wasmtime",
@@ -133,7 +134,7 @@ dependencies = [
 [[package]]
 name = "achart-sdk"
 version = "0.0.0"
-source = "git+https://github.com/TJKDev1/achartengine?rev=509aa2faddf60ec3c82fca70be5944cba459c4bc#509aa2faddf60ec3c82fca70be5944cba459c4bc"
+source = "git+https://github.com/TJKDev1/achartengine?rev=05206c1efed2b8d7fdbcd3dfccb45f61ed2d91d9#05206c1efed2b8d7fdbcd3dfccb45f61ed2d91d9"
 dependencies = [
  "achart-abi",
  "achart-core",
@@ -146,7 +147,7 @@ dependencies = [
 [[package]]
 name = "achart-series"
 version = "0.0.0"
-source = "git+https://github.com/TJKDev1/achartengine?rev=509aa2faddf60ec3c82fca70be5944cba459c4bc#509aa2faddf60ec3c82fca70be5944cba459c4bc"
+source = "git+https://github.com/TJKDev1/achartengine?rev=05206c1efed2b8d7fdbcd3dfccb45f61ed2d91d9#05206c1efed2b8d7fdbcd3dfccb45f61ed2d91d9"
 dependencies = [
  "achart-core",
  "achart-draw",
@@ -154,9 +155,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "achart-test-plugin-catalog"
+version = "0.0.0"
+dependencies = [
+ "achart-sdk",
+]
+
+[[package]]
 name = "achart-tools"
 version = "0.0.0"
-source = "git+https://github.com/TJKDev1/achartengine?rev=509aa2faddf60ec3c82fca70be5944cba459c4bc#509aa2faddf60ec3c82fca70be5944cba459c4bc"
+source = "git+https://github.com/TJKDev1/achartengine?rev=05206c1efed2b8d7fdbcd3dfccb45f61ed2d91d9#05206c1efed2b8d7fdbcd3dfccb45f61ed2d91d9"
 dependencies = [
  "achart-core",
  "achart-draw",
@@ -167,7 +175,7 @@ dependencies = [
 [[package]]
 name = "achart-view"
 version = "0.0.0"
-source = "git+https://github.com/TJKDev1/achartengine?rev=509aa2faddf60ec3c82fca70be5944cba459c4bc#509aa2faddf60ec3c82fca70be5944cba459c4bc"
+source = "git+https://github.com/TJKDev1/achartengine?rev=05206c1efed2b8d7fdbcd3dfccb45f61ed2d91d9#05206c1efed2b8d7fdbcd3dfccb45f61ed2d91d9"
 dependencies = [
  "achart-core",
  "achart-draw",
@@ -177,7 +185,7 @@ dependencies = [
 [[package]]
 name = "achart-workspace"
 version = "0.0.0"
-source = "git+https://github.com/TJKDev1/achartengine?rev=509aa2faddf60ec3c82fca70be5944cba459c4bc#509aa2faddf60ec3c82fca70be5944cba459c4bc"
+source = "git+https://github.com/TJKDev1/achartengine?rev=05206c1efed2b8d7fdbcd3dfccb45f61ed2d91d9#05206c1efed2b8d7fdbcd3dfccb45f61ed2d91d9"
 dependencies = [
  "achart-abi",
  "achart-core",
