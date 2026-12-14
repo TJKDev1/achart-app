@@ -1,11 +1,14 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 
-use achart_core::{ChartId, ChartState, Graph, Timestamp, WindowId};
-use achart_desktop::{Preferences, SavedWindow, WORKSPACE_FILE};
+use achart_core::{AppEdit, ChartId, ChartState, Graph, Repaired, SavedEdit, Timestamp, WindowId};
+use achart_desktop::{Preferences, SavedWindow, WORKSPACE_FILE, WindowKey};
 use achart_view::{ChartLayout, Viewport};
 
-use super::{new_chart, open, sample_node, set_aside, show_unshown};
+use super::{
+    dropped_message, end_repair, lays_out, new_chart, open, sample_node, set_aside, show_unshown,
+};
 use crate::bundled::SAMPLE_SOURCE;
 use crate::test_support::{empty_folder, empty_host, host_with_sample};
 
@@ -132,7 +135,11 @@ fn an_unshown_chart_joins_its_windows_layout() {
         ),
     ];
     let unshown_charts = [unshown, ChartId(99), panels_only];
-    assert!(show_unshown(&graph, &mut windows, &unshown_charts));
+    assert_eq!(
+        show_unshown(&graph, &mut windows, &unshown_charts),
+        BTreeSet::from([WindowKey(2), WindowKey(5)]),
+        "both windows changed"
+    );
     assert_eq!(
         windows.iter().map(|window| window.key).collect::<Vec<_>>(),
         [2, 5],
@@ -147,7 +154,7 @@ fn an_unshown_chart_joins_its_windows_layout() {
         "a window of panels alone takes it as its only chart"
     );
     assert!(
-        !show_unshown(&graph, &mut windows, &[ChartId(99)]),
+        show_unshown(&graph, &mut windows, &[ChartId(99)]).is_empty(),
         "a chart the graph doesn't have shows nowhere"
     );
 }
@@ -220,4 +227,92 @@ fn set_aside_never_overwrites_an_older_damaged_file() {
         set_aside(&missing).is_err(),
         "a missing file can't be moved"
     );
+}
+
+/// An app edit of the layouts of the windows `keys`, as `Windows` writes one: netstrings of the
+/// tag, then each key and its layout.
+fn layout_edit(tag: &str, keys: &[u64]) -> SavedEdit {
+    let netstring = |text: &str| format!("{}:{text},", text.len());
+    let mut text = netstring(tag);
+    for key in keys {
+        text.push_str(&netstring(&key.to_string()));
+        text.push_str(&netstring("null"));
+    }
+    SavedEdit::App(AppEdit {
+        apply: text.into_bytes(),
+        take_back: Vec::new(),
+    })
+}
+
+#[test]
+fn a_step_lays_out_a_window_only_through_a_layout_edit_naming_it() {
+    let relaid = BTreeSet::from([WindowKey(2)]);
+    let tag = "achart-desktop.layouts.1";
+    assert!(lays_out(&[layout_edit(tag, &[1, 2])], &relaid));
+    assert!(
+        !lays_out(&[layout_edit(tag, &[1])], &relaid),
+        "another window"
+    );
+    assert!(
+        !lays_out(&[layout_edit("achart-desktop.layouts.2", &[2])], &relaid),
+        "a version walked skips"
+    );
+    assert!(
+        !lays_out(&[layout_edit("app.other", &[2])], &relaid),
+        "not a layout"
+    );
+    let damaged = SavedEdit::App(AppEdit {
+        apply: b"24:achart-desktop.layouts.1,1:2,9:".to_vec(),
+        take_back: Vec::new(),
+    });
+    assert!(!lays_out(&[damaged], &relaid), "cut short");
+    assert!(
+        !lays_out(&[SavedEdit::RemoveWindow { id: WindowId(2) }], &relaid),
+        "the graph checks its own edits"
+    );
+    let take_back = SavedEdit::App(AppEdit {
+        apply: Vec::new(),
+        take_back: b"24:achart-desktop.layouts.1,1:2,4:null,".to_vec(),
+    });
+    assert!(lays_out(&[take_back], &relaid), "either side");
+}
+
+#[test]
+fn dropped_steps_are_reported_with_their_count() {
+    let message = |undo_dropped, redo_dropped| {
+        dropped_message(Repaired {
+            undo_dropped,
+            redo_dropped,
+        })
+    };
+    assert_eq!(message(0, 0), None, "nothing dropped");
+    let end = "that no longer apply to the workspace as opened";
+    assert_eq!(
+        message(1, 0),
+        Some(format!("dropped 1 saved undo step {end}"))
+    );
+    assert_eq!(
+        message(0, 1),
+        Some(format!("dropped 1 saved undo step {end}"))
+    );
+    assert_eq!(
+        message(2, 3),
+        Some(format!("dropped 5 saved undo steps {end}"))
+    );
+}
+
+#[test]
+fn a_graph_edited_before_the_open_still_starts_without_a_repair() {
+    let folder = empty_folder("edited-first");
+    let mut host = host_with_sample(&folder);
+    assert!(host.graph_mut().add_window(WindowId(1)));
+    let started = open(&mut host, &preferences(&folder), &folder).unwrap();
+    assert_eq!(
+        sample_node(&host),
+        Some(started.source),
+        "the sample was added"
+    );
+    let repaired = end_repair(&mut host, &started.relaid);
+    assert_eq!(repaired, Repaired::default(), "no repair was open");
+    assert!(host.graph().can_undo(), "the add is an ordinary step");
 }

@@ -65,7 +65,8 @@ candles and line as series plugins; every chart draws its source's bars with the
 
 To install a plugin of your own, start the app with `cargo run -- --install <plugin.wasm>`. It
 shows what the plugin asks for and installs it into `plugins` in the data folder if you approve.
-Control+Shift+X opens the plugin manager, where you review or remove what you installed.
+Ctrl+Shift+X, or ⇧⌘X on macOS, opens the plugin manager, where you review or remove what you
+installed.
 
 ## Working on the app and the engine together
 

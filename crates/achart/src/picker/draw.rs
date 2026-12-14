@@ -404,8 +404,8 @@ fn line_height(theme: &Theme) -> f32 {
     theme.length(LengthToken::TextMd) * LINE_HEIGHT
 }
 
-/// The estimated width of `text` in the picker's text size.
-fn text_width(text: &str, theme: &Theme) -> f32 {
+/// The estimated width of `text` in the picker's text size, which the toasts share.
+pub(crate) fn text_width(text: &str, theme: &Theme) -> f32 {
     as_f32(text.chars().count()) * theme.length(LengthToken::TextMd) * CHAR_WIDTH
 }
 
@@ -468,7 +468,8 @@ fn text(
     }
 }
 
-fn contains(rect: Rect, point: Point) -> bool {
+/// Whether `rect` holds `point`: its top and left edges do, its bottom and right edges don't.
+pub(crate) fn contains(rect: Rect, point: Point) -> bool {
     point.x >= rect.x
         && point.x < rect.x + rect.width
         && point.y >= rect.y
@@ -482,7 +483,8 @@ fn as_f32(n: usize) -> f32 {
     n
 }
 
-fn fill(rect: Rect, color: ColorToken) -> Command {
+/// `rect` filled with `color`.
+pub(crate) fn fill(rect: Rect, color: ColorToken) -> Command {
     Command::FillRects {
         color: Paint::Token(color),
         rects: vec![rect],

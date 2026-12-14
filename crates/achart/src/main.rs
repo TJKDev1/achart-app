@@ -11,8 +11,9 @@
 //! The data folder holds `preferences.toml`, the user's settings for the app and each plugin,
 //! `workspaces/default`, the one workspace until the app can open others (#20), and `plugins`,
 //! the plugins the user installed ([`installed`]). `achart --install <plugin.wasm>` shows the
-//! permission prompt for a plugin and installs it there if the user approves, and Control+Shift+X
-//! opens the plugin manager ([`trust`]).
+//! permission prompt for a plugin and installs it there if the user approves. Ctrl+Shift+X
+//! opens the plugin manager ([`trust`]), and Ctrl+Z and Ctrl+Shift+Z undo and redo the
+//! workspace's edits. On macOS each of these holds Command in place of Ctrl.
 
 use std::env;
 use std::error::Error;
@@ -34,6 +35,7 @@ use crate::bundled::{Bundled, CANDLES};
 use crate::charts::Bars;
 use crate::data_folder::{System, data_folder};
 use crate::notice::Notices;
+use crate::toast::Toasts;
 use crate::trust::Trust;
 use crate::workspace::Started;
 
@@ -48,6 +50,7 @@ mod picker;
 mod test_support;
 #[cfg(test)]
 mod tests;
+mod toast;
 mod trust;
 mod workspace;
 
@@ -86,12 +89,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     // The host reports a series whose Draw takes over 2 ms in 60 frames running.
     host.series_mut()
         .set_clock(monotonic_clock(), DRAW_BUDGET_NANOS);
-    let started = workspace::open(&mut host, &preferences, &folder)?;
-    if let Some(message) = set_aside_message(&started) {
-        report(&message);
-    }
-
-    let (mut windows, as_saved) = open_windows(&mut host, &started, &bars)?;
+    let (started, mut windows, as_saved) = start(&mut host, &preferences, &folder, &bars)?;
     let (appearance, theme_files, theme, theme_problems) =
         open_theme(&preferences, &folder, &mut windows);
     let saver = if as_saved {
@@ -121,6 +119,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         preferences,
         picker: None,
         notices: Notices::default(),
+        toasts: Toasts::default(),
     };
     app.rebuild_keymap(&host);
     let options = WindowOptions {
@@ -164,9 +163,37 @@ fn open_theme(
     (appearance, files, theme, problems)
 }
 
+/// Opens the workspace in `folder` and its windows, each chart drawing its source's bars with
+/// `bars`, and reports a damaged file it set aside. What the workspace lacks, the sample source,
+/// the candles, the windows of charts no window showed and a new workspace's first window, is
+/// made in one repair, outside the undo history: [`workspace::open`] starts it and
+/// [`open_windows`] ends it. Returns what opened, the windows, and whether the graph is still the
+/// one `workspace.json` holds.
+///
+/// # Errors
+///
+/// As [`workspace::open`] and [`open_windows`].
+fn start(
+    host: &mut Host,
+    preferences: &Preferences,
+    folder: &Path,
+    bars: &Bars,
+) -> Result<(Started, Windows, bool), Box<dyn Error>> {
+    let started = workspace::open(host, preferences, folder)?;
+    if let Some(message) = set_aside_message(&started) {
+        report(&message);
+    }
+    let (windows, as_saved) = open_windows(host, &started, bars)?;
+    Ok((started, windows, as_saved))
+}
+
 /// The windows of the workspace `started`, or one window with a new chart if it saved none,
 /// each chart drawing its source's bars with `bars`. Returns them, and whether the graph is
 /// still the one `workspace.json` holds: charts saved before they drew series get candles.
+///
+/// The new window and the candles go in the repair [`workspace::open`] started, which this ends
+/// ([`workspace::end_repair`]), so an undo can't take them back: the user's first undo takes
+/// back the latest step the workspace saved, and a new workspace starts with nothing to undo.
 ///
 /// # Errors
 ///
@@ -182,12 +209,15 @@ fn open_windows(
     windows
         .restore(host.graph(), &started.windows, |_, _, _| ChartView::new())
         .map_err(|error| error.to_string())?;
-    if windows.keys().is_empty() {
+    let as_saved = if windows.keys().is_empty() {
         charts::open_window(host, &mut windows, bars, sample)?;
-        return Ok((windows, false));
-    }
-    let placed = charts::place_missing_bars(host, &mut windows, bars, sample)?;
-    Ok((windows, started.as_saved && placed == 0))
+        false
+    } else {
+        let placed = charts::place_missing_bars(host, &mut windows, bars, sample)?;
+        started.as_saved && placed == 0
+    };
+    workspace::end_repair(host, &started.relaid);
+    Ok((windows, as_saved))
 }
 
 /// The brand mark in white on a teal tile, which `scripts/rasterise-icon.py` draws in each size
