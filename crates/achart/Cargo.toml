@@ -12,6 +12,12 @@ categories.workspace = true
 authors.workspace = true
 # The app ships as installers (#4), not as a crate.
 publish = false
+# Keep `cargo run` starting the app beside the hyphenated `schema-lint` tool.
+default-run = "achart"
+
+[[bin]]
+name = "schema-lint"
+path = "src/bin/schema_lint/main.rs"
 
 [lints]
 workspace = true

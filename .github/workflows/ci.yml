@@ -138,6 +138,8 @@ jobs:
       - run: bash scripts/wasm-clippy.sh --locked
       # Builds the modules the app bundles, and checks each against the size budget.
       - run: bash scripts/build-plugins.sh --locked
+      # Checks every built plugin's ABI 11 settings schema against docs/SETTINGS.md (#28).
+      - run: bash scripts/check-schemas.sh --locked
 
   docs:
     needs: changes

@@ -10,6 +10,8 @@ exclude_re = [
   # and a GPU that CI doesn't have, so no test can run it. Running the app is the check for it.
   # The functions it calls are tested.
   'crates/achart/src/main\.rs:.* replace main -> ',
+  # `schema-lint`'s `main` is a thin wrapper around `run`, which is tested directly.
+  'crates/achart/src/bin/schema_lint/main\.rs:.* replace main -> ',
   # `report` only writes to stderr, which a test can't read without a new dependency to capture
   # it. Nothing the app does next depends on it.
   'crates/achart/src/main\.rs:.* replace report with \(\)',
