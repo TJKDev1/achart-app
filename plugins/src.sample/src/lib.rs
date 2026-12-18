@@ -65,17 +65,21 @@ const SETTINGS: SettingsSchema = SettingsSchema::new(&[
     Group::inputs(
         "Prices",
         &[
-            Field::f64("start", "First price", 100.0, 0.01..=1_000_000.0, 1.0),
+            Field::f64("start", "First price", 100.0, 0.01..=1_000_000.0, 1.0)
+                .with_f64_slider(1.0..=1_000.0),
             Field::f64("volatility", "Volatility", 0.01, 0.0..=0.5, 0.005),
-            Field::f64("volume", "Average volume", 1_000.0, 0.0..=1e12, 100.0),
+            Field::f64("volume", "Average volume", 1_000.0, 0.0..=1e12, 100.0)
+                .with_f64_slider(0.0..=100_000.0),
         ],
     ),
     Group::inputs(
         "Bars",
         &[
-            Field::choice("interval", "Interval", "1h", INTERVAL_CHOICES),
-            Field::int("history", "Bars at the start", 500, 1..=10_000, 50),
-            Field::bool("live", "Add a bar each interval", true),
+            Field::choice("interval", "Interval", "1h", INTERVAL_CHOICES).primary(),
+            Field::int("history", "Initial bars", 500, 1..=10_000, 50).with_unit("bars"),
+            Field::bool("live", "Live bars", true)
+                .primary()
+                .with_help("Add a new bar each interval"),
         ],
     ),
 ]);

@@ -508,7 +508,9 @@ focus outside the picker yet, and its button has no pressed state, since a press
 ## 15. Checks
 
 CI runs on every pull request: clippy, tests and docs on Linux, Windows and macOS; formatting,
-`cargo deny`, `cargo shear`, the plugin build with its budget, the wasm32 clippy, spelling and
-the prose check on Linux; and the commit message check on a pull request's commits.
-`lefthook install` runs the same checks as git hooks. Mutation tests and the slowest checks run
+`cargo deny`, `cargo shear`, the plugin build with its budget, the wasm32 clippy, the settings
+schema lint, spelling and the prose check on Linux; and the commit message check on a pull
+request's commits. The schema lint (`scripts/check-schemas.sh`, exceptions in
+`plugins/schema-lint.toml`) also runs as a test over the bundled plugins, so `cargo test` catches
+a bad schema before CI does. `lefthook install` runs the same checks as git hooks. Mutation tests and the slowest checks run
 locally.

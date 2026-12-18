@@ -1,0 +1,19 @@
+# Exceptions to the settings schema lint (docs/SETTINGS.md, #28).
+# `unitless`: numeric fields allowed to have no unit.
+# `primary_style`: style fields allowed to be primary.
+# An entry that matches no such field fails the lint, so delete entries when a field changes.
+# Each entry says why the rule doesn't fit.
+
+["src.sample"]
+# Made-up price and volume have no currency or asset; volatility is a fraction of open price.
+unitless = ["start", "volatility", "volume"]
+
+["chart.candles"]
+# Body width is a fraction of the bar spacing (0 to 1).
+unitless = ["body_fraction"]
+# Candles have style settings only; up and down body colours are the quick-panel controls.
+primary_style = ["up_body", "down_body"]
+
+["chart.line"]
+# A line's colour is its primary quick-panel control (#28).
+primary_style = ["color"]
