@@ -1,5 +1,7 @@
 //! What AChart does in its windows while it runs.
 
+mod settings;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -8,8 +10,8 @@ use achart_core::{ChartId, Timestamp, Walked};
 use achart_desktop::{
     Appearance, ChartWindow, CommandRun, Cursor, DesktopError, Host, Keymap, LogicalSize,
     ModeSetting, MultiWindowApp, Owner, Preferences, ReservedAction, SavedWindow, Scope,
-    ShellEffect, TextArea, ThemeFiles, ThemeOptions, ThemeProblem, ThemeStack, WindowKey, Windows,
-    WorkspaceError, chord_from_text,
+    ShellEffect, Subject, TextArea, ThemeFiles, ThemeOptions, ThemeProblem, ThemeStack, WindowKey,
+    Windows, WorkspaceError, chord_from_text,
 };
 use achart_draw::Command;
 use achart_draw::input::{Input, KeyEvent, TextEvent};
@@ -22,6 +24,9 @@ use crate::notice::Notices;
 use crate::picker::draw::{self, Surface};
 use crate::picker::{self, Picker, Response};
 use crate::report;
+use crate::settings_ui::undo::PrefUndo;
+use crate::settings_ui::{SettingsEnv, SettingsUi, SubjectOpen};
+use crate::shell;
 use crate::toast::{Pointed, Toasts, Walk, toast_height};
 use crate::trust::Trust;
 use crate::workspace;
@@ -72,6 +77,10 @@ pub(crate) struct AChart {
     pub(crate) preferences: Preferences,
     /// The source picker, while it's open.
     pub(crate) picker: Option<Picker>,
+    /// The settings screen, while it's open (`docs/SETTINGS.md`, #16).
+    pub(crate) settings: Option<SettingsUi>,
+    /// Most recent preference edit outside the workspace graph, for Undo/Redo.
+    pub(crate) pref_undo: Option<PrefUndo>,
     /// The plugins whose grants the user changed since the app started, which apply from the
     /// next start (engine #364).
     pub(crate) regranted: Vec<String>,
@@ -118,6 +127,9 @@ pub(crate) const OPEN: &str = "open";
 pub(crate) const UNDO: &str = "undo";
 /// The app's command that makes the last edit taken back again.
 pub(crate) const REDO: &str = "redo";
+/// The app's command that opens the settings screen (`docs/SETTINGS.md`, #16). Named
+/// `SETTINGS_CMD` rather than `SETTINGS` to avoid colliding with `crate::SETTINGS`.
+pub(crate) const SETTINGS_CMD: &str = "settings";
 /// The app's command that pins or unpins the source picker's tab the user is on. It acts only
 /// while the picker is open.
 pub(crate) const PIN: &str = "pin";
@@ -126,12 +138,14 @@ pub(crate) const PIN: &str = "pin";
 /// `preferences.toml`. Each chord holds the primary modifier: Command on macOS, as its apps'
 /// shortcuts do, and Control elsewhere.
 pub(crate) fn commands() -> Commands {
-    // Primary+Shift+X opens the extensions in other editors and browsers, and Primary+O opens a
-    // file, Primary+Z undoes and Primary+Shift+Z redoes in nearly every app. Primary+P prints
-    // elsewhere; AChart has nothing to print, and pins only inside the picker.
+    // Primary+Shift+X opens the extensions in other editors and browsers, Primary+O opens a
+    // file, Primary+, opens settings, Primary+Z undoes and Primary+Shift+Z redoes in nearly every
+    // app. Primary+P prints elsewhere; AChart has nothing to print, and pins only inside the
+    // picker.
     let bound = [
         (PLUGINS, "Plugins", "primary+shift+x"),
         (OPEN, "Open", "primary+o"),
+        (SETTINGS_CMD, "Settings", "primary+,"),
         (UNDO, "Undo", "primary+z"),
         (REDO, "Redo", "primary+shift+z"),
         (PIN, "Pin source", "primary+p"),
@@ -155,6 +169,37 @@ pub(crate) fn commands() -> Commands {
 }
 
 impl AChart {
+    /// Builds an [`AChart`] on a fresh workspace in `folder` for unit tests.
+    #[cfg(test)]
+    pub(crate) fn new_for_test(folder: &std::path::Path) -> (Self, Host) {
+        let mut host = crate::test_support::host_with_sample(folder);
+        let preferences = Preferences::empty(folder.join("preferences.toml"));
+        let bars = crate::test_support::bars();
+        let (_, windows, _) = crate::start(&mut host, &preferences, folder, &bars).unwrap();
+        let app = Self {
+            bars,
+            windows,
+            appearance: Appearance::default(),
+            theme_files: ThemeFiles::beside(preferences.path(), Some(folder)),
+            system_mode: Mode::Dark,
+            theme: Theme::new(Mode::Dark),
+            theme_problems: Vec::new(),
+            saver: Some(Saver::unsaved(folder.to_path_buf())),
+            close_save_failed: false,
+            failures: Failures::default(),
+            trust: Trust::new(crate::installed::folder_in(folder), crate::bundled::table()),
+            keymap: Keymap::default(),
+            preferences,
+            picker: None,
+            settings: None,
+            pref_undo: None,
+            regranted: Vec::new(),
+            notices: Notices::default(),
+            toasts: Toasts::default(),
+        };
+        (app, host)
+    }
+
     /// Builds the keymap again from the app's commands, those of the plugins loaded on `host`,
     /// and the user's changes, and updates any running shell's `Installed` snapshot.
     pub(crate) fn rebuild_keymap(&mut self, host: &mut Host) {
@@ -164,17 +209,14 @@ impl AChart {
             &host.bus().commands(),
             self.preferences.keys(),
         );
-        host.shell_installed(&app_commands, &self.keymap, crate::shell::RESERVED_COMMANDS);
+        host.shell_installed(&app_commands, &self.keymap, shell::RESERVED_COMMANDS);
     }
 
-    /// Whether a host overlay (a trust screen or this window's source picker) owns `window`'s
-    /// input, text and cursor.
-    fn overlay_has(&self, window: WindowKey) -> bool {
-        self.trust.is_open()
-            || self
-                .picker
-                .as_ref()
-                .is_some_and(|picker| picker.window == window)
+    /// Whether the source picker is open in `window`.
+    fn picker_in(&self, window: WindowKey) -> bool {
+        self.picker
+            .as_ref()
+            .is_some_and(|picker| picker.window == window)
     }
 
     /// Runs the keymap command matching `key` in `window`, if any, routing shell commands through
@@ -246,10 +288,27 @@ impl AChart {
                 self.save_workspace_now(host);
                 false
             }
-            // Settings screen (#16), in-app install flow, command palette scopes beyond Symbols,
-            // and unconfigured reserved actions (settings/panic/shells) aren't wired yet.
-            ShellEffect::OpenSettings { .. }
-            | ShellEffect::Install
+            ShellEffect::Reserved {
+                window,
+                action: ReservedAction::Settings,
+            } => self.open_settings_full(host, window),
+            ShellEffect::OpenSettings {
+                window,
+                node,
+                target,
+                view,
+            } => self.open_settings_node(
+                host,
+                SubjectOpen {
+                    window,
+                    subject: Subject::Node(node),
+                    target,
+                    view,
+                },
+            ),
+            // In-app install flow, command palette scopes beyond Symbols, and unconfigured
+            // reserved actions (panic/shells) aren't wired yet.
+            ShellEffect::Install
             | ShellEffect::OpenPalette { scope: Some(_), .. }
             | ShellEffect::Reserved { .. } => false,
         }
@@ -328,6 +387,7 @@ impl AChart {
                 true
             }
             OPEN => self.open_picker(host),
+            SETTINGS_CMD => self.open_settings_full(host, window),
             UNDO => self.walk(host, window, Walk::Undo),
             REDO => self.walk(host, window, Walk::Redo),
             // The picker takes its window's keys, so the command reaches it there.
@@ -336,8 +396,9 @@ impl AChart {
     }
 
     /// Walks the workspace's undo history one step, `walk`, from a key or a toast in `window`,
-    /// shows the toast for it, and says whether the windows should draw again. With nothing to
-    /// walk, nothing happens.
+    /// shows the toast for it, and says whether the windows should draw again. A preference edit
+    /// made in Settings is walked first, until a graph edit follows it. With nothing to walk,
+    /// nothing happens.
     ///
     /// The step's app edits go through [`Windows::walked`] first, which lays the windows out
     /// again. The app records no app edits of its own yet, so any left over come from a later
@@ -347,12 +408,16 @@ impl AChart {
     /// before its first window opened outside the history, is walked back at once, so the app
     /// never loses its last window to an undo. It counts as nothing to walk.
     fn walk(&mut self, host: &mut Host, window: WindowKey, walk: Walk) -> bool {
+        let revision = host.graph().revision();
+        if self.try_walk_preferences(host, window, walk, revision) {
+            return true;
+        }
         let before = self.windows.keys();
         let walked = match walk_once(host, walk) {
             Ok(walked) => walked,
             Err(error) => {
                 report(&format!("couldn't {}: {error}", walk.verb()));
-                self.toasts.failed(window, walk, host.graph().revision());
+                self.toasts.failed(window, walk, revision);
                 return true;
             }
         };
@@ -405,6 +470,45 @@ impl AChart {
         });
         if picker_gone {
             self.close_picker(host);
+        }
+        if self
+            .settings
+            .as_ref()
+            .is_some_and(|settings| !after.contains(&settings.window))
+        {
+            self.settings = None;
+        }
+    }
+
+    /// Returns true if the active toast in `window` took the pointer event.
+    fn handle_toast_pointer(
+        &mut self,
+        host: &mut Host,
+        window: WindowKey,
+        input: &Input,
+        size: LogicalSize<u32>,
+    ) -> bool {
+        let Input::Pointer(event) = input else {
+            return false;
+        };
+        let above = self.toast_above(window);
+        let surface = Surface {
+            theme: &self.theme,
+            size,
+        };
+        match self.toasts.pointer(window, event, surface, above) {
+            Pointed::Passed => false,
+            Pointed::Taken => {
+                // Already redrawing here; drain the flag so the next input doesn't redraw twice.
+                let _changed = self.toasts.take_changed();
+                true
+            }
+            Pointed::Pressed(walk) => {
+                self.walk(host, window, walk);
+                // Already redrawing here; drain the flag so the next input doesn't redraw twice.
+                let _changed = self.toasts.take_changed();
+                true
+            }
         }
     }
 
@@ -593,6 +697,9 @@ impl MultiWindowApp for AChart {
             }
             return Ok(self.trust_input(host, input, size));
         }
+        if self.settings_in(window) {
+            return Ok(self.settings_input(host, window, input, size));
+        }
         if self
             .picker
             .as_ref()
@@ -602,26 +709,8 @@ impl MultiWindowApp for AChart {
         }
         // A toast whose step an edit has since followed walks nothing.
         self.toasts.follow(host.graph().revision());
-        if let Input::Pointer(event) = input {
-            let above = self.toast_above(window);
-            let surface = Surface {
-                theme: &self.theme,
-                size,
-            };
-            match self.toasts.pointer(window, event, surface, above) {
-                Pointed::Passed => {}
-                Pointed::Taken => {
-                    // Already redrawing here; drain the flag so the next input doesn't redraw twice.
-                    let _changed = self.toasts.take_changed();
-                    return Ok(true);
-                }
-                Pointed::Pressed(walk) => {
-                    self.walk(host, window, walk);
-                    // Already redrawing here; drain the flag so the next input doesn't redraw twice.
-                    let _changed = self.toasts.take_changed();
-                    return Ok(true);
-                }
-            }
+        if self.handle_toast_pointer(host, window, input, size) {
+            return Ok(true);
         }
         // Reserved chords, the shell and charts see the event first; a bound keymap command runs
         // only when none of them used the key.
@@ -642,7 +731,14 @@ impl MultiWindowApp for AChart {
         window: WindowKey,
         event: TextEvent,
     ) -> Result<bool, DesktopError> {
-        if self.overlay_has(window) {
+        // Trust screens sit above settings and take all input first (docs/SETTINGS.md §1).
+        if self.trust.is_open() {
+            return Ok(false);
+        }
+        if self.settings_in(window) {
+            return Ok(self.settings_text(host, window, &event));
+        }
+        if self.picker_in(window) {
             return Ok(false);
         }
         let routed = self.windows.text(host, window, event);
@@ -651,14 +747,28 @@ impl MultiWindowApp for AChart {
     }
 
     fn cursor(&self, window: WindowKey) -> Cursor {
-        if self.overlay_has(window) {
+        // Trust screens sit above settings.
+        if self.trust.is_open() {
+            return Cursor::Arrow;
+        }
+        if let Some(settings) = self.settings_for(window) {
+            return settings.cursor();
+        }
+        if self.picker_in(window) {
             return Cursor::Arrow;
         }
         self.windows.cursor(window)
     }
 
     fn text_area(&self, host: &Host, window: WindowKey) -> Option<TextArea> {
-        if self.overlay_has(window) {
+        // Trust screens sit above settings.
+        if self.trust.is_open() {
+            return None;
+        }
+        if let Some(settings) = self.settings_for(window) {
+            return settings.text_area();
+        }
+        if self.picker_in(window) {
             return None;
         }
         self.windows.text_area(host, window)
@@ -694,12 +804,23 @@ impl MultiWindowApp for AChart {
             theme: &self.theme,
             size,
         };
-        commands.extend(self.toasts.draw(window, surface, above));
         if let Some(picker) = &self.picker
             && picker.window == window
         {
             commands.extend(draw::draw(&picker.view(), surface).commands);
         }
+        if let Some(settings) = &mut self.settings
+            && settings.window == window
+        {
+            let env = SettingsEnv {
+                host,
+                preferences: &self.preferences,
+                theme: &self.theme,
+            };
+            commands.extend(settings.draw(env, size));
+        }
+        // Toast renders above settings so Undo stays visible and clickable (docs/SETTINGS.md §10).
+        commands.extend(self.toasts.draw(window, surface, above));
         if self.trust_window() == Some(window) {
             commands.extend(self.trust.draw(&self.theme, size, host.measurer()));
         }
@@ -712,12 +833,11 @@ impl MultiWindowApp for AChart {
     /// the error is reported, and the very next close of the last window quits without saving. A
     /// save or another close in between starts over, so a later close saves again.
     fn close_requested(&mut self, host: &mut Host, window: WindowKey) -> Result<(), DesktopError> {
-        if self
-            .picker
-            .as_ref()
-            .is_some_and(|picker| picker.window == window)
-        {
+        if self.picker_in(window) {
             self.close_picker(host);
+        }
+        if self.settings_in(window) {
+            self.settings = None;
         }
         let last = self.windows.keys() == [window];
         if !last {

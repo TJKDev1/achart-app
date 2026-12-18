@@ -17,16 +17,15 @@ const SHELL_FIELDS: [StaticField; 1] = [shell_field(SHELL_DEFAULT)];
 /// The settings group for choosing the active shell plugin.
 pub(crate) const GROUP: StaticGroup = StaticGroup::inputs("Shell", &SHELL_FIELDS);
 
-/// App command ids withheld from shells; empty today because save and the escape hatch live in
-/// [`ReservedChords`].
+/// App command ids withheld from shells; empty today because save, settings and the escape hatch
+/// live in [`ReservedChords`].
 pub(crate) const RESERVED_COMMANDS: &[&str] = &[];
 
 /// The host-reserved chords intercepted before any shell receives key input (engine ADR 0064).
 pub(crate) fn reserved_chords() -> ReservedChords {
     ReservedChords {
         save: chord_from_text("primary+s"),
-        // Reserved once the settings screen (#16) is wired.
-        settings: None,
+        settings: chord_from_text("primary+,"),
         // Reserved once live trading / panic cancellation exists (engine ADR 0064).
         panic: None,
         shells: default_shell_chord(),

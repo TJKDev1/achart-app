@@ -1,0 +1,341 @@
+//! Settings screen wiring in [`AChart`]: opening Quick and Full modes, routing input and IME
+//! text, applying live preference and graph-layer edits, and walking preference undo/redo.
+
+use achart_core::{ChartId, Settings};
+use achart_desktop::{
+    ChartWindow, Host, LayerTarget, LogicalSize, MODE_SETTING, OVERLAYS_SETTING, Owner,
+    SHELL_SETTING, THEME_SETTING, WindowKey,
+};
+use achart_draw::input::{Input, TextEvent};
+use achart_host::settings_schema::ToSchema;
+
+use super::{AChart, REDO, UNDO};
+use crate::report;
+use crate::settings_ui::catalog::{chart_reset_plan, plugin_schema, value_or_default};
+use crate::settings_ui::undo::{PrefSnapshot, PrefUndo, write_app_setting};
+use crate::settings_ui::{
+    Action as SettingsAction, Change, EditTarget, SettingsEnv, SettingsUi, SubjectOpen,
+};
+use crate::shell;
+use crate::toast::Walk;
+
+struct FieldEdit<'a> {
+    field: &'a str,
+    change: Change,
+}
+
+impl AChart {
+    /// The open Settings screen if it is hosted in `window`.
+    pub(super) fn settings_for(&self, window: WindowKey) -> Option<&SettingsUi> {
+        self.settings
+            .as_ref()
+            .filter(|settings| settings.window == window)
+    }
+
+    /// Whether the Settings screen is open in `window`.
+    pub(super) fn settings_in(&self, window: WindowKey) -> bool {
+        self.settings_for(window).is_some()
+    }
+
+    /// Opens the full Settings screen in `window`, closing any open source picker first.
+    pub(crate) fn open_settings_full(&mut self, host: &mut Host, window: WindowKey) -> bool {
+        self.close_picker(host);
+        let chart = self.windows.window(window).and_then(ChartWindow::focus);
+        self.settings = Some(SettingsUi::open_full(window, chart));
+        true
+    }
+
+    /// Opens Settings for `open.subject` at `open.target` in `open.view`
+    /// (`ShellEffect::OpenSettings`).
+    pub(crate) fn open_settings_node(&mut self, host: &mut Host, open: SubjectOpen) -> bool {
+        self.close_picker(host);
+        let chart = self
+            .windows
+            .window(open.window)
+            .and_then(ChartWindow::focus);
+        self.settings = Some(SettingsUi::open_subject(open, chart));
+        true
+    }
+
+    /// Routes input to the open Settings screen in `window` and carries out any live edits.
+    pub(super) fn settings_input(
+        &mut self,
+        host: &mut Host,
+        window: WindowKey,
+        input: &Input,
+        size: LogicalSize<u32>,
+    ) -> bool {
+        self.toasts.follow(host.graph().revision());
+        if self.handle_toast_pointer(host, window, input, size) {
+            return true;
+        }
+        let outcome = {
+            let env = SettingsEnv {
+                host,
+                preferences: &self.preferences,
+                theme: &self.theme,
+            };
+            let Some(settings) = &mut self.settings else {
+                return false;
+            };
+            settings.input(env, input, size)
+        };
+        self.apply_settings_actions(host, window, outcome.actions);
+        let walked = if let Input::Key(key) = input
+            && !outcome.used
+            && let Some(command) = self.keymap.command_for(key)
+            && command.owner == Owner::App
+        {
+            match command.command.as_str() {
+                UNDO => self.walk(host, window, Walk::Undo),
+                REDO => self.walk(host, window, Walk::Redo),
+                _ => false,
+            }
+        } else {
+            false
+        };
+        let toast = self.toasts.take_changed();
+        outcome.redraw || walked || toast
+    }
+
+    /// Routes IME text to the open Settings screen in `window`.
+    pub(super) fn settings_text(
+        &mut self,
+        host: &mut Host,
+        window: WindowKey,
+        event: &TextEvent,
+    ) -> bool {
+        let outcome = {
+            let env = SettingsEnv {
+                host,
+                preferences: &self.preferences,
+                theme: &self.theme,
+            };
+            let Some(settings) = &mut self.settings else {
+                return false;
+            };
+            settings.text(env, event)
+        };
+        self.apply_settings_actions(host, window, outcome.actions);
+        outcome.redraw
+    }
+
+    /// Undoes or redoes a pending preference edit outside the workspace graph when it applies at
+    /// `revision`, returning `true` if handled.
+    pub(super) fn try_walk_preferences(
+        &mut self,
+        host: &mut Host,
+        window: WindowKey,
+        walk: Walk,
+        revision: u64,
+    ) -> bool {
+        let Some(undo) = self
+            .pref_undo
+            .as_mut()
+            .filter(|undo| undo.applies_to(walk, revision))
+        else {
+            return false;
+        };
+        match undo.apply(host, &mut self.preferences, walk) {
+            Ok(app_field) => {
+                if let Some(field) = app_field {
+                    self.refresh_after_app_edit(host, &field);
+                }
+                self.toasts.walked(window, walk, revision);
+            }
+            Err(error) => {
+                report(&format!("couldn't {}: {error}", walk.verb()));
+                self.toasts.failed(window, walk, revision);
+            }
+        }
+        true
+    }
+
+    /// Applies every live [`SettingsAction`] emitted by [`SettingsUi`].
+    pub(crate) fn apply_settings_actions(
+        &mut self,
+        host: &mut Host,
+        window: WindowKey,
+        actions: Vec<SettingsAction>,
+    ) {
+        for action in actions {
+            self.apply_settings_action(host, window, action);
+        }
+    }
+
+    fn apply_settings_action(
+        &mut self,
+        host: &mut Host,
+        window: WindowKey,
+        action: SettingsAction,
+    ) {
+        match action {
+            SettingsAction::Close => self.settings = None,
+            SettingsAction::Edit { target, change } => match target {
+                EditTarget::App { field } => self.apply_app_edit(
+                    host,
+                    window,
+                    &FieldEdit {
+                        field: &field,
+                        change,
+                    },
+                ),
+                EditTarget::Plugin { plugin, field } => self.apply_plugin_edit(
+                    host,
+                    window,
+                    &plugin,
+                    &FieldEdit {
+                        field: &field,
+                        change,
+                    },
+                ),
+                EditTarget::Layer { target, field } => self.apply_layer_edit(
+                    host,
+                    window,
+                    &target,
+                    &FieldEdit {
+                        field: &field,
+                        change,
+                    },
+                ),
+            },
+            SettingsAction::ResetChart(chart) => self.reset_chart_settings(host, window, chart),
+        }
+    }
+
+    fn apply_app_edit(&mut self, host: &mut Host, window: WindowKey, edit: &FieldEdit<'_>) {
+        let schema = crate::SETTINGS.to_schema();
+        let Some(spec) = schema.field(edit.field) else {
+            return;
+        };
+        let before = value_or_default(spec, &self.preferences.app(&schema));
+        let after = match &edit.change {
+            Change::Set(value) => value.clone(),
+            Change::Reset => spec.default_value(),
+        };
+        if let Err(error) = write_app_setting(&mut self.preferences, edit.field, &after) {
+            report(&format!("couldn't save `{}`: {error}", edit.field));
+            return;
+        }
+        self.refresh_after_app_edit(host, edit.field);
+        let revision = host.graph().revision();
+        self.pref_undo = Some(PrefUndo::new(
+            PrefSnapshot::App {
+                field: edit.field.to_owned(),
+                before,
+                after,
+            },
+            revision,
+        ));
+        self.toasts
+            .edited(window, toast_label(&edit.change, &spec.label), revision);
+    }
+
+    /// Rebuilds the active theme stack or swaps the running shell after an app setting changes.
+    fn refresh_after_app_edit(&mut self, host: &mut Host, field: &str) {
+        if matches!(field, THEME_SETTING | OVERLAYS_SETTING | MODE_SETTING) {
+            self.appearance = self
+                .theme_files
+                .appearance(&self.preferences.app(&crate::SETTINGS.to_schema()));
+            self.rebuild_theme();
+        } else if field == SHELL_SETTING {
+            shell::start(host, &self.preferences, &self.theme, &self.keymap);
+        }
+    }
+
+    fn apply_plugin_edit(
+        &mut self,
+        host: &Host,
+        window: WindowKey,
+        plugin: &str,
+        edit: &FieldEdit<'_>,
+    ) {
+        let Some(schema) = plugin_schema(host, plugin) else {
+            return;
+        };
+        let Some(spec) = schema.field(edit.field) else {
+            return;
+        };
+        let before = self.preferences.plugin(plugin, schema);
+        let next = match &edit.change {
+            Change::Set(value) => value.clone(),
+            Change::Reset => spec.default_value(),
+        };
+        let after = before.clone().with(edit.field, next);
+        if let Err(error) = self.preferences.set_plugin(plugin, schema, after.clone()) {
+            report(&format!("couldn't save `{plugin}` defaults: {error}"));
+            return;
+        }
+        let revision = host.graph().revision();
+        self.pref_undo = Some(PrefUndo::new(
+            PrefSnapshot::Plugin {
+                plugin: plugin.to_owned(),
+                before,
+                after,
+            },
+            revision,
+        ));
+        self.toasts
+            .edited(window, toast_label(&edit.change, &spec.label), revision);
+    }
+
+    fn apply_layer_edit(
+        &mut self,
+        host: &mut Host,
+        window: WindowKey,
+        target: &LayerTarget,
+        edit: &FieldEdit<'_>,
+    ) {
+        let field_label = plugin_schema(host, &target.plugin)
+            .and_then(|schema| schema.field(edit.field))
+            .map_or_else(|| edit.field.to_owned(), |spec| spec.label.clone());
+        let next = match &edit.change {
+            Change::Set(value) => Some(value.clone()),
+            Change::Reset => None,
+        };
+        if let Err(error) = host.set_layer_value(target, edit.field, next) {
+            report(&format!("couldn't update `{}`: {error}", edit.field));
+            return;
+        }
+        self.pref_undo = None;
+        self.toasts.edited(
+            window,
+            toast_label(&edit.change, &field_label),
+            host.graph().revision(),
+        );
+    }
+
+    /// Removes every chart, object and applicable symbol/timeframe layer on `chart` in a single
+    /// labeled undo group (`docs/SETTINGS.md` §6).
+    fn reset_chart_settings(&mut self, host: &mut Host, window: WindowKey, chart: ChartId) {
+        let plan = chart_reset_plan(host, chart);
+        if plan.targets.is_empty() {
+            return;
+        }
+        let mut any = false;
+        host.graph_mut().begin_group_with_label("Chart reset");
+        for target in &plan.targets {
+            match host.set_settings_layer(target, &Settings::new()) {
+                Ok(()) => any = true,
+                Err(error) => report(&format!("couldn't reset {target}: {error}")),
+            }
+        }
+        host.graph_mut().end_group();
+        if any {
+            self.pref_undo = None;
+            let label = if plan.shared_rules.is_empty() {
+                "Chart reset".to_owned()
+            } else {
+                format!("Chart reset · also {}", plan.shared_rules.join(", "))
+            };
+            self.toasts.edited(window, label, host.graph().revision());
+        }
+    }
+}
+
+fn toast_label(change: &Change, field_label: &str) -> String {
+    match change {
+        Change::Set(_) => format!("Updated {field_label}"),
+        Change::Reset => format!("Reset {field_label}"),
+    }
+}

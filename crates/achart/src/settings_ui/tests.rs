@@ -1,0 +1,951 @@
+mod interactions;
+mod views_tests;
+
+use std::collections::BTreeSet;
+use std::fs;
+
+use achart_core::{ChartId, NodeId, SeriesId, Setting};
+use achart_desktop::{
+    Host, LayerTarget, LogicalSize, MODE_SETTING, MultiWindowApp, Preferences, Subject,
+    TargetScope, Variant, WindowKey,
+};
+use achart_draw::input::{
+    Button, Input, Key, KeyEvent, KeyState, Modifiers, NamedKey, PointerAction, PointerEvent,
+    TouchEvent, TouchPhase, WheelDelta, WheelEvent,
+};
+use achart_draw::theme::{ColorToken, FontToken, LengthToken, Mode, Theme, WeightToken};
+use achart_draw::{Command, Dash, Length, Paint, Point, Rect, Stroke};
+use achart_host::settings_schema::{Choice, Field, FieldKind, Importance, ToSchema};
+
+use super::catalog::{
+    changed_entries, chart_reset_plan, chart_subjects, default_target, display_name,
+    format_setting, humanize_id, non_default_settings, scope_label, why_entries,
+};
+use super::layout::{
+    Layout, MAX_FULL_WIDTH, MAX_QUICK_WIDTH, area_of, clipped_frame, contains, frame_commands,
+    inset, local_input, to_cursor, translate_commands, translate_text_area,
+};
+use super::search::{Destination, levenshtein, nearest_term, search_fields};
+use super::undo::{PrefSnapshot, PrefUndo, write_app_setting};
+use super::views::{ChromeMessage, PALETTE_SWATCHES};
+use super::{Action, EditTarget, Outcome, SettingsEnv, SettingsUi};
+use crate::app::AChart;
+use crate::bundled::SAMPLE_SOURCE;
+use crate::picker::{PICKER_STATE, PINNED};
+use crate::test_support::empty_folder;
+use crate::toast::Walk;
+use crate::workspace;
+
+const SIZE: LogicalSize<u32> = LogicalSize::new(1024, 720);
+
+/// Shared test fixture wrapping a fresh [`AChart`] workspace and its primary handles.
+struct Fixture {
+    app: AChart,
+    host: Host,
+    window: WindowKey,
+    chart: ChartId,
+    sample: NodeId,
+}
+
+impl Fixture {
+    fn new(name: &str) -> Self {
+        let folder = empty_folder(name);
+        let (mut app, mut host) = AChart::new_for_test(&folder);
+        app.windows
+            .set_reserved_chords(crate::shell::reserved_chords());
+        app.rebuild_keymap(&mut host);
+        let window = app.windows.keys()[0];
+        let chart = app.windows.window(window).unwrap().focus().unwrap();
+        let sample = workspace::sample_node(&host).unwrap();
+        Self {
+            app,
+            host,
+            window,
+            chart,
+            sample,
+        }
+    }
+
+    fn env<'a>(&'a self, theme: &'a Theme) -> SettingsEnv<'a> {
+        SettingsEnv {
+            host: &self.host,
+            preferences: &self.app.preferences,
+            theme,
+        }
+    }
+}
+
+fn primary() -> Modifiers {
+    if cfg!(target_os = "macos") {
+        Modifiers::META
+    } else {
+        Modifiers::CONTROL
+    }
+}
+
+fn key_press(key: Key, unmodified: Key, modifiers: Modifiers) -> Input {
+    Input::Key(KeyEvent {
+        key,
+        unmodified,
+        modifiers,
+        state: KeyState::Pressed,
+    })
+}
+
+fn escape() -> Input {
+    key_press(
+        Key::Named(NamedKey::Escape),
+        Key::Named(NamedKey::Escape),
+        Modifiers::default(),
+    )
+}
+
+fn undo_key() -> Input {
+    key_press(
+        Key::Character("z".into()),
+        Key::Character("z".into()),
+        primary(),
+    )
+}
+
+fn redo_key() -> Input {
+    key_press(
+        Key::Character("Z".into()),
+        Key::Character("z".into()),
+        Modifiers {
+            shift: true,
+            ..primary()
+        },
+    )
+}
+
+fn click(point: Point) -> Input {
+    Input::Pointer(PointerEvent {
+        action: PointerAction::Pressed(Button::Primary),
+        point,
+        modifiers: Modifiers::default(),
+    })
+}
+
+fn release(point: Point) -> Input {
+    Input::Pointer(PointerEvent {
+        action: PointerAction::Released(Button::Primary),
+        point,
+        modifiers: Modifiers::default(),
+    })
+}
+
+fn send(ui: &mut SettingsUi, host: &Host, messages: Vec<ChromeMessage>) -> Outcome {
+    let mut outcome = Outcome::default();
+    ui.apply_chrome_messages(host, messages, &mut outcome);
+    outcome
+}
+
+/// Collects every drawn text string recursively (descending into `Command::Clip`).
+fn drawn_text(commands: &[Command]) -> Vec<String> {
+    let mut out = Vec::new();
+    for command in commands {
+        match command {
+            Command::Text { content, .. } => out.push(content.clone()),
+            Command::Clip { commands, .. } => out.extend(drawn_text(commands)),
+            Command::FillRects { .. }
+            | Command::FillTriangles { .. }
+            | Command::Segments { .. }
+            | Command::Polyline { .. }
+            | Command::StrokeRects { .. } => {}
+        }
+    }
+    out
+}
+
+fn field(name: &str, label: &str, kind: FieldKind) -> Field {
+    Field {
+        name: name.into(),
+        label: label.into(),
+        kind,
+        importance: Importance::Primary,
+        help: String::new(),
+        when: None,
+        local: false,
+    }
+}
+
+#[test]
+fn picker_pinned_and_unknown_app_keys_never_appear_in_changed_search_or_form() {
+    let folder = empty_folder("settings-no-pinned");
+    let prefs_path = folder.join("preferences.toml");
+    // Write an unknown `[app]` key and a real setting directly to disk.
+    fs::write(
+        &prefs_path,
+        "version = 1\n\n[app]\nmode = \"light\"\nsecret_internal = \"raw.plugin.id\"\n",
+    )
+    .unwrap();
+    let mut fx = Fixture::new("settings-no-pinned-ws");
+    fx.app.preferences = Preferences::open(&prefs_path).unwrap();
+    fx.app
+        .preferences
+        .set_app_value(&PICKER_STATE.to_schema(), PINNED, "src.kraken src.sample")
+        .unwrap();
+
+    let changed = changed_entries(&fx.host, &fx.app.preferences, Some(fx.chart));
+    assert_eq!(changed.app.len(), 1, "only declared Settings keys show");
+    assert_eq!(changed.app[0].field_label, "Mode");
+    assert_eq!(changed.app[0].value_text, "Light");
+
+    for query in ["pin", "picker", "pinned", "secret", "kraken"] {
+        let found = search_fields(&fx.host, &fx.app.preferences, Some(fx.chart), query);
+        assert!(
+            found
+                .hits
+                .iter()
+                .all(|hit| hit.destination != Destination::App),
+            "query {query:?} leaked internal [app] key: {:?}",
+            found.hits
+        );
+    }
+
+    let theme = Theme::new(Mode::Dark);
+    let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
+    let text = drawn_text(&ui.draw(fx.env(&theme), SIZE));
+    assert!(
+        text.iter()
+            .all(|line| !line.contains("picker") && !line.contains("secret")),
+        "App form leaked internal key: {text:?}"
+    );
+}
+
+#[test]
+fn display_name_humanizes_ids_and_prefers_manifest_display_name() {
+    let fx = Fixture::new("settings-names");
+    assert_eq!(humanize_id("chart.candles"), "Candles");
+    assert_eq!(humanize_id("src.sample"), "Sample");
+    assert_eq!(humanize_id("ind.moving_avg-fast"), "Moving avg fast");
+    assert_eq!(display_name(&fx.host, SAMPLE_SOURCE), "Sample");
+    assert_eq!(display_name(&fx.host, "chart.candles"), "Candles");
+}
+
+#[test]
+fn scope_labels_match_settings_doc_and_avoid_engine_jargon() {
+    let win = achart_core::WindowId(1);
+    let chart = ChartId(1);
+    let sample = NodeId::from_index(0);
+    let sym = |s: &str| Variant::Symbol(s.into());
+    let tf = |s: &str| Variant::Timeframe(s.into());
+    let both = |s: &str, t: &str| Variant::Both {
+        symbol: s.into(),
+        timeframe: t.into(),
+    };
+    // Tuple: (scope, variant, has_chart_layer_in_stack, expected_label).
+    let cases = [
+        (TargetScope::Defaults, Variant::All, false, "All charts"),
+        (TargetScope::Defaults, sym("BTC"), false, "BTC charts"),
+        (TargetScope::Defaults, tf("1h"), false, "1h charts"),
+        (
+            TargetScope::Defaults,
+            both("BTC", "1h"),
+            false,
+            "BTC 1h charts",
+        ),
+        (TargetScope::Workspace, Variant::All, false, "Workspace"),
+        (
+            TargetScope::Window(win),
+            sym("ETH"),
+            false,
+            "This window, ETH",
+        ),
+        (TargetScope::Chart(chart), tf("5m"), true, "This chart, 5m"),
+        (TargetScope::Node(sample), Variant::All, true, "This item"),
+        (
+            TargetScope::Node(sample),
+            both("BTC", "15m"),
+            false,
+            "This chart, BTC 15m",
+        ),
+    ];
+    let forbidden = [
+        "layer", "scope", "target", "override", "variant", "node", "schema",
+    ];
+    for (scope, variant, has_chart, expected) in cases {
+        let target = LayerTarget {
+            plugin: SAMPLE_SOURCE.into(),
+            scope,
+            variant: variant.clone(),
+        };
+        let label = scope_label(&target, has_chart);
+        assert_eq!(
+            label, expected,
+            "{scope:?} {variant:?} has_chart={has_chart}"
+        );
+        let lower = label.to_ascii_lowercase();
+        for jargon in forbidden {
+            assert!(!lower.contains(jargon), "{label:?} contains {jargon:?}");
+        }
+    }
+}
+
+#[test]
+fn search_finds_app_chart_and_plugin_fields_and_suggests_nearest_term() {
+    let fx = Fixture::new("settings-search");
+    assert!(
+        search_fields(&fx.host, &fx.app.preferences, Some(fx.chart), "   ")
+            .hits
+            .is_empty()
+    );
+
+    let mode = search_fields(&fx.host, &fx.app.preferences, Some(fx.chart), "mode");
+    assert!(mode.hits.iter().any(|hit| {
+        hit.destination == Destination::App
+            && hit.field.label == "Mode"
+            && hit.edit_target
+                == EditTarget::App {
+                    field: MODE_SETTING.into(),
+                }
+    }));
+
+    let candles = search_fields(&fx.host, &fx.app.preferences, Some(fx.chart), "candles");
+    assert!(
+        candles
+            .hits
+            .iter()
+            .any(|hit| matches!(hit.destination, Destination::Subject(_)))
+    );
+    assert!(
+        candles
+            .hits
+            .iter()
+            .any(|hit| hit.destination == Destination::Plugin("chart.candles".into()))
+    );
+
+    let typo = search_fields(&fx.host, &fx.app.preferences, Some(fx.chart), "theem");
+    assert!(typo.hits.is_empty());
+    assert_eq!(typo.nearest.as_deref(), Some("Theme"));
+
+    let nonsense = search_fields(
+        &fx.host,
+        &fx.app.preferences,
+        Some(fx.chart),
+        "zzzzzzzzzzzz",
+    );
+    assert!(nonsense.hits.is_empty());
+    assert_eq!(nonsense.nearest, None);
+
+    assert_eq!(levenshtein("abcd", "wxyz"), 4);
+    assert_eq!(levenshtein("a", "abcd"), 3);
+    assert_eq!(levenshtein("abcd", "a"), 3);
+    let terms = BTreeSet::from(["Appearance".to_owned()]);
+    assert_eq!(
+        nearest_term("appearxxxx", &terms).as_deref(),
+        Some("Appearance"),
+        "10-char query allows up to 10/2 = 5 edits, catching distance 4"
+    );
+}
+
+#[test]
+fn default_target_prefers_matching_subject_all_variant_over_siblings_and_variants() {
+    let n1 = NodeId::from_index(1);
+    let n2 = NodeId::from_index(2);
+    let s1 = SeriesId(1);
+    let s2 = SeriesId(2);
+    let node_all = layer_target(SAMPLE_SOURCE, TargetScope::Node(n1), Variant::All);
+    let node_stack = vec![
+        layer_target(SAMPLE_SOURCE, TargetScope::Defaults, Variant::All),
+        layer_target(
+            SAMPLE_SOURCE,
+            TargetScope::Node(n1),
+            Variant::Symbol("BTC".into()),
+        ),
+        node_all.clone(),
+        layer_target(SAMPLE_SOURCE, TargetScope::Node(n2), Variant::All),
+    ];
+    assert_eq!(
+        default_target(&node_stack, Subject::Node(n1)),
+        Some(node_all)
+    );
+
+    let series_all = layer_target("chart.candles", TargetScope::Series(s1), Variant::All);
+    let series_stack = vec![
+        layer_target(
+            "chart.candles",
+            TargetScope::Series(s1),
+            Variant::Symbol("BTC".into()),
+        ),
+        series_all.clone(),
+        layer_target("chart.candles", TargetScope::Series(s2), Variant::All),
+    ];
+    assert_eq!(
+        default_target(&series_stack, Subject::Series(s1)),
+        Some(series_all)
+    );
+}
+
+fn near(a: f32, b: f32) -> bool {
+    (a - b).abs() < 1e-4
+}
+
+fn layer_target(plugin: &str, scope: TargetScope, variant: Variant) -> LayerTarget {
+    LayerTarget {
+        plugin: plugin.into(),
+        scope,
+        variant,
+    }
+}
+
+#[test]
+fn changed_view_lists_both_winning_and_overridden_layers_plus_app_and_all_charts() {
+    let mut fx = Fixture::new("settings-changed-overridden");
+    assert_eq!(
+        changed_entries(&fx.host, &fx.app.preferences, Some(fx.chart)).total(),
+        0
+    );
+    assert!(
+        chart_subjects(&fx.host, fx.chart)
+            .iter()
+            .any(|s| s.subject == Subject::Node(fx.sample))
+    );
+    assert!(
+        chart_subjects(&fx.host, ChartId(999)).is_empty(),
+        "subjects for another chart never leak into this chart"
+    );
+
+    fx.app
+        .preferences
+        .set_app_value(&crate::SETTINGS.to_schema(), MODE_SETTING, "light")
+        .unwrap();
+    let schema = fx
+        .host
+        .settings_schemas()
+        .find(|&(id, _)| id == SAMPLE_SOURCE)
+        .unwrap()
+        .1
+        .clone();
+    let updated = fx
+        .app
+        .preferences
+        .plugin(SAMPLE_SOURCE, &schema)
+        .with("history", 250i64);
+    fx.app
+        .preferences
+        .set_plugin(SAMPLE_SOURCE, &schema, updated)
+        .unwrap();
+
+    // Set `history` on BOTH Defaults and Node layers so one overrides the other.
+    let defaults = layer_target(SAMPLE_SOURCE, TargetScope::Defaults, Variant::All);
+    let node = layer_target(SAMPLE_SOURCE, TargetScope::Node(fx.sample), Variant::All);
+    fx.host
+        .set_layer_value(&defaults, "history", Some(Setting::Int(80)))
+        .unwrap();
+    fx.host
+        .set_layer_value(&node, "history", Some(Setting::Int(200)))
+        .unwrap();
+
+    let changed = changed_entries(&fx.host, &fx.app.preferences, Some(fx.chart));
+    assert_eq!((changed.app.len(), changed.all_charts.len()), (1, 1));
+    assert_eq!((changed.this_chart.len(), changed.total()), (2, 4));
+    let has_row = |val: &str, note: Option<&str>, target: &LayerTarget| {
+        changed.this_chart.iter().any(|row| {
+            row.value_text == val
+                && row.scope_note.as_deref() == note
+                && row.reset
+                    == EditTarget::Layer {
+                        target: target.clone(),
+                        field: "history".into(),
+                    }
+        })
+    };
+    assert!(has_row("200 bars", None, &node));
+    assert!(has_row("80 bars", Some("All charts"), &defaults));
+}
+
+#[test]
+fn reset_chart_clears_node_and_symbol_defaults_in_one_undo_step_and_names_shared_rules() {
+    let mut fx = Fixture::new("settings-reset-chart-rules");
+    fx.host.set_chart_symbol(fx.chart, "BTC".into()).unwrap();
+    let candles_id = fx
+        .host
+        .graph()
+        .series_in_order()
+        .find(|(_, series)| series.kind == "chart.candles")
+        .unwrap()
+        .0;
+    let all_defaults = layer_target("chart.candles", TargetScope::Defaults, Variant::All);
+    let chart_layer = layer_target("chart.candles", TargetScope::Chart(fx.chart), Variant::All);
+    let btc_rule = layer_target(
+        "chart.candles",
+        TargetScope::Defaults,
+        Variant::Symbol("BTC".into()),
+    );
+    let series_layer = layer_target(
+        "chart.candles",
+        TargetScope::Series(candles_id),
+        Variant::All,
+    );
+    let color = |tok: &str| Some(Setting::Str(tok.into()));
+    for (target, field_name, tok) in [
+        (&all_defaults, "up_body", "{color.series-3}"),
+        (&chart_layer, "up_body", "{color.series-4}"),
+        (&btc_rule, "up_body", "{color.series-1}"),
+        (&series_layer, "down_body", "{color.series-2}"),
+    ] {
+        fx.host
+            .set_layer_value(target, field_name, color(tok))
+            .unwrap();
+    }
+
+    let plan = chart_reset_plan(&fx.host, fx.chart);
+    assert!(!plan.targets.contains(&all_defaults));
+    assert!(plan.targets.contains(&chart_layer));
+    assert!(plan.targets.contains(&btc_rule) && plan.targets.contains(&series_layer));
+    assert_eq!(plan.shared_rules, vec!["BTC charts"]);
+
+    fx.app.open_settings_full(&mut fx.host, fx.window);
+    fx.app
+        .apply_settings_actions(&mut fx.host, fx.window, vec![Action::ResetChart(fx.chart)]);
+    assert!(fx.host.settings_layer(&btc_rule).unwrap().is_none());
+    assert!(fx.host.settings_layer(&series_layer).unwrap().is_none());
+
+    let drawn = drawn_text(&fx.app.draw(&mut fx.host, fx.window, SIZE).unwrap());
+    assert!(
+        drawn
+            .iter()
+            .any(|t| t.contains("Chart reset · also BTC charts"))
+    );
+
+    // One undo restores BOTH layers at once and keeps Settings open in the same window.
+    assert!(
+        fx.app
+            .input(&mut fx.host, fx.window, &undo_key(), SIZE)
+            .unwrap()
+    );
+    assert!(fx.app.settings.is_some());
+    assert!(fx.host.settings_layer(&btc_rule).unwrap().is_some());
+    assert!(fx.host.settings_layer(&series_layer).unwrap().is_some());
+}
+
+#[test]
+fn why_view_lists_setters_topmost_first_with_winner_and_default() {
+    let mut fx = Fixture::new("settings-why");
+    let defaults_target = LayerTarget {
+        plugin: SAMPLE_SOURCE.into(),
+        scope: TargetScope::Defaults,
+        variant: Variant::All,
+    };
+    let node_target = LayerTarget {
+        plugin: SAMPLE_SOURCE.into(),
+        scope: TargetScope::Node(fx.sample),
+        variant: Variant::All,
+    };
+    fx.host
+        .set_layer_value(&defaults_target, "history", Some(Setting::Int(80)))
+        .unwrap();
+    fx.host
+        .set_layer_value(&node_target, "history", Some(Setting::Int(200)))
+        .unwrap();
+
+    let why = why_entries(&fx.host, Subject::Node(fx.sample));
+    let history = why
+        .iter()
+        .find(|entry| entry.resolved_value == "200 bars")
+        .expect("history entry");
+    assert_eq!(history.sources.len(), 3);
+    assert!(history.sources[0].winner);
+    assert_eq!(history.sources[0].value_text, "200 bars");
+    assert!(!history.sources[1].winner);
+    assert_eq!(history.sources[1].label, "All charts");
+    assert_eq!(history.sources[1].value_text, "80 bars");
+    assert!(!history.sources[2].winner);
+    assert_eq!(history.sources[2].label, "Default");
+    assert_eq!(history.sources[2].value_text, "500 bars");
+}
+
+#[test]
+fn non_default_settings_filters_defaults_only() {
+    let schema = crate::SETTINGS.to_schema();
+    let defaults = schema.defaults();
+    assert_eq!(non_default_settings(&schema, &defaults).iter().count(), 0);
+    let kept = non_default_settings(&schema, &defaults.with(MODE_SETTING, "light"));
+    assert_eq!(kept.iter().count(), 1);
+    assert_eq!(kept.str(MODE_SETTING).ok(), Some("light"));
+}
+
+fn int_field(name: &str, unit: &str) -> Field {
+    field(
+        name,
+        "Count",
+        FieldKind::Int {
+            default: 14,
+            min: 1,
+            max: 100,
+            step: 1,
+            unit: unit.into(),
+            slider: None,
+        },
+    )
+}
+
+#[test]
+fn format_setting_covers_every_field_kind_and_unit() {
+    let bool_f = field("live", "Live", FieldKind::Bool { default: true });
+    let int_u = int_field("len", "bars");
+    let int_bare = int_field("n", "");
+    let f64_u = field(
+        "w",
+        "Width",
+        FieldKind::F64 {
+            default: 1.5,
+            min: 0.5,
+            max: 5.0,
+            step: 0.5,
+            unit: "px".into(),
+            slider: None,
+        },
+    );
+    let choice_f = field(
+        "m",
+        "Mode",
+        FieldKind::Choice {
+            default: "dark".into(),
+            options: vec![Choice {
+                value: "dark".into(),
+                label: "Dark".into(),
+            }],
+        },
+    );
+    let text_f = field(
+        "t",
+        "Title",
+        FieldKind::Text {
+            default: String::new(),
+        },
+    );
+    let cases = [
+        ("bool on", &bool_f, Setting::Bool(true), "On"),
+        ("bool off", &bool_f, Setting::Bool(false), "Off"),
+        ("int with unit", &int_u, Setting::Int(20), "20 bars"),
+        ("int unitless", &int_bare, Setting::Int(4), "4"),
+        ("f64 with unit", &f64_u, Setting::F64(2.5), "2.5 px"),
+        (
+            "choice known",
+            &choice_f,
+            Setting::Str("dark".into()),
+            "Dark",
+        ),
+        ("choice fallback", &choice_f, Setting::Str("x".into()), "x"),
+        ("empty text", &text_f, Setting::Str(String::new()), "None"),
+        ("plain text", &text_f, Setting::Str("abc".into()), "abc"),
+        ("generic int", &text_f, Setting::Int(7), "7"),
+        ("generic f64", &text_f, Setting::F64(1.25), "1.25"),
+    ];
+    for (case, spec, value, expected) in cases {
+        assert_eq!(format_setting(spec, &value), expected, "{case}");
+    }
+}
+
+struct LayoutCase {
+    name: &'static str,
+    width: u16,
+    height: u16,
+    quick: bool,
+    dialog_w: f32,
+    rail_w: Option<f32>,
+}
+
+fn assert_layout_case(theme: &Theme, case: &LayoutCase) {
+    let margin = theme.length(LengthToken::LargeSpace);
+    let pad = theme.length(LengthToken::MediumSpace);
+    let header_h = theme.length(LengthToken::TextMd) + 4.0 * pad;
+    let size = LogicalSize::new(u32::from(case.width), u32::from(case.height));
+    let layout = Layout::compute(theme, size, case.quick);
+    let expected_x = (f32::from(case.width) - case.dialog_w) / 2.0;
+    let expected_h = (f32::from(case.height) - 2.0 * margin).max(0.0);
+    let label = case.name;
+    assert!(near(layout.dialog.x, expected_x), "{label}");
+    assert!(near(layout.dialog.y, margin), "{label}");
+    assert!(near(layout.dialog.width, case.dialog_w), "{label}");
+    assert!(near(layout.dialog.height, expected_h), "{label}");
+    assert_eq!(
+        frame_commands(layout).len(),
+        if case.quick { 3 } else { 4 },
+        "{label}"
+    );
+    let rail_w = case.rail_w.unwrap_or(0.0);
+    let right_x = layout.dialog.x + rail_w;
+    let right_w = (layout.dialog.width - rail_w).max(0.0);
+    assert!(near(layout.header.x, right_x + pad), "{label}");
+    assert!(near(layout.header.y, margin + pad), "{label}");
+    assert!(
+        near(layout.header.width, (right_w - 2.0 * pad).max(0.0)),
+        "{label}"
+    );
+    assert!(
+        near(layout.header.height, (header_h - pad).max(0.0)),
+        "{label}"
+    );
+    assert!(near(layout.body.y, margin + header_h), "{label}");
+    assert!(
+        near(
+            layout.body.height,
+            (margin + expected_h - (margin + header_h)).max(0.0)
+        ),
+        "{label}"
+    );
+    if let Some(side) = layout.sidebar {
+        assert!(near(side.x, layout.dialog.x + pad), "{label}");
+        assert!(near(side.y, margin + pad), "{label}");
+        assert!(near(side.width, (rail_w - 2.0 * pad).max(0.0)), "{label}");
+        assert!(
+            near(side.height, (expected_h - 2.0 * pad).max(0.0)),
+            "{label}"
+        );
+        assert!(near(layout.divider_x.unwrap(), right_x), "{label}");
+    }
+}
+
+#[test]
+fn layout_caps_clamps_and_geometry_helpers_are_exact() {
+    let theme = Theme::new(Mode::Dark);
+    let margin = theme.length(LengthToken::LargeSpace);
+    let cases = [
+        LayoutCase {
+            name: "wide full",
+            width: 1400,
+            height: 900,
+            quick: false,
+            dialog_w: MAX_FULL_WIDTH,
+            rail_w: Some(220.0),
+        },
+        LayoutCase {
+            name: "mid full",
+            width: 732,
+            height: 600,
+            quick: false,
+            dialog_w: 700.0,
+            rail_w: Some(700.0 * 0.28),
+        },
+        LayoutCase {
+            name: "narrow full",
+            width: 500,
+            height: 400,
+            quick: false,
+            dialog_w: 500.0 - 2.0 * margin,
+            rail_w: Some(150.0),
+        },
+        LayoutCase {
+            name: "tiny full",
+            width: 120,
+            height: 90,
+            quick: false,
+            dialog_w: 120.0 - 2.0 * margin,
+            rail_w: Some((120.0 - 2.0 * margin) * 0.45),
+        },
+        LayoutCase {
+            name: "wide quick",
+            width: 1400,
+            height: 900,
+            quick: true,
+            dialog_w: MAX_QUICK_WIDTH,
+            rail_w: None,
+        },
+    ];
+    for case in &cases {
+        assert_layout_case(&theme, case);
+    }
+}
+
+#[test]
+fn geometry_helpers_inset_clip_and_bounds_are_exact() {
+    let rect = Rect {
+        x: 10.0,
+        y: 20.0,
+        width: 100.0,
+        height: 50.0,
+    };
+    let shrunk = inset(rect, 8.0);
+    assert!((shrunk.x - 18.0).abs() < 1e-6);
+    assert!((shrunk.y - 28.0).abs() < 1e-6);
+    assert!((shrunk.width - 84.0).abs() < 1e-6);
+    assert!((shrunk.height - 34.0).abs() < 1e-6);
+    let area = area_of(shrunk, true);
+    assert!((area.width - 84.0).abs() < 1e-6 && (area.height - 34.0).abs() < 1e-6 && area.focused);
+    assert!(contains(rect, Point::new(10.0, 20.0)));
+    assert!(
+        !contains(rect, Point::new(110.0, 20.0)),
+        "right edge is exclusive"
+    );
+    assert!(
+        !contains(rect, Point::new(10.0, 70.0)),
+        "bottom edge is exclusive"
+    );
+    let clipped = clipped_frame(rect, Vec::new(), None);
+    assert_eq!(clipped.len(), 1);
+}
+
+fn sample_commands(rect: Rect, p: Point) -> Vec<Command> {
+    let stroke = Stroke {
+        color: Paint::Token(ColorToken::Border),
+        width: Length::Token(LengthToken::ThinLineWidth),
+        dash: Dash::SOLID,
+    };
+    vec![
+        Command::FillRects {
+            color: Paint::Token(ColorToken::Surface1),
+            rects: vec![rect],
+        },
+        Command::FillTriangles {
+            color: Paint::Token(ColorToken::Accent),
+            triangles: vec![[p, Point::new(3.0, 4.0), Point::new(5.0, 6.0)]],
+        },
+        Command::Segments {
+            stroke,
+            segments: vec![[p, Point::new(3.0, 4.0)]],
+        },
+        Command::Polyline {
+            stroke,
+            points: vec![p],
+        },
+        Command::StrokeRects {
+            stroke,
+            rects: vec![rect],
+        },
+        Command::Text {
+            origin: p,
+            content: "Hi".into(),
+            size: Length::Token(LengthToken::TextMd),
+            color: Paint::Token(ColorToken::Text),
+            font: FontToken::Ui.into(),
+            weight: WeightToken::Text.into(),
+        },
+        Command::Clip {
+            offset: p,
+            rect,
+            commands: Vec::new(),
+        },
+    ]
+}
+
+#[test]
+fn translate_commands_shifts_every_variant_accurately() {
+    let rect = Rect {
+        x: 1.0,
+        y: 2.0,
+        width: 10.0,
+        height: 20.0,
+    };
+    let shifted = translate_commands(sample_commands(rect, Point::new(1.0, 2.0)), 10.0, 20.0);
+    let moved = Point::new(11.0, 22.0);
+    assert!(
+        matches!(&shifted[0], Command::FillRects { rects, .. } if near(rects[0].x, 11.0) && near(rects[0].y, 22.0))
+    );
+    assert!(
+        matches!(&shifted[1], Command::FillTriangles { triangles, .. } if triangles[0][0] == moved)
+    );
+    assert!(matches!(&shifted[2], Command::Segments { segments, .. } if segments[0][0] == moved));
+    assert!(matches!(&shifted[3], Command::Polyline { points, .. } if points[0] == moved));
+    assert!(
+        matches!(&shifted[4], Command::StrokeRects { rects, .. } if near(rects[0].x, 11.0) && near(rects[0].y, 22.0))
+    );
+    assert!(matches!(&shifted[5], Command::Text { origin, .. } if *origin == moved));
+    assert!(
+        matches!(&shifted[6], Command::Clip { offset, rect: r, .. } if *offset == moved && near(r.x, 1.0))
+    );
+}
+
+#[test]
+fn input_cursor_text_area_and_palette_swatches_are_consistent() {
+    let rect = Rect {
+        x: 1.0,
+        y: 2.0,
+        width: 10.0,
+        height: 20.0,
+    };
+    let area = translate_text_area(
+        achart_desktop::TextArea {
+            field: rect,
+            caret: rect,
+        },
+        5.0,
+        6.0,
+    );
+    assert!((area.field.x - 6.0).abs() < 1e-6 && (area.caret.y - 8.0).abs() < 1e-6);
+
+    let pointer = local_input(&click(Point::new(30.0, 40.0)), 10.0, 15.0);
+    assert!(matches!(pointer, Input::Pointer(e) if e.point == Point::new(20.0, 25.0)));
+    let wheel = local_input(
+        &Input::Wheel(WheelEvent {
+            point: Point::new(30.0, 40.0),
+            delta: WheelDelta::Lines { x: 0.0, y: 1.0 },
+            modifiers: Modifiers::default(),
+        }),
+        10.0,
+        15.0,
+    );
+    assert!(matches!(wheel, Input::Wheel(e) if e.point == Point::new(20.0, 25.0)));
+    let touch = local_input(
+        &Input::Touch(TouchEvent {
+            finger: 1,
+            phase: TouchPhase::Started,
+            point: Point::new(30.0, 40.0),
+        }),
+        10.0,
+        15.0,
+    );
+    assert!(matches!(touch, Input::Touch(e) if e.point == Point::new(20.0, 25.0)));
+
+    let cursors = [
+        (achart_ui::Cursor::Arrow, achart_desktop::Cursor::Arrow),
+        (achart_ui::Cursor::Hand, achart_desktop::Cursor::Hand),
+        (achart_ui::Cursor::Text, achart_desktop::Cursor::Text),
+        (
+            achart_ui::Cursor::ResizeLeftRight,
+            achart_desktop::Cursor::ResizeLeftRight,
+        ),
+    ];
+    for (ui_cursor, expected) in cursors {
+        assert_eq!(to_cursor(ui_cursor), expected);
+    }
+
+    for (label, token, setting) in PALETTE_SWATCHES {
+        assert_eq!(
+            Paint::from_setting(setting),
+            Some(Paint::Token(token)),
+            "swatch {label} setting {setting:?} must parse to {token:?}"
+        );
+    }
+}
+
+#[test]
+fn pref_undo_tracks_revision_and_removes_default_key_from_disk() {
+    let mut fx = Fixture::new("settings-pref-undo");
+    let mut pref_undo = PrefUndo::new(
+        PrefSnapshot::App {
+            field: MODE_SETTING.into(),
+            before: Setting::Str("system".into()),
+            after: Setting::Str("dark".into()),
+        },
+        10,
+    );
+    assert!(pref_undo.applies_to(Walk::Undo, 10));
+    assert!(!pref_undo.applies_to(Walk::Redo, 10));
+    assert!(!pref_undo.applies_to(Walk::Undo, 11));
+
+    write_app_setting(
+        &mut fx.app.preferences,
+        MODE_SETTING,
+        &Setting::Str("dark".into()),
+    )
+    .unwrap();
+    let on_disk = fs::read_to_string(fx.app.preferences.path()).unwrap();
+    assert!(on_disk.contains("mode = \"dark\""), "{on_disk}");
+
+    assert_eq!(
+        pref_undo
+            .apply(&fx.host, &mut fx.app.preferences, Walk::Undo)
+            .unwrap(),
+        Some(MODE_SETTING.into())
+    );
+    assert!(pref_undo.applies_to(Walk::Redo, 10));
+    let after_reset = fs::read_to_string(fx.app.preferences.path()).unwrap();
+    assert!(
+        !after_reset.contains("mode ="),
+        "restoring default must drop mode from preferences.toml: {after_reset}"
+    );
+}

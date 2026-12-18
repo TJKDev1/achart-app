@@ -13,6 +13,7 @@ dependencies = [
  "achart-host",
  "achart-host-wasmtime",
  "achart-series",
+ "achart-ui",
  "achart-view",
  "winresource",
 ]

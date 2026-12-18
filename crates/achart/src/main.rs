@@ -52,6 +52,7 @@ mod data_folder;
 mod installed;
 mod notice;
 mod picker;
+mod settings_ui;
 mod shell;
 #[cfg(test)]
 mod test_support;
@@ -108,25 +109,25 @@ fn main() -> Result<(), Box<dyn Error>> {
         theme_folder(&started, &folder),
         &mut windows,
     );
-    let notices = start_notices(&started, &windows);
-    let saver = saver_for(started, as_saved, folder, &mut host, &windows);
     let mut app = AChart {
         bars,
+        notices: start_notices(&started, &windows),
+        saver: saver_for(started, as_saved, folder, &mut host, &windows),
         windows,
         appearance: opened_theme.appearance,
         theme_files: opened_theme.theme_files,
         system_mode: SYSTEM_MODE_AT_START,
         theme: opened_theme.theme,
         theme_problems: opened_theme.problems,
-        saver,
         close_save_failed: false,
         failures: Failures::default(),
         trust: open_trust(installs, table, install.as_deref()),
         keymap: Keymap::default(),
         preferences,
         picker: None,
+        settings: None,
+        pref_undo: None,
         regranted: Vec::new(),
-        notices,
         toasts: Toasts::default(),
     };
     app.rebuild_keymap(&mut host);

@@ -6,8 +6,8 @@ use achart_chart::{Problem, SeriesProblem};
 use achart_core::{HostEdit, NodeId, SeriesId, Timestamp};
 use achart_desktop::{
     Appearance, CommandRef, Cursor, Host, Keymap, LogicalSize, ModeSetting, MultiWindowApp,
-    NewChart, Owner, Platform, Preferences, ShellChoice, ShellEffect, ThemeFiles, WORKSPACE_FILE,
-    WindowKey, Windows, chord_label,
+    NewChart, Owner, Platform, Preferences, ShellChoice, ShellEffect, WORKSPACE_FILE, WindowKey,
+    Windows, chord_label,
 };
 use achart_draw::Command;
 use achart_draw::Point;
@@ -18,44 +18,20 @@ use achart_draw::input::{
 use achart_draw::theme::{LengthToken, Mode, Theme};
 
 use super::{AChart, AUTOSAVE_EVERY, Failures, OPEN, PIN, PLUGINS, REDO, Saver};
-use crate::notice::Notices;
 use crate::picker::{PICKER_STATE, PINNED};
 use crate::test_support::{
     CATALOG_ID, FEED_ID, NET_CATALOG_ID, bars, catalog_wasm, feed_wasm, net_catalog_wasm,
 };
 use crate::test_support::{empty_folder, host_with_sample};
-use crate::toast::{Toasts, Walk, toast_height};
-use crate::trust::{Shown, Trust};
-use crate::{bundled, charts, installed, workspace};
+use crate::toast::{Walk, toast_height};
+use crate::trust::Shown;
+use crate::{bundled, charts, workspace};
 use achart_desktop::ManagerRequest;
 use achart_host::settings_schema::ToSchema;
 
 /// The app on a new workspace in `folder`, as `main` starts it, with its host.
 fn app(folder: &Path) -> (AChart, Host) {
-    let mut host = host_with_sample(folder);
-    let preferences = Preferences::empty(folder.join("preferences.toml"));
-    let bars = bars();
-    let (_, windows, _) = crate::start(&mut host, &preferences, folder, &bars).unwrap();
-    let app = AChart {
-        bars,
-        windows,
-        appearance: Appearance::default(),
-        theme_files: ThemeFiles::beside(preferences.path(), Some(folder)),
-        system_mode: Mode::Dark,
-        theme: Theme::new(Mode::Dark),
-        theme_problems: Vec::new(),
-        saver: Some(Saver::unsaved(folder.to_path_buf())),
-        close_save_failed: false,
-        failures: Failures::default(),
-        trust: Trust::new(installed::folder_in(folder), bundled::table()),
-        keymap: Keymap::default(),
-        preferences,
-        picker: None,
-        regranted: Vec::new(),
-        notices: Notices::default(),
-        toasts: Toasts::default(),
-    };
-    (app, host)
+    AChart::new_for_test(folder)
 }
 
 /// The node of the sample source.
