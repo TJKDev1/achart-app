@@ -3,20 +3,21 @@ use std::path::{Path, PathBuf};
 
 use achart_desktop::{
     Choice, Host, InstallError, LogicalSize, ManagerRequest, ManagerStage, PermissionPrompt,
-    PluginFolder, RowState,
+    PluginFolder, RowState, TrustMark,
 };
-use achart_draw::Command;
-use achart_draw::input::{Input, Key, KeyEvent, KeyState, Modifiers, NamedKey};
+use achart_draw::input::{NamedKey, TextEvent};
 use achart_draw::theme::{Mode, Theme};
+use achart_draw::{Color, Command, Paint};
 use achart_host::manifest::Permission;
 
 use super::{Origin, Shown, Trust};
 use crate::bundled;
 use crate::installed::{self, approved};
 use crate::test_support::{
-    FEED_ID, PROVIDER_ID, empty_folder, feed_wasm, host_with_sample, provider_wasm, sample_wasm,
-    user_wasm,
+    FEED_ID, PROVIDER_ID, empty_folder, feed_wasm, host_with_sample, named_key_press,
+    provider_wasm, sample_wasm, user_wasm,
 };
+use crate::trust_mark;
 
 /// A host with the sample source, the trust screens for plugins installed in `folder`, and
 /// the feed's module written to a file there.
@@ -35,7 +36,7 @@ fn installs(folder: &Path) -> PluginFolder {
 fn prompt(trust: &mut Trust) -> &mut PermissionPrompt {
     match &mut trust.shown {
         Some(Shown::Install { prompt, .. } | Shown::Review { prompt, .. }) => prompt,
-        Some(Shown::Manager(_)) | None => panic!("no prompt is open"),
+        Some(Shown::Setup { .. } | Shown::Manager(_)) | None => panic!("no prompt is open"),
     }
 }
 
@@ -53,7 +54,7 @@ fn host_name() -> Permission {
 fn approving_an_install_installs_the_plugin_and_loads_it() {
     let folder = empty_folder("install");
     let (mut host, mut trust, file) = setup(&folder);
-    trust.start_install(&file).unwrap();
+    trust.start_install(&host, &file).unwrap();
     assert!(!trust.settle(&mut host), "the user hasn't decided yet");
     prompt(&mut trust).approve();
     assert!(trust.settle(&mut host), "decided");
@@ -74,7 +75,7 @@ fn approving_an_install_installs_the_plugin_and_loads_it() {
 fn refusing_an_install_installs_nothing() {
     let folder = empty_folder("refuse");
     let (mut host, mut trust, file) = setup(&folder);
-    trust.start_install(&file).unwrap();
+    trust.start_install(&host, &file).unwrap();
     prompt(&mut trust).refuse();
     assert!(trust.settle(&mut host), "decided");
     assert_eq!(stored(&folder), None, "not installed");
@@ -85,7 +86,7 @@ fn refusing_an_install_installs_nothing() {
 fn a_refused_permission_stays_refused_on_the_next_install() {
     let folder = empty_folder("remember");
     let (mut host, mut trust, file) = setup(&folder);
-    trust.start_install(&file).unwrap();
+    trust.start_install(&host, &file).unwrap();
     assert!(
         prompt(&mut trust).choose(0, Choice::Refuse),
         "the host refused"
@@ -100,7 +101,7 @@ fn a_refused_permission_stays_refused_on_the_next_install() {
         ]),
         "the host left out"
     );
-    trust.start_install(&file).unwrap();
+    trust.start_install(&host, &file).unwrap();
     assert_eq!(
         prompt(&mut trust).items()[0].choice,
         Choice::Refuse,
@@ -111,10 +112,10 @@ fn a_refused_permission_stays_refused_on_the_next_install() {
 #[test]
 fn a_bundled_plugin_cant_be_installed() {
     let folder = empty_folder("bundled-id");
-    let (_, mut trust, _) = setup(&folder);
+    let (host, mut trust, _) = setup(&folder);
     let file = folder.join("sample.wasm");
     fs::write(&file, sample_wasm()).unwrap();
-    let error = trust.start_install(&file).unwrap_err();
+    let error = trust.start_install(&host, &file).unwrap_err();
     assert!(error.contains("bundles"), "says why: {error}");
     assert!(!trust.is_open(), "no prompt");
 }
@@ -122,10 +123,10 @@ fn a_bundled_plugin_cant_be_installed() {
 #[test]
 fn a_file_that_isnt_a_plugin_cant_be_installed() {
     let folder = empty_folder("not-a-plugin");
-    let (_, mut trust, _) = setup(&folder);
+    let (host, mut trust, _) = setup(&folder);
     let file = folder.join("notes.wasm");
     fs::write(&file, b"not wasm").unwrap();
-    assert!(trust.start_install(&file).is_err(), "refused");
+    assert!(trust.start_install(&host, &file).is_err(), "refused");
     assert!(!trust.is_open(), "no prompt");
 }
 
@@ -133,11 +134,11 @@ fn a_file_that_isnt_a_plugin_cant_be_installed() {
 fn reviewing_in_the_manager_saves_the_new_answer_and_returns_to_it() {
     let folder = empty_folder("review");
     let (mut host, mut trust, file) = setup(&folder);
-    trust.start_install(&file).unwrap();
+    trust.start_install(&host, &file).unwrap();
     prompt(&mut trust).approve();
     trust.settle(&mut host);
 
-    trust.open_manager().unwrap();
+    trust.open_manager(&host).unwrap();
     let Some(Shown::Manager(manager)) = &trust.shown else {
         panic!("the manager is open");
     };
@@ -168,12 +169,12 @@ fn reviewing_in_the_manager_saves_the_new_answer_and_returns_to_it() {
 fn a_review_from_the_picker_closes_and_reports_a_change_of_grants() {
     let folder = empty_folder("review-picker");
     let (mut host, mut trust, file) = setup(&folder);
-    trust.start_install(&file).unwrap();
+    trust.start_install(&host, &file).unwrap();
     prompt(&mut trust).approve();
     trust.settle(&mut host);
     assert_eq!(trust.take_regranted(), None, "an install isn't a review");
 
-    trust.review(FEED_ID).unwrap();
+    trust.review(&host, FEED_ID).unwrap();
     assert!(matches!(
         trust.shown,
         Some(Shown::Review {
@@ -190,14 +191,14 @@ fn a_review_from_the_picker_closes_and_reports_a_change_of_grants() {
         "the same answer changes nothing"
     );
 
-    trust.review(FEED_ID).unwrap();
+    trust.review(&host, FEED_ID).unwrap();
     prompt(&mut trust).choose(0, Choice::Refuse);
     prompt(&mut trust).approve();
     trust.settle(&mut host);
     assert_eq!(trust.take_regranted().as_deref(), Some(FEED_ID));
     assert_eq!(trust.take_regranted(), None, "once");
 
-    trust.review(FEED_ID).unwrap();
+    trust.review(&host, FEED_ID).unwrap();
     prompt(&mut trust).choose(0, Choice::Allow);
     prompt(&mut trust).refuse();
     trust.settle(&mut host);
@@ -208,10 +209,10 @@ fn a_review_from_the_picker_closes_and_reports_a_change_of_grants() {
 #[test]
 fn the_picker_cant_review_a_bundled_or_missing_plugin() {
     let folder = empty_folder("review-picker-none");
-    let (_, mut trust, _) = setup(&folder);
-    let bundled = trust.review(bundled::SAMPLE_SOURCE).unwrap_err();
+    let (host, mut trust, _) = setup(&folder);
+    let bundled = trust.review(&host, bundled::SAMPLE_SOURCE).unwrap_err();
     assert!(bundled.contains("bundles"), "{bundled}");
-    let missing = trust.review(FEED_ID).unwrap_err();
+    let missing = trust.review(&host, FEED_ID).unwrap_err();
     assert!(missing.contains("isn't installed"), "{missing}");
     assert!(!trust.is_open());
 }
@@ -220,10 +221,10 @@ fn the_picker_cant_review_a_bundled_or_missing_plugin() {
 fn removing_in_the_manager_deletes_the_install() {
     let folder = empty_folder("remove");
     let (mut host, mut trust, file) = setup(&folder);
-    trust.start_install(&file).unwrap();
+    trust.start_install(&host, &file).unwrap();
     prompt(&mut trust).approve();
     trust.settle(&mut host);
-    trust.open_manager().unwrap();
+    trust.open_manager(&host).unwrap();
     trust.request(&host, ManagerRequest::Remove(FEED_ID.into()));
     assert!(
         matches!(
@@ -256,11 +257,11 @@ fn removing_a_plugin_others_need_asks_first_then_removes_it_anyway() {
     ] {
         let file = folder.join(name);
         fs::write(&file, wasm).unwrap();
-        trust.start_install(&file).unwrap();
+        trust.start_install(&host, &file).unwrap();
         prompt(&mut trust).approve();
         trust.settle(&mut host);
     }
-    trust.open_manager().unwrap();
+    trust.open_manager(&host).unwrap();
     trust.request(&host, ManagerRequest::Remove(PROVIDER_ID.into()));
     let Some(Shown::Manager(manager)) = &trust.shown else {
         panic!("the manager stays open");
@@ -288,11 +289,11 @@ fn removing_a_plugin_others_need_asks_first_then_removes_it_anyway() {
 fn the_manager_lists_a_plugin_nobody_decided_on_for_review() {
     let folder = empty_folder("needs-review");
     let (mut host, mut trust, file) = setup(&folder);
-    trust.start_install(&file).unwrap();
+    trust.start_install(&host, &file).unwrap();
     prompt(&mut trust).approve();
     trust.settle(&mut host);
     fs::remove_file(installs(&folder).folder().join(FEED_ID).join("grants")).unwrap();
-    trust.open_manager().unwrap();
+    trust.open_manager(&host).unwrap();
     let Some(Shown::Manager(manager)) = &trust.shown else {
         panic!("the manager is open");
     };
@@ -323,12 +324,7 @@ fn trust_screens_draw_and_handle_input_while_open() {
     let (mut host, mut trust, file) = setup(&folder);
     let theme = Theme::new(Mode::Dark);
     let size = LogicalSize::new(800, 600);
-    let escape = Input::Key(KeyEvent {
-        key: Key::Named(NamedKey::Escape),
-        unmodified: Key::Named(NamedKey::Escape),
-        state: KeyState::Pressed,
-        modifiers: Modifiers::NONE,
-    });
+    let escape = named_key_press(NamedKey::Escape);
     assert!(
         trust.draw(&theme, size, host.measurer()).is_empty(),
         "nothing draws while closed"
@@ -338,7 +334,7 @@ fn trust_screens_draw_and_handle_input_while_open() {
         "closed screen takes no input"
     );
 
-    trust.start_install(&file).unwrap();
+    trust.start_install(&host, &file).unwrap();
     let drawn = trust.draw(&theme, size, host.measurer());
     assert!(has_text(&drawn, FEED_ID), "the prompt draws the plugin id");
     assert!(
@@ -347,7 +343,7 @@ fn trust_screens_draw_and_handle_input_while_open() {
     );
     assert!(!trust.is_open(), "Escape refused and closed the prompt");
 
-    trust.open_manager().unwrap();
+    trust.open_manager(&host).unwrap();
     let drawn = trust.draw(&theme, size, host.measurer());
     assert!(has_text(&drawn, ""), "the manager draws text");
     assert!(
@@ -355,4 +351,106 @@ fn trust_screens_draw_and_handle_input_while_open() {
         "Escape does nothing on the manager's list"
     );
     assert!(trust.is_open(), "the manager stays open");
+}
+
+#[test]
+fn trust_mark_is_passed_to_install_review_and_manager_screens() {
+    let folder = empty_folder("trust-mark-screens");
+    let (mut host, mut trust, file) = setup(&folder);
+    let mark = TrustMark::new("◆", Color::rgb(11, 114, 133)).unwrap();
+    host.set_trust_mark(Some(mark.clone()));
+    let theme = Theme::new(Mode::Dark);
+    let size = LogicalSize::new(800, 600);
+    let draws_mark = |cmds: &[Command]| {
+        has_text(cmds, mark.symbol())
+            && cmds.iter().any(|cmd| {
+                matches!(cmd, Command::FillRects { color, .. } if *color == Paint::Color(mark.color()))
+            })
+    };
+
+    trust.start_install(&host, &file).unwrap();
+    assert!(
+        draws_mark(&trust.draw(&theme, size, host.measurer())),
+        "install prompt draws the trust mark"
+    );
+    prompt(&mut trust).approve();
+    assert!(trust.settle(&mut host), "approved install settles");
+
+    trust.open_manager(&host).unwrap();
+    assert!(
+        draws_mark(&trust.draw(&theme, size, host.measurer())),
+        "plugin manager draws the trust mark"
+    );
+
+    trust.review(&host, FEED_ID).unwrap();
+    assert!(
+        draws_mark(&trust.draw(&theme, size, host.measurer())),
+        "review prompt draws the trust mark"
+    );
+}
+
+#[test]
+fn failed_trust_mark_save_keeps_setup_open_with_error_and_defers_install() {
+    let folder = empty_folder("trust-mark-save-fail");
+    let (mut host, mut trust, file) = setup(&folder);
+    let theme = Theme::new(Mode::Dark);
+    let size = LogicalSize::new(900, 700);
+    let bad_path = folder.join("blocked");
+    fs::create_dir(&bad_path).unwrap();
+
+    trust.open_setup(bad_path, Some(file));
+    assert!(
+        trust.input(&mut host, &named_key_press(NamedKey::Enter), &theme, size),
+        "failed save redraws with an error"
+    );
+    assert!(
+        matches!(trust.shown, Some(Shown::Setup { .. })),
+        "setup stays open instead of advancing to install"
+    );
+    assert!(
+        host.trust_mark().is_none(),
+        "unsaved mark is not given to the host"
+    );
+    let drawn = trust.draw(&theme, size, host.measurer());
+    assert!(
+        has_text(&drawn, "Couldn't save"),
+        "short error label appears on the setup screen"
+    );
+}
+
+#[test]
+fn confirming_setup_saves_mark_updates_host_and_opens_deferred_install() {
+    let folder = empty_folder("trust-mark-first-start");
+    let (mut host, mut trust, file) = setup(&folder);
+    let theme = Theme::new(Mode::Dark);
+    let size = LogicalSize::new(900, 700);
+    let mark_path = trust_mark::path_in(&folder);
+
+    trust.open_setup(mark_path.clone(), Some(file));
+    let drawn = trust.draw(&theme, size, host.measurer());
+    assert!(
+        has_text(&drawn, "Choose trust mark"),
+        "setup draws its heading"
+    );
+    assert!(
+        !trust.text(&mut host, &TextEvent::Commit(String::new()), &theme),
+        "empty IME commit with no focused field changes nothing"
+    );
+    assert!(
+        trust.input(&mut host, &named_key_press(NamedKey::Enter), &theme, size),
+        "Enter confirms setup and redraws"
+    );
+    let saved = trust_mark::load(&mark_path)
+        .unwrap()
+        .expect("trust-mark.toml written on confirm");
+    assert_eq!(host.trust_mark(), Some(&saved), "host receives saved mark");
+    assert!(
+        matches!(trust.shown, Some(Shown::Install { .. })),
+        "deferred --install opens right after setup confirms"
+    );
+    let install_draw = trust.draw(&theme, size, host.measurer());
+    assert!(
+        has_text(&install_draw, saved.symbol()),
+        "install prompt draws the newly saved trust mark"
+    );
 }

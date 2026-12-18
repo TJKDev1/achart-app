@@ -458,6 +458,62 @@ fn take_text(rest: &mut &[u8]) -> String {
     String::from_utf8(text.to_vec()).unwrap()
 }
 
+/// A pressed key event for a named key with no modifiers.
+pub(crate) fn named_key_press(key: achart_draw::input::NamedKey) -> achart_draw::input::Input {
+    achart_draw::input::Input::Key(achart_draw::input::KeyEvent {
+        key: achart_draw::input::Key::Named(key),
+        unmodified: achart_draw::input::Key::Named(key),
+        state: achart_draw::input::KeyState::Pressed,
+        modifiers: achart_draw::input::Modifiers::NONE,
+    })
+}
+
+/// Window-pixel origin of the first text command in `commands` matching `target` (walking clips).
+pub(crate) fn find_text_origin(
+    commands: &[achart_draw::Command],
+    target: &str,
+) -> Option<achart_draw::Point> {
+    fn walk(
+        commands: &[achart_draw::Command],
+        offset: achart_draw::Point,
+        target: &str,
+    ) -> Option<achart_draw::Point> {
+        for command in commands {
+            match command {
+                achart_draw::Command::Text {
+                    origin, content, ..
+                } if content == target => {
+                    return Some(achart_draw::Point::new(
+                        origin.x + offset.x,
+                        origin.y + offset.y,
+                    ));
+                }
+                achart_draw::Command::Clip {
+                    offset: clip,
+                    commands,
+                    ..
+                } => {
+                    if let Some(found) = walk(
+                        commands,
+                        achart_draw::Point::new(offset.x + clip.x, offset.y + clip.y),
+                        target,
+                    ) {
+                        return Some(found);
+                    }
+                }
+                achart_draw::Command::Text { .. }
+                | achart_draw::Command::FillRects { .. }
+                | achart_draw::Command::FillTriangles { .. }
+                | achart_draw::Command::Segments { .. }
+                | achart_draw::Command::Polyline { .. }
+                | achart_draw::Command::StrokeRects { .. } => {}
+            }
+        }
+        None
+    }
+    walk(commands, achart_draw::Point::new(0.0, 0.0), target)
+}
+
 /// The catalog test plugin's store with `updates` already at `count`, as a run keeps it.
 pub(crate) fn catalog_store(count: &str) -> Vec<u8> {
     let mut bytes = b"ACHS\x01".to_vec();

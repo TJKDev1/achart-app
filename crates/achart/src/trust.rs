@@ -1,27 +1,28 @@
-//! The engine's trust screens in the app: the permission prompt for a plugin the user installs
-//! or reviews, from the plugin manager or the source picker, and the plugin manager (engine
-//! ADR 0059).
+//! The app's trust screens: the permission prompt for installing or reviewing a plugin, the
+//! plugin manager (engine ADR 0059) and first-start trust mark setup (VISION §3, #31).
 //!
-//! A screen covers every window and takes their input while it's open, so nothing around it
-//! can be clicked. The engine lays the screens out with the theme's tokens; the app only acts
-//! on what the user decides.
+//! The engine draws the prompt and manager using the theme's tokens and the user's trust mark
+//! from [`Host::trust_mark`]; the app draws setup itself. A screen covers every window and takes
+//! their input while it's open, so nothing around it can be clicked.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use achart_desktop::{
-    Decision, Host, InstallError, InstalledPlugin, LogicalSize, ManagerRequest, PermissionPrompt,
-    PluginFile, PluginFolder, PluginManager,
+    Cursor, Decision, Host, InstallError, InstalledPlugin, LogicalSize, ManagerRequest,
+    PermissionPrompt, PluginFile, PluginFolder, PluginManager, TextArea,
 };
 use achart_draw::Command;
-use achart_draw::input::Input;
+use achart_draw::input::{Input, TextEvent};
 use achart_draw::text::Measure;
 use achart_draw::theme::Theme;
 
 use crate::bundled::Bundled;
 use crate::installed::is_bundled;
 use crate::report;
+use crate::trust_mark;
+use crate::trust_mark::setup::{SetupOutcome, TrustMarkSetup};
 
-/// The trust screen that's open, if any, and the folder the plugins are installed in.
+/// The open trust screen, if any, and the folder where user plugins are installed.
 #[derive(Debug)]
 pub(crate) struct Trust {
     installs: PluginFolder,
@@ -41,6 +42,14 @@ pub(crate) struct Trust {
 /// A trust screen.
 #[derive(Debug)]
 pub(crate) enum Shown {
+    /// First-start setup screen where the user chooses and confirms their trust mark (#31).
+    Setup {
+        screen: Box<TrustMarkSetup>,
+        /// Where confirmation writes `trust-mark.toml`.
+        mark_path: PathBuf,
+        /// A `--install <plugin.wasm>` path deferred until setup confirms.
+        pending_install: Option<PathBuf>,
+    },
     /// The permission prompt for installing `file`.
     Install {
         file: PluginFile,
@@ -77,18 +86,28 @@ impl Trust {
         }
     }
 
+    /// Opens first-start trust mark setup, saving to `mark_path` on confirmation and then opening
+    /// `pending_install` if `--install` was passed.
+    pub(crate) fn open_setup(&mut self, mark_path: PathBuf, pending_install: Option<PathBuf>) {
+        self.shown = Some(Shown::Setup {
+            screen: Box::new(TrustMarkSetup::new()),
+            mark_path,
+            pending_install,
+        });
+    }
+
     /// Whether a screen is open.
     pub(crate) fn is_open(&self) -> bool {
         self.shown.is_some()
     }
 
     /// Opens the permission prompt for installing the plugin at `path`, starting from what the
-    /// user approved for an installed plugin with its id.
+    /// user approved for an installed plugin with its id and showing `host`'s trust mark.
     ///
     /// # Errors
     ///
     /// Why the file can't be installed: it doesn't read, or the app bundles a plugin with its id.
-    pub(crate) fn start_install(&mut self, path: &Path) -> Result<(), String> {
+    pub(crate) fn start_install(&mut self, host: &Host, path: &Path) -> Result<(), String> {
         let cant =
             |error: &dyn std::fmt::Display| format!("can't install {}: {error}", path.display());
         let file = PluginFile::read(path).map_err(|error| cant(&error))?;
@@ -104,19 +123,21 @@ impl Trust {
             .map_err(|error| cant(&error))?;
         // A damaged grants file starts the prompt afresh, and the install writes over it.
         let previous = self.installs.approval(id).ok().flatten();
-        let prompt = PermissionPrompt::install(&file, replaces, previous.as_ref());
+        let prompt = PermissionPrompt::install(&file, replaces, previous.as_ref())
+            .with_trust_mark(host.trust_mark().cloned());
         self.shown = Some(Shown::Install { file, prompt });
         Ok(())
     }
 
-    /// Opens the plugin manager, listing the installed plugins.
+    /// Opens the plugin manager, listing the installed plugins with `host`'s trust mark.
     ///
     /// # Errors
     ///
     /// If the folder of installed plugins can't be listed.
-    pub(crate) fn open_manager(&mut self) -> Result<(), InstallError> {
+    pub(crate) fn open_manager(&mut self, host: &Host) -> Result<(), InstallError> {
         let listed = self.installs.list()?;
-        self.shown = Some(Shown::Manager(PluginManager::new(&listed)));
+        let manager = PluginManager::new(&listed).with_trust_mark(host.trust_mark().cloned());
+        self.shown = Some(Shown::Manager(manager));
         Ok(())
     }
 
@@ -127,13 +148,13 @@ impl Trust {
     ///
     /// Why it can't be reviewed: the app bundles it, so its grants come from the bundled table,
     /// it isn't installed, or its folder doesn't read.
-    pub(crate) fn review(&mut self, id: &str) -> Result<(), String> {
+    pub(crate) fn review(&mut self, host: &Host, id: &str) -> Result<(), String> {
         if is_bundled(id, &self.bundled) {
             return Err(format!("can't review {id}: the app bundles it"));
         }
         match self.installs.plugin(id) {
             Ok(Some(plugin)) => {
-                self.open_review(plugin, Origin::Picker);
+                self.open_review(host, plugin, Origin::Picker);
                 Ok(())
             }
             Ok(None) => Err(format!("can't review {id}: it isn't installed")),
@@ -141,8 +162,8 @@ impl Trust {
         }
     }
 
-    fn open_review(&mut self, plugin: InstalledPlugin, from: Origin) {
-        let prompt = PermissionPrompt::review(&plugin);
+    fn open_review(&mut self, host: &Host, plugin: InstalledPlugin, from: Origin) {
+        let prompt = PermissionPrompt::review(&plugin).with_trust_mark(host.trust_mark().cloned());
         self.shown = Some(Shown::Review {
             file: plugin.file,
             prompt,
@@ -161,6 +182,10 @@ impl Trust {
     ) -> bool {
         match &mut self.shown {
             None => false,
+            Some(Shown::Setup { screen, .. }) => {
+                let outcome = screen.input(input, theme, size, host.measurer());
+                self.finish_setup(host, outcome)
+            }
             Some(Shown::Install { prompt, .. } | Shown::Review { prompt, .. }) => {
                 let changed = prompt.input(input, theme, size, host.measurer());
                 self.settle(host) || changed
@@ -178,15 +203,79 @@ impl Trust {
         }
     }
 
+    /// Routes IME text to the setup screen; the other screens take none.
+    pub(crate) fn text(&mut self, host: &mut Host, event: &TextEvent, theme: &Theme) -> bool {
+        let Some(Shown::Setup { screen, .. }) = &mut self.shown else {
+            return false;
+        };
+        let outcome = screen.text(event, theme, host.measurer());
+        self.finish_setup(host, outcome)
+    }
+
+    /// Current pointer cursor over the open trust screen.
+    #[must_use]
+    pub(crate) const fn cursor(&self) -> Cursor {
+        match &self.shown {
+            Some(Shown::Setup { screen, .. }) => screen.cursor(),
+            Some(Shown::Install { .. } | Shown::Review { .. } | Shown::Manager(_)) | None => {
+                Cursor::Arrow
+            }
+        }
+    }
+
+    /// Focused text field and caret in window pixels when trust mark setup holds IME focus.
+    #[must_use]
+    pub(crate) fn text_area(&self) -> Option<TextArea> {
+        match &self.shown {
+            Some(Shown::Setup { screen, .. }) => screen.text_area(),
+            Some(Shown::Install { .. } | Shown::Review { .. } | Shown::Manager(_)) | None => None,
+        }
+    }
+
+    /// Saves a confirmed trust mark to disk, hands it to `host`, opens any deferred `--install`
+    /// prompt and returns whether the window should redraw. Keeps setup open with an error if the
+    /// save fails.
+    fn finish_setup(&mut self, host: &mut Host, outcome: SetupOutcome) -> bool {
+        let Some(mark) = outcome.saved else {
+            return outcome.redraw;
+        };
+        let Some(Shown::Setup {
+            screen,
+            mark_path,
+            pending_install,
+        }) = &mut self.shown
+        else {
+            return outcome.redraw;
+        };
+        if let Err(error) = trust_mark::save(mark_path, &mark) {
+            report(&format!(
+                "couldn't save trust mark in {}: {error}",
+                mark_path.display()
+            ));
+            screen.set_save_failed();
+            return true;
+        }
+        let deferred = pending_install.take();
+        host.set_trust_mark(Some(mark));
+        self.shown = None;
+        if let Some(install) = deferred
+            && let Err(error) = self.start_install(host, &install)
+        {
+            report(&error);
+        }
+        true
+    }
+
     /// The open screen's draw list, over a window of `size`.
     pub(crate) fn draw(
-        &self,
+        &mut self,
         theme: &Theme,
         size: LogicalSize<u32>,
         measure: &dyn Measure,
     ) -> Vec<Command> {
-        match &self.shown {
+        match &mut self.shown {
             None => Vec::new(),
+            Some(Shown::Setup { screen, .. }) => screen.draw(theme, size, measure),
             Some(Shown::Install { prompt, .. } | Shown::Review { prompt, .. }) => {
                 prompt.draw(theme, size, measure).commands
             }
@@ -205,7 +294,7 @@ impl Trust {
             Some(Shown::Install { prompt, .. } | Shown::Review { prompt, .. }) => {
                 prompt.decision().cloned()
             }
-            Some(Shown::Manager(_)) | None => None,
+            Some(Shown::Setup { .. } | Shown::Manager(_)) | None => None,
         };
         let Some(decision) = decided else {
             return false;
@@ -217,10 +306,10 @@ impl Trust {
                     self.regranted = Some(file.manifest().id.clone());
                 }
                 if from == Origin::Manager {
-                    self.reopen_manager();
+                    self.reopen_manager(host);
                 }
             }
-            Some(Shown::Manager(_)) | None => {}
+            Some(Shown::Setup { .. } | Shown::Manager(_)) | None => {}
         }
         true
     }
@@ -302,12 +391,12 @@ impl Trust {
         match request {
             ManagerRequest::Close => self.shown = None,
             ManagerRequest::Review(id) => match self.installs.plugin(&id) {
-                Ok(Some(plugin)) => self.open_review(plugin, Origin::Manager),
-                Ok(None) => self.reopen_manager(),
+                Ok(Some(plugin)) => self.open_review(host, plugin, Origin::Manager),
+                Ok(None) => self.reopen_manager(host),
                 Err(error) => report(&format!("can't review {id}: {error}")),
             },
             ManagerRequest::Remove(id) => match self.installs.remove(&id, host.bus()) {
-                Ok(_rerouted) => self.removed(&id),
+                Ok(_rerouted) => self.removed(host, &id),
                 Err(InstallError::Needed(dependents)) => {
                     if let Some(Shown::Manager(manager)) = &mut self.shown {
                         manager.confirm_removal(&id, &dependents);
@@ -316,21 +405,21 @@ impl Trust {
                 Err(error) => report(&format!("couldn't remove {id}: {error}")),
             },
             ManagerRequest::RemoveAnyway(id) => match self.installs.remove_anyway(&id) {
-                Ok(()) => self.removed(&id),
+                Ok(()) => self.removed(host, &id),
                 Err(error) => report(&format!("couldn't remove {id}: {error}")),
             },
         }
     }
 
-    fn removed(&mut self, id: &str) {
+    fn removed(&mut self, host: &Host, id: &str) {
         // The host can't unload a plugin, so it runs until the app quits.
         report(&format!("removed {id}; it stops at the next start"));
         self.removed = Some(id.to_owned());
-        self.reopen_manager();
+        self.reopen_manager(host);
     }
 
-    fn reopen_manager(&mut self) {
-        if let Err(error) = self.open_manager() {
+    fn reopen_manager(&mut self, host: &Host) {
+        if let Err(error) = self.open_manager(host) {
             report(&format!("can't list the installed plugins: {error}"));
             self.shown = None;
         }

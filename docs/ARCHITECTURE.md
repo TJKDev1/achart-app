@@ -38,7 +38,7 @@ The app uses only the engine's public API, through these crates:
 | `achart-draw` | Draw commands, theme tokens and input events |
 | `achart-view` | The chart layout a window shows and saves (engine ADR 0058) |
 | `achart-sdk` | Used by plugins only, to export a node, series or shell to the host |
-| `achart-ui` | Used by `shell.default` and the host's settings screen for widgets built on theme tokens |
+| `achart-ui` | Used by `shell.default` and host screens (settings and trust-mark setup) for widgets built on theme tokens |
 | `achart-market-series` | Used by `chart.candles` only, for the engine's candles |
 | `achart-host-wasmtime` | Used by tests only, to build a plugin for wasm32 and run it |
 | `achart-series` | Used by tests only, to build the problem of a series whose outputs don't fit |
@@ -63,10 +63,12 @@ copy engine code or reach into its private modules.
 5. Open the windows the workspace saved, or one window with a new chart if it saved none. Each
    chart draws candles of the source an entry opened on it (§12), or of the sample source
    (§11). What steps 4 and 5 add goes in one repair, outside the undo history (§7).
-6. Set the host-reserved chords (`primary+s` to save, `primary+,` to open settings, and the
+6. Load `trust-mark.toml` from the data folder into `Host::set_trust_mark`, or open first-start
+   trust mark setup if missing or unreadable (§6).
+7. Set the host-reserved chords (`primary+s` to save, `primary+,` to open settings, and the
    engine's default Shells chord for the plain-window escape hatch), build the keymap and start the
    shell chosen in `preferences.toml`.
-7. Hand the host and the app to `run_windows`, which steps the graph every 250 ms and draws.
+8. Hand the host and the app to `run_windows`, which steps the graph every 250 ms and draws.
    Every window has the brand mark as its icon (§13).
 
 The shell setting defaults to `shell.default` (Workstation) and accepts `""` for plain-window
@@ -106,6 +108,7 @@ Inside it:
 ```
 <data folder>
 ├── preferences.toml          the app's settings and each plugin's
+├── trust-mark.toml           the user's trust mark, outside every plugin and workspace (§6)
 ├── catalogs/<id>/            what each source's catalog stored, outside every workspace
 ├── plugins
 │   └── <id>
@@ -188,8 +191,16 @@ the prompt or removes the plugin. The host can't unload a plugin or change a loa
 so a removal, a review or an upgrade of a running plugin takes effect at the next start, and the app
 says so.
 
-The trust mark the user picks at setup (VISION §3) isn't drawn yet: the engine's screens have no
-place for it (#31).
+**The trust mark (#31).** On first start, before any plugin install prompt or normal window
+interaction, the app shows a host-drawn trust mark setup screen (`trust_mark/setup.rs`) built on
+`achart-ui` and theme tokens. The user picks a symbol (validated by the engine's `TrustMark::new`)
+and an opaque `#RRGGBB` colour, sees the badge as every trust screen will draw it, and confirms
+with Save trust mark. Confirmation saves `trust-mark.toml` in the data folder beside
+`preferences.toml` (`trust_mark.rs`) via an atomic rename, calls `Host::set_trust_mark`, and
+passes the mark to every `PermissionPrompt` (install and review) and `PluginManager` so a plugin
+that draws a lookalike screen can't show it (VISION §3, engine ADR 0064). If `trust-mark.toml` is
+missing or unreadable on startup, setup opens again, replacing the file when confirmed, and any
+`--install` argument runs once setup finishes.
 
 ## 7. Opening the workspace
 

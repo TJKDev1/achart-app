@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use achart_chart::ChartView;
 use achart_core::{ChartId, ChartState, Settings, Timestamp, WindowId};
-use achart_desktop::{Host, NewChart, Preferences, SavedWindow, WindowKey, Windows};
+use achart_desktop::{Host, NewChart, Preferences, SavedWindow, TrustMark, WindowKey, Windows};
 use achart_draw::Color;
 use achart_draw::theme::ColorToken;
 use achart_host::catalog::{Entry, EntryKind};
@@ -19,9 +19,11 @@ use crate::bundled::{self, CANDLES, SAMPLE_SOURCE, SHELL_DEFAULT};
 use crate::charts::{self, Picked};
 use crate::installed;
 use crate::test_support::{
-    CATALOG_ID, bars, candles_wasm, empty_folder, empty_host, host_for, host_with_catalog,
-    host_with_sample, redo, run_catalog, sample_wasm, shell_wasm, store_at, undo,
+    CATALOG_ID, bars, candles_wasm, catalog_wasm, empty_folder, empty_host, host_for,
+    host_with_catalog, host_with_sample, redo, run_catalog, sample_wasm, shell_wasm, store_at,
+    undo,
 };
+use crate::trust_mark;
 use crate::workspace::{self, Started};
 
 #[test]
@@ -450,26 +452,48 @@ fn open_theme_maps_legacy_default_preference_to_bundled_achart() {
 }
 
 #[test]
-fn open_trust_starts_install_when_given_a_module_and_stays_closed_otherwise() {
-    let folder = empty_folder("open-trust");
+fn open_trust_runs_setup_when_trust_mark_is_missing_or_corrupt() {
+    let folder = empty_folder("open-trust-setup");
     let installs = installed::folder_in(&folder);
-    let closed = open_trust(installs.clone(), bundled::table(), None);
-    assert!(!closed.is_open(), "no --install argument");
+    let mut host = empty_host(&folder);
 
-    let missing = open_trust(
-        installs.clone(),
-        bundled::table(),
-        Some(&folder.join("missing.wasm")),
-    );
+    let missing = open_trust(&mut host, &folder, installs.clone(), bundled::table(), None);
+    assert!(missing.is_open(), "missing trust-mark.toml opens setup");
+    assert!(host.trust_mark().is_none(), "host has no mark yet");
+
+    std::fs::write(trust_mark::path_in(&folder), "not valid toml").unwrap();
+    let corrupt = open_trust(&mut host, &folder, installs, bundled::table(), None);
+    assert!(corrupt.is_open(), "unreadable trust-mark.toml opens setup");
+    assert!(host.trust_mark().is_none(), "corrupt mark isn't loaded");
+}
+
+#[test]
+fn open_trust_loads_saved_mark_and_handles_install_argument() {
+    let folder = empty_folder("open-trust-saved");
+    let installs = installed::folder_in(&folder);
+    let mut host = empty_host(&folder);
+    let mark = TrustMark::new("◆", Color::rgb(11, 114, 133)).unwrap();
+    trust_mark::save(&trust_mark::path_in(&folder), &mark).unwrap();
+
+    let open = |host: &mut Host, install: Option<&Path>| {
+        open_trust(host, &folder, installs.clone(), bundled::table(), install)
+    };
     assert!(
-        !missing.is_open(),
+        !open(&mut host, None).is_open(),
+        "no --install argument stays closed"
+    );
+    assert_eq!(host.trust_mark(), Some(&mark), "host receives saved mark");
+    assert!(
+        !open(&mut host, Some(&folder.join("missing.wasm"))).is_open(),
         "unreadable module reports and stays closed"
     );
 
     let plugin = folder.join("catalog.wasm");
-    std::fs::write(&plugin, crate::test_support::catalog_wasm()).unwrap();
-    let prompt = open_trust(installs, bundled::table(), Some(&plugin));
-    assert!(prompt.is_open(), "valid module opens the permission prompt");
+    std::fs::write(&plugin, catalog_wasm()).unwrap();
+    assert!(
+        open(&mut host, Some(&plugin)).is_open(),
+        "valid module opens the permission prompt"
+    );
 }
 
 #[test]
@@ -546,8 +570,7 @@ fn the_apps_host_keeps_a_plugins_store_in_the_folder_it_is_given() {
     let stores = data.join("stores");
     let mut host = new_host(&data, &stores).unwrap();
     let storage = [achart_host::manifest::Permission::Storage];
-    host.load_plugin(&crate::test_support::catalog_wasm(), &storage)
-        .unwrap();
+    host.load_plugin(&catalog_wasm(), &storage).unwrap();
     run_catalog(&mut host);
     let store = store_at(&stores.join(CATALOG_ID).join("store"));
     assert_eq!(

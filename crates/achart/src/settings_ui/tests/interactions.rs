@@ -493,7 +493,7 @@ fn node_settings_open_closes_picker_routes_text_and_respects_trust_precedence() 
     );
 
     // Trust screens always sit above Settings (docs/SETTINGS.md §1).
-    fx.app.trust.open_manager().unwrap();
+    fx.app.trust.open_manager(&fx.host).unwrap();
     assert!(
         !fx.app
             .text(&mut fx.host, fx.window, TextEvent::Commit("x".into()))
