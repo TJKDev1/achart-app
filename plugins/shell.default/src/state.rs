@@ -1,0 +1,237 @@
+//! Persisted layout state for `shell.default`, saved inside the workspace (`Save` / `Start`).
+//!
+//! Format version 1 (little-endian):
+//! - 4 bytes magic `b"ACSD"`
+//! - 1 byte version (`1`)
+//! - 1 byte flags (`bit 0`: show toolbar rail, `bit 1`: show panel dock)
+//! - 4 bytes `u32` count of per-window isolated-chart tabs, followed by `(window_id: u64, chart_id: u64)`
+//! - 4 bytes `u32` count of per-window active panel tabs, followed by `(window_id: u64, node: u64)`
+
+use core::fmt;
+use std::collections::{BTreeMap, BTreeSet};
+
+use achart_sdk::core::{ChartId, WindowId};
+use achart_sdk::shell::{WindowChart, WindowPanel, WindowView};
+
+const MAGIC: &[u8; 4] = b"ACSD";
+const VERSION: u8 = 1;
+const FLAG_TOOLBAR: u8 = 0b01;
+const FLAG_PANELS: u8 = 0b10;
+const VALID_FLAGS: u8 = 0b11;
+
+/// Fixed header size: 4-byte magic, 1-byte version, 1-byte flags and two `u32` table counts.
+const HEADER_BYTES: usize = 14;
+/// Encoded size of one `(u64, u64)` table entry.
+const PAIR_BYTES: usize = 16;
+
+/// Why saved `shell.default` bytes could not be decoded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum StateError {
+    UnknownHeader,
+    UnsupportedVersion(u8),
+    UnknownFlags(u8),
+    CountOverflow,
+    Truncated,
+    TrailingBytes(usize),
+}
+
+impl fmt::Display for StateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownHeader => f.write_str("saved shell state has an unknown header"),
+            Self::UnsupportedVersion(version) => {
+                write!(
+                    f,
+                    "saved shell state has version {version}, expected {VERSION}"
+                )
+            }
+            Self::UnknownFlags(flags) => {
+                write!(f, "saved shell state has unknown flags 0x{flags:02x}")
+            }
+            Self::CountOverflow => f.write_str("saved shell state count overflow"),
+            Self::Truncated => f.write_str("saved shell state ended early"),
+            Self::TrailingBytes(count) => {
+                write!(f, "saved shell state has {count} trailing bytes")
+            }
+        }
+    }
+}
+
+/// Layout choices persisted in the workspace for `shell.default`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LayoutState {
+    /// Whether the left toolbar rail is shown when the window is wide enough.
+    pub(crate) show_toolbar: bool,
+    /// Whether the right panel dock is shown when a window holds panels.
+    pub(crate) show_panels: bool,
+    /// The chart isolated in each window when a single-chart tab is picked instead of `All`.
+    pub(crate) isolated: BTreeMap<WindowId, ChartId>,
+    /// The selected panel node in each window's right dock when multiple panels are open.
+    pub(crate) active_panel: BTreeMap<WindowId, u64>,
+}
+
+impl Default for LayoutState {
+    fn default() -> Self {
+        Self {
+            show_toolbar: true,
+            show_panels: true,
+            isolated: BTreeMap::new(),
+            active_panel: BTreeMap::new(),
+        }
+    }
+}
+
+impl LayoutState {
+    /// The chart isolated in `view`, if one is selected and still present in `view.charts`.
+    pub(crate) fn isolated_in<'a>(&self, view: &'a WindowView) -> Option<&'a WindowChart> {
+        let id = self.isolated.get(&view.window).copied()?;
+        view.charts.iter().find(|chart| chart.id == id)
+    }
+
+    /// The active chart of `view`: the isolated chart when valid, else the first chart.
+    pub(crate) fn active_chart<'a>(&self, view: &'a WindowView) -> Option<&'a WindowChart> {
+        self.isolated_in(view).or_else(|| view.charts.first())
+    }
+
+    /// The active panel docked in `view`, or `None` if the window has no panels.
+    pub(crate) fn active_panel_in<'a>(&self, view: &'a WindowView) -> Option<&'a WindowPanel> {
+        if let Some(&saved) = self.active_panel.get(&view.window)
+            && let Some(panel) = view.panels.iter().find(|panel| panel.node == saved)
+        {
+            return Some(panel);
+        }
+        view.panels.first()
+    }
+
+    /// Encodes the state for `Save`, keeping only windows in `live_windows` once at least one
+    /// window has been viewed so closed windows drop out over time.
+    pub(crate) fn encode(&self, live_windows: Option<&BTreeSet<WindowId>>) -> Vec<u8> {
+        let keep = |window: &WindowId| live_windows.is_none_or(|live| live.contains(window));
+        let isolated: Vec<(u64, u64)> = self
+            .isolated
+            .iter()
+            .filter(|(window, _)| keep(window))
+            .map(|(window, chart)| (window.0, chart.0))
+            .collect();
+        let active_panel: Vec<(u64, u64)> = self
+            .active_panel
+            .iter()
+            .filter(|(window, _)| keep(window))
+            .map(|(window, &node)| (window.0, node))
+            .collect();
+        let flags = match (self.show_toolbar, self.show_panels) {
+            (false, false) => 0,
+            (true, false) => FLAG_TOOLBAR,
+            (false, true) => FLAG_PANELS,
+            (true, true) => VALID_FLAGS,
+        };
+        let mut out =
+            Vec::with_capacity(HEADER_BYTES + PAIR_BYTES * (isolated.len() + active_panel.len()));
+        out.extend_from_slice(MAGIC);
+        out.push(VERSION);
+        out.push(flags);
+        write_pairs(&mut out, &isolated);
+        write_pairs(&mut out, &active_panel);
+        out
+    }
+
+    /// Decodes a saved state from `Start`, rejecting unknown versions, flags or trailing bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`StateError`] describing why `bytes` aren't a valid version 1 layout state.
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, StateError> {
+        let mut reader = ByteReader::new(bytes);
+        if &reader.array::<4>()? != MAGIC {
+            return Err(StateError::UnknownHeader);
+        }
+        let [version] = reader.array::<1>()?;
+        if version != VERSION {
+            return Err(StateError::UnsupportedVersion(version));
+        }
+        let [flags] = reader.array::<1>()?;
+        if flags & !VALID_FLAGS != 0 {
+            return Err(StateError::UnknownFlags(flags));
+        }
+        let isolated_pairs = read_pairs(&mut reader)?;
+        let panel_pairs = read_pairs(&mut reader)?;
+        if !reader.is_empty() {
+            return Err(StateError::TrailingBytes(reader.remaining()));
+        }
+        let isolated = isolated_pairs
+            .into_iter()
+            .map(|(window, chart)| (WindowId(window), ChartId(chart)))
+            .collect();
+        let active_panel = panel_pairs
+            .into_iter()
+            .map(|(window, node)| (WindowId(window), node))
+            .collect();
+        Ok(Self {
+            show_toolbar: flags & FLAG_TOOLBAR != 0,
+            show_panels: flags & FLAG_PANELS != 0,
+            isolated,
+            active_panel,
+        })
+    }
+}
+
+fn write_pairs(out: &mut Vec<u8>, pairs: &[(u64, u64)]) {
+    let count = u32::try_from(pairs.len()).unwrap_or(u32::MAX);
+    out.extend_from_slice(&count.to_le_bytes());
+    for &(first, second) in pairs {
+        out.extend_from_slice(&first.to_le_bytes());
+        out.extend_from_slice(&second.to_le_bytes());
+    }
+}
+
+fn read_pairs(reader: &mut ByteReader<'_>) -> Result<Vec<(u64, u64)>, StateError> {
+    let count = usize::try_from(reader.u32()?).map_err(|_overflow| StateError::CountOverflow)?;
+    let needed = count
+        .checked_mul(PAIR_BYTES)
+        .ok_or(StateError::CountOverflow)?;
+    if needed > reader.remaining() {
+        return Err(StateError::Truncated);
+    }
+    let mut pairs = Vec::with_capacity(count);
+    for _ in 0..count {
+        let first = reader.u64()?;
+        let second = reader.u64()?;
+        pairs.push((first, second));
+    }
+    Ok(pairs)
+}
+
+/// Bounds-checked byte reader over a saved shell state slice.
+struct ByteReader<'a> {
+    bytes: &'a [u8],
+}
+
+impl<'a> ByteReader<'a> {
+    const fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes }
+    }
+
+    const fn remaining(&self) -> usize {
+        self.bytes.len()
+    }
+
+    const fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
+
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], StateError> {
+        let Some((head, tail)) = self.bytes.split_at_checked(N) else {
+            return Err(StateError::Truncated);
+        };
+        self.bytes = tail;
+        head.try_into().map_err(|_len| StateError::Truncated)
+    }
+
+    fn u32(&mut self) -> Result<u32, StateError> {
+        Ok(u32::from_le_bytes(self.array::<4>()?))
+    }
+
+    fn u64(&mut self) -> Result<u64, StateError> {
+        Ok(u64::from_le_bytes(self.array::<8>()?))
+    }
+}

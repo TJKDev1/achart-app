@@ -32,6 +32,10 @@ budget_for() {
     # engine's series code and the SDK's series exports, and no node.
     chart.candles) echo 70000 ;;
     chart.line) echo 68000 ;;
+    # About 10% above its 180,286 bytes when the budget was set. It carries `achart-ui`'s widget
+    # library for the Workstation top bar, toolbar rail and dock headers, plus the SDK's shell
+    # exports.
+    shell.default) echo 198000 ;;
     *) echo "$default_budget" ;;
   esac
 }

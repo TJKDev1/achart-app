@@ -27,6 +27,7 @@ achart-host-wasmtime = { git = "https://github.com/TJKDev1/achartengine", rev = 
 achart-market-series = { git = "https://github.com/TJKDev1/achartengine", rev = "673d1e877fa6fca1fcd03b617ff26f852748d882" }
 achart-sdk = { git = "https://github.com/TJKDev1/achartengine", rev = "673d1e877fa6fca1fcd03b617ff26f852748d882" }
 achart-series = { git = "https://github.com/TJKDev1/achartengine", rev = "673d1e877fa6fca1fcd03b617ff26f852748d882" }
+achart-ui = { git = "https://github.com/TJKDev1/achartengine", rev = "673d1e877fa6fca1fcd03b617ff26f852748d882" }
 achart-view = { git = "https://github.com/TJKDev1/achartengine", rev = "673d1e877fa6fca1fcd03b617ff26f852748d882" }
 
 # The engine's lints, so code reads the same in both repos. CI runs clippy with `-D warnings`, so

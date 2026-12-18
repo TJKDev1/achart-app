@@ -1,0 +1,858 @@
+//! `shell.default`, AChart's bundled shell plugin with the Workstation layout (engine ADR 0064,
+//! `docs/DESIGN-SYSTEM.md` §2 and §4).
+//!
+//! Workstation frames the chart area with three collapsible chrome strips built on `achart-ui`:
+//! a top bar for chart tabs, source opening and layout/panel menus; a left toolbar rail; and a
+//! right panel dock that collapses completely when a window has no panels so the chart keeps the
+//! space. Over a single chart, a pointer-transparent top-left price readout draws with theme
+//! tokens; secondary-clicking a chart opens a surface-2 context menu.
+//!
+//! Modules:
+//! - `state`: versioned binary layout persistence (`Save` / `Start`)
+//! - `layout`: theme-scaled metrics and responsive strip geometry
+//! - `chrome`: `achart-ui` widget trees and the corner price readout
+//! - `context`: chart context menu state, layout, drawing and input
+//! - `surface`: `achart-ui` strip driving, surface drawing helpers and `Handled` constructors
+
+mod chrome;
+mod context;
+mod layout;
+mod state;
+mod surface;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use achart_sdk::Shell;
+use achart_sdk::commands::{
+    Chord, Command as DeclaredCommand, Commands, Key as ChordKey, Keybinding,
+};
+use achart_sdk::core::{ChartId, WindowId};
+use achart_sdk::draw::input::{Button, Input, Modifiers, PointerAction, PointerEvent, TextEvent};
+use achart_sdk::draw::text::Measure;
+use achart_sdk::draw::theme::Lengths;
+use achart_sdk::draw::{Point, Rect};
+use achart_sdk::host::HostError;
+use achart_sdk::palette::Scope;
+use achart_sdk::panel::{Event, Handled, TextArea};
+use achart_sdk::shell::{
+    CommandName, Installed, Item, KeyboardTarget, ShellCall, ShellCallAnswer, ShellCommand,
+    ShellInput, ShellViewed, WindowView,
+};
+use achart_sdk::view::{Direction, Place};
+use achart_ui::Ui;
+
+use chrome::{
+    CHROME_STEP, Message, Tab, dock_header_tree, readout_item, toolbar_tree, top_bar_tree,
+};
+use context::{ContextAction, ContextMenu, MenuView};
+use layout::{Geometry, Metrics, Wanted, contains, to_window_rect};
+use state::LayoutState;
+use surface::{
+    Env, StripEdge, SurfaceCollector, drive, from_ui, ignored, map_cursor, popover_item,
+    redraw_used, view_strip, with_redraw,
+};
+
+/// The app command id that opens the source picker when present in `Installed`.
+const OPEN_COMMAND: &str = "open";
+
+/// Commands declared by `shell.default` and exposed in the keymap and command palette.
+const COMMANDS: Commands = Commands {
+    commands: &[
+        DeclaredCommand::new("new-window", "New window"),
+        DeclaredCommand::new("split-right", "Split chart right"),
+        DeclaredCommand::new("split-below", "Split chart below"),
+        DeclaredCommand::new("close-chart", "Close chart"),
+        DeclaredCommand::new("toggle-toolbar", "Toggle toolbar"),
+        DeclaredCommand::new("toggle-panels", "Toggle panels"),
+        DeclaredCommand::new("show-all-charts", "Show all charts"),
+    ],
+    keybindings: &[Keybinding {
+        chord: Chord {
+            modifiers: Modifiers::SHIFT,
+            primary: true,
+            key: ChordKey::Character("n"),
+        },
+        command: "new-window",
+    }],
+    menu: &[],
+};
+
+/// Dispatches shell host calls; tests substitute a recorder to run natively.
+pub(crate) trait Actions {
+    fn act(&mut self, call: ShellCall<'_>) -> Result<ShellCallAnswer, HostError>;
+}
+
+/// Host-call dispatcher backed by `achart_sdk::host::shell::call`.
+#[derive(Debug, Default)]
+struct HostActions;
+
+impl Actions for HostActions {
+    fn act(&mut self, call: ShellCall<'_>) -> Result<ShellCallAnswer, HostError> {
+        achart_sdk::host::shell::call(call)
+    }
+}
+
+/// Per-window UI state kept between `View` and `Input` requests.
+#[derive(Debug)]
+struct WindowChrome {
+    /// Snapshot from the last `View` request for this window.
+    view: WindowView,
+    /// Layout rectangles computed during the last `View`.
+    geometry: Geometry,
+    /// Resolved theme metrics from the last `View`.
+    metrics: Metrics,
+    /// Widget state for the top bar and its dropdown menus.
+    top_ui: Ui,
+    /// Widget state for the left toolbar rail.
+    toolbar_ui: Ui,
+    /// Widget state for the right panel dock header.
+    dock_ui: Ui,
+    /// Bounds of an open top-bar menu popover in window pixels, if any.
+    top_popover: Option<Rect>,
+    /// Open chart context menu in this window, if any.
+    context_menu: Option<ContextMenu>,
+    /// Which chrome strip last held the pointer, so moving out clears its hover state.
+    pointer_zone: Option<Zone>,
+    /// Set when a non-acting `FocusLost` closed an open menu/popover; the next acting event hands
+    /// keyboard focus back to the active chart because `FocusLost` cannot make shell calls.
+    release_keyboard_on_act: bool,
+}
+
+/// Which chrome surface the pointer was last over in a window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Zone {
+    TopBar,
+    Toolbar,
+    DockHeader,
+    ContextMenu,
+}
+
+/// Workstation shell plugin state.
+#[derive(Debug)]
+pub(crate) struct Workstation<A = HostActions> {
+    state: LayoutState,
+    installed: Installed,
+    windows: BTreeMap<WindowId, WindowChrome>,
+    actions: A,
+}
+
+impl<A: Default> Default for Workstation<A> {
+    fn default() -> Self {
+        Self::with_actions(LayoutState::default(), A::default())
+    }
+}
+
+impl<A> Workstation<A> {
+    /// Builds a Workstation shell from `state` and an action backend.
+    pub(crate) fn with_actions(state: LayoutState, actions: A) -> Self {
+        Self {
+            state,
+            installed: Installed::default(),
+            windows: BTreeMap::new(),
+            actions,
+        }
+    }
+
+    /// Other viewed windows besides `current`, in id order.
+    ///
+    /// The shell ABI sends per-window `View` requests and no `WindowClosed` event, so a closed
+    /// destination is pruned if `MoveChart` rejects it.
+    fn other_windows(&self, current: WindowId) -> Vec<WindowId> {
+        self.windows
+            .keys()
+            .copied()
+            .filter(|&id| id != current)
+            .collect()
+    }
+
+    /// Whether the app declared an `open` command in the last `Installed` message.
+    fn has_app_open(&self) -> bool {
+        self.installed
+            .commands
+            .iter()
+            .any(|command| command.plugin.is_none() && command.id == OPEN_COMMAND)
+    }
+
+    fn active_chart_id(&self, window: WindowId) -> Option<ChartId> {
+        let chrome = self.windows.get(&window)?;
+        self.state.active_chart(&chrome.view).map(|chart| chart.id)
+    }
+
+    /// Inserts or updates the cached `View` snapshot, geometry and metrics for `view.window`.
+    fn refresh_chrome(
+        &mut self,
+        view: &WindowView,
+        geometry: Geometry,
+        metrics: Metrics,
+    ) -> &mut WindowChrome {
+        let chrome = self
+            .windows
+            .entry(view.window)
+            .or_insert_with(|| WindowChrome {
+                view: view.clone(),
+                geometry,
+                metrics,
+                top_ui: Ui::new(),
+                toolbar_ui: Ui::new(),
+                dock_ui: Ui::new(),
+                top_popover: None,
+                context_menu: None,
+                pointer_zone: None,
+                release_keyboard_on_act: false,
+            });
+        chrome.view = view.clone();
+        chrome.geometry = geometry;
+        chrome.metrics = metrics;
+        chrome
+    }
+
+    /// Returns which chrome surface holds `point` in `window`, giving overlays priority over
+    /// strips.
+    fn zone_at(&self, window: WindowId, point: Point) -> Option<Zone> {
+        let chrome = self.windows.get(&window)?;
+        if chrome.context_menu.is_some() {
+            return Some(Zone::ContextMenu);
+        }
+        if chrome.top_popover.is_some_and(|rect| contains(rect, point))
+            || contains(chrome.geometry.top_bar.rect, point)
+        {
+            return Some(Zone::TopBar);
+        }
+        if chrome
+            .geometry
+            .toolbar
+            .is_some_and(|strip| contains(strip.rect, point))
+        {
+            return Some(Zone::Toolbar);
+        }
+        if chrome
+            .geometry
+            .dock
+            .is_some_and(|dock| contains(dock.header.rect, point))
+        {
+            return Some(Zone::DockHeader);
+        }
+        None
+    }
+}
+
+impl<A: Actions> Workstation<A> {
+    /// Sends a shell host call.
+    ///
+    /// Benign call errors (for example a chart or window that closed concurrently) are ignored at
+    /// call sites because the next `View` refreshes the shell's snapshot.
+    fn call(&mut self, call: ShellCall<'_>) -> Result<ShellCallAnswer, HostError> {
+        self.actions.act(call)
+    }
+
+    /// Applies one UI message in `window` and dispatches any corresponding host calls.
+    fn apply_message(&mut self, window: WindowId, message: Message) {
+        match message {
+            Message::OpenSource => self.open_source(window),
+            Message::SelectTab(tab) => self.select_tab(window, tab),
+            Message::SetTimeframe(timeframe) => {
+                if let Some(chart) = self.active_chart_id(window) {
+                    drop(self.call(ShellCall::SetTimeframe { chart, timeframe }));
+                }
+            }
+            Message::SetLink(group) => {
+                if let Some(chart) = self.active_chart_id(window) {
+                    drop(self.call(ShellCall::SetLinkGroup { chart, group }));
+                }
+            }
+            Message::SplitRight => {
+                if let Some(chart) = self.active_chart_id(window) {
+                    self.split(window, chart, Direction::LeftToRight);
+                }
+            }
+            Message::SplitBelow => {
+                if let Some(chart) = self.active_chart_id(window) {
+                    self.split(window, chart, Direction::TopToBottom);
+                }
+            }
+            Message::CloseChart => self.close_active_chart(window),
+            Message::NewWindow => {
+                drop(self.call(ShellCall::OpenWindow));
+            }
+            Message::MoveChartTo(target) => self.move_chart_to(window, target),
+            Message::ToggleToolbar => self.state.show_toolbar = !self.state.show_toolbar,
+            Message::TogglePanels => self.state.show_panels = !self.state.show_panels,
+            Message::OpenPanel(plugin) => self.open_panel(window, &plugin),
+            Message::SelectPanel(index) => self.select_panel(window, index),
+            Message::ClosePanel(node) => {
+                drop(self.call(ShellCall::ClosePanel { node }));
+            }
+            Message::PluginManager => {
+                drop(self.call(ShellCall::PluginManager));
+            }
+        }
+    }
+
+    fn split(&mut self, window: WindowId, chart: ChartId, direction: Direction) {
+        drop(self.call(ShellCall::SplitChart {
+            chart,
+            direction,
+            place: Place::After,
+        }));
+        self.state.isolated.remove(&window);
+    }
+
+    fn remove_chart(&mut self, window: WindowId, chart: ChartId) {
+        drop(self.call(ShellCall::RemoveChart(chart)));
+        if self.state.isolated.get(&window) == Some(&chart) {
+            self.state.isolated.remove(&window);
+        }
+    }
+
+    fn close_active_chart(&mut self, window: WindowId) {
+        let can_close = self
+            .windows
+            .get(&window)
+            .is_some_and(|chrome| chrome.view.charts.len() > 1);
+        if can_close && let Some(chart) = self.active_chart_id(window) {
+            self.remove_chart(window, chart);
+        }
+    }
+
+    fn move_chart_to(&mut self, window: WindowId, target: WindowId) {
+        let Some(chart) = self.active_chart_id(window) else {
+            return;
+        };
+        if self
+            .call(ShellCall::MoveChart {
+                chart,
+                window: target,
+            })
+            .is_err()
+        {
+            // Target window closed since it was last viewed; prune its cached chrome.
+            self.windows.remove(&target);
+            self.state.isolated.remove(&target);
+            self.state.active_panel.remove(&target);
+        }
+    }
+
+    fn open_panel(&mut self, window: WindowId, plugin: &str) {
+        if let Ok(ShellCallAnswer::Node(node)) = self.call(ShellCall::OpenPanel { window, plugin })
+        {
+            self.state.show_panels = true;
+            self.state.active_panel.insert(window, node);
+        }
+    }
+
+    fn select_panel(&mut self, window: WindowId, index: usize) {
+        if let Some(panel) = self
+            .windows
+            .get(&window)
+            .and_then(|chrome| chrome.view.panels.get(index))
+        {
+            self.state.active_panel.insert(window, panel.node);
+        }
+    }
+
+    fn open_source(&mut self, window: WindowId) {
+        if self.has_app_open() {
+            drop(self.call(ShellCall::RunCommand {
+                window,
+                command: CommandName {
+                    plugin: None,
+                    id: OPEN_COMMAND,
+                },
+                node: None,
+            }));
+            return;
+        }
+        let anchor = self
+            .windows
+            .get(&window)
+            .map(|chrome| chrome.geometry.top_bar.rect);
+        drop(self.call(ShellCall::OpenPalette {
+            window,
+            scope: Some(Scope::Symbols),
+            anchor,
+        }));
+    }
+
+    fn select_tab(&mut self, window: WindowId, tab: Tab) {
+        match tab {
+            Tab::All => {
+                self.state.isolated.remove(&window);
+            }
+            Tab::Chart(index) => {
+                if let Some(chart) = self
+                    .windows
+                    .get(&window)
+                    .and_then(|chrome| chrome.view.charts.get(index))
+                {
+                    self.state.isolated.insert(window, chart.id);
+                }
+            }
+        }
+    }
+
+    fn give_keyboard_to_shell(&mut self, window: WindowId) {
+        if let Some(chrome) = self.windows.get_mut(&window) {
+            chrome.release_keyboard_on_act = false;
+        }
+        drop(self.call(ShellCall::KeyboardTarget {
+            window,
+            target: KeyboardTarget::Shell,
+        }));
+    }
+
+    fn release_keyboard(&mut self, window: WindowId) {
+        if let Some(chrome) = self.windows.get_mut(&window) {
+            chrome.release_keyboard_on_act = false;
+        }
+        if let Some(chart) = self.active_chart_id(window) {
+            drop(self.call(ShellCall::KeyboardTarget {
+                window,
+                target: KeyboardTarget::Chart(chart),
+            }));
+        }
+    }
+
+    fn run_context_action(&mut self, window: WindowId, action: ContextAction) {
+        match action {
+            ContextAction::Command { plugin, id } => {
+                drop(self.call(ShellCall::RunCommand {
+                    window,
+                    command: CommandName {
+                        plugin: plugin.as_deref(),
+                        id: &id,
+                    },
+                    node: None,
+                }));
+            }
+            ContextAction::SplitRight(chart) => self.split(window, chart, Direction::LeftToRight),
+            ContextAction::SplitBelow(chart) => self.split(window, chart, Direction::TopToBottom),
+            ContextAction::CloseChart(chart) => self.remove_chart(window, chart),
+        }
+    }
+
+    fn handle_context_input(
+        &mut self,
+        window: WindowId,
+        event: &Event,
+        env: Env<'_>,
+    ) -> Option<Handled> {
+        let (view, bounds, metrics) = self.windows.get(&window).and_then(|chrome| {
+            chrome.context_menu.as_ref()?;
+            Some((chrome.view.clone(), chrome.geometry.content, chrome.metrics))
+        })?;
+        let ctx = MenuView {
+            installed: &self.installed,
+            view: &view,
+            bounds,
+            metrics: &metrics,
+            env,
+        };
+        let outcome = {
+            let chrome = self.windows.get_mut(&window)?;
+            context::handle_input(&mut chrome.context_menu, event, &ctx)?
+        };
+        if let Some(action) = outcome.action {
+            self.run_context_action(window, action);
+        }
+        if outcome.release_keyboard {
+            self.release_keyboard(window);
+        } else if outcome.defer_keyboard_release
+            && let Some(chrome) = self.windows.get_mut(&window)
+        {
+            chrome.release_keyboard_on_act = true;
+        }
+        Some(outcome.handled)
+    }
+
+    fn handle_top_bar_input(&mut self, window: WindowId, input: &Input, env: Env<'_>) -> Handled {
+        let other = self.other_windows(window);
+        let Some((tree, strip, was_open)) = self.windows.get(&window).map(|chrome| {
+            (
+                top_bar_tree(&chrome.view, &self.state, &self.installed, &other),
+                chrome.geometry.top_bar,
+                chrome.top_popover.is_some(),
+            )
+        }) else {
+            return ignored();
+        };
+        let Some(chrome) = self.windows.get_mut(&window) else {
+            return ignored();
+        };
+        let response = drive(&mut chrome.top_ui, &tree, strip, input, env);
+        let frame = view_strip(&mut chrome.top_ui, &tree, strip, true, env);
+        chrome.top_popover = frame
+            .popover
+            .as_ref()
+            .map(|popover| to_window_rect(strip.origin, popover.rect));
+        let is_open = chrome.top_popover.is_some();
+        for message in response.messages {
+            self.apply_message(window, message);
+        }
+        if is_open && !was_open {
+            self.give_keyboard_to_shell(window);
+        } else if !is_open && was_open {
+            self.release_keyboard(window);
+        }
+        from_ui(
+            response.used || is_open,
+            response.redraw || is_open != was_open,
+            map_cursor(response.cursor),
+        )
+    }
+
+    fn handle_toolbar_input(&mut self, window: WindowId, input: &Input, env: Env<'_>) -> Handled {
+        let Some((tree, strip)) = self.windows.get(&window).and_then(|chrome| {
+            let strip = chrome.geometry.toolbar?;
+            Some((toolbar_tree(&chrome.view), strip))
+        }) else {
+            return ignored();
+        };
+        let Some(chrome) = self.windows.get_mut(&window) else {
+            return ignored();
+        };
+        let response = drive(&mut chrome.toolbar_ui, &tree, strip, input, env);
+        for message in response.messages {
+            self.apply_message(window, message);
+        }
+        from_ui(response.used, response.redraw, map_cursor(response.cursor))
+    }
+
+    fn handle_dock_header_input(
+        &mut self,
+        window: WindowId,
+        input: &Input,
+        env: Env<'_>,
+    ) -> Handled {
+        let Some((tree, strip)) = self.windows.get(&window).and_then(|chrome| {
+            let dock = chrome.geometry.dock?;
+            let panel = self.state.active_panel_in(&chrome.view)?;
+            Some((dock_header_tree(&chrome.view, panel), dock.header))
+        }) else {
+            return ignored();
+        };
+        let Some(chrome) = self.windows.get_mut(&window) else {
+            return ignored();
+        };
+        let response = drive(&mut chrome.dock_ui, &tree, strip, input, env);
+        for message in response.messages {
+            self.apply_message(window, message);
+        }
+        from_ui(response.used, response.redraw, map_cursor(response.cursor))
+    }
+
+    /// Routes pointer events to the active chrome strip and sends a synthetic `Left` to any strip
+    /// the pointer just exited so hover highlights clear cleanly.
+    fn route_pointer(
+        &mut self,
+        window: WindowId,
+        event: &Input,
+        pointer: &PointerEvent,
+        env: Env<'_>,
+    ) -> Handled {
+        if pointer.action == PointerAction::Left {
+            let prior = self
+                .windows
+                .get_mut(&window)
+                .and_then(|chrome| chrome.pointer_zone.take());
+            let redraw = prior.is_some_and(|zone| self.leave_zone(window, zone, env));
+            return with_redraw(redraw);
+        }
+        let next_zone = self.zone_at(window, pointer.point);
+        let prev_zone = self
+            .windows
+            .get_mut(&window)
+            .and_then(|chrome| std::mem::replace(&mut chrome.pointer_zone, next_zone));
+        let left_redraw = prev_zone
+            .filter(|&prev| Some(prev) != next_zone)
+            .is_some_and(|prev| self.leave_zone(window, prev, env));
+        let mut outcome = self.dispatch_zone_input(window, next_zone, event, env);
+        outcome.redraw |= left_redraw;
+        outcome
+    }
+
+    /// Sends a synthetic pointer-leave event to `zone` so its `Ui` drops hover state.
+    fn leave_zone(&mut self, window: WindowId, zone: Zone, env: Env<'_>) -> bool {
+        let leave = Input::Pointer(PointerEvent {
+            action: PointerAction::Left,
+            point: Point::new(0.0, 0.0),
+            modifiers: Modifiers::NONE,
+        });
+        match zone {
+            Zone::TopBar => self.handle_top_bar_input(window, &leave, env).redraw,
+            Zone::Toolbar => self.handle_toolbar_input(window, &leave, env).redraw,
+            Zone::DockHeader => self.handle_dock_header_input(window, &leave, env).redraw,
+            Zone::ContextMenu => self
+                .windows
+                .get_mut(&window)
+                .and_then(|chrome| chrome.context_menu.as_mut())
+                .is_some_and(|menu| menu.hovered.take().is_some()),
+        }
+    }
+
+    /// Dispatches `event` to the strip identified by `zone`.
+    fn dispatch_zone_input(
+        &mut self,
+        window: WindowId,
+        zone: Option<Zone>,
+        event: &Input,
+        env: Env<'_>,
+    ) -> Handled {
+        match zone {
+            Some(Zone::TopBar) => self.handle_top_bar_input(window, event, env),
+            Some(Zone::Toolbar) => self.handle_toolbar_input(window, event, env),
+            Some(Zone::DockHeader) => self.handle_dock_header_input(window, event, env),
+            Some(Zone::ContextMenu) | None => ignored(),
+        }
+    }
+
+    fn open_context_menu(&mut self, window: WindowId, chart: ChartId, point: Point) -> Handled {
+        if let Some(chrome) = self.windows.get_mut(&window) {
+            chrome.top_ui.set_focus(None);
+            chrome.top_popover = None;
+            chrome.context_menu = Some(ContextMenu::open(chart, point));
+        }
+        self.give_keyboard_to_shell(window);
+        redraw_used(achart_sdk::panel::Cursor::Arrow)
+    }
+
+    fn build_chrome_surface(
+        &mut self,
+        view: &WindowView,
+        geometry: Geometry,
+        metrics: Metrics,
+        env: Env<'_>,
+    ) -> (Item, Option<achart_ui::Popover>, Option<TextArea>) {
+        let other = self.other_windows(view.window);
+        let top_tree = top_bar_tree(view, &self.state, &self.installed, &other);
+        let tool_tree = toolbar_tree(view);
+        let dock_tree = self
+            .state
+            .active_panel_in(view)
+            .map(|panel| dock_header_tree(view, panel));
+        let focused = view.keyboard == KeyboardTarget::Shell;
+        let chrome = self.refresh_chrome(view, geometry, metrics);
+
+        let top = view_strip(
+            &mut chrome.top_ui,
+            &top_tree,
+            geometry.top_bar,
+            focused,
+            env,
+        );
+        chrome.top_popover = top
+            .popover
+            .as_ref()
+            .map(|popover| to_window_rect(geometry.top_bar.origin, popover.rect));
+
+        let mut surface = SurfaceCollector::default();
+        surface.append_strip(
+            geometry.top_bar,
+            StripEdge::Bottom,
+            metrics.border,
+            top.commands,
+        );
+        if let Some(toolbar) = geometry.toolbar {
+            let frame = view_strip(&mut chrome.toolbar_ui, &tool_tree, toolbar, false, env);
+            surface.append_strip(toolbar, StripEdge::Right, metrics.border, frame.commands);
+        }
+        if let (Some(dock), Some(tree)) = (geometry.dock, dock_tree.as_ref()) {
+            let frame = view_strip(&mut chrome.dock_ui, tree, dock.header, false, env);
+            surface.append_dock_frame(dock, metrics.border, frame.commands);
+        }
+        let text_area = top.text_area.map(|area| TextArea {
+            field: to_window_rect(geometry.top_bar.origin, area.field),
+            caret: to_window_rect(geometry.top_bar.origin, area.caret),
+        });
+        let item = Item::Drawing {
+            step: CHROME_STEP,
+            commands: surface.commands,
+            regions: surface.regions,
+        };
+        (item, top.popover, text_area)
+    }
+
+    fn flush_deferred_keyboard_release(&mut self, window: WindowId, acting: bool) {
+        if !acting {
+            return;
+        }
+        let should_release = self
+            .windows
+            .get(&window)
+            .is_some_and(|chrome| chrome.release_keyboard_on_act);
+        if should_release {
+            self.release_keyboard(window);
+        }
+    }
+}
+
+impl<A: Actions> Shell for Workstation<A> {
+    fn installed(&mut self, installed: Installed) -> Result<(), String> {
+        self.installed = installed;
+        Ok(())
+    }
+
+    fn view(
+        &mut self,
+        view: &WindowView,
+        lengths: &Lengths,
+        measure: &dyn Measure,
+    ) -> Result<ShellViewed, String> {
+        let env = Env { lengths, measure };
+        let metrics = Metrics::of(lengths, measure);
+        let geometry = Geometry::compute(
+            view.content,
+            &metrics,
+            Wanted {
+                toolbar: self.state.show_toolbar,
+                dock: self.state.show_panels && !view.panels.is_empty(),
+            },
+        );
+        let (surface, popover, text_area) = self.build_chrome_surface(view, geometry, metrics, env);
+
+        let mut items = vec![surface];
+        let isolated = self.state.isolated_in(view);
+        if geometry.charts.width > 0.0 && geometry.charts.height > 0.0 {
+            items.push(Item::Charts {
+                area: geometry.charts,
+                chart: isolated.map(|chart| chart.id),
+            });
+            // Draw the corner readout whenever one chart fills `geometry.charts`. Multi-chart
+            // split layouts (`chart: None`) don't expose per-pane rectangles in `WindowView`, so
+            // omitting the overlay avoids drawing one chart's price across another pane.
+            let single =
+                isolated.or_else(|| view.charts.first().filter(|_| view.charts.len() == 1));
+            if let Some(chart) = single
+                && let Some(readout) = readout_item(chart, geometry.charts, &metrics, measure)
+            {
+                items.push(readout);
+            }
+        }
+        if let (Some(dock), Some(panel)) = (geometry.dock, self.state.active_panel_in(view)) {
+            items.push(Item::Panel {
+                node: panel.node,
+                area: dock.panel,
+                step: CHROME_STEP,
+            });
+        }
+        if let Some(popover) = popover {
+            items.push(popover_item(geometry.top_bar.origin, view, popover));
+        }
+        if let Some(menu) = self
+            .windows
+            .get(&view.window)
+            .and_then(|chrome| chrome.context_menu.clone())
+        {
+            let ctx = MenuView {
+                installed: &self.installed,
+                view,
+                bounds: geometry.content,
+                metrics: &metrics,
+                env,
+            };
+            items.push(context::item(&menu, &ctx));
+        }
+        Ok(ShellViewed { items, text_area })
+    }
+
+    /// Routes window input in strict overlay priority:
+    /// 1. Secondary click on a chart opens its context menu.
+    /// 2. An open context menu consumes pointer, Escape and focus-loss events.
+    /// 3. An open top-bar popover takes pointer, touch and key events so menus stay interactive.
+    /// 4. Otherwise pointer and touch events dispatch to the strip under the pointer.
+    /// 5. `FocusLost` closes any top-bar popover and flags a deferred keyboard release for the
+    ///    next acting event (the host refuses `ShellCall`s during `FocusLost`).
+    fn input(
+        &mut self,
+        input: &ShellInput,
+        lengths: &Lengths,
+        measure: &dyn Measure,
+    ) -> Result<Handled, String> {
+        let env = Env { lengths, measure };
+        let window = input.window;
+        if let Some(chart) = input.chart
+            && let Event::Input(Input::Pointer(pointer)) = &input.event
+            && pointer.action == PointerAction::Pressed(Button::Secondary)
+        {
+            return Ok(self.open_context_menu(window, chart, pointer.point));
+        }
+        if let Some(result) = self.handle_context_input(window, &input.event, env) {
+            return Ok(result);
+        }
+        let has_popover = self
+            .windows
+            .get(&window)
+            .is_some_and(|chrome| chrome.top_popover.is_some());
+        let result = match &input.event {
+            Event::Input(event @ Input::Pointer(_)) if has_popover => {
+                self.handle_top_bar_input(window, event, env)
+            }
+            Event::Input(event @ Input::Pointer(pointer)) => {
+                self.route_pointer(window, event, pointer, env)
+            }
+            Event::Input(event @ Input::Touch(touch)) => {
+                let zone = if has_popover {
+                    Some(Zone::TopBar)
+                } else {
+                    self.zone_at(window, touch.point)
+                };
+                self.dispatch_zone_input(window, zone, event, env)
+            }
+            Event::Input(event @ Input::Key(_)) if has_popover => {
+                self.handle_top_bar_input(window, event, env)
+            }
+            Event::Text(TextEvent::FocusLost) => {
+                if let Some(chrome) = self.windows.get_mut(&window) {
+                    chrome.top_ui.set_focus(None);
+                    chrome.top_popover = None;
+                    if has_popover {
+                        chrome.release_keyboard_on_act = true;
+                    }
+                }
+                with_redraw(has_popover)
+            }
+            Event::Input(Input::Key(_) | Input::Wheel(_)) | Event::Text(_) => ignored(),
+        };
+        self.flush_deferred_keyboard_release(window, input.acts());
+        Ok(result)
+    }
+
+    fn command(&mut self, command: &ShellCommand) -> Result<(), String> {
+        match command.command.as_str() {
+            "new-window" => self.apply_message(command.window, Message::NewWindow),
+            "split-right" => self.apply_message(command.window, Message::SplitRight),
+            "split-below" => self.apply_message(command.window, Message::SplitBelow),
+            "close-chart" => self.apply_message(command.window, Message::CloseChart),
+            "toggle-toolbar" => self.apply_message(command.window, Message::ToggleToolbar),
+            "toggle-panels" => self.apply_message(command.window, Message::TogglePanels),
+            "show-all-charts" => {
+                self.state.isolated.remove(&command.window);
+            }
+            unknown => return Err(format!("unknown shell command `{unknown}`")),
+        }
+        Ok(())
+    }
+
+    fn save(&self) -> Result<Vec<u8>, String> {
+        let live: BTreeSet<WindowId> = self.windows.keys().copied().collect();
+        let filter = (!live.is_empty()).then_some(&live);
+        Ok(self.state.encode(filter))
+    }
+}
+
+/// Builds `shell.default` from its saved workspace state, or default Workstation layout when none.
+fn build(state: Option<&[u8]>) -> Result<Workstation, String> {
+    let layout = match state {
+        Some(bytes) => LayoutState::decode(bytes).map_err(|error| error.to_string())?,
+        None => LayoutState::default(),
+    };
+    Ok(Workstation::with_actions(layout, HostActions))
+}
+
+achart_sdk::shell_plugin!(
+    build,
+    id = "shell.default",
+    name = "Workstation",
+    commands = COMMANDS,
+);

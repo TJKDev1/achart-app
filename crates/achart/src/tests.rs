@@ -15,12 +15,12 @@ use super::{
     unopened_message, window_icon,
 };
 use crate::app::Saver;
-use crate::bundled::{self, CANDLES, SAMPLE_SOURCE};
+use crate::bundled::{self, CANDLES, SAMPLE_SOURCE, SHELL_DEFAULT};
 use crate::charts::{self, Picked};
 use crate::installed;
 use crate::test_support::{
     CATALOG_ID, bars, candles_wasm, empty_folder, empty_host, host_for, host_with_catalog,
-    host_with_sample, redo, run_catalog, sample_wasm, store_at, undo,
+    host_with_sample, redo, run_catalog, sample_wasm, shell_wasm, store_at, undo,
 };
 use crate::workspace::{self, Started};
 
@@ -565,14 +565,15 @@ fn the_plugins_load_unless_a_required_one_is_missing() {
     std::fs::write(folder.join("src.sample.wasm"), sample_wasm()).unwrap();
     let error = load_plugins(&mut empty_host(&folder), &folder, &installs, &table).unwrap_err();
     assert!(
-        error.starts_with("the app needs chart.candles from "),
+        error.starts_with("the app needs chart.candles, shell.default from "),
         "{error}"
     );
     assert!(error.ends_with("scripts/build-plugins.sh"), "{error}");
 
     std::fs::write(folder.join("chart.candles.wasm"), candles_wasm()).unwrap();
+    std::fs::write(folder.join("shell.default.wasm"), shell_wasm()).unwrap();
     let loaded = load_plugins(&mut empty_host(&folder), &folder, &installs, &table).unwrap();
-    assert_eq!(loaded.ids, [CANDLES, SAMPLE_SOURCE]);
+    assert_eq!(loaded.ids, [CANDLES, SHELL_DEFAULT, SAMPLE_SOURCE]);
     assert!(
         loaded.series_schema(CANDLES).is_some(),
         "with the candles' schema"

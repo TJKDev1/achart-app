@@ -36,6 +36,8 @@ pub(crate) const LINE: &str = "chart.line";
 /// The bundled theme the app starts with and maps `default` to when preferences omit or reset
 /// the theme (DESIGN-SYSTEM §2).
 pub(crate) const DEFAULT_THEME: &str = "achart";
+/// The id of the bundled shell plugin that provides the Workstation layout.
+pub(crate) const SHELL_DEFAULT: &str = "shell.default";
 
 /// What a notice calls a series of kind `kind`: the name of a bundled series, or "Series".
 /// Plugins name themselves once manifests carry a name for people (TJKDev1/achartengine#444).
@@ -84,6 +86,12 @@ pub(crate) fn table() -> Vec<Bundled> {
             id: LINE,
             grants: Vec::new(),
             required: false,
+        },
+        // The app needs its default shell so the default shell setting always resolves (VISION §3).
+        Bundled {
+            id: SHELL_DEFAULT,
+            grants: Vec::new(),
+            required: true,
         },
     ]
 }

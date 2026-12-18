@@ -85,6 +85,11 @@ pub(crate) fn line_wasm() -> Vec<u8> {
     achart_host_wasmtime::build_plugin!("achart-plugin-chart-line").unwrap()
 }
 
+/// The default shell's wasm build.
+pub(crate) fn shell_wasm() -> Vec<u8> {
+    achart_host_wasmtime::build_plugin!("achart-plugin-shell-default").unwrap()
+}
+
 /// Candles with their plugin's default settings.
 pub(crate) fn bars() -> Bars {
     let schema = read_settings_schema(&candles_wasm()).unwrap().unwrap();

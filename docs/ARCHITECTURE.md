@@ -16,9 +16,10 @@ achart-app
 The host is small on purpose. It finds the data folder, loads the bundled plugins, opens the
 workspace, opens a window and saves. Everything a user sees inside the window is meant to come
 from plugins written against the engine's public plugin API, the same API anyone can use
-(VISION §3). Today that is two sources, `src.sample` and `src.kraken`, and two series,
-`chart.candles` and `chart.line`. The engine's `ChartView` lays each chart out and draws the
-series the graph places on it; the shell that lays out the window is #18.
+(VISION §3). Today that is two sources, `src.sample` and `src.kraken`, two series,
+`chart.candles` and `chart.line`, and `shell.default`, which lays out every window with the
+Workstation layout. The engine's `ChartView` lays each chart out and draws the series the graph
+places on it.
 
 Code goes in the engine when a second app on the engine would otherwise write it again; code
 that decides how AChart looks or which markets it trades on stays here (engine ADR 0023). When
@@ -36,7 +37,8 @@ The app uses only the engine's public API, through these crates:
 | `achart-core` | Node ids, timestamps and the saved graph |
 | `achart-draw` | Draw commands, theme tokens and input events |
 | `achart-view` | The chart layout a window shows and saves (engine ADR 0058) |
-| `achart-sdk` | Used by plugins only, to export a node or a series to the host |
+| `achart-sdk` | Used by plugins only, to export a node, series or shell to the host |
+| `achart-ui` | Used by `shell.default` for widgets built on theme tokens |
 | `achart-market-series` | Used by `chart.candles` only, for the engine's candles |
 | `achart-host-wasmtime` | Used by tests only, to build a plugin for wasm32 and run it |
 | `achart-series` | Used by tests only, to build the problem of a series whose outputs don't fit |
@@ -61,8 +63,15 @@ copy engine code or reach into its private modules.
 5. Open the windows the workspace saved, or one window with a new chart if it saved none. Each
    chart draws candles of the source an entry opened on it (§12), or of the sample source
    (§11). What steps 4 and 5 add goes in one repair, outside the undo history (§7).
-6. Hand the host and the app to `run_windows`, which steps the graph every 250 ms and draws.
+6. Set the host-reserved chords (`primary+s` to save and the engine's default Shells chord for
+   the plain-window escape hatch), build the keymap and start the shell chosen in
+   `preferences.toml`.
+7. Hand the host and the app to `run_windows`, which steps the graph every 250 ms and draws.
    Every window has the brand mark as its icon (§13).
+
+The shell setting defaults to `shell.default` (Workstation) and accepts `""` for plain-window
+mode. A missing configured shell falls back to `shell.default`, and then to plain-window mode,
+restoring saved layout state from the workspace when present.
 
 The windows use the engine's theme stack (engine ADR 0060), defaulting to `achart`. The `theme`,
 `overlays` and `mode` settings in `preferences.toml` read theme files from two folders: the
@@ -134,6 +143,7 @@ app stops and says to run `scripts/build-plugins.sh`.
 | `src.kraken` | `net` to `api.kraken.com` and `ws.kraken.com`; `storage`, for its catalog's copy of the pair list | no |
 | `chart.candles` | none | yes |
 | `chart.line` | none | no |
+| `shell.default` | none | yes |
 
 A series plugin loads with `Host::load_series_plugin`, as a kind of series rather than of node.
 It gets no permissions whatever its row says, since the host refuses every call a series makes
@@ -256,16 +266,17 @@ anyway, with the fixes as ordinary steps an undo can take back.
 
 ## 8. Saving
 
-`app::Saver` saves the graph and every window, with its charts' layout, into the workspace
-folder.
+`app::Saver` saves the graph, every window with its charts' layout, and any running shell's
+saved state (`Host::save_shell_state`) into the workspace folder.
 
-**Autosave.** Every five minutes, the app saves if the graph or the windows changed since it
-last saved or opened them. For the graph it compares the graph's revision, a counter that every
-edit, undo and redo moves and that new bars leave alone, so the check costs the same however
-large the graph grows. The windows are a few kilobytes, so it keeps what it saved and compares
-them whole; a pan, a zoom or a layout change counts, and the crosshair doesn't. A crash loses at
-most five minutes of work. A new workspace has never been saved, so its first autosave always
-writes. A failed autosave is reported, and the next one tries again.
+**Autosave.** Every five minutes, the app saves if the graph, the windows or the shell's saved
+state changed since it last saved or opened them. For the graph it compares the graph's revision,
+a counter that every edit, undo and redo moves and that new bars leave alone, so the check costs
+the same however large the graph grows. The windows and shell states are a few kilobytes, so it
+keeps what it saved and compares them whole; a pan, a zoom or a layout change counts, and the
+crosshair doesn't. A crash loses at most five minutes of work. A new workspace has never been
+saved, so its first autosave always writes. A failed autosave is reported, and the next one tries
+again.
 
 **On close.** `MultiWindowApp::close_requested` gets the host, so closing the last window saves
 there and then, and the window closes once the save is written. If that save fails, the window
@@ -304,11 +315,18 @@ licensed MIT OR Apache-2.0, so authors can copy it into a plugin under any licen
 `scripts/build-plugins.sh` builds every plugin crate for `wasm32-unknown-unknown` in release
 mode, then copies each module beside both the debug and the release binary, so `cargo run` and
 `cargo run --release` find them. It also gzips each module and fails if one is over its budget:
-72,000 bytes by default, 152,000 for `src.kraken`, which also holds a catalog, a JSON reader
-and the SDK's network calls, and 70,000 and 68,000 for `chart.candles` and `chart.line`. Every
-plugin carries the engine's core, ABI and SDK, so the budget catches size creeping in while it's
-still easy to take out. A change that grows a plugin for a good reason raises its budget in the
-same commit and says why.
+
+| Plugin | Gzip budget (bytes) | Why |
+|---|---|---|
+| Default (`src.sample`) | 72,000 | Core, ABI and SDK baseline |
+| `chart.candles` | 70,000 | Engine market-series candle drawing |
+| `chart.line` | 68,000 | Single-value line series |
+| `src.kraken` | 152,000 | Catalog, JSON reader and SDK network calls |
+| `shell.default` | 198,000 | `achart-ui` widget library for the Workstation layout |
+
+Every plugin carries the engine's core, ABI and SDK, so the budget catches size creeping in while
+it's still easy to take out. A change that grows a plugin for a good reason raises its budget in
+the same commit and says why.
 
 `scripts/wasm-clippy.sh` runs clippy on the plugins and the test plugins for wasm32, because the
 SDK's exports exist only there. A plugin's tests run its native node and also build it for wasm32
@@ -339,10 +357,22 @@ the candles at the entry's source in the entry's undo step (§12). `chart.line` 
 the series that draw one value, such as another symbol compared on a chart, and nothing places
 one yet.
 
-**Drawing.** Before each window draws, `Host::before_frame` gets the series on its charts ready:
-it starts each new series, binds it, and feeds it the changes of the outputs it reads. Then
-`Windows::draw` draws each chart with the series the host runs, through `Host::draw_parts`. A
-chart draws a series again only when its frame, rows or settings changed.
+**Drawing.** Each window draws through `Windows::draw_window`, which calls `Host::before_frame`
+to start, bind and feed every shown series, asks the running shell for the window's items (or
+draws the plain-window host bar when no shell runs or the escape hatch is open), draws each chart
+and docked panel, and overlays host marks. A chart draws a series again only when its frame, rows
+or settings changed.
+
+**Shell.** `shell.default` implements the Workstation layout (DESIGN-SYSTEM §2): a top bar with
+source opening, chart tabs, timeframe, link group, layout and panel menus, a collapsible left
+toolbar rail, a collapsible right panel dock that hides when no panels are open, a top-left price
+readout over single charts (omitted in multi-chart split views where `WindowView` exposes no
+per-pane rectangles) and a chart context menu. Input routes through `Windows::input` first (so
+reserved chords, shell menus, panels and charts take keys before app keybindings), and a keymap
+command runs only when `Routed::used` is false. When the shell opens a new window or splits a
+chart, `AChart::apply_shell_effect` attaches candles from the parent chart's source or the sample
+source. `Saver` snapshots the shell's binary layout state with `Host::save_shell_state` alongside
+the graph and windows.
 
 **Budget.** The host times each Draw with `monotonic_clock`, outside the journal, against the
 engine's budget of 2 ms (`DRAW_BUDGET_NANOS`). A series over it in 60 frames running is reported
