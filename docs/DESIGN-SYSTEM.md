@@ -64,9 +64,10 @@ hex or, for those who want lightness and hue as numbers, `oklch()`; nobody has t
 write a theme. The `about.` lines name the theme, its author, version and licence for the theme
 picker and for sharing.
 
-The prototype's six themes are in [assets/themes](../assets/themes) as JSON under the old token
-names, as the prototype tested them, including Paper (now Print) and the dropped Slate. The
-shipped themes move to theme files in this format with the engine's names (#7).
+The bundled themes, overlays and presets live in [assets/themes](../assets/themes) as TOML theme
+files in this format with the engine's token names, staged beside the binary by
+`scripts/build-plugins.sh` and checked in CI by `scripts/check-themes.sh` (#7). Themes can set
+`plugin/<id>/<token>` values once the engine supports plugin tokens (TJKDev1/achartengine#256).
 
 ## 2. What ships
 
@@ -364,15 +365,20 @@ system title bar, the host draws the `color.live` frame just inside the window e
 
 ## 8. Checks
 
-A script checks every bundled theme, overlay and preset, each on Graphite and on every bundled
-theme, in light and dark:
+`scripts/check-themes.sh` (`theme-check`) checks every bundled theme, overlay and preset, each on
+Graphite and on every bundled theme, in light and dark:
 
 - contrast as in §4;
 - that no colour with OKLCH chroma above 0.04 has a hue between 250° and 340°;
 - that no colour with OKLCH chroma above 0.04 comes within 10° of the brand teal's hue;
 - that Clear signal's `color.up` and `color.down` stay apart under simulated protanopia,
   deuteranopia and tritanopia;
-- that the engine reports no warnings for the file: no unknown names, no dropped values.
+- that the engine reports no warnings for the file: no unknown names, no dropped values, no flat
+  surface ladder and no host-only mark collision;
+- that the theme-specific rules hold: neutral `color.accent`, `color.live` in 225°–249° on
+  standard themes, Low light dim (<= 60% channel brightness, no blue light) and dark-only,
+  Terminal monospace and zero-radius and dark-only, Red up swapping `color.up` and `color.down`,
+  and Projector setting knobs only.
 
 Chroma measures how colourful a colour looks, so a near-black with a faint cast passes, where HSL
 saturation would call it strongly coloured.

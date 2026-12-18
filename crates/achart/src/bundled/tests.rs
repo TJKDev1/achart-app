@@ -7,18 +7,24 @@ use achart_host::{read_manifest, read_settings_schema};
 
 use super::{
     Bundled, CANDLES, KRAKEN_HOSTS, KRAKEN_SOURCE, LINE, SAMPLE_SOURCE, folder_beside, granted,
-    load, modules, series_title, table,
+    load, modules, series_title, table, themes_beside,
 };
 use crate::test_support::{
     candles_wasm, empty_folder, empty_host, kraken_wasm, line_wasm, sample_wasm,
 };
 
 #[test]
-fn the_plugins_sit_beside_the_executable() {
+fn the_plugins_and_themes_sit_beside_the_executable() {
+    let exe = Path::new("/opt/achart/achart");
     assert_eq!(
-        folder_beside(Path::new("/opt/achart/achart")),
+        folder_beside(exe),
         Path::new("/opt/achart/plugins"),
         "a `plugins` folder in the executable's folder"
+    );
+    assert_eq!(
+        themes_beside(exe),
+        Path::new("/opt/achart/themes"),
+        "a `themes` folder in the executable's folder"
     );
 }
 

@@ -12,12 +12,18 @@ categories.workspace = true
 authors.workspace = true
 # The app ships as installers (#4), not as a crate.
 publish = false
-# Keep `cargo run` starting the app beside the hyphenated `schema-lint` tool.
+# With multiple binaries, a plain `cargo run` needs to know to start the app.
 default-run = "achart"
 
+# Checks bundled plugins' settings schemas against docs/SETTINGS.md.
 [[bin]]
 name = "schema-lint"
 path = "src/bin/schema_lint/main.rs"
+
+# Checks bundled themes, overlays and presets against docs/DESIGN-SYSTEM.md §8.
+[[bin]]
+name = "theme-check"
+path = "src/bin/theme_check/main.rs"
 
 [lints]
 workspace = true

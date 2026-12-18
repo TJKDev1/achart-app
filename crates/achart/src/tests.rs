@@ -4,13 +4,15 @@ use std::path::{Path, PathBuf};
 use achart_chart::ChartView;
 use achart_core::{ChartId, ChartState, Settings, Timestamp, WindowId};
 use achart_desktop::{Host, NewChart, Preferences, SavedWindow, WindowKey, Windows};
+use achart_draw::Color;
+use achart_draw::theme::ColorToken;
 use achart_host::catalog::{Entry, EntryKind};
 use achart_view::{Beside, ChartLayout, Direction, Place, Viewport};
 
 use super::{
-    ICONS, app, install_arg, load_plugins, new_host, open_theme, open_windows, release_unsaved,
-    saver_for, start, start_notices, stores_before_open, theme_folder, unopened_message,
-    window_icon,
+    ICONS, app, install_arg, load_plugins, new_host, open_theme, open_trust, open_windows,
+    release_unsaved, saver_for, start, start_notices, stores_before_open, theme_folder,
+    unopened_message, window_icon,
 };
 use crate::app::Saver;
 use crate::bundled::{self, CANDLES, SAMPLE_SOURCE};
@@ -339,6 +341,15 @@ fn a_failed_save_after_a_damaged_one_leaves_the_saver_to_try_again() {
     assert!(wrote, "the first autosave writes it");
 }
 
+fn bundled_themes_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .unwrap()
+        .join("assets")
+        .join("themes")
+}
+
 #[test]
 fn a_run_that_leaves_its_workspace_alone_reads_none_of_its_theme() {
     // Not text, so a theme file the app reads is reported as left out.
@@ -349,27 +360,116 @@ fn a_run_that_leaves_its_workspace_alone_reads_none_of_its_theme() {
     let preferences = Preferences::empty(opened.join("app").join("preferences.toml"));
     let mut host = host_with_sample(&opened);
     let (started, mut windows, _) = start(&mut host, &preferences, &opened, &bars()).unwrap();
-    let (_, files, _, problems) =
-        open_theme(&preferences, theme_folder(&started, &opened), &mut windows);
+    let bundled_themes = bundled_themes_dir();
+    let opened_theme = open_theme(
+        &preferences,
+        &bundled_themes,
+        theme_folder(&started, &opened),
+        &mut windows,
+    );
     assert_eq!(
-        files.workspace,
+        opened_theme.theme_files.workspace,
         Some(opened.join("theme.toml")),
         "a new one"
     );
-    assert_eq!(problems.len(), 1, "read it: {problems:?}");
+    assert_eq!(
+        opened_theme.problems.len(),
+        1,
+        "read it: {:?}",
+        opened_theme.problems
+    );
 
     let left_alone = empty_folder("theme-left-alone");
     let (started, mut windows) = started_with(&left_alone, br#"{"version": 4000000000}"#);
     std::fs::write(left_alone.join("theme.toml"), unreadable).unwrap();
     // Beside its own `theme.toml`, which isn't there.
     let preferences = Preferences::empty(left_alone.join("app").join("preferences.toml"));
-    let (_, files, _, problems) = open_theme(
+    let left_theme = open_theme(
         &preferences,
+        &bundled_themes,
         theme_folder(&started, &left_alone),
         &mut windows,
     );
-    assert_eq!(files.workspace, None, "not that workspace's");
-    assert!(problems.is_empty(), "didn't read it: {problems:?}");
+    assert_eq!(
+        left_theme.theme_files.workspace, None,
+        "not that workspace's"
+    );
+    assert!(
+        left_theme.problems.is_empty(),
+        "didn't read it: {:?}",
+        left_theme.problems
+    );
+}
+
+#[test]
+fn open_theme_defaults_to_bundled_achart() {
+    let folder = empty_folder("bundled-achart-theme");
+    let preferences = Preferences::empty(folder.join("preferences.toml"));
+    let mut host = host_with_sample(&folder);
+    let (_, mut windows, _) = start(&mut host, &preferences, &folder, &bars()).unwrap();
+    let opened = open_theme(
+        &preferences,
+        &bundled_themes_dir(),
+        Some(&folder),
+        &mut windows,
+    );
+    assert_eq!(opened.appearance.theme, bundled::DEFAULT_THEME);
+    assert_eq!(opened.theme_files.default_theme(), bundled::DEFAULT_THEME);
+    assert!(
+        opened.problems.is_empty(),
+        "no missing bundled files: {:?}",
+        opened.problems
+    );
+    assert_eq!(
+        opened.theme.color(ColorToken::Background),
+        Color::rgb(0x09, 0x16, 0x19),
+        "loads AChart's dark teal-cast canvas rather than the engine's built-in base"
+    );
+}
+
+#[test]
+fn open_theme_maps_legacy_default_preference_to_bundled_achart() {
+    let folder = empty_folder("bundled-achart-legacy");
+    let legacy_path = folder.join("preferences.toml");
+    std::fs::write(
+        &legacy_path,
+        "[app]\ntheme = \"default\"\nmode = \"light\"\n",
+    )
+    .unwrap();
+    let legacy = Preferences::open(&legacy_path).unwrap();
+    let mut host = host_with_sample(&folder);
+    let (_, mut windows, _) = start(&mut host, &legacy, &folder, &bars()).unwrap();
+    let opened = open_theme(&legacy, &bundled_themes_dir(), Some(&folder), &mut windows);
+    assert_eq!(opened.appearance.theme, bundled::DEFAULT_THEME);
+    assert!(opened.problems.is_empty(), "{:?}", opened.problems);
+    assert_eq!(
+        opened.theme.color(ColorToken::Background),
+        Color::rgb(0xF3, 0xF9, 0xFA),
+        "loads AChart's light off-white canvas"
+    );
+}
+
+#[test]
+fn open_trust_starts_install_when_given_a_module_and_stays_closed_otherwise() {
+    let folder = empty_folder("open-trust");
+    let installs = installed::folder_in(&folder);
+    let closed = open_trust(installs.clone(), bundled::table(), None);
+    assert!(!closed.is_open(), "no --install argument");
+
+    let missing = open_trust(
+        installs.clone(),
+        bundled::table(),
+        Some(&folder.join("missing.wasm")),
+    );
+    assert!(
+        !missing.is_open(),
+        "unreadable module reports and stays closed"
+    );
+
+    let plugin = folder.join("catalog.wasm");
+    std::fs::write(&plugin, crate::test_support::catalog_wasm()).unwrap();
+    let prompt = open_trust(installs, bundled::table(), Some(&plugin));
+    assert!(prompt.is_open(), "valid module opens the permission prompt");
 }
 
 #[test]

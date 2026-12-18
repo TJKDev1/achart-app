@@ -10,8 +10,9 @@ read [docs/DESIGN-SYSTEM.md](docs/DESIGN-SYSTEM.md) and [docs/SETTINGS.md](docs/
 
 ## Commands
 
-- Plugins: `bash scripts/build-plugins.sh` builds bundled WASM modules and checks size budgets
+- Bundled assets: `bash scripts/build-plugins.sh` builds bundled WASM modules, checks size budgets and stages bundled themes
 - Schema lint: `bash scripts/check-schemas.sh` checks bundled plugins' settings schemas against `docs/SETTINGS.md` (after `scripts/build-plugins.sh`)
+- Theme check: `bash scripts/check-themes.sh` checks bundled themes, overlays and presets against `docs/DESIGN-SYSTEM.md` §8
 - wasm32 lint: `bash scripts/wasm-clippy.sh` checks plugin exports that native clippy misses
 - Prose: `bash scripts/check-prose.sh`
 - Local engine: use an uncommitted `.cargo/config.toml` `[patch]` block as in `README.md`, and

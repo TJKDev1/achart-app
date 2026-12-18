@@ -1,0 +1,45 @@
+# Print: daylight reading and print, with ink candles and dashed series lines.
+about.name = "Print"
+about.author = "AChart"
+about.version = "1.0"
+about.license = "CC0-1.0"
+about.description = "Off-white paper with ink candles and dashed lines in place of hues."
+
+base = "graphite"
+
+font.axis = "{font.mono}"
+color.candle-up-body = "#00000000"
+color.candle-up-border = "{color.text}"
+color.candle-up-wick = "{color.text}"
+color.candle-down-body = "{color.text}"
+color.candle-down-border = "{color.text}"
+color.candle-down-wick = "{color.text}"
+color.last-price-up = "{color.up-text}"
+color.last-price-down = "{color.down-text}"
+dash.grid = "1 3"
+dash.series-2 = "6 3"
+dash.series-4 = "1.5 2.5"
+dash.series-5 = "8 3 1.5 3"
+dash.series-6 = "3 3"
+dash.series-7 = "12 4"
+width.heading-rule = 1
+color.heading-rule = "{color.text}"
+
+[light]
+knob.canvas = "#f8f4ea"
+knob.ink = "#1a1814"
+# Raised from Graphite's 0.72 and 0.58 so the warm paper canvas keeps AA contrast on surface-4.
+color.text-muted = "mix({knob.canvas}, {knob.ink}, 0.74 * {knob.contrast})"
+color.text-faint = "mix({color.text-muted}, {knob.canvas}, 0.14)"
+color.border = "mix({knob.canvas}, {knob.ink}, 0.60 * {knob.contrast})"
+color.up = "#17693f"
+color.down = "#a8281e"
+color.neutral = "#58534a"
+
+[dark]
+knob.canvas = "#1c1a17"
+knob.ink = "#ece6d5"
+color.up = "#66c591"
+color.down = "#f08a7b"
+color.neutral = "#a9a49a"
+color.paper = "oklch(0.56 0 0)"

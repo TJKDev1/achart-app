@@ -1,0 +1,22 @@
+# AChart: Graphite's structure on greys with a faint teal cast. The app's default theme.
+about.name = "AChart"
+about.author = "AChart"
+about.version = "1.0"
+about.license = "CC0-1.0"
+about.description = "Graphite's structure on greys with a faint teal cast."
+
+base = "graphite"
+
+[light]
+knob.canvas = "#f3f9fa"
+knob.ink = "#121718"
+color.up = "#1e6f38"
+color.down = "#b62538"
+color.neutral = "#576366"
+
+[dark]
+knob.canvas = "#091619"
+knob.ink = "#e9eeef"
+color.up = "#56cf78"
+color.down = "#ff7980"
+color.neutral = "#95a3a6"

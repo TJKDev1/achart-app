@@ -64,13 +64,14 @@ copy engine code or reach into its private modules.
 6. Hand the host and the app to `run_windows`, which steps the graph every 250 ms and draws.
    Every window has the brand mark as its icon (§13).
 
-Until AChart's own themes arrive (#7), the windows use the engine's theme stack (engine ADR
-0060). The app's `theme`, `overlays` and `mode` settings in `preferences.toml` pick a theme and
-its overlays, built in or from the `themes` folder beside `preferences.toml`, and light, dark or
-the system's mode. By default the windows follow the system's mode, and dark where the system
-doesn't report one (X11). A `theme` of `light`, `dark` or `color-blind`, saved before the theme
-stack, still picks that look. `theme.toml` beside `preferences.toml` and in the workspace's
-folder hold changes on top. A theme file the app can't read is left out and reported on
+The windows use the engine's theme stack (engine ADR 0060), defaulting to `achart`. The `theme`,
+`overlays` and `mode` settings in `preferences.toml` read theme files from two folders: the
+`themes` folder beside the executable (AChart's bundled themes, staged from `assets/themes/*.toml`
+by `scripts/build-plugins.sh`) and the `themes` folder beside `preferences.toml` (themes the user
+added). By default the windows follow the system's mode, and dark where the system doesn't report
+one (X11). Older preference values of `default`, `light`, `dark` or `color-blind` resolve to
+`achart`, keeping any saved mode or overlay. `theme.toml` beside `preferences.toml` and in the
+workspace's folder hold changes on top. A theme file the app can't read is left out and reported on
 stderr.
 
 Problems the app can carry on after, such as a damaged preferences line or a module that won't
@@ -507,10 +508,10 @@ focus outside the picker yet, and its button has no pressed state, since a press
 
 ## 15. Checks
 
-CI runs on every pull request: clippy, tests and docs on Linux, Windows and macOS; formatting,
-`cargo deny`, `cargo shear`, the plugin build with its budget, the wasm32 clippy, the settings
-schema lint, spelling and the prose check on Linux; and the commit message check on a pull
-request's commits. The schema lint (`scripts/check-schemas.sh`, exceptions in
-`plugins/schema-lint.toml`) also runs as a test over the bundled plugins, so `cargo test` catches
-a bad schema before CI does. `lefthook install` runs the same checks as git hooks. Mutation tests and the slowest checks run
-locally.
+CI runs on every pull request: clippy, tests, the bundled theme check (`scripts/check-themes.sh`)
+and docs on Linux, Windows and macOS; formatting, `cargo deny`, `cargo shear`, the plugin build
+with its budget, the wasm32 clippy, the settings schema lint, spelling and the prose check on
+Linux; and the commit message check on a pull request's commits. The schema lint
+(`scripts/check-schemas.sh`, exceptions in `plugins/schema-lint.toml`) also runs as a test over
+the bundled plugins, so `cargo test` catches a bad schema before CI does. `lefthook install` runs
+the same checks as git hooks. Mutation tests and the slowest checks run locally.
