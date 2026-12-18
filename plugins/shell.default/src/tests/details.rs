@@ -22,7 +22,7 @@ use super::{
     setup_context_shell, single_chart_view, two_chart_view,
 };
 use crate::chrome::{
-    Message, Tab, dock_header_tree, draw_strip, link_label, panel_title, readout_item,
+    Message, Readout, Tab, dock_header_tree, draw_strip, link_label, panel_title, readout_item,
     toolbar_tree, top_bar_tree,
 };
 use crate::context::{self, ContextMenu, MenuView};
@@ -348,9 +348,13 @@ fn readout_item_checks_content_and_minimum_area_boundaries() {
     let empty = sample_chart(1, "", "", None);
     assert!(readout_item(&empty, area, &metrics, &FixedMeasure).is_none());
     let sym_only = sample_chart(1, "BTC", "", None);
-    let Item::Drawing { commands, .. } =
-        readout_item(&sym_only, area, &metrics, &FixedMeasure).expect("symbol-only readout")
-    else {
+    let sym_readout =
+        readout_item(&sym_only, area, &metrics, &FixedMeasure).expect("symbol-only readout");
+    assert!(near_pt(
+        sym_readout.legend,
+        Point::new(16.0, 8.0 + metrics.line_sm + 4.0)
+    ));
+    let Item::Drawing { commands, .. } = sym_readout.item else {
         panic!("expected drawing");
     };
     let Command::Clip {
@@ -365,7 +369,12 @@ fn readout_item_checks_content_and_minimum_area_boundaries() {
         "empty timeframe draws nothing"
     );
     let price_only = sample_chart(1, "", "", Some("99"));
-    assert!(readout_item(&price_only, area, &metrics, &FixedMeasure).is_some());
+    let price_readout =
+        readout_item(&price_only, area, &metrics, &FixedMeasure).expect("price-only readout");
+    assert!(near_pt(
+        price_readout.legend,
+        Point::new(16.0, 8.0 + metrics.line_readout + 4.0)
+    ));
 
     let min_area = rect(20.0, 30.0, 4.0 * metrics.space_lg, 3.0 * metrics.space_lg);
     let full = sample_chart(1, "BTC", "1h", Some("94,200"));
@@ -387,10 +396,18 @@ fn readout_item_places_symbol_timeframe_and_price_at_exact_baselines() {
     let metrics = Metrics::of(&custom_lengths(), &FixedMeasure);
     let area = rect(20.0, 30.0, 300.0, 200.0);
     let chart = sample_chart(1, "BTC", "1h", Some("94,200"));
-    let Some(Item::Drawing { commands, .. }) = readout_item(&chart, area, &metrics, &FixedMeasure)
+    let Some(Readout {
+        item: Item::Drawing { commands, .. },
+        legend,
+    }) = readout_item(&chart, area, &metrics, &FixedMeasure)
     else {
         panic!("expected readout drawing");
     };
+    let below_price = 8.0 + metrics.line_sm + 4.0 + metrics.line_readout + 4.0;
+    assert!(
+        near_pt(legend, Point::new(16.0, below_price)),
+        "the legend starts below the price, in line with it, from the area's corner"
+    );
     let Command::Clip {
         commands: inner, ..
     } = &commands[0]

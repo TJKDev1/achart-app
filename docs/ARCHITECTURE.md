@@ -378,12 +378,12 @@ or settings changed.
 source opening, chart tabs, timeframe, link group, layout and panel menus, a collapsible left
 toolbar rail, a collapsible right panel dock that hides when no panels are open, a top-left price
 readout over single charts (omitted in multi-chart split views where `WindowView` exposes no
-per-pane rectangles) and a chart context menu. Input routes through `Windows::input` first (so
-reserved chords, shell menus, panels and charts take keys before app keybindings), and a keymap
-command runs only when `Routed::used` is false. When the shell opens a new window or splits a
-chart, `AChart::apply_shell_effect` attaches candles from the parent chart's source or the sample
-source. `Saver` snapshots the shell's binary layout state with `Host::save_shell_state` alongside
-the graph and windows.
+per-pane rectangles), which moves the chart's legend below it through the Charts item, and a chart
+context menu. Input routes through `Windows::input` first (so reserved chords, shell menus, panels
+and charts take keys before app keybindings), and a keymap command runs only when `Routed::used` is
+false. When the shell opens a new window or splits a chart, `AChart::apply_shell_effect` attaches
+candles from the parent chart's source or the sample source. `Saver` snapshots the shell's binary
+layout state with `Host::save_shell_state` alongside the graph and windows.
 
 **Budget.** The host times each Draw with `monotonic_clock`, outside the journal, against the
 engine's budget of 2 ms (`DRAW_BUDGET_NANOS`). A series over it in 60 frames running is reported

@@ -493,15 +493,23 @@ fn view_places_charts_and_docks_active_panel_on_surface_step_1() {
     );
     let viewed = shell.view(&view, &lengths, &FixedMeasure).unwrap();
 
-    let (_area, isolated) = viewed
+    let (_area, isolated, legend) = viewed
         .items
         .iter()
         .find_map(|item| match *item {
-            Item::Charts { area, chart } => Some((area, chart)),
+            Item::Charts {
+                area,
+                chart,
+                legend,
+            } => Some((area, chart, legend)),
             Item::Drawing { .. } | Item::Panel { .. } => None,
         })
         .expect("view must place charts");
     assert_eq!(isolated, None, "single chart uses full layout by default");
+    assert!(
+        legend.is_some(),
+        "the legend moves below the readout over a single chart"
+    );
 
     let (node, _area, step) = viewed
         .items
@@ -569,6 +577,11 @@ fn readout_hides_in_split_view_and_returns_when_tab_isolated() {
         find_readout_texts(&split_viewed.items).is_none(),
         "split layout omits corner readout because WindowView exposes no per-pane rects"
     );
+    assert_eq!(
+        charts_legend(&split_viewed.items),
+        None,
+        "without a readout each chart keeps its legend where it puts it"
+    );
 
     shell.apply_message(WindowId(0), Message::SelectTab(Tab::Chart(1)));
     let isolated = shell.view(&split, &lengths, &FixedMeasure).unwrap();
@@ -578,6 +591,18 @@ fn readout_hides_in_split_view_and_returns_when_tab_isolated() {
             && texts.iter().any(|(text, _, _)| text == "3,200.00"),
         "isolated tab readout matches selected chart: {texts:?}"
     );
+    assert!(
+        charts_legend(&isolated.items).is_some(),
+        "an isolated chart's legend moves below its readout"
+    );
+}
+
+/// The legend origin of the items' Charts item.
+fn charts_legend(items: &[Item]) -> Option<Point> {
+    items.iter().find_map(|item| match *item {
+        Item::Charts { legend, .. } => legend,
+        Item::Drawing { .. } | Item::Panel { .. } => None,
+    })
 }
 
 #[test]

@@ -714,19 +714,20 @@ impl<A: Actions> Shell for Workstation<A> {
         let mut items = vec![surface];
         let isolated = self.state.isolated_in(view);
         if geometry.charts.width > 0.0 && geometry.charts.height > 0.0 {
-            items.push(Item::Charts {
-                area: geometry.charts,
-                chart: isolated.map(|chart| chart.id),
-            });
             // Draw the corner readout whenever one chart fills `geometry.charts`. Multi-chart
             // split layouts (`chart: None`) don't expose per-pane rectangles in `WindowView`, so
             // omitting the overlay avoids drawing one chart's price across another pane.
             let single =
                 isolated.or_else(|| view.charts.first().filter(|_| view.charts.len() == 1));
-            if let Some(chart) = single
-                && let Some(readout) = readout_item(chart, geometry.charts, &metrics, measure)
-            {
-                items.push(readout);
+            let readout =
+                single.and_then(|chart| readout_item(chart, geometry.charts, &metrics, measure));
+            items.push(Item::Charts {
+                area: geometry.charts,
+                chart: isolated.map(|chart| chart.id),
+                legend: readout.as_ref().map(|readout| readout.legend),
+            });
+            if let Some(readout) = readout {
+                items.push(readout.item);
             }
         }
         if let (Some(dock), Some(panel)) = (geometry.dock, self.state.active_panel_in(view)) {
