@@ -30,15 +30,13 @@ use achart_sdk::settings_schema::{Field, Group, SettingsSchema};
 /// How many symbols the catalog lists.
 const SYMBOLS: usize = 120;
 
-const SETTINGS: SettingsSchema = SettingsSchema {
-    groups: &[Group {
-        label: "Market",
-        fields: &[
-            Field::text("symbol", "Symbol", "SYM000"),
-            Field::int("minutes", "Minutes", 1, 1..=1440, 1),
-        ],
-    }],
-};
+const SETTINGS: SettingsSchema = SettingsSchema::new(&[Group::inputs(
+    "Market",
+    &[
+        Field::text("symbol", "Symbol", "SYM000"),
+        Field::int("minutes", "Minutes", 1, 1..=1440, 1),
+    ],
+)]);
 
 const SERVICES: Services = Services {
     provides: &[Provided {

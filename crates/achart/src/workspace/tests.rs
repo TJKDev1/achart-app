@@ -311,7 +311,7 @@ fn a_damaged_workspace_is_set_aside_with_its_stores_and_a_new_one_starts() {
 }
 
 #[test]
-fn only_a_file_that_isnt_text_or_doesnt_load_counts_as_damaged() {
+fn damaged_files_are_set_aside_while_newer_and_unreadable_ones_stay_untouched() {
     let io = |kind| WorkspaceError::Io {
         path: PathBuf::from(WORKSPACE_FILE),
         error: io::Error::from(kind),
@@ -337,11 +337,7 @@ fn only_a_file_that_isnt_text_or_doesnt_load_counts_as_damaged() {
             false,
             "a newer format version",
         ),
-        (
-            read("not a workspace"),
-            false,
-            "not JSON, an error the engine gives a newer file too",
-        ),
+        (read("not a workspace"), true, "not valid workspace JSON"),
     ];
     for (error, damaged, case) in cases {
         assert_eq!(is_damaged(&error), damaged, "{case}: {error}");

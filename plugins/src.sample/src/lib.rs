@@ -61,26 +61,24 @@ fn interval_nanos(value: &str) -> Option<i64> {
 
 /// The plugin's settings (engine ADR 0040). Their names are what [`sample_bars()`] reads, and the
 /// ranges keep every price positive: a bar moves at most half its open price.
-const SETTINGS: SettingsSchema = SettingsSchema {
-    groups: &[
-        Group {
-            label: "Prices",
-            fields: &[
-                Field::f64("start", "First price", 100.0, 0.01..=1_000_000.0, 1.0),
-                Field::f64("volatility", "Volatility", 0.01, 0.0..=0.5, 0.005),
-                Field::f64("volume", "Average volume", 1_000.0, 0.0..=1e12, 100.0),
-            ],
-        },
-        Group {
-            label: "Bars",
-            fields: &[
-                Field::choice("interval", "Interval", "1h", INTERVAL_CHOICES),
-                Field::int("history", "Bars at the start", 500, 1..=10_000, 50),
-                Field::bool("live", "Add a bar each interval", true),
-            ],
-        },
-    ],
-};
+const SETTINGS: SettingsSchema = SettingsSchema::new(&[
+    Group::inputs(
+        "Prices",
+        &[
+            Field::f64("start", "First price", 100.0, 0.01..=1_000_000.0, 1.0),
+            Field::f64("volatility", "Volatility", 0.01, 0.0..=0.5, 0.005),
+            Field::f64("volume", "Average volume", 1_000.0, 0.0..=1e12, 100.0),
+        ],
+    ),
+    Group::inputs(
+        "Bars",
+        &[
+            Field::choice("interval", "Interval", "1h", INTERVAL_CHOICES),
+            Field::int("history", "Bars at the start", 500, 1..=10_000, 50),
+            Field::bool("live", "Add a bar each interval", true),
+        ],
+    ),
+]);
 
 /// The options of the `interval` setting. [`interval_nanos`] reads each value as a length.
 const INTERVAL_CHOICES: &[Choice] = &[

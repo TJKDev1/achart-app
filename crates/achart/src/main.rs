@@ -70,9 +70,7 @@ const CATALOGS_FOLDER: &str = "catalogs";
 const STEP_EVERY: Duration = Duration::from_millis(250);
 /// The app's own settings that its settings pages show: the engine's theme, overlays and mode,
 /// until AChart's themes (#7). The picker keeps its pins apart, in `picker::PICKER_STATE`.
-const SETTINGS: StaticSettingsSchema = StaticSettingsSchema {
-    groups: &[APPEARANCE],
-};
+const SETTINGS: StaticSettingsSchema = StaticSettingsSchema::new(&[APPEARANCE]);
 /// The system's mode until a window reports it, and for good where the system never does (X11).
 const SYSTEM_MODE_AT_START: Mode = Mode::Dark;
 

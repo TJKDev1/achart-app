@@ -66,15 +66,13 @@ fn kraken_catalog(_settings: &Settings) -> Result<KrakenCatalog, String> {
 }
 
 /// The plugin's settings (engine ADR 0040, ADR 0062), both inputs.
-const SETTINGS: SettingsSchema = SettingsSchema {
-    groups: &[Group {
-        label: "Market",
-        fields: &[
-            Field::text("pair", "Pair", "BTC/USD"),
-            Field::choice("interval", "Interval", DEFAULT_INTERVAL, INTERVAL_CHOICES),
-        ],
-    }],
-};
+const SETTINGS: SettingsSchema = SettingsSchema::new(&[Group::inputs(
+    "Market",
+    &[
+        Field::text("pair", "Pair", "BTC/USD").not_local(),
+        Field::choice("interval", "Interval", DEFAULT_INTERVAL, INTERVAL_CHOICES).not_local(),
+    ],
+)]);
 
 /// The options of the `interval` setting, in the order of `kraken::INTERVALS`, whose minutes each
 /// value names.

@@ -26,10 +26,11 @@ budget_for() {
     # catalog node, a JSON reader for Kraken's answers, the SDK's network, storage and service
     # calls, and Rust's float parser for Kraken's decimal prices.
     src.kraken) echo 152000 ;;
-    # About 10% above their 56,569 and 53,967 bytes when the budgets were set. Each holds the
+    # About 10% above their 63,495 and 61,835 bytes after engine updates added theme-token
+    # series settings, legend paints, and 1M-row level-of-detail support. Each holds the
     # engine's series code and the SDK's series exports, and no node.
-    chart.candles) echo 62000 ;;
-    chart.line) echo 59000 ;;
+    chart.candles) echo 70000 ;;
+    chart.line) echo 68000 ;;
     *) echo "$default_budget" ;;
   esac
 }

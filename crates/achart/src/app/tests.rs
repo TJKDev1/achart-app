@@ -5,8 +5,8 @@ use achart_chart::ChartView;
 use achart_chart::{Problem, SeriesProblem};
 use achart_core::{HostEdit, NodeId, SeriesId, Timestamp};
 use achart_desktop::{
-    Appearance, CommandRef, Host, Keymap, ModeSetting, MultiWindowApp, NewChart, Owner,
-    PhysicalSize, Platform, ThemeFiles, WORKSPACE_FILE, WindowKey, Windows, chord_label,
+    Appearance, CommandRef, Host, Keymap, LogicalSize, ModeSetting, MultiWindowApp, NewChart,
+    Owner, Platform, ThemeFiles, WORKSPACE_FILE, WindowKey, Windows, chord_label,
 };
 use achart_draw::Command;
 use achart_draw::Point;
@@ -19,7 +19,7 @@ use super::{AChart, AUTOSAVE_EVERY, Failures, OPEN, PIN, PLUGINS, REDO, Saver};
 use crate::notice::Notices;
 use crate::picker::{PICKER_STATE, PINNED};
 use crate::test_support::{
-    CATALOG_ID, NET_CATALOG_ID, bars, catalog_wasm, feed_wasm, net_catalog_wasm,
+    CATALOG_ID, FEED_ID, NET_CATALOG_ID, bars, catalog_wasm, feed_wasm, net_catalog_wasm,
 };
 use crate::test_support::{empty_folder, host_with_sample};
 use crate::toast::{Toasts, Walk, toast_height};
@@ -78,7 +78,7 @@ fn minutes(count: i64) -> Timestamp {
 
 /// Drags across the middle of `window`, as a user pans its chart.
 fn pan(app: &mut AChart, host: &mut Host, window: WindowKey) {
-    let size = PhysicalSize::new(800, 600);
+    let size = LogicalSize::new(800, 600);
     let at = |x| Point::new(x, 300.0);
     let pointer = |action, x| {
         Input::Pointer(PointerEvent {
@@ -399,16 +399,33 @@ fn primary_shift_x_runs_the_plugins_command() {
     );
 }
 
+fn has_text(commands: &[Command], needle: &str) -> bool {
+    commands.iter().any(|command| {
+        if let Command::Text { content, .. } = command {
+            content.contains(needle)
+        } else if let Command::Clip { commands, .. } = command {
+            has_text(commands, needle)
+        } else {
+            false
+        }
+    })
+}
+
 #[test]
 fn the_key_opens_the_manager_and_a_trust_screen_eats_keys() {
     let folder = empty_folder("trust-keys");
     let (mut app, mut host) = app(&folder);
     app.rebuild_keymap(&host);
     let window = app.windows.keys()[0];
-    let size = PhysicalSize::new(800, 600);
+    let size = LogicalSize::new(800, 600);
     let file = folder.join("feed.wasm");
     fs::write(&file, feed_wasm()).unwrap();
     app.trust.start_install(&file).unwrap();
+    let drawn = app.draw(&mut host, window, size).unwrap();
+    assert!(
+        has_text(&drawn, FEED_ID),
+        "the trust window draws the open prompt"
+    );
     app.input(&mut host, window, &Input::Key(primary_shift_x()), size)
         .unwrap();
     assert!(
@@ -506,7 +523,7 @@ fn app_with_catalog(folder: &Path) -> (AChart, Host) {
 
 /// Whether the window draws the text `text`.
 fn draws_text(app: &mut AChart, host: &mut Host, window: WindowKey, text: &str) -> bool {
-    let size = PhysicalSize::new(800, 600);
+    let size = LogicalSize::new(800, 600);
     app.draw(host, window, size)
         .unwrap()
         .iter()
@@ -531,7 +548,7 @@ fn the_picker_opens_an_entry_on_the_chart_and_closes() {
     let folder = empty_folder("picker-app");
     let (mut app, mut host) = app_with_catalog(&folder);
     let window = app.windows.keys()[0];
-    let size = PhysicalSize::new(800, 600);
+    let size = LogicalSize::new(800, 600);
     assert!(
         app.input(&mut host, window, &Input::Key(primary_o()), size)
             .unwrap()
@@ -578,7 +595,7 @@ fn the_picker_takes_only_its_windows_input() {
     let first = app.windows.keys()[0];
     let second = open_other(&mut app, &mut host);
     app.focused(&mut host, second, true);
-    let size = PhysicalSize::new(800, 600);
+    let size = LogicalSize::new(800, 600);
     app.input(&mut host, second, &Input::Key(primary_o()), size)
         .unwrap();
     assert_eq!(
@@ -605,7 +622,7 @@ fn closing_a_window_stops_the_sources_opened_in_it() {
     let (mut app, mut host) = app_with_catalog(&folder);
     let first = app.windows.keys()[0];
     open_other(&mut app, &mut host);
-    let size = PhysicalSize::new(800, 600);
+    let size = LogicalSize::new(800, 600);
     app.input(&mut host, first, &Input::Key(primary_o()), size)
         .unwrap();
     app.before_step(&mut host, minutes(1)).unwrap();
@@ -625,7 +642,7 @@ fn an_entry_that_doesnt_open_keeps_the_picker_with_a_notice() {
     let folder = empty_folder("picker-notice");
     let (mut app, mut host) = app_with_catalog(&folder);
     let window = app.windows.keys()[0];
-    let size = PhysicalSize::new(800, 600);
+    let size = LogicalSize::new(800, 600);
     app.input(&mut host, window, &Input::Key(primary_o()), size)
         .unwrap();
     app.before_step(&mut host, minutes(1)).unwrap();
@@ -651,7 +668,7 @@ fn every_source_wakes_at_each_step_the_one_an_entry_added_too() {
     let folder = empty_folder("wake-sources");
     let (mut app, mut host) = app_with_catalog(&folder);
     let window = app.windows.keys()[0];
-    let size = PhysicalSize::new(800, 600);
+    let size = LogicalSize::new(800, 600);
     app.input(&mut host, window, &Input::Key(primary_o()), size)
         .unwrap();
     app.before_step(&mut host, minutes(1)).unwrap();
@@ -699,7 +716,7 @@ fn primary_key(character: &str, shift: bool) -> Input {
 
 /// Presses `input` in `window`, and returns whether the windows draw again.
 fn press(app: &mut AChart, host: &mut Host, window: WindowKey, input: &Input) -> bool {
-    app.input(host, window, input, PhysicalSize::new(800, 600))
+    app.input(host, window, input, LogicalSize::new(800, 600))
         .unwrap()
 }
 
@@ -862,7 +879,7 @@ fn the_toast_sits_above_a_notice() {
         .unwrap();
     press(&mut app, &mut host, window, &primary_key("z", false));
     let top_of = |app: &mut AChart, host: &mut Host, text: &str| {
-        let size = PhysicalSize::new(800, 600);
+        let size = LogicalSize::new(800, 600);
         app.draw(host, window, size)
             .unwrap()
             .into_iter()
@@ -902,7 +919,7 @@ fn the_toasts_button_walks_back_and_the_toast_keeps_the_click() {
         .set_symbol(&mut host, window, chart, "BTC")
         .unwrap();
     press(&mut app, &mut host, window, &primary_key("z", false));
-    let size = PhysicalSize::new(800, 600);
+    let size = LogicalSize::new(800, 600);
     let commands = app.draw(&mut host, window, size).unwrap();
     let Some(origin) = commands.iter().find_map(|command| {
         let Command::Text {
@@ -937,7 +954,7 @@ fn the_pointer_moving_onto_the_toasts_button_draws_again() {
         .unwrap();
     press(&mut app, &mut host, window, &primary_key("z", false));
     let commands = app
-        .draw(&mut host, window, PhysicalSize::new(800, 600))
+        .draw(&mut host, window, LogicalSize::new(800, 600))
         .unwrap();
     let origin_of = |text: &str| {
         commands
@@ -1026,7 +1043,7 @@ fn an_edit_after_an_undo_takes_its_toast_and_button_away() {
         .unwrap();
     press(&mut app, &mut host, window, &primary_key("z", false));
     let commands = app
-        .draw(&mut host, window, PhysicalSize::new(800, 600))
+        .draw(&mut host, window, LogicalSize::new(800, 600))
         .unwrap();
     let Some(redo) = commands.iter().find_map(|command| {
         let Command::Text {
@@ -1122,7 +1139,7 @@ fn enter_on_not_allowed_opens_the_review_and_the_picker_comes_back() {
     fs::write(&file, catalog_wasm()).unwrap();
     app.trust.start_install(&file).unwrap();
     let window = app.windows.keys()[0];
-    let size = PhysicalSize::new(800, 600);
+    let size = LogicalSize::new(800, 600);
     let Some(Shown::Install { prompt, .. }) = &mut app.trust.shown else {
         panic!("the install prompt is open");
     };
@@ -1171,7 +1188,7 @@ fn primary_p() -> Input {
 
 /// Types `text` into the picker in `window`, one key at a time.
 fn type_in(app: &mut AChart, host: &mut Host, window: WindowKey, text: &str) {
-    let size = PhysicalSize::new(800, 600);
+    let size = LogicalSize::new(800, 600);
     for character in text.chars() {
         app.input(host, window, &key(Key::Character(character.into())), size)
             .unwrap();
@@ -1181,7 +1198,7 @@ fn type_in(app: &mut AChart, host: &mut Host, window: WindowKey, text: &str) {
 /// Opens the picker in `window` and searches it for `query`, which the test catalog answers
 /// with Denied when it's `denied`.
 fn search(app: &mut AChart, host: &mut Host, window: WindowKey, query: &str) {
-    let size = PhysicalSize::new(800, 600);
+    let size = LogicalSize::new(800, 600);
     app.input(host, window, &Input::Key(primary_o()), size)
         .unwrap();
     type_in(app, host, window, query);
@@ -1198,7 +1215,7 @@ fn primary_p_pins_in_the_picker_and_writes_only_the_pins() {
     app.preferences = achart_desktop::Preferences::open(&path).unwrap();
     app.rebuild_keymap(&host);
     let window = app.windows.keys()[0];
-    let size = PhysicalSize::new(800, 600);
+    let size = LogicalSize::new(800, 600);
     assert!(
         !app.input(&mut host, window, &primary_p(), size).unwrap(),
         "with the picker closed, nothing to pin"
@@ -1267,7 +1284,7 @@ fn the_pin_key_can_be_bound_to_another_chord() {
     assert_eq!(pin(&app, &primary_key("k", false)), bound, "Primary+K pins");
     assert_eq!(pin(&app, &primary_p()), None, "Primary+P is free");
     let window = app.windows.keys()[0];
-    let size = PhysicalSize::new(800, 600);
+    let size = LogicalSize::new(800, 600);
     app.input(&mut host, window, &Input::Key(primary_o()), size)
         .unwrap();
     app.input(&mut host, window, &primary_p(), size).unwrap();
@@ -1285,7 +1302,7 @@ fn a_review_that_cant_open_says_so_in_the_picker() {
     let window = app.windows.keys()[0];
     search(&mut app, &mut host, window, "denied");
     let enter = key(Key::Named(NamedKey::Enter));
-    let size = PhysicalSize::new(800, 600);
+    let size = LogicalSize::new(800, 600);
     assert!(app.input(&mut host, window, &enter, size).unwrap());
     assert!(!app.trust.is_open());
     assert!(draws_text(&mut app, &mut host, window, "Can't review"));
@@ -1307,7 +1324,7 @@ fn a_review_that_changes_grants_says_they_apply_after_a_restart() {
     app.rebuild_keymap(&host);
     let window = app.windows.keys()[0];
     search(&mut app, &mut host, window, "denied");
-    let size = PhysicalSize::new(800, 600);
+    let size = LogicalSize::new(800, 600);
     let enter = key(Key::Named(NamedKey::Enter));
     app.input(&mut host, window, &enter, size).unwrap();
     let Some(Shown::Review { prompt, .. }) = &mut app.trust.shown else {
@@ -1374,7 +1391,7 @@ fn removing_a_plugin_in_the_manager_unpins_it() {
         point: Point::new(1.0, 1.0),
         modifiers: Modifiers::default(),
     });
-    app.input(&mut host, window, &moved, PhysicalSize::new(800, 600))
+    app.input(&mut host, window, &moved, LogicalSize::new(800, 600))
         .unwrap();
     let saved = achart_desktop::Preferences::open(app.preferences.path()).unwrap();
     assert_eq!(

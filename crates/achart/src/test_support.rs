@@ -102,7 +102,7 @@ pub(crate) fn host_with_sample(workspace: &Path) -> Host {
 
 /// Undoes the graph's last step and lays `windows` out again, as an undo command would.
 pub(crate) fn undo(host: &mut Host, windows: &mut Windows) {
-    let Walked::Step { app_edits } = host.undo().unwrap() else {
+    let Walked::Step { app_edits, .. } = host.undo().unwrap() else {
         panic!("there was a step to undo");
     };
     let others = windows.walked(host.graph(), &app_edits, |_, _, _| ChartView::new());
@@ -112,7 +112,7 @@ pub(crate) fn undo(host: &mut Host, windows: &mut Windows) {
 /// Makes the graph's last undone step again and lays `windows` out again, as a redo command
 /// would.
 pub(crate) fn redo(host: &mut Host, windows: &mut Windows) {
-    let Walked::Step { app_edits } = host.redo().unwrap() else {
+    let Walked::Step { app_edits, .. } = host.redo().unwrap() else {
         panic!("there was a step to redo");
     };
     let others = windows.walked(host.graph(), &app_edits, |_, _, _| ChartView::new());
@@ -134,6 +134,7 @@ pub(crate) const SECOND_CATALOG_ID: &str = "test.catalog-2";
 pub(crate) fn second_catalog_wasm() -> Vec<u8> {
     const SECOND: StaticManifest = StaticManifest {
         id: SECOND_CATALOG_ID,
+        name: None,
         version: "1.0.0",
         roles: &[Role::Compute],
         permissions: &[],
@@ -171,6 +172,7 @@ pub(crate) const NET_CATALOG_ID: &str = "test.net-catalog";
 pub(crate) fn net_catalog_wasm() -> Vec<u8> {
     const NET: StaticManifest = StaticManifest {
         id: NET_CATALOG_ID,
+        name: None,
         version: "1.0.0",
         roles: &[Role::Compute],
         permissions: &[StaticPermission::Net(&["api.example.com"])],
@@ -190,6 +192,7 @@ pub(crate) const BROKEN_CATALOG_ID: &str = "test.broken-catalog";
 pub(crate) fn broken_catalog_wasm() -> Vec<u8> {
     const BROKEN: StaticManifest = StaticManifest {
         id: BROKEN_CATALOG_ID,
+        name: None,
         version: "1.0.0",
         roles: &[Role::Compute],
         permissions: &[],
@@ -228,6 +231,7 @@ pub(crate) fn empty_host(workspace: &Path) -> Host {
 pub(crate) fn feed_wasm() -> Vec<u8> {
     const FEED: StaticManifest = StaticManifest {
         id: FEED_ID,
+        name: None,
         version: "1.0.0",
         roles: &[Role::Compute],
         permissions: &[
@@ -247,6 +251,7 @@ pub(crate) fn feed_wasm() -> Vec<u8> {
 pub(crate) fn feed_v2_wasm() -> Vec<u8> {
     const FEED: StaticManifest = StaticManifest {
         id: FEED_ID,
+        name: None,
         version: "2.0.0",
         roles: &[Role::Compute],
         permissions: &[
@@ -272,6 +277,7 @@ pub(crate) const PROVIDER_ID: &str = "test.provider";
 pub(crate) fn provider_wasm() -> Vec<u8> {
     const PROVIDER: StaticManifest = StaticManifest {
         id: PROVIDER_ID,
+        name: None,
         version: "1.0.0",
         roles: &[Role::Compute],
         permissions: &[],
@@ -293,6 +299,7 @@ pub(crate) fn provider_wasm() -> Vec<u8> {
 pub(crate) fn user_wasm() -> Vec<u8> {
     const USER: StaticManifest = StaticManifest {
         id: "test.user",
+        name: None,
         version: "1.0.0",
         roles: &[Role::Compute],
         permissions: &[],

@@ -1,5 +1,5 @@
 use achart_core::Timestamp;
-use achart_desktop::{PhysicalSize, WindowKey};
+use achart_desktop::{LogicalSize, WindowKey};
 use achart_draw::input::{Button, Modifiers, PointerAction, PointerEvent};
 use achart_draw::theme::{LengthToken, Mode, Theme};
 use achart_draw::{Command, Point, Rect};
@@ -18,7 +18,7 @@ fn theme() -> Theme {
 fn surface(theme: &Theme) -> Surface<'_> {
     Surface {
         theme,
-        size: PhysicalSize::new(800, 600),
+        size: LogicalSize::new(800, 600),
     }
 }
 

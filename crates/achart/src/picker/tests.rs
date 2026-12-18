@@ -1,5 +1,5 @@
 use achart_core::{ChartId, Timestamp};
-use achart_desktop::{Host, PhysicalSize, Preferences, WindowKey};
+use achart_desktop::{Host, LogicalSize, Preferences, WindowKey};
 use achart_draw::input::{
     Button, Input, Key, KeyEvent, KeyState, Modifiers, NamedKey, PointerAction, PointerEvent,
     WheelDelta, WheelEvent,
@@ -67,7 +67,7 @@ fn setup_pinned(name: &str, extra: &[Vec<u8>], current: Option<&str>, pins: &[&s
 fn surface(theme: &Theme) -> Surface<'_> {
     Surface {
         theme,
-        size: PhysicalSize::new(800, 800),
+        size: LogicalSize::new(800, 800),
     }
 }
 
@@ -237,7 +237,7 @@ fn the_highlight_stays_in_the_list_and_in_view() {
     // The app's delivery takes the page's redraw.
     assert!(setup.picker.take_changed());
     assert_eq!(setup.key(NamedKey::ArrowUp), Response::Redraw(false));
-    let fit = draw::rows_that_fit(&setup.theme, PhysicalSize::new(800, 800));
+    let fit = draw::rows_that_fit(&setup.theme, LogicalSize::new(800, 800));
     assert_eq!(setup.key(NamedKey::PageDown), Response::Redraw(true));
     assert_eq!(setup.picker.view().highlight, fit);
     assert_eq!(setup.picker.view().top, 1, "the list moved one row");
@@ -803,8 +803,8 @@ fn pins_read_once_each_and_in_order() {
 #[test]
 fn a_pin_that_cant_be_saved_changes_nothing_and_says_so() {
     let mut setup = setup("picker-pin-fails");
-    // A folder where the file should be can't be written over.
-    std::fs::create_dir_all(setup.preferences.path().with_extension("toml.partial")).unwrap();
+    // A folder where the preferences file should be can't be read or written over.
+    std::fs::create_dir_all(setup.preferences.path()).unwrap();
     assert!(setup.pin());
     assert_eq!(setup.picker.view().pinned, 0);
     assert_eq!(setup.status(), Some("Not saved"));
