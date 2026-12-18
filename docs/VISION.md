@@ -32,11 +32,10 @@ belongs to the plugin, such as candle colours, and never shows level 6.
 | Plugin | Role | What it does | Milestone | Levels |
 |---|---|---|---|---|
 | `src.sample` | source | Made-up bars from its settings alone, for trying the app offline | A0 | 2 |
-| `shell.default` | shell | The window's whole layout: Workstation, Focus, Native and Grid, toolbars, docking, the TA and Trade modes, the command palette | A1 | 0, 1, 2, 3 |
+| `shell.default` | shell | The window's whole layout: Workstation, Focus, Native and Grid, toolbars, docking, the TA and Trade modes | A1 | 0, 1, 2, 3 |
 | `chart.candles` | series | Candles with their own body, wick and border colours, hollow or filled | A1 | 0, 1, 2, 4 |
 | `chart.line` | series | Line, area and step series, and other symbols compared on one chart in percent | A1 | 1, 2, 4 |
 | `chart.volume` | series | Volume bars under the price, coloured by direction | A1 | 1, 2 |
-| `svc.symbol-search` | service | Type to search across every source's symbols | A1 | 2, 3 |
 | `chart.vrvp` | series | Volume profile of the visible range, with its point of control and value area | A2 | 1, 2 |
 | `ind.ma` | compute | Simple, exponential and weighted moving averages | A2 | 1, 2, 4, 5 |
 | `ind.bb` | compute | Bollinger Bands | A2 | 1, 2, 4, 5 |
@@ -73,7 +72,10 @@ Indicators, drawings and series also get templates, study sets that switch a sav
 with one click, and visibility per timeframe. These come from the layered settings of §4, so
 each plugin declares them instead of building them.
 
-The host provides the rest: the trust screens (§3), several windows restored on restart with a
+The host provides the rest: the command palette (engine ADR 0075: drawn by `achart-desktop` via
+`achart-palette` on its own layer, searching every source's catalog in `@`, fed by plugins through
+`palette.search` and `palette.ask`, and extended with AChart's `Intents` for alerts at a price,
+ratios and definitions), the trust screens (§3), several windows restored on restart with a
 TA or Trade mode each, app lock, the trust mark, keys in the OS keyring, a maximum order value,
 onboarding and signed updates.
 
@@ -94,7 +96,7 @@ achart-app
     ├── src.kraken, src.okx, src.hyperliquid ...   market data
     ├── broker.kraken, broker.okx ...              trading
     ├── panel.watchlist, panel.ticket, panel.positions, panel.home ...
-    ├── svc.symbol-search, svc.calendar, svc.sessions
+    ├── svc.calendar, svc.sessions
     ├── script.chartscript     the scripting language
     └── ai.analysis, ai.sentiment
 ```
@@ -121,6 +123,7 @@ These screens are the trust boundary. The host draws them itself, so no plugin c
 | Key entry | API keys go from host fields straight to the keyring |
 | App lock, crash and safe mode | "Plugin X stopped: ran out of fuel", with restart or disable |
 | Panic button | Cancel every order and stop every strategy, on a key no plugin can take |
+| Command palette | Search commands, symbols across every source's catalog, settings, workspaces and plugin providers, run plans, and open trust reviews without plugins seeing typed text (engine ADR 0075) |
 
 A plugin could draw a fake confirmation inside its own panel. Two defences:
 
@@ -152,11 +155,11 @@ as files in the workspace folder (engine ADR 0010), so anything can be shared, c
 | 0 | Preferences | Theme, density, language, time zone, candle colours, number formats | App settings |
 | 1 | Design tokens | Every colour, font, size, radius, spacing and motion speed; themes as files; overrides per chart or panel | Theme tokens and layers (engine ADRs 0039 and 0060) |
 | 2 | Object settings | Inputs, Style and Visibility for every indicator, drawing and series; templates; study sets; settings per timeframe or symbol | Settings schemas (engine ADR 0040), layered by engine #267 |
-| 3 | Layout | Docking, editable toolbars, windows, link groups for symbol, timeframe and crosshair, key bindings, context menus, command palette | `shell` role and the bus |
+| 3 | Layout | Docking, editable toolbars, windows, link groups for symbol, timeframe and crosshair, key bindings (including the command palette's), context menus | `shell` role, keymap and the bus |
 | 4 | No-code logic | Alert builder, "when X do Y" automations, conditional colours, a visual editor for the dataflow graph | The typed graph and `sink` |
 | 5 | Scripting | ChartScript (§6), with hot reload and AI help; "edit as script" on built-ins | `script.chartscript` |
 | 6 | Plugins | WASM plugins for chart types, tools, panels, sources and brokers | Every plugin role, with permissions |
-| 7 | Shells | A whole different UI on the same plugins | `shell` role |
+| 7 | Shells | A whole different UI on the same plugins; shells open and place the command palette (call 33) without drawing it | `shell` role |
 
 At every level:
 
