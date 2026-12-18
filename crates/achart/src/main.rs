@@ -10,10 +10,13 @@
 //! range and series, and closing the last window saves it.
 //!
 //! The data folder holds `preferences.toml`, the user's settings for the app and each plugin,
+//! `trust-mark.toml`, the user's trust mark shown on every host trust screen ([`trust_mark`]),
 //! `workspaces/default`, the one workspace until the app can open others (#20), `plugins`, the
 //! plugins the user installed ([`installed`]), and `unsaved`, the plugins' stores of runs whose
 //! workspace hasn't opened or saved yet ([`unsaved`](mod@unsaved)).
 //!
+//! On first start (when `trust-mark.toml` doesn't exist yet), the app asks the user to pick and
+//! confirm their trust mark before normal interaction or any `--install` prompt.
 //! `achart --install <plugin.wasm>` shows the permission prompt for a plugin and installs it in
 //! `plugins` if the user approves. Ctrl+Shift+X opens the plugin manager ([`trust`]), and Ctrl+Z
 //! and Ctrl+Shift+Z undo and redo the workspace's edits. On macOS each of these holds Command in
@@ -60,6 +63,7 @@ mod test_support;
 mod tests;
 mod toast;
 mod trust;
+mod trust_mark;
 mod unsaved;
 mod workspace;
 
@@ -109,6 +113,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         theme_folder(&started, &folder),
         &mut windows,
     );
+    let trust = open_trust(&mut host, &data, installs, table, install.as_deref());
     let mut app = AChart {
         bars,
         notices: start_notices(&started, &windows),
@@ -121,7 +126,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         theme_problems: opened_theme.problems,
         close_save_failed: false,
         failures: Failures::default(),
-        trust: open_trust(installs, table, install.as_deref()),
+        trust,
         keymap: Keymap::default(),
         preferences,
         picker: None,
@@ -145,11 +150,28 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(ran?)
 }
 
-/// Creates the trust state, starting the permission prompt for `install` if `--install` was passed.
-fn open_trust(installs: PluginFolder, table: Vec<Bundled>, install: Option<&Path>) -> Trust {
+/// Loads the saved trust mark into `host` and creates the trust state, opening first-start setup
+/// when no valid trust mark exists yet (deferring any `--install` until setup confirms).
+fn open_trust(
+    host: &mut Host,
+    data: &Path,
+    installs: PluginFolder,
+    table: Vec<Bundled>,
+    install: Option<&Path>,
+) -> Trust {
+    let mark_path = trust_mark::path_in(data);
+    let loaded = trust_mark::load(&mark_path).unwrap_or_else(|error| {
+        report(&error);
+        None
+    });
     let mut trust = Trust::new(installs, table);
+    let Some(mark) = loaded else {
+        trust.open_setup(mark_path, install.map(Path::to_path_buf));
+        return trust;
+    };
+    host.set_trust_mark(Some(mark));
     if let Some(path) = install
-        && let Err(error) = trust.start_install(path)
+        && let Err(error) = trust.start_install(host, path)
     {
         report(&error);
     }

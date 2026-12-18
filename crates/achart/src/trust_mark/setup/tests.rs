@@ -1,0 +1,313 @@
+use achart_desktop::{Cursor, LogicalSize, TrustMark};
+use achart_draw::input::{
+    Button, Input, Modifiers, NamedKey, PointerAction, PointerEvent, TextEvent, TouchEvent,
+    TouchPhase, WheelDelta, WheelEvent,
+};
+use achart_draw::text::Measure;
+use achart_draw::theme::{LengthToken, Mode, Theme};
+use achart_draw::{Command, Paint, Point, Rect};
+
+use achart_ui::{ButtonKind, Widget};
+
+use super::{
+    COLOR_PRESETS, HEADING, MAX_PANEL_HEIGHT, MAX_PANEL_WIDTH, SYMBOL_PRESETS, SetupOutcome,
+    TrustMarkSetup, badge_size, compute_header_height, compute_layout, draw_header, local_input,
+    measure_heading, to_cursor, translate_text_area,
+};
+use crate::test_support::{empty_folder, empty_host, find_text_origin, named_key_press};
+
+fn click(point: Point) -> Input {
+    Input::Pointer(PointerEvent {
+        point,
+        action: PointerAction::Pressed(Button::Primary),
+        modifiers: Modifiers::NONE,
+    })
+}
+
+fn release(point: Point) -> Input {
+    Input::Pointer(PointerEvent {
+        point,
+        action: PointerAction::Released(Button::Primary),
+        modifiers: Modifiers::NONE,
+    })
+}
+
+/// Click target inside the rendered label's glyphs (nudged right and up from the text baseline).
+fn point_of(commands: &[Command], label: &str) -> Point {
+    find_text_origin(commands, label).map_or_else(
+        || panic!("missing text {label:?}"),
+        |origin| Point::new(origin.x + 2.0, origin.y - 2.0),
+    )
+}
+
+fn near(a: f32, b: f32) -> bool {
+    (a - b).abs() < 1e-4
+}
+
+fn tap(
+    setup: &mut TrustMarkSetup,
+    point: Point,
+    theme: &Theme,
+    size: LogicalSize<u32>,
+    measure: &dyn Measure,
+) -> SetupOutcome {
+    drop(setup.input(&click(point), theme, size, measure));
+    setup.input(&release(point), theme, size, measure)
+}
+
+#[test]
+fn draws_live_badge_with_contrasting_ink() {
+    let dir = empty_folder("trust-mark-badge");
+    let host = empty_host(&dir);
+    let theme = Theme::new(Mode::Dark);
+    let mut setup = TrustMarkSetup::new();
+    let drawn = setup.draw(&theme, LogicalSize::new(900, 700), host.measurer());
+    let default_mark = TrustMark::new(SYMBOL_PRESETS[0], COLOR_PRESETS[0].1).unwrap();
+    assert!(drawn.iter().any(|cmd| matches!(
+        cmd,
+        Command::FillRects { color, .. } if *color == Paint::Color(default_mark.color())
+    )));
+    assert!(drawn.iter().any(|cmd| matches!(
+        cmd,
+        Command::Text { content, color, .. }
+            if content == default_mark.symbol() && *color == Paint::Color(default_mark.ink(&theme))
+    )));
+}
+
+#[test]
+fn preset_clicks_update_mark_and_confirm_returns_it() {
+    let dir = empty_folder("trust-mark-presets");
+    let host = empty_host(&dir);
+    let measure = host.measurer();
+    let theme = Theme::new(Mode::Dark);
+    let size = LogicalSize::new(900, 700);
+    let mut setup = TrustMarkSetup::new();
+    let initial = setup.draw(&theme, size, measure);
+
+    let star_pt = point_of(&initial, SYMBOL_PRESETS[3]);
+    assert!(tap(&mut setup, star_pt, &theme, size, measure).redraw);
+    let crimson_pt = point_of(&initial, COLOR_PRESETS[1].0);
+    assert!(tap(&mut setup, crimson_pt, &theme, size, measure).redraw);
+    let expected = TrustMark::new(SYMBOL_PRESETS[3], COLOR_PRESETS[1].1).unwrap();
+    assert_eq!(setup.current_mark().unwrap(), expected);
+
+    // Selected symbol preset uses Secondary while unselected presets use Quiet.
+    let tree = setup.build_tree(400.0);
+    let Widget::Scroll(scroll) = &tree else {
+        panic!("expected Scroll");
+    };
+    let Widget::Stack(column) = scroll.child.as_ref() else {
+        panic!("expected Column");
+    };
+    let Widget::Grid(grid) = &column.children[1] else {
+        panic!("expected symbol Grid");
+    };
+    assert!(matches!(
+        &grid.children[0],
+        Widget::Button(b) if b.kind == ButtonKind::Quiet
+    ));
+    assert!(matches!(
+        &grid.children[3],
+        Widget::Button(b) if b.kind == ButtonKind::Secondary
+    ));
+
+    // Escape must not bypass or confirm first-start setup.
+    assert!(
+        setup
+            .input(&named_key_press(NamedKey::Escape), &theme, size, measure)
+            .saved
+            .is_none(),
+        "Escape cannot confirm or dismiss setup"
+    );
+
+    let valid_draw = setup.draw(&theme, size, measure);
+    let save_pt = point_of(&valid_draw, "Save trust mark");
+    let confirmed = tap(&mut setup, save_pt, &theme, size, measure);
+    assert_eq!(confirmed.saved, Some(expected));
+    assert_eq!(setup.cursor(), Cursor::Hand);
+}
+
+#[test]
+fn invalid_colour_disables_confirm_and_shows_short_warning() {
+    let dir = empty_folder("trust-mark-invalid-colour");
+    let host = empty_host(&dir);
+    let measure = host.measurer();
+    let theme = Theme::new(Mode::Dark);
+    let size = LogicalSize::new(900, 700);
+    let mut setup = TrustMarkSetup::new();
+    let initial = setup.draw(&theme, size, measure);
+
+    // Click directly on the rendered `#0B7285` text inside the Colour field, then commit `!`.
+    let colour_field = point_of(&initial, "#0B7285");
+    drop(tap(&mut setup, colour_field, &theme, size, measure));
+    drop(setup.draw(&theme, size, measure));
+    assert!(setup.text_area().is_some(), "Colour field holds IME focus");
+    drop(setup.text(&TextEvent::Commit("!".into()), &theme, measure));
+
+    let invalid_draw = setup.draw(&theme, size, measure);
+    assert!(
+        find_text_origin(&invalid_draw, "Invalid colour").is_some(),
+        "short UI warning replaces verbose parse error"
+    );
+    assert!(
+        setup
+            .input(&named_key_press(NamedKey::Enter), &theme, size, measure)
+            .saved
+            .is_none(),
+        "Enter cannot confirm an invalid mark"
+    );
+    let save_pt = point_of(&invalid_draw, "Save trust mark");
+    assert!(
+        tap(&mut setup, save_pt, &theme, size, measure)
+            .saved
+            .is_none()
+    );
+
+    // Picking a valid swatch clears the validation warning; save failures render "Couldn't save"
+    // and clear once the user edits again.
+    let swatch_pt = point_of(&invalid_draw, COLOR_PRESETS[0].0);
+    drop(tap(&mut setup, swatch_pt, &theme, size, measure));
+    setup.set_save_failed();
+    let with_err = setup.draw(&theme, size, measure);
+    assert!(find_text_origin(&with_err, "Couldn't save").is_some());
+    drop(tap(&mut setup, swatch_pt, &theme, size, measure));
+    let cleared = setup.draw(&theme, size, measure);
+    assert!(
+        find_text_origin(&cleared, "Couldn't save").is_none(),
+        "editing clears a prior save error"
+    );
+}
+
+#[test]
+fn header_and_badge_geometry_match_theme_metrics() {
+    let dir = empty_folder("trust-mark-header-geom");
+    let host = empty_host(&dir);
+    let measure = host.measurer();
+    let theme = Theme::new(Mode::Dark);
+    let size = theme.length(LengthToken::TextLg);
+    let pad = theme.length(LengthToken::SmallSpace);
+    let gap = theme.length(LengthToken::MediumSpace);
+
+    let wide_mark = TrustMark::new("WWWW", COLOR_PRESETS[0].1).unwrap();
+    let sym = measure_heading(wide_mark.symbol(), size, measure);
+    let heading = measure_heading(HEADING, size, measure);
+    assert!(sym.advance > size && sym.ascent > 0.0 && heading.height() > 0.0);
+
+    let (badge_w, badge_h) = badge_size(&sym, size, pad);
+    assert!(near(badge_h, sym.height().max(size) + pad));
+    assert!(near(badge_w, sym.advance + 2.0 * pad));
+    assert!(near(
+        compute_header_height(Some(&wide_mark), &theme, measure),
+        badge_h.max(heading.height())
+    ));
+    assert!(near(
+        compute_header_height(None, &theme, measure),
+        size.max(heading.height())
+    ));
+
+    let origin = Point::new(40.0, 60.0);
+    let mut commands = Vec::new();
+    draw_header(origin, Some(&wide_mark), &theme, measure, &mut commands);
+    assert!(matches!(
+        &commands[0],
+        Command::FillRects { rects, .. }
+            if near(rects[0].x, origin.x)
+                && near(rects[0].y, origin.y)
+                && near(rects[0].width, badge_w)
+                && near(rects[0].height, badge_h)
+    ));
+    let expected_sym = Point::new(
+        origin.x + (badge_w - sym.advance) / 2.0,
+        origin.y + (badge_h - sym.height()) / 2.0 + sym.ascent,
+    );
+    assert!(matches!(
+        &commands[2],
+        Command::Text { origin: p, content, .. }
+            if content == "WWWW" && near(p.x, expected_sym.x) && near(p.y, expected_sym.y)
+    ));
+    let expected_heading = Point::new(
+        origin.x + badge_w + gap,
+        origin.y + (badge_h - heading.height()) / 2.0 + heading.ascent,
+    );
+    assert!(matches!(
+        &commands[3],
+        Command::Text { origin: p, content, .. }
+            if content == HEADING && near(p.x, expected_heading.x) && near(p.y, expected_heading.y)
+    ));
+}
+
+#[test]
+fn layout_is_centred_and_clamped() {
+    let theme = Theme::new(Mode::Dark);
+    let margin = theme.length(LengthToken::LargeSpace);
+    let gap = theme.length(LengthToken::MediumSpace);
+
+    let wide = compute_layout(&theme, LogicalSize::new(1000, 800), 30.0);
+    assert!(near(wide.panel.width, MAX_PANEL_WIDTH));
+    assert!(near(wide.panel.height, MAX_PANEL_HEIGHT));
+    assert!(near(wide.panel.x, (1000.0 - MAX_PANEL_WIDTH) / 2.0));
+    assert!(near(wide.panel.y, (800.0 - MAX_PANEL_HEIGHT) / 2.0));
+    assert!(near(wide.header_origin.x, wide.panel.x + margin));
+    assert!(near(wide.header_origin.y, wide.panel.y + margin));
+    assert!(near(wide.body.x, wide.panel.x + margin));
+    assert!(near(wide.body.y, wide.header_origin.y + 30.0 + gap));
+    assert!(near(wide.body.width, MAX_PANEL_WIDTH - 2.0 * margin));
+    assert!(near(
+        wide.body.height,
+        wide.panel.y + wide.panel.height - margin - wide.body.y
+    ));
+
+    let narrow = compute_layout(&theme, LogicalSize::new(300, 240), 20.0);
+    assert!(near(narrow.panel.width, 300.0 - 2.0 * margin));
+    assert!(near(narrow.panel.height, 240.0 - 2.0 * margin));
+}
+
+#[test]
+fn coordinate_and_cursor_helpers_match_exactly() {
+    let p = Point::new(40.0, 60.0);
+    assert!(matches!(
+        local_input(&click(p), 10.0, 25.0),
+        Input::Pointer(e) if e.point == Point::new(30.0, 35.0)
+    ));
+    let wheel = Input::Wheel(WheelEvent {
+        point: p,
+        delta: WheelDelta::Lines { x: 0.0, y: 1.0 },
+        modifiers: Modifiers::NONE,
+    });
+    assert!(matches!(
+        local_input(&wheel, 10.0, 25.0),
+        Input::Wheel(e) if e.point == Point::new(30.0, 35.0)
+    ));
+    let touch = Input::Touch(TouchEvent {
+        finger: 1,
+        phase: TouchPhase::Started,
+        point: p,
+    });
+    assert!(matches!(
+        local_input(&touch, 10.0, 25.0),
+        Input::Touch(e) if e.point == Point::new(30.0, 35.0)
+    ));
+    let rect = Rect {
+        x: 2.0,
+        y: 3.0,
+        width: 10.0,
+        height: 12.0,
+    };
+    let area = translate_text_area(
+        achart_ui::TextArea {
+            field: rect,
+            caret: rect,
+        },
+        5.0,
+        7.0,
+    );
+    assert!(near(area.field.x, 7.0) && near(area.caret.y, 10.0));
+    for (ui, desk) in [
+        (achart_ui::Cursor::Arrow, Cursor::Arrow),
+        (achart_ui::Cursor::Hand, Cursor::Hand),
+        (achart_ui::Cursor::Text, Cursor::Text),
+        (achart_ui::Cursor::ResizeLeftRight, Cursor::ResizeLeftRight),
+    ] {
+        assert_eq!(to_cursor(ui), desk);
+    }
+}

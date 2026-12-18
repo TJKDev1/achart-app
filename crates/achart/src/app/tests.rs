@@ -398,7 +398,7 @@ fn the_key_opens_the_manager_and_a_trust_screen_eats_keys() {
     let size = LogicalSize::new(800, 600);
     let file = folder.join("feed.wasm");
     fs::write(&file, feed_wasm()).unwrap();
-    app.trust.start_install(&file).unwrap();
+    app.trust.start_install(&host, &file).unwrap();
     let drawn = app.draw(&mut host, window, size).unwrap();
     assert!(
         has_text(&drawn, FEED_ID),
@@ -1115,7 +1115,7 @@ fn enter_on_not_allowed_opens_the_review_and_the_picker_comes_back() {
     // The catalog test plugin, installed as a user would.
     let file = folder.join("catalog.wasm");
     fs::write(&file, catalog_wasm()).unwrap();
-    app.trust.start_install(&file).unwrap();
+    app.trust.start_install(&host, &file).unwrap();
     let window = app.windows.keys()[0];
     let size = LogicalSize::new(800, 600);
     let Some(Shown::Install { prompt, .. }) = &mut app.trust.shown else {
@@ -1292,7 +1292,7 @@ fn a_review_that_changes_grants_says_they_apply_after_a_restart() {
     let (mut app, mut host) = app(&folder);
     let file = folder.join("net-catalog.wasm");
     fs::write(&file, net_catalog_wasm()).unwrap();
-    app.trust.start_install(&file).unwrap();
+    app.trust.start_install(&host, &file).unwrap();
     let Some(Shown::Install { prompt, .. }) = &mut app.trust.shown else {
         panic!("the install prompt is open");
     };
@@ -1350,7 +1350,7 @@ fn removing_a_plugin_in_the_manager_unpins_it() {
     let (mut app, mut host) = app(&folder);
     let file = folder.join("net-catalog.wasm");
     fs::write(&file, net_catalog_wasm()).unwrap();
-    app.trust.start_install(&file).unwrap();
+    app.trust.start_install(&host, &file).unwrap();
     let Some(Shown::Install { prompt, .. }) = &mut app.trust.shown else {
         panic!("the install prompt is open");
     };
@@ -1360,7 +1360,7 @@ fn removing_a_plugin_in_the_manager_unpins_it() {
     app.preferences
         .set_app_value(&schema, PINNED, format!("{NET_CATALOG_ID} other"))
         .unwrap();
-    app.trust.open_manager().unwrap();
+    app.trust.open_manager(&host).unwrap();
     app.trust
         .request(&host, ManagerRequest::Remove(NET_CATALOG_ID.into()));
     let window = app.windows.keys()[0];
@@ -1784,7 +1784,7 @@ fn overlays_mask_shell_cursor_and_text_only_in_the_overlay_window() {
     );
 
     // Opening the plugin manager masks every window.
-    app.trust.open_manager().unwrap();
+    app.trust.open_manager(&host).unwrap();
     assert_eq!(
         app.cursor(second),
         Cursor::Arrow,
@@ -1879,4 +1879,49 @@ fn delivered_detects_shell_swap_and_bound_toggle_command_redraws() {
         !app.apply_shell_effect(&mut host, ShellEffect::Install),
         "unwired shell effects return false"
     );
+}
+
+#[test]
+fn trust_setup_routes_text_cursor_and_text_area_only_in_trust_window() {
+    let folder = empty_folder("trust-setup-app-routing");
+    let (mut app, mut host) = app(&folder);
+    let first = app.windows.keys()[0];
+    let sample = workspace::sample_node(&host).unwrap();
+    charts::open_window(&mut host, &mut app.windows, &app.bars, sample).unwrap();
+    let second = app.windows.keys()[1];
+    app.trust
+        .open_setup(crate::trust_mark::path_in(&folder), None);
+    let size = LogicalSize::new(900, 700);
+    let drawn = app.draw(&mut host, first, size).unwrap();
+
+    // Click directly on the rendered `#0B7285` text inside the Colour field so it holds focus.
+    let origin = crate::test_support::find_text_origin(&drawn, "#0B7285").unwrap();
+    let click = |action| {
+        Input::Pointer(PointerEvent {
+            point: Point::new(origin.x + 2.0, origin.y - 2.0),
+            action,
+            modifiers: Modifiers::NONE,
+        })
+    };
+    let pressed = click(PointerAction::Pressed(Button::Primary));
+    let released = click(PointerAction::Released(Button::Primary));
+    assert!(app.input(&mut host, first, &pressed, size).unwrap());
+    drop(app.input(&mut host, first, &released, size));
+    drop(app.draw(&mut host, first, size).unwrap());
+
+    assert!(
+        app.text_area(&host, first).is_some(),
+        "trust window IME area"
+    );
+    assert_eq!(app.text_area(&host, second), None, "other window IME area");
+    assert!(
+        app.text(&mut host, first, TextEvent::Commit("!".into()))
+            .unwrap()
+    );
+    assert!(
+        !app.text(&mut host, second, TextEvent::Commit("B".into()))
+            .unwrap()
+    );
+    assert_eq!(app.cursor(first), Cursor::Text, "hovered field cursor");
+    assert_eq!(app.cursor(second), Cursor::Arrow, "other window cursor");
 }

@@ -212,6 +212,10 @@ impl AChart {
         host.shell_installed(&app_commands, &self.keymap, shell::RESERVED_COMMANDS);
     }
 
+    /// Whether a trust screen is open and drawn in `window`.
+    fn trust_in(&self, window: WindowKey) -> bool {
+        self.trust.is_open() && self.trust_window() == Some(window)
+    }
     /// Whether the source picker is open in `window`.
     fn picker_in(&self, window: WindowKey) -> bool {
         self.picker
@@ -380,7 +384,7 @@ impl AChart {
     fn run_command(&mut self, host: &mut Host, window: WindowKey, command: &str) -> bool {
         match command {
             PLUGINS => {
-                if let Err(error) = self.trust.open_manager() {
+                if let Err(error) = self.trust.open_manager(host) {
                     report(&format!("can't open the plugin manager: {error}"));
                     return false;
                 }
@@ -613,7 +617,7 @@ impl AChart {
             Response::Open(entry) => self.open_picked(host, &entry),
             Response::Review(plugin) => {
                 // The picker stays open under the prompt, and shows again when it closes.
-                if let Err(error) = self.trust.review(&plugin) {
+                if let Err(error) = self.trust.review(host, &plugin) {
                     report(&error);
                     picker.notice("Can't review");
                 }
@@ -692,19 +696,12 @@ impl MultiWindowApp for AChart {
         if self.trust.is_open() {
             // The screen takes every window's input, so nothing around it can be clicked, but
             // only the window it's drawn in reaches it, where its controls are.
-            if self.trust_window() != Some(window) {
-                return Ok(false);
-            }
-            return Ok(self.trust_input(host, input, size));
+            return Ok(self.trust_in(window) && self.trust_input(host, input, size));
         }
         if self.settings_in(window) {
             return Ok(self.settings_input(host, window, input, size));
         }
-        if self
-            .picker
-            .as_ref()
-            .is_some_and(|picker| picker.window == window)
-        {
+        if self.picker_in(window) {
             return Ok(self.picker_input(host, input, size));
         }
         // A toast whose step an edit has since followed walks nothing.
@@ -733,7 +730,7 @@ impl MultiWindowApp for AChart {
     ) -> Result<bool, DesktopError> {
         // Trust screens sit above settings and take all input first (docs/SETTINGS.md §1).
         if self.trust.is_open() {
-            return Ok(false);
+            return Ok(self.trust_in(window) && self.trust.text(host, &event, &self.theme));
         }
         if self.settings_in(window) {
             return Ok(self.settings_text(host, window, &event));
@@ -749,7 +746,11 @@ impl MultiWindowApp for AChart {
     fn cursor(&self, window: WindowKey) -> Cursor {
         // Trust screens sit above settings.
         if self.trust.is_open() {
-            return Cursor::Arrow;
+            return if self.trust_in(window) {
+                self.trust.cursor()
+            } else {
+                Cursor::Arrow
+            };
         }
         if let Some(settings) = self.settings_for(window) {
             return settings.cursor();
@@ -763,7 +764,11 @@ impl MultiWindowApp for AChart {
     fn text_area(&self, host: &Host, window: WindowKey) -> Option<TextArea> {
         // Trust screens sit above settings.
         if self.trust.is_open() {
-            return None;
+            return if self.trust_in(window) {
+                self.trust.text_area()
+            } else {
+                None
+            };
         }
         if let Some(settings) = self.settings_for(window) {
             return settings.text_area();
