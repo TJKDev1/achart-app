@@ -5,13 +5,15 @@ use achart_chart::ChartView;
 use achart_chart::{Problem, SeriesProblem};
 use achart_core::{HostEdit, NodeId, SeriesId, Timestamp};
 use achart_desktop::{
-    Appearance, CommandRef, Host, Keymap, LogicalSize, ModeSetting, MultiWindowApp, NewChart,
-    Owner, Platform, ThemeFiles, WORKSPACE_FILE, WindowKey, Windows, chord_label,
+    Appearance, CommandRef, Cursor, Host, Keymap, LogicalSize, ModeSetting, MultiWindowApp,
+    NewChart, Owner, Platform, Preferences, ShellChoice, ShellEffect, ThemeFiles, WORKSPACE_FILE,
+    WindowKey, Windows, chord_label,
 };
 use achart_draw::Command;
 use achart_draw::Point;
 use achart_draw::input::{
     Button, Input, Key, KeyEvent, KeyState, Modifiers, NamedKey, PointerAction, PointerEvent,
+    TextEvent,
 };
 use achart_draw::theme::{LengthToken, Mode, Theme};
 
@@ -31,7 +33,7 @@ use achart_host::settings_schema::ToSchema;
 /// The app on a new workspace in `folder`, as `main` starts it, with its host.
 fn app(folder: &Path) -> (AChart, Host) {
     let mut host = host_with_sample(folder);
-    let preferences = achart_desktop::Preferences::empty(folder.join("preferences.toml"));
+    let preferences = Preferences::empty(folder.join("preferences.toml"));
     let bars = bars();
     let (_, windows, _) = crate::start(&mut host, &preferences, folder, &bars).unwrap();
     let app = AChart {
@@ -117,7 +119,7 @@ fn autosave_waits_for_its_interval_and_a_change() {
         !autosave(&mut host, minutes(10)),
         "due, but nothing changed"
     );
-    workspace::add_sample(&mut host, &achart_desktop::Preferences::empty("unused")).unwrap();
+    workspace::add_sample(&mut host, &Preferences::empty("unused")).unwrap();
     assert!(!autosave(&mut host, minutes(12)), "changed, but not due");
     assert!(autosave(&mut host, minutes(15)), "due, and changed");
     assert_eq!(AUTOSAVE_EVERY, minutes(5).0, "five minutes apart");
@@ -387,8 +389,8 @@ fn primary_shift_x() -> KeyEvent {
 #[test]
 fn primary_shift_x_runs_the_plugins_command() {
     let folder = empty_folder("keymap");
-    let (mut app, host) = app(&folder);
-    app.rebuild_keymap(&host);
+    let (mut app, mut host) = app(&folder);
+    app.rebuild_keymap(&mut host);
     assert_eq!(
         app.keymap.command_for(&primary_shift_x()),
         Some(&CommandRef {
@@ -415,7 +417,7 @@ fn has_text(commands: &[Command], needle: &str) -> bool {
 fn the_key_opens_the_manager_and_a_trust_screen_eats_keys() {
     let folder = empty_folder("trust-keys");
     let (mut app, mut host) = app(&folder);
-    app.rebuild_keymap(&host);
+    app.rebuild_keymap(&mut host);
     let window = app.windows.keys()[0];
     let size = LogicalSize::new(800, 600);
     let file = folder.join("feed.wasm");
@@ -517,7 +519,7 @@ fn primary_o() -> KeyEvent {
 fn app_with_catalog(folder: &Path) -> (AChart, Host) {
     let (mut app, mut host) = app(folder);
     host.load_plugin(&catalog_wasm(), &[]).unwrap();
-    app.rebuild_keymap(&host);
+    app.rebuild_keymap(&mut host);
     (app, host)
 }
 
@@ -730,7 +732,7 @@ fn first_symbol(app: &AChart, host: &Host, window: WindowKey) -> String {
 fn primary_z_undoes_and_primary_shift_z_redoes() {
     let folder = empty_folder("undo-keys");
     let (mut app, mut host) = app(&folder);
-    app.rebuild_keymap(&host);
+    app.rebuild_keymap(&mut host);
     let window = app.windows.keys()[0];
     let chart = app.windows.window(window).unwrap().focus().unwrap();
     for symbol in ["BTC", "ETH"] {
@@ -766,8 +768,8 @@ fn the_undo_keys_can_be_bound_to_other_chords() {
     let path = folder.join("preferences.toml");
     let keys = "version = 1\n[keys]\n\"primary+y\" = \"app/redo\"\n\"primary+shift+z\" = \"\"\n";
     fs::write(&path, keys).unwrap();
-    app.preferences = achart_desktop::Preferences::open(&path).unwrap();
-    app.rebuild_keymap(&host);
+    app.preferences = Preferences::open(&path).unwrap();
+    app.rebuild_keymap(&mut host);
     let redo = |key: &Input| {
         let Input::Key(key) = key else {
             panic!("a key");
@@ -795,7 +797,7 @@ fn the_undo_keys_can_be_bound_to_other_chords() {
 fn nothing_to_undo_changes_nothing() {
     let folder = empty_folder("undo-nothing");
     let (mut app, mut host) = app(&folder);
-    app.rebuild_keymap(&host);
+    app.rebuild_keymap(&mut host);
     let window = app.windows.keys()[0];
     assert!(
         !press(&mut app, &mut host, window, &primary_key("z", false)),
@@ -812,7 +814,7 @@ fn nothing_to_undo_changes_nothing() {
 fn an_undo_that_would_close_the_last_window_is_walked_back() {
     let folder = empty_folder("undo-last-window");
     let mut host = host_with_sample(&folder);
-    let preferences = achart_desktop::Preferences::empty(folder.join("preferences.toml"));
+    let preferences = Preferences::empty(folder.join("preferences.toml"));
     let started = workspace::open(&mut host, &preferences, &folder).unwrap();
     workspace::end_repair(&mut host, &started.relaid);
     // A first window opened in the history, as an app before the repair opened one.
@@ -821,7 +823,7 @@ fn an_undo_that_would_close_the_last_window_is_walked_back() {
     charts::open_window(&mut host, &mut windows, &bars, started.source).unwrap();
     let (mut app, _) = app(&empty_folder("undo-last-window-app"));
     app.windows = windows;
-    app.rebuild_keymap(&host);
+    app.rebuild_keymap(&mut host);
     let window = app.windows.keys()[0];
     assert!(press(&mut app, &mut host, window, &primary_key("z", false)));
     assert_eq!(app.windows.keys(), [window], "the window stays");
@@ -845,7 +847,7 @@ fn an_undo_that_would_close_the_last_window_is_walked_back() {
 fn an_undo_that_closes_a_window_forgets_what_it_showed() {
     let folder = empty_folder("undo-close");
     let (mut app, mut host) = app(&folder);
-    app.rebuild_keymap(&host);
+    app.rebuild_keymap(&mut host);
     let first = app.windows.keys()[0];
     let other = open_other(&mut app, &mut host);
     for window in [first, other] {
@@ -871,7 +873,7 @@ fn an_undo_that_closes_a_window_forgets_what_it_showed() {
 fn the_toast_sits_above_a_notice() {
     let folder = empty_folder("toast-notice");
     let (mut app, mut host) = app(&folder);
-    app.rebuild_keymap(&host);
+    app.rebuild_keymap(&mut host);
     let window = app.windows.keys()[0];
     let chart = app.windows.window(window).unwrap().focus().unwrap();
     app.windows
@@ -912,7 +914,7 @@ fn the_toast_sits_above_a_notice() {
 fn the_toasts_button_walks_back_and_the_toast_keeps_the_click() {
     let folder = empty_folder("toast-click");
     let (mut app, mut host) = app(&folder);
-    app.rebuild_keymap(&host);
+    app.rebuild_keymap(&mut host);
     let window = app.windows.keys()[0];
     let chart = app.windows.window(window).unwrap().focus().unwrap();
     app.windows
@@ -946,7 +948,7 @@ fn the_toasts_button_walks_back_and_the_toast_keeps_the_click() {
 fn the_pointer_moving_onto_the_toasts_button_draws_again() {
     let folder = empty_folder("toast-hover");
     let (mut app, mut host) = app(&folder);
-    app.rebuild_keymap(&host);
+    app.rebuild_keymap(&mut host);
     let window = app.windows.keys()[0];
     let chart = app.windows.window(window).unwrap().focus().unwrap();
     app.windows
@@ -1015,7 +1017,7 @@ fn an_undo_that_closes_the_pickers_window_closes_the_picker() {
 fn a_toast_going_draws_again() {
     let folder = empty_folder("toast-goes");
     let (mut app, mut host) = app(&folder);
-    app.rebuild_keymap(&host);
+    app.rebuild_keymap(&mut host);
     let window = app.windows.keys()[0];
     let chart = app.windows.window(window).unwrap().focus().unwrap();
     app.windows
@@ -1035,7 +1037,7 @@ fn a_toast_going_draws_again() {
 fn an_edit_after_an_undo_takes_its_toast_and_button_away() {
     let folder = empty_folder("toast-stale");
     let (mut app, mut host) = app(&folder);
-    app.rebuild_keymap(&host);
+    app.rebuild_keymap(&mut host);
     let window = app.windows.keys()[0];
     let chart = app.windows.window(window).unwrap().focus().unwrap();
     app.windows
@@ -1076,7 +1078,7 @@ fn an_edit_after_an_undo_takes_its_toast_and_button_away() {
 fn a_walked_back_last_window_keeps_its_notice() {
     let folder = empty_folder("undo-last-notice");
     let mut host = host_with_sample(&folder);
-    let preferences = achart_desktop::Preferences::empty(folder.join("preferences.toml"));
+    let preferences = Preferences::empty(folder.join("preferences.toml"));
     let started = workspace::open(&mut host, &preferences, &folder).unwrap();
     workspace::end_repair(&mut host, &started.relaid);
     let mut windows = Windows::new(host.bus());
@@ -1084,7 +1086,7 @@ fn a_walked_back_last_window_keeps_its_notice() {
     charts::open_window(&mut host, &mut windows, &bars, started.source).unwrap();
     let (mut app, _) = app(&empty_folder("undo-last-notice-app"));
     app.windows = windows;
-    app.rebuild_keymap(&host);
+    app.rebuild_keymap(&mut host);
     let window = app.windows.keys()[0];
     let failed = SeriesProblem {
         series: SeriesId(99),
@@ -1145,7 +1147,7 @@ fn enter_on_not_allowed_opens_the_review_and_the_picker_comes_back() {
     };
     prompt.approve();
     app.trust.settle(&mut host);
-    app.rebuild_keymap(&host);
+    app.rebuild_keymap(&mut host);
 
     app.input(&mut host, window, &Input::Key(primary_o()), size)
         .unwrap();
@@ -1212,8 +1214,8 @@ fn primary_p_pins_in_the_picker_and_writes_only_the_pins() {
     let (mut app, mut host) = app_with_catalog(&folder);
     let path = folder.join("preferences.toml");
     fs::write(&path, "version = 1\n[app]\nmode = \"dark\"\nnewer = 2\n").unwrap();
-    app.preferences = achart_desktop::Preferences::open(&path).unwrap();
-    app.rebuild_keymap(&host);
+    app.preferences = Preferences::open(&path).unwrap();
+    app.rebuild_keymap(&mut host);
     let window = app.windows.keys()[0];
     let size = LogicalSize::new(800, 600);
     assert!(
@@ -1269,8 +1271,8 @@ fn the_pin_key_can_be_bound_to_another_chord() {
     let path = folder.join("preferences.toml");
     let keys = "version = 1\n[keys]\n\"primary+k\" = \"app/pin\"\n\"primary+p\" = \"\"\n";
     fs::write(&path, keys).unwrap();
-    app.preferences = achart_desktop::Preferences::open(&path).unwrap();
-    app.rebuild_keymap(&host);
+    app.preferences = Preferences::open(&path).unwrap();
+    app.rebuild_keymap(&mut host);
     let pin = |app: &AChart, input: &Input| {
         let Input::Key(key) = input else {
             panic!("a key");
@@ -1321,7 +1323,7 @@ fn a_review_that_changes_grants_says_they_apply_after_a_restart() {
     prompt.approve();
     app.trust.settle(&mut host);
     assert!(host.manifest(NET_CATALOG_ID).is_some());
-    app.rebuild_keymap(&host);
+    app.rebuild_keymap(&mut host);
     let window = app.windows.keys()[0];
     search(&mut app, &mut host, window, "denied");
     let size = LogicalSize::new(800, 600);
@@ -1393,7 +1395,7 @@ fn removing_a_plugin_in_the_manager_unpins_it() {
     });
     app.input(&mut host, window, &moved, LogicalSize::new(800, 600))
         .unwrap();
-    let saved = achart_desktop::Preferences::open(app.preferences.path()).unwrap();
+    let saved = Preferences::open(app.preferences.path()).unwrap();
     assert_eq!(
         saved.app(&schema).str(PINNED),
         Ok("other"),
@@ -1429,4 +1431,476 @@ fn the_pins_never_reach_the_settings_pages() {
             page.owner
         );
     }
+}
+
+/// The app with `shell.default` loaded, started and wired with reserved chords.
+fn app_with_shell(folder: &Path) -> (AChart, Host) {
+    let (mut app, mut host) = app(folder);
+    host.load_plugin(&crate::test_support::shell_wasm(), &[])
+        .unwrap();
+    app.windows
+        .set_reserved_chords(crate::shell::reserved_chords());
+    app.rebuild_keymap(&mut host);
+    crate::shell::start(&mut host, &app.preferences, &app.theme, &app.keymap);
+    (app, host)
+}
+
+#[test]
+fn shell_start_loads_workstation_by_default_and_draws_its_top_bar() {
+    let folder = empty_folder("shell-start-default");
+    let (mut app, mut host) = app_with_shell(&folder);
+    assert_eq!(host.shell(), Some(bundled::SHELL_DEFAULT));
+    assert!(
+        host.shell_failure().is_none(),
+        "default shell must report no startup failure"
+    );
+
+    let window = app.windows.keys()[0];
+    let drawn = app
+        .draw(&mut host, window, LogicalSize::new(1200, 800))
+        .unwrap();
+    assert!(has_text(&drawn, "Layout"), "draws Workstation top bar");
+    assert!(has_text(&drawn, "Plugins"), "draws Plugins trigger");
+}
+
+#[test]
+fn a_missing_configured_shell_falls_back_to_workstation() {
+    let folder = empty_folder("shell-fallback");
+    let (mut app, mut host) = app_with_shell(&folder);
+    let schema = crate::SETTINGS.to_schema();
+    ShellChoice::Plugin("shell.missing".into())
+        .save(&mut app.preferences, &schema)
+        .unwrap();
+    crate::shell::start(&mut host, &app.preferences, &app.theme, &app.keymap);
+    assert_eq!(
+        host.shell(),
+        Some(bundled::SHELL_DEFAULT),
+        "missing shell falls back to bundled shell.default"
+    );
+}
+
+#[test]
+fn shell_choice_none_stops_the_shell_and_keeps_the_host_bar() {
+    let folder = empty_folder("shell-none");
+    let (mut app, mut host) = app_with_shell(&folder);
+    let schema = crate::SETTINGS.to_schema();
+    ShellChoice::None
+        .save(&mut app.preferences, &schema)
+        .unwrap();
+    crate::shell::start(&mut host, &app.preferences, &app.theme, &app.keymap);
+    assert_eq!(host.shell(), None, "None stops active shell");
+    assert!(host.uses_shells(), "host bar stays enabled in None mode");
+}
+
+#[test]
+fn primary_shift_n_opens_a_second_window_with_candles() {
+    let folder = empty_folder("shell-new-window");
+    let (mut app, mut host) = app_with_shell(&folder);
+    let first = app.windows.keys()[0];
+    let size = LogicalSize::new(1200, 800);
+    app.draw(&mut host, first, size).unwrap();
+
+    let new_win = primary_key("n", true);
+    assert!(
+        app.input(&mut host, first, &new_win, size).unwrap(),
+        "new-window chord redraws"
+    );
+    assert_eq!(app.windows.keys().len(), 2, "opened a second window");
+    let second = app.windows.keys()[1];
+    let second_chart = app.windows.window(second).unwrap().focus().unwrap();
+    assert!(
+        charts::candles_of(host.graph(), second_chart).is_some(),
+        "new window's chart received sample candles"
+    );
+}
+
+#[test]
+fn splitting_a_chart_via_the_shell_attaches_candles_to_the_new_chart() {
+    let folder = empty_folder("shell-split");
+    let (mut app, mut host) = app_with_shell(&folder);
+    let first = app.windows.keys()[0];
+    app.draw(&mut host, first, LogicalSize::new(1200, 800))
+        .unwrap();
+
+    assert!(
+        app.windows.shell_command(&mut host, first, "split-right"),
+        "split-right shell command succeeds"
+    );
+    assert!(
+        app.handle_shell_effects(&mut host),
+        "ChartSplit effect triggers redraw"
+    );
+    let charts = app
+        .windows
+        .window(first)
+        .unwrap()
+        .layout()
+        .unwrap()
+        .charts();
+    assert_eq!(charts.len(), 2, "first window now has two split charts");
+    for (chart_id, _) in charts {
+        assert!(
+            charts::candles_of(host.graph(), chart_id).is_some(),
+            "every split chart has candles"
+        );
+    }
+}
+
+#[test]
+fn autosave_writes_when_only_shell_layout_state_changed() {
+    let folder = empty_folder("shell-autosave");
+    let (mut app, mut host) = app_with_shell(&folder);
+    let window = app.windows.keys()[0];
+    app.draw(&mut host, window, LogicalSize::new(1200, 800))
+        .unwrap();
+
+    app.saver
+        .as_mut()
+        .unwrap()
+        .save(&mut host, &app.windows)
+        .unwrap();
+    let initial = host.shell_state(bundled::SHELL_DEFAULT).unwrap().to_vec();
+
+    assert!(
+        app.windows
+            .shell_command(&mut host, window, "toggle-toolbar")
+    );
+    let saver = app.saver.as_mut().unwrap();
+    assert!(!saver.autosave(&mut host, &app.windows, minutes(0)).unwrap());
+    assert!(
+        saver.autosave(&mut host, &app.windows, minutes(5)).unwrap(),
+        "autosave writes when only shell layout state changed"
+    );
+    let toggled = host.shell_state(bundled::SHELL_DEFAULT).unwrap().to_vec();
+    assert_ne!(initial, toggled, "toggling toolbar changes saved bytes");
+}
+
+#[test]
+fn reopening_a_workspace_restores_shell_default_layout_state() {
+    let folder = empty_folder("shell-reopen");
+    let (mut app, mut host) = app_with_shell(&folder);
+    let window = app.windows.keys()[0];
+    let size = LogicalSize::new(1200, 800);
+    app.draw(&mut host, window, size).unwrap();
+    assert!(
+        app.windows
+            .shell_command(&mut host, window, "toggle-toolbar")
+    );
+    app.saver
+        .as_mut()
+        .unwrap()
+        .save(&mut host, &app.windows)
+        .unwrap();
+    let saved_bytes = host.shell_state(bundled::SHELL_DEFAULT).unwrap().to_vec();
+
+    let mut reopened_host = host_with_sample(&folder);
+    reopened_host
+        .load_plugin(&crate::test_support::shell_wasm(), &[])
+        .unwrap();
+    let preferences = Preferences::empty(folder.join("preferences.toml"));
+    let started = workspace::open(&mut reopened_host, &preferences, &folder).unwrap();
+    let (mut windows, _) = crate::open_windows(&mut reopened_host, &started, &bars()).unwrap();
+    let theme = Theme::new(Mode::Dark);
+    let keymap = Keymap::new(
+        &crate::app::commands(),
+        &reopened_host.bus().commands(),
+        preferences.keys(),
+    );
+    crate::shell::start(&mut reopened_host, &preferences, &theme, &keymap);
+    windows
+        .draw_window(&mut reopened_host, windows.keys()[0], size, &theme)
+        .unwrap();
+    assert!(reopened_host.save_shell_state());
+    assert_eq!(
+        reopened_host.shell_state(bundled::SHELL_DEFAULT),
+        Some(saved_bytes.as_slice()),
+        "reopened workspace restores shell.default layout state"
+    );
+}
+
+#[test]
+fn reserved_primary_s_saves_the_workspace_immediately() {
+    let folder = empty_folder("shell-save-chord");
+    let (mut app, mut host) = app_with_shell(&folder);
+    let window = app.windows.keys()[0];
+    let size = LogicalSize::new(1200, 800);
+    app.draw(&mut host, window, size).unwrap();
+
+    let save_key = primary_key("s", false);
+    app.input(&mut host, window, &save_key, size).unwrap();
+    assert!(
+        folder.join(WORKSPACE_FILE).is_file(),
+        "reserved save chord writes workspace.json"
+    );
+}
+
+#[test]
+fn reserved_shells_chord_opens_the_escape_hatch_menu() {
+    let folder = empty_folder("shell-escape-hatch");
+    let (mut app, mut host) = app_with_shell(&folder);
+    let window = app.windows.keys()[0];
+    let size = LogicalSize::new(1200, 800);
+    app.draw(&mut host, window, size).unwrap();
+
+    let escape_hatch = Input::Key(KeyEvent {
+        key: Key::Named(NamedKey::F12),
+        unmodified: Key::Named(NamedKey::F12),
+        state: KeyState::Pressed,
+        modifiers: Modifiers {
+            control: true,
+            shift: true,
+            alt: false,
+            meta: false,
+        },
+    });
+    assert!(
+        app.input(&mut host, window, &escape_hatch, size).unwrap(),
+        "escape hatch redraws"
+    );
+    assert!(
+        app.windows.shells_menu_open(window),
+        "default shells chord opens the plain window Shells menu"
+    );
+}
+
+#[test]
+fn shell_changed_effect_persists_choice_in_preferences() {
+    let folder = empty_folder("shell-pref-save");
+    let (mut app, mut host) = app_with_shell(&folder);
+    assert!(app.apply_shell_effect(&mut host, ShellEffect::ShellChanged(ShellChoice::None)));
+    let saved = Preferences::open(app.preferences.path()).unwrap();
+    assert_eq!(
+        ShellChoice::from_settings(&saved.app(&crate::SETTINGS.to_schema())),
+        ShellChoice::None,
+        "ShellChanged persists to preferences.toml"
+    );
+}
+
+#[test]
+fn multi_window_shell_delegates_forward_text_cursor_and_title_bar_state() {
+    let folder = empty_folder("shell-delegates");
+    let (mut app, mut host) = app_with_shell(&folder);
+    let window = app.windows.keys()[0];
+    app.draw(&mut host, window, LogicalSize::new(1200, 800))
+        .unwrap();
+
+    assert!(
+        !app.take_title_bar_press(window),
+        "no title bar press pending before click"
+    );
+    app.windows
+        .set_title_bar(
+            window,
+            Some(achart_draw::Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 1200.0,
+                height: 32.0,
+            }),
+        )
+        .unwrap();
+    app.draw(&mut host, window, LogicalSize::new(1200, 800))
+        .unwrap();
+    let title_press = Input::Pointer(PointerEvent {
+        action: PointerAction::Pressed(Button::Primary),
+        point: Point::new(400.0, 10.0),
+        modifiers: Modifiers::NONE,
+    });
+    app.input(&mut host, window, &title_press, LogicalSize::new(1200, 800))
+        .unwrap();
+    assert!(
+        app.take_title_bar_press(window),
+        "bare title-bar press is forwarded by take_title_bar_press"
+    );
+    assert!(
+        !app.take_title_bar_press(window),
+        "take_title_bar_press clears after reading"
+    );
+    assert_eq!(
+        app.cursor(window),
+        Cursor::Arrow,
+        "default cursor is arrow before hover"
+    );
+    assert!(
+        app.text_area(&host, window).is_none(),
+        "no text field focused at start"
+    );
+    assert!(
+        !app.text(&mut host, window, TextEvent::Commit("a".into()))
+            .unwrap(),
+        "unfocused text commit causes no redraw"
+    );
+    assert!(app.delivered(&mut host).is_ok());
+}
+
+#[test]
+fn shell_start_stops_shell_when_bundled_default_is_not_loaded() {
+    let folder = empty_folder("shell-unloaded-fallback");
+    let (app_one, mut host) = app(&folder);
+    crate::shell::start(
+        &mut host,
+        &app_one.preferences,
+        &app_one.theme,
+        &app_one.keymap,
+    );
+    assert_eq!(host.shell(), None, "missing default stops shell cleanly");
+    assert!(host.uses_shells(), "plain-window fallback stays active");
+
+    // A missing third-party shell when the bundled default isn't loaded also stops cleanly.
+    let (mut other_app, mut other_host) = app(&empty_folder("shell-unloaded-third-party"));
+    ShellChoice::Plugin("shell.missing".into())
+        .save(&mut other_app.preferences, &crate::SETTINGS.to_schema())
+        .unwrap();
+    crate::shell::start(
+        &mut other_host,
+        &other_app.preferences,
+        &other_app.theme,
+        &other_app.keymap,
+    );
+    assert_eq!(other_host.shell(), None);
+    assert!(
+        other_host.uses_shells(),
+        "double fallback enters plain-window mode"
+    );
+}
+
+#[test]
+fn overlays_mask_shell_cursor_and_text_only_in_the_overlay_window() {
+    let folder = empty_folder("shell-overlay-mask");
+    let (mut app, mut host) = app_with_shell(&folder);
+    let first = app.windows.keys()[0];
+    let size = LogicalSize::new(1200, 800);
+    app.draw(&mut host, first, size).unwrap();
+
+    // Open a second window and prime both shells.
+    let new_win = primary_key("n", true);
+    app.input(&mut host, first, &new_win, size).unwrap();
+    let second = app.windows.keys()[1];
+    app.draw(&mut host, second, size).unwrap();
+
+    // Hovering a top-bar button sets Cursor::Hand on both windows.
+    let hover = Input::Pointer(PointerEvent {
+        action: PointerAction::Moved,
+        point: Point::new(18.0, 14.0),
+        modifiers: Modifiers::NONE,
+    });
+    app.input(&mut host, first, &hover, size).unwrap();
+    app.input(&mut host, second, &hover, size).unwrap();
+    assert_eq!(app.cursor(first), Cursor::Hand, "hovered shell shows hand");
+    assert_eq!(app.cursor(second), Cursor::Hand, "second window shows hand");
+
+    // Opening the source picker on window 1 masks window 1 only, not window 2.
+    app.input(&mut host, first, &primary_key("o", false), size)
+        .unwrap();
+    assert_eq!(
+        app.cursor(first),
+        Cursor::Arrow,
+        "picker masks its window's cursor"
+    );
+    assert_eq!(
+        app.cursor(second),
+        Cursor::Hand,
+        "picker leaves the other window's cursor alone"
+    );
+    assert!(
+        !app.text(&mut host, first, TextEvent::FocusLost).unwrap(),
+        "picker blocks text events to shell"
+    );
+
+    // Opening the plugin manager masks every window.
+    app.trust.open_manager().unwrap();
+    assert_eq!(
+        app.cursor(second),
+        Cursor::Arrow,
+        "trust screen masks every window's cursor"
+    );
+}
+
+#[test]
+fn shell_text_focus_loss_redraws_and_open_menu_blocks_keymap_chords() {
+    let folder = empty_folder("shell-text-and-used");
+    let (mut app, mut host) = app_with_shell(&folder);
+    let window = app.windows.keys()[0];
+    let size = LogicalSize::new(1200, 800);
+    app.draw(&mut host, window, size).unwrap();
+
+    // Open chart context menu with secondary press on the chart area.
+    let ctx_press = Input::Pointer(PointerEvent {
+        action: PointerAction::Pressed(Button::Secondary),
+        point: Point::new(400.0, 300.0),
+        modifiers: Modifiers::NONE,
+    });
+    assert!(app.input(&mut host, window, &ctx_press, size).unwrap());
+    // FocusLost through `MultiWindowApp::text` closes the context menu and requests redraw.
+    assert!(
+        app.text(&mut host, window, TextEvent::FocusLost).unwrap(),
+        "FocusLost closing context menu must redraw"
+    );
+
+    // Clicking the Timeframe top-bar trigger opens a popover that consumes keys before keymap.
+    let tf_pt = Point::new(80.0, 14.0);
+    for action in [
+        PointerAction::Moved,
+        PointerAction::Pressed(Button::Primary),
+        PointerAction::Released(Button::Primary),
+    ] {
+        let ev = Input::Pointer(PointerEvent {
+            action,
+            point: tf_pt,
+            modifiers: Modifiers::NONE,
+        });
+        app.input(&mut host, window, &ev, size).unwrap();
+    }
+    app.draw(&mut host, window, size).unwrap();
+    let _ = app
+        .input(&mut host, window, &primary_key("o", false), size)
+        .unwrap();
+    assert!(
+        app.picker.is_none(),
+        "key consumed by open shell popover must not run app keymap command"
+    );
+}
+
+#[test]
+fn delivered_detects_shell_swap_and_bound_toggle_command_redraws() {
+    let folder = empty_folder("shell-delivered-and-toggle");
+    let (mut app, mut host) = app_with_shell(&folder);
+    let window = app.windows.keys()[0];
+    let size = LogicalSize::new(1200, 800);
+    app.draw(&mut host, window, size).unwrap();
+
+    // Bind `primary+t` to `shell.default`'s `toggle-toolbar` (redraw=true, effects=false).
+    let mut keys = app.preferences.keys().clone();
+    keys.set(
+        achart_desktop::chord_from_text("primary+t").unwrap(),
+        Some(CommandRef {
+            owner: Owner::Plugin(bundled::SHELL_DEFAULT.into()),
+            command: "toggle-toolbar".into(),
+        }),
+    );
+    app.preferences.set_keys(keys).unwrap();
+    app.rebuild_keymap(&mut host);
+    assert!(
+        app.input(&mut host, window, &primary_key("t", false), size)
+            .unwrap(),
+        "shell command without side effects still redraws"
+    );
+
+    // Swapping shell out-of-band causes `delivered` to report a redraw via `follow_shell`.
+    let app_commands = crate::app::commands();
+    let ctx = achart_desktop::ShellContext::new(
+        &app.theme,
+        &app_commands,
+        &app.keymap,
+        crate::shell::RESERVED_COMMANDS,
+    );
+    host.swap_shell(&ShellChoice::None, &ctx).unwrap();
+    assert!(
+        app.delivered(&mut host).unwrap(),
+        "delivered redraws when shell changes"
+    );
+    assert!(
+        !app.apply_shell_effect(&mut host, ShellEffect::Install),
+        "unwired shell effects return false"
+    );
 }

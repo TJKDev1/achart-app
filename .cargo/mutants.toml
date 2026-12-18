@@ -17,6 +17,9 @@ exclude_re = [
   # `report` only writes to stderr, which a test can't read without a new dependency to capture
   # it. Nothing the app does next depends on it.
   'crates/achart/src/main\.rs:.* replace report with \(\)',
+  # `text_area` delegates straight to `Windows::text_area` for IME support on shells and panels
+  # with text fields; no bundled shell or panel holds a text field yet, so tests only see `None`.
+  'crates/achart/src/app\.rs:.* replace <impl MultiWindowApp for AChart>::text_area -> Option<TextArea> with None',
   # Sources and catalogs have no inputs, and a catalog no outputs, so replacing these with
   # `vec![]` returns the same empty list and no test can tell. Add a node here only when the
   # function is `Vec::new()`.

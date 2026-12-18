@@ -6,11 +6,11 @@ use achart_host::manifest::Permission;
 use achart_host::{read_manifest, read_settings_schema};
 
 use super::{
-    Bundled, CANDLES, KRAKEN_HOSTS, KRAKEN_SOURCE, LINE, SAMPLE_SOURCE, folder_beside, granted,
-    load, modules, series_title, table, themes_beside,
+    Bundled, CANDLES, KRAKEN_HOSTS, KRAKEN_SOURCE, LINE, SAMPLE_SOURCE, SHELL_DEFAULT,
+    folder_beside, granted, load, modules, series_title, table, themes_beside,
 };
 use crate::test_support::{
-    candles_wasm, empty_folder, empty_host, kraken_wasm, line_wasm, sample_wasm,
+    candles_wasm, empty_folder, empty_host, kraken_wasm, line_wasm, sample_wasm, shell_wasm,
 };
 
 #[test]
@@ -57,11 +57,16 @@ fn load_skips_a_bad_module_and_loads_the_rest() {
     let folder = empty_folder("bad-module");
     fs::write(folder.join("src.sample.wasm"), sample_wasm()).unwrap();
     fs::write(folder.join("chart.candles.wasm"), candles_wasm()).unwrap();
+    fs::write(folder.join("shell.default.wasm"), shell_wasm()).unwrap();
     fs::write(folder.join("zz-notes.wasm"), b"not a module").unwrap();
     let mut host = empty_host(&folder);
     let table = table();
     let loaded = load(&mut host, &folder, &table);
-    assert_eq!(loaded.ids, [CANDLES, SAMPLE_SOURCE], "the others loaded");
+    assert_eq!(
+        loaded.ids,
+        [CANDLES, SHELL_DEFAULT, SAMPLE_SOURCE],
+        "the others loaded"
+    );
     let [problem] = &loaded.problems[..] else {
         panic!("one problem: {:?}", loaded.problems);
     };
@@ -114,8 +119,8 @@ fn a_missing_folder_leaves_the_required_plugins_missing() {
     assert_eq!(loaded.problems.len(), 1, "the folder couldn't be listed");
     assert_eq!(
         loaded.missing(&table),
-        [SAMPLE_SOURCE, CANDLES],
-        "the sample and the candles are missing"
+        [SAMPLE_SOURCE, CANDLES, SHELL_DEFAULT],
+        "the sample, candles and default shell are missing"
     );
 }
 

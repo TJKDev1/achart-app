@@ -1,8 +1,9 @@
 //! AChart, a desktop charting app on AChartEngine's `achart-desktop`.
 //!
 //! On start the app loads the bundled plugins and themes from the `plugins` and `themes` folders
-//! beside the executable ([`bundled`]) and opens the workspace in the user's data folder
-//! ([`data_folder`](mod@data_folder)). The first time, the workspace is new, and the app adds a
+//! beside the executable ([`bundled`]), opens the workspace in the user's data folder
+//! ([`data_folder`](mod@data_folder)) and starts the configured shell ([`shell`], defaulting to
+//! `shell.default`'s Workstation layout). The first time, the workspace is new, and the app adds a
 //! node of the sample source with the settings in the user's preferences. Each window shows a
 //! chart of the source's bars as candles, drawn by the bundled `chart.candles`, which the user
 //! pans with a drag and zooms with the wheel. The workspace keeps the windows with each chart's
@@ -51,6 +52,7 @@ mod data_folder;
 mod installed;
 mod notice;
 mod picker;
+mod shell;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]
@@ -69,12 +71,13 @@ const STORE_QUOTA: usize = 1 << 20;
 const CATALOGS_FOLDER: &str = "catalogs";
 /// How long from one step to the next. The sample source adds at most one bar a minute.
 const STEP_EVERY: Duration = Duration::from_millis(250);
-/// The app's own settings shown in its settings pages (theme, overlays and mode, defaulting to
-/// AChart's bundled theme). Split into constants because `StaticGroup::inputs` borrows its fields.
-/// The picker keeps its pins apart, in `picker::PICKER_STATE`.
+/// The app's own settings shown in its settings pages: appearance (defaulting to AChart's bundled
+/// theme) and shell. Split into constants because `StaticGroup::inputs` borrows its fields. The
+/// picker keeps its pins apart, in `picker::PICKER_STATE`.
 const APPEARANCE_FIELDS: [StaticField; 3] = appearance_fields(DEFAULT_THEME);
 const APPEARANCE_GROUP: StaticGroup = StaticGroup::inputs("Appearance", &APPEARANCE_FIELDS);
-const SETTINGS: StaticSettingsSchema = StaticSettingsSchema::new(&[APPEARANCE_GROUP]);
+pub(crate) const SETTINGS: StaticSettingsSchema =
+    StaticSettingsSchema::new(&[APPEARANCE_GROUP, shell::GROUP]);
 /// The system's mode until a window reports it, and for good where the system never does (X11).
 const SYSTEM_MODE_AT_START: Mode = Mode::Dark;
 
@@ -98,16 +101,15 @@ fn main() -> Result<(), Box<dyn Error>> {
     host.series_mut()
         .set_clock(monotonic_clock(), DRAW_BUDGET_NANOS);
     let (started, mut windows, as_saved) = start(&mut host, &preferences, &folder, &bars)?;
-    let bundled_themes = bundled::themes_beside(&exe);
+    windows.set_reserved_chords(shell::reserved_chords());
     let opened_theme = open_theme(
         &preferences,
-        &bundled_themes,
+        &bundled::themes_beside(&exe),
         theme_folder(&started, &folder),
         &mut windows,
     );
     let notices = start_notices(&started, &windows);
     let saver = saver_for(started, as_saved, folder, &mut host, &windows);
-    let trust = open_trust(installs, table, install.as_deref());
     let mut app = AChart {
         bars,
         windows,
@@ -119,7 +121,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         saver,
         close_save_failed: false,
         failures: Failures::default(),
-        trust,
+        trust: open_trust(installs, table, install.as_deref()),
         keymap: Keymap::default(),
         preferences,
         picker: None,
@@ -127,7 +129,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         notices,
         toasts: Toasts::default(),
     };
-    app.rebuild_keymap(&host);
+    app.rebuild_keymap(&mut host);
+    shell::start(&mut host, &app.preferences, &app.theme, &app.keymap);
     let options = WindowOptions {
         title: TITLE.into(),
         step_every: STEP_EVERY,
@@ -138,8 +141,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     if let Some(unsaved) = unsaved {
         release_unsaved(unsaved);
     }
-    ran?;
-    Ok(())
+    Ok(ran?)
 }
 
 /// Creates the trust state, starting the permission prompt for `install` if `--install` was passed.

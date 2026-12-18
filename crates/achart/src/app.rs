@@ -1,17 +1,20 @@
 //! What AChart does in its windows while it runs.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use achart_chart::ChartView;
-use achart_core::{Timestamp, Walked};
+use achart_core::{ChartId, Timestamp, Walked};
 use achart_desktop::{
-    Appearance, ChartWindow, DesktopError, Host, Keymap, LogicalSize, ModeSetting, MultiWindowApp,
-    Owner, Preferences, SavedWindow, ThemeFiles, ThemeOptions, ThemeProblem, ThemeStack, WindowKey,
-    Windows, WorkspaceError, chord_from_text,
+    Appearance, ChartWindow, CommandRun, Cursor, DesktopError, Host, Keymap, LogicalSize,
+    ModeSetting, MultiWindowApp, Owner, Preferences, ReservedAction, SavedWindow, Scope,
+    ShellEffect, TextArea, ThemeFiles, ThemeOptions, ThemeProblem, ThemeStack, WindowKey, Windows,
+    WorkspaceError, chord_from_text,
 };
 use achart_draw::Command;
-use achart_draw::input::Input;
+use achart_draw::input::{Input, KeyEvent, TextEvent};
 use achart_draw::theme::{LengthToken, Mode, Theme};
+use achart_host::settings_schema::ToSchema;
 use achart_host::{Commands, Keybinding};
 
 use crate::charts::{self, Bars, Picked};
@@ -21,6 +24,7 @@ use crate::picker::{self, Picker, Response};
 use crate::report;
 use crate::toast::{Pointed, Toasts, Walk, toast_height};
 use crate::trust::Trust;
+use crate::workspace;
 
 /// The title of every AChart window.
 pub(crate) const TITLE: &str = "AChart";
@@ -152,9 +156,144 @@ pub(crate) fn commands() -> Commands {
 
 impl AChart {
     /// Builds the keymap again from the app's commands, those of the plugins loaded on `host`,
-    /// and the user's changes.
-    pub(crate) fn rebuild_keymap(&mut self, host: &Host) {
-        self.keymap = Keymap::new(&commands(), &host.bus().commands(), self.preferences.keys());
+    /// and the user's changes, and updates any running shell's `Installed` snapshot.
+    pub(crate) fn rebuild_keymap(&mut self, host: &mut Host) {
+        let app_commands = commands();
+        self.keymap = Keymap::new(
+            &app_commands,
+            &host.bus().commands(),
+            self.preferences.keys(),
+        );
+        host.shell_installed(&app_commands, &self.keymap, crate::shell::RESERVED_COMMANDS);
+    }
+
+    /// Whether a host overlay (a trust screen or this window's source picker) owns `window`'s
+    /// input, text and cursor.
+    fn overlay_has(&self, window: WindowKey) -> bool {
+        self.trust.is_open()
+            || self
+                .picker
+                .as_ref()
+                .is_some_and(|picker| picker.window == window)
+    }
+
+    /// Runs the keymap command matching `key` in `window`, if any, routing shell commands through
+    /// `self.windows` so host calls apply to the open windows.
+    fn run_key_command(&mut self, host: &mut Host, window: WindowKey, key: &KeyEvent) -> bool {
+        let Some(command) = self.keymap.command_for(key).cloned() else {
+            return false;
+        };
+        match self.windows.run_command(host, window, &command) {
+            Ok(CommandRun::App) => self.run_command(host, window, &command.command),
+            Ok(CommandRun::Shell { redraw }) => {
+                let effects = self.handle_shell_effects(host);
+                redraw || effects
+            }
+            Ok(CommandRun::Queued) => false,
+            Err(error) => {
+                report(&format!("couldn't run the command: {error}"));
+                false
+            }
+        }
+    }
+
+    /// Applies every [`ShellEffect`] queued by the shell, the plain window bar or a reserved chord.
+    pub(crate) fn handle_shell_effects(&mut self, host: &mut Host) -> bool {
+        let mut redraw = false;
+        for effect in self.windows.take_shell_effects() {
+            redraw |= self.apply_shell_effect(host, effect);
+        }
+        redraw
+    }
+
+    fn apply_shell_effect(&mut self, host: &mut Host, effect: ShellEffect) -> bool {
+        match effect {
+            ShellEffect::WindowOpened { window, chart } => {
+                self.attach_candles(host, window, chart, None);
+                true
+            }
+            ShellEffect::ChartSplit {
+                window,
+                chart,
+                from,
+            } => {
+                self.attach_candles(host, window, chart, Some(from));
+                true
+            }
+            // The host already updated the chart in the graph; redraw to reflect it.
+            ShellEffect::SymbolChanged(_) | ShellEffect::TimeframeChanged { .. } => true,
+            ShellEffect::RunCommand {
+                window, command, ..
+            } => self.run_command(host, window, &command),
+            ShellEffect::PluginManager => self
+                .trust_window()
+                .is_some_and(|window| self.run_command(host, window, PLUGINS)),
+            ShellEffect::OpenPalette {
+                scope: None | Some(Scope::Symbols),
+                ..
+            } => self.open_picker(host),
+            ShellEffect::ShellChanged(choice) => {
+                if let Err(error) = choice.save(&mut self.preferences, &crate::SETTINGS.to_schema())
+                {
+                    report(&format!("couldn't save the shell choice: {error}"));
+                }
+                true
+            }
+            ShellEffect::Reserved {
+                action: ReservedAction::Save,
+                ..
+            } => {
+                self.save_workspace_now(host);
+                false
+            }
+            // Settings screen (#16), in-app install flow, command palette scopes beyond Symbols,
+            // and unconfigured reserved actions (settings/panic/shells) aren't wired yet.
+            ShellEffect::OpenSettings { .. }
+            | ShellEffect::Install
+            | ShellEffect::OpenPalette { scope: Some(_), .. }
+            | ShellEffect::Reserved { .. } => false,
+        }
+    }
+
+    /// Gives a newly opened or split chart candles from `from`'s source or the sample source.
+    fn attach_candles(
+        &self,
+        host: &mut Host,
+        window: WindowKey,
+        chart: ChartId,
+        from: Option<ChartId>,
+    ) {
+        let Some(layout) = self
+            .windows
+            .window(window)
+            .and_then(|win| win.layout()?.chart(chart).cloned())
+        else {
+            return;
+        };
+        let source = from
+            .and_then(|parent| charts::source_of(host.graph(), parent))
+            .or_else(|| workspace::sample_node(host));
+        let Some(source) = source else {
+            return;
+        };
+        if let Err(error) = charts::show_bars(host.graph_mut(), &self.bars, chart, &layout, source)
+        {
+            report(&format!("couldn't place candles on new chart: {error}"));
+        }
+    }
+
+    /// Saves the workspace immediately, such as on the reserved save chord.
+    fn save_workspace_now(&mut self, host: &mut Host) {
+        let Some(saver) = &mut self.saver else {
+            return;
+        };
+        match saver.save(host, &self.windows) {
+            Ok(()) => self.close_save_failed = false,
+            Err(error) => report(&format!(
+                "couldn't save the workspace in {}: {error}",
+                saver.folder.display()
+            )),
+        }
     }
 
     /// Builds the theme again, as the appearance, the theme files and the system's mode give
@@ -471,45 +610,73 @@ impl MultiWindowApp for AChart {
             };
             match self.toasts.pointer(window, event, surface, above) {
                 Pointed::Passed => {}
-                Pointed::Taken => return Ok(true),
+                Pointed::Taken => {
+                    // Already redrawing here; drain the flag so the next input doesn't redraw twice.
+                    let _changed = self.toasts.take_changed();
+                    return Ok(true);
+                }
                 Pointed::Pressed(walk) => {
                     self.walk(host, window, walk);
+                    // Already redrawing here; drain the flag so the next input doesn't redraw twice.
+                    let _changed = self.toasts.take_changed();
                     return Ok(true);
                 }
             }
         }
-        if let Input::Key(key) = input {
-            // A plugin's command goes out on the bus, and reaches its nodes at the next step.
-            match self.keymap.press(key, host.bus()) {
-                // A bound key runs its command only, and doesn't reach the chart.
-                Ok(Some(command)) => {
-                    let app_command =
-                        (command.owner == Owner::App).then(|| command.command.clone());
-                    return Ok(app_command.is_some_and(|id| self.run_command(host, window, &id)));
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    report(&format!("couldn't run the command: {error}"));
-                    return Ok(false);
-                }
-            }
-        }
-        // A toast the pointer moved onto or off draws again.
-        let toast = self.toasts.take_changed();
-        // The app has no panels yet, so the keymap above runs first and a key a chart doesn't
-        // use goes nowhere else.
+        // Reserved chords, the shell and charts see the event first; a bound keymap command runs
+        // only when none of them used the key.
         let routed = self.windows.input(host, window, input, size)?;
-        Ok(routed.redraw || toast)
+        let shell_redraw = self.handle_shell_effects(host);
+        let key_redraw = match input {
+            Input::Key(key) if !routed.used => self.run_key_command(host, window, key),
+            Input::Key(_) | Input::Pointer(_) | Input::Wheel(_) | Input::Touch(_) => false,
+        };
+        // A toast the pointer moved onto or off, or that a walk just showed, draws again.
+        let toast = self.toasts.take_changed();
+        Ok(routed.redraw || shell_redraw || key_redraw || toast)
+    }
+
+    fn text(
+        &mut self,
+        host: &mut Host,
+        window: WindowKey,
+        event: TextEvent,
+    ) -> Result<bool, DesktopError> {
+        if self.overlay_has(window) {
+            return Ok(false);
+        }
+        let routed = self.windows.text(host, window, event);
+        let shell_redraw = self.handle_shell_effects(host);
+        Ok(routed.redraw || shell_redraw)
+    }
+
+    fn cursor(&self, window: WindowKey) -> Cursor {
+        if self.overlay_has(window) {
+            return Cursor::Arrow;
+        }
+        self.windows.cursor(window)
+    }
+
+    fn text_area(&self, host: &Host, window: WindowKey) -> Option<TextArea> {
+        if self.overlay_has(window) {
+            return None;
+        }
+        self.windows.text_area(host, window)
+    }
+
+    fn take_title_bar_press(&mut self, window: WindowKey) -> bool {
+        self.windows.take_title_bar_press(window)
     }
 
     fn delivered(&mut self, host: &mut Host) -> Result<bool, DesktopError> {
         self.failures.delivered();
         // Linked charts take a symbol only; loading it in their own sources is #27.
         let (changed, _symbols) = self.windows.receive(host);
+        let shell_changed = self.windows.follow_shell(host);
         let picked = self.picker.as_mut().is_some_and(Picker::take_changed);
         let noticed = self.notices.take_changed();
         let toasted = self.toasts.take_changed();
-        Ok(changed || picked || noticed || toasted)
+        Ok(changed || shell_changed || picked || noticed || toasted)
     }
 
     fn draw(
@@ -518,11 +685,9 @@ impl MultiWindowApp for AChart {
         window: WindowKey,
         size: LogicalSize<u32>,
     ) -> Result<Vec<Command>, DesktopError> {
-        host.before_frame(&self.windows.shown_charts(window));
-        let (graph, series) = host.draw_parts();
-        let mut commands = self.windows.draw(graph, series, window, size)?;
-        let problems = series.take_problems();
-        self.notices.add(graph, window, &problems);
+        let mut commands = self.windows.draw_window(host, window, size, &self.theme)?;
+        let problems = host.series_mut().take_problems();
+        self.notices.add(host.graph(), window, &problems);
         commands.extend(self.notices.draw(window, &self.theme, size));
         let above = self.toast_above(window);
         let surface = Surface {
@@ -626,7 +791,8 @@ fn walk_once(host: &mut Host, walk: Walk) -> Result<Walked, achart_core::UndoErr
     }
 }
 
-/// Saves the workspace, and knows whether the graph or the windows changed since the last save.
+/// Saves the workspace, and knows whether the graph, the windows or any running shell's state
+/// changed since the last save.
 #[derive(Debug)]
 pub(crate) struct Saver {
     /// The workspace's folder.
@@ -638,27 +804,30 @@ pub(crate) struct Saver {
     last_due: Option<Timestamp>,
 }
 
-/// What a save held: the graph's revision and the windows.
+/// What a save held: the graph's revision, the windows and the shell states.
 ///
 /// The graph's [`revision`](achart_core::Graph::revision) changes with every edit that changes
-/// what it saves, so comparing it costs nothing however large the graph grows. The windows are
-/// a few kilobytes at most, so they are kept and compared whole, as engine ADR 0066 suggests.
+/// what it saves, so comparing it costs nothing however large the graph grows. The windows and
+/// shell states are a few kilobytes at most, so they are kept and compared whole, as engine
+/// ADR 0066 suggests.
 #[derive(Debug, PartialEq)]
 struct Saved {
     revision: u64,
     windows: Vec<SavedWindow>,
+    shells: BTreeMap<String, Vec<u8>>,
 }
 
 impl Saver {
     /// A saver for the workspace in `folder`, from which the host opened the graph it runs and
     /// `windows`, as [`Opened`](achart_desktop::Opened) gave them. Nothing needs autosaving
-    /// until the graph or the windows change.
+    /// until the graph, the windows or the shell state changes.
     pub(crate) fn new(folder: PathBuf, host: &Host, windows: Vec<SavedWindow>) -> Self {
         Self {
             folder,
             saved: Some(Saved {
                 revision: host.graph().revision(),
                 windows,
+                shells: host.shell_states().clone(),
             }),
             last_due: None,
         }
@@ -673,7 +842,7 @@ impl Saver {
         }
     }
 
-    /// Saves the graph and `windows`.
+    /// Saves the graph, `windows` and any running shell's layout state.
     ///
     /// # Errors
     ///
@@ -683,17 +852,20 @@ impl Saver {
         host: &mut Host,
         windows: &Windows,
     ) -> Result<(), WorkspaceError> {
+        // Asks the running shell to snapshot its state; returns whether its bytes changed.
+        let _shell_changed = host.save_shell_state();
         let saved = Saved {
             revision: host.graph().revision(),
             windows: windows.saved(),
+            shells: host.shell_states().clone(),
         };
         host.save_workspace(&self.folder, &saved.windows)?;
         self.saved = Some(saved);
         Ok(())
     }
 
-    /// Saves if an autosave is due at `now` and the graph or `windows` changed since the last
-    /// save. The first call only starts the clock. Returns whether it saved.
+    /// Saves if an autosave is due at `now` and the graph, `windows` or shell state changed since
+    /// the last save. The first call only starts the clock. Returns whether it saved.
     ///
     /// # Errors
     ///
@@ -712,8 +884,12 @@ impl Saver {
             return Ok(false);
         }
         self.last_due = Some(now);
+        // Asks the running shell to snapshot its state; returns whether its bytes changed.
+        let _shell_changed = host.save_shell_state();
         let unchanged = self.saved.as_ref().is_some_and(|saved| {
-            saved.revision == host.graph().revision() && saved.windows == windows.saved()
+            saved.revision == host.graph().revision()
+                && saved.windows == windows.saved()
+                && saved.shells == *host.shell_states()
         });
         if unchanged {
             return Ok(false);

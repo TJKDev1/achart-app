@@ -1,0 +1,1075 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use achart_sdk::Shell;
+use achart_sdk::commands::MenuContext;
+use achart_sdk::core::{ChartId, WindowId};
+use achart_sdk::draw::input::{
+    Button, Input, Key, KeyEvent, KeyState, Modifiers, NamedKey, PointerAction, PointerEvent,
+    TextEvent, TouchEvent, TouchPhase,
+};
+use achart_sdk::draw::text::{Measure, Metrics as TextMetrics, Run};
+use achart_sdk::draw::theme::Lengths;
+use achart_sdk::draw::{Command, Length, Point, Rect, Weight};
+use achart_sdk::host::{ErrorKind, HostError};
+use achart_sdk::palette::Scope;
+use achart_sdk::panel::{Cursor, Event, Handled};
+use achart_sdk::shell::{
+    Installed, InstalledCommand, Item, KeyboardTarget, PanelPlugin, ShellCall, ShellCallAnswer,
+    ShellCommand, ShellInput, WindowChart, WindowPanel, WindowView,
+};
+use achart_sdk::view::{Direction, LinkGroup, Place};
+
+use crate::chrome::{Message, Tab};
+use crate::layout::{Geometry, Metrics, READOUT_SIZE_TOKEN, READOUT_WEIGHT, Wanted};
+use crate::state::{LayoutState, StateError};
+use crate::{Actions, Workstation};
+
+/// Offsets inside the first button of a strip or menu row.
+const FIRST_BUTTON_X: f32 = 10.0;
+const FIRST_BUTTON_Y: f32 = 8.0;
+
+/// Byte offsets in the version-1 binary layout state header.
+const MAGIC_OFFSET: usize = 0;
+const VERSION_OFFSET: usize = 4;
+const FLAGS_OFFSET: usize = 5;
+const ISOLATED_COUNT_OFFSET: usize = 6;
+
+/// Limits used when instantiating the compiled `.wasm` shell module in tests.
+const WASM_FUEL: u64 = 5_000_000;
+const WASM_MEMORY_BYTES: usize = 16 * 1024 * 1024;
+
+/// Monospace-like deterministic measurer for native shell tests.
+struct FixedMeasure;
+
+impl Measure for FixedMeasure {
+    fn measure(&self, run: &Run<'_>) -> TextMetrics {
+        let width = f32::from(u16::try_from(run.content.chars().count()).unwrap_or(u16::MAX))
+            * run.size
+            * 0.55;
+        TextMetrics {
+            advance: width,
+            ascent: run.size * 0.8,
+            descent: run.size * 0.2,
+            boundaries: Vec::new(),
+        }
+    }
+}
+
+/// Owned snapshot of one [`ShellCall`] recorded by [`Recorder`].
+#[derive(Clone, Debug, PartialEq)]
+enum Recorded {
+    OpenWindow,
+    CloseWindow(WindowId),
+    KeyboardTarget(WindowId, KeyboardTarget),
+    OpenPanel(WindowId, String),
+    ClosePanel(u64),
+    MovePanel(u64, WindowId),
+    SplitChart(ChartId, Direction, Place),
+    RemoveChart(ChartId),
+    MoveChart(ChartId, WindowId),
+    SetSymbol(ChartId, String),
+    SetTimeframe(ChartId, String),
+    SetLinkGroup(ChartId, Option<LinkGroup>),
+    RunCommand {
+        window: WindowId,
+        plugin: Option<String>,
+        id: String,
+        node: Option<u64>,
+    },
+    PluginManager,
+    OpenPalette {
+        window: WindowId,
+        scope: Option<Scope>,
+        anchored: bool,
+    },
+}
+
+/// Fake [`Actions`] backend that records every host call made by [`Workstation`].
+#[derive(Default)]
+struct Recorder {
+    calls: Vec<Recorded>,
+    next_node: u64,
+    fail_move_chart: bool,
+}
+
+impl Recorder {
+    fn record(&mut self, call: ShellCall<'_>) -> (Option<Recorded>, ShellCallAnswer) {
+        let answer = match call.answer() {
+            ShellCallAnswer::Window(_) => ShellCallAnswer::Window(WindowId(9)),
+            ShellCallAnswer::Node(_) => {
+                self.next_node += 1;
+                ShellCallAnswer::Node(self.next_node)
+            }
+            ShellCallAnswer::Chart(_) => ShellCallAnswer::Chart(ChartId(99)),
+            ShellCallAnswer::Done => ShellCallAnswer::Done,
+        };
+        (Recorded::from_call(call), answer)
+    }
+}
+
+impl Recorded {
+    fn from_call(call: ShellCall<'_>) -> Option<Self> {
+        Some(match call {
+            ShellCall::OpenWindow => Self::OpenWindow,
+            ShellCall::CloseWindow(w) => Self::CloseWindow(w),
+            ShellCall::KeyboardTarget { window, target } => Self::KeyboardTarget(window, target),
+            ShellCall::OpenPanel { window, plugin } => Self::OpenPanel(window, plugin.to_owned()),
+            ShellCall::ClosePanel { node } => Self::ClosePanel(node),
+            ShellCall::MovePanel { node, window } => Self::MovePanel(node, window),
+            ShellCall::SplitChart {
+                chart,
+                direction,
+                place,
+            } => Self::SplitChart(chart, direction, place),
+            ShellCall::RemoveChart(chart) => Self::RemoveChart(chart),
+            ShellCall::MoveChart { chart, window } => Self::MoveChart(chart, window),
+            ShellCall::SetSymbol { chart, symbol } => Self::SetSymbol(chart, symbol.to_owned()),
+            ShellCall::SetTimeframe { chart, timeframe } => {
+                Self::SetTimeframe(chart, timeframe.to_owned())
+            }
+            ShellCall::SetLinkGroup { chart, group } => Self::SetLinkGroup(chart, group),
+            ShellCall::RunCommand {
+                window,
+                command,
+                node,
+            } => Self::RunCommand {
+                window,
+                plugin: command.plugin.map(str::to_owned),
+                id: command.id.to_owned(),
+                node,
+            },
+            ShellCall::PluginManager => Self::PluginManager,
+            ShellCall::OpenPalette {
+                window,
+                scope,
+                anchor,
+            } => Self::OpenPalette {
+                window,
+                scope,
+                anchored: anchor.is_some(),
+            },
+            // Workstation never emits `OpenSettings` or `Install` yet.
+            ShellCall::OpenSettings { .. } | ShellCall::Install => return None,
+        })
+    }
+}
+
+impl Actions for Recorder {
+    fn act(&mut self, call: ShellCall<'_>) -> Result<ShellCallAnswer, HostError> {
+        let is_move = matches!(call, ShellCall::MoveChart { .. });
+        let (recorded, answer) = self.record(call);
+        if let Some(entry) = recorded {
+            self.calls.push(entry);
+        }
+        if is_move && self.fail_move_chart {
+            return Err(HostError {
+                kind: ErrorKind::Malformed,
+                message: "window closed".into(),
+            });
+        }
+        Ok(answer)
+    }
+}
+
+fn sample_chart(id: u64, symbol: &str, timeframe: &str, readout: Option<&str>) -> WindowChart {
+    WindowChart {
+        id: ChartId(id),
+        symbol: symbol.to_owned(),
+        timeframe: timeframe.to_owned(),
+        link: None,
+        readout: readout.map(str::to_owned),
+    }
+}
+
+fn sample_view(
+    window: u64,
+    charts: Vec<WindowChart>,
+    panels: Vec<WindowPanel>,
+    keyboard: KeyboardTarget,
+) -> WindowView {
+    WindowView {
+        window: WindowId(window),
+        width: 1200.0,
+        height: 800.0,
+        content: Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 1200.0,
+            height: 800.0,
+        },
+        title_bar: None,
+        charts,
+        panels,
+        keyboard,
+    }
+}
+
+fn single_chart_view(readout: Option<&str>) -> WindowView {
+    sample_view(
+        0,
+        vec![sample_chart(1, "BTCUSDT", "1h", readout)],
+        Vec::new(),
+        KeyboardTarget::Chart(ChartId(1)),
+    )
+}
+
+fn two_chart_view() -> WindowView {
+    sample_view(
+        0,
+        vec![
+            sample_chart(1, "BTCUSDT", "1h", Some("94,200.00")),
+            sample_chart(2, "ETHUSDT", "4h", Some("3,200.00")),
+        ],
+        vec![
+            WindowPanel {
+                node: 11,
+                plugin: "panel.watchlist".into(),
+                title: "Watchlist".into(),
+            },
+            WindowPanel {
+                node: 12,
+                plugin: "panel.alerts".into(),
+                title: "Alerts".into(),
+            },
+        ],
+        KeyboardTarget::Chart(ChartId(1)),
+    )
+}
+
+fn pointer_event(action: PointerAction, point: Point) -> Event {
+    Event::Input(Input::Pointer(PointerEvent {
+        action,
+        point,
+        modifiers: Modifiers::NONE,
+    }))
+}
+
+fn send(shell: &mut Workstation<Recorder>, event: Event, lengths: &Lengths) -> Handled {
+    shell
+        .input(
+            &ShellInput {
+                window: WindowId(0),
+                event,
+                chart: None,
+            },
+            lengths,
+            &FixedMeasure,
+        )
+        .unwrap()
+}
+
+fn run_cmd(shell: &mut Workstation<Recorder>, command: &str) -> Result<(), String> {
+    shell.command(&ShellCommand {
+        command: command.into(),
+        window: WindowId(0),
+    })
+}
+
+fn click(shell: &mut Workstation<Recorder>, point: Point, lengths: &Lengths) {
+    for action in [
+        PointerAction::Moved,
+        PointerAction::Pressed(Button::Primary),
+        PointerAction::Released(Button::Primary),
+    ] {
+        send(shell, pointer_event(action, point), lengths);
+    }
+}
+
+fn first_toolbar_button(shell: &Workstation<Recorder>) -> Point {
+    let toolbar = shell
+        .windows
+        .get(&WindowId(0))
+        .expect("window 0 viewed")
+        .geometry
+        .toolbar
+        .expect("toolbar visible");
+    Point::new(
+        toolbar.origin.x + FIRST_BUTTON_X,
+        toolbar.origin.y + FIRST_BUTTON_Y,
+    )
+}
+
+fn collect_text_commands(commands: &[Command], out: &mut Vec<(String, Length, Weight)>) {
+    for command in commands {
+        match command {
+            Command::Text {
+                content,
+                size,
+                weight,
+                ..
+            } => out.push((content.clone(), *size, *weight)),
+            Command::Clip { commands, .. } => collect_text_commands(commands, out),
+            Command::FillRects { .. }
+            | Command::FillTriangles { .. }
+            | Command::Segments { .. }
+            | Command::Polyline { .. }
+            | Command::StrokeRects { .. } => {}
+        }
+    }
+}
+
+fn near(a: f32, b: f32) -> bool {
+    (a - b).abs() < 0.01
+}
+
+#[test]
+fn state_round_trips_and_filters_closed_windows() {
+    let mut state = LayoutState {
+        show_toolbar: false,
+        show_panels: true,
+        isolated: BTreeMap::from([(WindowId(1), ChartId(2)), (WindowId(3), ChartId(4))]),
+        active_panel: BTreeMap::from([(WindowId(1), 10), (WindowId(3), 20)]),
+    };
+    let full = state.encode(None);
+    assert_eq!(
+        LayoutState::decode(&full).unwrap(),
+        state,
+        "full encode/decode round-trip must preserve all fields"
+    );
+
+    let live = BTreeSet::from([WindowId(1)]);
+    let filtered = LayoutState::decode(&state.encode(Some(&live))).unwrap();
+    assert_eq!(
+        filtered.isolated,
+        BTreeMap::from([(WindowId(1), ChartId(2))]),
+        "closed windows drop out once views have run"
+    );
+    assert_eq!(
+        filtered.active_panel,
+        BTreeMap::from([(WindowId(1), 10)]),
+        "closed windows' panel selections drop out too"
+    );
+
+    state.show_toolbar = true;
+    state.show_panels = false;
+    let toggled = LayoutState::decode(&state.encode(None)).unwrap();
+    assert!(toggled.show_toolbar, "toolbar flag should decode true");
+    assert!(!toggled.show_panels, "panels flag should decode false");
+}
+
+#[test]
+fn state_decode_rejects_corrupt_inputs() {
+    let valid = LayoutState::default().encode(None);
+
+    let mut bad_magic = valid.clone();
+    bad_magic[MAGIC_OFFSET] = b'X';
+    assert_eq!(
+        LayoutState::decode(&bad_magic),
+        Err(StateError::UnknownHeader),
+        "unknown magic must return UnknownHeader"
+    );
+
+    let mut bad_version = valid.clone();
+    bad_version[VERSION_OFFSET] = 99;
+    assert_eq!(
+        LayoutState::decode(&bad_version),
+        Err(StateError::UnsupportedVersion(99)),
+        "unknown version must return UnsupportedVersion"
+    );
+
+    let mut bad_flags = valid.clone();
+    bad_flags[FLAGS_OFFSET] = 0b1000;
+    assert_eq!(
+        LayoutState::decode(&bad_flags),
+        Err(StateError::UnknownFlags(0b1000)),
+        "reserved flag bits must return UnknownFlags"
+    );
+
+    let mut trailing = valid.clone();
+    trailing.push(0);
+    assert_eq!(
+        LayoutState::decode(&trailing),
+        Err(StateError::TrailingBytes(1)),
+        "trailing bytes must return TrailingBytes"
+    );
+
+    assert_eq!(
+        LayoutState::decode(&valid[..3]),
+        Err(StateError::Truncated),
+        "truncated header must return Truncated"
+    );
+
+    let mut bad_count = valid;
+    bad_count[ISOLATED_COUNT_OFFSET..ISOLATED_COUNT_OFFSET + 4]
+        .copy_from_slice(&5u32.to_le_bytes());
+    assert_eq!(
+        LayoutState::decode(&bad_count),
+        Err(StateError::Truncated),
+        "count exceeding slice length must return Truncated"
+    );
+}
+
+#[test]
+fn geometry_hides_dock_without_panels_and_caps_dock_at_one_third() {
+    let lengths = Lengths::base();
+    let metrics = Metrics::of(&lengths, &FixedMeasure);
+    let wide = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 1200.0,
+        height: 800.0,
+    };
+    let no_panels = Geometry::compute(
+        wide,
+        &metrics,
+        Wanted {
+            toolbar: true,
+            dock: false,
+        },
+    );
+    assert!(no_panels.toolbar.is_some(), "toolbar fits on wide window");
+    assert!(
+        no_panels.dock.is_none(),
+        "right dock stays hidden when no panels are open"
+    );
+    assert!(
+        near(no_panels.charts.x + no_panels.charts.width, wide.width),
+        "charts stretch to right edge without panels"
+    );
+
+    let with_panels = Geometry::compute(
+        wide,
+        &metrics,
+        Wanted {
+            toolbar: true,
+            dock: true,
+        },
+    );
+    let dock = with_panels
+        .dock
+        .expect("right dock appears when panels exist");
+    assert!(
+        dock.frame.width <= wide.width / 3.0 + 1.0,
+        "dock takes at most one third of the window"
+    );
+    assert!(
+        with_panels.charts.width > dock.frame.width,
+        "charts keep most of the window width"
+    );
+}
+
+#[test]
+fn geometry_collapses_toolbar_and_dock_on_narrow_windows() {
+    let lengths = Lengths::base();
+    let metrics = Metrics::of(&lengths, &FixedMeasure);
+    let narrow = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 200.0,
+        height: 400.0,
+    };
+    let collapsed = Geometry::compute(
+        narrow,
+        &metrics,
+        Wanted {
+            toolbar: true,
+            dock: true,
+        },
+    );
+    assert!(
+        collapsed.toolbar.is_none(),
+        "toolbar collapses on narrow window"
+    );
+    assert!(collapsed.dock.is_none(), "dock collapses on narrow window");
+    assert!(
+        near(collapsed.charts.width, narrow.width),
+        "charts keep full width when window is narrow"
+    );
+}
+
+#[test]
+fn view_places_charts_and_docks_active_panel_on_surface_step_1() {
+    let lengths = Lengths::base();
+    let mut shell: Workstation<Recorder> = Workstation::default();
+    let view = sample_view(
+        0,
+        vec![sample_chart(1, "BTCUSDT", "1h", Some("94,200.00"))],
+        vec![WindowPanel {
+            node: 7,
+            plugin: "panel.watchlist".into(),
+            title: "Watchlist".into(),
+        }],
+        KeyboardTarget::Chart(ChartId(1)),
+    );
+    let viewed = shell.view(&view, &lengths, &FixedMeasure).unwrap();
+
+    let (_area, isolated) = viewed
+        .items
+        .iter()
+        .find_map(|item| match *item {
+            Item::Charts { area, chart } => Some((area, chart)),
+            Item::Drawing { .. } | Item::Panel { .. } => None,
+        })
+        .expect("view must place charts");
+    assert_eq!(isolated, None, "single chart uses full layout by default");
+
+    let (node, _area, step) = viewed
+        .items
+        .iter()
+        .find_map(|item| match *item {
+            Item::Panel { node, area, step } => Some((node, area, step)),
+            Item::Drawing { .. } | Item::Charts { .. } => None,
+        })
+        .expect("view must dock the open panel");
+    assert_eq!(node, 7, "docked panel matches node id");
+    assert_eq!(step, 1, "docked panel sits on surface step 1");
+}
+
+fn find_readout_texts(items: &[Item]) -> Option<Vec<(String, Length, Weight)>> {
+    let commands = items.iter().find_map(|item| match item {
+        Item::Drawing {
+            step: 0,
+            commands,
+            regions,
+        } if regions.is_empty() => Some(commands.as_slice()),
+        Item::Drawing { .. } | Item::Charts { .. } | Item::Panel { .. } => None,
+    })?;
+    let mut texts = Vec::new();
+    collect_text_commands(commands, &mut texts);
+    Some(texts)
+}
+
+#[test]
+fn readout_uses_plugin_token_and_light_weight() {
+    let mut lengths = Lengths::base();
+    lengths.set_plugin_length(READOUT_SIZE_TOKEN, 40.0);
+    let mut shell: Workstation<Recorder> = Workstation::default();
+    let viewed = shell
+        .view(
+            &single_chart_view(Some("94,200.00")),
+            &lengths,
+            &FixedMeasure,
+        )
+        .unwrap();
+
+    let texts = find_readout_texts(&viewed.items).expect("single chart draws readout");
+    let price = texts
+        .iter()
+        .find(|(content, _, _)| content == "94,200.00")
+        .expect("readout must include last price");
+    assert_eq!(
+        price.1,
+        Length::Pixels(40.0),
+        "readout size follows plugin/shell.default/readout-size"
+    );
+    assert_eq!(
+        price.2,
+        Weight::Number(READOUT_WEIGHT),
+        "readout uses 300 light weight"
+    );
+}
+
+#[test]
+fn readout_hides_in_split_view_and_returns_when_tab_isolated() {
+    let lengths = Lengths::base();
+    let mut shell: Workstation<Recorder> = Workstation::default();
+    let split = two_chart_view();
+    let split_viewed = shell.view(&split, &lengths, &FixedMeasure).unwrap();
+    assert!(
+        find_readout_texts(&split_viewed.items).is_none(),
+        "split layout omits corner readout because WindowView exposes no per-pane rects"
+    );
+
+    shell.apply_message(WindowId(0), Message::SelectTab(Tab::Chart(1)));
+    let isolated = shell.view(&split, &lengths, &FixedMeasure).unwrap();
+    let texts = find_readout_texts(&isolated.items).expect("isolated tab draws readout");
+    assert!(
+        texts.iter().any(|(text, _, _)| text == "ETHUSDT")
+            && texts.iter().any(|(text, _, _)| text == "3,200.00"),
+        "isolated tab readout matches selected chart: {texts:?}"
+    );
+}
+
+#[test]
+fn open_source_runs_app_open_or_falls_back_to_symbol_palette() {
+    let lengths = Lengths::base();
+    let mut shell: Workstation<Recorder> = Workstation::default();
+    shell
+        .view(&single_chart_view(None), &lengths, &FixedMeasure)
+        .unwrap();
+
+    shell.apply_message(WindowId(0), Message::OpenSource);
+    assert_eq!(
+        shell.actions.calls.last(),
+        Some(&Recorded::OpenPalette {
+            window: WindowId(0),
+            scope: Some(Scope::Symbols),
+            anchored: true,
+        }),
+        "without app open command, OpenSource opens symbol palette anchored to top bar"
+    );
+
+    shell
+        .installed(Installed {
+            panels: Vec::new(),
+            commands: vec![InstalledCommand {
+                plugin: None,
+                id: "open".into(),
+                title: "Open".into(),
+                chords: Vec::new(),
+                menus: Vec::new(),
+            }],
+        })
+        .unwrap();
+    shell.apply_message(WindowId(0), Message::OpenSource);
+    assert_eq!(
+        shell.actions.calls.last(),
+        Some(&Recorded::RunCommand {
+            window: WindowId(0),
+            plugin: None,
+            id: "open".into(),
+            node: None,
+        }),
+        "with app open command installed, OpenSource runs it"
+    );
+}
+
+#[test]
+fn chart_messages_update_tabs_timeframe_link_and_splits() {
+    let lengths = Lengths::base();
+    let mut shell: Workstation<Recorder> = Workstation::default();
+    let view = two_chart_view();
+    shell.view(&view, &lengths, &FixedMeasure).unwrap();
+
+    shell.apply_message(WindowId(0), Message::SelectTab(Tab::Chart(1)));
+    assert_eq!(
+        shell.state.isolated_in(&view).map(|chart| chart.id),
+        Some(ChartId(2)),
+        "selecting second chart tab isolates chart 2"
+    );
+
+    shell.apply_message(WindowId(0), Message::SetTimeframe("15m"));
+    assert_eq!(
+        shell.actions.calls.last(),
+        Some(&Recorded::SetTimeframe(ChartId(2), "15m".into())),
+        "timeframe applies to the active isolated chart"
+    );
+
+    shell.apply_message(WindowId(0), Message::SetLink(Some(LinkGroup(1))));
+    assert_eq!(
+        shell.actions.calls.last(),
+        Some(&Recorded::SetLinkGroup(ChartId(2), Some(LinkGroup(1)))),
+        "link group applies to the active chart"
+    );
+
+    shell.apply_message(WindowId(0), Message::SplitBelow);
+    assert_eq!(
+        shell.actions.calls.last(),
+        Some(&Recorded::SplitChart(
+            ChartId(2),
+            Direction::TopToBottom,
+            Place::After
+        )),
+        "split below splits the active chart vertically"
+    );
+    assert!(
+        shell.state.isolated_in(&view).is_none(),
+        "splitting returns window to full layout so both charts are visible"
+    );
+
+    shell.apply_message(WindowId(0), Message::MoveChartTo(WindowId(1)));
+    assert_eq!(
+        shell.actions.calls.last(),
+        Some(&Recorded::MoveChart(ChartId(1), WindowId(1))),
+        "move chart forwards target window"
+    );
+}
+
+#[test]
+fn move_chart_failure_prunes_closed_window_from_other_windows() {
+    let lengths = Lengths::base();
+    let mut shell: Workstation<Recorder> = Workstation::default();
+    shell
+        .view(&single_chart_view(None), &lengths, &FixedMeasure)
+        .unwrap();
+    let second = sample_view(
+        1,
+        vec![sample_chart(2, "ETHUSDT", "1h", None)],
+        Vec::new(),
+        KeyboardTarget::Chart(ChartId(2)),
+    );
+    shell.view(&second, &lengths, &FixedMeasure).unwrap();
+    assert_eq!(
+        shell.other_windows(WindowId(0)),
+        vec![WindowId(1)],
+        "second window is offered as a destination"
+    );
+
+    shell.actions.fail_move_chart = true;
+    shell.apply_message(WindowId(0), Message::MoveChartTo(WindowId(1)));
+    assert!(
+        shell.other_windows(WindowId(0)).is_empty(),
+        "failed MoveChart prunes the closed destination window"
+    );
+}
+
+#[test]
+fn panel_messages_open_select_close_and_open_manager() {
+    let lengths = Lengths::base();
+    let mut shell: Workstation<Recorder> = Workstation::default();
+    shell
+        .view(&two_chart_view(), &lengths, &FixedMeasure)
+        .unwrap();
+
+    shell.apply_message(WindowId(0), Message::OpenPanel("panel.watchlist".into()));
+    assert_eq!(
+        shell.actions.calls.last(),
+        Some(&Recorded::OpenPanel(WindowId(0), "panel.watchlist".into())),
+        "open panel forwards plugin id"
+    );
+
+    shell.apply_message(WindowId(0), Message::SelectPanel(1));
+    assert_eq!(
+        shell.state.active_panel.get(&WindowId(0)),
+        Some(&12),
+        "selecting second panel tab activates node 12"
+    );
+
+    shell.apply_message(WindowId(0), Message::ClosePanel(12));
+    assert_eq!(
+        shell.actions.calls.last(),
+        Some(&Recorded::ClosePanel(12)),
+        "closing panel forwards node id"
+    );
+
+    shell.apply_message(WindowId(0), Message::PluginManager);
+    assert_eq!(
+        shell.actions.calls.last(),
+        Some(&Recorded::PluginManager),
+        "plugins button opens plugin manager"
+    );
+}
+
+#[test]
+fn shell_commands_dispatch_actions_and_reject_unknown() {
+    let lengths = Lengths::base();
+    let mut shell: Workstation<Recorder> = Workstation::default();
+    let view = two_chart_view();
+    shell.view(&view, &lengths, &FixedMeasure).unwrap();
+
+    for (cmd, expected) in [
+        ("new-window", Some(Recorded::OpenWindow)),
+        ("close-chart", Some(Recorded::RemoveChart(ChartId(1)))),
+    ] {
+        run_cmd(&mut shell, cmd).unwrap();
+        assert_eq!(
+            shell.actions.calls.last().cloned(),
+            expected,
+            "command {cmd} must dispatch expected call"
+        );
+    }
+
+    run_cmd(&mut shell, "toggle-toolbar").unwrap();
+    assert!(!shell.state.show_toolbar, "toggle-toolbar hides toolbar");
+    run_cmd(&mut shell, "toggle-panels").unwrap();
+    assert!(!shell.state.show_panels, "toggle-panels hides panel dock");
+
+    shell.apply_message(WindowId(0), Message::SelectTab(Tab::Chart(0)));
+    run_cmd(&mut shell, "show-all-charts").unwrap();
+    assert!(
+        shell.state.isolated_in(&view).is_none(),
+        "show-all-charts clears isolated chart"
+    );
+    assert!(
+        run_cmd(&mut shell, "no-such-command").is_err(),
+        "unknown command must return error"
+    );
+}
+
+fn setup_context_shell(lengths: &Lengths) -> (Workstation<Recorder>, WindowView, Rect) {
+    let mut shell: Workstation<Recorder> = Workstation::default();
+    shell
+        .installed(Installed {
+            panels: vec![PanelPlugin {
+                plugin: "panel.watchlist".into(),
+                name: "Watchlist".into(),
+            }],
+            commands: vec![InstalledCommand {
+                plugin: Some("tool.alert".into()),
+                id: "add-alert".into(),
+                title: "Add alert".into(),
+                chords: Vec::new(),
+                menus: vec![MenuContext::Chart],
+            }],
+        })
+        .unwrap();
+    let view = sample_view(
+        0,
+        vec![
+            sample_chart(1, "BTCUSDT", "1h", None),
+            sample_chart(2, "ETHUSDT", "1h", None),
+        ],
+        Vec::new(),
+        KeyboardTarget::Chart(ChartId(1)),
+    );
+    shell.view(&view, lengths, &FixedMeasure).unwrap();
+    let open = ShellInput {
+        window: WindowId(0),
+        event: pointer_event(
+            PointerAction::Pressed(Button::Secondary),
+            Point::new(1190.0, 790.0),
+        ),
+        chart: Some(ChartId(1)),
+    };
+    let res = shell.input(&open, lengths, &FixedMeasure).unwrap();
+    assert!(res.used && res.redraw, "secondary press opens context menu");
+    let viewed = shell.view(&view, lengths, &FixedMeasure).unwrap();
+    let bounds = viewed
+        .items
+        .iter()
+        .find_map(|item| match item {
+            Item::Drawing {
+                step: 2, regions, ..
+            } => regions.first().copied(),
+            Item::Drawing { .. } | Item::Charts { .. } | Item::Panel { .. } => None,
+        })
+        .expect("context menu draws on surface step 2");
+    (shell, view, bounds)
+}
+
+#[test]
+fn context_menu_clamps_inside_window_and_runs_clicked_command() {
+    let lengths = Lengths::base();
+    let (mut shell, _view, menu_bounds) = setup_context_shell(&lengths);
+    assert!(
+        menu_bounds.x + menu_bounds.width <= 1200.0 && menu_bounds.y + menu_bounds.height <= 800.0,
+        "context menu must stay clamped inside window: {menu_bounds:?}"
+    );
+    let first_row = Point::new(
+        menu_bounds.x + FIRST_BUTTON_X,
+        menu_bounds.y + FIRST_BUTTON_Y,
+    );
+    let hovered = send(
+        &mut shell,
+        pointer_event(PointerAction::Moved, first_row),
+        &lengths,
+    );
+    assert_eq!(
+        hovered.cursor,
+        Cursor::Hand,
+        "hovering row shows hand cursor"
+    );
+
+    click(&mut shell, first_row, &lengths);
+    assert!(
+        shell.actions.calls.contains(&Recorded::RunCommand {
+            window: WindowId(0),
+            plugin: Some("tool.alert".into()),
+            id: "add-alert".into(),
+            node: None,
+        }),
+        "clicking chart menu entry runs the command"
+    );
+    assert_eq!(
+        shell.actions.calls.last(),
+        Some(&Recorded::KeyboardTarget(
+            WindowId(0),
+            KeyboardTarget::Chart(ChartId(1))
+        )),
+        "closing context menu returns keyboard to chart"
+    );
+}
+
+#[test]
+fn context_menu_dismisses_on_escape() {
+    let lengths = Lengths::base();
+    let (mut shell, _view, _bounds) = setup_context_shell(&lengths);
+    let esc = Event::Input(Input::Key(KeyEvent {
+        key: Key::Named(NamedKey::Escape),
+        unmodified: Key::Named(NamedKey::Escape),
+        state: KeyState::Pressed,
+        modifiers: Modifiers::NONE,
+    }));
+    let closed = send(&mut shell, esc, &lengths);
+    assert!(closed.used && closed.redraw, "Escape closes context menu");
+    assert_eq!(
+        shell.actions.calls.last(),
+        Some(&Recorded::KeyboardTarget(
+            WindowId(0),
+            KeyboardTarget::Chart(ChartId(1))
+        )),
+        "Escape returns keyboard to chart"
+    );
+}
+
+#[test]
+fn focus_lost_closes_context_menu_and_releases_keyboard_on_next_act() {
+    let lengths = Lengths::base();
+    let (mut shell, _view, _bounds) = setup_context_shell(&lengths);
+    shell.actions.calls.clear();
+
+    let lost = send(&mut shell, Event::Text(TextEvent::FocusLost), &lengths);
+    assert!(lost.used && lost.redraw, "FocusLost closes open menu");
+    assert!(
+        shell
+            .windows
+            .get(&WindowId(0))
+            .unwrap()
+            .context_menu
+            .is_none(),
+        "context menu is cleared on FocusLost"
+    );
+    assert!(
+        shell.actions.calls.is_empty(),
+        "FocusLost must not issue shell calls while non-acting"
+    );
+
+    let key = Event::Input(Input::Key(KeyEvent {
+        key: Key::Character("a".into()),
+        unmodified: Key::Character("a".into()),
+        state: KeyState::Pressed,
+        modifiers: Modifiers::NONE,
+    }));
+    let after = send(&mut shell, key, &lengths);
+    assert!(!after.used, "key still passes through after menu closed");
+    assert_eq!(
+        shell.actions.calls.last(),
+        Some(&Recorded::KeyboardTarget(
+            WindowId(0),
+            KeyboardTarget::Chart(ChartId(1))
+        )),
+        "next acting event returns keyboard ownership to the active chart"
+    );
+}
+
+#[test]
+fn top_bar_and_toolbar_clicks_act_and_leave_clears_hover() {
+    let lengths = Lengths::base();
+    let mut shell: Workstation<Recorder> = Workstation::default();
+    shell
+        .view(&single_chart_view(None), &lengths, &FixedMeasure)
+        .unwrap();
+
+    let top_bar = shell.windows.get(&WindowId(0)).unwrap().geometry.top_bar;
+    let open_pt = Point::new(
+        top_bar.origin.x + FIRST_BUTTON_X,
+        top_bar.origin.y + FIRST_BUTTON_Y,
+    );
+    click(&mut shell, open_pt, &lengths);
+    assert!(
+        shell.actions.calls.iter().any(|call| matches!(
+            call,
+            Recorded::OpenPalette {
+                window: WindowId(0),
+                scope: Some(Scope::Symbols),
+                anchored: true,
+            }
+        )),
+        "clicking top-bar symbol button triggers OpenSource"
+    );
+
+    shell.actions.calls.clear();
+    let tool_pt = first_toolbar_button(&shell);
+    let moved = send(
+        &mut shell,
+        pointer_event(PointerAction::Moved, tool_pt),
+        &lengths,
+    );
+    assert!(moved.redraw, "moving onto toolbar button requests redraw");
+    click(&mut shell, tool_pt, &lengths);
+    assert!(
+        shell
+            .actions
+            .calls
+            .iter()
+            .any(|call| matches!(call, Recorded::OpenPalette { .. })),
+        "clicking toolbar Open button triggers OpenSource"
+    );
+    let left = send(
+        &mut shell,
+        pointer_event(PointerAction::Left, Point::new(0.0, 0.0)),
+        &lengths,
+    );
+    assert!(left.redraw, "pointer leaving shell clears hover");
+}
+
+#[test]
+fn touch_tap_on_toolbar_opens_source() {
+    let lengths = Lengths::base();
+    let mut shell: Workstation<Recorder> = Workstation::default();
+    shell
+        .view(&single_chart_view(None), &lengths, &FixedMeasure)
+        .unwrap();
+    let tool_pt = first_toolbar_button(&shell);
+
+    for phase in [TouchPhase::Started, TouchPhase::Ended] {
+        send(
+            &mut shell,
+            Event::Input(Input::Touch(TouchEvent {
+                finger: 1,
+                phase,
+                point: tool_pt,
+            })),
+            &lengths,
+        );
+    }
+    assert!(
+        shell
+            .actions
+            .calls
+            .iter()
+            .any(|call| matches!(call, Recorded::OpenPalette { .. })),
+        "touching toolbar Open button triggers OpenSource"
+    );
+}
+
+#[test]
+fn wasm_module_builds_and_handles_lifecycle() {
+    use std::rc::Rc;
+
+    use achart_host::{
+        Grants, HostServices, Limits, Logs, PluginShell, Runtime, read_commands, read_manifest,
+    };
+    use achart_host_wasmtime::{WasmtimeRuntime, build_plugin};
+
+    let wasm = build_plugin!("achart-plugin-shell-default").unwrap();
+    let manifest = read_manifest(&wasm).unwrap();
+    assert_eq!(manifest.id, "shell.default", "manifest id must match");
+    assert!(
+        manifest.permissions.is_empty(),
+        "shells hold no permissions"
+    );
+    assert!(
+        read_commands(&wasm)
+            .unwrap()
+            .command("new-window")
+            .is_some(),
+        "shell must declare its commands"
+    );
+
+    let runtime = WasmtimeRuntime::new().unwrap();
+    let module = runtime.load(&wasm).unwrap();
+    let services = HostServices::new(Logs::new(), Grants::new(&manifest, &[]))
+        .with_measure(Rc::new(FixedMeasure));
+    let link = services.link();
+    let limits = Limits {
+        fuel: WASM_FUEL,
+        memory_bytes: WASM_MEMORY_BYTES,
+        deadline_ticks: None,
+    };
+    let instance = runtime.instantiate(&module, limits, services).unwrap();
+    let mut plugin = PluginShell::new(instance, link, WASM_FUEL);
+    plugin.start(None).unwrap();
+    plugin.installed(Installed::default()).unwrap();
+    let viewed = plugin.view(single_chart_view(Some("94,200"))).unwrap();
+    assert!(
+        viewed
+            .items
+            .iter()
+            .any(|item| matches!(item, Item::Charts { .. })),
+        "wasm shell View must place charts"
+    );
+    plugin
+        .command(ShellCommand {
+            command: "toggle-toolbar".into(),
+            window: WindowId(0),
+        })
+        .unwrap();
+    let decoded = LayoutState::decode(&plugin.save().unwrap()).unwrap();
+    assert!(
+        !decoded.show_toolbar,
+        "saved state preserves toggled toolbar"
+    );
+}
+
+mod details;
