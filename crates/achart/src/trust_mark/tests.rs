@@ -209,8 +209,12 @@ fn load_and_save_create_overwrite_and_reject_bad_files() {
     fs::write(&path, [0xFF, 0xFE]).unwrap();
     assert!(load(&path).unwrap_err().contains("UTF-8"));
 
-    // Opening a path beneath a regular file fails at `File::open` with a non-NotFound error.
-    assert!(load(&path.join("child.toml")).is_err());
+    #[cfg(unix)]
+    {
+        // Opening a path beneath a regular file fails at `File::open` with ENOTDIR (not NotFound);
+        // on Windows the `dir_as_file` check below exercises the same `File::open` error branch.
+        assert!(load(&path.join("child.toml")).is_err());
+    }
 
     let dir_as_file = dir.join("is-a-folder");
     fs::create_dir(&dir_as_file).unwrap();
