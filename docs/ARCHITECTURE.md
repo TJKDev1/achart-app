@@ -38,7 +38,7 @@ The app uses only the engine's public API, through these crates:
 | `achart-draw` | Draw commands, theme tokens and input events |
 | `achart-view` | The chart layout a window shows and saves (engine ADR 0058) |
 | `achart-sdk` | Used by plugins only, to export a node, series or shell to the host |
-| `achart-ui` | Used by `shell.default` for widgets built on theme tokens |
+| `achart-ui` | Used by `shell.default` and the host's settings screen for widgets built on theme tokens |
 | `achart-market-series` | Used by `chart.candles` only, for the engine's candles |
 | `achart-host-wasmtime` | Used by tests only, to build a plugin for wasm32 and run it |
 | `achart-series` | Used by tests only, to build the problem of a series whose outputs don't fit |
@@ -63,9 +63,9 @@ copy engine code or reach into its private modules.
 5. Open the windows the workspace saved, or one window with a new chart if it saved none. Each
    chart draws candles of the source an entry opened on it (§12), or of the sample source
    (§11). What steps 4 and 5 add goes in one repair, outside the undo history (§7).
-6. Set the host-reserved chords (`primary+s` to save and the engine's default Shells chord for
-   the plain-window escape hatch), build the keymap and start the shell chosen in
-   `preferences.toml`.
+6. Set the host-reserved chords (`primary+s` to save, `primary+,` to open settings, and the
+   engine's default Shells chord for the plain-window escape hatch), build the keymap and start the
+   shell chosen in `preferences.toml`.
 7. Hand the host and the app to `run_windows`, which steps the graph every 250 ms and draws.
    Every window has the brand mark as its icon (§13).
 
@@ -536,7 +536,34 @@ carry no names yet, so the toast says only "Undone" until they do.
 Two of SETTINGS.md §10's toast rules wait: it pauses while focused, but the app has no keyboard
 focus outside the picker yet, and its button has no pressed state, since a press acts at once.
 
-## 15. Checks
+## 15. Settings screen
+
+`settings_ui` draws AChart's settings screen over a window on top of the engine's
+`SettingsScreen` forms and `achart-ui` (SETTINGS.md, #16). The host-reserved `primary+,` chord
+(and the `settings` app command) opens Full mode with sidebar navigation across Search (with live
+in-place field controls and nearest-term suggestions), Changed, App, This chart (every series owned
+by the focused chart plus every node owned by it or feeding its series) and All charts (every
+loaded plugin with a settings schema). `ShellEffect::OpenSettings` opens Quick mode for one object
+at `View::Primary` with an "All settings" switch to Full mode.
+
+Every page shows human-readable plugin names and jargon-free scope labels. App settings read only
+`SETTINGS`, so internal `[app]` keys in `preferences.toml` such as `picker.pinned` never appear in
+Settings, Search or Changed. Changed enumerates every set layer across a chart's stack, including
+overridden values, so no non-default setting is hidden.
+
+Each edit applies live without an Apply button: theme, overlay and mode edits rebuild the theme
+stack immediately, shell edits swap the active shell, plugin defaults save to `preferences.toml`,
+layered chart edits update the graph in one undo group, and Reset chart clears chart layers,
+object layers and applicable symbol or timeframe rules in one labeled undo group. Live edits show
+an Undo toast inside the settings window, drawn on top of the dialog; preference edits keep a
+single-step `PrefUndo` so Undo and Redo also reach `preferences.toml` until a newer graph edit
+advances the revision. Trust screens always sit above Settings and take input first.
+
+Some SETTINGS.md items wait on later PRs and engine issues: opening Settings as Full screen or in
+its own window, presets and share-file import/export, pixel-level Inspect, and combining workspace
+graph layers with `preferences.toml` in a single atomic undo step (SETTINGS.md §12).
+
+## 16. Checks
 
 CI runs on every pull request: clippy, tests, the bundled theme check (`scripts/check-themes.sh`)
 and docs on Linux, Windows and macOS; formatting, `cargo deny`, `cargo shear`, the plugin build

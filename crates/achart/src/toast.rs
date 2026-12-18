@@ -98,6 +98,12 @@ impl Toasts {
         self.show(window, label.into(), Some(walk.back()), revision);
     }
 
+    /// Shows in `window` that a live edit succeeded at `revision`, with an Undo button
+    /// (`docs/SETTINGS.md` §1, §6).
+    pub(crate) fn edited(&mut self, window: WindowKey, label: impl Into<String>, revision: u64) {
+        self.show(window, label.into(), Some(Walk::Undo), revision);
+    }
+
     /// Shows in `window` that `walk` failed, with the graph at `revision`.
     pub(crate) fn failed(&mut self, window: WindowKey, walk: Walk, revision: u64) {
         self.show(window, format!("Couldn't {}", walk.verb()), None, revision);
