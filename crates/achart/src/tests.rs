@@ -179,7 +179,7 @@ fn started_with(folder: &Path, file: &[u8]) -> (Started, Windows) {
 /// The label of the notice `notices` draw in `window`, if any.
 fn notice_in(notices: &crate::notice::Notices, window: WindowKey) -> Option<String> {
     let theme = achart_draw::theme::Theme::new(achart_draw::theme::Mode::Dark);
-    let size = achart_desktop::PhysicalSize::new(800, 600);
+    let size = achart_desktop::LogicalSize::new(800, 600);
     notices
         .draw(window, &theme, size)
         .into_iter()

@@ -2,9 +2,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use achart_desktop::{
-    Choice, Host, InstallError, ManagerRequest, ManagerStage, PermissionPrompt, PluginFolder,
-    RowState,
+    Choice, Host, InstallError, LogicalSize, ManagerRequest, ManagerStage, PermissionPrompt,
+    PluginFolder, RowState,
 };
+use achart_draw::Command;
+use achart_draw::input::{Input, Key, KeyEvent, KeyState, Modifiers, NamedKey};
+use achart_draw::theme::{Mode, Theme};
 use achart_host::manifest::Permission;
 
 use super::{Origin, Shown, Trust};
@@ -300,4 +303,56 @@ fn the_manager_lists_a_plugin_nobody_decided_on_for_review() {
         ),
         "listed as undecided"
     );
+}
+
+fn has_text(commands: &[Command], needle: &str) -> bool {
+    commands.iter().any(|command| {
+        if let Command::Text { content, .. } = command {
+            content.contains(needle)
+        } else if let Command::Clip { commands, .. } = command {
+            has_text(commands, needle)
+        } else {
+            false
+        }
+    })
+}
+
+#[test]
+fn trust_screens_draw_and_handle_input_while_open() {
+    let folder = empty_folder("trust-draw-input");
+    let (mut host, mut trust, file) = setup(&folder);
+    let theme = Theme::new(Mode::Dark);
+    let size = LogicalSize::new(800, 600);
+    let escape = Input::Key(KeyEvent {
+        key: Key::Named(NamedKey::Escape),
+        unmodified: Key::Named(NamedKey::Escape),
+        state: KeyState::Pressed,
+        modifiers: Modifiers::NONE,
+    });
+    assert!(
+        trust.draw(&theme, size, host.measurer()).is_empty(),
+        "nothing draws while closed"
+    );
+    assert!(
+        !trust.input(&mut host, &escape, &theme, size),
+        "closed screen takes no input"
+    );
+
+    trust.start_install(&file).unwrap();
+    let drawn = trust.draw(&theme, size, host.measurer());
+    assert!(has_text(&drawn, FEED_ID), "the prompt draws the plugin id");
+    assert!(
+        trust.input(&mut host, &escape, &theme, size),
+        "Escape closes the prompt and redraws"
+    );
+    assert!(!trust.is_open(), "Escape refused and closed the prompt");
+
+    trust.open_manager().unwrap();
+    let drawn = trust.draw(&theme, size, host.measurer());
+    assert!(has_text(&drawn, ""), "the manager draws text");
+    assert!(
+        !trust.input(&mut host, &escape, &theme, size),
+        "Escape does nothing on the manager's list"
+    );
+    assert!(trust.is_open(), "the manager stays open");
 }

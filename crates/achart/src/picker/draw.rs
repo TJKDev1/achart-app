@@ -5,7 +5,7 @@
 //! It reads only a [`View`], so it can move to an `achart-ui` panel once panels exist (engine
 //! #300, #303).
 
-use achart_desktop::PhysicalSize;
+use achart_desktop::LogicalSize;
 use achart_draw::theme::{ColorToken, FontToken, LengthToken, Theme, WeightToken};
 use achart_draw::{Command, Dash, Length, Paint, Point, Rect, Stroke};
 
@@ -66,7 +66,7 @@ pub(crate) fn row_height(theme: &Theme) -> f32 {
 
 /// How many entries the picker shows in a window of `size`: [`MAX_ROWS`], or fewer if the
 /// window is short.
-pub(crate) fn rows_that_fit(theme: &Theme, size: PhysicalSize<u32>) -> usize {
+pub(crate) fn rows_that_fit(theme: &Theme, size: LogicalSize<u32>) -> usize {
     let frame = Frame::new(theme, size);
     let room = frame.bottom_limit - frame.rows_top(theme) - footer(theme);
     let fit = (room / row_height(theme)).floor();
@@ -96,7 +96,7 @@ pub(crate) fn top_for(top: usize, highlight: usize, fit: usize) -> usize {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Surface<'t> {
     pub(crate) theme: &'t Theme,
-    pub(crate) size: PhysicalSize<u32>,
+    pub(crate) size: LogicalSize<u32>,
 }
 
 /// The picker of `view` on `surface`.
@@ -436,7 +436,7 @@ struct Frame {
 }
 
 impl Frame {
-    fn new(theme: &Theme, size: PhysicalSize<u32>) -> Self {
+    fn new(theme: &Theme, size: LogicalSize<u32>) -> Self {
         let margin = theme.length(LengthToken::LargeSpace);
         // Window sizes are far below where `f32` loses whole pixels.
         #[expect(clippy::cast_precision_loss, reason = "window sizes fit in f32")]

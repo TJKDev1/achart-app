@@ -3,7 +3,7 @@ use achart_core::{
     AxisId, ChartId, ChartState, Graph, Owner, PaneId, Placement, SchemaMismatch, Series, SeriesId,
     Timestamp, WindowId,
 };
-use achart_desktop::{PhysicalSize, WindowKey};
+use achart_desktop::{LogicalSize, WindowKey};
 use achart_draw::Command;
 use achart_draw::theme::{LengthToken, Mode, Theme};
 use achart_series::Unfit;
@@ -20,7 +20,7 @@ fn problem(series: SeriesId, kind: Problem) -> SeriesProblem {
 fn shown(notices: &Notices, window: WindowKey) -> Option<String> {
     let theme = Theme::new(Mode::Dark);
     notices
-        .draw(window, &theme, PhysicalSize::new(800, 600))
+        .draw(window, &theme, LogicalSize::new(800, 600))
         .into_iter()
         .find_map(|command| {
             let Command::Text { content, .. } = command else {
@@ -302,7 +302,7 @@ fn the_notice_sits_centred_above_the_windows_foot_around_its_label() {
         &[problem(SeriesId(4), Problem::Draw("x".into()))],
     );
     let theme = Theme::new(Mode::Dark);
-    let commands = notices.draw(window, &theme, PhysicalSize::new(800, 600));
+    let commands = notices.draw(window, &theme, LogicalSize::new(800, 600));
     let [
         Command::FillRects { rects, .. },
         Command::Polyline { points, .. },

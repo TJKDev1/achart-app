@@ -9,11 +9,12 @@
 use std::path::Path;
 
 use achart_desktop::{
-    Decision, Host, InstallError, InstalledPlugin, ManagerRequest, PermissionPrompt, PhysicalSize,
+    Decision, Host, InstallError, InstalledPlugin, LogicalSize, ManagerRequest, PermissionPrompt,
     PluginFile, PluginFolder, PluginManager,
 };
 use achart_draw::Command;
 use achart_draw::input::Input;
+use achart_draw::text::Measure;
 use achart_draw::theme::Theme;
 
 use crate::bundled::Bundled;
@@ -156,16 +157,16 @@ impl Trust {
         host: &mut Host,
         input: &Input,
         theme: &Theme,
-        size: PhysicalSize<u32>,
+        size: LogicalSize<u32>,
     ) -> bool {
         match &mut self.shown {
             None => false,
             Some(Shown::Install { prompt, .. } | Shown::Review { prompt, .. }) => {
-                let changed = prompt.input(input, theme, size);
+                let changed = prompt.input(input, theme, size, host.measurer());
                 self.settle(host) || changed
             }
             Some(Shown::Manager(manager)) => {
-                let response = manager.input(input, theme, size);
+                let response = manager.input(input, theme, size, host.measurer());
                 match response.request {
                     Some(request) => {
                         self.request(host, request);
@@ -178,13 +179,18 @@ impl Trust {
     }
 
     /// The open screen's draw list, over a window of `size`.
-    pub(crate) fn draw(&self, theme: &Theme, size: PhysicalSize<u32>) -> Vec<Command> {
+    pub(crate) fn draw(
+        &self,
+        theme: &Theme,
+        size: LogicalSize<u32>,
+        measure: &dyn Measure,
+    ) -> Vec<Command> {
         match &self.shown {
             None => Vec::new(),
             Some(Shown::Install { prompt, .. } | Shown::Review { prompt, .. }) => {
-                prompt.draw(theme, size).commands
+                prompt.draw(theme, size, measure).commands
             }
-            Some(Shown::Manager(manager)) => manager.draw(theme, size).commands,
+            Some(Shown::Manager(manager)) => manager.draw(theme, size, measure).commands,
         }
     }
 

@@ -190,17 +190,16 @@ pub(crate) fn lays_out(step: &[SavedEdit], windows: &BTreeSet<WindowKey>) -> boo
 }
 
 /// Whether `error`, from opening a workspace, says its `workspace.json` is damaged: it isn't
-/// text, or its graph doesn't load though this engine reads its format version.
+/// text, isn't valid workspace JSON, or its graph doesn't load though this engine reads its
+/// format version.
 ///
-/// A file whose format version this engine doesn't read may come from a newer app, so it doesn't
-/// count. The engine reports it with the same error as a file that isn't JSON
-/// (TJKDev1/achartengine#479), so that doesn't count either, and neither does a file the app
-/// wasn't allowed to read.
+/// A file whose format version is newer than this engine reads (`WorkspaceError::Newer`) stays
+/// untouched so a save never overwrites it, and so does a file the app wasn't allowed to read.
 pub(crate) fn is_damaged(error: &WorkspaceError) -> bool {
     match error {
         WorkspaceError::Io { error, .. } => error.kind() == io::ErrorKind::InvalidData,
-        WorkspaceError::Load(_) => true,
-        WorkspaceError::Read(_) | WorkspaceError::Windows(_) => false,
+        WorkspaceError::Read(_) | WorkspaceError::Load(_) => true,
+        WorkspaceError::Newer { .. } | WorkspaceError::Windows(_) => false,
     }
 }
 

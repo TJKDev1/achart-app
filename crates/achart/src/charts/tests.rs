@@ -3,7 +3,7 @@ use achart_core::{
     Change, ChartId, ColumnSpec, ColumnType, Context, Graph, Input, Node, NodeDescription,
     NodeError, NodeId, Owner, Placement, Schema, Settings, Timestamp,
 };
-use achart_desktop::{EntryError, Host, NewChart, PhysicalSize, Preferences, WindowKey, Windows};
+use achart_desktop::{EntryError, Host, LogicalSize, NewChart, Preferences, WindowKey, Windows};
 use achart_draw::theme::ColorToken;
 use achart_draw::{Command, Paint};
 use achart_host::SettingsCodec as _;
@@ -118,7 +118,7 @@ impl Setup {
         let (graph, series) = self.host.draw_parts();
         let commands = self
             .windows
-            .draw(graph, series, self.key, PhysicalSize::new(800, 600))
+            .draw(graph, series, self.key, LogicalSize::new(800, 600))
             .unwrap();
         let problems = series.take_problems();
         assert!(problems.is_empty(), "{problems:?}");

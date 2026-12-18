@@ -195,20 +195,18 @@ place for it (#31).
   or runs unseen.
 - **A new workspace.** With no `workspace.json`, the app adds a node of `src.sample` with the
   settings from `preferences.toml`, and opens one window with a chart of every bar.
-- **A damaged workspace.** If `workspace.json` isn't text or its graph doesn't load, the app
-  renames the workspace's folder to `default.damaged`, or `.damaged.1`, `.damaged.2` and so on,
-  so an older damaged one is never overwritten. The plugins' stores go with it, so a save of the
-  new workspace can't replace or drop them, and renaming the folder back restores the old
-  workspace whole. Then it starts a new workspace, reports where the folder went, and shows a
-  passing notice. If the rename fails too, the app stops rather than overwrite a file it
+- **A damaged workspace.** If `workspace.json` isn't text, isn't valid workspace JSON, or its graph
+  doesn't load, the app renames the workspace's folder to `default.damaged`, or `.damaged.1`,
+  `.damaged.2` and so on, so an older damaged one is never overwritten. The plugins' stores go with
+  it, so a save of the new workspace can't replace or drop them, and renaming the folder back
+  restores the old workspace whole. Then it starts a new workspace, reports where the folder went,
+  and shows a passing notice. If the rename fails too, the app stops rather than overwrite a file it
   couldn't read.
-- **A workspace the app leaves alone.** A file of a format version the engine doesn't read may
-  come from a newer app, and saving over it would lose what the newer app keeps. The engine
-  gives a file that isn't JSON the same error (engine #479), so the app treats both alike: it
-  leaves the folder as it is, starts a new workspace that it never saves, and shows a notice in
-  every window that shows no other, until it quits. Its report names the folder and says to
-  move or delete it to start a new workspace. A file the app isn't allowed to read is left
-  alone too. Once engine #479 tells a newer file apart, a file that isn't JSON is set aside.
+- **A workspace the app leaves alone.** A file of a format version newer than this engine reads may
+  come from a newer app, and saving over it would lose what the newer app keeps. The app leaves
+  the folder as it is, starts a new workspace that it never saves, and shows a notice in every
+  window that shows no other, until it quits. Its report names the folder and says to move or
+  delete it to start a new workspace. A file the app isn't allowed to read is left alone too.
 
 **Where the stores are before the open** (`workspace::stores_before_open`). With no
 `workspace.json`, the host keeps the plugins' stores in the folder's `plugins` from the start,
@@ -306,7 +304,7 @@ licensed MIT OR Apache-2.0, so authors can copy it into a plugin under any licen
 mode, then copies each module beside both the debug and the release binary, so `cargo run` and
 `cargo run --release` find them. It also gzips each module and fails if one is over its budget:
 72,000 bytes by default, 152,000 for `src.kraken`, which also holds a catalog, a JSON reader
-and the SDK's network calls, and 62,000 and 59,000 for `chart.candles` and `chart.line`. Every
+and the SDK's network calls, and 70,000 and 68,000 for `chart.candles` and `chart.line`. Every
 plugin carries the engine's core, ABI and SDK, so the budget catches size creeping in while it's
 still easy to take out. A change that grows a plugin for a good reason raises its budget in the
 same commit and says why.

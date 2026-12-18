@@ -73,12 +73,11 @@ pub(crate) const MAX_PINNED_STARTED: usize = 4;
 pub(crate) const PINNED: &str = "picker.pinned";
 /// The picker's app settings. The app doesn't pass them to the settings pages: the pins are
 /// plugin ids, which users never see (SETTINGS.md §1), and are changed in the picker.
-pub(crate) const PICKER_STATE: StaticSettingsSchema = StaticSettingsSchema {
-    groups: &[StaticGroup {
-        label: "Source picker",
-        fields: &[StaticField::text(PINNED, "Pinned sources", "")],
-    }],
-};
+pub(crate) const PICKER_STATE: StaticSettingsSchema =
+    StaticSettingsSchema::new(&[StaticGroup::inputs(
+        "Source picker",
+        &[StaticField::text(PINNED, "Pinned sources", "")],
+    )]);
 
 /// The picker while it's open.
 #[derive(Debug)]

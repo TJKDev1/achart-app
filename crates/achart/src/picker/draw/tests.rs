@@ -1,5 +1,5 @@
 use achart_core::Settings;
-use achart_desktop::PhysicalSize;
+use achart_desktop::LogicalSize;
 use achart_draw::theme::{ColorToken, LengthToken, Mode, Theme, WeightToken};
 use achart_draw::{Command, Length, Paint, Point, Rect, Weight};
 use achart_host::catalog::{Entry, EntryKind, TimeUnit, Timeframe};
@@ -17,7 +17,7 @@ fn theme() -> Theme {
 fn surface(theme: &Theme, width: u32, height: u32) -> Surface<'_> {
     Surface {
         theme,
-        size: PhysicalSize::new(width, height),
+        size: LogicalSize::new(width, height),
     }
 }
 
@@ -105,11 +105,11 @@ fn the_top_row_moves_only_to_show_the_highlight() {
 #[test]
 fn a_tall_window_shows_twelve_rows_and_a_short_one_fewer() {
     let theme = theme();
-    let tall = PhysicalSize::new(800, 2000);
+    let tall = LogicalSize::new(800, 2000);
     assert_eq!(rows_that_fit(&theme, tall), MAX_ROWS);
-    let short = rows_that_fit(&theme, PhysicalSize::new(800, 400));
+    let short = rows_that_fit(&theme, LogicalSize::new(800, 400));
     assert!(short > 0 && short < MAX_ROWS, "{short}");
-    assert_eq!(rows_that_fit(&theme, PhysicalSize::new(800, 100)), 0);
+    assert_eq!(rows_that_fit(&theme, LogicalSize::new(800, 100)), 0);
     assert!(row_height(&theme) > theme.length(LengthToken::TextMd));
 }
 
@@ -537,8 +537,8 @@ fn rows_fit_to_the_pixel() {
     let theme = theme();
     // At 400 px the picker starts at 50, its rows at 134, and it may reach 384, less the
     // status line's 42: 208 px, eight rows of 26.
-    assert_eq!(rows_that_fit(&theme, PhysicalSize::new(800, 400)), 8);
-    assert_eq!(rows_that_fit(&theme, PhysicalSize::new(800, 399)), 7);
+    assert_eq!(rows_that_fit(&theme, LogicalSize::new(800, 400)), 8);
+    assert_eq!(rows_that_fit(&theme, LogicalSize::new(800, 399)), 7);
 }
 
 #[test]

@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use achart_chart::ChartView;
 use achart_core::{Timestamp, Walked};
 use achart_desktop::{
-    Appearance, ChartWindow, DesktopError, Host, Keymap, ModeSetting, MultiWindowApp, Owner,
-    PhysicalSize, Preferences, SavedWindow, ThemeFiles, ThemeOptions, ThemeProblem, ThemeStack,
-    WindowKey, Windows, WorkspaceError, chord_from_text,
+    Appearance, ChartWindow, DesktopError, Host, Keymap, LogicalSize, ModeSetting, MultiWindowApp,
+    Owner, Preferences, SavedWindow, ThemeFiles, ThemeOptions, ThemeProblem, ThemeStack, WindowKey,
+    Windows, WorkspaceError, chord_from_text,
 };
 use achart_draw::Command;
 use achart_draw::input::Input;
@@ -135,10 +135,7 @@ pub(crate) fn commands() -> Commands {
     Commands {
         commands: bound
             .iter()
-            .map(|&(id, title, _)| achart_host::Command {
-                id: id.into(),
-                title: title.into(),
-            })
+            .map(|&(id, title, _)| achart_host::Command::new(id, title))
             .collect(),
         keybindings: bound
             .iter()
@@ -220,13 +217,13 @@ impl AChart {
                 return true;
             }
         };
-        let Walked::Step { app_edits } = walked else {
+        let Walked::Step { app_edits, .. } = walked else {
             return false;
         };
         self.lay_out(host, &app_edits);
         if self.windows.keys().is_empty() {
             match walk_once(host, walk.back()) {
-                Ok(Walked::Step { app_edits }) => self.lay_out(host, &app_edits),
+                Ok(Walked::Step { app_edits, .. }) => self.lay_out(host, &app_edits),
                 Ok(_) => report("couldn't open the last window again: no step to walk back"),
                 Err(error) => report(&format!("couldn't open the last window again: {error}")),
             }
@@ -322,7 +319,7 @@ impl AChart {
     /// windows should draw again. After a review that changed what a plugin may do, the
     /// picker says the change applies from the next start, until then. A removed plugin loses
     /// its pin.
-    fn trust_input(&mut self, host: &mut Host, input: &Input, size: PhysicalSize<u32>) -> bool {
+    fn trust_input(&mut self, host: &mut Host, input: &Input, size: LogicalSize<u32>) -> bool {
         let redraw = self.trust.input(host, input, &self.theme, size);
         if self.trust.take_loaded() {
             // The plugin may bring commands of its own.
@@ -352,7 +349,7 @@ impl AChart {
     /// Applies `input` to the source picker, open in a window of `size`, carries out what it
     /// asks for, and says whether the windows should draw again. The app's `pin` command pins
     /// the picker's tab; every other key goes to the picker.
-    fn picker_input(&mut self, host: &mut Host, input: &Input, size: PhysicalSize<u32>) -> bool {
+    fn picker_input(&mut self, host: &mut Host, input: &Input, size: LogicalSize<u32>) -> bool {
         let Some(picker) = &mut self.picker else {
             return false;
         };
@@ -447,7 +444,7 @@ impl MultiWindowApp for AChart {
         host: &mut Host,
         window: WindowKey,
         input: &Input,
-        size: PhysicalSize<u32>,
+        size: LogicalSize<u32>,
     ) -> Result<bool, DesktopError> {
         if self.trust.is_open() {
             // The screen takes every window's input, so nothing around it can be clicked, but
@@ -519,7 +516,7 @@ impl MultiWindowApp for AChart {
         &mut self,
         host: &mut Host,
         window: WindowKey,
-        size: PhysicalSize<u32>,
+        size: LogicalSize<u32>,
     ) -> Result<Vec<Command>, DesktopError> {
         host.before_frame(&self.windows.shown_charts(window));
         let (graph, series) = host.draw_parts();
@@ -539,7 +536,7 @@ impl MultiWindowApp for AChart {
             commands.extend(draw::draw(&picker.view(), surface).commands);
         }
         if self.trust_window() == Some(window) {
-            commands.extend(self.trust.draw(&self.theme, size));
+            commands.extend(self.trust.draw(&self.theme, size, host.measurer()));
         }
         Ok(commands)
     }

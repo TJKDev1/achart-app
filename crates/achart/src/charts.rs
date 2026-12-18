@@ -10,7 +10,7 @@
 use achart_chart::ChartView;
 use achart_core::{
     AxisId, ChartId, ColumnType, Graph, NodeId, OutputPort, Owner, PaneId, Placement, Schema,
-    Series, SeriesId, Settings,
+    Series, SeriesId, Settings, Walked,
 };
 use achart_desktop::{
     EntryError, Host, NewChart, OpenEntry, Preferences, WindowKey, Windows, YourDefaults,
@@ -225,8 +225,13 @@ pub(crate) fn place_missing_bars(
 /// reported, and the edits stay.
 fn abandon(host: &mut Host, windows: &mut Windows) {
     match host.with_factory(|graph, factory| graph.abandon_group(factory)) {
-        Ok(()) => {
-            let _others = windows.walked(host.graph(), &[], |_, _, _| ChartView::new());
+        Ok(walked) => {
+            let app_edits = if let Walked::Step { app_edits, .. } = walked {
+                app_edits
+            } else {
+                Vec::new()
+            };
+            let _others = windows.walked(host.graph(), &app_edits, |_, _, _| ChartView::new());
         }
         Err(error) => crate::report(&format!("couldn't take back a part-made edit: {error}")),
     }
@@ -357,10 +362,13 @@ pub(crate) fn open(
         Ok(())
     })();
     if let Err(error) = opened {
-        if let Err(undo) = host.with_factory(|graph, factory| graph.abandon_group(factory)) {
-            return Err(NotOpened::Graph(format!(
-                "{error}, and the edits it made stay: {undo}"
-            )));
+        let walked = host
+            .with_factory(|graph, factory| graph.abandon_group(factory))
+            .map_err(|undo| {
+                NotOpened::Graph(format!("{error}, and the edits it made stay: {undo}"))
+            })?;
+        if let Walked::Step { app_edits, .. } = walked {
+            let _others = windows.walked(host.graph(), &app_edits, |_, _, _| ChartView::new());
         }
         return Err(error);
     }

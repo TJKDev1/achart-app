@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 use achart_chart::{Problem, SeriesInstances, SeriesProblem};
 use achart_core::{Graph, SeriesId, Timestamp};
-use achart_desktop::{PhysicalSize, WindowKey};
+use achart_desktop::{LogicalSize, WindowKey};
 use achart_draw::theme::{ColorToken, FontToken, LengthToken, Theme, WeightToken};
 use achart_draw::{Command, Dash, Length, Paint, Point, Rect, Stroke};
 
@@ -159,7 +159,7 @@ impl Notices {
         &self,
         window: WindowKey,
         theme: &Theme,
-        size: PhysicalSize<u32>,
+        size: LogicalSize<u32>,
     ) -> Vec<Command> {
         let Some(label) = self.label(window) else {
             return Vec::new();
