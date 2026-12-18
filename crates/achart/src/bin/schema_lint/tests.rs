@@ -15,8 +15,7 @@ use crate::rules::{
     lint_schema,
 };
 use crate::{
-    Args, check_plugins_dir, collect_modules, empty_schema, lint_modules, lint_wasm_bytes,
-    parse_args, run,
+    Args, check_plugins_dir, collect_modules, lint_modules, lint_wasm_bytes, parse_args, run,
 };
 
 struct TempDir(PathBuf);
@@ -159,7 +158,7 @@ fn primary_int_fields(count: usize) -> Vec<Field> {
 fn schema_with(groups: Vec<Group>) -> SettingsSchema {
     SettingsSchema {
         groups,
-        ..empty_schema()
+        ..SettingsSchema::default()
     }
 }
 
@@ -204,7 +203,7 @@ fn run_with(args: &[&Path]) -> (bool, String) {
 
 #[test]
 fn empty_schema_passes_without_primary_fields_and_reports_stale_exceptions() {
-    let empty = empty_schema();
+    let empty = SettingsSchema::default();
     assert!(
         lint_schema("test.empty", &empty, &PluginExceptions::default()).is_empty(),
         "empty schema without exceptions passes"
@@ -464,11 +463,17 @@ fn wide_numeric_ranges_require_a_slider_range() {
                 ),
                 2..=200,
             ),
-            f64_field("exact_f64", "Exact float", 0.0..=exact_f64_max, 0.5, "%"),
+            f64_field(
+                "exact_f64",
+                "Exact float",
+                100.0..=100.0 + exact_f64_max,
+                0.5,
+                "%",
+            ),
             f64_field(
                 "wide_f64",
                 "Wide float",
-                0.0..=exact_f64_max + 1.0,
+                100.0..=100.0 + exact_f64_max + 1.0,
                 0.5,
                 "%",
             ),

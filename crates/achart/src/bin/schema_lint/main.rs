@@ -16,7 +16,6 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use achart_host::settings_schema::SettingsSchema;
 use achart_host::{read_manifest, read_settings_schema};
 
 use crate::config::{LintConfig, PluginExceptions};
@@ -193,7 +192,7 @@ fn lint_wasm_bytes(wasm: &[u8], config: &LintConfig) -> Result<Linted, String> {
     let manifest = read_manifest(wasm).map_err(|error| format!("invalid manifest: {error}"))?;
     let schema = read_settings_schema(wasm)
         .map_err(|error| format!("invalid settings schema: {error}"))?
-        .unwrap_or_else(empty_schema);
+        .unwrap_or_default();
     let exceptions = config
         .exceptions_for(&manifest.id)
         .cloned()
@@ -203,16 +202,6 @@ fn lint_wasm_bytes(wasm: &[u8], config: &LintConfig) -> Result<Linted, String> {
         id: manifest.id,
         violations,
     })
-}
-
-/// An empty settings schema, matching a plugin that declares no `achart.settings` section.
-fn empty_schema() -> SettingsSchema {
-    SettingsSchema {
-        version: 1,
-        groups: Vec::new(),
-        presets: Vec::new(),
-        steps: Vec::new(),
-    }
 }
 
 /// Checks every first-party plugin folder `<dir>/<id>/Cargo.toml` against `seen`. Assumes each
