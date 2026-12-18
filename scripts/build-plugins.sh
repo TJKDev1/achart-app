@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Builds every first-party plugin in plugins/ for wasm32 and puts the modules where the app loads
-# its bundled plugins: a `plugins` folder beside the `achart` binary. Both the debug and the
-# release binary get them, so `cargo run` and `cargo run --release` both find them. Each module is
-# named after its crate's folder, which is the plugin's id, such as `src.sample.wasm`.
+# Builds every first-party plugin in plugins/ for wasm32, stages the modules into a `plugins`
+# folder beside both the debug and release `achart` binaries, and stages `assets/themes/*.toml`
+# into a `themes` folder beside them so `cargo run` and `cargo run --release` find both. Each
+# plugin module is named after its crate's folder, which is the plugin's id, such as
+# `src.sample.wasm`.
 #
 # It also checks each module's release build against a size budget, gzipped, as the engine does
 # for its SMA plugin. Every plugin carries the engine's core, ABI and SDK, so the budget catches
@@ -62,5 +63,12 @@ for i in "${!ids[@]}"; do
   fi
   cp "$wasm" "$target/debug/plugins/$id.wasm"
   cp "$wasm" "$target/release/plugins/$id.wasm"
+done
+
+# Stage bundled themes beside both binaries, clearing stale files if a theme is renamed or removed.
+for profile in debug release; do
+  mkdir -p "$target/$profile/themes"
+  rm -f "$target/$profile/themes"/*.toml
+  cp assets/themes/*.toml "$target/$profile/themes/"
 done
 exit "$over"

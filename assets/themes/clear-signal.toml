@@ -1,0 +1,47 @@
+# Clear signal: blue up and orange down, safe for protanopia, deuteranopia and tritanopia.
+# Keeps the underlying theme's neutral accent and replaces reddish purple with bronze.
+about.name = "Clear signal"
+about.author = "AChart"
+about.version = "1.0"
+about.license = "CC0-1.0"
+about.description = "Blue up and orange down, safe for colour vision deficiency."
+
+color.down = "{color.series-4}"
+color.drawing = "{color.series-3}"
+color.info = "{color.series-1}"
+# Dash the upper four series so close hues remain distinct without relying on colour alone (`0 2` is dotted).
+dash.series-5 = "4 2"
+dash.series-6 = "0 2"
+dash.series-7 = "6 2 0 2"
+dash.series-8 = "8 3 2 3"
+
+[light]
+# Clear signal uses blue for up, so the live mark moves to a distinct rose (DESIGN-SYSTEM §3).
+color.live = "#9b467b"
+color.up = "#0069a6"
+color.up-text = "mix({color.up}, {color.text}, 0.28)"
+color.down-text = "mix({color.down}, {color.text}, 0.28)"
+color.neutral = "#5e5e5e"
+color.series-1 = "#0069a6"
+color.series-2 = "#8f6100"
+color.series-3 = "#007c59"
+color.series-4 = "#b44d00"
+color.series-5 = "#006e9e"
+color.series-6 = "#755224"
+color.series-7 = "#726b00"
+color.series-8 = "{knob.ink}"
+
+[dark]
+color.live = "oklch(0.82 0.14 198)"
+color.up = "#54aced"
+color.up-text = "mix({color.up}, {color.text}, 0.34)"
+color.down-text = "mix({color.down}, {color.text}, 0.34)"
+color.neutral = "#969696"
+color.series-1 = "#54aced"
+color.series-2 = "#e69f00"
+color.series-3 = "#22ad82"
+color.series-4 = "#f5853d"
+color.series-5 = "#56b4e9"
+color.series-6 = "#c8a068"
+color.series-7 = "#f0e442"
+color.series-8 = "{knob.ink}"

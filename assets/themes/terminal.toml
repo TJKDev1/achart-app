@@ -1,0 +1,40 @@
+# Terminal: amber on black with sharp corners and a monospace face for everything.
+about.name = "Terminal"
+about.author = "AChart"
+about.version = "1.0"
+about.license = "CC0-1.0"
+about.description = "Amber on black with a monospace face throughout."
+
+base = "graphite"
+modes = "dark"
+
+font.ui = "{font.mono}"
+knob.roundness = 0
+
+[dark]
+knob.canvas = "#080600"
+knob.ink = "#ffb000"
+# Keep accent neutral (DESIGN-SYSTEM §3); amber belongs to Terminal's text, not a coloured accent.
+color.accent = "#d8d8d8"
+color.on-accent = "#000000"
+color.surface-1 = "mix({knob.canvas}, {knob.ink}, 0.07 * {knob.contrast})"
+color.surface-2 = "mix({knob.canvas}, {knob.ink}, 0.14 * {knob.contrast})"
+color.surface-3 = "mix({knob.canvas}, {knob.ink}, 0.21 * {knob.contrast})"
+color.surface-4 = "mix({knob.canvas}, {knob.ink}, 0.28 * {knob.contrast})"
+color.divider = "mix({surface}, {color.text}, 0.26)"
+color.text-muted = "#e0a224"
+color.text-faint = "#b88218"
+color.border = "#b88218"
+color.up = "#4cd97b"
+color.down = "#ff6b4a"
+color.neutral = "#9c9484"
+# Lifted slightly above Graphite's dark series to stay crisp on the amber-tinted ladder.
+color.paper = "oklch(0.52 0 0)"
+color.series-2 = "oklch(0.84 0.14 95)"
+color.series-3 = "oklch(0.76 0.15 48)"
+color.series-5 = "#b8b0a0"
+color.series-6 = "oklch(0.82 0.13 138)"
+color.series-7 = "oklch(0.80 0.08 64)"
+color.series-8 = "#989080"
+color.warning = "#ffb000"
+color.danger = "#ff6b4a"

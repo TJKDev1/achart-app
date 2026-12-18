@@ -1,0 +1,10 @@
+# Red up: swaps the up and down colours of whatever theme it lies on.
+about.name = "Red up"
+about.author = "AChart"
+about.version = "1.0"
+about.license = "CC0-1.0"
+about.description = "Swaps rising and falling colours for red-up markets."
+
+# `below(...)` reads the colour from the layer underneath, so any underlying theme swaps cleanly.
+color.up = "below({color.down})"
+color.down = "below({color.up})"

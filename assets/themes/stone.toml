@@ -1,0 +1,33 @@
+# Stone: warm stone greys, jade and terracotta, hollow up candles and outlined chips.
+about.name = "Stone"
+about.author = "AChart"
+about.version = "1.0"
+about.license = "CC0-1.0"
+about.description = "Warm stone greys for long sessions."
+
+base = "graphite"
+
+knob.roundness = 1.25
+color.candle-up-body = "#00000000"
+width.selected-row-mark = 0
+color.track = "{surface}"
+color.selected-option = "{surface+1}"
+
+[light]
+knob.canvas = "#f5f2ec"
+knob.ink = "#2a2620"
+# Raised from Graphite's 0.72 and 0.58 so the warm canvas keeps AA contrast on surface-4.
+color.text-muted = "mix({knob.canvas}, {knob.ink}, 0.78 * {knob.contrast})"
+color.text-faint = "mix({color.text-muted}, {knob.canvas}, 0.14)"
+color.border = "mix({knob.canvas}, {knob.ink}, 0.64 * {knob.contrast})"
+color.up = "#056b5d"
+color.down = "#8a2c14"
+color.neutral = "#5c5448"
+
+[dark]
+knob.canvas = "#1d1b18"
+knob.ink = "#ede7dc"
+color.up = "#7ed3bc"
+color.down = "#ee8c68"
+color.neutral = "#a69d90"
+color.paper = "oklch(0.56 0 0)"

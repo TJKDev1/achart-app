@@ -1,0 +1,561 @@
+//! Design-system rules checked across every bundled theme, overlay and preset (#7).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use achart_desktop::{
+    Appearance, BundledThemes, ModeSetting, ThemeFiles, ThemeOptions, ThemeStack,
+};
+use achart_draw::theme::{
+    ColorToken, FontToken, LengthToken, Mode, Modes, Theme, ThemeFile, Token,
+};
+use achart_draw::{Color, Font, Paint};
+
+use crate::cvd::{CvdKind, oklab_distance, simulate};
+
+const ACHART: &str = "achart";
+const GRAPHITE: &str = "graphite";
+const STONE: &str = "stone";
+const SWISS: &str = "swiss";
+const PRINT: &str = "print";
+const LOW_LIGHT: &str = "low-light";
+const TERMINAL: &str = "terminal";
+
+const CLEAR_SIGNAL: &str = "clear-signal";
+const RED_UP: &str = "red-up";
+const PROJECTOR: &str = "projector";
+
+/// Bundled themes shipped in `assets/themes/` (`DESIGN-SYSTEM.md` §2).
+const BUNDLED_THEMES: &[&str] = &[ACHART, GRAPHITE, STONE, SWISS, PRINT, LOW_LIGHT, TERMINAL];
+
+/// Bundled overlays and presets shipped in `assets/themes/` (`DESIGN-SYSTEM.md` §2).
+const BUNDLED_OVERLAYS: &[&str] = &[CLEAR_SIGNAL, RED_UP, PROJECTOR];
+
+/// Overlay stacks tested on top of every bundled theme in every mode it supports.
+const OVERLAY_STACKS: &[&[&str]] = &[
+    &[CLEAR_SIGNAL],
+    &[RED_UP],
+    &[PROJECTOR],
+    &[CLEAR_SIGNAL, RED_UP],
+    &[CLEAR_SIGNAL, PROJECTOR],
+];
+
+/// Chroma strictly above this counts as colourful (`DESIGN-SYSTEM.md` §8).
+pub(crate) const COLOURFUL_CHROMA: f64 = 0.04;
+
+/// Lower bound of the forbidden purple/violet/indigo/magenta OKLCH hue band (`DESIGN-SYSTEM.md` §8).
+const PURPLE_MIN_HUE: f64 = 250.0;
+/// Upper bound of the forbidden purple/violet/indigo/magenta OKLCH hue band (`DESIGN-SYSTEM.md` §8).
+const PURPLE_MAX_HUE: f64 = 340.0;
+
+/// Minimum circular hue gap in degrees from either brand teal (`DESIGN-SYSTEM.md` §6, §8).
+const MIN_TEAL_HUE_GAP: f64 = 10.0;
+
+/// Minimum `OKLab` distance between Clear signal's up and down colours under simulated CVD.
+pub(crate) const MIN_CVD_DISTANCE: f64 = 0.14;
+
+/// Maximum sRGB channel byte in Low light (60% of 255, `DESIGN-SYSTEM.md` §2).
+const LOW_LIGHT_MAX_CHANNEL: u8 = 153;
+
+/// Lower bound of `color.live`'s expected blue OKLCH hue band (`DESIGN-SYSTEM.md` §3).
+const LIVE_MIN_HUE: f64 = 225.0;
+/// Upper bound of `color.live`'s expected blue OKLCH hue band (`DESIGN-SYSTEM.md` §3).
+const LIVE_MAX_HUE: f64 = 249.0;
+
+/// Brand teal colours reserved for the logo (`DESIGN-SYSTEM.md` §6).
+const BRAND_TEALS: [Color; 2] = [Color::rgb(0x0B, 0x72, 0x85), Color::rgb(0x2E, 0xB5, 0xCC)];
+
+/// One design-system rule violation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Violation {
+    /// Theme file or stack combination that failed.
+    pub(crate) target: String,
+    /// Short explanation of what failed.
+    pub(crate) message: String,
+}
+
+impl Violation {
+    fn new(target: &str, message: impl Into<String>) -> Self {
+        Self {
+            target: target.to_owned(),
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for Violation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.target, self.message)
+    }
+}
+
+/// Checks every bundled theme, overlay and preset in `folder` against `DESIGN-SYSTEM.md` §8.
+pub(crate) fn check_folder(folder: &Path) -> Result<Vec<Violation>, String> {
+    let mut violations = Vec::new();
+    let files_on_disk = list_toml_stems(folder)?;
+    let expected: BTreeSet<&str> = BUNDLED_THEMES
+        .iter()
+        .chain(BUNDLED_OVERLAYS)
+        .copied()
+        .collect();
+    for name in &expected {
+        if !files_on_disk.contains(*name) {
+            violations.push(Violation::new(
+                name,
+                format!("missing bundled theme file `{name}.toml`"),
+            ));
+        }
+    }
+    for name in &files_on_disk {
+        if !expected.contains(name.as_str()) {
+            violations.push(Violation::new(
+                name,
+                "unexpected .toml file in themes folder; add it to BUNDLED_THEMES or \
+                 BUNDLED_OVERLAYS in rules.rs",
+            ));
+        }
+    }
+    let parsed = parse_all(folder, &files_on_disk, &mut violations);
+    if !violations.is_empty() {
+        return Ok(violations);
+    }
+    check_stacks(folder, &parsed, &mut violations);
+    Ok(violations)
+}
+
+/// Parses every `.toml` file in `names` and runs file-level checks.
+fn parse_all(
+    folder: &Path,
+    names: &BTreeSet<String>,
+    violations: &mut Vec<Violation>,
+) -> BTreeMap<String, ThemeFile> {
+    let mut parsed = BTreeMap::new();
+    for name in names {
+        let path = folder.join(format!("{name}.toml"));
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) => {
+                violations.push(Violation::new(
+                    name,
+                    format!("couldn't read {}: {error}", path.display()),
+                ));
+                continue;
+            }
+        };
+        match ThemeFile::parse(name, &text) {
+            Ok(file) => {
+                check_file(name, &file, violations);
+                parsed.insert(name.clone(), file);
+            }
+            Err(error) => violations.push(Violation::new(name, format!("parse error: {error}"))),
+        }
+    }
+    parsed
+}
+
+/// Checks a parsed theme file's `about.*` metadata, token names/values, mode constraints and
+/// preset-only knobs.
+pub(crate) fn check_file(name: &str, file: &ThemeFile, violations: &mut Vec<Violation>) {
+    let about = &file.layer.about;
+    for (field, value) in [
+        ("about.name", about.name.as_deref()),
+        ("about.author", about.author.as_deref()),
+        ("about.version", about.version.as_deref()),
+        ("about.license", about.license.as_deref()),
+        ("about.description", about.description.as_deref()),
+    ] {
+        if value.is_none_or(|text| text.trim().is_empty()) {
+            violations.push(Violation::new(name, format!("missing or empty `{field}`")));
+        }
+    }
+    for skipped in &file.layer.skipped {
+        violations.push(Violation::new(
+            name,
+            format!("unknown token name `{skipped}`"),
+        ));
+    }
+    for renamed in &file.layer.renamed {
+        violations.push(Violation::new(
+            name,
+            format!("uses old token name `{renamed}`"),
+        ));
+    }
+    for (token, raw) in &file.layer.bad_values {
+        violations.push(Violation::new(
+            name,
+            format!("invalid value `{raw}` for `{}`", token.name()),
+        ));
+    }
+    if matches!(name, LOW_LIGHT | TERMINAL) && file.modes != Some(Modes::Dark) {
+        violations.push(Violation::new(
+            name,
+            "dark-only theme must set `modes = \"dark\"`",
+        ));
+    }
+    if name == PROJECTOR {
+        check_knobs_only(name, file, violations);
+    }
+}
+
+/// Ensures a preset file sets only `knob.*` tokens across shared and mode sections.
+fn check_knobs_only(name: &str, file: &ThemeFile, violations: &mut Vec<Violation>) {
+    let all_tokens = file
+        .layer
+        .values
+        .keys()
+        .chain(file.layer.light.keys())
+        .chain(file.layer.dark.keys());
+    let mut saw_knob = false;
+    for token in all_tokens {
+        if matches!(token, Token::Knob(_)) {
+            saw_knob = true;
+        } else {
+            violations.push(Violation::new(
+                name,
+                format!("preset sets non-knob token `{}`", token.name()),
+            ));
+        }
+    }
+    if !saw_knob {
+        violations.push(Violation::new(name, "preset sets no knobs"));
+    }
+}
+
+/// Builds and checks every bundled theme alone and under every overlay stack in every mode.
+fn check_stacks(
+    folder: &Path,
+    parsed: &BTreeMap<String, ThemeFile>,
+    violations: &mut Vec<Violation>,
+) {
+    // Point user/workspace paths at a non-existent folder so local machine files never interfere.
+    let isolated = PathBuf::from("__theme_check_isolated__");
+    let files = ThemeFiles::beside(&isolated.join("preferences.toml"), None)
+        .with_bundled(BundledThemes::with_default(folder, ACHART));
+
+    for &theme_name in BUNDLED_THEMES {
+        for mode in modes_for(parsed.get(theme_name)) {
+            let base = check_one(&files, theme_name, &[], mode, violations);
+            for &overlays in OVERLAY_STACKS {
+                let overlaid = check_one(&files, theme_name, overlays, mode, violations);
+                if overlays == [RED_UP] {
+                    check_red_up_swap(theme_name, mode, &base, &overlaid, violations);
+                }
+            }
+        }
+    }
+}
+
+/// Builds one `(theme_name, overlays, mode)` stack and checks every §8 rule on it.
+fn check_one(
+    files: &ThemeFiles,
+    theme_name: &str,
+    overlays: &[&str],
+    mode: Mode,
+    violations: &mut Vec<Violation>,
+) -> Theme {
+    let target = stack_label(theme_name, overlays, mode);
+    let appearance = Appearance {
+        theme: theme_name.to_owned(),
+        overlays: overlays.iter().map(|&name| name.to_owned()).collect(),
+        mode: match mode {
+            Mode::Light => ModeSetting::Light,
+            Mode::Dark => ModeSetting::Dark,
+        },
+    };
+    let stack = ThemeStack::build(&appearance, files, ThemeOptions::default());
+    for problem in stack.problems() {
+        violations.push(Violation::new(&target, format!("stack problem: {problem}")));
+    }
+    let theme = stack.theme();
+    check_resolved_theme(&target, theme_name, overlays, &theme, violations);
+    theme
+}
+
+/// Checks every §8 and §3 invariant on a resolved [`Theme`].
+///
+/// WCAG AA contrast (4.5:1 text and 3:1 chart lines/controls across every surface step),
+/// surface-ladder spacing, host-only live/paper mark separation and dropped values are enforced
+/// by `theme.warnings()` in `achart-draw`.
+pub(crate) fn check_resolved_theme(
+    target: &str,
+    theme_name: &str,
+    overlays: &[&str],
+    theme: &Theme,
+    violations: &mut Vec<Violation>,
+) {
+    for warning in theme.warnings() {
+        violations.push(Violation::new(
+            target,
+            format!("engine warning: {warning:?}"),
+        ));
+    }
+    check_neutral_accent(target, theme, violations);
+    check_forbidden_hues(target, theme, violations);
+
+    let has_clear_signal = overlays.contains(&CLEAR_SIGNAL);
+    if has_clear_signal {
+        check_clear_signal_cvd(target, theme, violations);
+    }
+    match theme_name {
+        LOW_LIGHT => {
+            if !has_clear_signal {
+                check_low_light_limits(target, theme, violations);
+            }
+        }
+        TERMINAL => {
+            if !has_clear_signal {
+                check_standard_live_hue(target, theme, violations);
+            }
+            check_terminal_tokens(target, theme, violations);
+        }
+        _ => {
+            if !has_clear_signal {
+                check_standard_live_hue(target, theme, violations);
+            }
+        }
+    }
+}
+
+/// Yields every visible resolved `(token, color)` across steps `0..=Theme::TOP_STEP`.
+fn visible_colours(theme: &Theme) -> impl Iterator<Item = (ColorToken, Color)> + '_ {
+    ColorToken::ALL.into_iter().flat_map(move |token| {
+        (0..=Theme::TOP_STEP).filter_map(move |step| {
+            let color = theme.paint(Paint::Token(token), step);
+            (color.a != 0).then_some((token, color))
+        })
+    })
+}
+
+/// Whether `chroma` exceeds the neutral-accent cap ([`COLOURFUL_CHROMA`]).
+pub(crate) fn exceeds_neutral_chroma(chroma: f64) -> bool {
+    chroma > COLOURFUL_CHROMA
+}
+
+/// Verifies `color.accent` stays neutral (`DESIGN-SYSTEM.md` §3).
+fn check_neutral_accent(target: &str, theme: &Theme, violations: &mut Vec<Violation>) {
+    let accent_chroma = theme.color(ColorToken::Accent).to_oklab().to_oklch().chroma;
+    if exceeds_neutral_chroma(accent_chroma) {
+        violations.push(Violation::new(
+            target,
+            format!(
+                "color.accent is not neutral (OKLCH chroma {accent_chroma:.3} > {COLOURFUL_CHROMA})"
+            ),
+        ));
+    }
+}
+
+/// Checks the purple ban and brand-teal exclusion across every visible colour token.
+fn check_forbidden_hues(target: &str, theme: &Theme, violations: &mut Vec<Violation>) {
+    let teal_hues: [f64; 2] = BRAND_TEALS.map(|color| color.to_oklab().to_oklch().hue);
+    let mut reported_purple = BTreeSet::new();
+    let mut reported_teal = BTreeSet::new();
+    for (token, color) in visible_colours(theme) {
+        let lch = color.to_oklab().to_oklch();
+        if lch.chroma <= COLOURFUL_CHROMA {
+            continue;
+        }
+        if (PURPLE_MIN_HUE..=PURPLE_MAX_HUE).contains(&lch.hue) && reported_purple.insert(token) {
+            violations.push(Violation::new(
+                target,
+                format!(
+                    "`{}` enters forbidden purple band (chroma {:.3}, hue {:.1}°)",
+                    token.name(),
+                    lch.chroma,
+                    lch.hue
+                ),
+            ));
+        }
+        if within_teal_band(lch.hue, teal_hues) && reported_teal.insert(token) {
+            violations.push(Violation::new(
+                target,
+                format!(
+                    "`{}` lies within {MIN_TEAL_HUE_GAP}° of brand teal (chroma {:.3}, hue {:.1}°)",
+                    token.name(),
+                    lch.chroma,
+                    lch.hue
+                ),
+            ));
+        }
+    }
+}
+
+/// Whether `hue` comes strictly within [`MIN_TEAL_HUE_GAP`] of either brand teal hue.
+pub(crate) fn within_teal_band(hue: f64, teal_hues: [f64; 2]) -> bool {
+    teal_hues
+        .iter()
+        .any(|&teal| hue_distance(hue, teal) < MIN_TEAL_HUE_GAP)
+}
+
+/// Verifies `color.live` stays inside the 225°–249° blue band on standard themes.
+fn check_standard_live_hue(target: &str, theme: &Theme, violations: &mut Vec<Violation>) {
+    let lch = theme.color(ColorToken::Live).to_oklab().to_oklch();
+    if lch.chroma <= COLOURFUL_CHROMA || !(LIVE_MIN_HUE..=LIVE_MAX_HUE).contains(&lch.hue) {
+        violations.push(Violation::new(
+            target,
+            format!(
+                "`color.live` must be a blue in {LIVE_MIN_HUE}°..={LIVE_MAX_HUE}° (got chroma \
+                 {:.3}, hue {:.1}°)",
+                lch.chroma, lch.hue
+            ),
+        ));
+    }
+}
+
+/// Whether simulated `OKLab` separation `distance` falls strictly below [`MIN_CVD_DISTANCE`].
+pub(crate) fn below_cvd_distance(distance: f64) -> bool {
+    distance < MIN_CVD_DISTANCE
+}
+
+/// Verifies Clear signal's up and down colours stay apart under protanopia, deuteranopia and
+/// tritanopia.
+pub(crate) fn check_clear_signal_cvd(target: &str, theme: &Theme, violations: &mut Vec<Violation>) {
+    let pairs = [
+        ("color.up/color.down", ColorToken::Up, ColorToken::Down),
+        (
+            "color.up-text/color.down-text",
+            ColorToken::UpText,
+            ColorToken::DownText,
+        ),
+    ];
+    for (label, up_token, down_token) in pairs {
+        let up = theme.color(up_token);
+        let down = theme.color(down_token);
+        for kind in CvdKind::ALL {
+            let distance = oklab_distance(simulate(up, kind), simulate(down, kind));
+            if below_cvd_distance(distance) {
+                violations.push(Violation::new(
+                    target,
+                    format!(
+                        "{label} too close under {} (OKLab {distance:.3} < {MIN_CVD_DISTANCE})",
+                        kind.name()
+                    ),
+                ));
+            }
+        }
+    }
+}
+
+/// Verifies Low light stays dim (<= 60% channel brightness) and avoids blue light.
+fn check_low_light_limits(target: &str, theme: &Theme, violations: &mut Vec<Violation>) {
+    let mut reported_bright = BTreeSet::new();
+    let mut reported_blue = BTreeSet::new();
+    for (token, color) in visible_colours(theme) {
+        let peak = color.r.max(color.g).max(color.b);
+        if peak > LOW_LIGHT_MAX_CHANNEL && reported_bright.insert(token) {
+            violations.push(Violation::new(
+                target,
+                format!(
+                    "`{}` exceeds 60% brightness (max channel {peak} > {LOW_LIGHT_MAX_CHANNEL})",
+                    token.name()
+                ),
+            ));
+        }
+        if color.b > color.r && reported_blue.insert(token) {
+            violations.push(Violation::new(
+                target,
+                format!(
+                    "`{}` carries blue light (rgb {}, {}, {})",
+                    token.name(),
+                    color.r,
+                    color.g,
+                    color.b
+                ),
+            ));
+        }
+    }
+}
+
+/// Verifies Terminal uses monospace UI text and zero corner radius.
+fn check_terminal_tokens(target: &str, theme: &Theme, violations: &mut Vec<Violation>) {
+    if theme.families(Font::Token(FontToken::Ui)) != theme.families(Font::Token(FontToken::Mono)) {
+        violations.push(Violation::new(
+            target,
+            "Terminal must set `font.ui` to `{font.mono}`",
+        ));
+    }
+    for radius in [
+        LengthToken::SmallRadius,
+        LengthToken::MediumRadius,
+        LengthToken::LargeRadius,
+    ] {
+        let px = theme.length(radius);
+        if px > 0.0 {
+            violations.push(Violation::new(
+                target,
+                format!(
+                    "Terminal must have 0 radius for `{}` (got {px})",
+                    radius.name()
+                ),
+            ));
+        }
+    }
+}
+
+/// Verifies Red up swaps `color.up` and `color.down` on `base`.
+pub(crate) fn check_red_up_swap(
+    theme_name: &str,
+    mode: Mode,
+    base: &Theme,
+    overlaid: &Theme,
+    violations: &mut Vec<Violation>,
+) {
+    let target = stack_label(theme_name, &[RED_UP], mode);
+    if overlaid.color(ColorToken::Up) != base.color(ColorToken::Down)
+        || overlaid.color(ColorToken::Down) != base.color(ColorToken::Up)
+    {
+        violations.push(Violation::new(
+            &target,
+            "red-up did not swap `color.up` and `color.down`",
+        ));
+    }
+}
+
+/// Returns the modes a parsed theme file supports.
+pub(crate) fn modes_for(file: Option<&ThemeFile>) -> Vec<Mode> {
+    match file.and_then(|entry| entry.modes) {
+        Some(Modes::Light) => vec![Mode::Light],
+        Some(Modes::Dark) => vec![Mode::Dark],
+        Some(Modes::Both) | None => Mode::ALL.to_vec(),
+    }
+}
+
+/// Formats `theme [+ overlay ...] (mode)` for diagnostics.
+pub(crate) fn stack_label(theme: &str, overlays: &[&str], mode: Mode) -> String {
+    let mode_name = match mode {
+        Mode::Light => "light",
+        Mode::Dark => "dark",
+    };
+    if overlays.is_empty() {
+        format!("{theme} ({mode_name})")
+    } else {
+        format!("{theme} + {} ({mode_name})", overlays.join(" + "))
+    }
+}
+
+/// Shortest angular distance between two hue angles in degrees.
+pub(crate) fn hue_distance(first: f64, second: f64) -> f64 {
+    let diff = (first - second).rem_euclid(360.0);
+    diff.min(360.0 - diff)
+}
+
+/// Lists sorted file stems of every `.toml` file directly inside `folder`.
+pub(crate) fn list_toml_stems(folder: &Path) -> Result<BTreeSet<String>, String> {
+    let entries = fs::read_dir(folder)
+        .map_err(|error| format!("couldn't list {}: {error}", folder.display()))?;
+    let mut stems = BTreeSet::new();
+    for entry in entries {
+        let entry =
+            entry.map_err(|error| format!("couldn't read {}: {error}", folder.display()))?;
+        let path = entry.path();
+        if path.is_file() && path.extension().is_some_and(|ext| ext == "toml") {
+            let stem = path
+                .file_stem()
+                .and_then(|raw| raw.to_str())
+                .ok_or_else(|| format!("non-UTF-8 theme file {}", path.display()))?;
+            stems.insert(stem.to_owned());
+        }
+    }
+    Ok(stems)
+}

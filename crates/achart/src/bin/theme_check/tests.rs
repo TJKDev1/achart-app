@@ -1,0 +1,485 @@
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use achart_draw::Color;
+use achart_draw::theme::{BuiltIn, Layer, Mode, Modes, Theme, ThemeFile};
+
+use crate::cvd::{CvdKind, fifth_root, oklab_distance, simulate};
+use crate::rules::{
+    COLOURFUL_CHROMA, MIN_CVD_DISTANCE, Violation, below_cvd_distance, check_clear_signal_cvd,
+    check_file, check_folder, check_red_up_swap, check_resolved_theme, exceeds_neutral_chroma,
+    hue_distance, list_toml_stems, modes_for, stack_label, within_teal_band,
+};
+use crate::{parse_args, run};
+
+const ABOUT: &str = r#"
+about.name = "Sample"
+about.author = "AChart"
+about.version = "1.0"
+about.license = "CC0-1.0"
+about.description = "Sample theme."
+"#;
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "achart-theme-check-test-{name}-{}",
+            std::process::id()
+        ));
+        drop(fs::remove_dir_all(&dir));
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        drop(fs::remove_dir_all(&self.0));
+    }
+}
+
+fn bundled_themes_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .unwrap()
+        .join("assets")
+        .join("themes")
+}
+
+fn theme_from_toml(text: &str, mode: Mode) -> Theme {
+    let mut file = ThemeFile::parse("test", text).unwrap();
+    file.layer.trusted = true;
+    Theme::from_layers(mode, vec![file.layer])
+}
+
+fn assert_has(violations: &[Violation], case: &str, expected: &str) {
+    assert!(
+        violations
+            .iter()
+            .any(|violation| violation.message.contains(expected)),
+        "{case}: expected {expected:?} in {violations:?}"
+    );
+}
+
+#[test]
+fn cvd_simulation_matches_machado_reference_and_preserves_low_neutrals() {
+    let cases = [
+        (
+            "warm orange protanopia",
+            Color::rgb(200, 100, 50),
+            CvdKind::Protanopia,
+            Color::rgb(128, 114, 44),
+        ),
+        (
+            "warm orange deuteranopia",
+            Color::rgb(200, 100, 50),
+            CvdKind::Deuteranopia,
+            Color::rgb(152, 137, 48),
+        ),
+        (
+            "warm orange tritanopia",
+            Color::rgb(200, 100, 50),
+            CvdKind::Tritanopia,
+            Color::rgb(219, 79, 89),
+        ),
+        (
+            "cool blue with linear red protanopia",
+            Color::rgb(8, 128, 220),
+            CvdKind::Protanopia,
+            Color::rgb(80, 135, 224),
+        ),
+        (
+            "cool blue with linear red deuteranopia",
+            Color::rgb(8, 128, 220),
+            CvdKind::Deuteranopia,
+            Color::rgb(42, 118, 218),
+        ),
+        (
+            "cool blue with linear red tritanopia",
+            Color::rgb(8, 128, 220),
+            CvdKind::Tritanopia,
+            Color::rgb(0, 150, 163),
+        ),
+        (
+            "linear-segment dark neutral",
+            Color::rgb(5, 5, 5),
+            CvdKind::Protanopia,
+            Color::rgb(5, 5, 5),
+        ),
+    ];
+    for (case, input, kind, expected) in cases {
+        assert_eq!(simulate(input, kind), expected, "{case}");
+    }
+}
+
+#[test]
+fn cvd_distance_distinguishes_clear_signal_and_flags_red_green() {
+    let blue_up = Color::rgb(0x00, 0x72, 0xB2);
+    let orange_down = Color::rgb(0xC2, 0x55, 0x00);
+    for kind in CvdKind::ALL {
+        let distance = oklab_distance(simulate(blue_up, kind), simulate(orange_down, kind));
+        assert!(
+            distance >= MIN_CVD_DISTANCE,
+            "blue/orange should survive {}: {distance:.3}",
+            kind.name()
+        );
+    }
+
+    let green = Color::rgb(0x05, 0x6F, 0x4E);
+    let red = Color::rgb(0xB6, 0x1E, 0x36);
+    let deuteranopia_distance = oklab_distance(
+        simulate(green, CvdKind::Deuteranopia),
+        simulate(red, CvdKind::Deuteranopia),
+    );
+    assert!(
+        deuteranopia_distance < MIN_CVD_DISTANCE,
+        "red/green should fail deuteranopia threshold: {deuteranopia_distance:.3}"
+    );
+}
+
+#[test]
+fn hue_distance_wraps_across_zero_and_enforces_strict_teal_boundary() {
+    assert!((hue_distance(355.0, 5.0) - 10.0).abs() < 1e-9);
+    assert!((hue_distance(5.0, 355.0) - 10.0).abs() < 1e-9);
+    let teals = [212.0, 215.0];
+    assert!(within_teal_band(202.1, teals));
+    assert!(!within_teal_band(202.0, teals));
+    assert!(within_teal_band(224.9, teals));
+    assert!(!within_teal_band(225.0, teals));
+}
+
+#[test]
+fn resolved_checks_catch_low_contrast_purple_teal_accent_and_live_hue() {
+    let low_contrast = theme_from_toml(
+        r##"
+        knob.canvas = "#ffffff"
+        knob.ink = "#cccccc"
+        "##,
+        Mode::Light,
+    );
+    let mut contrast_violations = Vec::new();
+    check_resolved_theme(
+        "low-contrast (light)",
+        "graphite",
+        &[],
+        &low_contrast,
+        &mut contrast_violations,
+    );
+    assert_has(&contrast_violations, "WCAG AA contrast", "LowContrast");
+
+    let bad_hues = theme_from_toml(
+        r##"
+        color.accent = "#0072b2"
+        color.series-4 = "oklch(0.55 0.14 300)"
+        color.series-5 = "#0b7285"
+        "##,
+        Mode::Light,
+    );
+    let mut hue_violations = Vec::new();
+    check_resolved_theme(
+        "bad (light)",
+        "graphite",
+        &[],
+        &bad_hues,
+        &mut hue_violations,
+    );
+    assert_has(&hue_violations, "coloured accent", "not neutral");
+    assert_has(&hue_violations, "purple series", "purple band");
+    assert_has(&hue_violations, "brand teal series", "brand teal");
+}
+
+#[test]
+fn standard_live_hue_check_catches_non_blue_and_achromatic_marks() {
+    // Built-in `color-blind` sets `color.live` to hue 198°, outside 225°..=249°.
+    let non_blue_live = Theme::from_layers(Mode::Dark, BuiltIn::ColorBlind.layers());
+    let mut live_violations = Vec::new();
+    check_resolved_theme(
+        "non-blue-live (dark)",
+        "graphite",
+        &[],
+        &non_blue_live,
+        &mut live_violations,
+    );
+    assert_has(&live_violations, "non-blue live mark", "225°..=249°");
+
+    let grey_live = theme_from_toml("color.live = \"oklch(0.35 0 0)\"\n", Mode::Light);
+    let mut grey_violations = Vec::new();
+    check_resolved_theme(
+        "grey-live (light)",
+        "graphite",
+        &[],
+        &grey_live,
+        &mut grey_violations,
+    );
+    assert_has(&grey_violations, "achromatic live mark", "225°..=249°");
+}
+
+#[test]
+fn clear_signal_and_red_up_checks_catch_cvd_collapse_and_unswapped_colours() {
+    let red_green = theme_from_toml(
+        r##"
+        color.up = "#056f4e"
+        color.down = "#b61e36"
+        "##,
+        Mode::Light,
+    );
+    let mut cvd_violations = Vec::new();
+    check_clear_signal_cvd("bad + clear-signal", &red_green, &mut cvd_violations);
+    assert_has(&cvd_violations, "deuteranopia collapse", "deuteranopia");
+
+    let half_swapped = theme_from_toml(
+        r##"
+        color.up = "#b61e36"
+        color.down = "#b61e36"
+        "##,
+        Mode::Light,
+    );
+    let mut same_violations = Vec::new();
+    check_red_up_swap(
+        "graphite",
+        Mode::Light,
+        &red_green,
+        &red_green,
+        &mut same_violations,
+    );
+    assert_has(&same_violations, "neither swapped", "did not swap");
+
+    let mut half_violations = Vec::new();
+    check_red_up_swap(
+        "graphite",
+        Mode::Light,
+        &red_green,
+        &half_swapped,
+        &mut half_violations,
+    );
+    assert_has(&half_violations, "only up swapped", "did not swap");
+}
+
+#[test]
+fn file_checks_validate_metadata_modes_tokens_and_preset_knobs() {
+    let valid_dark =
+        ThemeFile::parse("low-light", &format!("{ABOUT}\nmodes = \"dark\"\n")).unwrap();
+    let mut ok_violations = Vec::new();
+    check_file("low-light", &valid_dark, &mut ok_violations);
+    assert!(ok_violations.is_empty(), "{ok_violations:?}");
+
+    let valid_both = ThemeFile::parse("graphite", ABOUT).unwrap();
+    check_file("graphite", &valid_both, &mut ok_violations);
+    assert!(ok_violations.is_empty(), "{ok_violations:?}");
+
+    let cases = [
+        (
+            "missing about & dark mode",
+            "low-light",
+            "color.up = \"#056f4e\"\n".to_owned(),
+            vec!["about.name", "modes = \"dark\""],
+        ),
+        (
+            "preset with non-knob token",
+            "projector",
+            format!("{ABOUT}\ncolor.up = \"#056f4e\"\n"),
+            vec!["non-knob token", "sets no knobs"],
+        ),
+        (
+            "unknown token name",
+            "graphite",
+            format!("{ABOUT}\ncolor.not-a-token = \"#ffffff\"\n"),
+            vec!["unknown token"],
+        ),
+    ];
+    for (case, name, source, expected_list) in cases {
+        let file = ThemeFile::parse(name, &source).unwrap();
+        let mut violations = Vec::new();
+        check_file(name, &file, &mut violations);
+        for expected in expected_list {
+            assert_has(&violations, case, expected);
+        }
+    }
+}
+
+#[test]
+fn low_light_and_terminal_specific_checks_catch_regressions() {
+    let bright_blue = theme_from_toml(
+        r##"
+        knob.ink = "#ffffff"
+        color.up = "#0055ff"
+        "##,
+        Mode::Dark,
+    );
+    let mut low_light_violations = Vec::new();
+    check_resolved_theme(
+        "low-light (dark)",
+        "low-light",
+        &[],
+        &bright_blue,
+        &mut low_light_violations,
+    );
+    assert_has(
+        &low_light_violations,
+        "over 60% brightness",
+        "60% brightness",
+    );
+    assert_has(&low_light_violations, "blue channel", "blue light");
+
+    let default_dark = Theme::from_layers(Mode::Dark, vec![Layer::new("terminal")]);
+    let mut terminal_violations = Vec::new();
+    check_resolved_theme(
+        "terminal (dark)",
+        "terminal",
+        &[],
+        &default_dark,
+        &mut terminal_violations,
+    );
+    assert_has(&terminal_violations, "non-mono font", "font.ui");
+    assert_has(&terminal_violations, "non-zero radius", "0 radius");
+}
+
+#[test]
+fn helpers_list_only_toml_files_resolve_modes_and_format_labels() {
+    let dir = TempDir::new("stems");
+    fs::write(dir.path().join("a.toml"), b"").unwrap();
+    fs::write(dir.path().join("ignore.txt"), b"").unwrap();
+    fs::create_dir(dir.path().join("folder.toml")).unwrap();
+    assert_eq!(
+        list_toml_stems(dir.path()).unwrap(),
+        BTreeSet::from(["a".to_owned()])
+    );
+
+    let light_only = ThemeFile {
+        modes: Some(Modes::Light),
+        ..ThemeFile::default()
+    };
+    let dark_only = ThemeFile {
+        modes: Some(Modes::Dark),
+        ..ThemeFile::default()
+    };
+    let both = ThemeFile {
+        modes: Some(Modes::Both),
+        ..ThemeFile::default()
+    };
+    assert_eq!(modes_for(Some(&light_only)), vec![Mode::Light]);
+    assert_eq!(modes_for(Some(&dark_only)), vec![Mode::Dark]);
+    assert_eq!(modes_for(Some(&both)), vec![Mode::Light, Mode::Dark]);
+    assert_eq!(modes_for(None), vec![Mode::Light, Mode::Dark]);
+
+    assert_eq!(
+        stack_label("graphite", &[], Mode::Light),
+        "graphite (light)"
+    );
+    assert_eq!(
+        stack_label("achart", &["clear-signal", "red-up"], Mode::Dark),
+        "achart + clear-signal + red-up (dark)"
+    );
+}
+
+#[test]
+fn cli_and_folder_check_report_bad_args_missing_files_and_parse_errors() {
+    let os = |items: &[&str]| items.iter().map(OsString::from).collect::<Vec<_>>();
+    assert_eq!(parse_args(&os(&["themes"])), Ok(PathBuf::from("themes")));
+    assert!(parse_args(&os(&[])).is_err());
+    assert!(parse_args(&os(&["--flag"])).is_err());
+    assert!(parse_args(&os(&["a", "b"])).is_err());
+
+    let dir = TempDir::new("bad-folder");
+    fs::write(dir.path().join("extra.toml"), "not valid toml\n").unwrap();
+    let folder_violations = check_folder(dir.path()).unwrap();
+    assert_has(
+        &folder_violations,
+        "missing themes",
+        "missing bundled theme file",
+    );
+    assert_has(
+        &folder_violations,
+        "unexpected file",
+        "unexpected .toml file",
+    );
+    assert_has(&folder_violations, "parse failure", "parse error");
+
+    let mut out = Vec::new();
+    assert!(!run(&[dir.path().as_os_str().to_owned()], &mut out));
+    assert!(String::from_utf8_lossy(&out).contains("parse error"));
+
+    out.clear();
+    let absent = dir.path().join("absent");
+    assert!(!run(&[absent.into_os_string()], &mut out));
+    assert!(String::from_utf8_lossy(&out).contains("couldn't list"));
+}
+
+#[test]
+fn fifth_root_returns_positive_real_root_and_threshold_boundaries_are_strict() {
+    assert!((fifth_root(0.5) - 0.870_550_563_296_124_1).abs() < 1e-12);
+    assert!(!exceeds_neutral_chroma(COLOURFUL_CHROMA));
+    assert!(exceeds_neutral_chroma(COLOURFUL_CHROMA + 1e-6));
+    assert!(!below_cvd_distance(MIN_CVD_DISTANCE));
+    assert!(below_cvd_distance(MIN_CVD_DISTANCE - 1e-6));
+}
+
+#[test]
+fn low_light_boundary_allows_exact_60_percent_channel_and_rejects_above() {
+    let at_limit = theme_from_toml("color.accent = \"#999999\"\n", Mode::Dark);
+    let mut at_violations = Vec::new();
+    check_resolved_theme(
+        "low-light (dark)",
+        "low-light",
+        &[],
+        &at_limit,
+        &mut at_violations,
+    );
+    assert!(
+        !at_violations
+            .iter()
+            .any(|v| v.message.contains("`color.accent` exceeds 60% brightness")),
+        "channel 153 (#99) must not trigger 60% brightness violation: {at_violations:?}"
+    );
+
+    let above_limit = theme_from_toml("color.accent = \"#9a9a9a\"\n", Mode::Dark);
+    let mut above_violations = Vec::new();
+    check_resolved_theme(
+        "low-light (dark)",
+        "low-light",
+        &[],
+        &above_limit,
+        &mut above_violations,
+    );
+    assert_has(
+        &above_violations,
+        "channel 154 (#9a)",
+        "`color.accent` exceeds 60% brightness",
+    );
+}
+
+#[test]
+fn check_folder_runs_stack_checks_on_valid_files_and_catches_stack_violations() {
+    let dir = TempDir::new("stack-violation");
+    for entry in fs::read_dir(bundled_themes_dir()).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) == Some("toml") {
+            let mut text = fs::read_to_string(&path).unwrap();
+            if path.file_stem().and_then(|stem| stem.to_str()) == Some("graphite") {
+                text.push_str("\ncolor.accent = \"#0072b2\"\n");
+            }
+            fs::write(dir.path().join(entry.file_name()), text).unwrap();
+        }
+    }
+    let violations = check_folder(dir.path()).unwrap();
+    assert_has(&violations, "stack check on folder", "not neutral");
+}
+
+#[test]
+fn every_bundled_theme_and_overlay_passes_design_system_checks() {
+    let mut out = Vec::new();
+    let ok = run(&[bundled_themes_dir().into_os_string()], &mut out);
+    let text = String::from_utf8_lossy(&out);
+    assert!(ok, "theme checks failed:\n{text}");
+    assert!(text.is_empty(), "expected no diagnostics, got:\n{text}");
+}

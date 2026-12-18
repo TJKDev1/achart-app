@@ -1,7 +1,7 @@
 //! AChart, a desktop charting app on AChartEngine's `achart-desktop`.
 //!
-//! On start the app loads the bundled plugins from the `plugins` folder beside the executable
-//! ([`bundled`]) and opens the workspace in the user's data folder
+//! On start the app loads the bundled plugins and themes from the `plugins` and `themes` folders
+//! beside the executable ([`bundled`]) and opens the workspace in the user's data folder
 //! ([`data_folder`](mod@data_folder)). The first time, the workspace is new, and the app adds a
 //! node of the sample source with the settings in the user's preferences. Each window shows a
 //! chart of the source's bars as candles, drawn by the bundled `chart.candles`, which the user
@@ -27,14 +27,15 @@ use std::time::Duration;
 
 use achart_chart::{ChartView, DRAW_BUDGET_NANOS};
 use achart_desktop::{
-    APPEARANCE, Appearance, DesktopError, FileStorage, Host, Keymap, PluginFolder, Preferences,
-    ThemeFiles, ThemeProblem, WindowIcon, WindowOptions, Windows, monotonic_clock, run_windows,
+    Appearance, BundledThemes, DesktopError, FileStorage, Host, Keymap, PluginFolder, Preferences,
+    ThemeFiles, ThemeProblem, WindowIcon, WindowOptions, Windows, appearance_fields,
+    monotonic_clock, run_windows,
 };
 use achart_draw::theme::{Mode, Theme};
-use achart_host::settings_schema::{StaticSettingsSchema, ToSchema};
+use achart_host::settings_schema::{StaticField, StaticGroup, StaticSettingsSchema, ToSchema};
 
 use crate::app::{AChart, Failures, Saver, TITLE, build_theme};
-use crate::bundled::{Bundled, CANDLES};
+use crate::bundled::{Bundled, CANDLES, DEFAULT_THEME};
 use crate::charts::Bars;
 use crate::data_folder::{System, data_folder};
 use crate::notice::Notices;
@@ -68,9 +69,12 @@ const STORE_QUOTA: usize = 1 << 20;
 const CATALOGS_FOLDER: &str = "catalogs";
 /// How long from one step to the next. The sample source adds at most one bar a minute.
 const STEP_EVERY: Duration = Duration::from_millis(250);
-/// The app's own settings that its settings pages show: the engine's theme, overlays and mode,
-/// until AChart's themes (#7). The picker keeps its pins apart, in `picker::PICKER_STATE`.
-const SETTINGS: StaticSettingsSchema = StaticSettingsSchema::new(&[APPEARANCE]);
+/// The app's own settings shown in its settings pages (theme, overlays and mode, defaulting to
+/// AChart's bundled theme). Split into constants because `StaticGroup::inputs` borrows its fields.
+/// The picker keeps its pins apart, in `picker::PICKER_STATE`.
+const APPEARANCE_FIELDS: [StaticField; 3] = appearance_fields(DEFAULT_THEME);
+const APPEARANCE_GROUP: StaticGroup = StaticGroup::inputs("Appearance", &APPEARANCE_FIELDS);
+const SETTINGS: StaticSettingsSchema = StaticSettingsSchema::new(&[APPEARANCE_GROUP]);
 /// The system's mode until a window reports it, and for good where the system never does (X11).
 const SYSTEM_MODE_AT_START: Mode = Mode::Dark;
 
@@ -84,8 +88,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut host = new_host(&data, &stores)?;
     let table = bundled::table();
     let installs = installed::folder_in(&data);
-    let beside = bundled::folder_beside(&env::current_exe()?);
-    let loaded = load_plugins(&mut host, &beside, &installs, &table)?;
+    let exe = env::current_exe()?;
+    let loaded = load_plugins(&mut host, &bundled::folder_beside(&exe), &installs, &table)?;
     let candles = loaded
         .series_schema(CANDLES)
         .ok_or_else(|| format!("{CANDLES} has no settings schema"))?;
@@ -94,24 +98,24 @@ fn main() -> Result<(), Box<dyn Error>> {
     host.series_mut()
         .set_clock(monotonic_clock(), DRAW_BUDGET_NANOS);
     let (started, mut windows, as_saved) = start(&mut host, &preferences, &folder, &bars)?;
-    let (appearance, theme_files, theme, theme_problems) =
-        open_theme(&preferences, theme_folder(&started, &folder), &mut windows);
+    let bundled_themes = bundled::themes_beside(&exe);
+    let opened_theme = open_theme(
+        &preferences,
+        &bundled_themes,
+        theme_folder(&started, &folder),
+        &mut windows,
+    );
     let notices = start_notices(&started, &windows);
     let saver = saver_for(started, as_saved, folder, &mut host, &windows);
-    let mut trust = Trust::new(installs, table);
-    if let Some(path) = install
-        && let Err(error) = trust.start_install(&path)
-    {
-        report(&error);
-    }
+    let trust = open_trust(installs, table, install.as_deref());
     let mut app = AChart {
         bars,
         windows,
-        appearance,
-        theme_files,
+        appearance: opened_theme.appearance,
+        theme_files: opened_theme.theme_files,
         system_mode: SYSTEM_MODE_AT_START,
-        theme,
-        theme_problems,
+        theme: opened_theme.theme,
+        theme_problems: opened_theme.problems,
         saver,
         close_save_failed: false,
         failures: Failures::default(),
@@ -136,6 +140,17 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     ran?;
     Ok(())
+}
+
+/// Creates the trust state, starting the permission prompt for `install` if `--install` was passed.
+fn open_trust(installs: PluginFolder, table: Vec<Bundled>, install: Option<&Path>) -> Trust {
+    let mut trust = Trust::new(installs, table);
+    if let Some(path) = install
+        && let Err(error) = trust.start_install(path)
+    {
+        report(&error);
+    }
+    trust
 }
 
 /// The saver of the workspace `started` in `folder`, `None` if the app saves nothing this run.
@@ -212,25 +227,40 @@ fn theme_folder<'a>(started: &Started, folder: &'a Path) -> Option<&'a Path> {
     started.saves().then_some(folder)
 }
 
-/// The appearance `preferences` hold, where the theme files are, beside the preferences and in
-/// the workspace's `folder` if the app opened it, the theme they give, which `windows` draw their
-/// own layers on, and the theme files it left out, which [`build_theme`] reported.
+/// The theme stack opened at start-up, with the settings and files it came from.
+struct OpenedTheme {
+    appearance: Appearance,
+    theme_files: ThemeFiles,
+    theme: Theme,
+    problems: Vec<ThemeProblem>,
+}
+
+/// Builds the theme the app starts with and applies its stack to `windows`. Bundled themes come
+/// from `bundled_themes`, user themes and `theme.toml` from beside `preferences`, and the
+/// workspace's `theme.toml` from `folder` if the app opened that workspace.
 fn open_theme(
     preferences: &Preferences,
+    bundled_themes: &Path,
     folder: Option<&Path>,
     windows: &mut Windows,
-) -> (Appearance, ThemeFiles, Theme, Vec<ThemeProblem>) {
-    let appearance = Appearance::from_settings(&preferences.app(&SETTINGS.to_schema()));
-    let files = ThemeFiles::beside(preferences.path(), folder);
+) -> OpenedTheme {
+    let theme_files = ThemeFiles::beside(preferences.path(), folder)
+        .with_bundled(BundledThemes::with_default(bundled_themes, DEFAULT_THEME));
+    let appearance = theme_files.appearance(&preferences.app(&SETTINGS.to_schema()));
     let mut problems = Vec::new();
     let theme = build_theme(
         &appearance,
-        &files,
+        &theme_files,
         SYSTEM_MODE_AT_START,
         windows,
         &mut problems,
     );
-    (appearance, files, theme, problems)
+    OpenedTheme {
+        appearance,
+        theme_files,
+        theme,
+        problems,
+    }
 }
 
 /// Opens the workspace in `folder` and its windows, each chart drawing its source's bars with

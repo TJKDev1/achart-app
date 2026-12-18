@@ -1,8 +1,9 @@
-//! The first-party plugins that ship with the app.
+//! The first-party plugins and themes that ship with the app.
 //!
 //! `scripts/build-plugins.sh` builds each crate in `plugins/` for wasm32 and copies its module
-//! into a `plugins` folder beside the `achart` binary, named after the plugin's id. An
-//! installer puts them in the same place.
+//! into a `plugins` folder beside the `achart` binary, named after the plugin's id, and stages
+//! `assets/themes/*.toml` into a `themes` folder beside it. An installer puts both in the same
+//! place.
 //!
 //! Anyone who can write to that folder can drop a module into it, so the folder alone doesn't
 //! make a plugin trusted. [`table`] lists the plugins the app bundles, with the permissions it
@@ -17,7 +18,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use achart_desktop::Host;
+use achart_desktop::{Host, THEMES_FOLDER};
 use achart_host::manifest::{Permission, Role};
 use achart_host::settings_schema::SettingsSchema;
 use achart_host::{read_manifest, read_settings_schema};
@@ -32,6 +33,9 @@ pub(crate) const KRAKEN_HOSTS: [&str; 2] = ["api.kraken.com", "ws.kraken.com"];
 pub(crate) const CANDLES: &str = "chart.candles";
 /// The id of the line, a series of one column of a source.
 pub(crate) const LINE: &str = "chart.line";
+/// The bundled theme the app starts with and maps `default` to when preferences omit or reset
+/// the theme (DESIGN-SYSTEM §2).
+pub(crate) const DEFAULT_THEME: &str = "achart";
 
 /// What a notice calls a series of kind `kind`: the name of a bundled series, or "Series".
 /// Plugins name themselves once manifests carry a name for people (TJKDev1/achartengine#444).
@@ -87,6 +91,11 @@ pub(crate) fn table() -> Vec<Bundled> {
 /// The folder beside the executable at `exe` that holds the bundled plugins.
 pub(crate) fn folder_beside(exe: &Path) -> PathBuf {
     exe.with_file_name("plugins")
+}
+
+/// The folder beside the executable at `exe` that holds the bundled themes.
+pub(crate) fn themes_beside(exe: &Path) -> PathBuf {
+    exe.with_file_name(THEMES_FOLDER)
 }
 
 /// What [`load`] did.

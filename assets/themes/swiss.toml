@@ -1,0 +1,41 @@
+# Swiss: crisp white or black, near-square corners, thin row rules and solid selected rows.
+about.name = "Swiss"
+about.author = "AChart"
+about.version = "1.0"
+about.license = "CC0-1.0"
+about.description = "Crisp contrast with thin rules, solid selection and mono axis labels."
+
+base = "graphite"
+
+font.axis = "{font.mono}"
+knob.roundness = 0.25
+color.list-rule = "{color.divider}"
+width.heading-rule = 2
+color.heading-rule = "{color.text}"
+color.selected-row = "{color.accent}"
+color.selected-row-text = "{color.on-accent}"
+# Keep the command palette's selected row on the ladder so palette text stays readable.
+color.palette-selected-row = "{surface+1}"
+width.selected-row-mark = 0
+color.selected-option = "#00000000"
+color.selected-option-edge = "#00000000"
+width.selected-option-underline = 2
+color.selected-option-underline = "{color.text}"
+
+[light]
+knob.canvas = "#ffffff"
+knob.ink = "#0a0a0a"
+color.up = "#0b7a4a"
+color.down = "#c62828"
+color.neutral = "#5a5a54"
+color.selected-row-up = "mix({color.up}, {color.on-accent}, 0.25)"
+color.selected-row-down = "mix({color.down}, {color.on-accent}, 0.25)"
+
+[dark]
+knob.canvas = "#0c0c0b"
+knob.ink = "#f4f4f1"
+color.up = "#3dd68c"
+color.down = "#ff6b66"
+color.neutral = "#9a9a94"
+color.selected-row-up = "mix({color.up}, {color.on-accent}, 0.50)"
+color.selected-row-down = "mix({color.down}, {color.on-accent}, 0.50)"

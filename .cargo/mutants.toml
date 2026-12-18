@@ -12,6 +12,8 @@ exclude_re = [
   'crates/achart/src/main\.rs:.* replace main -> ',
   # `schema-lint`'s `main` is a thin wrapper around `run`, which is tested directly.
   'crates/achart/src/bin/schema_lint/main\.rs:.* replace main -> ',
+  # `theme-check`'s `main` is a thin wrapper around `run`, which is tested directly.
+  'crates/achart/src/bin/theme_check/main\.rs:.* replace main -> ',
   # `report` only writes to stderr, which a test can't read without a new dependency to capture
   # it. Nothing the app does next depends on it.
   'crates/achart/src/main\.rs:.* replace report with \(\)',

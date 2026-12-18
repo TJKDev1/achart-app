@@ -121,6 +121,8 @@ jobs:
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
       - run: cargo test --workspace --all-features --locked
+      # Exercises the CLI wrapper against assets/themes (the same checks also run in cargo test).
+      - run: bash scripts/check-themes.sh --locked
 
   wasm32:
     needs: changes
