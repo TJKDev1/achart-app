@@ -871,3 +871,82 @@ fn a_narrow_window_keeps_search_layout_and_settings_inside_the_bar() {
         );
     }
 }
+
+#[test]
+fn natural_width_adds_padding_chevrons_and_gaps_exactly() {
+    // 10 px text, so a FixedMeasure label is 5.5 px a character; `space.small` 3 and
+    // `space.medium` 5, so sums, products and differences all differ.
+    let mut lengths = Lengths::base();
+    lengths.set_length(LengthToken::TextMd, 10.0);
+    lengths.set_length(LengthToken::SmallSpace, 3.0);
+    lengths.set_length(LengthToken::MediumSpace, 5.0);
+    let metrics = Metrics::of(&lengths, &FixedMeasure, RAIL);
+    let fit = Fit {
+        width: 1_000.0,
+        metrics: &metrics,
+        measure: &FixedMeasure,
+    };
+    let button = Widget::button(achart_ui::Key::named("b"), "More", Message::Search);
+    // "More" is 22 px, plus 5 on each side.
+    assert!(near(natural_width(&button, fit), 32.0));
+    let more = Widget::Menu(Menu {
+        key: achart_ui::Key::named("m"),
+        label: "More".into(),
+        trigger: achart_ui::MenuTrigger::Button {
+            label: "More".into(),
+            kind: achart_ui::ButtonKind::Quiet,
+        },
+        items: Vec::new(),
+    });
+    // The button's 32, `space.small` 3 and a chevron of `space.medium` 5.
+    assert!(near(natural_width(&more, fit), 40.0));
+    let segments = Widget::segmented(
+        achart_ui::Key::named("s"),
+        "Timeframe",
+        vec!["ab".into(), "cdef".into()],
+        0,
+        |_| Message::Search,
+    );
+    // (11 + 10) + (22 + 10).
+    assert!(near(natural_width(&segments, fit), 53.0));
+    let row = Widget::Stack(achart_ui::Stack {
+        axis: Axis::Row,
+        gap: Gap::Small,
+        padding: Gap::None,
+        children: vec![button, more, segments],
+    });
+    // 32 + 40 + 53, and two gaps of 3.
+    assert!(near(natural_width(&row, fit), 131.0));
+}
+
+#[test]
+fn the_link_menu_counts_charts_in_other_windows_only() {
+    let lengths = Lengths::base();
+    let mut shell: Workstation<Recorder> = Workstation::default();
+    let mine = single_chart_view(None);
+    let has_link = |shell: &mut Workstation<Recorder>| {
+        shell.view(&mine, &lengths, &FixedMeasure).unwrap();
+        flat(&shell.top_tree(&mine, roomy())).contains(&"menu Link".to_owned())
+    };
+    assert!(
+        !has_link(&mut shell),
+        "this window's own chart is not another chart"
+    );
+    let empty = sample_view(1, Vec::new(), Vec::new(), KeyboardTarget::Shell);
+    shell.view(&empty, &lengths, &FixedMeasure).unwrap();
+    assert!(
+        !has_link(&mut shell),
+        "an empty other window gives nothing to link to"
+    );
+    let charted = sample_view(
+        1,
+        vec![sample_chart(2, "ETHUSDT", "1h", None)],
+        Vec::new(),
+        KeyboardTarget::Chart(ChartId(2)),
+    );
+    shell.view(&charted, &lengths, &FixedMeasure).unwrap();
+    assert!(
+        has_link(&mut shell),
+        "a chart in another window can be linked"
+    );
+}
