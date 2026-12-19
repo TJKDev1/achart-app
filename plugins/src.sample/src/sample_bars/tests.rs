@@ -1,4 +1,4 @@
-use achart_sdk::core::{Change, ColumnValues, Context, Dataset, Node, Rng, Timestamp};
+use achart_sdk::core::{Change, ColumnValues, Context, Dataset, Node, Precision, Rng, Timestamp};
 
 use super::{SampleBars, Walk};
 
@@ -6,6 +6,7 @@ const HOUR: i64 = 3_600_000_000_000;
 
 const WALK: Walk = Walk {
     start: 100.0,
+    tick: 0.01,
     volatility: 0.02,
     volume: 1_000.0,
 };
@@ -80,14 +81,78 @@ fn each_bar_opens_at_the_last_close_and_stays_between_its_high_and_low() {
             low[row] > 0.0 && low[row] <= *body.start() && high[row] >= *body.end(),
             "row {row}: the high and low hold the open and close"
         );
-        let moved = (close[row] - open[row]).abs() / open[row];
+        // The close moves to the nearest tick after the walk, so up to half a tick further.
+        let moved = ((close[row] - open[row]).abs() - WALK.tick / 2.0) / open[row];
         assert!(moved <= WALK.volatility, "row {row} moved {moved}");
     }
     let volume = f64s(bars, "volume");
     assert!(
-        volume.iter().all(|&v| (500.0..1_500.0).contains(&v)),
+        volume.iter().all(|&v| (500.0..=1_500.0).contains(&v)),
         "volumes are from half to one and a half times the average"
     );
+}
+
+#[test]
+fn prices_are_on_ticks_and_volumes_are_whole() {
+    let walk = Walk {
+        start: 1.234_567,
+        tick: 0.25,
+        ..WALK
+    };
+    let mut source = SampleBars::new(walk, HOUR, 100, true).unwrap();
+    let changes = update(&mut source, &mut Rng::new(8), 0, true);
+    let [Change::Reset(bars)] = &changes[..] else {
+        panic!("the first update resets: {changes:?}");
+    };
+    assert_eq!(
+        f64s(bars, "open")[0],
+        1.25,
+        "the start moves to the nearest tick"
+    );
+    for name in ["open", "high", "low", "close"] {
+        for &price in f64s(bars, name) {
+            let ticks = price / walk.tick;
+            assert!(
+                (ticks - ticks.round()).abs() < 1e-9 && price >= walk.tick,
+                "{name} {price} is a tick or more, on a tick"
+            );
+        }
+        let precision = bars.column(name).unwrap().meta.precision;
+        assert_eq!(precision, Precision::Step(0.25), "{name} declares the tick");
+    }
+    assert!(
+        f64s(bars, "volume").iter().all(|v| v.fract() == 0.0),
+        "whole volumes"
+    );
+    let volume = bars.column("volume").unwrap().meta.precision;
+    assert_eq!(volume, Precision::Decimals(0), "volume shows no decimals");
+}
+
+#[test]
+fn each_bar_follows_the_walk_from_the_seeds_numbers() {
+    let walk = Walk {
+        tick: 0.001,
+        volatility: 0.1,
+        ..WALK
+    };
+    let mut source = SampleBars::new(walk, HOUR, 20, true).unwrap();
+    let changes = update(&mut source, &mut Rng::new(9), 0, true);
+    let [Change::Reset(bars)] = &changes[..] else {
+        panic!("the first update resets: {changes:?}");
+    };
+    // The same numbers, drawn in the same order: close, high, low, then volume.
+    let mut rng = Rng::new(9);
+    let on_tick = |price: f64| ((price / walk.tick).round() * walk.tick).max(walk.tick);
+    let mut open = walk.start;
+    for row in 0..bars.row_count() {
+        let close = on_tick(open * (1.0 + walk.volatility * (2.0 * rng.next_f64() - 1.0)));
+        let high = on_tick(open.max(close) * (1.0 + walk.volatility * rng.next_f64() / 2.0));
+        let low = on_tick(open.min(close) * (1.0 - walk.volatility * rng.next_f64() / 2.0));
+        let volume = (walk.volume * (0.5 + rng.next_f64())).round();
+        let got = ["open", "high", "low", "close", "volume"].map(|name| f64s(bars, name)[row]);
+        assert_eq!(got, [open, high, low, close, volume], "row {row}");
+        open = close;
+    }
 }
 
 #[test]
@@ -170,6 +235,16 @@ fn the_same_seed_and_times_give_the_same_bars() {
 fn new_refuses_settings_that_could_make_a_bad_price() {
     let cases = [
         ("a start of 0", Walk { start: 0.0, ..WALK }, HOUR, 1),
+        ("a tick of 0", Walk { tick: 0.0, ..WALK }, HOUR, 1),
+        (
+            "an infinite tick",
+            Walk {
+                tick: f64::INFINITY,
+                ..WALK
+            },
+            HOUR,
+            1,
+        ),
         (
             "an infinite start",
             Walk {

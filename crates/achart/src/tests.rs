@@ -15,7 +15,7 @@ use super::{
     unopened_message, window_icon,
 };
 use crate::app::Saver;
-use crate::bundled::{self, CANDLES, SAMPLE_SOURCE, SHELL_DEFAULT};
+use crate::bundled::{self, CANDLES, SAMPLE_SOURCE, SAMPLE_SYMBOL, SHELL_DEFAULT};
 use crate::charts::{self, Picked};
 use crate::installed;
 use crate::test_support::{
@@ -732,8 +732,9 @@ fn a_layout_step_of_a_window_that_adopted_a_chart_is_dropped() {
     // A chart in window 0 with its candles, which no layout shows.
     let graph = host.graph_mut();
     graph.begin_group();
+    // Both charts have their symbol, so opening names none and drops no step for that.
     let state = ChartState {
-        symbol: String::new(),
+        symbol: SAMPLE_SYMBOL.into(),
         timeframe: String::new(),
         window: WindowId(key.0),
     };
@@ -748,7 +749,11 @@ fn a_layout_step_of_a_window_that_adopted_a_chart_is_dropped() {
         direction: Direction::LeftToRight,
         place: Place::After,
     };
-    let split = windows.split(&mut host, key, beside, new_chart()).unwrap();
+    let named = NewChart {
+        symbol: SAMPLE_SYMBOL.into(),
+        ..new_chart()
+    };
+    let split = windows.split(&mut host, key, beside, named).unwrap();
     charts::show_bars(host.graph_mut(), &bars, split, &layout, sample).unwrap();
     host.graph_mut().end_group();
     windows.set_symbol(&mut host, key, first, "BTC").unwrap();
@@ -758,12 +763,30 @@ fn a_layout_step_of_a_window_that_adopted_a_chart_is_dropped() {
     assert_eq!(started.relaid, [key].into(), "window 0 adopted the chart");
     assert_eq!(shown(&windows, key), [first, split, unshown]);
     undo(&mut host, &mut windows);
-    assert_eq!(symbol(&host, first), "", "the symbol was the last step");
+    assert_eq!(
+        symbol(&host, first),
+        SAMPLE_SYMBOL,
+        "the symbol was the last step"
+    );
     assert!(
         !host.graph().can_undo(),
         "the split was dropped, which would lay window 0 out without the chart"
     );
     assert_eq!(shown(&windows, key), [first, split, unshown]);
+}
+
+#[test]
+fn a_workspace_saved_with_an_unnamed_sample_chart_opens_it_named() {
+    let folder = empty_folder("repair-name");
+    let (mut host, _, mut windows) = reopen(&folder);
+    let key = WindowKey(0);
+    let chart = windows.window(key).unwrap().focus().unwrap();
+    // As a workspace saved before charts took their source's symbol.
+    windows.set_symbol(&mut host, key, chart, "").unwrap();
+    host.save_workspace(&folder, &windows.saved()).unwrap();
+    let (host, _, _) = reopen(&folder);
+    assert_eq!(symbol(&host, chart), SAMPLE_SYMBOL);
+    assert!(!host.graph().can_undo(), "named outside the history");
 }
 
 #[test]

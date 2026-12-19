@@ -13,10 +13,10 @@ use achart_host::manifest::Permission;
 use achart_view::{Chart, LinkGroup};
 
 use super::{
-    Bars, NotOpened, Picked, bars_port, candles_of, open, open_window, place_missing_bars,
-    source_of, your_defaults,
+    Bars, NotOpened, Picked, bars_port, candles_of, name_charts, open, open_window,
+    place_missing_bars, show_bars, source_of, your_defaults,
 };
-use crate::bundled::{CANDLES, KRAKEN_HOSTS, KRAKEN_SOURCE, SAMPLE_SOURCE};
+use crate::bundled::{CANDLES, KRAKEN_HOSTS, KRAKEN_SOURCE, SAMPLE_SOURCE, SAMPLE_SYMBOL};
 use crate::test_support::{CATALOG_ID, bars, empty_folder, host_with_catalog, kraken_wasm, undo};
 use crate::workspace;
 
@@ -214,8 +214,70 @@ fn an_entry_gives_a_chart_with_no_source_one_and_one_undo_takes_it_back() {
         "one undo removes the source"
     );
     assert_eq!(setup.candles_on(), Some(setup.sample), "the sample's again");
-    assert_eq!(setup.symbol(), "", "and the symbol");
+    assert_eq!(setup.symbol(), "SAMPLE", "and the symbol");
     assert_eq!(setup.windows.keys(), [setup.key], "the window stays");
+}
+
+#[test]
+fn a_new_window_of_the_sample_shows_its_symbol() {
+    let setup = setup("charts-sample-symbol");
+    assert_eq!(setup.symbol(), SAMPLE_SYMBOL);
+}
+
+#[test]
+fn a_chart_with_no_symbol_takes_its_sources() {
+    let mut setup = setup("charts-name");
+    // A chart whose source no named chart draws: it opened an entry, then lost its symbol.
+    let (key, orphan) = open_linked(&mut setup);
+    let picked = Picked {
+        window: key,
+        chart: orphan,
+        ..setup.picked(entry("SYM077"), None)
+    };
+    setup.open(&picked).unwrap();
+    setup.host.set_chart_symbol(orphan, String::new()).unwrap();
+    setup.open(&setup.picked(entry("SYM042"), None)).unwrap();
+    let node = setup.shown().unwrap();
+    // Two charts with no symbol, as a split makes: one drawing the entry's source, one the
+    // sample's, and a third with no candles.
+    let (_, split) = open_linked(&mut setup);
+    let (_, sampled) = open_linked(&mut setup);
+    let (_, bare) = open_linked(&mut setup);
+    let layout = workspace::new_chart();
+    let graph = setup.host.graph_mut();
+    show_bars(graph, &setup.bars, split, &layout, node).unwrap();
+    show_bars(graph, &setup.bars, sampled, &layout, setup.sample).unwrap();
+    let symbol = |setup: &Setup, chart| setup.host.graph().chart(chart).unwrap().symbol.clone();
+
+    assert_eq!(
+        name_charts(&mut setup.host, &[sampled]),
+        Ok(1),
+        "only the chart given"
+    );
+    assert_eq!(
+        symbol(&setup, sampled),
+        SAMPLE_SYMBOL,
+        "the sample's symbol"
+    );
+    assert_eq!(symbol(&setup, split), "", "not given, so not named");
+
+    let all = [setup.chart, orphan, split, sampled, bare];
+    assert_eq!(
+        name_charts(&mut setup.host, &all),
+        Ok(1),
+        "only the unnamed"
+    );
+    assert_eq!(
+        symbol(&setup, split),
+        "SYM042",
+        "the symbol of its source's chart"
+    );
+    assert_eq!(symbol(&setup, bare), "", "no candles, no symbol");
+    assert_eq!(
+        symbol(&setup, orphan),
+        "",
+        "no named chart draws its source, so it takes no other chart's symbol"
+    );
 }
 
 #[test]
@@ -445,7 +507,7 @@ fn a_symbol_entry_sets_the_linked_charts_symbol_in_the_same_step() {
     assert_eq!(symbol(&setup, other), "SYM042", "the linked chart follows");
     assert_eq!(
         symbol(&setup, setup.chart),
-        "",
+        "SAMPLE",
         "a chart in no group doesn't"
     );
     assert!(
