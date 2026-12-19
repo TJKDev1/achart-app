@@ -615,7 +615,7 @@ fn a_providers_answer_reaches_the_rows_at_a_step() {
     let start = Timestamp(1_000_000_000);
     app.before_step(&mut host, start).unwrap();
     press(&mut app, &mut host, window, &primary_key("k", false));
-    app.text(&mut host, window, TextEvent::Commit("fo".into()))
+    app.text(&mut host, window, TextEvent::Commit("find".into()))
         .unwrap();
     let found = |app: &AChart| {
         app.palette
