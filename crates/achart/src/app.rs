@@ -9,9 +9,9 @@ use achart_chart::ChartView;
 use achart_core::{ChartId, Timestamp, Walked};
 use achart_desktop::{
     Appearance, ChartWindow, CommandRun, Cursor, DesktopError, Host, Keymap, LogicalSize,
-    ModeSetting, MultiWindowApp, Owner, Preferences, PreferencesUndoError, ReservedAction,
-    SavedWindow, Scope, ShellEffect, Subject, TextArea, ThemeFiles, ThemeOptions, ThemeProblem,
-    ThemeStack, WindowFrame, WindowKey, Windows, WorkspaceError, chord_from_text,
+    ModeSetting, MultiWindowApp, Owner, Preferences, PreferencesUndoError, Regranted,
+    ReservedAction, SavedWindow, Scope, ShellEffect, Subject, TextArea, ThemeFiles, ThemeOptions,
+    ThemeProblem, ThemeStack, WindowFrame, WindowKey, Windows, WorkspaceError, chord_from_text,
 };
 use achart_draw::Command;
 use achart_draw::input::{Input, KeyEvent, TextEvent};
@@ -588,21 +588,29 @@ impl AChart {
         self.toasts.close(window);
     }
 
-    /// Applies `input` to the open trust screen in a window of `size`, and says whether the
+    /// Applies `input` to the open trust screen in `window`, of `size`, and says whether the
     /// windows should draw again. After a review that changed what a plugin may do, the
-    /// picker asks its catalog, started again with the new grants, for the query's first page.
-    /// A removed plugin loses its pin.
-    fn trust_input(&mut self, host: &mut Host, input: &Input, size: LogicalSize<u32>) -> bool {
+    /// picker asks its catalog, started again with the new grants, for the query's first page,
+    /// and `window` offers to undo the restart of the plugin's nodes. A removed plugin loses its
+    /// pin.
+    fn trust_input(
+        &mut self,
+        host: &mut Host,
+        window: WindowKey,
+        input: &Input,
+        size: LogicalSize<u32>,
+    ) -> bool {
         let redraw = self.trust.input(host, input, &self.theme, size);
         if self.trust.take_loaded() {
             // The plugin may bring commands of its own.
             self.rebuild_keymap(host);
         }
         // The host applied the new grants at once and started the catalog again (engine #364).
-        if let Some((plugin, catalog)) = self.trust.take_regranted()
-            && let Some(picker) = &mut self.picker
-        {
-            picker.regranted(&plugin, &catalog);
+        if let Some((plugin, regranted)) = self.trust.take_regranted() {
+            if let Some(picker) = &mut self.picker {
+                picker.regranted(&plugin, &regranted.catalog);
+            }
+            self.restarted(host, window, &plugin, &regranted);
         }
         if let Some(plugin) = self.trust.take_removed() {
             if let Err(error) = picker::unpin(&mut self.preferences, &plugin) {
@@ -613,6 +621,24 @@ impl AChart {
             }
         }
         redraw
+    }
+
+    /// Shows in `window` that new grants restarted `plugin`'s nodes, as `regranted` says, with
+    /// the Undo toast for the step that restarted them, and a notice if some didn't start and
+    /// left the chart. Nothing shows if the plugin had no nodes, since no step was made.
+    fn restarted(&mut self, host: &Host, window: WindowKey, plugin: &str, regranted: &Regranted) {
+        if regranted.restarted.is_empty() && regranted.removed.is_empty() {
+            return;
+        }
+        let name = host
+            .manifest(plugin)
+            .map_or(plugin, |manifest| manifest.display_name());
+        self.toasts
+            .edited(window, format!("{name} restarted"), host.graph().revision());
+        if !regranted.removed.is_empty() {
+            self.notices
+                .show_passing(window, &format!("{name} removed from chart"));
+        }
     }
 
     /// Applies `input` to the source picker, open in a window of `size`, carries out what it
@@ -730,7 +756,7 @@ impl MultiWindowApp for AChart {
         if self.trust.is_open() {
             // The screen takes every window's input, so nothing around it can be clicked, but
             // only the window it's drawn in reaches it, where its controls are.
-            return Ok(self.trust_in(window) && self.trust_input(host, input, size));
+            return Ok(self.trust_in(window) && self.trust_input(host, window, input, size));
         }
         if self.settings_in(window) {
             return Ok(self.settings_input(host, window, input, size));

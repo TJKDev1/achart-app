@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use achart_core::Settings;
 use achart_desktop::{
     CatalogRestart, Choice, Host, InstallError, LogicalSize, ManagerRequest, ManagerStage,
-    PermissionPrompt, PluginFolder, RowState, TrustMark, YourDefaults,
+    PermissionPrompt, PluginFolder, Regranted, RowState, TrustMark, YourDefaults,
 };
 use achart_draw::input::{NamedKey, TextEvent};
 use achart_draw::theme::{Mode, Theme};
@@ -233,7 +233,7 @@ fn a_review_from_the_picker_closes_and_reports_a_change_of_grants() {
     trust.settle(&mut host);
     assert_eq!(
         trust.take_regranted(),
-        Some((FEED_ID.into(), CatalogRestart::NotOpen)),
+        Some((FEED_ID.into(), Regranted::default())),
         "no catalog of it runs"
     );
     assert_eq!(trust.take_regranted(), None, "once");
@@ -522,7 +522,9 @@ fn a_review_from_the_manager_applies_to_the_running_catalog_at_once() {
         "the manager opens again"
     );
     assert_eq!(
-        trust.take_regranted(),
+        trust
+            .take_regranted()
+            .map(|(id, regranted)| (id, regranted.catalog)),
         Some((CATALOG_ID.into(), CatalogRestart::Restarted)),
         "the catalog started again with storage, not at the next start"
     );

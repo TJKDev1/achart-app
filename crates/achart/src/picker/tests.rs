@@ -12,7 +12,7 @@ use achart_host::settings_schema::ToSchema;
 
 use super::draw::{self, Hit, Surface};
 use super::{
-    Aside, Failure, MAX_PINNED_STARTED, NOTICE_FOR, PICKER_STATE, PINNED, Picker, Response, Shown,
+    Failure, MAX_PINNED_STARTED, NOTICE_FOR, PICKER_STATE, PINNED, Picker, Response, Shown,
     TIMEOUT, plain, read_pins, sources, unpin,
 };
 use crate::bundled::SAMPLE_SOURCE;
@@ -825,7 +825,7 @@ fn a_refusal_names_what_the_source_needs_and_enter_reviews_its_grants() {
         }),
         "the host refused the catalog its store"
     );
-    assert_eq!(setup.picker.view().aside, Some(Aside::Review));
+    assert!(setup.picker.view().review);
     assert_eq!(
         setup.key(NamedKey::Enter),
         Response::Review(CATALOG_ID.into())
@@ -850,7 +850,7 @@ fn a_denied_with_no_refusal_is_not_allowed_with_no_review() {
     setup.type_text("denied");
     setup.settle();
     assert_eq!(setup.status(), Some("Not allowed"), "the source's own word");
-    assert_eq!(setup.picker.view().aside, None);
+    assert!(!setup.picker.view().review);
     let drawn = draw::draw(&setup.picker.view(), surface(&setup.theme));
     assert!(drawn.hits.iter().all(|(_, hit)| *hit != Hit::Review));
     assert_eq!(
@@ -862,13 +862,13 @@ fn a_denied_with_no_refusal_is_not_allowed_with_no_review() {
 }
 
 #[test]
-fn a_bundled_source_that_isnt_allowed_gets_no_review() {
+fn a_bundled_source_that_was_refused_gets_no_review() {
     let mut setup = setup("picker-review-bundled");
     setup.picker.tabs[0].bundled = true;
     setup.type_text("refused");
     setup.settle();
     assert_eq!(setup.status(), Some("Needs storage"));
-    assert_eq!(setup.picker.view().aside, None);
+    assert!(!setup.picker.view().review);
     let drawn = draw::draw(&setup.picker.view(), surface(&setup.theme));
     assert!(drawn.hits.iter().all(|(_, hit)| *hit != Hit::Review));
     assert_eq!(
@@ -885,7 +885,7 @@ fn other_problems_offer_no_review() {
     setup.type_text("down");
     setup.settle();
     assert_eq!(setup.status(), Some("Unavailable"));
-    assert_eq!(setup.picker.view().aside, None, "Unavailable has no Review");
+    assert!(!setup.picker.view().review, "Unavailable has no Review");
     assert_eq!(
         setup.key(NamedKey::Enter),
         Response::Redraw(true),
@@ -901,9 +901,8 @@ fn a_notice_on_a_refused_line_keeps_review() {
     setup.settle();
     setup.picker.notice("Can't review");
     assert_eq!(setup.status(), Some("Can't review"));
-    assert_eq!(
-        setup.picker.view().aside,
-        Some(Aside::Review),
+    assert!(
+        setup.picker.view().review,
         "the control stays beside the notice"
     );
     assert_eq!(
@@ -935,13 +934,12 @@ fn enter_opens_the_highlighted_row_even_when_a_later_page_is_denied() {
 }
 
 #[test]
-fn a_denied_answer_that_isnt_the_catalogs_offers_no_review() {
+fn the_label_alone_doesnt_offer_review() {
     let mut setup = setup("picker-denied-label");
     setup.picker.tabs[0].problem = Some(Failure::new("Needs storage"));
-    assert_eq!(
-        setup.picker.view().aside,
-        None,
-        "the kind decides, not the words"
+    assert!(
+        !setup.picker.view().review,
+        "the refusal decides, not the label"
     );
 }
 
@@ -1012,7 +1010,7 @@ fn a_catalog_started_again_with_new_grants_is_asked_for_the_first_page() {
     setup.picker.regranted(CATALOG_ID, &regranted.catalog);
     assert!(setup.picker.take_changed(), "the line changes");
     assert_eq!(setup.status(), Some("Loading"), "no Restart to apply");
-    assert_eq!(setup.picker.view().aside, None);
+    assert!(!setup.picker.view().review);
     setup.step();
     assert_eq!(setup.titles().len(), 50, "the first page, with storage");
     assert_eq!(setup.status(), None);
@@ -1047,7 +1045,7 @@ fn a_catalog_that_doesnt_start_again_says_so() {
     });
     setup.picker.regranted(CATALOG_ID, &failed);
     assert_eq!(setup.status(), Some("Didn't start"));
-    assert_eq!(setup.picker.view().aside, None);
+    assert!(!setup.picker.view().review);
     assert!(setup.picker.take_changed());
     setup.picker.regranted(CATALOG_ID, &CatalogRestart::NotOpen);
     assert!(
@@ -1061,12 +1059,13 @@ fn a_sources_message_shows_on_one_line_in_its_own_order() {
     let mut setup = setup("picker-wide-message");
     setup.type_text("wide-denied");
     setup.settle();
-    // As if the host had refused it a permission, so the line offers Review.
+    // As the line of a refused source, so Review sits at its end.
     if let Some(problem) = &mut setup.picker.tabs[0].problem {
         problem.refused = true;
+        problem.shown.label = "Needs storage";
     }
     let status = setup.picker.view().status.unwrap();
-    assert_eq!(status.label, "Not allowed");
+    assert_eq!(status.label, "Needs storage");
     assert_eq!(
         status.detail,
         format!("{} key", "\u{FF37}".repeat(50)),

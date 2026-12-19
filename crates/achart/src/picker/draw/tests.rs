@@ -8,7 +8,7 @@ use super::{
     Drawn, Hit, MAX_ROWS, Surface, cut, cut_start, draw, first_tab, row_height, rows_that_fit,
     text_width, top_for,
 };
-use crate::picker::{Aside, Row, Shown, Tab, View};
+use crate::picker::{Row, Shown, Tab, View};
 
 fn theme() -> Theme {
     Theme::new(Mode::Dark)
@@ -126,7 +126,7 @@ fn three_rows(theme: &Theme) -> Drawn {
         highlight: 1,
         top: 0,
         status: None,
-        aside: None,
+        review: false,
     };
     draw(&view, surface(theme, 800, 800))
 }
@@ -220,7 +220,7 @@ fn only_the_rows_in_view_are_drawn() {
             label: "Unavailable",
             detail: "the server is down".into(),
         }),
-        aside: None,
+        review: false,
     };
     let drawn = draw(&view, surface(&theme, 800, 2000));
     let rows_hit: Vec<usize> = drawn
@@ -280,7 +280,7 @@ fn tabs_that_dont_fit_are_left_out() {
         highlight: 0,
         top: 0,
         status: None,
-        aside: None,
+        review: false,
     };
     let drawn = draw(&view, surface(&theme, 800, 800));
     let tabs: Vec<Rect> = drawn
@@ -345,7 +345,7 @@ fn laid_out() -> Drawn {
             label: "Failed",
             detail: "why".into(),
         }),
-        aside: None,
+        review: false,
     };
     draw(&view, surface(&theme, 800, 800))
 }
@@ -438,8 +438,8 @@ fn rows_and_the_status_line_follow_the_themes_lengths() {
     ));
 }
 
-/// The status line of [`laid_out`], with `label`, `detail` and `aside`.
-fn status_line(label: &'static str, detail: &str, aside: Option<Aside>) -> Drawn {
+/// The status line of [`laid_out`], with `label`, `detail` and the Review control if `review`.
+fn status_line(label: &'static str, detail: &str, review: bool) -> Drawn {
     let theme = theme();
     let sources = sources();
     let view = View {
@@ -454,7 +454,7 @@ fn status_line(label: &'static str, detail: &str, aside: Option<Aside>) -> Drawn
             label,
             detail: detail.into(),
         }),
-        aside,
+        review,
     };
     draw(&view, surface(&theme, 800, 800))
 }
@@ -467,10 +467,10 @@ fn clip_of(drawn: &Drawn, content: &str) -> Option<Rect> {
 }
 
 #[test]
-fn the_status_line_and_its_aside_follow_the_themes_lengths() {
+fn the_status_line_and_its_review_follow_the_themes_lengths() {
     // The line's top is at 496, under 12 rows from 184; its text's baseline at 512. Inside the
     // padding it runs from 136 to 664. "Review" is 6 characters of 7.2 px, with 8 px each side.
-    let drawn = status_line("Not allowed", "no key", Some(Aside::Review));
+    let drawn = status_line("Not allowed", "no key", true);
     let review = Rect {
         x: 664.0 - 43.2 - 8.0,
         y: 496.0,
@@ -506,11 +506,11 @@ fn the_status_line_and_its_aside_follow_the_themes_lengths() {
     };
     assert!(near_rect(clip, expected), "the words' clip: {clip:?}");
 
-    let drawn = status_line("Not allowed", "no key", None);
+    let drawn = status_line("Not allowed", "no key", false);
     let clip = clip_of(&drawn, "no key").unwrap();
     assert!(
         near(Point::new(clip.width, 0.0), Point::new(664.0 - start, 0.0)),
-        "without an aside the clip reaches the line's right edge: {clip:?}"
+        "without Review the clip reaches the line's right edge: {clip:?}"
     );
 }
 
@@ -536,7 +536,7 @@ fn a_click_on_a_rows_edge_hits_the_row_it_starts() {
         highlight: 0,
         top: 0,
         status: None,
-        aside: None,
+        review: false,
     };
     let drawn = draw(&view, surface(&theme, 800, 800));
     assert_eq!(
@@ -575,7 +575,7 @@ fn narrow() -> Drawn {
             label: "Failed",
             detail: "abcdefghijklmnop".into(),
         }),
-        aside: None,
+        review: false,
     };
     draw(&view, surface(&theme, 151, 800))
 }
@@ -616,7 +616,7 @@ fn a_tab_that_just_fits_is_drawn() {
         highlight: 0,
         top: 0,
         status: None,
-        aside: None,
+        review: false,
     };
     let drawn = draw(&view, surface(&theme, 152, 800));
     let tabs: Vec<Hit> = drawn
@@ -744,7 +744,7 @@ fn the_tab_strip_moves_to_show_the_chosen_tab() {
         highlight: 0,
         top: 0,
         status: None,
-        aside: None,
+        review: false,
     };
     let drawn = draw(&view, surface(&theme, 800, 800));
     let shown: Vec<usize> = drawn
@@ -760,8 +760,8 @@ fn the_tab_strip_moves_to_show_the_chosen_tab() {
 }
 
 /// A status line that says the source isn't allowed something, with `detail` after it and
-/// `aside` at its end, in a window 400 px wide.
-fn not_allowed(theme: &Theme, detail: &str, aside: Option<Aside>) -> Drawn {
+/// the Review control at its end if `review`, in a window 400 px wide.
+fn not_allowed(theme: &Theme, detail: &str, review: bool) -> Drawn {
     let sources = sources();
     let view = View {
         tabs: &sources,
@@ -775,7 +775,7 @@ fn not_allowed(theme: &Theme, detail: &str, aside: Option<Aside>) -> Drawn {
             label: "Not allowed",
             detail: detail.into(),
         }),
-        aside,
+        review,
     };
     draw(&view, surface(theme, 400, 800))
 }
@@ -819,11 +819,7 @@ fn review_control(drawn: &Drawn) -> Option<Rect> {
 #[test]
 fn the_review_control_stands_apart_from_the_sources_words() {
     let theme = theme();
-    let drawn = not_allowed(
-        &theme,
-        "a long message from the source about its key",
-        Some(Aside::Review),
-    );
+    let drawn = not_allowed(&theme, "a long message from the source about its key", true);
     let review = texts(&drawn.commands)
         .into_iter()
         .find(|(content, _, _)| content == "Review");
@@ -848,17 +844,17 @@ fn the_review_control_stands_apart_from_the_sources_words() {
         "the message isn't a control"
     );
 
-    let without = not_allowed(&theme, "a message", None);
+    let without = not_allowed(&theme, "a message", false);
     assert_eq!(
         review_control(&without),
         None,
-        "no Review control without the aside"
+        "no Review control unless offered"
     );
     assert!(
         texts(&without.commands)
             .iter()
             .all(|(content, _, _)| content != "Review"),
-        "no Review label without the aside"
+        "no Review label unless offered"
     );
 }
 
@@ -868,7 +864,7 @@ fn a_message_of_wide_characters_cant_draw_over_review() {
     // Full-width letters are about twice as wide as the estimate, and an override reverses the
     // run, so only the clip keeps the message off the control.
     let wide = format!("\u{202E}{}", "\u{FF37}".repeat(50));
-    let drawn = not_allowed(&theme, &wide, Some(Aside::Review));
+    let drawn = not_allowed(&theme, &wide, true);
     let control = review_control(&drawn).unwrap();
     let message = clipped_texts(&drawn.commands, &|content| content.contains('\u{FF37}'));
     assert!(!message.is_empty(), "the message is drawn");
@@ -895,7 +891,7 @@ fn only_pinned_tabs_carry_the_pin_mark() {
             highlight: 0,
             top: 0,
             status: None,
-            aside: None,
+            review: false,
         };
         fills(
             &draw(&view, surface(&theme, 800, 800)).commands,
@@ -917,7 +913,7 @@ fn only_pinned_tabs_carry_the_pin_mark() {
             highlight: 0,
             top: 0,
             status: None,
-            aside: None,
+            review: false,
         },
         surface(&theme, 800, 800),
     );

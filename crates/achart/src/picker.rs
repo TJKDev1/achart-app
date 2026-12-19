@@ -205,15 +205,9 @@ pub(crate) struct View<'a> {
     pub(crate) top: usize,
     /// What the line under the rows says, if anything.
     pub(crate) status: Option<Shown>,
-    /// What the status line shows at its right end, if anything.
-    pub(crate) aside: Option<Aside>,
-}
-
-/// What the status line of a source the host refused a permission shows at its right end.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Aside {
-    /// The Review control, which opens the review of the source's grants.
-    Review,
+    /// Whether the status line ends with the Review control, which opens the review of the
+    /// source's grants.
+    pub(crate) review: bool,
 }
 
 /// The plugins that provide `source.catalog` in a version the picker reads, in the order of
@@ -495,8 +489,8 @@ impl Picker {
     /// Takes the answer to the tab `index`'s request out, or gives up on it if it waited
     /// [`TIMEOUT`] at `now`.
     ///
-    /// A Denied names what the host refused the catalog since this request reached it, if
-    /// anything; otherwise it is the source's own word, and shows as Not allowed.
+    /// A Denied shows the first permission the host refused the catalog, such as Needs
+    /// storage, or Not allowed when the host refused nothing.
     fn receive(&mut self, host: &Host, index: usize, now: Timestamp) {
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
@@ -567,10 +561,10 @@ impl Picker {
         let Some(tab) = self.tabs.iter_mut().find(|tab| tab.plugin == plugin) else {
             return;
         };
+        // Either way the list is for the query on screen, as when `start` opens a catalog.
         match catalog {
             CatalogRestart::Restarted => {
-                let query = self.query.clone();
-                tab.clear(query);
+                tab.clear(self.query.clone());
                 tab.wanted = Some(Wanted::First);
             }
             CatalogRestart::Failed(error) => {
@@ -578,7 +572,7 @@ impl Picker {
                     "couldn't start the catalog of {plugin} again: {}",
                     error.message
                 ));
-                tab.clear(tab.query.clone());
+                tab.clear(self.query.clone());
                 tab.problem = Some(Failure::new("Didn't start"));
             }
             CatalogRestart::NotOpen => return,
@@ -611,7 +605,7 @@ impl Picker {
             highlight: tab.map_or(0, |tab| tab.highlight),
             top: tab.map_or(0, |tab| tab.top),
             status: self.status(),
-            aside: self.aside(),
+            review: self.offers_review(),
         }
     }
 
@@ -641,19 +635,19 @@ impl Picker {
         None
     }
 
-    /// What the status line shows at its right end: Review for a source the app doesn't
-    /// bundle whose catalog answered Denied after the host refused it a permission. A notice on
-    /// the line leaves it.
-    fn aside(&self) -> Option<Aside> {
-        let tab = self.tab()?;
-        let refused = tab.problem.as_ref().is_some_and(|problem| problem.refused);
-        (refused && !tab.bundled).then_some(Aside::Review)
+    /// Whether the status line offers Review: for a source the app doesn't bundle whose
+    /// catalog answered Denied after the host refused it a permission. A notice on the line
+    /// leaves it.
+    fn offers_review(&self) -> bool {
+        self.tab().is_some_and(|tab| {
+            let refused = tab.problem.as_ref().is_some_and(|problem| problem.refused);
+            refused && !tab.bundled
+        })
     }
 
     /// The plugin of the tab the user is on, if the status line offers to review its grants.
     fn review_offered(&self) -> Option<&str> {
-        self.aside()?;
-        self.plugin()
+        self.plugin().filter(|_| self.offers_review())
     }
 
     /// Acts on `input` in the window the picker shows in, `surface`. A pin or an unpin is
@@ -950,7 +944,7 @@ fn needs(permission: &Permission) -> &'static str {
     match permission {
         Permission::Net(_) | Permission::UserHosts => "Needs network",
         Permission::Storage => "Needs storage",
-        Permission::Secrets(_) => "Needs keys",
+        Permission::Secrets(_) => "Needs API keys",
         Permission::Orders(_) => "Needs orders",
         Permission::ReadGraph => "Needs chart data",
         Permission::Notify => "Needs notifications",

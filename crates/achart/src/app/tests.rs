@@ -1373,6 +1373,126 @@ fn a_review_from_the_picker_applies_at_once_and_lists_again() {
     assert_eq!(host.open_catalogs().collect::<Vec<_>>(), [CATALOG_ID]);
 }
 
+/// Opens `query`'s first entry from the installed catalog on the chart in `window`, then
+/// allows the catalog storage in a review, which restarts its node.
+fn open_then_allow_storage(app: &mut AChart, host: &mut Host, window: WindowKey, query: &str) {
+    let size = LogicalSize::new(800, 600);
+    search(app, host, window, query);
+    app.input(host, window, &key(Key::Named(NamedKey::Enter)), size)
+        .unwrap();
+    assert!(app.picker.is_none(), "the entry opened");
+    let sources = |host: &Host| {
+        host.graph()
+            .descriptions()
+            .filter(|(_, description)| description.kind == CATALOG_ID)
+            .count()
+    };
+    assert_eq!(sources(host), 1, "a node of the catalog's plugin");
+    app.trust.review(host, CATALOG_ID).unwrap();
+    let Some(Shown::Review { prompt, .. }) = &mut app.trust.shown else {
+        panic!("the review is open");
+    };
+    assert!(prompt.choose(0, achart_desktop::Choice::Allow));
+    prompt.approve();
+    let moved = Input::Pointer(PointerEvent {
+        action: PointerAction::Moved,
+        point: Point::new(1.0, 1.0),
+        modifiers: Modifiers::default(),
+    });
+    app.input(host, window, &moved, size).unwrap();
+    assert!(!app.trust.is_open());
+}
+
+#[test]
+fn a_review_that_restarts_a_source_offers_to_undo_the_restart() {
+    let folder = empty_folder("review-restart-undo");
+    let (mut app, mut host) = app_with_installed_catalog(&folder);
+    let window = app.windows.keys()[0];
+    let before = host.graph().revision();
+    open_then_allow_storage(&mut app, &mut host, window, "sym000");
+    assert_ne!(host.graph().revision(), before);
+    assert!(draws_text(
+        &mut app,
+        &mut host,
+        window,
+        "test.catalog restarted"
+    ));
+    assert!(draws_text(&mut app, &mut host, window, "Undo"));
+    assert!(
+        !draws_text(
+            &mut app,
+            &mut host,
+            window,
+            "test.catalog removed from chart"
+        ),
+        "every node started again"
+    );
+    assert!(press(&mut app, &mut host, window, &primary_key("z", false)));
+    assert!(
+        draws_text(&mut app, &mut host, window, "Undone"),
+        "Undo took back the restart"
+    );
+}
+
+#[test]
+fn a_review_whose_restart_removes_a_source_says_so() {
+    let folder = empty_folder("review-restart-removed");
+    let (mut app, mut host) = app_with_installed_catalog(&folder);
+    let window = app.windows.keys()[0];
+    open_then_allow_storage(&mut app, &mut host, window, "fragile");
+    assert!(
+        host.graph()
+            .descriptions()
+            .all(|(_, description)| description.kind != CATALOG_ID),
+        "the node didn't start with storage, and went"
+    );
+    assert!(draws_text(
+        &mut app,
+        &mut host,
+        window,
+        "test.catalog restarted"
+    ));
+    assert!(draws_text(
+        &mut app,
+        &mut host,
+        window,
+        "test.catalog removed from chart"
+    ));
+}
+
+#[test]
+fn a_review_of_a_plugin_with_no_nodes_shows_no_toast() {
+    let folder = empty_folder("review-no-nodes");
+    let (mut app, mut host) = app_with_installed_catalog(&folder);
+    let window = app.windows.keys()[0];
+    search(&mut app, &mut host, window, "refused");
+    app.input(
+        &mut host,
+        window,
+        &key(Key::Named(NamedKey::Enter)),
+        LogicalSize::new(800, 600),
+    )
+    .unwrap();
+    let Some(Shown::Review { prompt, .. }) = &mut app.trust.shown else {
+        panic!("the review is open");
+    };
+    assert!(prompt.choose(0, achart_desktop::Choice::Allow));
+    prompt.approve();
+    let moved = Input::Pointer(PointerEvent {
+        action: PointerAction::Moved,
+        point: Point::new(1.0, 1.0),
+        modifiers: Modifiers::default(),
+    });
+    app.input(&mut host, window, &moved, LogicalSize::new(800, 600))
+        .unwrap();
+    assert!(!draws_text(
+        &mut app,
+        &mut host,
+        window,
+        "test.catalog restarted"
+    ));
+}
+
 #[test]
 fn removing_a_plugin_in_the_manager_unpins_it() {
     let folder = empty_folder("picker-unpin-removed-app");
