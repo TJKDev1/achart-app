@@ -564,6 +564,30 @@ fn context_menu_layout_and_item_place_rows_at_exact_coordinates() {
 }
 
 #[test]
+fn context_menu_layout_keeps_the_menu_inside_the_top_left_and_a_small_window() {
+    let lengths = custom_lengths();
+    let metrics = Metrics::of(&lengths, &FixedMeasure, RAIL);
+    let rows = context::entries(&Installed::default(), &two_chart_view(), ChartId(1));
+
+    // Opened above and left of the content area, the menu starts at its corner.
+    let bounds = rect(10.0, 20.0, 500.0, 400.0);
+    let menu = ContextMenu::open(ChartId(1), Point::new(-50.0, 5.0));
+    let placed = context::layout(&menu, &rows, bounds, &metrics, &FixedMeasure);
+    assert!(near_pt(
+        Point::new(placed.bounds.x, placed.bounds.y),
+        Point::new(10.0, 20.0)
+    ));
+
+    // In a window smaller than the menu, it takes the window's width and starts at its corner.
+    let tiny = rect(10.0, 20.0, 30.0, 10.0);
+    let menu = ContextMenu::open(ChartId(1), Point::new(35.0, 25.0));
+    let placed = context::layout(&menu, &rows, tiny, &metrics, &FixedMeasure);
+    assert!(near(placed.bounds.x, 10.0));
+    assert!(near(placed.bounds.y, 20.0));
+    assert!(near(placed.bounds.width, 30.0));
+}
+
+#[test]
 fn context_menu_input_ignores_non_escape_keys_and_deduplicates_hover() {
     let lengths = custom_lengths();
     let metrics = Metrics::of(&lengths, &FixedMeasure, RAIL);
