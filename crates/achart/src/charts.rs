@@ -10,10 +10,10 @@
 use achart_chart::ChartView;
 use achart_core::{
     AxisId, ChartId, ColumnType, Graph, NodeId, OutputPort, Owner, PaneId, Placement, Schema,
-    Series, SeriesId, Settings, Walked,
+    Series, SeriesId, Walked,
 };
 use achart_desktop::{
-    EntryError, Host, NewChart, OpenEntry, Preferences, WindowKey, Windows, YourDefaults,
+    EntryError, Host, NewChart, OpenEntry, Preferences, SavedDefaults, WindowKey, Windows,
 };
 use achart_host::SettingsCodec as _;
 use achart_host::catalog::Entry;
@@ -21,7 +21,7 @@ use achart_host::settings_schema::SettingsSchema;
 use achart_view::Chart;
 
 use crate::bundled::{CANDLES, SAMPLE_SOURCE, SAMPLE_SYMBOL};
-use crate::workspace;
+use crate::{preferences, workspace};
 
 /// How every chart draws its source's bars: a series of [`CANDLES`] that starts with these
 /// settings.
@@ -338,18 +338,19 @@ impl std::fmt::Display for NotOpened {
     }
 }
 
-/// The values a new node of `plugin` starts with, as your defaults for a catalog or an entry
-/// of it: the plugin's section of `preferences`, for its settings schema's version.
-pub(crate) fn your_defaults(
-    host: &Host,
-    preferences: &Preferences,
-    plugin: &str,
-) -> (u32, Settings) {
+/// Your defaults for `plugin`, for a catalog of it or the workspace's copy an entry of it
+/// takes: only the values the user set in the host's preferences, and the rules for a symbol
+/// or a timeframe, so a default the plugin changes later isn't frozen in the copy. None for a
+/// plugin with no settings schema.
+pub(crate) fn your_defaults(host: &Host, plugin: &str) -> SavedDefaults {
     host.settings_schemas()
         .find(|&(id, _)| id == plugin)
         .map_or_else(
-            || (1, Settings::new()),
-            |(_, schema)| (schema.version, preferences.plugin(plugin, schema)),
+            || SavedDefaults {
+                version: 1,
+                ..SavedDefaults::default()
+            },
+            |(_, schema)| preferences::of(host).your_defaults(plugin, schema),
         )
 }
 
@@ -367,7 +368,6 @@ pub(crate) fn your_defaults(
 pub(crate) fn open(
     host: &mut Host,
     windows: &mut Windows,
-    preferences: &Preferences,
     bars: &Bars,
     picked: &Picked,
 ) -> Result<(), NotOpened> {
@@ -377,7 +377,7 @@ pub(crate) fn open(
         .cloned()
         .filter(|_| host.graph().chart(picked.chart).is_some())
         .ok_or(NotOpened::NoChart)?;
-    let (version, values) = your_defaults(host, preferences, &picked.plugin);
+    let yours = your_defaults(host, &picked.plugin);
     let chart = picked.chart;
     host.graph_mut().begin_group();
     let opened = (|| {
@@ -389,11 +389,7 @@ pub(crate) fn open(
                 chart,
                 source: source_of(host.graph(), chart),
                 linked: &[],
-                your_defaults: YourDefaults {
-                    version,
-                    values: &values,
-                    variants: &[],
-                },
+                your_defaults: yours.as_your_defaults(),
                 pane: None,
             })
             .map_err(NotOpened::Entry)?;

@@ -66,6 +66,7 @@ mod in_use;
 mod installed;
 mod notice;
 mod picker;
+mod preferences;
 mod recent;
 mod settings_ui;
 mod shell;
@@ -106,17 +107,18 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut recent = open_recent(data.join(RECENT_FILE));
     let claimed = claim_workspace(&data, workspace, &recent)?;
     let (mut opening, in_use) = claimed.opening(&data.join(workspaces::FOLDER));
-    let preferences = open_preferences(&data.join("preferences.toml"));
     let (stores, unsaved) = stores_before_open(&data, &opening.folder, opening.access);
     let mut host = new_host(&data, &stores)?;
+    // Hand the preferences over before any node or shell reads them.
+    host.set_preferences(open_preferences(&data.join("preferences.toml")));
     let table = bundled::table();
     let installs = installed::folder_in(&data);
     let exe = env::current_exe()?;
-    let bars = load_bars(&mut host, &exe, &installs, &table, &preferences)?;
-    let (started, mut windows, as_saved) = start(&mut host, &preferences, &mut opening, &bars)?;
+    let bars = load_bars(&mut host, &exe, &installs, &table)?;
+    let (started, mut windows, as_saved) = start(&mut host, &mut opening, &bars)?;
     windows.set_reserved_chords(shell::reserved_chords());
     let opened_theme = open_theme(
-        &preferences,
+        preferences::of(&host),
         &bundled::themes_beside(&exe),
         theme_folder(&started, &opening.folder),
         &mut windows,
@@ -139,7 +141,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         failures: Failures::default(),
         trust,
         keymap: Keymap::default(),
-        preferences,
         picker: None,
         settings: None,
         pref_undo: None,
@@ -203,7 +204,8 @@ fn remove_untouched(data: &Path, folder: &Path) -> io::Result<()> {
 }
 
 /// Loads the plugins beside `exe` and in `installs` into `host` ([`load_plugins`]), starts its
-/// clock for the draw budget, and returns the candles' bars with the settings in `preferences`.
+/// clock for the draw budget, and returns the candles' bars with the settings in the host's
+/// preferences.
 ///
 /// # Errors
 ///
@@ -213,13 +215,12 @@ fn load_bars(
     exe: &Path,
     installs: &PluginFolder,
     table: &[Bundled],
-    preferences: &Preferences,
 ) -> Result<Bars, Box<dyn Error>> {
     let loaded = load_plugins(host, &bundled::folder_beside(exe), installs, table)?;
     let candles = loaded
         .series_schema(CANDLES)
         .ok_or_else(|| format!("{CANDLES} has no settings schema"))?;
-    let bars = Bars::new(candles, preferences)?;
+    let bars = Bars::new(candles, preferences::of(host))?;
     // The host reports a series whose Draw takes over 2 ms in 60 frames running.
     host.series_mut()
         .set_clock(monotonic_clock(), DRAW_BUDGET_NANOS);
@@ -393,12 +394,11 @@ fn open_theme(
 /// As [`workspace::open`] and [`open_windows`].
 fn start(
     host: &mut Host,
-    preferences: &Preferences,
     opening: &mut Opening,
     bars: &Bars,
 ) -> Result<(Started, Windows, bool), Box<dyn Error>> {
     let (access, location) = (opening.access, opening.location);
-    let mut started = workspace::open(host, preferences, &opening.folder, access, location)?;
+    let mut started = workspace::open(host, &opening.folder, access, location)?;
     // The claim moved the damaged workspace aside, so the open found an empty folder.
     if let Some(set_aside) = opening.set_aside.take() {
         started.unopened = Some(set_aside);

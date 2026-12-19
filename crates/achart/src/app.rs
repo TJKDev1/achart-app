@@ -9,8 +9,8 @@ use achart_chart::ChartView;
 use achart_core::{ChartId, Timestamp, Walked};
 use achart_desktop::{
     Appearance, ChartWindow, CommandRun, Cursor, DesktopError, Host, Keymap, LogicalSize,
-    ModeSetting, MultiWindowApp, Owner, Preferences, PreferencesUndoError, Regranted,
-    ReservedAction, SavedWindow, Scope, ShellEffect, Subject, TextArea, ThemeFiles, ThemeOptions,
+    ModeSetting, MultiWindowApp, Owner, PreferencesUndoError, Regranted, ReservedAction,
+    SavedWindow, Scope, ShellChoice, ShellEffect, Subject, TextArea, ThemeFiles, ThemeOptions,
     ThemeProblem, ThemeStack, WindowFrame, WindowKey, Windows, WorkspaceError, chord_from_text,
 };
 use achart_draw::Command;
@@ -24,6 +24,7 @@ use crate::in_use::InUse;
 use crate::notice::Notices;
 use crate::picker::draw::{self, Surface};
 use crate::picker::{self, Picker, Response};
+use crate::preferences;
 use crate::recent::Recent;
 use crate::report;
 use crate::settings_ui::undo::PrefUndo;
@@ -72,11 +73,6 @@ pub(crate) struct AChart {
     /// Which command each key runs: the app's [`commands`], the plugins' and the user's
     /// changes in `preferences.toml`.
     pub(crate) keymap: Keymap,
-    /// The user's settings: the app's, such as the appearance and the picker's pins, their
-    /// changes to the keybindings, which the keymap is built again with when a plugin is
-    /// installed, and the plugins' sections, which are your defaults for a source's catalog
-    /// and for the node an entry adds.
-    pub(crate) preferences: Preferences,
     /// The source picker, while it's open.
     pub(crate) picker: Option<Picker>,
     /// The settings screen, while it's open (`docs/SETTINGS.md`, #16).
@@ -229,7 +225,9 @@ impl AChart {
         std::fs::create_dir_all(folder).unwrap();
         let in_use = crate::in_use::claim(data, folder).unwrap();
         let mut host = crate::test_support::host_with_sample(folder);
-        let preferences = Preferences::empty(data.join("preferences.toml"));
+        host.set_preferences(achart_desktop::Preferences::empty(
+            data.join("preferences.toml"),
+        ));
         let bars = crate::test_support::bars();
         let mut opening = crate::Opening {
             set_aside: None,
@@ -238,8 +236,7 @@ impl AChart {
             location: workspace::Location::of(&data.join(crate::workspaces::FOLDER), folder),
             pick,
         };
-        let (started, windows, as_saved) =
-            crate::start(&mut host, &preferences, &mut opening, &bars).unwrap();
+        let (started, windows, as_saved) = crate::start(&mut host, &mut opening, &bars).unwrap();
         let theme_folder = started.saves().then_some(folder);
         let notices = crate::start_notices(&started, &windows);
         let saver = crate::saver_for(started, as_saved, &opening, &mut host, &windows);
@@ -249,7 +246,7 @@ impl AChart {
             bars,
             windows,
             appearance: Appearance::default(),
-            theme_files: ThemeFiles::beside(preferences.path(), theme_folder),
+            theme_files: ThemeFiles::beside(preferences::of(&host).path(), theme_folder),
             system_mode: Mode::Dark,
             theme: Theme::new(Mode::Dark),
             theme_problems: Vec::new(),
@@ -258,7 +255,6 @@ impl AChart {
             failures: Failures::default(),
             trust: Trust::new(crate::installed::folder_in(data), crate::bundled::table()),
             keymap: Keymap::default(),
-            preferences,
             picker: None,
             settings: None,
             pref_undo: None,
@@ -276,7 +272,7 @@ impl AChart {
     /// saver take the shell's state as the start's ([`Saver::shell_started`]).
     pub(crate) fn start_shell(&mut self, host: &mut Host) {
         self.rebuild_keymap(host);
-        shell::start(host, &self.preferences, &self.theme, &self.keymap);
+        shell::start(host, &self.theme, &self.keymap);
         if let Some(saver) = &mut self.saver {
             saver.shell_started(host, &self.windows);
         }
@@ -289,7 +285,7 @@ impl AChart {
         self.keymap = Keymap::new(
             &app_commands,
             &host.bus().commands(),
-            self.preferences.keys(),
+            preferences::of(host).keys(),
         );
         host.shell_installed(&app_commands, &self.keymap, shell::RESERVED_COMMANDS);
     }
@@ -361,10 +357,7 @@ impl AChart {
                 ..
             } => self.open_picker(host),
             ShellEffect::ShellChanged(choice) => {
-                if let Err(error) = choice.save(&mut self.preferences, &crate::SETTINGS.to_schema())
-                {
-                    report(&format!("couldn't save the shell choice: {error}"));
-                }
+                save_shell_choice(host, &choice);
                 true
             }
             ShellEffect::Reserved {
@@ -513,7 +506,7 @@ impl AChart {
             return true;
         }
         let before = self.windows.keys();
-        let walked = match walk_once(host, &mut self.preferences, walk) {
+        let walked = match walk_once(host, walk) {
             Ok(walked) => walked,
             Err(error) => {
                 report(&format!("couldn't {}: {error}", walk.verb()));
@@ -526,7 +519,7 @@ impl AChart {
         };
         self.lay_out(host, &app_edits);
         if self.windows.keys().is_empty() {
-            match walk_once(host, &mut self.preferences, walk.back()) {
+            match walk_once(host, walk.back()) {
                 Ok(Walked::Step { app_edits, .. }) => self.lay_out(host, &app_edits),
                 Ok(_) => report("couldn't open the last window again: no step to walk back"),
                 Err(error) => report(&format!("couldn't open the last window again: {error}")),
@@ -635,13 +628,7 @@ impl AChart {
         let current = charts::source_of(graph, chart)
             .and_then(|node| graph.description(node))
             .map(|description| description.kind.clone());
-        self.picker = Some(Picker::open(
-            host,
-            &self.preferences,
-            key,
-            chart,
-            current.as_deref(),
-        ));
+        self.picker = Some(Picker::open(host, key, chart, current.as_deref()));
         self.sync_toggles(host);
         true
     }
@@ -697,11 +684,13 @@ impl AChart {
             self.restarted(host, window, &plugin, &regranted);
         }
         if let Some(plugin) = self.trust.take_removed() {
-            if let Err(error) = picker::unpin(&mut self.preferences, &plugin) {
+            if let Err(error) = preferences::of_mut(host)
+                .and_then(|preferences| picker::unpin(preferences, &plugin))
+            {
                 report(&format!("couldn't unpin {plugin}: {error}"));
             }
             if let Some(picker) = &mut self.picker {
-                picker.reload_pins(&self.preferences);
+                picker.reload_pins(preferences::of(host));
             }
         }
         redraw
@@ -737,13 +726,13 @@ impl AChart {
             && command.owner == Owner::App
             && command.command == PIN
         {
-            return picker.toggle_pin(&mut self.preferences);
+            return picker.toggle_pin(host);
         }
         let surface = Surface {
             theme: &self.theme,
             size,
         };
-        match picker.input(host, &mut self.preferences, input, surface) {
+        match picker.input(host, input, surface) {
             Response::Redraw(redraw) => return redraw,
             Response::Close => self.close_picker(host),
             Response::Open(entry) => self.open_picked(host, &entry),
@@ -760,13 +749,7 @@ impl AChart {
 
     /// Opens `picked` on its chart and closes the picker, or shows why it didn't open.
     fn open_picked(&mut self, host: &mut Host, picked: &Picked) {
-        match charts::open(
-            host,
-            &mut self.windows,
-            &self.preferences,
-            &self.bars,
-            picked,
-        ) {
+        match charts::open(host, &mut self.windows, &self.bars, picked) {
             Ok(()) => self.close_picker(host),
             Err(error) => {
                 report(&format!(
@@ -791,7 +774,7 @@ impl MultiWindowApp for AChart {
             host.graph_mut().wake(source);
         }
         if let Some(picker) = &mut self.picker {
-            picker.step(host, &self.preferences, now);
+            picker.step(host, now);
         }
         self.sync_toggles(host);
         self.notices.step(now, host.graph(), host.series());
@@ -965,8 +948,8 @@ impl MultiWindowApp for AChart {
             && settings.window == window
         {
             let env = SettingsEnv {
+                preferences: preferences::of(host),
                 host,
-                preferences: &self.preferences,
                 theme: &self.theme,
             };
             commands.extend(settings.draw(env, size));
@@ -1058,16 +1041,22 @@ impl MultiWindowApp for AChart {
     }
 }
 
+/// Saves `choice` as the shell in the host's preferences, or reports why it couldn't.
+fn save_shell_choice(host: &mut Host, choice: &ShellChoice) {
+    if let Err(error) = preferences::of_mut(host)
+        .and_then(|preferences| choice.save(preferences, &crate::SETTINGS.to_schema()))
+    {
+        report(&format!("couldn't save the shell choice: {error}"));
+    }
+}
+
 /// Takes back the graph's last step, or makes the last one taken back again, as `walk` says,
-/// with any change the step made to your defaults in `preferences` (engine #615).
-fn walk_once(
-    host: &mut Host,
-    preferences: &mut Preferences,
-    walk: Walk,
-) -> Result<Walked, PreferencesUndoError> {
+/// with any change the step made to your defaults in the host's preferences (engine #615,
+/// #661).
+fn walk_once(host: &mut Host, walk: Walk) -> Result<Walked, PreferencesUndoError> {
     match walk {
-        Walk::Undo => host.undo_with_preferences(preferences),
-        Walk::Redo => host.redo_with_preferences(preferences),
+        Walk::Undo => host.undo_with_preferences(),
+        Walk::Redo => host.redo_with_preferences(),
     }
 }
 

@@ -602,12 +602,7 @@ fn live_shell_setting_swaps_and_supports_undo() {
     fx.host
         .load_plugin(&crate::test_support::shell_wasm(), &[])
         .unwrap();
-    crate::shell::start(
-        &mut fx.host,
-        &fx.app.preferences,
-        &fx.app.theme,
-        &fx.app.keymap,
-    );
+    crate::shell::start(&mut fx.host, &fx.app.theme, &fx.app.keymap);
     assert_eq!(fx.host.shell(), Some(crate::bundled::SHELL_DEFAULT));
     fx.app.open_settings_full(&mut fx.host, fx.window);
 
@@ -641,8 +636,7 @@ fn saved_history(fx: &Fixture) -> Option<i64> {
         .settings_schemas()
         .find(|&(id, _)| id == SAMPLE_SOURCE)
         .unwrap();
-    fx.app
-        .preferences
+    fx.preferences()
         .plugin(SAMPLE_SOURCE, schema)
         .int("history")
         .ok()
@@ -688,7 +682,7 @@ fn live_plugin_defaults_support_undo() {
 fn a_defaults_edit_undoes_with_its_file_after_a_later_edit() {
     let mut fx = Fixture::new("settings-defaults-history");
     fx.app.open_settings_full(&mut fx.host, fx.window);
-    let on_disk = |fx: &Fixture| std::fs::read_to_string(fx.app.preferences.path()).unwrap();
+    let on_disk = |fx: &Fixture| std::fs::read_to_string(fx.preferences().path()).unwrap();
     edit(&mut fx, history_field(), Setting::Int(250));
     assert!(on_disk(&fx).contains("history = 250"), "{}", on_disk(&fx));
     // Both are steps of the graph's history, and the defaults step walks the file with it

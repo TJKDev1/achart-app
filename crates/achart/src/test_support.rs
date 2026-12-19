@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 
 use achart_chart::ChartView;
 use achart_core::{Settings, Timestamp, Walked};
-use achart_desktop::{FileStorage, Host, PLUGINS_FOLDER, Preferences, Windows};
+use achart_desktop::{FileStorage, Host, PLUGINS_FOLDER, Preferences, Windows, YourDefaults};
 use achart_host::SettingsCodec;
 use achart_host::manifest::{self, Permission, Role, StaticManifest, StaticPermission};
 use achart_host::read_settings_schema;
@@ -103,6 +103,11 @@ pub(crate) fn host_with_sample(workspace: &Path) -> Host {
     host.load_plugin(&sample_wasm(), &[]).unwrap();
     host.load_series_plugin(&candles_wasm()).unwrap();
     host
+}
+
+/// Hands `host` empty preferences at `folder/preferences.toml`, as `main` hands it the user's.
+pub(crate) fn hand_empty_preferences(host: &mut Host, folder: &Path) {
+    host.set_preferences(Preferences::empty(folder.join("preferences.toml")));
 }
 
 /// Undoes the graph's last step and lays `windows` out again, as an undo command would.
@@ -432,7 +437,12 @@ pub(crate) fn run_catalog(host: &mut Host) {
         .with("minutes", 1_i64)
         .encode()
         .unwrap();
-    let node = host.add_node(CATALOG_ID, settings).unwrap();
+    let no_defaults = YourDefaults {
+        version: 1,
+        values: &Settings::new(),
+        variants: &[],
+    };
+    let node = host.add_node(CATALOG_ID, settings, no_defaults).unwrap();
     for at in [1, 2] {
         host.graph_mut().wake(node);
         host.step(Timestamp(at)).unwrap();

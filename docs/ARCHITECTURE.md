@@ -54,10 +54,11 @@ copy engine code or reach into its private modules.
 
 `main` in `crates/achart/src/main.rs` runs these steps in order:
 
-1. Find the data folder (§4) and read `preferences.toml` from it.
+1. Find the data folder (§4).
 2. Create a `Host` with a fixed random seed, plugin storage in the workspace folder and storage
    for the source catalogs in the data folder (engine ADR 0067), each plugin limited to 1 MiB
-   in each.
+   in each, then read `preferences.toml` from the data folder and hand it to the host with
+   `Host::set_preferences`, before any node is added or a shell starts.
 3. Load the bundled plugins (§5), then the plugins the user installed (§6).
 4. Open the workspace, or start a new one (§7): the folder `achart --workspace <folder>` names,
    or else where the user was, the newest recent workspace that is still there and no other run
@@ -73,6 +74,13 @@ copy engine code or reach into its private modules.
    shell chosen in `preferences.toml`.
 8. Hand the host and the app to `run_windows`, which steps the graph every 250 ms and draws.
    Every window has the brand mark as its icon (§13).
+
+The host owns the preferences from step 2 on (engine #661). The app reads and changes them with
+`preferences::of` and `preferences::of_mut` (`crates/achart/src/preferences.rs`), which wrap
+`Host::preferences` and `Host::preferences_mut`. The app's settings, the picker's pins, the
+keybindings and your defaults, including the host's own edits of your defaults and their undo,
+all write that one `preferences.toml`. A workspace switch (§15) keeps them, because they belong
+to the data folder.
 
 The shell setting defaults to `shell.default` (Workstation) and accepts `""` for plain-window
 mode. A missing configured shell falls back to `shell.default`, and then to plain-window mode,
@@ -229,8 +237,8 @@ missing or unreadable on startup, setup opens again, replacing the file when con
   window's last chart, or in a new window of its own, showing every bar, so no chart or source the
   user had is lost or runs unseen.
 - **A new workspace.** With no `workspace.json`, the app adds a node of `src.sample` with the
-  settings from `preferences.toml`, and opens one window with a chart of every bar, whose
-  symbol is `SAMPLE`.
+  settings from `preferences.toml`, which also gives the workspace its copy of your defaults for
+  `src.sample`, and opens one window with a chart of every bar, whose symbol is `SAMPLE`.
 - **A damaged workspace.** If `workspace.json` isn't text, isn't valid workspace JSON, or its graph
   doesn't load, what happens depends on where it is:
   - A named workspace, in the data folder's `workspaces`, holds nothing else, so its whole folder
@@ -555,9 +563,8 @@ graph's (engine ADR 0045), and it is saved with the workspace, so an undo after 
 back the last step before it.
 
 Each walk goes through `Host::undo_with_preferences` or `Host::redo_with_preferences`, which
-also walk the changes a step made to your defaults in `preferences.toml` (engine #615), then hands
-the step's app edits to `Windows::walked`, which lays the windows out again, before the app would
-apply its own. The app records no app edits of its own yet, so any `walked` hands back come from a
+also walk the changes a step made to your defaults (engine #615, #661), then hand the step's app
+edits to `Windows::walked`, which lays the windows out again, before the app would apply its own. The app records no app edits of its own yet, so any `walked` hands back come from a
 later version and are skipped. A window the walk closed takes its notice and its toast with it,
 and the picker closes if its window or its chart went. With nothing to walk, nothing happens.
 

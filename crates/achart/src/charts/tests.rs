@@ -3,7 +3,7 @@ use achart_core::{
     Change, ChartId, ColumnSpec, ColumnType, Context, Graph, Input, Node, NodeDescription,
     NodeError, NodeId, Owner, Placement, Schema, Settings, Timestamp,
 };
-use achart_desktop::{EntryError, Host, LogicalSize, NewChart, Preferences, WindowKey, Windows};
+use achart_desktop::{EntryError, Host, LogicalSize, NewChart, Variant, WindowKey, Windows};
 use achart_draw::theme::ColorToken;
 use achart_draw::{Command, Paint};
 use achart_host::SettingsCodec as _;
@@ -16,8 +16,10 @@ use super::{
     Bars, NotOpened, Picked, bars_port, candles_of, name_charts, open, open_window,
     place_missing_bars, show_bars, source_of, your_defaults,
 };
-use crate::bundled::{CANDLES, KRAKEN_HOSTS, KRAKEN_SOURCE, SAMPLE_SOURCE, SAMPLE_SYMBOL};
-use crate::test_support::{CATALOG_ID, bars, empty_folder, host_with_catalog, kraken_wasm, undo};
+use crate::bundled::{CANDLES, KRAKEN_HOSTS, KRAKEN_SOURCE, SAMPLE_SYMBOL};
+use crate::test_support::{
+    CATALOG_ID, bars, empty_folder, hand_empty_preferences, host_with_catalog, kraken_wasm, undo,
+};
 use crate::workspace;
 
 /// A host with the sample source, the candles and the catalog test plugin, the sample's node,
@@ -29,14 +31,13 @@ struct Setup {
     windows: Windows,
     key: WindowKey,
     chart: ChartId,
-    preferences: Preferences,
 }
 
 fn setup(name: &str) -> Setup {
     let folder = empty_folder(name);
     let mut host = host_with_catalog(&folder);
-    let preferences = Preferences::empty(folder.join("preferences.toml"));
-    let sample = workspace::add_sample(&mut host, &preferences).unwrap();
+    hand_empty_preferences(&mut host, &folder);
+    let sample = workspace::add_sample(&mut host).unwrap();
     let bars = bars();
     let mut windows = Windows::new(host.bus());
     let key = open_window(&mut host, &mut windows, &bars, sample).unwrap();
@@ -48,7 +49,6 @@ fn setup(name: &str) -> Setup {
         windows,
         key,
         chart,
-        preferences,
     }
 }
 
@@ -81,13 +81,7 @@ impl Setup {
     }
 
     fn open(&mut self, picked: &Picked) -> Result<(), NotOpened> {
-        open(
-            &mut self.host,
-            &mut self.windows,
-            &self.preferences,
-            &self.bars,
-            picked,
-        )
+        open(&mut self.host, &mut self.windows, &self.bars, picked)
     }
 
     /// The source the chart owns, if any.
@@ -425,21 +419,52 @@ fn charts_without_series_get_candles_in_one_step() {
     assert_eq!(setup.host.graph().series_in_order().count(), 0, "one step");
 }
 
+/// Sets `minutes` in your defaults for the catalog test plugin, and a rule for `SYM007`.
+fn set_catalog_defaults(host: &mut Host) {
+    host.set_your_defaults(
+        CATALOG_ID,
+        &Variant::All,
+        &[("minutes", Some(5_i64.into()))],
+    )
+    .unwrap();
+    let rule = Variant::Symbol("SYM007".into());
+    host.set_your_defaults(CATALOG_ID, &rule, &[("minutes", Some(15_i64.into()))])
+        .unwrap();
+}
+
 #[test]
-fn your_defaults_are_the_plugins_section_for_its_schema() {
-    let setup = setup("charts-defaults");
-    let (version, values) = your_defaults(&setup.host, &setup.preferences, CATALOG_ID);
-    assert_eq!(version, 1);
-    assert_eq!(values.get("symbol"), Some(&"SYM000".into()), "the default");
-    assert_eq!(values.get("minutes"), Some(&1_i64.into()));
-    let (version, values) = your_defaults(&setup.host, &setup.preferences, "no.such");
+fn your_defaults_are_only_what_the_user_set() {
+    let mut setup = setup("charts-defaults");
+    let unset = your_defaults(&setup.host, CATALOG_ID);
+    assert_eq!(unset.values, Settings::new(), "no schema defaults");
+    assert!(unset.variants.is_empty(), "no rules yet");
+    set_catalog_defaults(&mut setup.host);
+    let yours = your_defaults(&setup.host, CATALOG_ID);
+    assert_eq!(yours.version, 1, "the schema's version");
     assert_eq!(
-        (version, values),
-        (1, Settings::new()),
+        yours.values,
+        Settings::new().with("minutes", 5_i64),
+        "the user's value only"
+    );
+    assert_eq!(yours.variants.len(), 1, "and the rule");
+    let unknown = your_defaults(&setup.host, "no.such");
+    assert_eq!(
+        (unknown.version, unknown.values, unknown.variants.len()),
+        (1, Settings::new(), 0),
         "no plugin, no values"
     );
-    let (_, sample) = your_defaults(&setup.host, &setup.preferences, SAMPLE_SOURCE);
-    assert!(sample.get("interval").is_some(), "every plugin has its own");
+}
+
+#[test]
+fn an_entry_copies_your_defaults_and_their_rules_as_the_file_holds_them() {
+    let mut setup = setup("charts-defaults-copy");
+    set_catalog_defaults(&mut setup.host);
+    setup.open(&setup.picked(entry("SYM001"), None)).unwrap();
+    assert!(
+        setup.host.outdated_defaults_copies().is_empty(),
+        "the copy holds no schema defaults and keeps the rule: {:?}",
+        setup.host.outdated_defaults_copies()
+    );
 }
 
 #[test]
