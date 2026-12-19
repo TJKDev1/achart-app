@@ -1,4 +1,5 @@
-//! Opening the workspace the app starts with, and building the graph a new one needs.
+//! Opening the workspace the app starts with or switches to, and building the graph a new one
+//! needs.
 //!
 //! What the app fixes in the graph it opens goes in a repair (engine ADR 0045), outside the undo
 //! history, so the user's first undo takes back the latest step the workspace saved. [`open`]
@@ -12,14 +13,43 @@ use std::path::{Path, PathBuf};
 
 use achart_core::{ChartId, Graph, NodeId, Repaired, SavedEdit};
 use achart_desktop::{
-    Host, PLUGINS_FOLDER, Preferences, SavedWindow, WORKSPACE_FILE, WindowKey, WorkspaceError,
-    layout_edit_windows,
+    FileStorage, Host, Opened, PLUGINS_FOLDER, Preferences, SavedWindow, WORKSPACE_FILE, WindowKey,
+    WorkspaceError, layout_edit_windows,
 };
 use achart_host::SettingsCodec;
 use achart_view::{Beside, Chart, ChartLayout, Direction, PaneLayout, Place};
 
 use crate::bundled::SAMPLE_SOURCE;
-use crate::report;
+use crate::in_use::Access;
+use crate::recent::same_folder;
+use crate::{SEED, STORE_QUOTA, report};
+
+/// Where a workspace's folder is, which decides what the app may do with a `workspace.json`
+/// that doesn't open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Location {
+    /// In the data folder's `workspaces`, which holds nothing but workspaces: a damaged one's
+    /// whole folder is moved aside ([`set_aside`]).
+    Named,
+    /// Anywhere else, such as a folder `--workspace` gave. It may hold the user's own files, and
+    /// its `workspace.json` may be another tool's, so the app never moves, renames or deletes
+    /// anything there: a `workspace.json` that doesn't open is refused ([`refusal`]).
+    Elsewhere,
+}
+
+impl Location {
+    /// Where `folder` is, with `workspaces` the data folder's folder of named workspaces.
+    pub(crate) fn of(workspaces: &Path, folder: &Path) -> Self {
+        if folder
+            .parent()
+            .is_some_and(|parent| same_folder(parent, workspaces))
+        {
+            Self::Named
+        } else {
+            Self::Elsewhere
+        }
+    }
+}
 
 /// The workspace the app runs, once [`open`] has opened or started it.
 #[derive(Debug)]
@@ -29,7 +59,8 @@ pub(crate) struct Started {
     /// The windows `workspace.json` holds, each with its charts' viewports, panes, link groups
     /// and symbols. Empty for a new workspace.
     pub(crate) windows: Vec<SavedWindow>,
-    /// The `workspace.json` that didn't open, if there was one, and what [`open`] did with it.
+    /// The `workspace.json` that didn't open, if there was one, and what [`open`] or [`switch`]
+    /// did with it. A switch never leaves one alone: it fails instead.
     pub(crate) unopened: Option<Unopened>,
     /// Whether the graph is the one `workspace.json` holds, with nothing added since.
     pub(crate) as_saved: bool,
@@ -41,7 +72,7 @@ pub(crate) struct Started {
 /// A `workspace.json` that [`open`] couldn't open, and what it did with its folder.
 #[derive(Debug)]
 pub(crate) enum Unopened {
-    /// The file is damaged, so the folder was moved to `to` with the plugins' stores in it, and
+    /// The file is damaged, so its folder was moved to `to` with the plugins' stores in it, and
     /// a new workspace starts in its place.
     SetAside {
         /// Where the folder went.
@@ -53,12 +84,15 @@ pub(crate) enum Unopened {
     /// nothing this run: a save would replace the file with one holding only what this app
     /// reads, and the stores with the new workspace's (engine ADR 0055).
     LeftAlone(WorkspaceError),
+    /// Another run of the app has the workspace open, so the app doesn't open it, starts a new
+    /// workspace and saves nothing this run, as when it leaves one alone.
+    Held,
 }
 
 impl Started {
     /// Whether the app may save the workspace into its folder this run.
     pub(crate) fn saves(&self) -> bool {
-        !matches!(self.unopened, Some(Unopened::LeftAlone(_)))
+        !matches!(self.unopened, Some(Unopened::LeftAlone(_) | Unopened::Held))
     }
 }
 
@@ -70,8 +104,10 @@ impl Started {
 /// ADR 0055). With a `workspace.json` the app may not write in the folder until it opens, so
 /// it is `unsaved`. Opening the workspace switches the stores to its folder, and so does the save
 /// that `main` makes as soon as a new workspace replaces a damaged one, which copies them there.
-pub(crate) fn stores_before_open(folder: &Path, unsaved: &Path) -> PathBuf {
-    if folder.join(WORKSPACE_FILE).is_file() {
+/// A workspace another run has open ([`Access::Held`]) is never opened, so its stores are
+/// `unsaved` too.
+pub(crate) fn stores_before_open(folder: &Path, unsaved: &Path, access: Access) -> PathBuf {
+    if access == Access::Held || folder.join(WORKSPACE_FILE).is_file() {
         unsaved.to_path_buf()
     } else {
         folder.join(PLUGINS_FOLDER)
@@ -82,10 +118,12 @@ pub(crate) fn stores_before_open(folder: &Path, unsaved: &Path) -> PathBuf {
 /// and the windows to restore.
 ///
 /// A new workspace gets a sample source with the settings in `preferences`, and so does one
-/// that has none. If `workspace.json` doesn't open, a new workspace starts, and the folder is
-/// either moved aside whole, stores and all, if [`is_damaged`] says so (see [`set_aside`]), or
-/// left as it was. Either way a damaged or newer file doesn't stop every start, and no store of
-/// the old workspace is lost.
+/// that has none. If the `workspace.json` of a [`Location::Named`] workspace doesn't open, a new
+/// workspace starts, and the folder is either moved aside whole, stores and all, if
+/// [`is_damaged`] says so (see [`set_aside`]), or left as it was. Either way a damaged or newer
+/// file doesn't stop every start, and no store of the old workspace is lost. A workspace another
+/// run has open ([`Access::Held`]) isn't opened at all: a new workspace starts, which the app
+/// doesn't save ([`Unopened::Held`]).
 ///
 /// The host has to keep its stores where [`stores_before_open`] says, so that a folder left alone
 /// stays as it was while the new workspace runs, and stores in a folder without a
@@ -97,33 +135,141 @@ pub(crate) fn stores_before_open(folder: &Path, unsaved: &Path) -> PathBuf {
 ///
 /// # Errors
 ///
-/// If the folder of a damaged `workspace.json` can't be moved aside, or the sample source can't
-/// be added.
+/// If the `workspace.json` of a [`Location::Elsewhere`] folder doesn't open ([`refusal`]), the
+/// folder of a damaged one can't be moved aside, or the sample source can't be added.
 pub(crate) fn open(
     host: &mut Host,
     preferences: &Preferences,
     folder: &Path,
+    access: Access,
+    location: Location,
 ) -> Result<Started, Box<dyn Error>> {
-    let file = folder.join(WORKSPACE_FILE);
-    let mut windows = Vec::new();
+    let mut opened = None;
     let mut unopened = None;
-    let mut relaid = BTreeSet::new();
-    if file.is_file() {
+    if access == Access::Held {
+        unopened = Some(Unopened::Held);
+    } else if folder.join(WORKSPACE_FILE).is_file() {
         match host.open_workspace(folder) {
-            Ok(opened) => {
-                for unbuilt in &opened.unbuilt {
-                    report(&format!(
-                        "left out a node the plugins can't build: {unbuilt:?}"
-                    ));
-                }
-                windows = opened.windows;
-                relaid = show_unshown(host.graph(), &mut windows, &opened.unshown);
+            Ok(workspace) => opened = Some(workspace),
+            Err(error) if location == Location::Elsewhere => {
+                return Err(refusal(folder, &error).into());
             }
-            Err(error) if is_damaged(&error) => {
-                unopened = Some(set_aside_damaged(folder, error)?);
-            }
+            Err(error) if is_damaged(&error) => unopened = Some(set_aside_damaged(folder, error)?),
             Err(error) => unopened = Some(Unopened::LeftAlone(error)),
         }
+    }
+    repair(host, preferences, opened, unopened)
+}
+
+/// Opens the saved workspace in `folder` in place of the graph the host runs, as [`open`] does
+/// at the start, with a repair left open for [`end_repair`].
+///
+/// A damaged `workspace.json` is set aside as [`open`] sets it aside, and a new workspace starts
+/// in its place ([`write_empty`]). A file [`open`] would leave alone, such as one a newer app
+/// wrote, is left alone too, but the switch fails instead, so the app stays in the workspace it
+/// runs, which it can save, rather than run one it can't.
+///
+/// # Errors
+///
+/// If `folder` holds no `workspace.json`, it doesn't open and isn't damaged, it doesn't open and
+/// is [`Location::Elsewhere`], or it's damaged and can't be moved aside or replaced. The host then runs the graph it ran before, with its
+/// stores. Also if the sample source can't be added after the open, when the host already runs
+/// the other graph ([`Unswitched::graph_kept`]).
+pub(crate) fn switch(
+    host: &mut Host,
+    preferences: &Preferences,
+    folder: &Path,
+    location: Location,
+) -> Result<Started, Unswitched> {
+    let kept = |error: Box<dyn Error>| Unswitched {
+        message: error.to_string(),
+        graph_kept: true,
+    };
+    if !folder.join(WORKSPACE_FILE).is_file() {
+        return Err(kept(
+            format!("{} holds no workspace", folder.display()).into(),
+        ));
+    }
+    let (opened, unopened) = match host.open_workspace(folder) {
+        Ok(opened) => (opened, None),
+        Err(error) if location == Location::Elsewhere => {
+            return Err(kept(refusal(folder, &error).into()));
+        }
+        Err(error) if is_damaged(&error) => {
+            let unopened = set_aside_damaged(folder, error).map_err(kept)?;
+            write_empty(folder).map_err(kept)?;
+            let opened = host
+                .open_workspace(folder)
+                .map_err(|error| kept(error.into()))?;
+            (opened, Some(unopened))
+        }
+        Err(error) => {
+            return Err(kept(
+                format!(
+                    "couldn't open the workspace in {} ({error}); left it as it is",
+                    folder.display()
+                )
+                .into(),
+            ));
+        }
+    };
+    repair(host, preferences, Some(opened), unopened).map_err(|error| Unswitched {
+        message: error.to_string(),
+        graph_kept: false,
+    })
+}
+
+/// Why [`switch`] failed.
+#[derive(Debug)]
+pub(crate) struct Unswitched {
+    /// What went wrong, for the user.
+    pub(crate) message: String,
+    /// Whether the host still runs the graph it ran before, with its stores. If not, it runs
+    /// the other workspace's, which failed after it opened.
+    pub(crate) graph_kept: bool,
+}
+
+/// Writes a workspace with an empty graph and no windows in `folder`, which mustn't hold one,
+/// for [`switch`] to open as a new workspace.
+///
+/// The host can open a saved workspace in place of its graph but can't start an empty one, so a
+/// host of its own, with no plugins, saves it. Its stores are the folder's, which this leaves as
+/// they are.
+///
+/// # Errors
+///
+/// If the host can't be made or the workspace can't be written.
+pub(crate) fn write_empty(folder: &Path) -> Result<(), Box<dyn Error>> {
+    let stores = || FileStorage::new(folder.join(PLUGINS_FOLDER), STORE_QUOTA);
+    let mut empty = Host::new(SEED, stores(), stores())?;
+    empty.save_workspace(folder, &[])?;
+    Ok(())
+}
+
+/// Finishes opening the workspace: reports the nodes it left out, puts unshown charts in windows,
+/// starts the repair and adds the sample source if it's missing. `opened` is `None` for a new
+/// workspace, and `unopened` is the file that didn't open, if there was one.
+///
+/// # Errors
+///
+/// If the sample source can't be added.
+fn repair(
+    host: &mut Host,
+    preferences: &Preferences,
+    opened: Option<Opened>,
+    unopened: Option<Unopened>,
+) -> Result<Started, Box<dyn Error>> {
+    let was_saved = opened.is_some();
+    let mut windows = Vec::new();
+    let mut relaid = BTreeSet::new();
+    if let Some(opened) = opened {
+        for unbuilt in &opened.unbuilt {
+            report(&format!(
+                "left out a node the plugins can't build: {unbuilt:?}"
+            ));
+        }
+        windows = opened.windows;
+        relaid = show_unshown(host.graph(), &mut windows, &opened.unshown);
     }
     // Before any edit, which would close the graph to repairs. If the graph refuses one, its
     // fixes go in the history instead, where an undo can take them back, but the app starts.
@@ -133,7 +279,7 @@ pub(crate) fn open(
         ));
     }
     let saved_source = sample_node(host);
-    let as_saved = file.is_file() && saved_source.is_some() && relaid.is_empty();
+    let as_saved = was_saved && saved_source.is_some() && relaid.is_empty();
     let source = match saved_source {
         Some(node) => node,
         None => add_sample(host, preferences)?,
@@ -213,16 +359,23 @@ pub(crate) fn is_damaged(error: &WorkspaceError) -> bool {
 pub(crate) fn set_aside(path: &Path) -> io::Result<PathBuf> {
     let mut name = path.as_os_str().to_owned();
     name.push(".damaged");
-    let mut to = PathBuf::from(&name);
+    let to = free_path(Path::new(&name));
+    fs::rename(path, &to)?;
+    Ok(to)
+}
+
+/// `path` if nothing is there, or else the first of `<path>.1`, `<path>.2` and so on that is
+/// free, so an older damaged workspace is never overwritten.
+fn free_path(path: &Path) -> PathBuf {
+    let mut to = path.to_path_buf();
     let mut number = 0_u32;
-    while to.exists() {
+    while fs::symlink_metadata(&to).is_ok() {
         number += 1;
-        let mut numbered = name.clone();
+        let mut numbered = path.as_os_str().to_owned();
         numbered.push(format!(".{number}"));
         to = PathBuf::from(numbered);
     }
-    fs::rename(path, &to)?;
-    Ok(to)
+    to
 }
 
 /// The first node of the sample source in the host's graph.
@@ -300,8 +453,44 @@ pub(crate) fn show_unshown(
     relaid
 }
 
-/// Moves the `folder` of a damaged `workspace.json` aside after `error`.
-fn set_aside_damaged(folder: &Path, error: WorkspaceError) -> Result<Unopened, Box<dyn Error>> {
+/// Whether the `workspace.json` in `folder`, if it has one, opens. Opens it on a host of its own
+/// with no plugins, which reads the file and changes nothing.
+///
+/// # Errors
+///
+/// Why it doesn't open, as [`Host::open_workspace`] says.
+pub(crate) fn probe(folder: &Path) -> Result<(), WorkspaceError> {
+    if !folder.join(WORKSPACE_FILE).exists() {
+        return Ok(());
+    }
+    let stores = || FileStorage::new(folder.join(PLUGINS_FOLDER), STORE_QUOTA);
+    let mut probe = Host::new(SEED, stores(), stores()).map_err(|error| WorkspaceError::Io {
+        path: folder.to_path_buf(),
+        error: io::Error::other(error.to_string()),
+    })?;
+    probe.open_workspace(folder).map(drop)
+}
+
+/// Why the app refuses the [`Location::Elsewhere`] workspace in `folder`, whose `workspace.json`
+/// didn't open with `error`: the file may be another tool's, so the folder is left as it is.
+pub(crate) fn refusal(folder: &Path, error: &WorkspaceError) -> String {
+    format!(
+        "couldn't open the workspace in {} ({error}); it may be another program's file, so \
+         AChart leaves the folder as it is",
+        folder.display()
+    )
+}
+
+/// Moves the folder of the damaged named workspace in `folder` aside after `error`, whole
+/// ([`set_aside`]).
+///
+/// # Errors
+///
+/// If it can't be moved, in words for the user.
+pub(crate) fn set_aside_damaged(
+    folder: &Path,
+    error: WorkspaceError,
+) -> Result<Unopened, Box<dyn Error>> {
     match set_aside(folder) {
         Ok(to) => Ok(Unopened::SetAside { to, error }),
         Err(rename) => Err(format!(

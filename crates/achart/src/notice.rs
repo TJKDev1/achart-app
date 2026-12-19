@@ -115,6 +115,12 @@ impl Notices {
         self.changed = true;
     }
 
+    /// Takes down the standing notice, such as when the app starts saving.
+    pub(crate) fn take_down_standing(&mut self) {
+        self.standing = None;
+        self.changed = true;
+    }
+
     /// Takes down each notice whose series bound again or went, as `graph` and `series` say,
     /// starts the clock of each new passing notice at `now`, and takes down each that showed for
     /// [`NOTICE_FOR`].

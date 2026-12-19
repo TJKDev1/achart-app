@@ -185,7 +185,7 @@ fn lock_checked(path: &Path, is_at: impl Fn(&File, &Path) -> io::Result<bool>) -
 
 /// Locks the lock file at `path`, making it if it's missing, if nobody holds it. `None` if
 /// another run holds it, or replaced it before the lock.
-fn lock_if_free(path: &Path) -> io::Result<Option<File>> {
+pub(crate) fn lock_if_free(path: &Path) -> io::Result<Option<File>> {
     let lock = open_lock(path)?;
     match lock.try_lock() {
         Ok(()) => Ok(still_at(&lock, path)?.then_some(lock)),

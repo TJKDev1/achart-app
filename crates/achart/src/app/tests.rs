@@ -29,9 +29,16 @@ use crate::{bundled, charts, workspace};
 use achart_desktop::ManagerRequest;
 use achart_host::settings_schema::ToSchema;
 
-/// The app on a new workspace in `folder`, as `main` starts it, with its host.
-fn app(folder: &Path) -> (AChart, Host) {
+/// The app on a new workspace in `folder`, as `main` starts it, with its host. Its data folder
+/// is `data` inside `folder`.
+pub(crate) fn app(folder: &Path) -> (AChart, Host) {
     AChart::new_for_test(folder)
+}
+
+/// The app on the workspace in `folder`, opened or started as `main` does it, with its host,
+/// and `data` as its data folder.
+pub(crate) fn started_app(folder: &Path, data: &Path) -> (AChart, Host) {
+    AChart::started_for_test(folder, data)
 }
 
 /// The node of the sample source.
@@ -347,11 +354,6 @@ fn delivering_after_input_doesnt_count_as_a_successful_step() {
 #[test]
 fn every_app_chord_holds_the_primary_modifier_alone() {
     let commands = super::commands();
-    assert_eq!(
-        commands.keybindings.len(),
-        commands.commands.len(),
-        "all bound"
-    );
     for binding in &commands.keybindings {
         let chord = &binding.chord;
         assert!(chord.primary, "{}", binding.command);
@@ -710,7 +712,7 @@ fn every_source_wakes_at_each_step_the_one_an_entry_added_too() {
 
 /// A key going down with the primary modifier held, and Shift if `shift`, as a US layout
 /// reports it.
-fn primary_key(character: &str, shift: bool) -> Input {
+pub(crate) fn primary_key(character: &str, shift: bool) -> Input {
     let key = if shift {
         character.to_uppercase()
     } else {
@@ -725,7 +727,7 @@ fn primary_key(character: &str, shift: bool) -> Input {
 }
 
 /// Presses `input` in `window`, and returns whether the windows draw again.
-fn press(app: &mut AChart, host: &mut Host, window: WindowKey, input: &Input) -> bool {
+pub(crate) fn press(app: &mut AChart, host: &mut Host, window: WindowKey, input: &Input) -> bool {
     app.input(host, window, input, LogicalSize::new(800, 600))
         .unwrap()
 }
@@ -823,7 +825,14 @@ fn an_undo_that_would_close_the_last_window_is_walked_back() {
     let folder = empty_folder("undo-last-window");
     let mut host = host_with_sample(&folder);
     let preferences = Preferences::empty(folder.join("preferences.toml"));
-    let started = workspace::open(&mut host, &preferences, &folder).unwrap();
+    let started = workspace::open(
+        &mut host,
+        &preferences,
+        &folder,
+        crate::in_use::Access::Free,
+        workspace::Location::Named,
+    )
+    .unwrap();
     workspace::end_repair(&mut host, &started.relaid);
     // A first window opened in the history, as an app before the repair opened one.
     let mut windows = Windows::new(host.bus());
@@ -1087,7 +1096,14 @@ fn a_walked_back_last_window_keeps_its_notice() {
     let folder = empty_folder("undo-last-notice");
     let mut host = host_with_sample(&folder);
     let preferences = Preferences::empty(folder.join("preferences.toml"));
-    let started = workspace::open(&mut host, &preferences, &folder).unwrap();
+    let started = workspace::open(
+        &mut host,
+        &preferences,
+        &folder,
+        crate::in_use::Access::Free,
+        workspace::Location::Named,
+    )
+    .unwrap();
     workspace::end_repair(&mut host, &started.relaid);
     let mut windows = Windows::new(host.bus());
     let bars = bars();
@@ -1723,7 +1739,14 @@ fn reopening_a_workspace_restores_shell_default_layout_state() {
         .load_plugin(&crate::test_support::shell_wasm(), &[])
         .unwrap();
     let preferences = Preferences::empty(folder.join("preferences.toml"));
-    let started = workspace::open(&mut reopened_host, &preferences, &folder).unwrap();
+    let started = workspace::open(
+        &mut reopened_host,
+        &preferences,
+        &folder,
+        crate::in_use::Access::Free,
+        workspace::Location::Named,
+    )
+    .unwrap();
     let (mut windows, _) = crate::open_windows(&mut reopened_host, &started, &bars()).unwrap();
     let theme = Theme::new(Mode::Dark);
     let keymap = Keymap::new(

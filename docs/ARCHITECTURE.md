@@ -59,7 +59,10 @@ copy engine code or reach into its private modules.
    for the source catalogs in the data folder (engine ADR 0067), each plugin limited to 1 MiB
    in each.
 3. Load the bundled plugins (§5), then the plugins the user installed (§6).
-4. Open the workspace, or start a new one (§7).
+4. Open the workspace, or start a new one (§7): the folder `achart --workspace <folder>` names,
+   or else where the user was, the newest recent workspace that is still there and no other run
+   has open, or else `workspaces/default` in the data folder, or a `default N` if other runs
+   hold it (§15).
 5. Open the windows the workspace saved, or one window with a new chart if it saved none. Each
    chart draws candles of the source an entry opened on it (§12), or of the sample source
    (§11). What steps 4 and 5 add goes in one repair, outside the undo history (§7).
@@ -109,18 +112,19 @@ Inside it:
 <data folder>
 ├── preferences.toml          the app's settings and each plugin's
 ├── trust-mark.toml           the user's trust mark, outside every plugin and workspace (§6)
+├── recent-workspaces         the workspaces the app ran lately (§15)
 ├── catalogs/<id>/            what each source's catalog stored, outside every workspace
+├── locks/<hash>.lock         a lock on each workspace a run has open (§15)
 ├── plugins
 │   └── <id>
 │       ├── plugin.wasm       a plugin the user installed (§6)
 │       └── grants            what the user approved for it
 └── workspaces
-    └── default
+    └── <name>                a named workspace; the first is `default` (§15)
         ├── workspace.json    the graph and the windows, with each chart's layout
+        ├── theme.toml        the workspace's changes to the theme, if it has any
         └── plugins/<id>/     what each plugin stored
 ```
-
-There is one workspace, `default`, until the app can open others (#20).
 
 ## 5. Bundled plugins
 
@@ -228,17 +232,24 @@ missing or unreadable on startup, setup opens again, replacing the file when con
   settings from `preferences.toml`, and opens one window with a chart of every bar, whose
   symbol is `SAMPLE`.
 - **A damaged workspace.** If `workspace.json` isn't text, isn't valid workspace JSON, or its graph
-  doesn't load, the app renames the workspace's folder to `default.damaged`, or `.damaged.1`,
-  `.damaged.2` and so on, so an older damaged one is never overwritten. The plugins' stores go with
-  it, so a save of the new workspace can't replace or drop them, and renaming the folder back
-  restores the old workspace whole. Then it starts a new workspace, reports where the folder went,
-  and shows a passing notice. If the rename fails too, the app stops rather than overwrite a file it
-  couldn't read.
+  doesn't load, what happens depends on where it is:
+  - A named workspace, in the data folder's `workspaces`, holds nothing else, so its whole folder
+    is renamed to `<name>.damaged`, such as `default.damaged`, or `.damaged.1`, `.damaged.2` and
+    so on, never over an older one. Renaming it back restores the old workspace whole. Then the
+    app starts a new workspace there, reports where the old one went, and shows a passing
+    notice. If the rename fails, the app stops rather than overwrite a file it couldn't read.
+  - Outside the data folder the app never moves or deletes anything; a `workspace.json` it can't
+    open there is refused. The folder may be the user's own, and its `workspace.json` another
+    program's file. The refusal is said in the terminal, for now (#77), and the folder stays as
+    it was, whatever the reason the file didn't open: damaged, newer or another program's.
 - **A workspace the app leaves alone.** A file of a format version newer than this engine reads may
   come from a newer app, and saving over it would lose what the newer app keeps. The app leaves
   the folder as it is, starts a new workspace that it never saves, and shows a notice in every
   window that shows no other, until it quits. Its report names the folder and says to move or
   delete it to start a new workspace. A file the app isn't allowed to read is left alone too.
+- **A workspace another run has open.** A run never opens a workspace another run holds
+  (§15). If `--workspace` names one, the run starts a new workspace it never saves, as for a
+  workspace it leaves alone, and every window says so.
 
 **Where the stores are before the open** (`workspace::stores_before_open`). With no
 `workspace.json`, the host keeps the plugins' stores in the folder's `plugins` from the start,
@@ -569,7 +580,164 @@ carry no names yet, so the toast says only "Undone" until they do.
 Two of SETTINGS.md §10's toast rules wait: it pauses while focused, but the app has no keyboard
 focus outside the picker yet, and its button has no pressed state, since a press acts at once.
 
-## 15. Settings screen
+## 15. Workspaces
+
+A workspace is always saved: the app autosaves it and saves it on close (§8), and each command
+here saves the workspace it leaves before it does anything else, so nothing asks about unsaved
+changes (SETTINGS.md §1). If that save fails, switching and New stop and the app stays where it
+is; Duplicate goes on (below).
+
+**Where a run starts.** Without `--workspace`, a run starts where the user was: in the newest
+workspace of the recent list that is still there, that no other run has open and that no newer
+app wrote, which the run would hold while saving nothing. With none, it starts in `default`, or
+in `default 2`, `default 3` and so on if other runs have those open, so a second run always gets
+a workspace of its own and never a start screen. A run given a workspace another run has open,
+by `--workspace`, starts anyway rather than show nothing: it runs a new workspace that it never
+saves, with a notice in every window (§7).
+
+The run checks each candidate before it takes it. A named one whose `workspace.json` doesn't load
+is set aside then (§7); if that rename fails, the run says so and tries the next candidate. A
+recent entry outside the data folder whose `workspace.json` doesn't open is refused and skipped,
+and stays as it was. Only a workspace given by `--workspace` stops the run when it can't be set
+aside or is refused.
+
+**A fallback run.** A `default N` that a run makes because other runs hold `default` and each one
+before it is a fallback (`Pick::Fallback`). Its saver is tentative (`Saver::tentative`): it writes
+nothing, and the workspace stays out of the recent list, until the user changes the graph or the
+windows past the start's repair. When the run ends with it never saved, the app takes its lock and
+deletes the folder, which then holds nothing (`remove_untouched`), so the next start goes back to
+`default` and a look at a second window leaves no `default 2` behind. A change counts if the saved
+graph, windows or shell state differ from those the run started with, as the shell left them once
+started. Where the windows are and how large doesn't count, since the system places each window as
+it opens. A plugin that writes its store in a fallback run leaves the folder holding files, so it
+isn't deleted; it holds no `workspace.json`, though, so when it is the lowest free `default N` the
+next fallback run starts in it again, rather than leave it behind and make another.
+
+Named workspaces live in `workspaces/<name>` in the data folder. Most users have one, `default`,
+and never see the word. A name:
+
+- can hold any character but a control, Windows' `<>:"/\|?*` and the characters that override
+  or isolate the direction of text, which could make one name look like another; the joiners
+  Persian and the Indic scripts need are let in;
+- can't start or end with a space or a dot, so it makes a folder on every system;
+- can't be one of Windows' device names, whatever follows a dot: `CON`, `PRN`, `AUX`, `NUL`,
+  `CONIN$`, `CONOUT$`, `CLOCK$`, and `COM` or `LPT` with a digit, `0` and `¹²³` among them;
+- can't end in `.damaged` or `.damaged.<number>`, which would look like a set-aside folder (§7);
+- is at most 120 bytes of UTF-8, which leaves room for that suffix inside every system's limit.
+
+`workspaces::NameError` says what is wrong with a name, at length for the terminal and in a
+short label for the UI, such as "Name taken".
+
+**Names that differ only in case clash.** A new name clashes with a folder of the same name in
+any case, compared character by character with Unicode's lowercase and the Greek final sigma
+as a sigma, on every system: Windows and macOS would refuse the second folder anyway, and Linux
+would make two that look alike and collide once the data folder moves.
+
+**One spelling for each name.** The standard library can't normalise Unicode, so a new name
+refuses the characters that the composed form (NFC) joins, reorders or replaces: combining
+accents and their supplements, Hangul jamo, the kana voicing marks, Arabic and Hebrew vowel
+marks, the Devanagari nukta right after न, र or ळ (where it fuses into one letter), and NFC's
+composition exclusions and singletons, such as U+0958 to U+095F and the Ohm sign. A nukta after
+any other letter stays, so Hindi names such as बाज़ार, typed as ज and a nukta, are let in. What
+that guarantees: a new name in Latin, Greek, Cyrillic, Hangul,
+kana, Arabic, Hebrew or Devanagari that a keyboard typed is in NFC, so two such names that look
+alike are spelled alike. Marks of other scripts get no such check.
+
+How the user names, lists and picks workspaces waits on the mocks of #20: the name in the title
+bar, shown only once there are two or more workspaces, Home, History and the command palette.
+Until then the app has the commands, unbound and rebindable in `preferences.toml`, and the data
+they need, with no UI of its own. `workspaces::named` lists the folders as the file system
+spells them, decomposed ones from macOS's older file system included, in alphabetical order
+whatever the case, and `Recent::entries` the recent list; Home and the palette will use both.
+
+| Command | Does |
+|---|---|
+| `duplicate-workspace` | Copies to `<name> copy` (or `workspace copy`) and switches to it |
+| `new-workspace` | Starts a new workspace, `workspace`, and switches to it |
+| `previous-workspace` | Switches to the newest recent workspace that no other run has open |
+
+With no way to type a name yet, the commands pick a free one: `<name> copy`, or `workspace copy`
+when the workspace's own name can't take the word, and `workspace`, then `<name> copy 2`,
+`workspace 2` and so on. `AChart::duplicate` and `AChart::new_workspace` take the name the
+palette will ask for.
+
+None has a default chord. Most users have one workspace, and a chord that swaps every window for
+another workspace's, with no name on screen to say which, would confuse more than it saves. The
+palette will reach them once it exists.
+
+**One run per workspace.** A run holds a lock on the workspace it has open, `locks/<hash>.lock`
+in the data folder, where `<hash>` is the FNV-1a hash of the folder's resolved path
+(`in_use.rs`). The lock lives outside the workspace so a workspace a newer app wrote gets no
+file it doesn't know. A run never opens a workspace another holds: the start picks another or
+saves nothing (above), and switching to one is refused, so two runs never save over each other.
+The lock goes with the run, even one that crashes. Lock files are never deleted. Where the file
+system can't lock, the run reports it and goes on without one.
+
+**Duplicate.** `Host::save_workspace` writes the graph, the windows and the undo history to the
+new folder and copies each plugin's store there, and the host keeps its stores there from then on
+(engine ADR 0055, option 1). The app copies the workspace's `theme.toml` too. The windows stay as
+they are, now saved to the copy. If the save of the workspace it leaves fails, the copy is made
+anyway, since it may be the only way to keep the work, and the old folder keeps its last save.
+If the copy fails before its `workspace.json` is in place, its folder goes and the app stays;
+after that the host already keeps its stores there, so the folder stays. A run that saves
+nothing (§7) copies the new workspace it is running and saves the copy; the folder it left alone
+stays as it is.
+
+**Switching** (`AChart::open_folder`) opens the other workspace with `workspace::switch`, which
+follows §7's rules. Its windows, theme file, undo history and saver replace this one's, and the
+picker and Settings close. A named workspace whose `workspace.json` is damaged is set aside and
+a new one starts in its place; one elsewhere that doesn't open is refused, and the app stays in
+the workspace it runs. A file the app would leave alone, such as one a newer app wrote,
+is left alone, and the app stays in the workspace it runs: unlike at the start, it has one it
+can save. A folder that holds no workspace is refused and the recent list forgets it. If the
+other workspace's windows don't open after its graph did, the app opens the one it left again
+from the save it just made (`AChart::reopen_left`). If that fails too, or the run saved nothing
+to open again, every window closes and the app quits without saving, since the windows show a
+graph the host no longer runs; the work was saved before the switch. A run that saved nothing,
+since it left its workspace alone or another run had it, drops the new workspace it ran when it
+switches, and the next workspace's first window says so.
+
+**New workspace.** The host can open a saved workspace in place of its graph but can't start an
+empty one, so `workspace::write_empty` saves an empty graph from a host of its own, with no
+plugins, into the new folder, and the app switches to it. The switch's repair adds the sample
+source and the first window, as at the first start, so there is nothing to undo. If the switch
+fails and the app goes back, the new folder goes, its lock held until it's gone: the host runs
+the graph it left again, with its stores. If the app closes instead, the host's stores may be in
+the new folder, so it keeps its empty workspace rather than become a folder without one. A new
+folder another run locked first, which only a run making the same workspace at the same moment
+can, is deleted only if it's still empty.
+
+**Previous** switches to the newest recent workspace other than the one this run started in or
+switched to, skipping those another run has open. A run that left its workspace alone skips
+that folder, which it never saved.
+
+**Open from a folder** waits for a folder dialog in the engine (engine #478). Until then,
+`achart --workspace <folder>` starts the app in any folder, and starts a new workspace there if it
+holds none. A path to something that isn't a folder is refused, and so is a folder that holds
+other files but no `workspace.json`, so a new workspace never mixes with the user's files; a
+workspace's `theme.toml`, unfinished `*.partial` writes and the files systems leave in any folder,
+such as `.DS_Store`, don't count. Nor does `plugins`, but only when it holds nothing but folders
+named by plugin ids, each with only a `store` or `store.partial` in it. For now the refusal is
+said in the terminal; the app's dialogs are #77. A missing folder whose parent is there becomes a
+new workspace; if the parent is missing too, the path is more likely a typo, and the app stops
+with an error.
+
+**The recent list.** `recent::Recent` keeps up to 10 folders, newest first, each once: two paths
+count as one folder if their components match or, where both exist, they resolve to the same one.
+A workspace goes first when the app starts in it, switches to it or duplicates into it; a run
+that saves nothing adds nothing, and a fallback run adds its workspace at its first save. The
+list is state rather than a setting, so it is a file of its own, `recent-workspaces`, in UTF-8:
+`version = 1`, then one absolute path a line. Each change holds a lock on
+`recent-workspaces.lock` while it reads the file again, applies itself to what is there and
+writes it to `recent-workspaces.<process id>.new`, renamed into place, so two runs keep each
+other's entries. Where the file system can't lock, two changes at the same moment can lose one.
+A file of a newer version is left as it is, and the run keeps its list in memory. A line that
+isn't an absolute path is left out when it's read, and a file without a version that can't be
+read is reported and replaced at the next change. A folder whose `workspace.json` is gone stays
+listed as missing, which `previous-workspace` skips; switching to it fails and the list forgets
+it.
+
+## 16. Settings screen
 
 `settings_ui` draws AChart's settings screen over a window on top of the engine's
 `SettingsScreen` forms and `achart-ui` (SETTINGS.md, #16). The host-reserved `primary+,` chord
@@ -600,7 +768,7 @@ Some SETTINGS.md items wait on later PRs and engine issues: opening Settings as 
 its own window, presets and share-file import/export, and pixel-level Inspect. App settings still
 undo outside the history (SETTINGS.md §12).
 
-## 16. Checks
+## 17. Checks
 
 CI runs on every pull request: clippy, tests, the bundled theme check (`scripts/check-themes.sh`)
 and docs on Linux, Windows and macOS; formatting, `cargo deny`, `cargo shear`, the plugin build

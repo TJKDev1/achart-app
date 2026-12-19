@@ -9,11 +9,16 @@
 //! pans with a drag and zooms with the wheel. The workspace keeps the windows with each chart's
 //! range and series, and closing the last window saves it.
 //!
-//! The data folder holds `preferences.toml`, the user's settings for the app and each plugin,
-//! `trust-mark.toml`, the user's trust mark shown on every host trust screen ([`trust_mark`]),
-//! `workspaces/default`, the one workspace until the app can open others (#20), `plugins`, the
-//! plugins the user installed ([`installed`]), and `unsaved`, the plugins' stores of runs whose
-//! workspace hasn't opened or saved yet ([`unsaved`](mod@unsaved)).
+//! The data folder holds:
+//!
+//! - `preferences.toml`, the user's settings for the app and each plugin;
+//! - `trust-mark.toml`, the user's trust mark shown on every host trust screen ([`trust_mark`]);
+//! - `workspaces`, the named workspaces ([`workspaces`](mod@workspaces)), of which the app opens
+//!   the one it ran last unless `achart --workspace <folder>` names another folder;
+//! - `recent-workspaces`, the workspaces it ran lately ([`recent`]);
+//! - `plugins`, the plugins the user installed ([`installed`]);
+//! - `unsaved`, the plugins' stores of runs whose workspace hasn't opened or saved yet
+//!   ([`unsaved`](mod@unsaved)).
 //!
 //! On first start (when `trust-mark.toml` doesn't exist yet), the app asks the user to pick and
 //! confirm their trust mark before normal interaction or any `--install` prompt.
@@ -25,36 +30,43 @@
 use std::env;
 use std::error::Error;
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::fs;
+use std::io;
+use std::path::{self, Path, PathBuf};
 use std::process;
 use std::time::Duration;
 
 use achart_chart::{ChartView, DRAW_BUDGET_NANOS};
 use achart_desktop::{
-    Appearance, BundledThemes, DesktopError, FileStorage, Host, Keymap, PluginFolder, Preferences,
-    ThemeFiles, ThemeProblem, WindowIcon, WindowOptions, Windows, appearance_fields,
-    monotonic_clock, run_windows,
+    Appearance, BundledThemes, DesktopError, FileStorage, Host, Keymap, PLUGINS_FOLDER,
+    PluginFolder, Preferences, THEME_FILE, ThemeFiles, ThemeProblem, WORKSPACE_FILE, WindowIcon,
+    WindowOptions, Windows, appearance_fields, monotonic_clock, run_windows,
 };
 use achart_draw::theme::{Mode, Theme};
+use achart_host::manifest::valid_id;
 use achart_host::settings_schema::{StaticField, StaticGroup, StaticSettingsSchema, ToSchema};
 
 use crate::app::{AChart, Failures, Saver, TITLE, build_theme};
 use crate::bundled::{Bundled, CANDLES, DEFAULT_THEME};
 use crate::charts::Bars;
 use crate::data_folder::{System, data_folder};
+use crate::in_use::{Access, InUse, Unclaimed};
 use crate::notice::Notices;
+use crate::recent::{RECENT_FILE, Recent};
 use crate::toast::Toasts;
 use crate::trust::Trust;
 use crate::unsaved::Unsaved;
-use crate::workspace::{Started, Unopened};
+use crate::workspace::{Location, Started, Unopened};
 
 mod app;
 mod bundled;
 mod charts;
 mod data_folder;
+mod in_use;
 mod installed;
 mod notice;
 mod picker;
+mod recent;
 mod settings_ui;
 mod shell;
 #[cfg(test)]
@@ -66,6 +78,7 @@ mod trust;
 mod trust_mark;
 mod unsaved;
 mod workspace;
+mod workspaces;
 
 /// The graph's random numbers, which the sample source draws its prices from. Any seed works.
 const SEED: u64 = 7;
@@ -87,37 +100,35 @@ pub(crate) const SETTINGS: StaticSettingsSchema =
 const SYSTEM_MODE_AT_START: Mode = Mode::Dark;
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let install = install_arg(env::args_os().skip(1))?;
+    let Args { install, workspace } = args(env::args_os().skip(1))?;
     let data = data_folder(System::current(), |name| env::var_os(name))
         .ok_or("can't find the data folder: the variable that names it is unset")?;
-    let folder = data.join("workspaces").join("default");
+    let mut recent = open_recent(data.join(RECENT_FILE));
+    let claimed = claim_workspace(&data, workspace, &recent)?;
+    let (mut opening, in_use) = claimed.opening(&data.join(workspaces::FOLDER));
     let preferences = open_preferences(&data.join("preferences.toml"));
-    let (stores, unsaved) = stores_before_open(&data, &folder);
+    let (stores, unsaved) = stores_before_open(&data, &opening.folder, opening.access);
     let mut host = new_host(&data, &stores)?;
     let table = bundled::table();
     let installs = installed::folder_in(&data);
     let exe = env::current_exe()?;
-    let loaded = load_plugins(&mut host, &bundled::folder_beside(&exe), &installs, &table)?;
-    let candles = loaded
-        .series_schema(CANDLES)
-        .ok_or_else(|| format!("{CANDLES} has no settings schema"))?;
-    let bars = Bars::new(candles, &preferences)?;
-    // The host reports a series whose Draw takes over 2 ms in 60 frames running.
-    host.series_mut()
-        .set_clock(monotonic_clock(), DRAW_BUDGET_NANOS);
-    let (started, mut windows, as_saved) = start(&mut host, &preferences, &folder, &bars)?;
+    let bars = load_bars(&mut host, &exe, &installs, &table, &preferences)?;
+    let (started, mut windows, as_saved) = start(&mut host, &preferences, &mut opening, &bars)?;
     windows.set_reserved_chords(shell::reserved_chords());
     let opened_theme = open_theme(
         &preferences,
         &bundled::themes_beside(&exe),
-        theme_folder(&started, &folder),
+        theme_folder(&started, &opening.folder),
         &mut windows,
     );
+    let notices = start_notices(&started, &windows);
+    let saver = saver_for(started, as_saved, &opening, &mut host, &windows);
+    add_recent(&mut recent, saver.as_ref());
     let trust = open_trust(&mut host, &data, installs, table, install.as_deref());
     let mut app = AChart {
         bars,
-        notices: start_notices(&started, &windows),
-        saver: saver_for(started, as_saved, folder, &mut host, &windows),
+        notices,
+        saver,
         windows,
         appearance: opened_theme.appearance,
         theme_files: opened_theme.theme_files,
@@ -133,20 +144,86 @@ fn main() -> Result<(), Box<dyn Error>> {
         settings: None,
         pref_undo: None,
         toasts: Toasts::default(),
+        recent,
+        folder: opening.folder.clone(),
+        in_use,
+        data: data.clone(),
     };
-    app.rebuild_keymap(&mut host);
-    shell::start(&mut host, &app.preferences, &app.theme, &app.keymap);
-    let options = WindowOptions {
-        title: TITLE.into(),
-        step_every: STEP_EVERY,
-        theme: app.theme.clone(),
-        icon: Some(window_icon()?),
-    };
+    app.start_shell(&mut host);
+    let options = window_options(app.theme.clone())?;
     let ran = run_windows(host, app, options);
+    clean_up(unsaved, &opening, &data);
+    Ok(ran?)
+}
+
+/// What a run leaves once its windows have closed: deletes its `unsaved` stores, and the
+/// folder of a [`Pick::Fallback`] run that saved nothing ([`remove_untouched`]), with the lock
+/// files in the data folder `data`.
+fn clean_up(unsaved: Option<Unsaved>, opening: &Opening, data: &Path) {
     if let Some(unsaved) = unsaved {
         release_unsaved(unsaved);
     }
-    Ok(ran?)
+    if opening.pick == Pick::Fallback
+        && let Err(error) = remove_untouched(data, &opening.folder)
+    {
+        report(&format!(
+            "couldn't delete {}: {error}",
+            opening.folder.display()
+        ));
+    }
+}
+
+/// Deletes `folder`, a `default N` this run made when other runs held `default`
+/// ([`Pick::Fallback`]), if the run never saved it: it holds nothing then, and the next start
+/// goes back to `default`. Takes the folder's lock first, so a run that has it open since keeps
+/// it. A folder that holds anything, such as a theme file, stays, and so does one that's gone
+/// already; neither is an error.
+///
+/// # Errors
+///
+/// If the folder couldn't be deleted for another reason.
+fn remove_untouched(data: &Path, folder: &Path) -> io::Result<()> {
+    let Ok(_lock) = InUse::take(data, folder) else {
+        return Ok(());
+    };
+    if folder.join(WORKSPACE_FILE).exists() {
+        return Ok(());
+    }
+    match fs::remove_dir(folder) {
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty
+            ) =>
+        {
+            Ok(())
+        }
+        done => done,
+    }
+}
+
+/// Loads the plugins beside `exe` and in `installs` into `host` ([`load_plugins`]), starts its
+/// clock for the draw budget, and returns the candles' bars with the settings in `preferences`.
+///
+/// # Errors
+///
+/// If a plugin the app needs didn't load, or the candles have no settings schema.
+fn load_bars(
+    host: &mut Host,
+    exe: &Path,
+    installs: &PluginFolder,
+    table: &[Bundled],
+    preferences: &Preferences,
+) -> Result<Bars, Box<dyn Error>> {
+    let loaded = load_plugins(host, &bundled::folder_beside(exe), installs, table)?;
+    let candles = loaded
+        .series_schema(CANDLES)
+        .ok_or_else(|| format!("{CANDLES} has no settings schema"))?;
+    let bars = Bars::new(candles, preferences)?;
+    // The host reports a series whose Draw takes over 2 ms in 60 frames running.
+    host.series_mut()
+        .set_clock(monotonic_clock(), DRAW_BUDGET_NANOS);
+    Ok(bars)
 }
 
 /// Loads the saved trust mark into `host` and creates the trust state, opening first-start setup
@@ -177,22 +254,38 @@ fn open_trust(
     trust
 }
 
-/// The saver of the workspace `started` in `folder`, `None` if the app saves nothing this run.
+/// The options the app's windows open with, drawn with `theme` until it changes.
+///
+/// # Errors
+///
+/// If the window icon can't be made.
+fn window_options(theme: Theme) -> Result<WindowOptions, DesktopError> {
+    Ok(WindowOptions {
+        title: TITLE.into(),
+        step_every: STEP_EVERY,
+        theme,
+        icon: Some(window_icon()?),
+    })
+}
+
+/// The saver of the workspace `started` in `opening`'s folder, `None` if the app saves nothing this run.
 /// `as_saved` says whether the host's graph and `started`'s windows are still what the folder
 /// holds, so nothing needs saving until they change.
 ///
 /// A new workspace in place of a damaged one is saved at once with `windows`, which switches the
 /// stores to its folder: until then they are in the unsaved stores, which a crash would lose. If
-/// that save fails, it's reported and the first autosave tries again.
+/// that save fails, it's reported and the first autosave tries again. A new workspace of a
+/// [`Pick::Fallback`] run is saved only once the user changes it ([`Saver::tentative`]).
 fn saver_for(
     started: Started,
     as_saved: bool,
-    folder: PathBuf,
+    opening: &Opening,
     host: &mut Host,
     windows: &Windows,
 ) -> Option<Saver> {
+    let folder = opening.folder.clone();
     match started.unopened {
-        Some(Unopened::LeftAlone(_)) => None,
+        Some(Unopened::LeftAlone(_) | Unopened::Held) => None,
         Some(Unopened::SetAside { .. }) => {
             let mut saver = Saver::unsaved(folder);
             if let Err(error) = saver.save(host, windows) {
@@ -204,6 +297,7 @@ fn saver_for(
             Some(saver)
         }
         None if as_saved => Some(Saver::new(folder, host, started.windows)),
+        None if opening.pick == Pick::Fallback => Some(Saver::tentative(folder, host, windows)),
         None => Some(Saver::unsaved(folder)),
     }
 }
@@ -211,10 +305,10 @@ fn saver_for(
 /// Where the host keeps the plugins' stores until the workspace in `folder` opens
 /// ([`workspace::stores_before_open`]), and this run's claim on its unsaved stores in the data
 /// folder `data` if that's where. Reports what went wrong claiming them, and carries on.
-fn stores_before_open(data: &Path, folder: &Path) -> (PathBuf, Option<Unsaved>) {
+fn stores_before_open(data: &Path, folder: &Path, access: Access) -> (PathBuf, Option<Unsaved>) {
     let id = process::id();
     let unsaved = unsaved::folder_of(data, id);
-    let stores = workspace::stores_before_open(folder, &unsaved);
+    let stores = workspace::stores_before_open(folder, &unsaved, access);
     if stores != unsaved {
         return (stores, None);
     }
@@ -287,11 +381,11 @@ fn open_theme(
     }
 }
 
-/// Opens the workspace in `folder` and its windows, each chart drawing its source's bars with
-/// `bars`, and reports a file that didn't open. What the workspace lacks, the sample source,
-/// the candles, the windows of charts no window showed and a new workspace's first window, is
-/// made in one repair, outside the undo history: [`workspace::open`] starts it and
-/// [`open_windows`] ends it. Returns what opened, the windows, and whether the graph is still the
+/// Opens the workspace of `opening`, unless another run has it open ([`Access::Held`]), and its
+/// windows, each chart drawing its source's bars with `bars`, and reports a file that didn't
+/// open or that the claim moved aside. What the workspace lacks, the sample source, the candles,
+/// the windows of charts no window showed and a new workspace's first window, is made in one
+/// repair, outside the undo history: [`workspace::open`] starts it and [`open_windows`] ends it. Returns what opened, the windows, and whether the graph is still the
 /// one `workspace.json` holds.
 ///
 /// # Errors
@@ -300,11 +394,16 @@ fn open_theme(
 fn start(
     host: &mut Host,
     preferences: &Preferences,
-    folder: &Path,
+    opening: &mut Opening,
     bars: &Bars,
 ) -> Result<(Started, Windows, bool), Box<dyn Error>> {
-    let started = workspace::open(host, preferences, folder)?;
-    if let Some(message) = unopened_message(&started, folder) {
+    let (access, location) = (opening.access, opening.location);
+    let mut started = workspace::open(host, preferences, &opening.folder, access, location)?;
+    // The claim moved the damaged workspace aside, so the open found an empty folder.
+    if let Some(set_aside) = opening.set_aside.take() {
+        started.unopened = Some(set_aside);
+    }
+    if let Some(message) = unopened_message(&started, &opening.folder) {
         report(&message);
     }
     let (windows, as_saved) = open_windows(host, &started, bars)?;
@@ -376,25 +475,392 @@ fn window_icon() -> Result<WindowIcon, DesktopError> {
     )
 }
 
-/// The `.wasm` file to install, from the arguments the app started with: `--install <file>`,
-/// or nothing.
+/// How a run came to its workspace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pick {
+    /// The user's: the folder `--workspace` gave, a recent one, or a `default` that was there or
+    /// that nothing held.
+    Chosen,
+    /// A new `default N` the run made because other runs held `default` and each one before it.
+    /// It goes in the recent list and stays only once the user changes it.
+    Fallback,
+}
+
+/// The workspace a run opens.
+#[derive(Debug)]
+struct Opening {
+    /// Its folder.
+    folder: PathBuf,
+    /// Whether another run has it open.
+    access: Access,
+    /// Where it is, which decides what the app may do with a `workspace.json` that doesn't open.
+    location: Location,
+    /// How the run came to it.
+    pick: Pick,
+    /// The damaged named workspace the claim moved aside ([`Unopened::SetAside`]), so a new one
+    /// starts in its place. Taken by [`start`].
+    set_aside: Option<Unopened>,
+}
+
+#[cfg(test)]
+impl Opening {
+    /// The workspace in `folder`, at `location`, which the user chose and no other run has open.
+    fn chosen(folder: &Path, location: Location) -> Self {
+        Self {
+            folder: folder.to_path_buf(),
+            access: Access::Free,
+            location,
+            pick: Pick::Chosen,
+            set_aside: None,
+        }
+    }
+}
+
+/// The workspace a run starts in.
+#[derive(Debug)]
+struct Claimed {
+    /// Its folder.
+    folder: PathBuf,
+    /// This run's lock on it, if the run holds one.
+    in_use: Option<InUse>,
+    /// Whether another run has it open, so this run doesn't open it and saves nothing.
+    access: Access,
+    /// How the run came to it.
+    pick: Pick,
+    /// The damaged named workspace the claim moved aside, if it did.
+    set_aside: Option<Unopened>,
+}
+
+impl Claimed {
+    /// What the run opens, this workspace at its place beside `workspaces`, the data folder's
+    /// named workspaces, and the lock it holds on it.
+    fn opening(self, workspaces: &Path) -> (Opening, Option<InUse>) {
+        let opening = Opening {
+            location: Location::of(workspaces, &self.folder),
+            folder: self.folder,
+            access: self.access,
+            pick: self.pick,
+            set_aside: self.set_aside,
+        };
+        (opening, self.in_use)
+    }
+
+    /// The workspace in `folder`, which `pick` chose, as [`InUse::take`] answered `taken`. A lock
+    /// that can't be taken at all is reported, and the run carries on without one.
+    fn new(folder: PathBuf, taken: Result<InUse, Unclaimed>, pick: Pick) -> Self {
+        let (in_use, access) = match taken {
+            Ok(lock) => (Some(lock), Access::Free),
+            Err(Unclaimed::Taken(_)) => (None, Access::Held),
+            Err(Unclaimed::Unlockable(message)) => {
+                report(&message);
+                (None, Access::Free)
+            }
+        };
+        Self {
+            folder,
+            in_use,
+            access,
+            pick,
+            set_aside: None,
+        }
+    }
+
+    /// This claim, with `set_aside` the damaged workspace moved out of its folder.
+    fn with_set_aside(self, set_aside: Option<Unopened>) -> Self {
+        Self { set_aside, ..self }
+    }
+}
+
+/// What a run may do with a named workspace whose `workspace.json` doesn't open for a reason
+/// other than damage, such as a newer app's file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unopenable {
+    /// Start in it anyway: the run leaves the file alone and saves nothing (ARCHITECTURE.md §7).
+    LeaveAlone,
+    /// Try the next candidate, rather than sit on its lock while saving nothing.
+    Skip,
+}
+
+/// Checks the workspace in `folder`, at `location`, before a run starts in it: whether its
+/// `workspace.json`, if it has one, opens ([`workspace::probe`]). A damaged named one is moved
+/// aside here, whole, so a move that fails is a reason to try the next candidate rather than
+/// stop the start, and its folder is made again. A [`Location::Elsewhere`] one that doesn't open,
+/// for any reason, is refused and left as it is; a named one that doesn't open for another
+/// reason is taken or refused as `unopenable` says.
 ///
 /// # Errors
 ///
-/// If `--install` has no file after it, or another argument is there.
-fn install_arg(mut args: impl Iterator<Item = OsString>) -> Result<Option<PathBuf>, String> {
-    const USAGE: &str = "usage: achart [--install <plugin.wasm>]";
-    let Some(first) = args.next() else {
+/// Why the run won't start in it, in words for the user.
+fn check_candidate(
+    folder: &Path,
+    location: Location,
+    unopenable: Unopenable,
+) -> Result<Option<Unopened>, String> {
+    let Err(error) = workspace::probe(folder) else {
         return Ok(None);
     };
-    if first != "--install" {
-        return Err(format!("unknown argument {}; {USAGE}", first.display()));
+    if location == Location::Elsewhere {
+        return Err(workspace::refusal(folder, &error));
     }
-    let path = args.next().ok_or(USAGE)?;
-    if let Some(extra) = args.next() {
-        return Err(format!("unknown argument {}; {USAGE}", extra.display()));
+    if workspace::is_damaged(&error) {
+        let set_aside = workspace::set_aside_damaged(folder, error).map_err(|e| e.to_string())?;
+        make_folder(folder)?;
+        return Ok(Some(set_aside));
     }
-    Ok(Some(PathBuf::from(path)))
+    match unopenable {
+        Unopenable::LeaveAlone => Ok(None),
+        Unopenable::Skip => Err(format!(
+            "skipped the workspace in {}: {error}",
+            folder.display()
+        )),
+    }
+}
+
+/// The workspace the app starts in, made if it's missing, with this run's lock on it: the folder
+/// `--workspace` gave, `workspace` ([`claim_given`]), or else the first free one
+/// ([`claim_first_free`]).
+///
+/// # Errors
+///
+/// As [`claim_given`] and [`claim_first_free`].
+fn claim_workspace(
+    data: &Path,
+    workspace: Option<PathBuf>,
+    recent: &Recent,
+) -> Result<Claimed, String> {
+    match workspace {
+        Some(given) => claim_given(data, &given),
+        None => claim_first_free(data, recent),
+    }
+}
+
+/// Makes `folder` and the folders it goes in, if they're missing.
+///
+/// # Errors
+///
+/// If it can't be made, in words for the user.
+fn make_folder(folder: &Path) -> Result<(), String> {
+    fs::create_dir_all(folder)
+        .map_err(|error| format!("couldn't make {}: {error}", folder.display()))
+}
+
+/// The workspace in the folder `--workspace` gave, `given`, even if another run has it open: the
+/// run then starts a new workspace that it doesn't save, and says so in its windows, rather than
+/// show nothing. The lock files are in the data folder `data`.
+///
+/// # Errors
+///
+/// If `given` isn't a folder the app can run ([`workspace_folder`]), can't be made, or holds a
+/// `workspace.json` the run refuses ([`check_candidate`]).
+fn claim_given(data: &Path, given: &Path) -> Result<Claimed, String> {
+    let folder = workspace_folder(given)?;
+    make_folder(&folder)?;
+    let taken = InUse::take(data, &folder);
+    if matches!(taken, Err(Unclaimed::Taken(_))) {
+        return Ok(Claimed::new(folder, taken, Pick::Chosen));
+    }
+    let location = Location::of(&data.join(workspaces::FOLDER), &folder);
+    let set_aside = check_candidate(&folder, location, Unopenable::LeaveAlone)?;
+    Ok(Claimed::new(folder, taken, Pick::Chosen).with_set_aside(set_aside))
+}
+
+/// The first workspace no other run has open, with the lock files in the data folder `data`.
+///
+/// That is where the user was: the newest workspace of the `recent` list that is still there, no
+/// other run has open, and whose `workspace.json` opens ([`check_candidate`]), so the run never
+/// sits on the lock of one it would save nothing to. Failing that, it's `default`, or
+/// `default 2`, `default 3` and so on if other runs have those open or a damaged one can't be
+/// moved aside, so a second run always starts in a workspace of its own. A `default N` made
+/// that way is a [`Pick::Fallback`]. Each candidate it passes over for a reason other than a
+/// lock is reported.
+///
+/// # Errors
+///
+/// If a folder can't be made, or other runs have a thousand default workspaces open.
+fn claim_first_free(data: &Path, recent: &Recent) -> Result<Claimed, String> {
+    let workspaces = data.join(workspaces::FOLDER);
+    for folder in recent.existing() {
+        let taken = InUse::take(data, folder);
+        if matches!(taken, Err(Unclaimed::Taken(_))) {
+            continue;
+        }
+        let location = Location::of(&workspaces, folder);
+        match check_candidate(folder, location, Unopenable::Skip) {
+            Ok(set_aside) => {
+                let claimed = Claimed::new(folder.to_path_buf(), taken, Pick::Chosen);
+                return Ok(claimed.with_set_aside(set_aside));
+            }
+            Err(message) => report(&message),
+        }
+    }
+    let defaults = workspaces::numbered(workspaces::DEFAULT).map(|name| workspaces.join(name));
+    for (number, folder) in defaults.enumerate() {
+        let fresh = !folder.join(WORKSPACE_FILE).exists();
+        make_folder(&folder)?;
+        let taken = InUse::take(data, &folder);
+        if matches!(taken, Err(Unclaimed::Taken(_))) {
+            continue;
+        }
+        let set_aside = match check_candidate(&folder, Location::Named, Unopenable::LeaveAlone) {
+            Ok(set_aside) => set_aside,
+            Err(message) => {
+                report(&message);
+                continue;
+            }
+        };
+        let pick = if number > 0 && fresh {
+            Pick::Fallback
+        } else {
+            Pick::Chosen
+        };
+        return Ok(Claimed::new(folder, taken, pick).with_set_aside(set_aside));
+    }
+    Err("other runs of AChart have every default workspace open".into())
+}
+
+/// The folder `--workspace` gave, made absolute. A missing folder whose parent is there starts
+/// a new workspace; one whose parent is missing too is more likely a typo than a place for one.
+/// A folder without a `workspace.json` starts one only if it holds nothing else
+/// ([`holds_other_files`]), so a new workspace never mixes with the user's files.
+///
+/// # Errors
+///
+/// If something other than a folder is there, the folder holds other files and no workspace, or
+/// the folder and its parent are both missing.
+fn workspace_folder(given: &Path) -> Result<PathBuf, String> {
+    let folder =
+        path::absolute(given).map_err(|error| format!("can't use {}: {error}", given.display()))?;
+    if folder.exists() {
+        if !folder.is_dir() {
+            return Err(format!("{} isn't a folder", folder.display()));
+        }
+        if !folder.join(WORKSPACE_FILE).exists() && holds_other_files(&folder) {
+            return Err(format!(
+                "{} holds other files and no workspace; give an empty folder or a workspace's",
+                folder.display()
+            ));
+        }
+        return Ok(folder);
+    }
+    if folder.parent().is_some_and(Path::is_dir) {
+        return Ok(folder);
+    }
+    Err(format!(
+        "there is no folder {}, nor the one it would go in",
+        folder.display()
+    ))
+}
+
+/// Whether `folder` holds anything but what a workspace keeps beside `workspace.json`, a
+/// crashed first save's `*.partial` files, and the files systems leave in any folder, such as
+/// `.DS_Store`. What a workspace keeps is `theme.toml` and a `plugins` folder of plugins' stores
+/// ([`holds_only_stores`]). A folder that can't be read counts as holding some.
+fn holds_other_files(folder: &Path) -> bool {
+    const IGNORED: [&str; 4] = [THEME_FILE, ".DS_Store", "Thumbs.db", "desktop.ini"];
+    let Ok(entries) = fs::read_dir(folder) else {
+        return true;
+    };
+    entries.flatten().any(|entry| {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            return true;
+        };
+        if name == PLUGINS_FOLDER {
+            return !holds_only_stores(&entry.path());
+        }
+        !(IGNORED.contains(&name.as_str()) || name.ends_with(PARTIAL))
+    })
+}
+
+/// The ending of a file a save writes before it renames it into place.
+const PARTIAL: &str = ".partial";
+
+/// Whether `plugins`, a workspace's `plugins` folder, holds nothing but plugins' stores: folders
+/// named after a plugin id ([`valid_id`]) that hold nothing but a `store` file or a
+/// `store.partial` one. Another program's `plugins` folder doesn't, and neither does a link.
+fn holds_only_stores(plugins: &Path) -> bool {
+    let is_store = |entry: fs::DirEntry| {
+        let name = entry.file_name();
+        let is_file = entry.file_type().is_ok_and(|kind| kind.is_file());
+        is_file && (name == "store" || name == "store.partial")
+    };
+    let Ok(entries) = fs::read_dir(plugins) else {
+        return false;
+    };
+    entries.flatten().all(|entry| {
+        let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        let named = entry.file_name().to_str().is_some_and(valid_id);
+        is_folder
+            && named
+            && fs::read_dir(entry.path()).is_ok_and(|stores| stores.flatten().all(is_store))
+    })
+}
+
+/// What the app was started with.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Args {
+    /// The `.wasm` file to install: `--install <file>`.
+    install: Option<PathBuf>,
+    /// The workspace's folder to open: `--workspace <folder>`. A folder without a workspace
+    /// starts a new one there.
+    workspace: Option<PathBuf>,
+}
+
+/// The arguments the app started with: `--install <file>` and `--workspace <folder>`, each at
+/// most once, in any order.
+///
+/// # Errors
+///
+/// If a flag has nothing after it or comes twice, or another argument is there.
+fn args(mut list: impl Iterator<Item = OsString>) -> Result<Args, String> {
+    const USAGE: &str = "usage: achart [--install <plugin.wasm>] [--workspace <folder>]";
+    let mut args = Args::default();
+    while let Some(flag) = list.next() {
+        let slot = if flag == "--install" {
+            &mut args.install
+        } else if flag == "--workspace" {
+            &mut args.workspace
+        } else {
+            return Err(format!("unknown argument {}; {USAGE}", flag.display()));
+        };
+        let value = list.next().ok_or(USAGE)?;
+        if slot.replace(PathBuf::from(value)).is_some() {
+            return Err(format!("{} given twice; {USAGE}", flag.display()));
+        }
+    }
+    Ok(args)
+}
+
+/// The recent workspaces in `file`. If the file can't be read, the app reports that and starts
+/// an empty list, which replaces the file at the next change; if a newer app wrote it, the app
+/// reports that it keeps the file as it is.
+fn open_recent(file: PathBuf) -> Recent {
+    let recent = Recent::open(file.clone()).unwrap_or_else(|error| {
+        report(&format!(
+            "{}: {error}; starting the recent workspaces again",
+            file.display()
+        ));
+        Recent::empty(file)
+    });
+    if recent.is_newer() {
+        report(&format!(
+            "{}: written by a newer AChart, so it's left as it is, and this run keeps its recent \
+             workspaces to itself",
+            recent.file().display()
+        ));
+    }
+    recent
+}
+
+/// Adds the workspace `saver` saves to at the front of `recent`, as the one the app started in.
+/// A run that saves nothing, or a fallback run the user hasn't changed yet
+/// ([`Saver::tentative`]), leaves the list as it is.
+fn add_recent(recent: &mut Recent, saver: Option<&Saver>) {
+    if let Some(saver) = saver
+        && !saver.is_tentative()
+        && let Err(error) = recent.add(&saver.folder)
+    {
+        report(&format!("couldn't update the recent workspaces: {error}"));
+    }
 }
 
 /// Loads the bundled plugins of `table` in `folder`, then the plugins the user installed in
@@ -452,6 +918,10 @@ fn open_preferences(path: &Path) -> Preferences {
 fn unopened_message(started: &Started, folder: &Path) -> Option<String> {
     let folder = folder.display();
     match started.unopened.as_ref()? {
+        Unopened::Held => Some(format!(
+            "the workspace in {folder} is open in another AChart; this run starts a new one and \
+             saves nothing"
+        )),
         Unopened::SetAside { to, error } => Some(format!(
             "couldn't open the workspace in {folder} ({error}); moved it to {} and started a new \
              one",
@@ -478,6 +948,7 @@ fn start_notices(started: &Started, windows: &Windows) -> Notices {
             }
         }
         Some(Unopened::LeftAlone(_)) => notices.show_standing("Workspace not opened, not saving"),
+        Some(Unopened::Held) => notices.show_standing("Open elsewhere, not saving"),
     }
     notices
 }

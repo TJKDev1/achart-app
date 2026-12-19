@@ -13,10 +13,11 @@ use achart_desktop::{
 use achart_view::{ChartLayout, Viewport};
 
 use super::{
-    Unopened, dropped_message, end_repair, is_damaged, lays_out, new_chart, open, sample_node,
-    set_aside, show_unshown,
+    Location, Unopened, dropped_message, end_repair, is_damaged, lays_out, new_chart, open,
+    sample_node, set_aside, show_unshown, switch,
 };
 use crate::bundled::SAMPLE_SOURCE;
+use crate::in_use::Access;
 use crate::test_support::{
     CATALOG_ID, catalog_store, empty_folder, empty_host, host_for, host_with_sample, run_catalog,
     store_at,
@@ -30,7 +31,14 @@ fn preferences(folder: &Path) -> Preferences {
 fn the_first_run_starts_a_workspace_with_the_sample_source() {
     let folder = empty_folder("first-run");
     let mut host = host_with_sample(&folder);
-    let started = open(&mut host, &preferences(&folder), &folder).unwrap();
+    let started = open(
+        &mut host,
+        &preferences(&folder),
+        &folder,
+        Access::Free,
+        Location::Named,
+    )
+    .unwrap();
     assert_eq!(
         sample_node(&host),
         Some(started.source),
@@ -46,7 +54,14 @@ fn the_first_run_starts_a_workspace_with_the_sample_source() {
 fn a_saved_workspace_opens_with_its_source_and_chart() {
     let folder = empty_folder("reopen");
     let mut host = host_with_sample(&folder);
-    let first = open(&mut host, &preferences(&folder), &folder).unwrap();
+    let first = open(
+        &mut host,
+        &preferences(&folder),
+        &folder,
+        Access::Free,
+        Location::Named,
+    )
+    .unwrap();
     let mut chart = new_chart();
     chart.viewport = Some(Viewport::new(Timestamp(10), Timestamp(20)).unwrap());
     let window = WindowId(3);
@@ -65,7 +80,14 @@ fn a_saved_workspace_opens_with_its_source_and_chart() {
     host.save_workspace(&folder, &windows).unwrap();
 
     let mut reopened_host = host_with_sample(&folder);
-    let reopened = open(&mut reopened_host, &preferences(&folder), &folder).unwrap();
+    let reopened = open(
+        &mut reopened_host,
+        &preferences(&folder),
+        &folder,
+        Access::Free,
+        Location::Named,
+    )
+    .unwrap();
     assert_eq!(
         reopened.source, first.source,
         "the saved node, not a new one"
@@ -91,7 +113,14 @@ fn a_saved_workspace_opens_with_its_source_and_chart() {
 fn a_chart_no_window_shows_opens_in_a_window_of_its_own() {
     let folder = empty_folder("unshown");
     let mut host = host_with_sample(&folder);
-    open(&mut host, &preferences(&folder), &folder).unwrap();
+    open(
+        &mut host,
+        &preferences(&folder),
+        &folder,
+        Access::Free,
+        Location::Named,
+    )
+    .unwrap();
     let window = WindowId(4);
     assert!(host.graph_mut().add_window(window));
     let state = ChartState {
@@ -104,7 +133,14 @@ fn a_chart_no_window_shows_opens_in_a_window_of_its_own() {
     host.save_workspace(&folder, &[]).unwrap();
 
     let mut reopened_host = host_with_sample(&folder);
-    let reopened = open(&mut reopened_host, &preferences(&folder), &folder).unwrap();
+    let reopened = open(
+        &mut reopened_host,
+        &preferences(&folder),
+        &folder,
+        Access::Free,
+        Location::Named,
+    )
+    .unwrap();
     let layout = ChartLayout::single(chart, new_chart());
     assert_eq!(
         reopened.windows,
@@ -175,7 +211,14 @@ fn a_saved_workspace_without_the_sample_gets_one() {
     let folder = empty_folder("no-sample");
     empty_host(&folder).save_workspace(&folder, &[]).unwrap();
     let mut host = host_with_sample(&folder);
-    let started = open(&mut host, &preferences(&folder), &folder).unwrap();
+    let started = open(
+        &mut host,
+        &preferences(&folder),
+        &folder,
+        Access::Free,
+        Location::Named,
+    )
+    .unwrap();
     assert_eq!(
         sample_node(&host),
         Some(started.source),
@@ -226,7 +269,14 @@ fn stores_in_a_folder_without_a_workspace_file_are_kept_and_used() {
         fs::write(plugins.join(plugin).join("store"), store).unwrap();
     }
     let (mut host, unsaved) = host_for(&folder);
-    let started = open(&mut host, &preferences(&folder), &folder).unwrap();
+    let started = open(
+        &mut host,
+        &preferences(&folder),
+        &folder,
+        Access::Free,
+        Location::Named,
+    )
+    .unwrap();
     assert!(started.unopened.is_none(), "a new workspace");
     run_catalog(&mut host);
     host.save_workspace(&folder, &[]).unwrap();
@@ -250,7 +300,14 @@ fn a_workspace_from_a_newer_app_is_left_as_it_was() {
     let folder = workspace_with_store("newer", br#"{"version": 4000000000}"#);
     let before = files_in(&folder);
     let (mut host, unsaved) = host_for(&folder);
-    let started = open(&mut host, &preferences(&folder), &folder).unwrap();
+    let started = open(
+        &mut host,
+        &preferences(&folder),
+        &folder,
+        Access::Free,
+        Location::Named,
+    )
+    .unwrap();
     assert!(
         matches!(started.unopened, Some(Unopened::LeftAlone(_))),
         "{:?}",
@@ -274,7 +331,14 @@ fn a_damaged_workspace_is_set_aside_with_its_stores_and_a_new_one_starts() {
     let folder = workspace_with_store("damaged", damaged);
     let before = files_in(&folder);
     let (mut host, _) = host_for(&folder);
-    let started = open(&mut host, &preferences(&folder), &folder).unwrap();
+    let started = open(
+        &mut host,
+        &preferences(&folder),
+        &folder,
+        Access::Free,
+        Location::Named,
+    )
+    .unwrap();
     let Some(Unopened::SetAside { to, .. }) = &started.unopened else {
         panic!("the folder was set aside: {:?}", started.unopened);
     };
@@ -308,6 +372,60 @@ fn a_damaged_workspace_is_set_aside_with_its_stores_and_a_new_one_starts() {
         "copied in"
     );
     assert_eq!(files_in(to), before, "the save left the old stores alone");
+}
+
+#[test]
+fn a_workspace_outside_the_data_folder_that_doesnt_open_is_refused_and_left_as_it_is() {
+    let damaged: &[u8] = b"{\"version\": 7, \"nodes\": [\xE2\x82";
+    let newer: &[u8] = br#"{"version": 4000000000}"#;
+    let foreign: &[u8] = br#"{"version": 2, "projects": {"app": "apps/app"}}"#;
+    for (case, file) in [("damaged", damaged), ("newer", newer), ("foreign", foreign)] {
+        let folder = workspace_with_store(&format!("refused-elsewhere-{case}"), file);
+        fs::write(folder.join("notes.txt"), b"the user's").unwrap();
+        let before = files_in(&folder);
+        let (mut host, _) = host_for(&folder);
+        let error = open(
+            &mut host,
+            &preferences(&folder),
+            &folder,
+            Access::Free,
+            Location::Elsewhere,
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("leaves the folder"),
+            "{case}: {error}"
+        );
+        assert_eq!(files_in(&folder), before, "{case}: every file as it was");
+
+        let error = switch(
+            &mut host,
+            &preferences(&folder),
+            &folder,
+            Location::Elsewhere,
+        )
+        .unwrap_err();
+        assert!(error.graph_kept, "{case}: the host keeps its graph");
+        assert_eq!(files_in(&folder), before, "{case}: a switch leaves it too");
+    }
+}
+
+#[test]
+fn a_folder_in_the_workspaces_folder_is_named_and_any_other_elsewhere() {
+    let data = empty_folder("location");
+    let workspaces = data.join("workspaces");
+    assert_eq!(
+        Location::of(&workspaces, &workspaces.join("a")),
+        Location::Named
+    );
+    assert_eq!(
+        Location::of(&workspaces, &data.join("a")),
+        Location::Elsewhere
+    );
+    assert_eq!(
+        Location::of(&workspaces, &workspaces.join("a/b")),
+        Location::Elsewhere
+    );
 }
 
 #[test]
@@ -447,7 +565,14 @@ fn a_graph_edited_before_the_open_still_starts_without_a_repair() {
     let folder = empty_folder("edited-first");
     let mut host = host_with_sample(&folder);
     assert!(host.graph_mut().add_window(WindowId(1)));
-    let started = open(&mut host, &preferences(&folder), &folder).unwrap();
+    let started = open(
+        &mut host,
+        &preferences(&folder),
+        &folder,
+        Access::Free,
+        Location::Named,
+    )
+    .unwrap();
     assert_eq!(
         sample_node(&host),
         Some(started.source),

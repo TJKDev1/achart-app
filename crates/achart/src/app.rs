@@ -20,9 +20,11 @@ use achart_host::settings_schema::ToSchema;
 use achart_host::{CommandFlags, Commands, Keybinding};
 
 use crate::charts::{self, Bars, Picked};
+use crate::in_use::InUse;
 use crate::notice::Notices;
 use crate::picker::draw::{self, Surface};
 use crate::picker::{self, Picker, Response};
+use crate::recent::Recent;
 use crate::report;
 use crate::settings_ui::undo::PrefUndo;
 use crate::settings_ui::{SettingsEnv, SettingsUi, SubjectOpen};
@@ -85,6 +87,17 @@ pub(crate) struct AChart {
     pub(crate) notices: Notices,
     /// The toast after an undo or a redo.
     pub(crate) toasts: Toasts,
+    /// The workspaces the app ran lately.
+    pub(crate) recent: Recent,
+    /// The folder of the workspace this run is in. Same as `saver`'s folder when there is a
+    /// saver. With none, it's the folder this run left alone or found open elsewhere, which the
+    /// recent list and Previous skip.
+    pub(crate) folder: PathBuf,
+    /// This run's lock on the workspace it runs. `None` if the file system couldn't lock it, or
+    /// another run has the workspace open and this one saves nothing.
+    pub(crate) in_use: Option<InUse>,
+    /// The data folder, which holds the named workspaces and the workspaces' locks.
+    pub(crate) data: PathBuf,
 }
 
 /// The theme for `appearance` from the theme files in `files`, where the system shows
@@ -130,26 +143,37 @@ pub(crate) const SETTINGS_CMD: &str = "settings";
 /// The app's command that pins or unpins the source picker's tab the user is on. It acts only
 /// while the picker is open.
 pub(crate) const PIN: &str = "pin";
+/// The app's command that copies the workspace to a new one and switches to the copy.
+pub(crate) const DUPLICATE_WORKSPACE: &str = "duplicate-workspace";
+/// The app's command that starts a new workspace and switches to it.
+pub(crate) const NEW_WORKSPACE: &str = "new-workspace";
+/// The app's command that switches to the workspace the app ran before this one.
+pub(crate) const PREVIOUS_WORKSPACE: &str = "previous-workspace";
 
 /// The app's commands that turn something on or off, whose state the app sets with
 /// [`AChart::sync_toggles`] so menus and the palette can mark them (engine ADR 0078).
 const TOGGLES: &[&str] = &[PIN];
 
-/// The app's commands, each with the chord it comes bound to, which the user can change in
-/// `preferences.toml`. Each chord holds the primary modifier: Command on macOS, as its apps'
+/// The app's commands, each with the chord it comes bound to, if any, which the user can change
+/// in `preferences.toml`. Each chord holds the primary modifier: Command on macOS, as its apps'
 /// shortcuts do, and Control elsewhere.
 pub(crate) fn commands() -> Commands {
     // Primary+Shift+X opens the extensions in other editors and browsers, Primary+O opens a
     // file, Primary+, opens settings, Primary+Z undoes and Primary+Shift+Z redoes in nearly every
     // app. Primary+P prints elsewhere; AChart has nothing to print, and pins only inside the
-    // picker.
+    // picker. The workspace commands wait for the command palette: most users have one
+    // workspace, and a key that swaps every window for another workspace's, with no name on
+    // screen to say which, would confuse more than it saves.
     let bound = [
-        (PLUGINS, "Plugins", "primary+shift+x"),
-        (OPEN, "Open", "primary+o"),
-        (SETTINGS_CMD, "Settings", "primary+,"),
-        (UNDO, "Undo", "primary+z"),
-        (REDO, "Redo", "primary+shift+z"),
-        (PIN, "Pin source", "primary+p"),
+        (PLUGINS, "Plugins", Some("primary+shift+x")),
+        (OPEN, "Open", Some("primary+o")),
+        (SETTINGS_CMD, "Settings", Some("primary+,")),
+        (UNDO, "Undo", Some("primary+z")),
+        (REDO, "Redo", Some("primary+shift+z")),
+        (PIN, "Pin source", Some("primary+p")),
+        (DUPLICATE_WORKSPACE, "Duplicate workspace", None),
+        (NEW_WORKSPACE, "New workspace", None),
+        (PREVIOUS_WORKSPACE, "Previous workspace", None),
     ];
     Commands {
         commands: bound
@@ -167,7 +191,7 @@ pub(crate) fn commands() -> Commands {
             .iter()
             .filter_map(|&(id, _, chord)| {
                 Some(Keybinding {
-                    chord: chord_from_text(chord)?,
+                    chord: chord_from_text(chord?)?,
                     command: id.into(),
                 })
             })
@@ -177,34 +201,85 @@ pub(crate) fn commands() -> Commands {
 }
 
 impl AChart {
-    /// Builds an [`AChart`] on a fresh workspace in `folder` for unit tests.
+    /// Builds an [`AChart`] on a fresh workspace in `folder` for unit tests, with `data` inside
+    /// `folder` as its data folder.
     #[cfg(test)]
     pub(crate) fn new_for_test(folder: &std::path::Path) -> (Self, Host) {
+        Self::started_for_test(folder, &folder.join("data"))
+    }
+
+    /// Builds an [`AChart`] on the workspace in `folder`, opened or started as `main` does it,
+    /// with its host, saver, notices, recent list and lock, and `data` as its data folder.
+    #[cfg(test)]
+    pub(crate) fn started_for_test(
+        folder: &std::path::Path,
+        data: &std::path::Path,
+    ) -> (Self, Host) {
+        Self::picked_for_test(folder, data, crate::Pick::Chosen)
+    }
+
+    /// As [`started_for_test`](Self::started_for_test), for a run that came to `folder` as
+    /// `pick` says.
+    #[cfg(test)]
+    pub(crate) fn picked_for_test(
+        folder: &std::path::Path,
+        data: &std::path::Path,
+        pick: crate::Pick,
+    ) -> (Self, Host) {
+        std::fs::create_dir_all(folder).unwrap();
+        let in_use = crate::in_use::claim(data, folder).unwrap();
         let mut host = crate::test_support::host_with_sample(folder);
-        let preferences = Preferences::empty(folder.join("preferences.toml"));
+        let preferences = Preferences::empty(data.join("preferences.toml"));
         let bars = crate::test_support::bars();
-        let (_, windows, _) = crate::start(&mut host, &preferences, folder, &bars).unwrap();
+        let mut opening = crate::Opening {
+            set_aside: None,
+            folder: folder.to_path_buf(),
+            access: crate::in_use::Access::Free,
+            location: workspace::Location::of(&data.join(crate::workspaces::FOLDER), folder),
+            pick,
+        };
+        let (started, windows, as_saved) =
+            crate::start(&mut host, &preferences, &mut opening, &bars).unwrap();
+        let theme_folder = started.saves().then_some(folder);
+        let notices = crate::start_notices(&started, &windows);
+        let saver = crate::saver_for(started, as_saved, &opening, &mut host, &windows);
+        let mut recent = crate::open_recent(data.join(crate::recent::RECENT_FILE));
+        crate::add_recent(&mut recent, saver.as_ref());
         let app = Self {
             bars,
             windows,
             appearance: Appearance::default(),
-            theme_files: ThemeFiles::beside(preferences.path(), Some(folder)),
+            theme_files: ThemeFiles::beside(preferences.path(), theme_folder),
             system_mode: Mode::Dark,
             theme: Theme::new(Mode::Dark),
             theme_problems: Vec::new(),
-            saver: Some(Saver::unsaved(folder.to_path_buf())),
+            saver,
             close_save_failed: false,
             failures: Failures::default(),
-            trust: Trust::new(crate::installed::folder_in(folder), crate::bundled::table()),
+            trust: Trust::new(crate::installed::folder_in(data), crate::bundled::table()),
             keymap: Keymap::default(),
             preferences,
             picker: None,
             settings: None,
             pref_undo: None,
-            notices: Notices::default(),
+            notices,
             toasts: Toasts::default(),
+            recent,
+            folder: folder.to_path_buf(),
+            in_use,
+            data: data.to_path_buf(),
         };
         (app, host)
+    }
+
+    /// Builds the keymap, starts the configured shell ([`shell::start`]), and lets a tentative
+    /// saver take the shell's state as the start's ([`Saver::shell_started`]).
+    pub(crate) fn start_shell(&mut self, host: &mut Host) {
+        self.rebuild_keymap(host);
+        shell::start(host, &self.preferences, &self.theme, &self.keymap);
+        if let Some(saver) = &mut self.saver {
+            saver.shell_started(host, &self.windows);
+        }
     }
 
     /// Builds the keymap again from the app's commands, those of the plugins loaded on `host`,
@@ -369,6 +444,7 @@ impl AChart {
                 saver.folder.display()
             )),
         }
+        self.add_recent_if_kept();
     }
 
     /// Builds the theme again, as the appearance, the theme files and the system's mode give
@@ -393,7 +469,12 @@ impl AChart {
 
     /// Runs the app's command `command`, pressed in `window`, and says whether the windows
     /// should draw again.
-    fn run_command(&mut self, host: &mut Host, window: WindowKey, command: &str) -> bool {
+    pub(crate) fn run_command(
+        &mut self,
+        host: &mut Host,
+        window: WindowKey,
+        command: &str,
+    ) -> bool {
         match command {
             PLUGINS => {
                 if let Err(error) = self.trust.open_manager(host) {
@@ -406,6 +487,9 @@ impl AChart {
             SETTINGS_CMD => self.open_settings_full(host, window),
             UNDO => self.walk(host, window, Walk::Undo),
             REDO => self.walk(host, window, Walk::Redo),
+            DUPLICATE_WORKSPACE => self.duplicate_with_free_name(host),
+            NEW_WORKSPACE => self.new_with_free_name(host),
+            PREVIOUS_WORKSPACE => self.switch_to_previous(host),
             // The picker takes its window's keys, so the command reaches it there.
             _ => false,
         }
@@ -722,6 +806,7 @@ impl MultiWindowApp for AChart {
                     saver.folder.display()
                 )),
             }
+            self.add_recent_if_kept();
         }
         self.failures.stepping();
         Ok(())
@@ -921,7 +1006,10 @@ impl MultiWindowApp for AChart {
             return Ok(());
         };
         match saver.save(host, &self.windows) {
-            Ok(()) => self.close(host, window),
+            Ok(()) => {
+                self.add_recent_if_kept();
+                self.close(host, window);
+            }
             Err(error) => {
                 report(&format!(
                     "couldn't save the workspace in {}: {error}. The window stays open; close \
@@ -994,6 +1082,25 @@ pub(crate) struct Saver {
     saved: Option<Saved>,
     /// When the last autosave was due, or when the app first stepped.
     last_due: Option<Timestamp>,
+    /// For a [tentative](Self::tentative) saver the user hasn't changed the workspace of yet:
+    /// the graph's revision, the windows and the shell states at the start. `None` once a save
+    /// writes it.
+    untouched: Option<Saved>,
+    /// Whether a save just wrote a tentative workspace for the first time, which
+    /// [`take_kept`](Self::take_kept) tells once.
+    kept: bool,
+}
+
+/// What `host` runs now with `windows`, as a save would hold it, once the running shell has
+/// snapshotted its state.
+fn snapshot(host: &mut Host, windows: &Windows) -> Saved {
+    // Asks the running shell to snapshot its state; returns whether its bytes changed.
+    let _shell_changed = host.save_shell_state();
+    Saved {
+        revision: host.graph().revision(),
+        windows: windows.saved(),
+        shells: host.shell_states().clone(),
+    }
 }
 
 /// What a save held: the graph's revision, the windows and the shell states.
@@ -1009,6 +1116,24 @@ struct Saved {
     shells: BTreeMap<String, Vec<u8>>,
 }
 
+impl Saved {
+    /// Whether `self` and `other` hold the same, but for the windows' frames.
+    fn same_but_frames(&self, other: &Self) -> bool {
+        let unplaced = |window: &SavedWindow| SavedWindow {
+            frame: WindowFrame::NONE,
+            ..window.clone()
+        };
+        self.revision == other.revision
+            && self.shells == other.shells
+            && self.windows.len() == other.windows.len()
+            && self
+                .windows
+                .iter()
+                .zip(&other.windows)
+                .all(|(one, two)| unplaced(one) == unplaced(two))
+    }
+}
+
 impl Saver {
     /// A saver for the workspace in `folder`, from which the host opened the graph it runs and
     /// `windows`, as [`Opened`](achart_desktop::Opened) gave them. Nothing needs autosaving
@@ -1022,6 +1147,8 @@ impl Saver {
                 shells: host.shell_states().clone(),
             }),
             last_due: None,
+            untouched: None,
+            kept: false,
         }
     }
 
@@ -1031,10 +1158,55 @@ impl Saver {
             folder,
             saved: None,
             last_due: None,
+            untouched: None,
+            kept: false,
         }
     }
 
-    /// Saves the graph, `windows` and any running shell's layout state.
+    /// A saver for the new workspace of a fallback run, in a `default N` it made because other
+    /// runs held the others. It writes nothing until the user changes the graph, the windows or
+    /// a shell's state past the start's repair, as the host runs them now with `windows`, so a
+    /// run the user only looks at leaves nothing behind. Where the windows are doesn't count: the
+    /// system places each one as it opens. Once the shell starts,
+    /// [`shell_started`](Self::shell_started) takes its state again.
+    pub(crate) fn tentative(folder: PathBuf, host: &mut Host, windows: &Windows) -> Self {
+        Self {
+            untouched: Some(snapshot(host, windows)),
+            ..Self::unsaved(folder)
+        }
+    }
+
+    /// The shell has started, with its own layout state: a [tentative](Self::tentative) saver
+    /// that is still untouched takes the start's state again, with `windows`, so the shell's
+    /// first snapshot isn't taken for a change the user made.
+    pub(crate) fn shell_started(&mut self, host: &mut Host, windows: &Windows) {
+        if self.untouched.is_some() {
+            self.untouched = Some(snapshot(host, windows));
+        }
+    }
+
+    /// Whether the saver is [tentative](Self::tentative) and hasn't written yet.
+    pub(crate) fn is_tentative(&self) -> bool {
+        self.untouched.is_some()
+    }
+
+    /// Whether the saver is [tentative](Self::tentative) and `current` is as the workspace
+    /// started but for where its windows are: the system places a new window, and the user may
+    /// move one to look, which isn't a change worth keeping a folder for.
+    fn is_untouched(&self, current: &Saved) -> bool {
+        self.untouched
+            .as_ref()
+            .is_some_and(|untouched| untouched.same_but_frames(current))
+    }
+
+    /// Whether a save wrote the tentative workspace for the first time since the last call, so
+    /// it now belongs in the recent list.
+    pub(crate) fn take_kept(&mut self) -> bool {
+        std::mem::take(&mut self.kept)
+    }
+
+    /// Saves the graph, `windows` and any running shell's layout state. A
+    /// [tentative](Self::tentative) saver writes nothing while the workspace is as it started.
     ///
     /// # Errors
     ///
@@ -1044,14 +1216,15 @@ impl Saver {
         host: &mut Host,
         windows: &Windows,
     ) -> Result<(), WorkspaceError> {
-        let windows = windows.saved();
-        // The host asks the running shell for its state as it saves (engine #309).
-        host.save_workspace(&self.folder, &windows)?;
-        self.saved = Some(Saved {
-            revision: host.graph().revision(),
-            windows,
-            shells: host.shell_states().clone(),
-        });
+        let saved = snapshot(host, windows);
+        if self.is_untouched(&saved) {
+            return Ok(());
+        }
+        host.save_workspace(&self.folder, &saved.windows)?;
+        self.saved = Some(saved);
+        if self.untouched.take().is_some() {
+            self.kept = true;
+        }
         Ok(())
     }
 
@@ -1075,14 +1248,8 @@ impl Saver {
             return Ok(false);
         }
         self.last_due = Some(now);
-        // Asks the running shell for its state, to tell whether it changed since the last save.
-        let _shell_changed = host.save_shell_state();
-        let unchanged = self.saved.as_ref().is_some_and(|saved| {
-            saved.revision == host.graph().revision()
-                && saved.windows == windows.saved()
-                && saved.shells == *host.shell_states()
-        });
-        if unchanged {
+        let current = snapshot(host, windows);
+        if self.saved.as_ref() == Some(&current) || self.is_untouched(&current) {
             return Ok(false);
         }
         self.save(host, windows)?;
@@ -1126,4 +1293,4 @@ impl Failures {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

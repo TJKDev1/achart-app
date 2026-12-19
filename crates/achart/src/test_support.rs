@@ -412,7 +412,10 @@ pub(crate) fn host_for(folder: &Path) -> (Host, PathBuf) {
     let mut unsaved = folder.as_os_str().to_owned();
     unsaved.push(".unsaved");
     let unsaved = PathBuf::from(unsaved);
-    let stores = FileStorage::new(stores_before_open(folder, &unsaved), 1 << 20);
+    let stores = FileStorage::new(
+        stores_before_open(folder, &unsaved, crate::in_use::Access::Free),
+        1 << 20,
+    );
     let catalogs = FileStorage::new(unsaved.join("catalogs"), 1 << 20);
     let mut host = Host::new(7, stores, catalogs).unwrap();
     host.load_plugin(&sample_wasm(), &[]).unwrap();
