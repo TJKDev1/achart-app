@@ -33,9 +33,7 @@
 use std::cmp::Ordering;
 
 use achart_core::{ChartId, Timestamp};
-use achart_desktop::{
-    CatalogRestart, Host, Preferences, PreferencesError, WindowKey, YourDefaults,
-};
+use achart_desktop::{CatalogRestart, Host, Preferences, PreferencesError, WindowKey};
 use achart_draw::input::{
     Button, Input, Key, KeyEvent, KeyState, NamedKey, PointerAction, WheelDelta,
 };
@@ -50,6 +48,7 @@ use crate::bundled;
 use crate::charts::{Picked, your_defaults};
 use crate::installed::is_bundled;
 use crate::picker::draw::Surface;
+use crate::preferences;
 use crate::report;
 
 pub(crate) mod draw;
@@ -306,7 +305,7 @@ impl Picker {
             tabs,
             source: 0,
             query: String::new(),
-            pinned: read_pins(crate::preferences::of(host)),
+            pinned: read_pins(preferences::of(host)),
             typing: false,
             notice: None,
             changed: true,
@@ -377,13 +376,8 @@ impl Picker {
         };
         tab.clear(query);
         tab.started = true;
-        let (version, values) = your_defaults(host, &tab.plugin);
-        let defaults = YourDefaults {
-            version,
-            values: &values,
-            variants: &[],
-        };
-        match host.open_catalog(&tab.plugin, defaults) {
+        let yours = your_defaults(host, &tab.plugin);
+        match host.open_catalog(&tab.plugin, yours.as_your_defaults()) {
             Ok(()) => tab.wanted = Some(Wanted::First),
             Err(error) => {
                 report(&format!(
@@ -650,7 +644,7 @@ impl Picker {
     }
 
     /// Acts on `input` in the window the picker shows in, `surface`. A pin or an unpin is
-    /// saved in the preferences `host` holds.
+    /// saved in the host's preferences.
     pub(crate) fn input(
         &mut self,
         host: &mut Host,
@@ -772,10 +766,10 @@ impl Picker {
         self.toggle_pin_of(host, self.source)
     }
 
-    /// Pins the tab `index` after the pinned ones, or unpins it, saves the pins in
-    /// the preferences `host` holds, and says whether the picker should draw again. The tabs move to their
-    /// new order, and the user stays on the tab they are on. If the pins can't be saved, they
-    /// stay as they were and a notice says so.
+    /// Pins the tab `index` after the pinned ones, or unpins it, saves the pins in the host's
+    /// preferences, and says whether the picker should draw again. The tabs move to their new
+    /// order, and the user stays on the tab they are on. If the pins can't be saved, they stay
+    /// as they were and a notice says so.
     fn toggle_pin_of(&mut self, host: &mut Host, index: usize) -> bool {
         let Some(plugin) = self.tabs.get(index).map(|tab| tab.plugin.clone()) else {
             return false;
@@ -787,7 +781,7 @@ impl Picker {
             pinned.push(plugin);
         }
         if let Err(error) =
-            crate::preferences::of_mut(host).and_then(|preferences| save_pins(preferences, &pinned))
+            preferences::of_mut(host).and_then(|preferences| save_pins(preferences, &pinned))
         {
             report(&format!("couldn't save the pinned sources: {error}"));
             self.notice("Not saved");

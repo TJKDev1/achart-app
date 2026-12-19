@@ -18,7 +18,7 @@ use super::{
 use crate::bundled::SAMPLE_SOURCE;
 use crate::test_support::{
     BROKEN_CATALOG_ID, CATALOG_ID, SECOND_CATALOG_ID, broken_catalog_wasm, empty_folder,
-    host_with_catalog, numbered_catalog_wasm, second_catalog_wasm,
+    hand_empty_preferences, host_with_catalog, numbered_catalog_wasm, second_catalog_wasm,
 };
 
 const SECOND: i64 = 1_000_000_000;
@@ -507,7 +507,7 @@ fn a_catalog_that_stops_fails_its_page() {
 fn no_sources_says_so() {
     let folder = empty_folder("picker-none");
     let mut host = crate::test_support::host_with_sample(&folder);
-    host.set_preferences(Preferences::empty(folder.join("preferences.toml")));
+    hand_empty_preferences(&mut host, &folder);
     let mut picker = Picker::open(&mut host, WindowKey(0), ChartId(1), None);
     picker.step(&mut host, Timestamp(1));
     assert_eq!(

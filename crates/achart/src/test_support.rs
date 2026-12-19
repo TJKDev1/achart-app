@@ -105,6 +105,11 @@ pub(crate) fn host_with_sample(workspace: &Path) -> Host {
     host
 }
 
+/// Hands `host` empty preferences at `folder/preferences.toml`, as `main` hands it the user's.
+pub(crate) fn hand_empty_preferences(host: &mut Host, folder: &Path) {
+    host.set_preferences(Preferences::empty(folder.join("preferences.toml")));
+}
+
 /// Undoes the graph's last step and lays `windows` out again, as an undo command would.
 pub(crate) fn undo(host: &mut Host, windows: &mut Windows) {
     let Walked::Step { app_edits, .. } = host.undo().unwrap() else {
@@ -432,13 +437,12 @@ pub(crate) fn run_catalog(host: &mut Host) {
         .with("minutes", 1_i64)
         .encode()
         .unwrap();
-    let no_values = Settings::new();
-    let yours = YourDefaults {
+    let no_defaults = YourDefaults {
         version: 1,
-        values: &no_values,
+        values: &Settings::new(),
         variants: &[],
     };
-    let node = host.add_node(CATALOG_ID, settings, yours).unwrap();
+    let node = host.add_node(CATALOG_ID, settings, no_defaults).unwrap();
     for at in [1, 2] {
         host.graph_mut().wake(node);
         host.step(Timestamp(at)).unwrap();

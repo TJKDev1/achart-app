@@ -20,7 +20,8 @@ use achart_draw::theme::{LengthToken, Mode, Theme};
 use super::{AChart, AUTOSAVE_EVERY, Failures, OPEN, PIN, PLUGINS, REDO, Saver};
 use crate::picker::{PICKER_STATE, PINNED};
 use crate::test_support::{
-    CATALOG_ID, FEED_ID, NET_CATALOG_ID, bars, catalog_wasm, feed_wasm, net_catalog_wasm,
+    CATALOG_ID, FEED_ID, NET_CATALOG_ID, bars, catalog_wasm, feed_wasm, hand_empty_preferences,
+    net_catalog_wasm,
 };
 use crate::test_support::{empty_folder, host_with_sample};
 use crate::toast::{Walk, toast_height};
@@ -824,8 +825,7 @@ fn nothing_to_undo_changes_nothing() {
 fn an_undo_that_would_close_the_last_window_is_walked_back() {
     let folder = empty_folder("undo-last-window");
     let mut host = host_with_sample(&folder);
-    let preferences = Preferences::empty(folder.join("preferences.toml"));
-    host.set_preferences(preferences.clone());
+    hand_empty_preferences(&mut host, &folder);
     let started = workspace::open(
         &mut host,
         &folder,
@@ -1095,8 +1095,7 @@ fn an_edit_after_an_undo_takes_its_toast_and_button_away() {
 fn a_walked_back_last_window_keeps_its_notice() {
     let folder = empty_folder("undo-last-notice");
     let mut host = host_with_sample(&folder);
-    let preferences = Preferences::empty(folder.join("preferences.toml"));
-    host.set_preferences(preferences.clone());
+    hand_empty_preferences(&mut host, &folder);
     let started = workspace::open(
         &mut host,
         &folder,

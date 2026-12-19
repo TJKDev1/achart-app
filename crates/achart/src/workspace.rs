@@ -21,6 +21,7 @@ use achart_view::{Beside, Chart, ChartLayout, Direction, PaneLayout, Place};
 
 use crate::bundled::SAMPLE_SOURCE;
 use crate::in_use::Access;
+use crate::preferences;
 use crate::recent::same_folder;
 use crate::{SEED, STORE_QUOTA, report};
 
@@ -117,8 +118,8 @@ pub(crate) fn stores_before_open(folder: &Path, unsaved: &Path, access: Access) 
 /// Opens the workspace in `folder` if it was saved before, and returns the sample source's node
 /// and the windows to restore.
 ///
-/// A new workspace gets a sample source with the settings in `preferences`, and so does one
-/// that has none. If the `workspace.json` of a [`Location::Named`] workspace doesn't open, a new
+/// A new workspace gets a sample source with the settings in the host's preferences, and so
+/// does one that has none. If the `workspace.json` of a [`Location::Named`] workspace doesn't open, a new
 /// workspace starts, and the folder is either moved aside whole, stores and all, if
 /// [`is_damaged`] says so (see [`set_aside`]), or left as it was. Either way a damaged or newer
 /// file doesn't stop every start, and no store of the old workspace is lost. A workspace another
@@ -383,8 +384,8 @@ pub(crate) fn sample_node(host: &Host) -> Option<NodeId> {
         .map(|(node, _)| node)
 }
 
-/// Adds a node of the sample source with the settings the preferences `host` holds give it,
-/// and your defaults for it.
+/// Adds a node of the sample source with its settings and your defaults from the host's
+/// preferences.
 ///
 /// # Errors
 ///
@@ -395,7 +396,7 @@ pub(crate) fn add_sample(host: &mut Host) -> Result<NodeId, Box<dyn Error>> {
         .find(|&(id, _)| id == SAMPLE_SOURCE)
         .map(|(_, schema)| schema.clone())
         .ok_or_else(|| format!("the bundled plugins have no {SAMPLE_SOURCE}"))?;
-    let preferences = crate::preferences::of(host);
+    let preferences = preferences::of(host);
     let settings = preferences.plugin(SAMPLE_SOURCE, &schema);
     let yours = preferences.your_defaults(SAMPLE_SOURCE, &schema);
     Ok(host.add_node(SAMPLE_SOURCE, settings.encode()?, yours.as_your_defaults())?)

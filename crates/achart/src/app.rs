@@ -24,6 +24,7 @@ use crate::in_use::InUse;
 use crate::notice::Notices;
 use crate::picker::draw::{self, Surface};
 use crate::picker::{self, Picker, Response};
+use crate::preferences;
 use crate::recent::Recent;
 use crate::report;
 use crate::settings_ui::undo::PrefUndo;
@@ -245,7 +246,7 @@ impl AChart {
             bars,
             windows,
             appearance: Appearance::default(),
-            theme_files: ThemeFiles::beside(crate::preferences::of(&host).path(), theme_folder),
+            theme_files: ThemeFiles::beside(preferences::of(&host).path(), theme_folder),
             system_mode: Mode::Dark,
             theme: Theme::new(Mode::Dark),
             theme_problems: Vec::new(),
@@ -284,7 +285,7 @@ impl AChart {
         self.keymap = Keymap::new(
             &app_commands,
             &host.bus().commands(),
-            crate::preferences::of(host).keys(),
+            preferences::of(host).keys(),
         );
         host.shell_installed(&app_commands, &self.keymap, shell::RESERVED_COMMANDS);
     }
@@ -683,13 +684,13 @@ impl AChart {
             self.restarted(host, window, &plugin, &regranted);
         }
         if let Some(plugin) = self.trust.take_removed() {
-            if let Err(error) = crate::preferences::of_mut(host)
+            if let Err(error) = preferences::of_mut(host)
                 .and_then(|preferences| picker::unpin(preferences, &plugin))
             {
                 report(&format!("couldn't unpin {plugin}: {error}"));
             }
             if let Some(picker) = &mut self.picker {
-                picker.reload_pins(crate::preferences::of(host));
+                picker.reload_pins(preferences::of(host));
             }
         }
         redraw
@@ -947,7 +948,7 @@ impl MultiWindowApp for AChart {
             && settings.window == window
         {
             let env = SettingsEnv {
-                preferences: crate::preferences::of(host),
+                preferences: preferences::of(host),
                 host,
                 theme: &self.theme,
             };
@@ -1040,9 +1041,9 @@ impl MultiWindowApp for AChart {
     }
 }
 
-/// Saves `choice` as the shell in the preferences `host` holds, or reports why it couldn't.
+/// Saves `choice` as the shell in the host's preferences, or reports why it couldn't.
 fn save_shell_choice(host: &mut Host, choice: &ShellChoice) {
-    if let Err(error) = crate::preferences::of_mut(host)
+    if let Err(error) = preferences::of_mut(host)
         .and_then(|preferences| choice.save(preferences, &crate::SETTINGS.to_schema()))
     {
         report(&format!("couldn't save the shell choice: {error}"));
@@ -1050,8 +1051,8 @@ fn save_shell_choice(host: &mut Host, choice: &ShellChoice) {
 }
 
 /// Takes back the graph's last step, or makes the last one taken back again, as `walk` says,
-/// with any change the step made to your defaults in the preferences the host holds (engine
-/// #615, #661).
+/// with any change the step made to your defaults in the host's preferences (engine #615,
+/// #661).
 fn walk_once(host: &mut Host, walk: Walk) -> Result<Walked, PreferencesUndoError> {
     match walk {
         Walk::Undo => host.undo_with_preferences(),

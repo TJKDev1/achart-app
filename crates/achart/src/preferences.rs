@@ -10,13 +10,18 @@ use std::sync::LazyLock;
 
 use achart_desktop::{Host, Preferences, PreferencesError};
 
-/// The preferences `host` holds, or empty ones with no file before the app hands them over.
+/// The host's preferences, or empty ones with no file before the app hands them over, which a
+/// debug build reports as a bug.
 pub(crate) fn of(host: &Host) -> &Preferences {
     static NONE: LazyLock<Preferences> = LazyLock::new(|| Preferences::empty(PathBuf::new()));
+    debug_assert!(
+        host.preferences().is_some(),
+        "the app reads the preferences before it hands them to the host"
+    );
     host.preferences().unwrap_or(&NONE)
 }
 
-/// The preferences `host` holds, to change.
+/// The host's preferences, to change.
 ///
 /// # Errors
 ///

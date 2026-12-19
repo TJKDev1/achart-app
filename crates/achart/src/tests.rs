@@ -27,11 +27,12 @@ use crate::charts::{self, Picked};
 use crate::in_use::Access;
 use crate::in_use::InUse;
 use crate::installed;
+use crate::preferences;
 use crate::recent::{RECENT_FILE, Recent};
 use crate::test_support::{
-    CATALOG_ID, bars, candles_wasm, catalog_wasm, empty_folder, empty_host, host_for,
-    host_with_catalog, host_with_sample, redo, run_catalog, sample_wasm, shell_wasm, store_at,
-    undo,
+    CATALOG_ID, bars, candles_wasm, catalog_wasm, empty_folder, empty_host, hand_empty_preferences,
+    host_for, host_with_catalog, host_with_sample, redo, run_catalog, sample_wasm, shell_wasm,
+    store_at, undo,
 };
 use crate::trust_mark;
 use crate::workspace::{self, Location, Started, Unopened};
@@ -578,8 +579,7 @@ fn each_chord_parses_and_the_workspace_commands_come_unbound() {
 fn a_new_workspace_gets_one_window_of_the_samples_candles() {
     let folder = empty_folder("open-new");
     let mut host = host_with_sample(&folder);
-    let preferences = Preferences::empty(folder.join("preferences.toml"));
-    host.set_preferences(preferences.clone());
+    hand_empty_preferences(&mut host, &folder);
     let started = workspace::open(&mut host, &folder, Access::Free, Location::Named).unwrap();
     let (windows, as_saved) = open_windows(&mut host, &started, &bars()).unwrap();
     assert_eq!(windows.keys(), [WindowKey(0)]);
@@ -593,8 +593,7 @@ fn a_new_workspace_gets_one_window_of_the_samples_candles() {
 fn every_saved_window_opens_again_and_charts_saved_without_series_get_candles() {
     let folder = empty_folder("open-windows");
     let mut host = host_with_sample(&folder);
-    let preferences = Preferences::empty(folder.join("preferences.toml"));
-    host.set_preferences(preferences.clone());
+    hand_empty_preferences(&mut host, &folder);
     let mut started = workspace::open(&mut host, &folder, Access::Free, Location::Named).unwrap();
     let mut zoomed = workspace::new_chart();
     zoomed.viewport = Some(Viewport::new(Timestamp(10), Timestamp(20)).unwrap());
@@ -633,9 +632,8 @@ fn every_saved_window_opens_again_and_charts_saved_without_series_get_candles() 
 #[test]
 fn a_reopened_workspace_draws_the_candles_of_the_source_an_entry_opened() {
     let folder = empty_folder("reopen-entry");
-    let preferences = Preferences::empty(folder.join("preferences.toml"));
     let mut host = host_with_catalog(&folder);
-    host.set_preferences(preferences.clone());
+    hand_empty_preferences(&mut host, &folder);
     let started = workspace::open(&mut host, &folder, Access::Free, Location::Named).unwrap();
     let bars = bars();
     let (mut windows, _) = open_windows(&mut host, &started, &bars).unwrap();
@@ -659,7 +657,7 @@ fn a_reopened_workspace_draws_the_candles_of_the_source_an_entry_opened() {
     host.save_workspace(&folder, &windows.saved()).unwrap();
 
     let mut reopened = host_with_catalog(&folder);
-    reopened.set_preferences(preferences.clone());
+    hand_empty_preferences(&mut reopened, &folder);
     let started = workspace::open(&mut reopened, &folder, Access::Free, Location::Named).unwrap();
     assert!(started.as_saved);
     let (mut windows, as_saved) = open_windows(&mut reopened, &started, &bars).unwrap();
@@ -682,11 +680,10 @@ fn a_reopened_workspace_draws_the_candles_of_the_source_an_entry_opened() {
 /// What `start` gives for the workspace in `folder` after `workspace.json` is set to `file`.
 fn started_with(folder: &Path, file: &[u8]) -> (Started, Windows) {
     fs::write(folder.join(WORKSPACE_FILE), file).unwrap();
-    let preferences = Preferences::empty(folder.join("preferences.toml"));
     let mut unsaved = folder.as_os_str().to_owned();
     unsaved.push(".unsaved");
     let mut host = host_with_sample(Path::new(&unsaved));
-    host.set_preferences(preferences.clone());
+    hand_empty_preferences(&mut host, folder);
     let (started, windows, _) = start(
         &mut host,
         &mut Opening::chosen(folder, Location::Named),
@@ -714,9 +711,8 @@ fn notice_in(notices: &crate::notice::Notices, window: WindowKey) -> Option<Stri
 #[test]
 fn a_workspace_that_opens_has_no_message_or_notice() {
     let folder = empty_folder("opens-quietly");
-    let preferences = Preferences::empty(folder.join("preferences.toml"));
     let mut host = host_with_sample(&folder);
-    host.set_preferences(preferences.clone());
+    hand_empty_preferences(&mut host, &folder);
     let (started, windows, _) = start(
         &mut host,
         &mut Opening::chosen(&folder, Location::Named),
@@ -798,9 +794,8 @@ fn only_a_workspace_the_app_may_write_gets_a_saver() {
     };
 
     let folder = empty_folder("saver-for");
-    let preferences = Preferences::empty(folder.join("preferences.toml"));
     let mut host = host_with_sample(&folder);
-    host.set_preferences(preferences.clone());
+    hand_empty_preferences(&mut host, &folder);
     let (started, windows, as_saved) = start(
         &mut host,
         &mut Opening::chosen(&folder, Location::Named),
@@ -818,7 +813,7 @@ fn only_a_workspace_the_app_may_write_gets_a_saver() {
     assert!(writes(&mut saver, &mut host, &windows), "a new workspace");
 
     let mut host = host_with_sample(&folder);
-    host.set_preferences(preferences.clone());
+    hand_empty_preferences(&mut host, &folder);
     let (started, windows, as_saved) = start(
         &mut host,
         &mut Opening::chosen(&folder, Location::Named),
@@ -854,9 +849,8 @@ fn only_a_workspace_the_app_may_write_gets_a_saver() {
 fn a_new_workspace_after_a_damaged_one_saves_at_once_and_keeps_its_stores_there() {
     let folder = empty_folder("set-aside-saves");
     fs::write(folder.join(WORKSPACE_FILE), b"\xFF").unwrap();
-    let preferences = Preferences::empty(folder.join("app").join("preferences.toml"));
     let (mut host, unsaved) = host_for(&folder);
-    host.set_preferences(preferences.clone());
+    hand_empty_preferences(&mut host, &folder.join("app"));
     let (started, windows, as_saved) = start(
         &mut host,
         &mut Opening::chosen(&folder, Location::Named),
@@ -888,9 +882,8 @@ fn a_failed_save_after_a_damaged_one_leaves_the_saver_to_try_again() {
     let workspace = folder.join("workspace");
     fs::create_dir_all(&workspace).unwrap();
     fs::write(workspace.join(WORKSPACE_FILE), b"\xFF").unwrap();
-    let preferences = Preferences::empty(folder.join("app").join("preferences.toml"));
     let (mut host, _) = host_for(&workspace);
-    host.set_preferences(preferences.clone());
+    hand_empty_preferences(&mut host, &folder.join("app"));
     let (started, windows, as_saved) = start(
         &mut host,
         &mut Opening::chosen(&workspace, Location::Named),
@@ -1031,7 +1024,7 @@ fn open_theme_maps_legacy_default_preference_to_bundled_achart() {
     )
     .unwrap();
     let opened = open_theme(
-        crate::preferences::of(&host),
+        preferences::of(&host),
         &bundled_themes_dir(),
         Some(&folder),
         &mut windows,
@@ -1126,9 +1119,8 @@ fn only_a_workspace_with_a_file_claims_the_unsaved_stores() {
 #[test]
 fn a_start_that_changed_a_saved_workspace_saves_at_the_first_autosave() {
     let folder = empty_folder("saver-for-repaired");
-    let preferences = Preferences::empty(folder.join("preferences.toml"));
     let mut host = host_with_sample(&folder);
-    host.set_preferences(preferences.clone());
+    hand_empty_preferences(&mut host, &folder);
     let mut started = workspace::open(&mut host, &folder, Access::Free, Location::Named).unwrap();
     // A window whose chart has no candles, as charts were saved before they drew series.
     let window = WindowId(2);
@@ -1144,7 +1136,7 @@ fn a_start_that_changed_a_saved_workspace_saves_at_the_first_autosave() {
     host.save_workspace(&folder, &started.windows).unwrap();
 
     let mut host = host_with_sample(&folder);
-    host.set_preferences(preferences.clone());
+    hand_empty_preferences(&mut host, &folder);
     let (started, windows, as_saved) = start(
         &mut host,
         &mut Opening::chosen(&folder, Location::Named),
@@ -1211,8 +1203,7 @@ fn the_plugins_load_unless_a_required_one_is_missing() {
 /// and the candles.
 fn reopen(folder: &Path) -> (Host, Started, Windows) {
     let mut host = host_with_sample(folder);
-    let preferences = Preferences::empty(folder.join("preferences.toml"));
-    host.set_preferences(preferences.clone());
+    hand_empty_preferences(&mut host, folder);
     let (started, windows, _) = start(
         &mut host,
         &mut Opening::chosen(folder, Location::Named),
@@ -1334,7 +1325,7 @@ fn a_layout_step_of_a_window_that_adopted_a_chart_is_dropped() {
     let folder = empty_folder("repair-layout");
     let bars = bars();
     let mut host = host_with_sample(&folder);
-    host.set_preferences(Preferences::empty(folder.join("preferences.toml")));
+    hand_empty_preferences(&mut host, &folder);
     let sample = workspace::add_sample(&mut host).unwrap();
     let mut windows = Windows::new(host.bus());
     let key = charts::open_window(&mut host, &mut windows, &bars, sample).unwrap();

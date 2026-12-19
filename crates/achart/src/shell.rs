@@ -9,6 +9,7 @@ use achart_host::settings_schema::{StaticField, StaticGroup, ToSchema};
 
 use crate::app::commands;
 use crate::bundled::SHELL_DEFAULT;
+use crate::preferences;
 use crate::{SETTINGS, report};
 
 /// The app's shell setting field, defaulting to AChart's bundled Workstation shell.
@@ -32,14 +33,13 @@ pub(crate) fn reserved_chords() -> ReservedChords {
     }
 }
 
-/// Starts the shell configured in the preferences `host` holds (defaulting to
-/// [`SHELL_DEFAULT`]), falling back to [`SHELL_DEFAULT`] and then plain-window mode if a
-/// configured third-party shell is missing.
+/// Starts the shell configured in the host's preferences (defaulting to [`SHELL_DEFAULT`]),
+/// falling back to [`SHELL_DEFAULT`] and then plain-window mode if a configured third-party
+/// shell is missing.
 pub(crate) fn start(host: &mut Host, theme: &Theme, keymap: &Keymap) {
     let app_commands = commands();
     let context = ShellContext::new(theme, &app_commands, keymap, RESERVED_COMMANDS);
-    let choice =
-        ShellChoice::from_settings(&crate::preferences::of(host).app(&SETTINGS.to_schema()));
+    let choice = ShellChoice::from_settings(&preferences::of(host).app(&SETTINGS.to_schema()));
     if let Err(error) = host.swap_shell(&choice, &context) {
         report(&format!(
             "couldn't start shell `{}`: {error}",

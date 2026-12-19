@@ -109,7 +109,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let (mut opening, in_use) = claimed.opening(&data.join(workspaces::FOLDER));
     let (stores, unsaved) = stores_before_open(&data, &opening.folder, opening.access);
     let mut host = new_host(&data, &stores)?;
-    // The host owns the preferences from here on, before any node or shell reads them.
+    // Hand the preferences over before any node or shell reads them.
     host.set_preferences(open_preferences(&data.join("preferences.toml")));
     let table = bundled::table();
     let installs = installed::folder_in(&data);
@@ -204,8 +204,8 @@ fn remove_untouched(data: &Path, folder: &Path) -> io::Result<()> {
 }
 
 /// Loads the plugins beside `exe` and in `installs` into `host` ([`load_plugins`]), starts its
-/// clock for the draw budget, and returns the candles' bars with the settings in the
-/// preferences it holds.
+/// clock for the draw budget, and returns the candles' bars with the settings in the host's
+/// preferences.
 ///
 /// # Errors
 ///

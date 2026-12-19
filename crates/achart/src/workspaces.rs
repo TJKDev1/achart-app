@@ -19,6 +19,7 @@ use achart_desktop::{Host, ThemeFiles, WORKSPACE_FILE, Windows};
 
 use crate::app::{AChart, Saver};
 use crate::in_use::{self, InUse};
+use crate::preferences;
 use crate::recent::same_folder;
 use crate::report;
 use crate::toast::Toasts;
@@ -472,7 +473,7 @@ impl AChart {
         self.in_use = lock;
         self.close_save_failed = false;
         self.notices.take_down_standing();
-        self.theme_files = ThemeFiles::beside(crate::preferences::of(host).path(), Some(&folder));
+        self.theme_files = ThemeFiles::beside(preferences::of(host).path(), Some(&folder));
         copy_theme(
             theme.as_deref(),
             self.theme_files.workspace.as_deref(),
@@ -654,7 +655,7 @@ impl AChart {
         self.windows = windows;
         self.notices = crate::start_notices(&started, &self.windows);
         self.toasts = Toasts::default();
-        self.theme_files = ThemeFiles::beside(crate::preferences::of(host).path(), Some(folder));
+        self.theme_files = ThemeFiles::beside(preferences::of(host).path(), Some(folder));
         self.rebuild_theme();
         self.saver = Some(if as_saved {
             Saver::new(folder.to_path_buf(), host, started.windows)
