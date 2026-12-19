@@ -127,7 +127,12 @@ const INTERVAL_CHOICES: &[Choice] = &[
     },
 ];
 
-achart_sdk::compute_plugin!(sample_bars, id = "src.sample", settings = SETTINGS);
+achart_sdk::compute_plugin!(
+    sample_bars,
+    id = "src.sample",
+    name = "Sample",
+    settings = SETTINGS
+);
 
 #[cfg(test)]
 mod tests;
