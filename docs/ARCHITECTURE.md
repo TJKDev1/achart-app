@@ -427,8 +427,8 @@ source opening, chart tabs, timeframe, link group, layout and panel menus, a col
 toolbar rail, a collapsible right panel dock that hides when no panels are open, a top-left price
 readout over single charts (omitted in multi-chart split views where `WindowView` exposes no
 per-pane rectangles), which moves the chart's legend below it through the Charts item, and a chart
-context menu, which marks a toggle command that is on with a leading ✓, as the palette does
-(engine ADR 0078). Input routes through the command palette first while it's open (§17), then
+context menu, which marks a toggle command that is on with a leading ✓, where the palette shows
+a dot (engine ADR 0078). Input routes through the command palette first while it's open (§17), then
 `Windows::input` (so reserved chords, shell menus, panels and charts take keys before app
 keybindings), and a keymap command runs only when
 `Routed::used` is false. When the shell opens a new window or splits a chart,
@@ -818,7 +818,9 @@ takes every event in the box's window, and a press in another window closes the 
 nothing else. The box draws over the shell, the panels, the picker, Settings and the toasts, and
 under the trust screens. A trust screen closes the box when it opens, whether the plugin manager
 or the picker's Review opens it. The box closes when its window does, by a close or an undo. The query field gets the
-window's input method and the pointer shape over the box.
+window's input method and the pointer shape over the box. The box's look is the engine's: a
+search head, rows of icon, title, end and chevron under "Best match" and the kind groups, and a
+footer naming what Enter does, fitted to its rows.
 
 **Rows.** `PaletteSources::commands` builds the rows from the app's commands and the loaded
 plugins', with their chords, and the loaded compute plugins as Add rows. The host doesn't know

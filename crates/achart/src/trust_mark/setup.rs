@@ -11,8 +11,8 @@ use achart_draw::text::{Measure, Metrics, Run};
 use achart_draw::theme::{ColorToken, FontToken, LengthToken, Lengths, Theme, WeightToken};
 use achart_draw::{Color, Command, Dash, Length, Paint, Point, Rect, Stroke};
 use achart_ui::{
-    Area, Axis, Button, ButtonKind, Gap, Grid, Handler, Key, Scroll, Stack, Swatch, TextField,
-    TextStyle, Ui, Widget,
+    Area, Axis, Button, ButtonKind, FieldLook, Gap, Grid, Handler, Key, Scroll, Stack, Swatch,
+    TextField, TextStyle, Ui, Widget,
 };
 
 use super::{format_hex_color, parse_hex_color};
@@ -364,6 +364,8 @@ fn text_field(
         key,
         text: text.to_owned().into(),
         label: label.into(),
+        placeholder: "".into(),
+        look: FieldLook::Box,
         on_change: Some(Handler::new(on_change)),
         on_submit: Some(Message::Confirm),
     })
