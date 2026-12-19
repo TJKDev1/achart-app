@@ -836,92 +836,82 @@ fn the_pin_command_has_its_chord_and_no_row() {
     );
 }
 
-/// Sends `query` in the symbols, and says which catalogs will answer, each asked for `query`
-/// as it routed it, `sent`.
-fn asked(
-    app: &mut AChart,
-    host: &mut Host,
-    window: WindowKey,
-    query: &str,
-    sent: &str,
-) -> Vec<String> {
-    let typed = PaletteEffect::QueryChanged {
-        scope: Some(Scope::Symbols),
-        query: query.into(),
-    };
-    app.apply_palette_effects(host, window, vec![typed]);
+/// Types `text` into the palette in `window`.
+fn type_in(app: &mut AChart, host: &mut Host, window: WindowKey, text: &str) {
+    app.text(host, window, TextEvent::Commit(text.into()))
+        .unwrap();
+}
+
+/// Whether `plugin`'s catalog was asked for `query` and will answer.
+fn asks(app: &AChart, plugin: &str, query: &str) -> bool {
     let catalogs = app.palette.inputs.catalogs.as_ref().unwrap();
-    let loading = catalogs.loading();
-    for plugin in &loading {
-        assert!(
-            catalogs.queries_of(plugin).contains(&sent.to_owned()),
-            "{plugin} gets {sent}"
-        );
-    }
-    loading
+    catalogs.loading().iter().any(|loading| loading == plugin)
+        && catalogs.queries_of(plugin).contains(&query.to_owned())
 }
 
 #[test]
 fn a_tab_sends_the_query_to_the_sources_it_reaches() {
     let (mut app, mut host, window) = two_catalogs("palette-tab-routing");
-    let search = |app: &mut AChart, host: &mut Host, search| {
-        app.apply_palette_effects(
-            host,
-            window,
-            vec![PaletteEffect::SymbolSearchChanged(search)],
-        );
-    };
+    let tab = named_key_press(NamedKey::Tab);
+    press(&mut app, &mut host, window, &tab);
+    press(&mut app, &mut host, window, &tab);
     assert_eq!(
-        asked(&mut app, &mut host, window, "a", "a"),
-        [CATALOG_ID],
-        "the Pinned tab: the source the box opens on"
+        app.palette.layer.palette().symbol_search(),
+        &SymbolSearch::Source(SECOND_CATALOG_ID.into())
     );
-    search(
-        &mut app,
-        &mut host,
-        SymbolSearch::Source(SECOND_CATALOG_ID.into()),
+    assert!(
+        asks(&app, SECOND_CATALOG_ID, ""),
+        "moving to a tab asks its source again"
     );
+    type_in(&mut app, &mut host, window, "b");
+    assert!(asks(&app, SECOND_CATALOG_ID, "b"), "its own tab");
+    assert!(!asks(&app, CATALOG_ID, "b"));
+    // The scope's chord inside the box resets the tab to Pinned without telling the app.
+    press(&mut app, &mut host, window, &primary_key("k", false));
+    type_in(&mut app, &mut host, window, "@a");
+    assert_eq!(app.palette.layer.palette().scope(), Some(Scope::Symbols));
     assert_eq!(
-        app.palette.inputs.symbol_search,
-        SymbolSearch::Source(SECOND_CATALOG_ID.into())
+        app.palette.layer.palette().symbol_search(),
+        &SymbolSearch::CurrentAndPinned
     );
-    assert_eq!(
-        asked(&mut app, &mut host, window, "b", "b"),
-        [SECOND_CATALOG_ID],
-        "its own tab"
+    assert!(
+        asks(&app, CATALOG_ID, "a"),
+        "Pinned: the source it opens on"
     );
-    search(
-        &mut app,
-        &mut host,
-        SymbolSearch::Source("test.none".into()),
-    );
-    assert!(asked(&mut app, &mut host, window, "c", "c").is_empty());
-    search(&mut app, &mut host, SymbolSearch::AllSources);
-    assert_eq!(
-        asked(&mut app, &mut host, window, "d", "d"),
-        [CATALOG_ID, SECOND_CATALOG_ID],
-        "All sources"
-    );
-    app.close_palette(&mut host);
-    assert!(app.run_command(&mut host, window, PALETTE_SYMBOLS));
-    assert_eq!(
-        app.palette.inputs.symbol_search,
-        SymbolSearch::CurrentAndPinned,
-        "each open starts on Pinned"
+    let catalogs = app.palette.inputs.catalogs.as_ref().unwrap();
+    assert!(
+        !catalogs
+            .queries_of(SECOND_CATALOG_ID)
+            .contains(&"a".to_owned()),
+        "the unpinned source the screen no longer shows gets nothing"
     );
 }
 
 #[test]
 fn a_symbol_with_a_timeframe_asks_for_the_symbol() {
     let (mut app, mut host, window) = two_catalogs("palette-symbol-timeframe-query");
-    assert_eq!(
-        asked(&mut app, &mut host, window, "sym003 5m", "sym003"),
-        [CATALOG_ID]
-    );
-    assert_eq!(
-        asked(&mut app, &mut host, window, "sym 003 x", "sym 003 x"),
-        [CATALOG_ID],
-        "a phrase goes as it is"
+    for (query, sent) in [
+        ("sym003 5m", "sym003"),
+        ("gold daily", "gold"),
+        ("btc 4 hours", "btc"),
+        ("sym 003 x", "sym 003 x"),
+        ("btc", "btc"),
+    ] {
+        let typed = PaletteEffect::QueryChanged {
+            scope: Some(Scope::Symbols),
+            query: query.into(),
+        };
+        app.apply_palette_effects(&mut host, window, vec![typed]);
+        assert!(asks(&app, CATALOG_ID, sent), "{query} sends {sent}");
+    }
+    let typed = PaletteEffect::QueryChanged {
+        scope: None,
+        query: "btc 4 hours".into(),
+    };
+    app.apply_palette_effects(&mut host, window, vec![typed]);
+    assert!(
+        !asks(&app, CATALOG_ID, "btc"),
+        "outside Symbols the engine's routing decides"
     );
 }
 

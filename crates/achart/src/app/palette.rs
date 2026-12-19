@@ -28,8 +28,7 @@ use achart_draw::text::Measure;
 use achart_draw::theme::Theme;
 use achart_draw::{Command, Rect};
 use achart_palette::{
-    CatalogEntry, ChartNodeSnapshot, ChartSnapshot, SymbolQuote, SymbolSearch, SymbolSource,
-    Workspace,
+    CatalogEntry, ChartNodeSnapshot, ChartSnapshot, SymbolQuote, SymbolSource, Workspace,
 };
 
 use self::intents::AppIntents;
@@ -86,8 +85,6 @@ pub(crate) struct RowInputs {
     pub(crate) quotes: Vec<SymbolQuote>,
     /// The sources the symbols' tabs show, with their pins, as the source picker orders them.
     pub(crate) symbol_tabs: Vec<SymbolSource>,
-    /// Which sources a search in the symbols reaches: the tab the user is on.
-    pub(crate) symbol_search: SymbolSearch,
     /// The workspaces a row opens.
     pub(crate) workspaces: Vec<Workspace>,
     /// The overlays a phrase lies on the theme or takes off, by their file names.
@@ -160,7 +157,6 @@ impl AppPalette {
                 symbols: Vec::new(),
                 quotes: Vec::new(),
                 symbol_tabs: Vec::new(),
-                symbol_search: SymbolSearch::default(),
                 workspaces: Vec::new(),
                 overlays: Vec::new(),
             },
@@ -224,8 +220,8 @@ impl Origins {
     }
 }
 
-/// The overlays in `files`: the theme files that build on no theme, so lie on any, such as
-/// Red up. A file that doesn't read isn't one.
+/// The overlays in `files`: the theme files that name no `base`, so lie on any theme, such as
+/// Red up (`docs/DESIGN-SYSTEM.md` §1). A file that doesn't read isn't one.
 fn overlays(files: &ThemeFiles) -> Vec<String> {
     files
         .list()
@@ -377,7 +373,6 @@ impl AChart {
         self.palette.inputs.commands = sources;
         self.palette.inputs.workspaces = self.palette_workspaces();
         self.palette.inputs.overlays = overlays(&self.theme_files);
-        self.palette.inputs.symbol_search = SymbolSearch::default();
         self.palette.inputs.symbol_tabs = self.palette_symbol_tabs(host, window);
         for (plugin, error) in self.palette.inputs.providers.open(host) {
             report(&format!("{plugin} didn't start for the palette: {error}"));
@@ -626,9 +621,11 @@ impl AChart {
                 self.ask_catalogs(host, window, *scope, query);
             }
             PaletteEffect::Close => self.close_catalogs(host),
-            // The query that follows asks the catalogs the new tab reaches.
-            PaletteEffect::SymbolSearchChanged(search) => {
-                self.palette.inputs.symbol_search = search.clone();
+            // The tab is the palette's own; this asks the catalogs it reaches again.
+            PaletteEffect::SymbolSearchChanged(_) => {
+                let palette = self.palette.layer.palette();
+                let (scope, query) = (palette.scope(), palette.query().to_owned());
+                self.ask_catalogs(host, window, scope, &query);
             }
             PaletteEffect::TogglePin { plugin } => self.toggle_palette_pin(host, window, plugin),
             PaletteEffect::Activate(_)

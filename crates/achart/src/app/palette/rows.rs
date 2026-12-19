@@ -18,9 +18,10 @@ use achart_desktop::{
 use achart_host::settings_schema::ToSchema;
 use achart_host::{SettingsForm, View};
 use achart_palette::{
-    CatalogEntry, SymbolSearch, SymbolSource, Workspace, catalog_queries, extract_symbol_word,
+    CatalogEntry, SymbolSearch, SymbolSource, Workspace, catalog_queries, split_words,
 };
 
+use super::intents::timeframe_token;
 use super::quotes::quotes_for;
 use super::{AChart, Origins, RowInputs};
 use crate::charts::{self, source_of};
@@ -236,6 +237,13 @@ fn setting_edit<'a>(host: &Host, action: &'a PaletteAction) -> Option<(EditTarge
     }
 }
 
+/// The first word of `query` when the rest names a timeframe (`btc 4h`, `btc 4 hours`).
+fn symbol_before_timeframe(query: &str) -> Option<String> {
+    let words = split_words(query);
+    let (first, rest) = words.split_first()?;
+    timeframe_token(rest).map(|_| first.clone())
+}
+
 /// The plugin of the source the chart `chart` shows, if it has one.
 fn chart_source(host: &Host, chart: ChartId) -> Option<String> {
     source_of(host.graph(), chart)
@@ -342,7 +350,8 @@ impl AChart {
         };
         let origins = self.origins();
         let current = chart_source(host, chart);
-        let search = self.palette.inputs.symbol_search.clone();
+        // The tab the palette shows, which a scope's chord or a refresh may have reset.
+        let search = self.palette.layer.palette().symbol_search().clone();
         let catalogs = self
             .palette
             .inputs
@@ -358,12 +367,13 @@ impl AChart {
                 .collect(),
             (Some(Scope::Symbols), SymbolSearch::AllSources) | (_, _) => picker::sources(host),
         };
-        // A symbol with a timeframe, `btc 4h`, asks for the symbol: the palette reads the
-        // timeframe itself.
-        let query = match scope {
-            Some(Scope::Symbols) => extract_symbol_word(query).unwrap_or(query),
-            _ => query,
+        // A symbol with a timeframe, `btc 4h` or `gold daily`, asks for the symbol: the palette
+        // reads the timeframe itself.
+        let symbol = match scope {
+            Some(Scope::Symbols) => symbol_before_timeframe(query),
+            _ => None,
         };
+        let query = symbol.as_deref().unwrap_or(query);
         let manifests: Vec<_> = candidates
             .iter()
             .filter_map(|plugin| Some((plugin.as_str(), host.manifest(plugin)?)))
