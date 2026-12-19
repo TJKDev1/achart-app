@@ -4,7 +4,7 @@
 use achart_core::{ChartId, Settings};
 use achart_desktop::{
     ChartWindow, Host, LayerTarget, LogicalSize, MODE_SETTING, OVERLAYS_SETTING, Owner,
-    SHELL_SETTING, THEME_SETTING, WindowKey,
+    SHELL_SETTING, THEME_SETTING, Variant, WindowKey,
 };
 use achart_draw::input::{Input, TextEvent};
 use achart_host::settings_schema::ToSchema;
@@ -71,8 +71,8 @@ impl AChart {
         }
         let outcome = {
             let env = SettingsEnv {
+                preferences: crate::preferences::of(host),
                 host,
-                preferences: &self.preferences,
                 theme: &self.theme,
             };
             let Some(settings) = &mut self.settings else {
@@ -107,8 +107,8 @@ impl AChart {
     ) -> bool {
         let outcome = {
             let env = SettingsEnv {
+                preferences: crate::preferences::of(host),
                 host,
-                preferences: &self.preferences,
                 theme: &self.theme,
             };
             let Some(settings) = &mut self.settings else {
@@ -136,7 +136,8 @@ impl AChart {
         else {
             return false;
         };
-        match undo.apply(&mut self.preferences, walk) {
+        match crate::preferences::of_mut(host).and_then(|preferences| undo.apply(preferences, walk))
+        {
             Ok(field) => {
                 self.refresh_after_app_edit(host, &field);
                 self.toasts.walked(window, walk, revision);
@@ -206,12 +207,14 @@ impl AChart {
         let Some(spec) = schema.field(edit.field) else {
             return;
         };
-        let before = value_or_default(spec, &self.preferences.app(&schema));
+        let before = value_or_default(spec, &crate::preferences::of(host).app(&schema));
         let after = match &edit.change {
             Change::Set(value) => value.clone(),
             Change::Reset => spec.default_value(),
         };
-        if let Err(error) = write_app_setting(&mut self.preferences, edit.field, &after) {
+        if let Err(error) = crate::preferences::of_mut(host)
+            .and_then(|preferences| write_app_setting(preferences, edit.field, &after))
+        {
             report(&format!("couldn't save `{}`: {error}", edit.field));
             return;
         }
@@ -234,10 +237,10 @@ impl AChart {
         if matches!(field, THEME_SETTING | OVERLAYS_SETTING | MODE_SETTING) {
             self.appearance = self
                 .theme_files
-                .appearance(&self.preferences.app(&crate::SETTINGS.to_schema()));
+                .appearance(&crate::preferences::of(host).app(&crate::SETTINGS.to_schema()));
             self.rebuild_theme();
         } else if field == SHELL_SETTING {
-            shell::start(host, &self.preferences, &self.theme, &self.keymap);
+            shell::start(host, &self.theme, &self.keymap);
         }
     }
 
@@ -261,9 +264,7 @@ impl AChart {
             Change::Reset => None,
         };
         let before = host.graph().revision();
-        if let Err(error) =
-            host.set_your_defaults(&mut self.preferences, plugin, &[(edit.field, value)])
-        {
+        if let Err(error) = host.set_your_defaults(plugin, &Variant::All, &[(edit.field, value)]) {
             report(&format!("couldn't save `{plugin}` defaults: {error}"));
             return;
         }

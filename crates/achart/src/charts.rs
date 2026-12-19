@@ -339,12 +339,10 @@ impl std::fmt::Display for NotOpened {
 }
 
 /// The values a new node of `plugin` starts with, as your defaults for a catalog or an entry
-/// of it: the plugin's section of `preferences`, for its settings schema's version.
-pub(crate) fn your_defaults(
-    host: &Host,
-    preferences: &Preferences,
-    plugin: &str,
-) -> (u32, Settings) {
+/// of it: the plugin's section of the preferences `host` holds, for its settings schema's
+/// version.
+pub(crate) fn your_defaults(host: &Host, plugin: &str) -> (u32, Settings) {
+    let preferences = crate::preferences::of(host);
     host.settings_schemas()
         .find(|&(id, _)| id == plugin)
         .map_or_else(
@@ -367,7 +365,6 @@ pub(crate) fn your_defaults(
 pub(crate) fn open(
     host: &mut Host,
     windows: &mut Windows,
-    preferences: &Preferences,
     bars: &Bars,
     picked: &Picked,
 ) -> Result<(), NotOpened> {
@@ -377,7 +374,7 @@ pub(crate) fn open(
         .cloned()
         .filter(|_| host.graph().chart(picked.chart).is_some())
         .ok_or(NotOpened::NoChart)?;
-    let (version, values) = your_defaults(host, preferences, &picked.plugin);
+    let (version, values) = your_defaults(host, &picked.plugin);
     let chart = picked.chart;
     host.graph_mut().begin_group();
     let opened = (|| {

@@ -54,10 +54,11 @@ copy engine code or reach into its private modules.
 
 `main` in `crates/achart/src/main.rs` runs these steps in order:
 
-1. Find the data folder (§4) and read `preferences.toml` from it.
+1. Find the data folder (§4).
 2. Create a `Host` with a fixed random seed, plugin storage in the workspace folder and storage
    for the source catalogs in the data folder (engine ADR 0067), each plugin limited to 1 MiB
-   in each.
+   in each, then read `preferences.toml` from the data folder and hand it to the host with
+   `Host::set_preferences`, before any node is added or shell starts.
 3. Load the bundled plugins (§5), then the plugins the user installed (§6).
 4. Open the workspace, or start a new one (§7): the folder `achart --workspace <folder>` names,
    or else where the user was, the newest recent workspace that is still there and no other run
@@ -73,6 +74,13 @@ copy engine code or reach into its private modules.
    shell chosen in `preferences.toml`.
 8. Hand the host and the app to `run_windows`, which steps the graph every 250 ms and draws.
    Every window has the brand mark as its icon (§13).
+
+The host owns the preferences from step 2 on (engine #661), and the app keeps no copy of its own.
+It reads and changes them through `Host::preferences` and `Host::preferences_mut`, by way of
+`preferences::of` and `preferences::of_mut` (`crates/achart/src/preferences.rs`), so the app's
+settings, the picker's pins, the keybindings and your defaults all go to one file, and the
+host's own edits of your defaults and their undo write the same one. A workspace switch (§15)
+keeps them, since they belong to the data folder, not the workspace.
 
 The shell setting defaults to `shell.default` (Workstation) and accepts `""` for plain-window
 mode. A missing configured shell falls back to `shell.default`, and then to plain-window mode,
@@ -555,7 +563,8 @@ graph's (engine ADR 0045), and it is saved with the workspace, so an undo after 
 back the last step before it.
 
 Each walk goes through `Host::undo_with_preferences` or `Host::redo_with_preferences`, which
-also walk the changes a step made to your defaults in `preferences.toml` (engine #615), then hands
+also walk the changes a step made to your defaults in the preferences the host holds (engine
+#615, #661), then hands
 the step's app edits to `Windows::walked`, which lays the windows out again, before the app would
 apply its own. The app records no app edits of its own yet, so any `walked` hands back come from a
 later version and are skipped. A window the walk closed takes its notice and its toast with it,

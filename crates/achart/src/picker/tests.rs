@@ -25,7 +25,6 @@ const SECOND: i64 = 1_000_000_000;
 
 struct Setup {
     host: Host,
-    preferences: Preferences,
     theme: Theme,
     picker: Picker,
     /// The time of the next step.
@@ -55,11 +54,11 @@ fn setup_pinned(name: &str, extra: &[Vec<u8>], current: Option<&str>, pins: &[&s
             .set_app_value(&PICKER_STATE.to_schema(), PINNED, pins.join(" "))
             .unwrap();
     }
-    let mut picker = Picker::open(&mut host, &preferences, WindowKey(0), ChartId(1), current);
+    host.set_preferences(preferences);
+    let mut picker = Picker::open(&mut host, WindowKey(0), ChartId(1), current);
     assert!(picker.take_changed(), "a new picker draws");
     Setup {
         host,
-        preferences,
         theme: Theme::new(Mode::Dark),
         picker,
         now: SECOND,
@@ -109,17 +108,12 @@ impl Setup {
 
     fn step_after(&mut self, nanos: i64) {
         self.now += nanos;
-        self.picker
-            .step(&mut self.host, &self.preferences, Timestamp(self.now));
+        self.picker.step(&mut self.host, Timestamp(self.now));
     }
 
     fn input(&mut self, input: &Input) -> Response {
-        self.picker.input(
-            &mut self.host,
-            &mut self.preferences,
-            input,
-            surface(&self.theme),
-        )
+        self.picker
+            .input(&mut self.host, input, surface(&self.theme))
     }
 
     fn key(&mut self, key: NamedKey) -> Response {
@@ -149,7 +143,7 @@ impl Setup {
 
     /// Pins or unpins the tab the user is on, as the app's `pin` command does.
     fn pin(&mut self) -> bool {
-        self.picker.toggle_pin(&mut self.preferences)
+        self.picker.toggle_pin(&mut self.host)
     }
 
     /// The middle of where a click hits `hit`, in the picker as it's drawn now.
@@ -163,9 +157,19 @@ impl Setup {
         Point::new(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0)
     }
 
+    /// The preferences the host holds.
+    fn preferences(&self) -> &Preferences {
+        self.host.preferences().unwrap()
+    }
+
+    /// The preferences the host holds, to change.
+    fn preferences_mut(&mut self) -> &mut Preferences {
+        self.host.preferences_mut().unwrap()
+    }
+
     /// The pins as the preferences file holds them, read back from it.
     fn saved_pins(&self) -> Vec<String> {
-        read_pins(&Preferences::open(self.preferences.path()).unwrap())
+        read_pins(&Preferences::open(self.preferences().path()).unwrap())
     }
 
     fn opened(&mut self) -> super::Picked {
@@ -458,9 +462,7 @@ fn moving_to_a_tab_that_isnt_there_changes_nothing() {
     let mut setup = setup("picker-no-such-tab");
     let tabs = setup.picker.view().tabs.len();
     setup.picker.take_changed();
-    setup
-        .picker
-        .switch_to(&mut setup.host, &setup.preferences, tabs);
+    setup.picker.switch_to(&mut setup.host, tabs);
     assert_eq!(setup.picker.view().source, 0, "still on the first tab");
     assert!(!setup.picker.take_changed(), "nothing to draw again");
 }
@@ -505,9 +507,9 @@ fn a_catalog_that_stops_fails_its_page() {
 fn no_sources_says_so() {
     let folder = empty_folder("picker-none");
     let mut host = crate::test_support::host_with_sample(&folder);
-    let preferences = Preferences::empty(folder.join("preferences.toml"));
-    let mut picker = Picker::open(&mut host, &preferences, WindowKey(0), ChartId(1), None);
-    picker.step(&mut host, &preferences, Timestamp(1));
+    host.set_preferences(Preferences::empty(folder.join("preferences.toml")));
+    let mut picker = Picker::open(&mut host, WindowKey(0), ChartId(1), None);
+    picker.step(&mut host, Timestamp(1));
     assert_eq!(
         picker.view().status.map(|status| status.label),
         Some("No sources")
@@ -806,7 +808,7 @@ fn pins_read_once_each_and_in_order() {
 fn a_pin_that_cant_be_saved_changes_nothing_and_says_so() {
     let mut setup = setup("picker-pin-fails");
     // A folder where the preferences file should be can't be read or written over.
-    std::fs::create_dir_all(setup.preferences.path()).unwrap();
+    std::fs::create_dir_all(setup.preferences().path()).unwrap();
     assert!(setup.pin());
     assert_eq!(setup.picker.view().pinned, 0);
     assert_eq!(setup.status(), Some("Not saved"));
@@ -1142,13 +1144,13 @@ fn removing_a_plugin_takes_its_pin_out() {
         &[CATALOG_ID, SECOND_CATALOG_ID],
     );
     assert_eq!(setup.picker.view().pinned, 2);
-    unpin(&mut setup.preferences, CATALOG_ID).unwrap();
+    unpin(setup.preferences_mut(), CATALOG_ID).unwrap();
     assert_eq!(
         setup.saved_pins(),
         [SECOND_CATALOG_ID],
         "the file loses the pin"
     );
-    setup.picker.reload_pins(&setup.preferences);
+    setup.picker.reload_pins(setup.host.preferences().unwrap());
     assert!(setup.picker.take_changed(), "the tabs redraw");
     assert_eq!(
         setup.picker.view().pinned,
@@ -1161,12 +1163,12 @@ fn removing_a_plugin_takes_its_pin_out() {
         "in their new order"
     );
 
-    unpin(&mut setup.preferences, SECOND_CATALOG_ID).unwrap();
+    unpin(setup.preferences_mut(), SECOND_CATALOG_ID).unwrap();
     assert!(setup.saved_pins().is_empty(), "the last pin goes");
-    std::fs::remove_file(setup.preferences.path()).unwrap();
-    unpin(&mut setup.preferences, CATALOG_ID).unwrap();
+    std::fs::remove_file(setup.preferences().path()).unwrap();
+    unpin(setup.preferences_mut(), CATALOG_ID).unwrap();
     assert!(
-        !setup.preferences.path().exists(),
+        !setup.preferences().path().exists(),
         "a plugin that isn't pinned writes nothing"
     );
 }

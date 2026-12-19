@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use achart_core::{ChartId, Graph, NodeId, Repaired, SavedEdit};
 use achart_desktop::{
-    FileStorage, Host, Opened, PLUGINS_FOLDER, Preferences, SavedWindow, WORKSPACE_FILE, WindowKey,
+    FileStorage, Host, Opened, PLUGINS_FOLDER, SavedWindow, WORKSPACE_FILE, WindowKey,
     WorkspaceError, layout_edit_windows,
 };
 use achart_host::SettingsCodec;
@@ -139,7 +139,6 @@ pub(crate) fn stores_before_open(folder: &Path, unsaved: &Path, access: Access) 
 /// folder of a damaged one can't be moved aside, or the sample source can't be added.
 pub(crate) fn open(
     host: &mut Host,
-    preferences: &Preferences,
     folder: &Path,
     access: Access,
     location: Location,
@@ -158,7 +157,7 @@ pub(crate) fn open(
             Err(error) => unopened = Some(Unopened::LeftAlone(error)),
         }
     }
-    repair(host, preferences, opened, unopened)
+    repair(host, opened, unopened)
 }
 
 /// Opens the saved workspace in `folder` in place of the graph the host runs, as [`open`] does
@@ -177,7 +176,6 @@ pub(crate) fn open(
 /// the other graph ([`Unswitched::graph_kept`]).
 pub(crate) fn switch(
     host: &mut Host,
-    preferences: &Preferences,
     folder: &Path,
     location: Location,
 ) -> Result<Started, Unswitched> {
@@ -213,7 +211,7 @@ pub(crate) fn switch(
             ));
         }
     };
-    repair(host, preferences, Some(opened), unopened).map_err(|error| Unswitched {
+    repair(host, Some(opened), unopened).map_err(|error| Unswitched {
         message: error.to_string(),
         graph_kept: false,
     })
@@ -255,7 +253,6 @@ pub(crate) fn write_empty(folder: &Path) -> Result<(), Box<dyn Error>> {
 /// If the sample source can't be added.
 fn repair(
     host: &mut Host,
-    preferences: &Preferences,
     opened: Option<Opened>,
     unopened: Option<Unopened>,
 ) -> Result<Started, Box<dyn Error>> {
@@ -282,7 +279,7 @@ fn repair(
     let as_saved = was_saved && saved_source.is_some() && relaid.is_empty();
     let source = match saved_source {
         Some(node) => node,
-        None => add_sample(host, preferences)?,
+        None => add_sample(host)?,
     };
     Ok(Started {
         source,
@@ -386,22 +383,22 @@ pub(crate) fn sample_node(host: &Host) -> Option<NodeId> {
         .map(|(node, _)| node)
 }
 
-/// Adds a node of the sample source with the settings the preferences give it.
+/// Adds a node of the sample source with the settings the preferences `host` holds give it,
+/// and your defaults for it.
 ///
 /// # Errors
 ///
 /// If the sample source isn't loaded, or its node doesn't start.
-pub(crate) fn add_sample(
-    host: &mut Host,
-    preferences: &Preferences,
-) -> Result<NodeId, Box<dyn Error>> {
+pub(crate) fn add_sample(host: &mut Host) -> Result<NodeId, Box<dyn Error>> {
     let schema = host
         .settings_schemas()
         .find(|&(id, _)| id == SAMPLE_SOURCE)
         .map(|(_, schema)| schema.clone())
         .ok_or_else(|| format!("the bundled plugins have no {SAMPLE_SOURCE}"))?;
+    let preferences = crate::preferences::of(host);
     let settings = preferences.plugin(SAMPLE_SOURCE, &schema);
-    Ok(host.add_node(SAMPLE_SOURCE, settings.encode()?)?)
+    let yours = preferences.your_defaults(SAMPLE_SOURCE, &schema);
+    Ok(host.add_node(SAMPLE_SOURCE, settings.encode()?, yours.as_your_defaults())?)
 }
 
 /// Puts each of `charts`, the graph's charts no window shows, in the window of `windows` for

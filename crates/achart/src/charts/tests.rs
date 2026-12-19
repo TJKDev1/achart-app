@@ -29,14 +29,13 @@ struct Setup {
     windows: Windows,
     key: WindowKey,
     chart: ChartId,
-    preferences: Preferences,
 }
 
 fn setup(name: &str) -> Setup {
     let folder = empty_folder(name);
     let mut host = host_with_catalog(&folder);
-    let preferences = Preferences::empty(folder.join("preferences.toml"));
-    let sample = workspace::add_sample(&mut host, &preferences).unwrap();
+    host.set_preferences(Preferences::empty(folder.join("preferences.toml")));
+    let sample = workspace::add_sample(&mut host).unwrap();
     let bars = bars();
     let mut windows = Windows::new(host.bus());
     let key = open_window(&mut host, &mut windows, &bars, sample).unwrap();
@@ -48,7 +47,6 @@ fn setup(name: &str) -> Setup {
         windows,
         key,
         chart,
-        preferences,
     }
 }
 
@@ -81,13 +79,7 @@ impl Setup {
     }
 
     fn open(&mut self, picked: &Picked) -> Result<(), NotOpened> {
-        open(
-            &mut self.host,
-            &mut self.windows,
-            &self.preferences,
-            &self.bars,
-            picked,
-        )
+        open(&mut self.host, &mut self.windows, &self.bars, picked)
     }
 
     /// The source the chart owns, if any.
@@ -428,17 +420,17 @@ fn charts_without_series_get_candles_in_one_step() {
 #[test]
 fn your_defaults_are_the_plugins_section_for_its_schema() {
     let setup = setup("charts-defaults");
-    let (version, values) = your_defaults(&setup.host, &setup.preferences, CATALOG_ID);
+    let (version, values) = your_defaults(&setup.host, CATALOG_ID);
     assert_eq!(version, 1);
     assert_eq!(values.get("symbol"), Some(&"SYM000".into()), "the default");
     assert_eq!(values.get("minutes"), Some(&1_i64.into()));
-    let (version, values) = your_defaults(&setup.host, &setup.preferences, "no.such");
+    let (version, values) = your_defaults(&setup.host, "no.such");
     assert_eq!(
         (version, values),
         (1, Settings::new()),
         "no plugin, no values"
     );
-    let (_, sample) = your_defaults(&setup.host, &setup.preferences, SAMPLE_SOURCE);
+    let (_, sample) = your_defaults(&setup.host, SAMPLE_SOURCE);
     assert!(sample.get("interval").is_some(), "every plugin has its own");
 }
 

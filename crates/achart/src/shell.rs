@@ -1,8 +1,8 @@
 //! Shell startup, host-reserved chords and the app's shell preference group (engine ADR 0064).
 
 use achart_desktop::{
-    Host, Keymap, Preferences, ReservedChords, ShellChoice, ShellContext, chord_from_text,
-    default_shell_chord, shell_field,
+    Host, Keymap, ReservedChords, ShellChoice, ShellContext, chord_from_text, default_shell_chord,
+    shell_field,
 };
 use achart_draw::theme::Theme;
 use achart_host::settings_schema::{StaticField, StaticGroup, ToSchema};
@@ -32,12 +32,14 @@ pub(crate) fn reserved_chords() -> ReservedChords {
     }
 }
 
-/// Starts the shell configured in `preferences` (defaulting to [`SHELL_DEFAULT`]), falling back
-/// to [`SHELL_DEFAULT`] and then plain-window mode if a configured third-party shell is missing.
-pub(crate) fn start(host: &mut Host, preferences: &Preferences, theme: &Theme, keymap: &Keymap) {
+/// Starts the shell configured in the preferences `host` holds (defaulting to
+/// [`SHELL_DEFAULT`]), falling back to [`SHELL_DEFAULT`] and then plain-window mode if a
+/// configured third-party shell is missing.
+pub(crate) fn start(host: &mut Host, theme: &Theme, keymap: &Keymap) {
     let app_commands = commands();
     let context = ShellContext::new(theme, &app_commands, keymap, RESERVED_COMMANDS);
-    let choice = ShellChoice::from_settings(&preferences.app(&SETTINGS.to_schema()));
+    let choice =
+        ShellChoice::from_settings(&crate::preferences::of(host).app(&SETTINGS.to_schema()));
     if let Err(error) = host.swap_shell(&choice, &context) {
         report(&format!(
             "couldn't start shell `{}`: {error}",

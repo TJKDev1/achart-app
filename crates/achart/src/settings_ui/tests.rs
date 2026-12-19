@@ -69,9 +69,19 @@ impl Fixture {
     fn env<'a>(&'a self, theme: &'a Theme) -> SettingsEnv<'a> {
         SettingsEnv {
             host: &self.host,
-            preferences: &self.app.preferences,
+            preferences: self.preferences(),
             theme,
         }
+    }
+
+    /// The preferences the host holds.
+    fn preferences(&self) -> &Preferences {
+        self.host.preferences().unwrap()
+    }
+
+    /// The preferences the host holds, to change.
+    fn preferences_mut(&mut self) -> &mut Preferences {
+        self.host.preferences_mut().unwrap()
     }
 }
 
@@ -183,19 +193,19 @@ fn picker_pinned_and_unknown_app_keys_never_appear_in_changed_search_or_form() {
     )
     .unwrap();
     let mut fx = Fixture::new("settings-no-pinned-ws");
-    fx.app.preferences = Preferences::open(&prefs_path).unwrap();
-    fx.app
-        .preferences
+    fx.host
+        .set_preferences(Preferences::open(&prefs_path).unwrap());
+    fx.preferences_mut()
         .set_app_value(&PICKER_STATE.to_schema(), PINNED, "src.kraken src.sample")
         .unwrap();
 
-    let changed = changed_entries(&fx.host, &fx.app.preferences, Some(fx.chart));
+    let changed = changed_entries(&fx.host, fx.preferences(), Some(fx.chart));
     assert_eq!(changed.app.len(), 1, "only declared Settings keys show");
     assert_eq!(changed.app[0].field_label, "Mode");
     assert_eq!(changed.app[0].value_text, "Light");
 
     for query in ["pin", "picker", "pinned", "secret", "kraken"] {
-        let found = search_fields(&fx.host, &fx.app.preferences, Some(fx.chart), query);
+        let found = search_fields(&fx.host, fx.preferences(), Some(fx.chart), query);
         assert!(
             found
                 .hits
@@ -289,12 +299,12 @@ fn scope_labels_match_settings_doc_and_avoid_engine_jargon() {
 fn search_finds_app_chart_and_plugin_fields_and_suggests_nearest_term() {
     let fx = Fixture::new("settings-search");
     assert!(
-        search_fields(&fx.host, &fx.app.preferences, Some(fx.chart), "   ")
+        search_fields(&fx.host, fx.preferences(), Some(fx.chart), "   ")
             .hits
             .is_empty()
     );
 
-    let mode = search_fields(&fx.host, &fx.app.preferences, Some(fx.chart), "mode");
+    let mode = search_fields(&fx.host, fx.preferences(), Some(fx.chart), "mode");
     assert!(mode.hits.iter().any(|hit| {
         hit.destination == Destination::App
             && hit.field.label == "Mode"
@@ -304,7 +314,7 @@ fn search_finds_app_chart_and_plugin_fields_and_suggests_nearest_term() {
                 }
     }));
 
-    let candles = search_fields(&fx.host, &fx.app.preferences, Some(fx.chart), "candles");
+    let candles = search_fields(&fx.host, fx.preferences(), Some(fx.chart), "candles");
     assert!(
         candles
             .hits
@@ -318,16 +328,11 @@ fn search_finds_app_chart_and_plugin_fields_and_suggests_nearest_term() {
             .any(|hit| hit.destination == Destination::Plugin("chart.candles".into()))
     );
 
-    let typo = search_fields(&fx.host, &fx.app.preferences, Some(fx.chart), "theem");
+    let typo = search_fields(&fx.host, fx.preferences(), Some(fx.chart), "theem");
     assert!(typo.hits.is_empty());
     assert_eq!(typo.nearest.as_deref(), Some("Theme"));
 
-    let nonsense = search_fields(
-        &fx.host,
-        &fx.app.preferences,
-        Some(fx.chart),
-        "zzzzzzzzzzzz",
-    );
+    let nonsense = search_fields(&fx.host, fx.preferences(), Some(fx.chart), "zzzzzzzzzzzz");
     assert!(nonsense.hits.is_empty());
     assert_eq!(nonsense.nearest, None);
 
@@ -396,7 +401,7 @@ fn layer_target(plugin: &str, scope: TargetScope, variant: Variant) -> LayerTarg
 fn changed_view_lists_both_winning_and_overridden_layers_plus_app_and_all_charts() {
     let mut fx = Fixture::new("settings-changed-overridden");
     assert_eq!(
-        changed_entries(&fx.host, &fx.app.preferences, Some(fx.chart)).total(),
+        changed_entries(&fx.host, fx.preferences(), Some(fx.chart)).total(),
         0
     );
     assert!(
@@ -409,8 +414,7 @@ fn changed_view_lists_both_winning_and_overridden_layers_plus_app_and_all_charts
         "subjects for another chart never leak into this chart"
     );
 
-    fx.app
-        .preferences
+    fx.preferences_mut()
         .set_app_value(&crate::SETTINGS.to_schema(), MODE_SETTING, "light")
         .unwrap();
     let schema = fx
@@ -421,12 +425,10 @@ fn changed_view_lists_both_winning_and_overridden_layers_plus_app_and_all_charts
         .1
         .clone();
     let updated = fx
-        .app
-        .preferences
+        .preferences()
         .plugin(SAMPLE_SOURCE, &schema)
         .with("history", 250i64);
-    fx.app
-        .preferences
+    fx.preferences_mut()
         .set_plugin(SAMPLE_SOURCE, &schema, updated)
         .unwrap();
 
@@ -440,7 +442,7 @@ fn changed_view_lists_both_winning_and_overridden_layers_plus_app_and_all_charts
         .set_layer_value(&node, "history", Some(Setting::Int(200)))
         .unwrap();
 
-    let changed = changed_entries(&fx.host, &fx.app.preferences, Some(fx.chart));
+    let changed = changed_entries(&fx.host, fx.preferences(), Some(fx.chart));
     assert_eq!((changed.app.len(), changed.all_charts.len()), (1, 1));
     assert_eq!((changed.this_chart.len(), changed.total()), (2, 4));
     let has_row = |val: &str, note: Option<&str>, target: &LayerTarget| {
@@ -930,22 +932,20 @@ fn pref_undo_tracks_revision_and_removes_default_key_from_disk() {
     assert!(!pref_undo.applies_to(Walk::Undo, 11));
 
     write_app_setting(
-        &mut fx.app.preferences,
+        fx.preferences_mut(),
         MODE_SETTING,
         &Setting::Str("dark".into()),
     )
     .unwrap();
-    let on_disk = fs::read_to_string(fx.app.preferences.path()).unwrap();
+    let on_disk = fs::read_to_string(fx.preferences().path()).unwrap();
     assert!(on_disk.contains("mode = \"dark\""), "{on_disk}");
 
     assert_eq!(
-        pref_undo
-            .apply(&mut fx.app.preferences, Walk::Undo)
-            .unwrap(),
+        pref_undo.apply(fx.preferences_mut(), Walk::Undo).unwrap(),
         MODE_SETTING
     );
     assert!(pref_undo.applies_to(Walk::Redo, 10));
-    let after_reset = fs::read_to_string(fx.app.preferences.path()).unwrap();
+    let after_reset = fs::read_to_string(fx.preferences().path()).unwrap();
     assert!(
         !after_reset.contains("mode ="),
         "restoring default must drop mode from preferences.toml: {after_reset}"

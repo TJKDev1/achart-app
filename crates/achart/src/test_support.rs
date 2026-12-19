@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 
 use achart_chart::ChartView;
 use achart_core::{Settings, Timestamp, Walked};
-use achart_desktop::{FileStorage, Host, PLUGINS_FOLDER, Preferences, Windows};
+use achart_desktop::{FileStorage, Host, PLUGINS_FOLDER, Preferences, Windows, YourDefaults};
 use achart_host::SettingsCodec;
 use achart_host::manifest::{self, Permission, Role, StaticManifest, StaticPermission};
 use achart_host::read_settings_schema;
@@ -432,7 +432,13 @@ pub(crate) fn run_catalog(host: &mut Host) {
         .with("minutes", 1_i64)
         .encode()
         .unwrap();
-    let node = host.add_node(CATALOG_ID, settings).unwrap();
+    let no_values = Settings::new();
+    let yours = YourDefaults {
+        version: 1,
+        values: &no_values,
+        variants: &[],
+    };
+    let node = host.add_node(CATALOG_ID, settings, yours).unwrap();
     for at in [1, 2] {
         host.graph_mut().wake(node);
         host.step(Timestamp(at)).unwrap();

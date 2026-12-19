@@ -102,7 +102,7 @@ fn autosave_waits_for_its_interval_and_a_change() {
         !autosave(&mut host, minutes(10)),
         "due, but nothing changed"
     );
-    workspace::add_sample(&mut host, &Preferences::empty("unused")).unwrap();
+    workspace::add_sample(&mut host).unwrap();
     assert!(!autosave(&mut host, minutes(12)), "changed, but not due");
     assert!(autosave(&mut host, minutes(15)), "due, and changed");
     assert_eq!(AUTOSAVE_EVERY, minutes(5).0, "five minutes apart");
@@ -778,7 +778,7 @@ fn the_undo_keys_can_be_bound_to_other_chords() {
     let path = folder.join("preferences.toml");
     let keys = "version = 1\n[keys]\n\"primary+y\" = \"app/redo\"\n\"primary+shift+z\" = \"\"\n";
     fs::write(&path, keys).unwrap();
-    app.preferences = Preferences::open(&path).unwrap();
+    host.set_preferences(Preferences::open(&path).unwrap());
     app.rebuild_keymap(&mut host);
     let redo = |key: &Input| {
         let Input::Key(key) = key else {
@@ -825,9 +825,9 @@ fn an_undo_that_would_close_the_last_window_is_walked_back() {
     let folder = empty_folder("undo-last-window");
     let mut host = host_with_sample(&folder);
     let preferences = Preferences::empty(folder.join("preferences.toml"));
+    host.set_preferences(preferences.clone());
     let started = workspace::open(
         &mut host,
-        &preferences,
         &folder,
         crate::in_use::Access::Free,
         workspace::Location::Named,
@@ -1096,9 +1096,9 @@ fn a_walked_back_last_window_keeps_its_notice() {
     let folder = empty_folder("undo-last-notice");
     let mut host = host_with_sample(&folder);
     let preferences = Preferences::empty(folder.join("preferences.toml"));
+    host.set_preferences(preferences.clone());
     let started = workspace::open(
         &mut host,
-        &preferences,
         &folder,
         crate::in_use::Access::Free,
         workspace::Location::Named,
@@ -1139,13 +1139,7 @@ fn an_undo_that_takes_the_pickers_chart_closes_the_picker() {
         timeframe: String::new(),
     };
     let split = app.windows.split(&mut host, window, beside, new).unwrap();
-    app.picker = Some(crate::picker::Picker::open(
-        &mut host,
-        &app.preferences,
-        window,
-        split,
-        None,
-    ));
+    app.picker = Some(crate::picker::Picker::open(&mut host, window, split, None));
     let other = open_other(&mut app, &mut host);
     // The picker takes its window's keys, so the walks come as the toast's button would.
     assert!(app.walk(&mut host, other, Walk::Undo));
@@ -1231,7 +1225,7 @@ fn primary_p_pins_in_the_picker_and_writes_only_the_pins() {
     let (mut app, mut host) = app_with_catalog(&folder);
     let path = folder.join("preferences.toml");
     fs::write(&path, "version = 1\n[app]\nmode = \"dark\"\nnewer = 2\n").unwrap();
-    app.preferences = Preferences::open(&path).unwrap();
+    host.set_preferences(Preferences::open(&path).unwrap());
     app.rebuild_keymap(&mut host);
     let window = app.windows.keys()[0];
     let size = LogicalSize::new(800, 600);
@@ -1313,7 +1307,7 @@ fn the_pin_key_can_be_bound_to_another_chord() {
     let path = folder.join("preferences.toml");
     let keys = "version = 1\n[keys]\n\"primary+k\" = \"app/pin\"\n\"primary+p\" = \"\"\n";
     fs::write(&path, keys).unwrap();
-    app.preferences = Preferences::open(&path).unwrap();
+    host.set_preferences(Preferences::open(&path).unwrap());
     app.rebuild_keymap(&mut host);
     let pin = |app: &AChart, input: &Input| {
         let Input::Key(key) = input else {
@@ -1522,7 +1516,8 @@ fn removing_a_plugin_in_the_manager_unpins_it() {
     prompt.approve();
     app.trust.settle(&mut host);
     let schema = PICKER_STATE.to_schema();
-    app.preferences
+    host.preferences_mut()
+        .unwrap()
         .set_app_value(&schema, PINNED, format!("{NET_CATALOG_ID} other"))
         .unwrap();
     app.trust.open_manager(&host).unwrap();
@@ -1536,7 +1531,7 @@ fn removing_a_plugin_in_the_manager_unpins_it() {
     });
     app.input(&mut host, window, &moved, LogicalSize::new(800, 600))
         .unwrap();
-    let saved = Preferences::open(app.preferences.path()).unwrap();
+    let saved = Preferences::open(host.preferences().unwrap().path()).unwrap();
     assert_eq!(
         saved.app(&schema).str(PINNED),
         Ok("other"),
@@ -1547,8 +1542,9 @@ fn removing_a_plugin_in_the_manager_unpins_it() {
 #[test]
 fn the_pins_never_reach_the_settings_pages() {
     let folder = empty_folder("picker-pins-pages");
-    let (mut app, host) = app_with_catalog(&folder);
-    app.preferences
+    let (_app, mut host) = app_with_catalog(&folder);
+    host.preferences_mut()
+        .unwrap()
         .set_app_value(&PICKER_STATE.to_schema(), PINNED, CATALOG_ID)
         .unwrap();
     let schema = crate::SETTINGS.to_schema();
@@ -1556,7 +1552,10 @@ fn the_pins_never_reach_the_settings_pages() {
         schema.field(PINNED).is_none(),
         "the schema the pages show has no pins"
     );
-    let pages = app.preferences.pages(&schema, host.settings_schemas());
+    let pages = host
+        .preferences()
+        .unwrap()
+        .pages(&schema, host.settings_schemas());
     assert!(pages.len() > 1, "the app's page and the plugins'");
     for page in &pages {
         let names: Vec<String> = page
@@ -1582,7 +1581,7 @@ fn app_with_shell(folder: &Path) -> (AChart, Host) {
     app.windows
         .set_reserved_chords(crate::shell::reserved_chords());
     app.rebuild_keymap(&mut host);
-    crate::shell::start(&mut host, &app.preferences, &app.theme, &app.keymap);
+    crate::shell::start(&mut host, &app.theme, &app.keymap);
     (app, host)
 }
 
@@ -1607,12 +1606,12 @@ fn shell_start_loads_workstation_by_default_and_draws_its_top_bar() {
 #[test]
 fn a_missing_configured_shell_falls_back_to_workstation() {
     let folder = empty_folder("shell-fallback");
-    let (mut app, mut host) = app_with_shell(&folder);
+    let (app, mut host) = app_with_shell(&folder);
     let schema = crate::SETTINGS.to_schema();
     ShellChoice::Plugin("shell.missing".into())
-        .save(&mut app.preferences, &schema)
+        .save(host.preferences_mut().unwrap(), &schema)
         .unwrap();
-    crate::shell::start(&mut host, &app.preferences, &app.theme, &app.keymap);
+    crate::shell::start(&mut host, &app.theme, &app.keymap);
     assert_eq!(
         host.shell(),
         Some(bundled::SHELL_DEFAULT),
@@ -1623,12 +1622,12 @@ fn a_missing_configured_shell_falls_back_to_workstation() {
 #[test]
 fn shell_choice_none_stops_the_shell_and_keeps_the_host_bar() {
     let folder = empty_folder("shell-none");
-    let (mut app, mut host) = app_with_shell(&folder);
+    let (app, mut host) = app_with_shell(&folder);
     let schema = crate::SETTINGS.to_schema();
     ShellChoice::None
-        .save(&mut app.preferences, &schema)
+        .save(host.preferences_mut().unwrap(), &schema)
         .unwrap();
-    crate::shell::start(&mut host, &app.preferences, &app.theme, &app.keymap);
+    crate::shell::start(&mut host, &app.theme, &app.keymap);
     assert_eq!(host.shell(), None, "None stops active shell");
     assert!(host.uses_shells(), "host bar stays enabled in None mode");
 }
@@ -1739,9 +1738,9 @@ fn reopening_a_workspace_restores_shell_default_layout_state() {
         .load_plugin(&crate::test_support::shell_wasm(), &[])
         .unwrap();
     let preferences = Preferences::empty(folder.join("preferences.toml"));
+    reopened_host.set_preferences(preferences.clone());
     let started = workspace::open(
         &mut reopened_host,
-        &preferences,
         &folder,
         crate::in_use::Access::Free,
         workspace::Location::Named,
@@ -1754,7 +1753,7 @@ fn reopening_a_workspace_restores_shell_default_layout_state() {
         &reopened_host.bus().commands(),
         preferences.keys(),
     );
-    crate::shell::start(&mut reopened_host, &preferences, &theme, &keymap);
+    crate::shell::start(&mut reopened_host, &theme, &keymap);
     windows
         .draw_window(&mut reopened_host, windows.keys()[0], size, &theme)
         .unwrap();
@@ -1816,7 +1815,7 @@ fn shell_changed_effect_persists_choice_in_preferences() {
     let folder = empty_folder("shell-pref-save");
     let (mut app, mut host) = app_with_shell(&folder);
     assert!(app.apply_shell_effect(&mut host, ShellEffect::ShellChanged(ShellChoice::None)));
-    let saved = Preferences::open(app.preferences.path()).unwrap();
+    let saved = Preferences::open(host.preferences().unwrap().path()).unwrap();
     assert_eq!(
         ShellChoice::from_settings(&saved.app(&crate::SETTINGS.to_schema())),
         ShellChoice::None,
@@ -1885,26 +1884,19 @@ fn multi_window_shell_delegates_forward_text_cursor_and_title_bar_state() {
 fn shell_start_stops_shell_when_bundled_default_is_not_loaded() {
     let folder = empty_folder("shell-unloaded-fallback");
     let (app_one, mut host) = app(&folder);
-    crate::shell::start(
-        &mut host,
-        &app_one.preferences,
-        &app_one.theme,
-        &app_one.keymap,
-    );
+    crate::shell::start(&mut host, &app_one.theme, &app_one.keymap);
     assert_eq!(host.shell(), None, "missing default stops shell cleanly");
     assert!(host.uses_shells(), "plain-window fallback stays active");
 
     // A missing third-party shell when the bundled default isn't loaded also stops cleanly.
-    let (mut other_app, mut other_host) = app(&empty_folder("shell-unloaded-third-party"));
+    let (other_app, mut other_host) = app(&empty_folder("shell-unloaded-third-party"));
     ShellChoice::Plugin("shell.missing".into())
-        .save(&mut other_app.preferences, &crate::SETTINGS.to_schema())
+        .save(
+            other_host.preferences_mut().unwrap(),
+            &crate::SETTINGS.to_schema(),
+        )
         .unwrap();
-    crate::shell::start(
-        &mut other_host,
-        &other_app.preferences,
-        &other_app.theme,
-        &other_app.keymap,
-    );
+    crate::shell::start(&mut other_host, &other_app.theme, &other_app.keymap);
     assert_eq!(other_host.shell(), None);
     assert!(
         other_host.uses_shells(),
@@ -2018,7 +2010,7 @@ fn delivered_detects_shell_swap_and_bound_toggle_command_redraws() {
     app.draw(&mut host, window, size).unwrap();
 
     // Bind `primary+t` to `shell.default`'s `toggle-toolbar` (redraw=true, effects=false).
-    let mut keys = app.preferences.keys().clone();
+    let mut keys = host.preferences().unwrap().keys().clone();
     keys.set(
         achart_desktop::chord_from_text("primary+t").unwrap(),
         Some(CommandRef {
@@ -2026,7 +2018,7 @@ fn delivered_detects_shell_swap_and_bound_toggle_command_redraws() {
             command: "toggle-toolbar".into(),
         }),
     );
-    app.preferences.set_keys(keys).unwrap();
+    host.preferences_mut().unwrap().set_keys(keys).unwrap();
     app.rebuild_keymap(&mut host);
     assert!(
         app.input(&mut host, window, &primary_key("t", false), size)

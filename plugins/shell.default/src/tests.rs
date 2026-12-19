@@ -1045,7 +1045,8 @@ fn wasm_module_builds_and_handles_lifecycle() {
     use std::rc::Rc;
 
     use achart_host::{
-        Grants, HostServices, Limits, Logs, PluginShell, Runtime, read_commands, read_manifest,
+        Grants, HostServices, InvokedBy, Limits, Logs, PluginShell, Runtime, read_commands,
+        read_manifest,
     };
     use achart_host_wasmtime::{WasmtimeRuntime, build_plugin};
 
@@ -1087,10 +1088,13 @@ fn wasm_module_builds_and_handles_lifecycle() {
         "wasm shell View must place charts"
     );
     plugin
-        .command(ShellCommand {
-            command: "toggle-toolbar".into(),
-            window: WindowId(0),
-        })
+        .command(
+            ShellCommand {
+                command: "toggle-toolbar".into(),
+                window: WindowId(0),
+            },
+            InvokedBy::User,
+        )
         .unwrap();
     let decoded = LayoutState::decode(&plugin.save().unwrap()).unwrap();
     assert!(

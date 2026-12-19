@@ -291,7 +291,6 @@ impl Picker {
     /// first [`MAX_PINNED_STARTED`] pinned sources.
     pub(crate) fn open(
         host: &mut Host,
-        preferences: &Preferences,
         window: WindowKey,
         chart: ChartId,
         current: Option<&str>,
@@ -307,7 +306,7 @@ impl Picker {
             tabs,
             source: 0,
             query: String::new(),
-            pinned: read_pins(preferences),
+            pinned: read_pins(crate::preferences::of(host)),
             typing: false,
             notice: None,
             changed: true,
@@ -316,11 +315,11 @@ impl Picker {
         picker.source = current
             .and_then(|plugin| picker.tabs.iter().position(|tab| tab.plugin == plugin))
             .unwrap_or(0);
-        picker.start(host, preferences, picker.source);
+        picker.start(host, picker.source);
         let current = picker.source;
         let pinned = picker.pinned_tabs().min(MAX_PINNED_STARTED);
         for index in (0..pinned).filter(|&index| index != current) {
-            picker.start(host, preferences, index);
+            picker.start(host, index);
         }
         picker
     }
@@ -370,7 +369,7 @@ impl Picker {
     }
 
     /// Starts the catalog of the tab `index`, and asks it for the query's first page.
-    fn start(&mut self, host: &mut Host, preferences: &Preferences, index: usize) {
+    fn start(&mut self, host: &mut Host, index: usize) {
         self.changed = true;
         let query = self.query.clone();
         let Some(tab) = self.tabs.get_mut(index) else {
@@ -378,7 +377,7 @@ impl Picker {
         };
         tab.clear(query);
         tab.started = true;
-        let (version, values) = your_defaults(host, preferences, &tab.plugin);
+        let (version, values) = your_defaults(host, &tab.plugin);
         let defaults = YourDefaults {
             version,
             values: &values,
@@ -398,12 +397,12 @@ impl Picker {
 
     /// Sends the requests the tabs want, steps the catalogs at `now`, takes their answers, and
     /// gives up on a request that waited [`TIMEOUT`].
-    pub(crate) fn step(&mut self, host: &mut Host, preferences: &Preferences, now: Timestamp) {
+    pub(crate) fn step(&mut self, host: &mut Host, now: Timestamp) {
         // A query the user is still typing waits for a step without keys.
         let typed = std::mem::take(&mut self.typing);
         if !typed {
             for index in 0..self.tabs.len() {
-                self.send(host, preferences, index, now);
+                self.send(host, index, now);
             }
         }
         for failed in host.step_catalogs(now) {
@@ -430,7 +429,7 @@ impl Picker {
     /// Sends the page the tab `index` wants to its catalog, sent at `now`. A first page is of
     /// the query and clears the list; a later one is of the query the list is for.
     /// A catalog that stopped, such as one that trapped, starts again first.
-    fn send(&mut self, host: &mut Host, preferences: &Preferences, index: usize, now: Timestamp) {
+    fn send(&mut self, host: &mut Host, index: usize, now: Timestamp) {
         let Some(tab) = self.tabs.get(index) else {
             return;
         };
@@ -438,7 +437,7 @@ impl Picker {
             return;
         }
         if !host.open_catalogs().any(|open| open == tab.plugin) {
-            self.start(host, preferences, index);
+            self.start(host, index);
         }
         let query = self.query.clone();
         let Some(tab) = self.tabs.get_mut(index) else {
@@ -651,23 +650,22 @@ impl Picker {
     }
 
     /// Acts on `input` in the window the picker shows in, `surface`. A pin or an unpin is
-    /// saved in `preferences`.
+    /// saved in the preferences `host` holds.
     pub(crate) fn input(
         &mut self,
         host: &mut Host,
-        preferences: &mut Preferences,
         input: &Input,
         surface: Surface<'_>,
     ) -> Response {
         let fit = draw::rows_that_fit(surface.theme, surface.size);
         let response = match input {
-            Input::Key(key) => self.key(host, preferences, key, fit),
+            Input::Key(key) => self.key(host, key, fit),
             Input::Pointer(event) => match event.action {
                 PointerAction::Pressed(Button::Primary) => {
                     let drawn = draw::draw(&self.view(), surface);
                     match drawn.hit(event.point) {
                         Some(draw::Hit::Source(index)) => {
-                            self.switch_to(host, preferences, index);
+                            self.switch_to(host, index);
                             Response::Redraw(true)
                         }
                         Some(draw::Hit::Row(index)) => {
@@ -685,7 +683,7 @@ impl Picker {
                     let drawn = draw::draw(&self.view(), surface);
                     match drawn.hit(event.point) {
                         Some(draw::Hit::Source(index)) => {
-                            Response::Redraw(self.toggle_pin_of(preferences, index))
+                            Response::Redraw(self.toggle_pin_of(host, index))
                         }
                         Some(draw::Hit::Row(_) | draw::Hit::Review | draw::Hit::Panel) => {
                             Response::Redraw(false)
@@ -714,13 +712,7 @@ impl Picker {
         Response::Redraw(self.take_changed()).or(response)
     }
 
-    fn key(
-        &mut self,
-        host: &mut Host,
-        preferences: &mut Preferences,
-        key: &KeyEvent,
-        fit: usize,
-    ) -> Response {
+    fn key(&mut self, host: &mut Host, key: &KeyEvent, fit: usize) -> Response {
         if key.state == KeyState::Released {
             return Response::Redraw(false);
         }
@@ -748,7 +740,7 @@ impl Picker {
                 } else {
                     (self.source + 1) % count
                 };
-                self.switch_to(host, preferences, index);
+                self.switch_to(host, index);
                 Response::Redraw(true)
             }
             Key::Named(NamedKey::Backspace) => {
@@ -776,15 +768,15 @@ impl Picker {
 
     /// Pins or unpins the tab the user is on, for the app's `pin` command, as
     /// [`toggle_pin_of`](Self::toggle_pin_of) does.
-    pub(crate) fn toggle_pin(&mut self, preferences: &mut Preferences) -> bool {
-        self.toggle_pin_of(preferences, self.source)
+    pub(crate) fn toggle_pin(&mut self, host: &mut Host) -> bool {
+        self.toggle_pin_of(host, self.source)
     }
 
     /// Pins the tab `index` after the pinned ones, or unpins it, saves the pins in
-    /// `preferences`, and says whether the picker should draw again. The tabs move to their
+    /// the preferences `host` holds, and says whether the picker should draw again. The tabs move to their
     /// new order, and the user stays on the tab they are on. If the pins can't be saved, they
     /// stay as they were and a notice says so.
-    fn toggle_pin_of(&mut self, preferences: &mut Preferences, index: usize) -> bool {
+    fn toggle_pin_of(&mut self, host: &mut Host, index: usize) -> bool {
         let Some(plugin) = self.tabs.get(index).map(|tab| tab.plugin.clone()) else {
             return false;
         };
@@ -794,7 +786,9 @@ impl Picker {
         } else {
             pinned.push(plugin);
         }
-        if let Err(error) = save_pins(preferences, &pinned) {
+        if let Err(error) =
+            crate::preferences::of_mut(host).and_then(|preferences| save_pins(preferences, &pinned))
+        {
             report(&format!("couldn't save the pinned sources: {error}"));
             self.notice("Not saved");
             return true;
@@ -829,7 +823,7 @@ impl Picker {
 
     /// Moves to the tab `index`. Its list stays if it is for the query; otherwise its catalog
     /// starts, if it hasn't, and is asked for the query.
-    fn switch_to(&mut self, host: &mut Host, preferences: &Preferences, index: usize) {
+    fn switch_to(&mut self, host: &mut Host, index: usize) {
         if index == self.source || index >= self.tabs.len() {
             return;
         }
@@ -839,7 +833,7 @@ impl Picker {
             .tab()
             .is_some_and(|tab| tab.started && tab.query == self.query);
         if !current {
-            self.start(host, preferences, index);
+            self.start(host, index);
         }
     }
 
