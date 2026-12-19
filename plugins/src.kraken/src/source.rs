@@ -30,6 +30,7 @@
 
 use achart_sdk::core::{Change, Context, Input, Node, NodeError, Rng, Schema, Timestamp};
 use achart_sdk::host::net::{self, Connection};
+use achart_sdk::host::source::{self, ConnectionState};
 use achart_sdk::host::{ErrorKind, HostError, HttpResponse, LogLevel, SocketEvent, Token, log};
 
 use crate::backoff::{AFTER_CLOSE, AFTER_THROTTLE, Backoff, HELD};
@@ -66,6 +67,12 @@ pub(crate) struct KrakenSource {
     feed_newest: Option<Timestamp>,
     /// Why the node can't run, for good.
     fatal: Option<String>,
+    /// Whether the current socket's subscription was taken and still holds.
+    subscribed: bool,
+    /// Whether a subscription was ever taken, so a feed that drops is reconnecting.
+    was_subscribed: bool,
+    /// The connection state the node last told the host, so it reports only a change.
+    reported: Option<ConnectionState>,
 }
 
 /// The REST history: whether the node wants it, and the request in flight.
@@ -110,6 +117,35 @@ impl KrakenSource {
             resume_from: None,
             feed_newest: None,
             fatal: None,
+            subscribed: false,
+            was_subscribed: false,
+            reported: None,
+        }
+    }
+
+    /// How the node's connection to Kraken stands: in error once it can't run, connected while
+    /// a subscription holds, and connecting until the first one, or reconnecting after it.
+    pub(crate) const fn connection_state(&self) -> ConnectionState {
+        if self.fatal.is_some() {
+            ConnectionState::Error
+        } else if self.subscribed {
+            ConnectionState::Connected
+        } else if self.was_subscribed {
+            ConnectionState::Reconnecting
+        } else {
+            ConnectionState::Connecting
+        }
+    }
+
+    /// Tells the host the connection state if it changed since the last report. A report is a
+    /// host call and sends nothing over the network. A refused report isn't tried again until
+    /// the state changes, so a host that refuses it costs one call a change.
+    fn report_connection(&mut self) {
+        let state = self.connection_state();
+        if self.reported != Some(state) {
+            self.reported = Some(state);
+            // Natively there's no host, and a host that refuses it changes nothing shown.
+            let _reported = source::set_connection_state(state);
         }
     }
 
@@ -241,6 +277,8 @@ impl KrakenSource {
     fn take_socket(&mut self, from: FromSocket, now: Timestamp, rng: &mut Rng) {
         self.take_feed(&from.bars);
         if from.subscribed {
+            self.subscribed = true;
+            self.was_subscribed = true;
             self.subscribed_at = Some(now);
             // Bars that stop before the interval open now may have missed trades since, as
             // after a reconnect, or when the history came long before the subscription.
@@ -258,6 +296,7 @@ impl KrakenSource {
         if let Some(at_least) = from.ended {
             // Dropping the connection closes it.
             self.socket = None;
+            self.subscribed = false;
             self.subscribed_at = None;
             self.feed_newest = None;
             self.resume_from = self.resume_from.or_else(|| self.bars.last_time());
@@ -400,6 +439,7 @@ impl Node for KrakenSource {
             self.connect(now, context.rng());
             self.start_history(now, context.rng());
         }
+        self.report_connection();
         if let Some(fatal) = &self.fatal {
             // Nothing more comes, so the connection and request go.
             self.socket = None;
