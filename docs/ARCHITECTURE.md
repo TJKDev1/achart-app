@@ -98,8 +98,8 @@ workspace's folder hold changes on top. A theme file the app can't read is left 
 stderr.
 
 Problems the app can carry on after, such as a damaged preferences line or a module that won't
-load, are written to stderr. The status bar shows only the source and time zone, and there is no
-log screen yet. A problem it can't carry
+load, are written to stderr. The status bar shows the source, its connection state and the time
+zone, and there is no log screen yet. A problem it can't carry
 on after, such as a missing required plugin, ends the app with an error.
 
 ## 4. The data folder
@@ -435,8 +435,9 @@ or settings changed.
 left groups, with an upright divider between each two, are the symbol, which opens a source,
 with the source's name muted after it and chart tabs when the window has two or more charts; the
 timeframes 15m, 1h, 4h and 1D, with 1m and 5m under More; the chart type, segments of the
-chart-type commands the app lists with the active chart's chosen, which switch it with the
-shell's Set chart type call; Indicators, with a plus, which runs the app's
+chart-type commands the app lists with the marked type chosen, which switch the shell's active
+chart with the Set chart type call, and show only while one chart shows (the window has one, or
+a tab isolates one) and a type is marked, so the chart they mark is the chart they change; Indicators, with a plus, which runs the app's
 `palette.add`; and the link menu, once there is another chart to link to or the chart is
 linked. Its right group is Search, with a magnifier and the app palette's shortcut as the host
 labels it (⌘K or Ctrl+K), which runs the app's `palette` or opens the host's palette; a Layout
@@ -452,12 +453,14 @@ theme's lengths and the host's text measurer. Menus open below the bar anywhere 
 controls so a focus ring isn't cut off.
 
 The left rail lists Installed's tool plugins, the active tool shown as on, and hides while there
-are none; a tool runs its plugin's first enabled command, and is greyed without one. While no
+are none; a tool runs the app's `tool.use.<plugin>` command, which makes it the active tool,
+and is greyed while the app doesn't offer one. While no
 tool plugin is installed, the shell hides its "Toggle tools" command with the Command
 availability call. The right dock hides while no panel is open. The status bar along the
 window's foot, under a window with a chart, names the active chart's source, how its connection
 stands as the source last reported it (Connected, Connecting, Reconnecting, Offline or Failed,
-the last two in `color.warning`), and the View's time zone. Over a single chart the shell draws a
+the last two in `color.warning`), and the View's time zone as its city and a short offset, such
+as `New York UTC−5`. The app keeps its toasts and notices above the status bar. Over a single chart the shell draws a
 top-left price readout and moves the chart's legend below it through the Charts item; split views
 have no readout, since `WindowView` gives no per-pane rectangles. The readout writes the symbol,
 the source's name and the timeframe, then the price and its change and change in percent in
@@ -466,16 +469,22 @@ are sized from `size.control`, the height `achart-ui` draws its controls at, and
 `size.icon`. Restore on a chart whose plugin is gone opens the plugin manager, since the app has
 no restore flow yet.
 
-**Chart types and the mode.** The app lists the host's chart-type commands
-(`Host::chart_type_commands`, `chart.type.<kind>`) with its own in the keymap and the shell's
-Installed, runs one on the focused chart, and each step tells the host which chart the user works
-in (`Host::show_chart_type`), so the shell can mark its type. The app's `dark-mode` command
-switches the mode setting to light or dark, opposite to the theme's mode, as a live edit with an
-Undo toast; the app reports it on while the theme is dark.
+**Chart types, tools and the mode.** The app lists the host's chart-type commands
+(`Host::chart_type_commands`, `chart.type.<kind>`) and one `tool.use.<plugin>` command per
+loaded tool plugin, titled with its name, with its own in the keymap and the shell's Installed. A
+chart-type command run from a key, a menu or the palette acts on the focused chart. Each step the
+app tells the host which chart the user works in (`Host::show_chart_type`) when that chart
+changes or its type is no longer the one marked, as after the shell set the type of its active
+chart, so the marks follow the focused chart. A tool command makes its plugin the active tool
+(`Host::set_active_tool`). The app's `dark-mode` command switches the mode setting to light or
+dark, opposite to the theme's mode, or back to `system` when that is the system's mode, as a live
+edit with a "Light mode" or "Dark mode" toast and Undo; the app reports it on while the theme is
+dark.
 
 **Sources' connections.** `src.sample` reports Connected from its first update. `src.kraken`
-reports Connecting until Kraken takes its first subscription, Connected while one holds,
-Reconnecting after the feed drops and Error once the node fails, each time it changes. A report
+reports Connecting until its first connection succeeds or ends, Connected while a
+subscription holds, Reconnecting while it waits to try again and Error once the node stops,
+each time it changes. A report
 is a host call (Connection state, call 38), so it adds no network traffic.
 Secondary-clicking a chart opens a context menu that marks a toggle command that is on with a
 leading ✓, where the palette shows a dot (engine ADR 0078). Input routes through the command
