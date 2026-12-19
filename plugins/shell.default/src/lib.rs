@@ -2,10 +2,12 @@
 //! `docs/DESIGN-SYSTEM.md` §2 and §4).
 //!
 //! Workstation frames the chart area with three collapsible chrome strips built on `achart-ui`:
-//! a top bar for chart tabs, source opening and layout/panel menus; a left toolbar rail; and a
-//! right panel dock that collapses completely when a window has no panels so the chart keeps the
-//! space. Over a single chart, a pointer-transparent top-left price readout draws with theme
-//! tokens; secondary-clicking a chart opens a surface-2 context menu.
+//! a top bar with the symbol, chart tabs,
+//! timeframes, Indicators and link at the left and Search, Layout and Settings at the right; a
+//! left rail that holds the drawing tools and stays hidden until a `tool.*` plugin offers one;
+//! and a right panel dock, the watchlist's slot, that collapses completely when a window has no
+//! panels so the chart keeps the space. Over a single chart, a pointer-transparent top-left price
+//! readout draws with theme tokens; secondary-clicking a chart opens a surface-2 context menu.
 //!
 //! Modules:
 //! - `state`: versioned binary layout persistence (`Save` / `Start`)
@@ -44,7 +46,8 @@ use achart_sdk::view::{Direction, Place};
 use achart_ui::Ui;
 
 use chrome::{
-    CHROME_STEP, Message, Tab, dock_header_tree, readout_item, toolbar_tree, top_bar_tree,
+    CHROME_STEP, CommandRef, Fit, Message, PALETTE_COMMAND, Tab, Tool, TopBar, dock_header_tree,
+    has_app_command, rail_tree, readout_item, tools, top_bar_tree,
 };
 use context::{ContextAction, ContextMenu, MenuView};
 use layout::{Geometry, Metrics, Wanted, contains, to_window_rect};
@@ -64,7 +67,7 @@ const COMMANDS: Commands = Commands {
         DeclaredCommand::new("split-right", "Split chart right"),
         DeclaredCommand::new("split-below", "Split chart below"),
         DeclaredCommand::new("close-chart", "Close chart"),
-        DeclaredCommand::new("toggle-toolbar", "Toggle toolbar"),
+        DeclaredCommand::new("toggle-toolbar", "Toggle tools"),
         DeclaredCommand::new("toggle-panels", "Toggle panels"),
         DeclaredCommand::new("show-all-charts", "Show all charts"),
     ],
@@ -105,8 +108,8 @@ struct WindowChrome {
     metrics: Metrics,
     /// Widget state for the top bar and its dropdown menus.
     top_ui: Ui,
-    /// Widget state for the left toolbar rail.
-    toolbar_ui: Ui,
+    /// Widget state for the left drawing-tools rail.
+    rail_ui: Ui,
     /// Widget state for the right panel dock header.
     dock_ui: Ui,
     /// Bounds of an open top-bar menu popover in window pixels, if any.
@@ -124,7 +127,7 @@ struct WindowChrome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Zone {
     TopBar,
-    Toolbar,
+    Rail,
     DockHeader,
     ContextMenu,
 }
@@ -167,12 +170,32 @@ impl<A> Workstation<A> {
             .collect()
     }
 
-    /// Whether the app declared an `open` command in the last `Installed` message.
-    fn has_app_open(&self) -> bool {
-        self.installed
-            .commands
+    /// The drawing tools for the left rail, from the last `Installed` message.
+    fn tools(&self) -> Vec<Tool> {
+        tools(&self.installed)
+    }
+
+    /// Whether a window other than `current` has a chart, as last viewed.
+    fn other_charts(&self, current: WindowId) -> bool {
+        self.windows
             .iter()
-            .any(|command| command.plugin.is_none() && command.id == OPEN_COMMAND)
+            .any(|(&id, chrome)| id != current && !chrome.view.charts.is_empty())
+    }
+
+    /// The top bar's widget tree for `view`, fitted to `fit`.
+    fn top_tree(&self, view: &WindowView, fit: Fit<'_>) -> achart_ui::Widget<'static, Message> {
+        let other = self.other_windows(view.window);
+        top_bar_tree(
+            view,
+            &self.state,
+            &TopBar {
+                installed: &self.installed,
+                other_windows: &other,
+                other_charts: self.other_charts(view.window),
+                has_tools: !self.tools().is_empty(),
+                fit,
+            },
+        )
     }
 
     fn active_chart_id(&self, window: WindowId) -> Option<ChartId> {
@@ -195,7 +218,7 @@ impl<A> Workstation<A> {
                 geometry,
                 metrics,
                 top_ui: Ui::new(),
-                toolbar_ui: Ui::new(),
+                rail_ui: Ui::new(),
                 dock_ui: Ui::new(),
                 top_popover: None,
                 context_menu: None,
@@ -222,10 +245,10 @@ impl<A> Workstation<A> {
         }
         if chrome
             .geometry
-            .toolbar
+            .rail
             .is_some_and(|strip| contains(strip.rect, point))
         {
-            return Some(Zone::Toolbar);
+            return Some(Zone::Rail);
         }
         if chrome
             .geometry
@@ -251,6 +274,8 @@ impl<A: Actions> Workstation<A> {
     fn apply_message(&mut self, window: WindowId, message: Message) {
         match message {
             Message::OpenSource => self.open_source(window),
+            Message::Search => self.search(window),
+            Message::Run(command) => self.run_command(window, &command),
             Message::SelectTab(tab) => self.select_tab(window, tab),
             Message::SetTimeframe(timeframe) => {
                 if let Some(chart) = self.active_chart_id(window) {
@@ -277,16 +302,38 @@ impl<A: Actions> Workstation<A> {
                 drop(self.call(ShellCall::OpenWindow));
             }
             Message::MoveChartTo(target) => self.move_chart_to(window, target),
-            Message::ToggleToolbar => self.state.show_toolbar = !self.state.show_toolbar,
+            Message::ToggleRail => self.state.show_rail = !self.state.show_rail,
             Message::TogglePanels => self.state.show_panels = !self.state.show_panels,
             Message::OpenPanel(plugin) => self.open_panel(window, &plugin),
             Message::SelectPanel(index) => self.select_panel(window, index),
             Message::ClosePanel(node) => {
                 drop(self.call(ShellCall::ClosePanel { node }));
             }
-            Message::PluginManager => {
-                drop(self.call(ShellCall::PluginManager));
-            }
+        }
+    }
+
+    fn run_command(&mut self, window: WindowId, command: &CommandRef) {
+        drop(self.call(ShellCall::RunCommand {
+            window,
+            command: CommandName {
+                plugin: command.plugin.as_deref(),
+                id: &command.id,
+            },
+            node: None,
+        }));
+    }
+
+    /// Opens the palette through the app's `palette` command, so the app's own palette state
+    /// applies, or the host's palette at the top centre when the app has none.
+    fn search(&mut self, window: WindowId) {
+        if has_app_command(&self.installed, PALETTE_COMMAND) {
+            self.run_command(window, &CommandRef::app(PALETTE_COMMAND));
+        } else {
+            drop(self.call(ShellCall::OpenPalette {
+                window,
+                scope: None,
+                anchor: None,
+            }));
         }
     }
 
@@ -353,15 +400,8 @@ impl<A: Actions> Workstation<A> {
     }
 
     fn open_source(&mut self, window: WindowId) {
-        if self.has_app_open() {
-            drop(self.call(ShellCall::RunCommand {
-                window,
-                command: CommandName {
-                    plugin: None,
-                    id: OPEN_COMMAND,
-                },
-                node: None,
-            }));
+        if has_app_command(&self.installed, OPEN_COMMAND) {
+            self.run_command(window, &CommandRef::app(OPEN_COMMAND));
             return;
         }
         let anchor = self
@@ -467,10 +507,14 @@ impl<A: Actions> Workstation<A> {
     }
 
     fn handle_top_bar_input(&mut self, window: WindowId, input: &Input, env: Env<'_>) -> Handled {
-        let other = self.other_windows(window);
         let Some((tree, strip, was_open)) = self.windows.get(&window).map(|chrome| {
+            let fit = Fit {
+                width: chrome.geometry.top_bar.width,
+                metrics: &chrome.metrics,
+                measure: env.measure,
+            };
             (
-                top_bar_tree(&chrome.view, &self.state, &self.installed, &other),
+                self.top_tree(&chrome.view, fit),
                 chrome.geometry.top_bar,
                 chrome.top_popover.is_some(),
             )
@@ -502,17 +546,18 @@ impl<A: Actions> Workstation<A> {
         )
     }
 
-    fn handle_toolbar_input(&mut self, window: WindowId, input: &Input, env: Env<'_>) -> Handled {
+    fn handle_rail_input(&mut self, window: WindowId, input: &Input, env: Env<'_>) -> Handled {
+        let tools = self.tools();
         let Some((tree, strip)) = self.windows.get(&window).and_then(|chrome| {
-            let strip = chrome.geometry.toolbar?;
-            Some((toolbar_tree(&chrome.view), strip))
+            let strip = chrome.geometry.rail?;
+            Some((rail_tree(&tools), strip))
         }) else {
             return ignored();
         };
         let Some(chrome) = self.windows.get_mut(&window) else {
             return ignored();
         };
-        let response = drive(&mut chrome.toolbar_ui, &tree, strip, input, env);
+        let response = drive(&mut chrome.rail_ui, &tree, strip, input, env);
         for message in response.messages {
             self.apply_message(window, message);
         }
@@ -581,7 +626,7 @@ impl<A: Actions> Workstation<A> {
         });
         match zone {
             Zone::TopBar => self.handle_top_bar_input(window, &leave, env).redraw,
-            Zone::Toolbar => self.handle_toolbar_input(window, &leave, env).redraw,
+            Zone::Rail => self.handle_rail_input(window, &leave, env).redraw,
             Zone::DockHeader => self.handle_dock_header_input(window, &leave, env).redraw,
             Zone::ContextMenu => self
                 .windows
@@ -601,7 +646,7 @@ impl<A: Actions> Workstation<A> {
     ) -> Handled {
         match zone {
             Some(Zone::TopBar) => self.handle_top_bar_input(window, event, env),
-            Some(Zone::Toolbar) => self.handle_toolbar_input(window, event, env),
+            Some(Zone::Rail) => self.handle_rail_input(window, event, env),
             Some(Zone::DockHeader) => self.handle_dock_header_input(window, event, env),
             Some(Zone::ContextMenu) | None => ignored(),
         }
@@ -624,9 +669,13 @@ impl<A: Actions> Workstation<A> {
         metrics: Metrics,
         env: Env<'_>,
     ) -> (Item, Option<achart_ui::Popover>, Option<TextArea>) {
-        let other = self.other_windows(view.window);
-        let top_tree = top_bar_tree(view, &self.state, &self.installed, &other);
-        let tool_tree = toolbar_tree(view);
+        let fit = Fit {
+            width: geometry.top_bar.width,
+            metrics: &metrics,
+            measure: env.measure,
+        };
+        let top_tree = self.top_tree(view, fit);
+        let tool_tree = rail_tree(&self.tools());
         let dock_tree = self
             .state
             .active_panel_in(view)
@@ -653,9 +702,9 @@ impl<A: Actions> Workstation<A> {
             metrics.border,
             top.commands,
         );
-        if let Some(toolbar) = geometry.toolbar {
-            let frame = view_strip(&mut chrome.toolbar_ui, &tool_tree, toolbar, false, env);
-            surface.append_strip(toolbar, StripEdge::Right, metrics.border, frame.commands);
+        if let Some(rail) = geometry.rail {
+            let frame = view_strip(&mut chrome.rail_ui, &tool_tree, rail, false, env);
+            surface.append_strip(rail, StripEdge::Right, metrics.border, frame.commands);
         }
         if let (Some(dock), Some(tree)) = (geometry.dock, dock_tree.as_ref()) {
             let frame = view_strip(&mut chrome.dock_ui, tree, dock.header, false, env);
@@ -700,12 +749,14 @@ impl<A: Actions> Shell for Workstation<A> {
         measure: &dyn Measure,
     ) -> Result<ShellViewed, String> {
         let env = Env { lengths, measure };
-        let metrics = Metrics::of(lengths, measure);
+        let tools = self.tools();
+        let labels: Vec<&str> = tools.iter().map(|tool| tool.label.as_str()).collect();
+        let metrics = Metrics::of(lengths, measure, &labels);
         let geometry = Geometry::compute(
             view.content,
             &metrics,
             Wanted {
-                toolbar: self.state.show_toolbar,
+                rail: self.state.show_rail && !tools.is_empty(),
                 dock: self.state.show_panels && !view.panels.is_empty(),
             },
         );
@@ -825,7 +876,7 @@ impl<A: Actions> Shell for Workstation<A> {
             "split-right" => self.apply_message(command.window, Message::SplitRight),
             "split-below" => self.apply_message(command.window, Message::SplitBelow),
             "close-chart" => self.apply_message(command.window, Message::CloseChart),
-            "toggle-toolbar" => self.apply_message(command.window, Message::ToggleToolbar),
+            "toggle-toolbar" => self.apply_message(command.window, Message::ToggleRail),
             "toggle-panels" => self.apply_message(command.window, Message::TogglePanels),
             "show-all-charts" => {
                 self.state.isolated.remove(&command.window);

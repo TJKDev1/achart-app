@@ -1604,7 +1604,15 @@ fn shell_start_loads_workstation_by_default_and_draws_its_top_bar() {
         .draw(&mut host, window, LogicalSize::new(1200, 800))
         .unwrap();
     assert!(has_text(&drawn, "Layout"), "draws Workstation top bar");
-    assert!(has_text(&drawn, "Plugins"), "draws Plugins trigger");
+    assert!(has_text(&drawn, "Search"), "draws the Search button");
+    assert!(
+        has_text(&drawn, "Indicators") && has_text(&drawn, "Settings"),
+        "draws the buttons for the app's Add and Settings commands"
+    );
+    assert!(
+        !has_text(&drawn, "Plugins"),
+        "the plugin manager is a command, not a top-bar button"
+    );
 }
 
 #[test]
@@ -1966,7 +1974,9 @@ fn shell_text_focus_loss_redraws_and_open_menu_blocks_keymap_chords() {
     let (mut app, mut host) = app_with_shell(&folder);
     let window = app.windows.keys()[0];
     let size = LogicalSize::new(1200, 800);
-    app.draw(&mut host, window, size).unwrap();
+    let drawn = app.draw(&mut host, window, size).unwrap();
+    let layout = crate::test_support::find_text_origin(&drawn, "Layout")
+        .expect("the top bar draws its Layout menu");
 
     // Open chart context menu with secondary press on the chart area.
     let ctx_press = Input::Pointer(PointerEvent {
@@ -1981,8 +1991,9 @@ fn shell_text_focus_loss_redraws_and_open_menu_blocks_keymap_chords() {
         "FocusLost closing context menu must redraw"
     );
 
-    // Clicking the Timeframe top-bar trigger opens a popover that consumes keys before keymap.
-    let tf_pt = Point::new(80.0, 14.0);
+    // Clicking the Layout menu's trigger, just above its label's baseline, opens a popover
+    // that consumes keys before keymap.
+    let layout_pt = Point::new(layout.x + 4.0, layout.y - 4.0);
     for action in [
         PointerAction::Moved,
         PointerAction::Pressed(Button::Primary),
@@ -1990,7 +2001,7 @@ fn shell_text_focus_loss_redraws_and_open_menu_blocks_keymap_chords() {
     ] {
         let ev = Input::Pointer(PointerEvent {
             action,
-            point: tf_pt,
+            point: layout_pt,
             modifiers: Modifiers::NONE,
         });
         app.input(&mut host, window, &ev, size).unwrap();

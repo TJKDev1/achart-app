@@ -3,7 +3,7 @@
 //! Format version 1 (little-endian):
 //! - 4 bytes magic `b"ACSD"`
 //! - 1 byte version (`1`)
-//! - 1 byte flags (`bit 0`: show toolbar rail, `bit 1`: show panel dock)
+//! - 1 byte flags (`bit 0`: show the left rail; `bit 1`: show panel dock)
 //! - 4 bytes `u32` count of per-window isolated-chart tabs, followed by `(window_id: u64, chart_id: u64)`
 //! - 4 bytes `u32` count of per-window active panel tabs, followed by `(window_id: u64, node: u64)`
 
@@ -15,7 +15,7 @@ use achart_sdk::shell::{WindowChart, WindowPanel, WindowView};
 
 const MAGIC: &[u8; 4] = b"ACSD";
 const VERSION: u8 = 1;
-const FLAG_TOOLBAR: u8 = 0b01;
+const FLAG_RAIL: u8 = 0b01;
 const FLAG_PANELS: u8 = 0b10;
 const VALID_FLAGS: u8 = 0b11;
 
@@ -60,8 +60,8 @@ impl fmt::Display for StateError {
 /// Layout choices persisted in the workspace for `shell.default`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LayoutState {
-    /// Whether the left toolbar rail is shown when the window is wide enough.
-    pub(crate) show_toolbar: bool,
+    /// Whether the left rail is shown when the window is wide enough.
+    pub(crate) show_rail: bool,
     /// Whether the right panel dock is shown when a window holds panels.
     pub(crate) show_panels: bool,
     /// The chart isolated in each window when a single-chart tab is picked instead of `All`.
@@ -73,7 +73,7 @@ pub(crate) struct LayoutState {
 impl Default for LayoutState {
     fn default() -> Self {
         Self {
-            show_toolbar: true,
+            show_rail: true,
             show_panels: true,
             isolated: BTreeMap::new(),
             active_panel: BTreeMap::new(),
@@ -119,9 +119,9 @@ impl LayoutState {
             .filter(|(window, _)| keep(window))
             .map(|(window, &node)| (window.0, node))
             .collect();
-        let flags = match (self.show_toolbar, self.show_panels) {
+        let flags = match (self.show_rail, self.show_panels) {
             (false, false) => 0,
-            (true, false) => FLAG_TOOLBAR,
+            (true, false) => FLAG_RAIL,
             (false, true) => FLAG_PANELS,
             (true, true) => VALID_FLAGS,
         };
@@ -167,7 +167,7 @@ impl LayoutState {
             .map(|(window, node)| (WindowId(window), node))
             .collect();
         Ok(Self {
-            show_toolbar: flags & FLAG_TOOLBAR != 0,
+            show_rail: flags & FLAG_RAIL != 0,
             show_panels: flags & FLAG_PANELS != 0,
             isolated,
             active_panel,
