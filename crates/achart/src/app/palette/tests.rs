@@ -743,3 +743,12 @@ fn a_release_in_the_palettes_window_takes_the_preview_back() {
     press(&mut app, &mut host, window, &release);
     taken_back(&app, &host, before);
 }
+
+#[test]
+fn a_time_counts_nanoseconds_since_1970_if_it_is_after_it() {
+    use std::time::{Duration, UNIX_EPOCH};
+    let later = UNIX_EPOCH + Duration::from_secs(5);
+    assert_eq!(super::nanos_since_epoch(later), Some(5_000_000_000));
+    let before = UNIX_EPOCH - Duration::from_secs(1);
+    assert_eq!(super::nanos_since_epoch(before), None, "before 1970");
+}
