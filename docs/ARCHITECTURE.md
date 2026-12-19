@@ -422,9 +422,16 @@ draws the plain-window host bar when no shell runs or the escape hatch is open),
 and docked panel, and overlays host marks. A chart draws a series again only when its frame, rows
 or settings changed.
 
-**Shell.** `shell.default` implements the Workstation layout (DESIGN-SYSTEM §2): a top bar with
-source opening, chart tabs, timeframe, link group, layout and panel menus, a collapsible left
-toolbar rail, a collapsible right panel dock that hides when no panels are open, a top-left price
+**Shell.** `shell.default` implements the Workstation layout (DESIGN-SYSTEM §2) as the final
+design draws it (#90). Its top bar holds, at the left, the symbol (which opens a source), chart
+tabs when a window has two or more charts, the timeframes 15m, 1h, 4h and 1D side by side with
+1m and 5m in a More menu, Indicators (the app's `palette.add`), and the link group, shown once
+there is another chart to link to or the chart is linked; at the right, Search (the app's
+`palette`, or the host's palette without it), a Layout menu with the splits, windows, the
+installed panels and the rail and dock toggles, and Settings (the app's `settings`). A control
+whose command isn't installed is left out rather than shown disabled. The left rail is the
+drawing tools' slot: it lists the commands of `tool.*` plugins and stays hidden while there are
+none. The right panel dock, the watchlist's slot, hides when no panels are open. A top-left price
 readout over single charts (omitted in multi-chart split views where `WindowView` exposes no
 per-pane rectangles), which moves the chart's legend below it through the Charts item, and a chart
 context menu, which marks a toggle command that is on with a leading ✓, where the palette shows

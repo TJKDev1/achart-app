@@ -16,15 +16,15 @@ use achart_sdk::shell::{
     Installed, InstalledCommand, Item, KeyboardTarget, ShellInput, WindowPanel,
 };
 use achart_sdk::view::LinkGroup;
-use achart_ui::{MenuItem, Widget};
+use achart_ui::Widget;
 
 use super::{
-    FixedMeasure, Recorded, Recorder, click, near, pointer_event, sample_chart, sample_view, send,
-    setup_context_shell, single_chart_view, two_chart_view,
+    FixedMeasure, RAIL, Recorded, Recorder, click, near, pointer_event, sample_chart, sample_view,
+    send, setup_context_shell, single_chart_view, two_chart_view,
 };
 use crate::chrome::{
     Message, Readout, Tab, dock_header_tree, draw_strip, link_label, panel_title, readout_item,
-    toolbar_tree, top_bar_tree,
+    toolbar_tree,
 };
 use crate::context::{self, ContextMenu, MenuView};
 use crate::layout::{
@@ -35,7 +35,7 @@ use crate::state::{LayoutState, StateError};
 use crate::surface::{Env, StripEdge, SurfaceCollector};
 use crate::{Workstation, build};
 
-fn custom_lengths() -> Lengths {
+pub(super) fn custom_lengths() -> Lengths {
     let mut lengths = Lengths::base();
     lengths.set_length(LengthToken::TextSm, 11.0);
     lengths.set_length(LengthToken::TextMd, 13.0);
@@ -64,7 +64,7 @@ fn key_event(key: Key, state: KeyState) -> Event {
     }))
 }
 
-fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
+pub(super) fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
     Rect {
         x,
         y,
@@ -134,22 +134,27 @@ fn state_error_display_and_active_panel_selection() {
 #[test]
 fn metrics_derive_exact_dimensions_from_theme_tokens() {
     let lengths = custom_lengths();
-    let metrics = Metrics::of(&lengths, &FixedMeasure);
-    let widest = text_width("Window", 13.0, &FixedMeasure);
-    assert!(near(widest, 6.0 * 13.0 * 0.55));
+    let metrics = Metrics::of(&lengths, &FixedMeasure, RAIL);
+    let widest = text_width("Channel", 13.0, &FixedMeasure);
+    assert!(near(widest, 7.0 * 13.0 * 0.55));
     assert!(near(metrics.readout_size, 32.0));
     assert!(near(metrics.line_md, 13.0));
     assert!(near(metrics.line_sm, 11.0));
+    assert!(near(metrics.line_lg, 14.0));
+    assert!(near(metrics.text_lg, 14.0));
     assert!(near(metrics.line_readout, 32.0));
-    assert!(near(metrics.top_bar_h, 13.0 + 16.0 + 2.0));
+    // One 21 px control, `space.medium` above and below it and the 2 px divider: the final
+    // design's 40 px bar on these tokens' scale.
+    assert!(near(metrics.top_bar_h, 21.0 + 16.0 + 2.0));
+    assert!(near(metrics.dock_header_h, 21.0 + 8.0 + 2.0));
     assert!(near(metrics.toolbar_w, widest + 16.0 + 8.0 + 2.0));
-    assert!(near(metrics.dock_w, 260.0));
+    assert!(near(metrics.dock_w, 234.0));
     assert!(near(metrics.min_chart_w, 208.0));
 }
 
 #[test]
 fn geometry_places_top_bar_and_toolbar_from_non_zero_origin() {
-    let metrics = Metrics::of(&custom_lengths(), &FixedMeasure);
+    let metrics = Metrics::of(&custom_lengths(), &FixedMeasure, RAIL);
     let geo = Geometry::compute(
         rect(10.0, 20.0, 1000.0, 600.0),
         &metrics,
@@ -160,9 +165,9 @@ fn geometry_places_top_bar_and_toolbar_from_non_zero_origin() {
     );
     let bar_h = metrics.top_bar_h;
     assert!(near_rect(geo.top_bar.rect, rect(10.0, 20.0, 1000.0, bar_h)));
-    assert!(near_pt(geo.top_bar.origin, Point::new(18.0, 24.0)));
+    assert!(near_pt(geo.top_bar.origin, Point::new(18.0, 28.0)));
     assert!(near(geo.top_bar.width, 984.0));
-    assert!(near(geo.top_bar.height, bar_h - 10.0));
+    assert!(near(geo.top_bar.height, bar_h - 18.0));
 
     let tb = geo.toolbar.expect("toolbar visible");
     let body_y = 20.0 + bar_h;
@@ -178,7 +183,7 @@ fn geometry_places_top_bar_and_toolbar_from_non_zero_origin() {
 
 #[test]
 fn geometry_places_dock_and_charts_from_non_zero_origin() {
-    let metrics = Metrics::of(&custom_lengths(), &FixedMeasure);
+    let metrics = Metrics::of(&custom_lengths(), &FixedMeasure, RAIL);
     let geo = Geometry::compute(
         rect(10.0, 20.0, 1000.0, 600.0),
         &metrics,
@@ -191,6 +196,7 @@ fn geometry_places_dock_and_charts_from_non_zero_origin() {
     let body_y = 20.0 + bar_h;
     let body_h = 600.0 - bar_h;
     let dock = geo.dock.expect("dock visible");
+    let head_h = metrics.dock_header_h;
     let rem_x = 10.0 + metrics.toolbar_w;
     let rem_w = 1000.0 - metrics.toolbar_w;
     let dock_x = rem_x + rem_w - metrics.dock_w;
@@ -200,21 +206,21 @@ fn geometry_places_dock_and_charts_from_non_zero_origin() {
     ));
     assert!(near_rect(
         dock.header.rect,
-        rect(dock_x + 2.0, body_y, metrics.dock_w - 2.0, bar_h)
+        rect(dock_x + 2.0, body_y, metrics.dock_w - 2.0, head_h)
     ));
     assert!(near_pt(
         dock.header.origin,
         Point::new(dock_x + 10.0, body_y + 4.0)
     ));
     assert!(near(dock.header.width, metrics.dock_w - 18.0));
-    assert!(near(dock.header.height, bar_h - 10.0));
+    assert!(near(dock.header.height, head_h - 10.0));
     assert!(near_rect(
         dock.panel,
         rect(
             dock_x + 2.0,
-            body_y + bar_h,
+            body_y + head_h,
             metrics.dock_w - 2.0,
-            body_h - bar_h
+            body_h - head_h
         )
     ));
     assert!(near_rect(
@@ -225,7 +231,7 @@ fn geometry_places_dock_and_charts_from_non_zero_origin() {
 
 #[test]
 fn geometry_enforces_exact_dock_and_toolbar_collapse_thresholds() {
-    let metrics = Metrics::of(&custom_lengths(), &FixedMeasure);
+    let metrics = Metrics::of(&custom_lengths(), &FixedMeasure, RAIL);
     let flat = Geometry::compute(
         rect(0.0, 0.0, 1000.0, metrics.top_bar_h),
         &metrics,
@@ -344,7 +350,7 @@ fn draw_strip_omits_clip_when_empty_or_zero_sized() {
 
 #[test]
 fn readout_item_checks_content_and_minimum_area_boundaries() {
-    let metrics = Metrics::of(&custom_lengths(), &FixedMeasure);
+    let metrics = Metrics::of(&custom_lengths(), &FixedMeasure, RAIL);
     let area = rect(20.0, 30.0, 300.0, 200.0);
     let empty = sample_chart(1, "", "", None);
     assert!(readout_item(&empty, area, &metrics, &FixedMeasure).is_none());
@@ -353,7 +359,7 @@ fn readout_item_checks_content_and_minimum_area_boundaries() {
         readout_item(&sym_only, area, &metrics, &FixedMeasure).expect("symbol-only readout");
     assert!(near_pt(
         sym_readout.legend,
-        Point::new(16.0, 8.0 + metrics.line_sm + 4.0)
+        Point::new(16.0, 8.0 + metrics.line_lg + 4.0)
     ));
     let Item::Drawing { commands, .. } = sym_readout.item else {
         panic!("expected drawing");
@@ -394,7 +400,7 @@ fn readout_item_checks_content_and_minimum_area_boundaries() {
 
 #[test]
 fn readout_item_places_symbol_timeframe_and_price_at_exact_baselines() {
-    let metrics = Metrics::of(&custom_lengths(), &FixedMeasure);
+    let metrics = Metrics::of(&custom_lengths(), &FixedMeasure, RAIL);
     let area = rect(20.0, 30.0, 300.0, 200.0);
     let chart = sample_chart(1, "BTC", "1h", Some("94,200"));
     let Some(Readout {
@@ -404,7 +410,7 @@ fn readout_item_places_symbol_timeframe_and_price_at_exact_baselines() {
     else {
         panic!("expected readout drawing");
     };
-    let below_price = 8.0 + metrics.line_sm + 4.0 + metrics.line_readout + 4.0;
+    let below_price = 8.0 + metrics.line_lg + 4.0 + metrics.line_readout + 4.0;
     assert!(
         near_pt(legend, Point::new(16.0, below_price)),
         "the legend starts below the price, in line with it, from the area's corner"
@@ -416,11 +422,11 @@ fn readout_item_places_symbol_timeframe_and_price_at_exact_baselines() {
         panic!("expected clipped readout");
     };
     let origins = text_origins(inner);
-    let sym_w = text_width("BTC", metrics.text_sm, &FixedMeasure);
+    let sym_w = text_width("BTC", metrics.text_lg, &FixedMeasure);
     let left = 20.0 + 16.0;
     let y0 = 30.0 + 8.0;
-    let sym_base = y0 + metrics.line_sm * 0.8;
-    let price_base = (y0 + metrics.line_sm + 4.0) + metrics.line_readout * 0.8;
+    let sym_base = y0 + metrics.line_lg * 0.8;
+    let price_base = (y0 + metrics.line_lg + 4.0) + metrics.line_readout * 0.8;
     assert_eq!(origins.len(), 3);
     assert_eq!(origins[0].0, "BTC");
     assert!(near_pt(origins[0].1, Point::new(left, sym_base)));
@@ -447,23 +453,10 @@ fn chrome_helpers_and_empty_view_trees_use_fallback_labels_and_disable_actions()
     };
     assert_eq!(panel_title(&unnamed), "panel.x");
 
-    let empty_view = sample_view(0, vec![], vec![], KeyboardTarget::Shell);
-    let Widget::Stack(tool) = toolbar_tree(&empty_view) else {
+    let Widget::Stack(tool) = toolbar_tree(&[]) else {
         panic!("expected stack");
     };
-    assert!(matches!(&tool.children[1], Widget::Button(b) if b.on_press.is_none()));
-    assert!(matches!(&tool.children[3], Widget::Button(b) if b.on_press.is_none()));
-
-    let Widget::Stack(top) = top_bar_tree(
-        &empty_view,
-        &LayoutState::default(),
-        &Installed::default(),
-        &[],
-    ) else {
-        panic!("expected stack");
-    };
-    assert!(matches!(&top.children[0], Widget::Button(b) if b.label == "Open"));
-    assert!(matches!(&top.children[1], Widget::Menu(m) if m.label == "Timeframe"));
+    assert!(tool.children.is_empty(), "no tools, no rail buttons");
 
     let one_panel_view = sample_view(0, vec![], vec![unnamed.clone()], KeyboardTarget::Shell);
     let Widget::Stack(dock_one) = dock_header_tree(&one_panel_view, &unnamed) else {
@@ -472,72 +465,12 @@ fn chrome_helpers_and_empty_view_trees_use_fallback_labels_and_disable_actions()
     assert!(matches!(&dock_one.children[0], Widget::Text(t) if t.content == "panel.x"));
 }
 
-#[test]
-fn chrome_trees_show_tabs_link_and_menu_actions_for_populated_windows() {
-    let mut one_chart = single_chart_view(None);
-    one_chart.charts[0].link = Some(LinkGroup(1));
-    let Widget::Stack(top_one) = top_bar_tree(
-        &one_chart,
-        &LayoutState::default(),
-        &Installed::default(),
-        &[],
-    ) else {
-        panic!("expected stack");
-    };
-    assert!(
-        !top_one
-            .children
-            .iter()
-            .any(|w| matches!(w, Widget::Segmented(_))),
-        "single chart omits tabs"
-    );
-    assert!(matches!(&top_one.children[0], Widget::Button(b) if b.label == "BTCUSDT"));
-    assert!(matches!(&top_one.children[1], Widget::Menu(m) if m.label == "1h"));
-    assert!(matches!(&top_one.children[2], Widget::Menu(m) if m.label == "Link B"));
-    let Widget::Menu(layout_one) = &top_one.children[4] else {
-        panic!("expected layout menu on single-chart window");
-    };
-    assert!(layout_one.items.iter().any(
-        |i| matches!(i, MenuItem::Action(a) if a.label == "Close chart" && a.on_select.is_none())
-    ));
-
-    let two_view = two_chart_view();
-    let state = LayoutState {
-        isolated: BTreeMap::from([(WindowId(0), ChartId(2))]),
-        ..LayoutState::default()
-    };
-    let Widget::Stack(top_two) =
-        top_bar_tree(&two_view, &state, &Installed::default(), &[WindowId(1)])
-    else {
-        panic!("expected stack");
-    };
-    assert!(matches!(&top_two.children[1], Widget::Segmented(s) if s.selected == 2));
-    let Widget::Menu(layout_m) = &top_two.children[5] else {
-        panic!("expected layout menu");
-    };
-    assert!(layout_m.items.iter().any(
-        |i| matches!(i, MenuItem::Action(a) if a.label == "Close chart" && a.on_select.is_some())
-    ));
-    assert!(
-        layout_m
-            .items
-            .iter()
-            .any(|i| matches!(i, MenuItem::Action(a) if a.label == "Hide panels"))
-    );
-    assert!(
-        layout_m
-            .items
-            .iter()
-            .any(|i| matches!(i, MenuItem::Action(a) if a.label == "To window 2"))
-    );
-    let Widget::Stack(dock_two) = dock_header_tree(&two_view, &two_view.panels[1]) else {
-        panic!("expected dock stack");
-    };
-    assert!(matches!(&dock_two.children[0], Widget::Segmented(s) if s.selected == 1));
-}
-
 /// A command of `plugin`, or the app's with `None`, titled as its `id`, in no menu.
-fn installed_command(plugin: Option<&str>, id: &str, on: Option<bool>) -> InstalledCommand {
+pub(super) fn installed_command(
+    plugin: Option<&str>,
+    id: &str,
+    on: Option<bool>,
+) -> InstalledCommand {
     InstalledCommand {
         plugin: plugin.map(Into::into),
         id: id.into(),
@@ -570,7 +503,7 @@ fn context_menu_marks_a_toggle_that_is_on() {
 #[test]
 fn context_menu_layout_and_item_place_rows_at_exact_coordinates() {
     let lengths = custom_lengths();
-    let metrics = Metrics::of(&lengths, &FixedMeasure);
+    let metrics = Metrics::of(&lengths, &FixedMeasure, RAIL);
     let single = single_chart_view(None);
     assert!(
         !context::entries(&Installed::default(), &single, ChartId(1))
@@ -629,7 +562,7 @@ fn context_menu_layout_and_item_place_rows_at_exact_coordinates() {
 #[test]
 fn context_menu_input_ignores_non_escape_keys_and_deduplicates_hover() {
     let lengths = custom_lengths();
-    let metrics = Metrics::of(&lengths, &FixedMeasure);
+    let metrics = Metrics::of(&lengths, &FixedMeasure, RAIL);
     let two = two_chart_view();
     let bounds = rect(10.0, 20.0, 500.0, 400.0);
     let menu = ContextMenu::open(ChartId(1), Point::new(100.0, 100.0));
@@ -675,6 +608,18 @@ fn context_menu_input_ignores_non_escape_keys_and_deduplicates_hover() {
     assert_eq!(outside.handled.cursor, Cursor::Arrow);
 }
 
+/// A point on the top bar's More timeframes menu for a `BTCUSDT` chart on
+/// [`custom_lengths`]: past the symbol button, `space.medium`, the four timeframe segments and
+/// `space.small`.
+fn more_menu_point(top_bar: Strip) -> Point {
+    let button = |label: &str| text_width(label, 13.0, &FixedMeasure) + 16.0;
+    let segments: f32 = ["15m", "1h", "4h", "1D"].into_iter().map(button).sum();
+    Point::new(
+        top_bar.origin.x + button("BTCUSDT") + 8.0 + segments + 4.0 + 8.0,
+        top_bar.origin.y + 8.0,
+    )
+}
+
 #[test]
 fn top_bar_button_and_steady_popover_preserve_keyboard_target() {
     let lengths = custom_lengths();
@@ -699,10 +644,7 @@ fn top_bar_button_and_steady_popover_preserve_keyboard_target() {
         "non-menu button press must not switch keyboard target"
     );
 
-    let tf_pt = Point::new(
-        top_bar.origin.x + text_width("BTCUSDT", 13.0, &FixedMeasure) + 32.0,
-        top_bar.origin.y + 8.0,
-    );
+    let tf_pt = more_menu_point(top_bar);
     click(&mut shell, tf_pt, &lengths);
     shell.actions.calls.clear();
     let moved = send(
@@ -725,10 +667,7 @@ fn top_bar_popover_manages_keyboard_focus_and_dismisses_on_escape_or_outside_cli
     shell.view(&view, &lengths, &FixedMeasure).unwrap();
 
     let top_bar = shell.windows.get(&WindowId(0)).unwrap().geometry.top_bar;
-    let tf_pt = Point::new(
-        top_bar.origin.x + text_width("BTCUSDT", 13.0, &FixedMeasure) + 32.0,
-        top_bar.origin.y + 8.0,
-    );
+    let tf_pt = more_menu_point(top_bar);
     click(&mut shell, tf_pt, &lengths);
     assert!(shell.actions.calls.contains(&Recorded::KeyboardTarget(
         WindowId(0),

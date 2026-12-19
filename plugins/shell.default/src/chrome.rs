@@ -1,7 +1,9 @@
 //! `achart-ui` chrome widget trees and the corner price readout for `shell.default`.
 //!
-//! The top bar, left toolbar rail and right dock header build on `achart-ui` widgets so every
-//! bundled theme and overlay restyles them through tokens. The corner price readout draws raw
+//! The top bar, the left drawing-tools rail and the right dock header build on `achart-ui`
+//! widgets so every bundled theme and overlay restyles them through tokens. The top bar follows
+//! the final design: the symbol, the timeframes, Indicators, then Search, Layout and Settings at
+//! the right. A control shows only when what it runs exists (#90). The corner price readout draws raw
 //! [`Command`]s using theme tokens and `plugin/shell.default/readout-size` (DESIGN-SYSTEM §2, §3).
 
 use std::borrow::Cow;
@@ -10,13 +12,13 @@ use achart_sdk::core::WindowId;
 use achart_sdk::draw::text::Measure;
 use achart_sdk::draw::theme::{ColorToken, FontToken, LengthToken, WeightToken};
 use achart_sdk::draw::{Command, Dash, Font, Length, Paint, Point, Rect, Stroke, Weight};
-use achart_sdk::shell::{Installed, Item, WindowChart, WindowPanel, WindowView};
+use achart_sdk::shell::{Installed, InstalledCommand, Item, WindowChart, WindowPanel, WindowView};
 use achart_sdk::view::LinkGroup;
 use achart_ui::{
     Axis, Button, ButtonKind, Gap, Key, Menu, MenuItem, MenuTrigger, Stack, TextStyle, Widget,
 };
 
-use crate::layout::{Metrics, READOUT_WEIGHT, Strip, TOOLBAR_ITEMS, ToolbarAction, text_width};
+use crate::layout::{Metrics, READOUT_WEIGHT, Strip, ui_run};
 use crate::state::LayoutState;
 
 /// Surface ladder steps (DESIGN-SYSTEM §3): chart canvas, chrome strips, floating overlays.
@@ -35,8 +37,20 @@ const MIN_READOUT_HEIGHT_GAPS: f32 = 3.0;
 /// isolates `view.charts[i]`.
 const ALL_TAB: usize = 0;
 
-/// Standard timeframes offered by the Workstation top bar.
-pub(crate) const TIMEFRAMES: [&str; 6] = ["1m", "5m", "15m", "1h", "4h", "1d"];
+/// The timeframes the top bar shows side by side, as `(timeframe, label)`: the final design's
+/// 15m 1h 4h 1D.
+pub(crate) const TIMEFRAMES: [(&str, &str); 4] =
+    [("15m", "15m"), ("1h", "1h"), ("4h", "4h"), ("1d", "1D")];
+/// The other timeframes, in the More menu after them.
+pub(crate) const MORE_TIMEFRAMES: [&str; 2] = ["1m", "5m"];
+/// The plugin id prefix of drawing tools, whose commands fill the left rail.
+pub(crate) const TOOL_PREFIX: &str = "tool.";
+/// The app's command that opens the command palette on every scope.
+pub(crate) const PALETTE_COMMAND: &str = "palette";
+/// The app's command that opens the command palette on Add.
+pub(crate) const ADD_COMMAND: &str = "palette.add";
+/// The app's command that opens its settings.
+pub(crate) const SETTINGS_COMMAND: &str = "settings";
 /// Link groups offered by the Workstation top bar.
 pub(crate) const LINK_GROUPS: [(LinkGroup, &str); 4] = [
     (LinkGroup(0), "Link A"),
@@ -48,10 +62,12 @@ pub(crate) const LINK_GROUPS: [(LinkGroup, &str); 4] = [
 const KEY_OPEN: Key = Key::named("top.open");
 const KEY_TABS: Key = Key::named("top.tabs");
 const KEY_TIMEFRAME: Key = Key::named("top.timeframe");
+const KEY_MORE_TIMEFRAMES: Key = Key::named("top.more-timeframes");
+const KEY_INDICATORS: Key = Key::named("top.indicators");
 const KEY_LINK: Key = Key::named("top.link");
+const KEY_SEARCH: Key = Key::named("top.search");
 const KEY_LAYOUT: Key = Key::named("top.layout");
-const KEY_PANELS: Key = Key::named("top.panels");
-const KEY_PLUGINS: Key = Key::named("top.plugins");
+const KEY_SETTINGS: Key = Key::named("top.settings");
 
 const KEY_DOCK_TABS: Key = Key::named("dock.tabs");
 /// Close button for the active docked panel; `"×"` is its visible glyph and the key identifies it.
@@ -76,10 +92,65 @@ impl Tab {
     }
 }
 
-/// An action triggered by a widget in the top bar, left toolbar rail or panel dock header.
+/// A command of the app (`plugin: None`) or of a plugin, by its id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CommandRef {
+    pub(crate) plugin: Option<String>,
+    pub(crate) id: String,
+}
+
+impl CommandRef {
+    /// The app's command `id`.
+    pub(crate) fn app(id: &str) -> Self {
+        Self {
+            plugin: None,
+            id: id.to_owned(),
+        }
+    }
+}
+
+/// One drawing tool in the left rail: a command of a `tool.*` plugin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Tool {
+    pub(crate) command: CommandRef,
+    pub(crate) label: String,
+}
+
+/// The drawing tools `installed` offers: every command of a `tool.*` plugin, in install order.
+/// The rail stays hidden while this is empty, so no tool is faked before the A2 plugins exist.
+pub(crate) fn tools(installed: &Installed) -> Vec<Tool> {
+    installed
+        .commands
+        .iter()
+        .filter_map(|command| {
+            let plugin = command.plugin.as_deref()?;
+            plugin.starts_with(TOOL_PREFIX).then(|| Tool {
+                command: CommandRef {
+                    plugin: Some(plugin.to_owned()),
+                    id: command.id.clone(),
+                },
+                label: command_label(command).to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// Whether the app declared command `id` in `installed`.
+pub(crate) fn has_app_command(installed: &Installed, id: &str) -> bool {
+    installed
+        .commands
+        .iter()
+        .any(|command| command.plugin.is_none() && command.id == id)
+}
+
+/// An action triggered by a widget in the top bar, left rail or panel dock header.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Message {
     OpenSource,
+    /// Open the command palette: the app's `palette` command, or the host's palette without it.
+    Search,
+    /// Run a command of the app or of a plugin.
+    Run(CommandRef),
     /// Pick `All` or isolate one chart tab in the window.
     SelectTab(Tab),
     SetTimeframe(&'static str),
@@ -94,53 +165,76 @@ pub(crate) enum Message {
     OpenPanel(String),
     SelectPanel(usize),
     ClosePanel(u64),
-    PluginManager,
 }
 
-/// Builds the top bar widget tree for `view`.
+/// What the top bar draws from besides the window: the installed commands and panels, the other
+/// windows a chart can move to, and whether any drawing tool exists.
+pub(crate) struct TopBar<'a> {
+    pub(crate) installed: &'a Installed,
+    pub(crate) other_windows: &'a [WindowId],
+    pub(crate) has_tools: bool,
+}
+
+/// Builds the top bar widget tree for `view`: the chart's group at the left (symbol, chart tabs,
+/// timeframes, Indicators, link) and the app's at the right (Search, Layout, Settings).
 pub(crate) fn top_bar_tree(
     view: &WindowView,
     state: &LayoutState,
-    installed: &Installed,
-    other_windows: &[WindowId],
+    bar: &TopBar<'_>,
 ) -> Widget<'static, Message> {
     let active = state.active_chart(view);
-    let mut children = vec![symbol_button(active)];
+    let mut chart = vec![symbol_button(active)];
     if view.charts.len() > 1 {
-        children.push(chart_tabs(view, state));
+        chart.push(chart_tabs(view, state));
     }
-    children.push(timeframe_menu(active));
-    children.push(link_menu(active));
+    let mut children = vec![group(chart)];
+    if let Some(active) = active {
+        children.push(group(vec![
+            timeframe_segments(active),
+            more_timeframes_menu(active),
+        ]));
+        if has_app_command(bar.installed, ADD_COMMAND) {
+            children.push(quiet_button(
+                KEY_INDICATORS,
+                "Indicators",
+                Some(Message::Run(CommandRef::app(ADD_COMMAND))),
+            ));
+        }
+        if view.charts.len() > 1 || !bar.other_windows.is_empty() || active.link.is_some() {
+            children.push(link_menu(active));
+        }
+    }
     children.push(Widget::Fill);
-    children.push(layout_menu(view, state, active, other_windows));
-    children.push(panels_menu(installed));
-    children.push(quiet_button(
-        KEY_PLUGINS,
-        "Plugins",
-        Some(Message::PluginManager),
-    ));
+    let mut app = vec![
+        Widget::button(KEY_SEARCH, "Search", Message::Search),
+        layout_menu(view, state, active, bar),
+    ];
+    if has_app_command(bar.installed, SETTINGS_COMMAND) {
+        app.push(quiet_button(
+            KEY_SETTINGS,
+            "Settings",
+            Some(Message::Run(CommandRef::app(SETTINGS_COMMAND))),
+        ));
+    }
+    children.push(group(app));
     Widget::Stack(Stack {
         axis: Axis::Row,
-        gap: Gap::Small,
+        gap: Gap::Medium,
         padding: Gap::None,
         children,
     })
 }
 
-/// Builds the left toolbar rail widget tree for `view`.
-pub(crate) fn toolbar_tree(view: &WindowView) -> Widget<'static, Message> {
-    let has_chart = !view.charts.is_empty();
-    let has_panels = !view.panels.is_empty();
-    let children = TOOLBAR_ITEMS
+/// Builds the left rail: one quiet button per drawing tool, in a column.
+pub(crate) fn toolbar_tree(tools: &[Tool]) -> Widget<'static, Message> {
+    let children = tools
         .iter()
-        .map(|item| {
-            let message = match item.action {
-                ToolbarAction::OpenSource => Some(Message::OpenSource),
-                ToolbarAction::SplitRight => has_chart.then_some(Message::SplitRight),
-                ToolbarAction::NewWindow => Some(Message::NewWindow),
-                ToolbarAction::TogglePanels => has_panels.then_some(Message::TogglePanels),
-            };
-            quiet_button(item.key, item.label, message)
+        .map(|tool| {
+            quiet_button(
+                tool_key(&tool.command),
+                tool.label.clone(),
+                Some(Message::Run(tool.command.clone())),
+            )
         })
         .collect();
     Widget::Stack(Stack {
@@ -254,16 +348,18 @@ pub(crate) fn readout_item(
     let mut y = area.y + metrics.space_md;
     let mut commands = Vec::new();
     if has_symbol {
-        let baseline = y + metrics.line_sm * BASELINE_RATIO;
+        // The symbol in `size.text-lg` and `weight.strong`, the timeframe muted after it on the
+        // same baseline, as in the final design's price header.
+        let baseline = y + metrics.line_lg * BASELINE_RATIO;
         commands.push(text_command(
             &chart.symbol,
             Point::new(left, baseline),
-            Length::Token(LengthToken::TextSm),
+            Length::Token(LengthToken::TextLg),
             ColorToken::Text,
             Weight::Token(WeightToken::Strong),
         ));
         if !chart.timeframe.is_empty() {
-            let symbol_w = text_width(&chart.symbol, metrics.text_sm, measure);
+            let symbol_w = strong_width(&chart.symbol, metrics.text_lg, measure);
             commands.push(text_command(
                 &chart.timeframe,
                 Point::new(left + symbol_w + metrics.space_md, baseline),
@@ -272,7 +368,7 @@ pub(crate) fn readout_item(
                 Weight::Token(WeightToken::Text),
             ));
         }
-        y += metrics.line_sm;
+        y += metrics.line_lg;
     }
     if let Some(price) = price {
         if has_symbol {
@@ -300,6 +396,14 @@ pub(crate) fn readout_item(
         },
         legend: Point::new(left - area.x, y + metrics.space_sm - area.y),
     })
+}
+
+/// The width of `text` at `size` in `weight.strong`.
+fn strong_width(text: &str, size: f32, measure: &dyn Measure) -> f32 {
+    measure
+        .measure(&ui_run(text, size, Weight::Token(WeightToken::Strong)))
+        .advance
+        .max(0.0)
 }
 
 /// Divider stroke used between chrome surfaces and the chart area.
@@ -334,7 +438,7 @@ fn symbol_button(active: Option<&WindowChart>) -> Widget<'static, Message> {
         .map(|chart| chart.symbol.as_str())
         .filter(|symbol| !symbol.is_empty())
         .unwrap_or("Open");
-    Widget::button(KEY_OPEN, label.to_owned(), Message::OpenSource)
+    quiet_button(KEY_OPEN, label.to_owned(), Some(Message::OpenSource))
 }
 
 fn chart_tabs(view: &WindowView, state: &LayoutState) -> Widget<'static, Message> {
@@ -356,39 +460,55 @@ fn chart_tabs(view: &WindowView, state: &LayoutState) -> Widget<'static, Message
     })
 }
 
-fn timeframe_menu(active: Option<&WindowChart>) -> Widget<'static, Message> {
-    let label = active
-        .map(|chart| chart.timeframe.as_str())
-        .filter(|tf| !tf.is_empty())
-        .unwrap_or("Timeframe");
-    let items = TIMEFRAMES
+/// The four main timeframes side by side, none chosen when the chart is on another one.
+fn timeframe_segments(active: &WindowChart) -> Widget<'static, Message> {
+    let options = TIMEFRAMES
         .iter()
-        .map(|&tf| option_item(tf, active.is_some().then_some(Message::SetTimeframe(tf))))
+        .map(|&(_, label)| Cow::Borrowed(label))
         .collect();
-    quiet_menu(KEY_TIMEFRAME, label.to_owned(), items)
+    let selected = TIMEFRAMES
+        .iter()
+        .position(|&(timeframe, _)| timeframe == active.timeframe)
+        .unwrap_or(TIMEFRAMES.len());
+    Widget::segmented(KEY_TIMEFRAME, "Timeframe", options, selected, |index| {
+        Message::SetTimeframe(
+            TIMEFRAMES
+                .get(index)
+                .map_or("", |&(timeframe, _)| timeframe),
+        )
+    })
 }
 
-fn link_menu(active: Option<&WindowChart>) -> Widget<'static, Message> {
-    let label = active
-        .and_then(|chart| chart.link)
-        .map_or("Link", link_label);
-    let mut items = vec![option_item(
-        "Unlinked",
-        active.is_some().then_some(Message::SetLink(None)),
-    )];
-    if active.is_some() {
-        for &(group, name) in &LINK_GROUPS {
-            items.push(MenuItem::action(name, Message::SetLink(Some(group))));
-        }
+/// The other timeframes, labelled with the chart's when it is one of them.
+fn more_timeframes_menu(active: &WindowChart) -> Widget<'static, Message> {
+    let label = MORE_TIMEFRAMES
+        .iter()
+        .find(|&&timeframe| timeframe == active.timeframe)
+        .copied()
+        .unwrap_or("More");
+    let items = MORE_TIMEFRAMES
+        .iter()
+        .map(|&timeframe| MenuItem::action(timeframe, Message::SetTimeframe(timeframe)))
+        .collect();
+    quiet_menu(KEY_MORE_TIMEFRAMES, label.to_owned(), items)
+}
+
+fn link_menu(active: &WindowChart) -> Widget<'static, Message> {
+    let label = active.link.map_or("Link", link_label);
+    let mut items = vec![MenuItem::action("Unlinked", Message::SetLink(None))];
+    for &(group, name) in &LINK_GROUPS {
+        items.push(MenuItem::action(name, Message::SetLink(Some(group))));
     }
     quiet_menu(KEY_LINK, label.to_owned(), items)
 }
 
+/// Splits, windows, the panels to open and the rail and dock toggles. The left rail's old Split,
+/// Window and Panels buttons live here, and its Open button was the symbol button again (#72).
 fn layout_menu(
     view: &WindowView,
     state: &LayoutState,
     active: Option<&WindowChart>,
-    other_windows: &[WindowId],
+    bar: &TopBar<'_>,
 ) -> Widget<'static, Message> {
     let has_chart = active.is_some();
     let can_close_chart = view.charts.len() > 1;
@@ -403,49 +523,49 @@ fn layout_menu(
         MenuItem::action("New window", Message::NewWindow),
     ];
     if has_chart {
-        for &other in other_windows {
+        for &other in bar.other_windows {
             items.push(MenuItem::action(
                 format!("To window {}", other.0 + 1),
                 Message::MoveChartTo(other),
             ));
         }
     }
-    items.push(MenuItem::separator());
-    let toolbar_label = if state.show_toolbar {
-        "Hide toolbar"
-    } else {
-        "Show toolbar"
-    };
-    items.push(MenuItem::action(toolbar_label, Message::ToggleToolbar));
+    if !bar.installed.panels.is_empty() {
+        items.push(MenuItem::separator());
+        for panel in &bar.installed.panels {
+            let label = if panel.name.is_empty() {
+                panel.plugin.clone()
+            } else {
+                panel.name.clone()
+            };
+            items.push(MenuItem::action(
+                label,
+                Message::OpenPanel(panel.plugin.clone()),
+            ));
+        }
+    }
+    let mut toggles = Vec::new();
+    if bar.has_tools {
+        let label = if state.show_toolbar {
+            "Hide tools"
+        } else {
+            "Show tools"
+        };
+        toggles.push(MenuItem::action(label, Message::ToggleToolbar));
+    }
     if !view.panels.is_empty() {
-        let panels_label = if state.show_panels {
+        let label = if state.show_panels {
             "Hide panels"
         } else {
             "Show panels"
         };
-        items.push(MenuItem::action(panels_label, Message::TogglePanels));
+        toggles.push(MenuItem::action(label, Message::TogglePanels));
+    }
+    if !toggles.is_empty() {
+        items.push(MenuItem::separator());
+        items.extend(toggles);
     }
     quiet_menu(KEY_LAYOUT, "Layout".to_owned(), items)
-}
-
-fn panels_menu(installed: &Installed) -> Widget<'static, Message> {
-    let items = if installed.panels.is_empty() {
-        vec![MenuItem::disabled("No panels")]
-    } else {
-        installed
-            .panels
-            .iter()
-            .map(|panel| {
-                let label = if panel.name.is_empty() {
-                    panel.plugin.clone()
-                } else {
-                    panel.name.clone()
-                };
-                MenuItem::action(label, Message::OpenPanel(panel.plugin.clone()))
-            })
-            .collect()
-    };
-    quiet_menu(KEY_PANELS, "Panels".to_owned(), items)
 }
 
 fn option_item(
@@ -469,6 +589,37 @@ fn quiet_button(
         kind: ButtonKind::Quiet,
         on_press,
     })
+}
+
+/// Widgets in a row, `space.small` apart: one group of the top bar.
+fn group(mut children: Vec<Widget<'static, Message>>) -> Widget<'static, Message> {
+    if children.len() == 1
+        && let Some(only) = children.pop()
+    {
+        return only;
+    }
+    Widget::Stack(Stack {
+        axis: Axis::Row,
+        gap: Gap::Small,
+        padding: Gap::None,
+        children,
+    })
+}
+
+/// The key of a rail button, from its command, so a button keeps its hover when tools before it
+/// come or go.
+fn tool_key(command: &CommandRef) -> Key {
+    let plugin = command.plugin.as_deref().unwrap_or_default();
+    Key::named(&format!("tool:{plugin}/{}", command.id))
+}
+
+/// What a command shows: its title, or its id without one.
+fn command_label(command: &InstalledCommand) -> &str {
+    if command.title.is_empty() {
+        &command.id
+    } else {
+        &command.title
+    }
 }
 
 fn quiet_menu(

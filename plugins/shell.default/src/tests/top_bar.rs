@@ -1,0 +1,620 @@
+//! Tests of the top bar, the drawing-tools rail and the readout as the final design lays them
+//! out (#90): which controls show, what they send, and when the rail appears.
+
+use std::collections::BTreeMap;
+
+use achart_sdk::Shell;
+use achart_sdk::core::{ChartId, WindowId};
+use achart_sdk::draw::theme::{ColorToken, LengthToken, Lengths, WeightToken};
+use achart_sdk::draw::{Command, Length, Paint, Point, Weight};
+use achart_sdk::shell::{Installed, InstalledCommand, Item, KeyboardTarget, PanelPlugin};
+use achart_sdk::view::LinkGroup;
+use achart_ui::{Axis, Gap, Menu, MenuItem, Widget};
+
+use super::details::{custom_lengths, installed_command, rect};
+use super::{
+    FixedMeasure, RAIL, Recorded, Recorder, near, sample_chart, sample_view, single_chart_view,
+    two_chart_view,
+};
+use crate::Workstation;
+use crate::chrome::{
+    ADD_COMMAND, CommandRef, Message, PALETTE_COMMAND, Readout, SETTINGS_COMMAND, Tool, TopBar,
+    readout_item, toolbar_tree, tools, top_bar_tree,
+};
+use crate::layout::{Metrics, text_width};
+use crate::state::LayoutState;
+
+/// The top bar's context, for building its tree in tests.
+fn bar<'a>(installed: &'a Installed, other_windows: &'a [WindowId], has_tools: bool) -> TopBar<'a> {
+    TopBar {
+        installed,
+        other_windows,
+        has_tools,
+    }
+}
+
+/// `widget`'s controls in order, nested rows flattened: a button's label, `menu <label>`,
+/// `seg <options>@<selected>` and `Fill`.
+fn flat(widget: &Widget<'_, Message>) -> Vec<String> {
+    let mut out = Vec::new();
+    flatten(widget, &mut out);
+    out
+}
+
+fn flatten(widget: &Widget<'_, Message>, out: &mut Vec<String>) {
+    match widget {
+        Widget::Stack(stack) => {
+            for child in &stack.children {
+                flatten(child, out);
+            }
+        }
+        Widget::Button(button) => out.push(button.label.to_string()),
+        Widget::Menu(menu) => out.push(format!("menu {}", menu.label)),
+        Widget::Segmented(choices) => out.push(format!(
+            "seg {}@{}",
+            choices.options.join(" "),
+            choices.selected
+        )),
+        Widget::Fill => out.push("Fill".to_owned()),
+        Widget::Text(_)
+        | Widget::Checkbox(_)
+        | Widget::TextField(_)
+        | Widget::NumberField(_)
+        | Widget::Dropdown(_)
+        | Widget::Swatch(_)
+        | Widget::List(_)
+        | Widget::Table(_)
+        | Widget::Scroll(_)
+        | Widget::Grid(_)
+        | Widget::Divider => out.push(format!("{widget:?}")),
+    }
+}
+
+/// Every widget of `widget`'s tree, depth first.
+fn walk<'w>(widget: &'w Widget<'static, Message>) -> Vec<&'w Widget<'static, Message>> {
+    let mut out = vec![widget];
+    if let Widget::Stack(stack) = widget {
+        for child in &stack.children {
+            out.extend(walk(child));
+        }
+    }
+    out
+}
+
+/// The top bar's menu labelled `label`.
+fn menu<'w>(widget: &'w Widget<'static, Message>, label: &str) -> &'w Menu<'static, Message> {
+    walk(widget)
+        .into_iter()
+        .find_map(|found| {
+            if let Widget::Menu(menu) = found
+                && menu.label == label
+            {
+                Some(menu)
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| panic!("no menu {label}"))
+}
+
+/// What the top bar's button labelled `label` sends.
+fn pressed(widget: &Widget<'static, Message>, label: &str) -> Message {
+    walk(widget)
+        .into_iter()
+        .find_map(|found| {
+            if let Widget::Button(button) = found
+                && button.label == label
+            {
+                button.on_press.clone()
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| panic!("no enabled button {label}"))
+}
+
+/// The labels of `menu`'s items, `-` for a separator and `(label)` for a disabled one.
+fn items(menu: &Menu<'static, Message>) -> Vec<String> {
+    menu.items
+        .iter()
+        .map(|item| match item {
+            MenuItem::Action(action) if action.on_select.is_some() => action.label.to_string(),
+            MenuItem::Action(action) => format!("({})", action.label),
+            MenuItem::Separator => "-".to_owned(),
+        })
+        .collect()
+}
+
+#[test]
+fn a_window_with_no_chart_offers_opening_one_search_and_layout() {
+    let installed = Installed::default();
+    let empty = sample_view(0, vec![], vec![], KeyboardTarget::Shell);
+    let top = top_bar_tree(
+        &empty,
+        &LayoutState::default(),
+        &bar(&installed, &[], false),
+    );
+    assert_eq!(flat(&top), ["Open", "Fill", "Search", "menu Layout"]);
+    assert_eq!(pressed(&top, "Open"), Message::OpenSource);
+    assert_eq!(
+        items(menu(&top, "Layout")),
+        [
+            "(Split right)",
+            "(Split below)",
+            "(Close chart)",
+            "-",
+            "New window"
+        ]
+    );
+}
+
+#[test]
+fn one_chart_shows_its_timeframes_and_a_link_menu_only_when_linked() {
+    let installed = Installed::default();
+    let mut chart = single_chart_view(None);
+    let plain = top_bar_tree(
+        &chart,
+        &LayoutState::default(),
+        &bar(&installed, &[], false),
+    );
+    assert_eq!(
+        flat(&plain),
+        [
+            "BTCUSDT",
+            "seg 15m 1h 4h 1D@1",
+            "menu More",
+            "Fill",
+            "Search",
+            "menu Layout"
+        ],
+        "one unlinked chart with nothing to link to shows no link menu"
+    );
+    assert_eq!(
+        items(menu(&plain, "Layout")),
+        [
+            "Split right",
+            "Split below",
+            "(Close chart)",
+            "-",
+            "New window"
+        ],
+        "without panels or tools the Layout menu has no toggles"
+    );
+
+    chart.charts[0].link = Some(LinkGroup(1));
+    let linked = top_bar_tree(
+        &chart,
+        &LayoutState::default(),
+        &bar(&installed, &[], false),
+    );
+    assert_eq!(
+        flat(&linked)[3],
+        "menu Link B",
+        "a linked chart keeps its link menu so it can leave the group"
+    );
+    assert_eq!(
+        items(menu(&linked, "Link B")),
+        ["Unlinked", "Link A", "Link B", "Link C", "Link D"]
+    );
+    let other_window = top_bar_tree(
+        &single_chart_view(None),
+        &LayoutState::default(),
+        &bar(&installed, &[WindowId(1)], false),
+    );
+    assert_eq!(
+        flat(&other_window)[3],
+        "menu Link",
+        "another window has a chart to link to"
+    );
+}
+
+#[test]
+fn top_bar_groups_the_chart_controls_and_the_app_controls() {
+    let installed = Installed::default();
+    let top = top_bar_tree(
+        &single_chart_view(None),
+        &LayoutState::default(),
+        &bar(&installed, &[], false),
+    );
+    let Widget::Stack(row) = &top else {
+        panic!("expected the bar's row");
+    };
+    assert_eq!(row.gap, Gap::Medium, "groups sit `space.medium` apart");
+    assert!(
+        matches!(&row.children[0], Widget::Button(b) if b.label == "BTCUSDT"),
+        "a group of one is the control itself"
+    );
+    assert!(
+        matches!(&row.children[1], Widget::Stack(group) if group.gap == Gap::Small
+            && group.children.len() == 2),
+        "the timeframes and More are one group, `space.small` apart"
+    );
+    assert!(matches!(&row.children[2], Widget::Fill));
+}
+
+#[test]
+fn the_shell_passes_its_tools_to_the_top_bar() {
+    let lengths = Lengths::base();
+    let layout_items = |shell: &mut Workstation<Recorder>| {
+        let view = single_chart_view(None);
+        shell.view(&view, &lengths, &FixedMeasure).unwrap();
+        items(menu(&shell.top_tree(&view), "Layout"))
+    };
+    let mut shell: Workstation<Recorder> = Workstation::default();
+    assert!(!layout_items(&mut shell).contains(&"Hide tools".to_owned()));
+    shell.installed(with_tools()).unwrap();
+    assert!(layout_items(&mut shell).contains(&"Hide tools".to_owned()));
+}
+
+#[test]
+fn two_charts_show_tabs_and_layout_lists_moves_and_toggles() {
+    let alone = top_bar_tree(
+        &two_chart_view(),
+        &LayoutState::default(),
+        &bar(&Installed::default(), &[], false),
+    );
+    assert!(
+        flat(&alone).contains(&"menu Link".to_owned()),
+        "two charts in one window can be linked"
+    );
+
+    let installed = Installed::default();
+    let two = two_chart_view();
+    let state = LayoutState {
+        isolated: BTreeMap::from([(WindowId(0), ChartId(2))]),
+        ..LayoutState::default()
+    };
+    let top = top_bar_tree(&two, &state, &bar(&installed, &[WindowId(1)], true));
+    assert_eq!(
+        flat(&top),
+        [
+            "ETHUSDT",
+            "seg All BTCUSDT ETHUSDT@2",
+            "seg 15m 1h 4h 1D@2",
+            "menu More",
+            "menu Link",
+            "Fill",
+            "Search",
+            "menu Layout"
+        ]
+    );
+    assert_eq!(
+        items(menu(&top, "Layout")),
+        [
+            "Split right",
+            "Split below",
+            "Close chart",
+            "-",
+            "New window",
+            "To window 2",
+            "-",
+            "Hide tools",
+            "Hide panels"
+        ]
+    );
+}
+
+#[test]
+fn top_bar_shows_app_buttons_only_for_the_apps_commands() {
+    let installed = Installed {
+        panels: vec![PanelPlugin {
+            plugin: "panel.watchlist".into(),
+            name: "Watchlist".into(),
+        }],
+        commands: vec![
+            installed_command(None, ADD_COMMAND, None),
+            installed_command(None, SETTINGS_COMMAND, None),
+        ],
+    };
+    let mut chart = single_chart_view(None);
+    chart.charts[0].timeframe = "5m".into();
+    let state = LayoutState {
+        show_toolbar: false,
+        ..LayoutState::default()
+    };
+    let top = top_bar_tree(&chart, &state, &bar(&installed, &[], true));
+    assert_eq!(
+        flat(&top),
+        [
+            "BTCUSDT",
+            "seg 15m 1h 4h 1D@4",
+            "menu 5m",
+            "Indicators",
+            "Fill",
+            "Search",
+            "menu Layout",
+            "Settings"
+        ],
+        "a timeframe outside the four chooses none and names the More menu"
+    );
+    assert_eq!(items(menu(&top, "5m")), ["1m", "5m"]);
+    assert_eq!(
+        items(menu(&top, "Layout"))[5..],
+        ["-", "Watchlist", "-", "Show tools"],
+        "installed panels open from Layout, and the rail's toggle names its state"
+    );
+
+    let plugins_only = Installed {
+        panels: Vec::new(),
+        commands: vec![
+            installed_command(Some("tool.line"), ADD_COMMAND, None),
+            installed_command(Some("tool.line"), SETTINGS_COMMAND, None),
+        ],
+    };
+    let without = flat(&top_bar_tree(
+        &chart,
+        &state,
+        &bar(&plugins_only, &[], false),
+    ));
+    assert!(
+        !without.iter().any(|l| l == "Indicators" || l == "Settings"),
+        "Indicators and Settings run the app's commands, never a plugin's: {without:?}"
+    );
+}
+
+#[test]
+fn top_bar_controls_set_timeframes_and_run_app_commands() {
+    let installed = Installed {
+        panels: Vec::new(),
+        commands: vec![
+            installed_command(None, ADD_COMMAND, None),
+            installed_command(None, SETTINGS_COMMAND, None),
+        ],
+    };
+    let chart = single_chart_view(None);
+    let top = top_bar_tree(
+        &chart,
+        &LayoutState::default(),
+        &bar(&installed, &[], false),
+    );
+    let select = walk(&top)
+        .into_iter()
+        .find_map(|found| {
+            if let Widget::Segmented(choices) = found
+                && choices.label == "Timeframe"
+            {
+                choices.on_select.as_ref()
+            } else {
+                None
+            }
+        })
+        .expect("enabled timeframe segments");
+    let picked: Vec<Message> = (0..=4).map(|index| select.message(index)).collect();
+    assert_eq!(
+        picked,
+        [
+            Message::SetTimeframe("15m"),
+            Message::SetTimeframe("1h"),
+            Message::SetTimeframe("4h"),
+            Message::SetTimeframe("1d"),
+            Message::SetTimeframe(""),
+        ],
+        "1D sends the chart's 1d timeframe"
+    );
+    assert!(matches!(
+        &menu(&top, "More").items[0],
+        MenuItem::Action(a) if a.on_select == Some(Message::SetTimeframe("1m"))
+    ));
+    assert_eq!(pressed(&top, "BTCUSDT"), Message::OpenSource);
+    assert_eq!(pressed(&top, "Search"), Message::Search);
+    assert_eq!(
+        pressed(&top, "Indicators"),
+        Message::Run(CommandRef::app(ADD_COMMAND))
+    );
+    assert_eq!(
+        pressed(&top, "Settings"),
+        Message::Run(CommandRef::app(SETTINGS_COMMAND))
+    );
+}
+
+/// An app command, a panel's command and two tools, one untitled.
+fn with_tools() -> Installed {
+    Installed {
+        panels: Vec::new(),
+        commands: vec![
+            installed_command(None, "tool.fake", None),
+            installed_command(Some("panel.watchlist"), "line", None),
+            InstalledCommand {
+                title: "Trend line".into(),
+                ..installed_command(Some("tool.trendline"), "draw", None)
+            },
+            InstalledCommand {
+                title: String::new(),
+                ..installed_command(Some("tool.fib"), "fib", None)
+            },
+        ],
+    }
+}
+
+#[test]
+fn tools_are_the_tool_plugins_commands_as_rail_buttons() {
+    let found = tools(&with_tools());
+    assert_eq!(
+        found,
+        [
+            Tool {
+                command: CommandRef {
+                    plugin: Some("tool.trendline".into()),
+                    id: "draw".into(),
+                },
+                label: "Trend line".into(),
+            },
+            Tool {
+                command: CommandRef {
+                    plugin: Some("tool.fib".into()),
+                    id: "fib".into(),
+                },
+                label: "fib".into(),
+            },
+        ],
+        "only `tool.*` plugins' commands, titled or by id, in install order"
+    );
+    let Widget::Stack(rail) = toolbar_tree(&found) else {
+        panic!("expected rail column");
+    };
+    assert_eq!(rail.axis, Axis::Column);
+    let buttons: Vec<_> = rail
+        .children
+        .iter()
+        .filter_map(|child| {
+            if let Widget::Button(button) = child {
+                Some((button.key, button.label.to_string(), &button.on_press))
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(buttons.len(), 2);
+    assert_eq!(buttons[1].1, "fib");
+    assert_eq!(buttons[1].2, &Some(Message::Run(found[1].command.clone())));
+    assert_ne!(buttons[0].0, buttons[1].0, "each tool has its own key");
+}
+
+#[test]
+fn rail_shows_only_with_tools_and_hides_on_toggle() {
+    let lengths = Lengths::base();
+    let rail = |shell: &mut Workstation<Recorder>| {
+        shell
+            .view(&single_chart_view(None), &lengths, &FixedMeasure)
+            .unwrap();
+        shell.windows[&WindowId(0)].geometry.toolbar
+    };
+    let mut shell: Workstation<Recorder> = Workstation::default();
+    assert!(
+        rail(&mut shell).is_none(),
+        "no tool plugin, no rail: the chart starts at the window's left edge"
+    );
+    shell.installed(with_tools()).unwrap();
+    let shown = rail(&mut shell).expect("a tool plugin shows the rail");
+    let widest = text_width(
+        "Trend line",
+        lengths.length(LengthToken::TextMd),
+        &FixedMeasure,
+    );
+    assert!(shown.rect.width > widest, "the rail fits its widest label");
+    shell.apply_message(WindowId(0), Message::ToggleToolbar);
+    assert!(rail(&mut shell).is_none(), "Hide tools hides the rail");
+}
+
+#[test]
+fn search_runs_the_app_palette_or_opens_the_host_palette() {
+    let lengths = Lengths::base();
+    let mut shell: Workstation<Recorder> = Workstation::default();
+    shell
+        .view(&single_chart_view(None), &lengths, &FixedMeasure)
+        .unwrap();
+    shell.apply_message(WindowId(0), Message::Search);
+    assert_eq!(
+        shell.actions.calls.last(),
+        Some(&Recorded::OpenPalette {
+            window: WindowId(0),
+            scope: None,
+            anchored: false,
+        }),
+        "without the app's palette command, Search opens the host's palette at the top"
+    );
+    shell
+        .installed(Installed {
+            panels: Vec::new(),
+            commands: vec![
+                // A plugin's command of the same id is not the app's.
+                installed_command(Some("panel.watchlist"), PALETTE_COMMAND, None),
+            ],
+        })
+        .unwrap();
+    shell.apply_message(WindowId(0), Message::Search);
+    assert!(matches!(
+        shell.actions.calls.last(),
+        Some(Recorded::OpenPalette { .. })
+    ));
+    shell
+        .installed(Installed {
+            panels: Vec::new(),
+            commands: vec![installed_command(None, PALETTE_COMMAND, None)],
+        })
+        .unwrap();
+    shell.apply_message(WindowId(0), Message::Search);
+    assert_eq!(
+        shell.actions.calls.last(),
+        Some(&Recorded::RunCommand {
+            window: WindowId(0),
+            plugin: None,
+            id: PALETTE_COMMAND.into(),
+            node: None,
+        })
+    );
+    let fib = CommandRef {
+        plugin: Some("tool.fib".into()),
+        id: "fib".into(),
+    };
+    shell.apply_message(WindowId(0), Message::Run(fib));
+    assert_eq!(
+        shell.actions.calls.last(),
+        Some(&Recorded::RunCommand {
+            window: WindowId(0),
+            plugin: Some("tool.fib".into()),
+            id: "fib".into(),
+            node: None,
+        })
+    );
+}
+
+/// The text runs of a readout drawing: content, size, weight and colour.
+fn readout_runs(item: &Item) -> Vec<(String, Length, Weight, Paint)> {
+    let Item::Drawing { commands, .. } = item else {
+        panic!("expected drawing");
+    };
+    let Some(Command::Clip { commands, .. }) = commands.first() else {
+        panic!("expected clip");
+    };
+    commands
+        .iter()
+        .filter_map(|command| {
+            if let Command::Text {
+                content,
+                size,
+                weight,
+                color,
+                ..
+            } = command
+            {
+                Some((content.clone(), *size, *weight, *color))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn readout_symbol_is_large_and_strong_with_the_timeframe_muted() {
+    let metrics = Metrics::of(&custom_lengths(), &FixedMeasure, RAIL);
+    let Readout { item, legend } = readout_item(
+        &sample_chart(1, "BTCUSDT", "1h", Some("94,200")),
+        rect(0.0, 0.0, 800.0, 600.0),
+        &metrics,
+        &FixedMeasure,
+    )
+    .expect("readout");
+    let runs = readout_runs(&item);
+    assert_eq!(
+        runs[..2],
+        [
+            (
+                "BTCUSDT".to_owned(),
+                Length::Token(LengthToken::TextLg),
+                Weight::Token(WeightToken::Strong),
+                Paint::Token(ColorToken::Text)
+            ),
+            (
+                "1h".to_owned(),
+                Length::Token(LengthToken::TextSm),
+                Weight::Token(WeightToken::Text),
+                Paint::Token(ColorToken::TextMuted)
+            ),
+        ]
+    );
+    assert!(near(legend.y, 8.0 + 14.0 + 4.0 + 32.0 + 4.0));
+    assert!(near(legend.x, 16.0));
+    assert_eq!(legend, Point::new(16.0, legend.y));
+}

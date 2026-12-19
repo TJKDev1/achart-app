@@ -1,16 +1,18 @@
 //! Theme-scaled geometry for the Workstation layout (DESIGN-SYSTEM §2 and §4).
 //!
 //! Every size derives from the theme's [`Lengths`] tokens and measured text, so no pixel size is
-//! hardcoded. When a window shrinks, the toolbar rail and panel dock collapse before the chart
-//! loses its minimum space.
+//! hardcoded. The top bar is one control high plus `space.medium` above and below it, as in the
+//! final design's 40 px bar on AChart's tokens. When a window shrinks, the drawing-tools rail and
+//! panel dock collapse before the chart loses its minimum space.
 
 use achart_sdk::draw::text::{Measure, Run};
 use achart_sdk::draw::theme::{FontToken, LengthToken, Lengths, WeightToken};
 use achart_sdk::draw::{Font, Point, Rect, Weight};
-use achart_ui::{Area as UiArea, Key};
+use achart_ui::Area as UiArea;
 
 /// Em-multiples of `size.text-md` that keep docked panels and charts readable across text scales.
-const DOCK_EM_WIDTH: f32 = 20.0;
+/// The dock is 18 em wide: 234 px at AChart's 13 px `size.text-md`, the final design's 232 px.
+const DOCK_EM_WIDTH: f32 = 18.0;
 const MIN_CHART_EM_WIDTH: f32 = 16.0;
 const MIN_DOCK_EM_WIDTH: f32 = 8.0;
 
@@ -23,51 +25,11 @@ const TEXT_XL_BASE_PX: f32 = 18.0;
 /// Corner price readout font weight (light, DESIGN-SYSTEM §3).
 pub(crate) const READOUT_WEIGHT: u16 = 300;
 
-/// Action triggered by one button in the left toolbar rail.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ToolbarAction {
-    OpenSource,
-    SplitRight,
-    NewWindow,
-    TogglePanels,
-}
-
-/// One entry in the left toolbar rail, shared by sizing (`layout`) and widgets (`chrome`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ToolbarItem {
-    pub(crate) key: Key,
-    pub(crate) label: &'static str,
-    pub(crate) action: ToolbarAction,
-}
-
-/// The left toolbar rail's buttons in display order.
-pub(crate) const TOOLBAR_ITEMS: [ToolbarItem; 4] = [
-    ToolbarItem {
-        key: Key::named("tool.open"),
-        label: "Open",
-        action: ToolbarAction::OpenSource,
-    },
-    ToolbarItem {
-        key: Key::named("tool.split"),
-        label: "Split",
-        action: ToolbarAction::SplitRight,
-    },
-    ToolbarItem {
-        key: Key::named("tool.window"),
-        label: "Window",
-        action: ToolbarAction::NewWindow,
-    },
-    ToolbarItem {
-        key: Key::named("tool.panels"),
-        label: "Panels",
-        action: ToolbarAction::TogglePanels,
-    },
-];
-
 /// Which collapsible chrome strips the shell wants visible in a window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Wanted {
-    /// Show the left toolbar rail when the window is wide enough.
+    /// Show the left drawing-tools rail when the window is wide enough: the toggle is on and a
+    /// `tool.*` plugin offers at least one command.
     pub(crate) toolbar: bool,
     /// Show the right panel dock (requires both the toggle on and at least one open panel).
     pub(crate) dock: bool,
@@ -80,6 +42,8 @@ pub(crate) struct Metrics {
     pub(crate) text_md: f32,
     /// Resolved `size.text-sm` in pixels.
     pub(crate) text_sm: f32,
+    /// Resolved `size.text-lg` in pixels, the readout's symbol.
+    pub(crate) text_lg: f32,
     /// Resolved corner readout price size (`plugin/shell.default/readout-size`, 32 px default).
     pub(crate) readout_size: f32,
     /// Resolved `space.small` in pixels.
@@ -94,13 +58,16 @@ pub(crate) struct Metrics {
     pub(crate) line_md: f32,
     /// Measured single-line height at `text_sm`.
     pub(crate) line_sm: f32,
+    /// Measured single-line height at `text_lg` in `weight.strong`.
+    pub(crate) line_lg: f32,
     /// Measured single-line height at `readout_size` and [`READOUT_WEIGHT`].
     pub(crate) line_readout: f32,
     /// Full height of the top bar, including its bottom divider.
     pub(crate) top_bar_h: f32,
     /// Full height of the panel dock header, including its bottom divider.
     pub(crate) dock_header_h: f32,
-    /// Full width of the left toolbar rail, including its right divider.
+    /// Full width of the left drawing-tools rail, including its right divider: its widest label
+    /// plus a button's padding, or 0 with no tools.
     pub(crate) toolbar_w: f32,
     /// Target width of the right panel dock before window clamping.
     pub(crate) dock_w: f32,
@@ -109,10 +76,12 @@ pub(crate) struct Metrics {
 }
 
 impl Metrics {
-    /// Resolves every layout metric from `lengths` and `measure`.
-    pub(crate) fn of(lengths: &Lengths, measure: &dyn Measure) -> Self {
+    /// Resolves every layout metric from `lengths` and `measure`, sizing the drawing-tools rail
+    /// for `rail_labels`.
+    pub(crate) fn of(lengths: &Lengths, measure: &dyn Measure, rail_labels: &[&str]) -> Self {
         let text_md = lengths.length(LengthToken::TextMd).max(1.0);
         let text_sm = lengths.length(LengthToken::TextSm).max(1.0);
+        let text_lg = lengths.length(LengthToken::TextLg).max(1.0);
         let text_xl = lengths.length(LengthToken::TextXl).max(1.0);
         let readout_size = lengths
             .plugin_length(READOUT_SIZE_TOKEN)
@@ -124,17 +93,21 @@ impl Metrics {
         let border = lengths.length(LengthToken::ThinLineWidth).max(1.0);
         let line_md = line_height(text_md, Weight::Token(WeightToken::Text), measure);
         let line_sm = line_height(text_sm, Weight::Token(WeightToken::Text), measure);
+        let line_lg = line_height(text_lg, Weight::Token(WeightToken::Strong), measure);
         let line_readout = line_height(readout_size, Weight::Number(READOUT_WEIGHT), measure);
         let control_h = line_md + 2.0 * space_sm;
-        let bar_h = control_h + 2.0 * space_sm + border;
-        let widest_tool = TOOLBAR_ITEMS
+        let bar_h = control_h + 2.0 * space_md + border;
+        let toolbar_w = rail_labels
             .iter()
-            .map(|item| text_width(item.label, text_md, measure))
-            .fold(0.0_f32, f32::max);
-        let toolbar_w = widest_tool + 2.0 * space_md + 2.0 * space_sm + border;
+            .map(|label| text_width(label, text_md, measure))
+            .reduce(f32::max)
+            .map_or(0.0, |widest| {
+                widest + 2.0 * space_md + 2.0 * space_sm + border
+            });
         Self {
             text_md,
             text_sm,
+            text_lg,
             readout_size,
             space_sm,
             space_md,
@@ -142,9 +115,10 @@ impl Metrics {
             border,
             line_md,
             line_sm,
+            line_lg,
             line_readout,
             top_bar_h: bar_h,
-            dock_header_h: bar_h,
+            dock_header_h: control_h + 2.0 * space_sm + border,
             toolbar_w,
             dock_w: DOCK_EM_WIDTH * text_md,
             min_chart_w: MIN_CHART_EM_WIDTH * text_md,
@@ -236,9 +210,9 @@ fn compute_top_bar(content: Rect, metrics: &Metrics) -> Strip {
             width: content.width.max(0.0),
             height: top_h,
         },
-        origin: Point::new(content.x + metrics.space_md, content.y + metrics.space_sm),
+        origin: Point::new(content.x + metrics.space_md, content.y + metrics.space_md),
         width: (content.width - 2.0 * metrics.space_md).max(0.0),
-        height: (top_h - metrics.border - 2.0 * metrics.space_sm).max(0.0),
+        height: (top_h - metrics.border - 2.0 * metrics.space_md).max(0.0),
     }
 }
 

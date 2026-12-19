@@ -24,6 +24,9 @@ use crate::layout::{Geometry, Metrics, READOUT_SIZE_TOKEN, READOUT_WEIGHT, Wante
 use crate::state::{LayoutState, StateError};
 use crate::{Actions, Workstation};
 
+/// Drawing tools' labels for sizing a rail in geometry tests.
+const RAIL: &[&str] = &["Line", "Channel"];
+
 /// Offsets inside the first button of a strip or menu row.
 const FIRST_BUTTON_X: f32 = 10.0;
 const FIRST_BUTTON_Y: f32 = 8.0;
@@ -402,7 +405,7 @@ fn state_decode_rejects_corrupt_inputs() {
 #[test]
 fn geometry_hides_dock_without_panels_and_caps_dock_at_one_third() {
     let lengths = Lengths::base();
-    let metrics = Metrics::of(&lengths, &FixedMeasure);
+    let metrics = Metrics::of(&lengths, &FixedMeasure, RAIL);
     let wide = Rect {
         x: 0.0,
         y: 0.0,
@@ -451,7 +454,7 @@ fn geometry_hides_dock_without_panels_and_caps_dock_at_one_third() {
 #[test]
 fn geometry_collapses_toolbar_and_dock_on_narrow_windows() {
     let lengths = Lengths::base();
-    let metrics = Metrics::of(&lengths, &FixedMeasure);
+    let metrics = Metrics::of(&lengths, &FixedMeasure, RAIL);
     let narrow = Rect {
         x: 0.0,
         y: 0.0,
@@ -730,7 +733,7 @@ fn move_chart_failure_prunes_closed_window_from_other_windows() {
 }
 
 #[test]
-fn panel_messages_open_select_close_and_open_manager() {
+fn panel_messages_open_select_and_close() {
     let lengths = Lengths::base();
     let mut shell: Workstation<Recorder> = Workstation::default();
     shell
@@ -756,13 +759,6 @@ fn panel_messages_open_select_close_and_open_manager() {
         shell.actions.calls.last(),
         Some(&Recorded::ClosePanel(12)),
         "closing panel forwards node id"
-    );
-
-    shell.apply_message(WindowId(0), Message::PluginManager);
-    assert_eq!(
-        shell.actions.calls.last(),
-        Some(&Recorded::PluginManager),
-        "plugins button opens plugin manager"
     );
 }
 
@@ -959,10 +955,39 @@ fn focus_lost_closes_context_menu_and_releases_keyboard_on_next_act() {
     );
 }
 
+/// A shell with one drawing tool installed, `tool.trendline`'s `draw`.
+fn shell_with_tool() -> Workstation<Recorder> {
+    let mut shell: Workstation<Recorder> = Workstation::default();
+    shell
+        .installed(Installed {
+            panels: Vec::new(),
+            commands: vec![InstalledCommand {
+                plugin: Some("tool.trendline".into()),
+                id: "draw".into(),
+                title: "Trend line".into(),
+                chords: Vec::new(),
+                menus: Vec::new(),
+                on: None,
+            }],
+        })
+        .unwrap();
+    shell
+}
+
+/// The call clicking the rail's trend line tool makes.
+fn trendline_call() -> Recorded {
+    Recorded::RunCommand {
+        window: WindowId(0),
+        plugin: Some("tool.trendline".into()),
+        id: "draw".into(),
+        node: None,
+    }
+}
+
 #[test]
 fn top_bar_and_toolbar_clicks_act_and_leave_clears_hover() {
     let lengths = Lengths::base();
-    let mut shell: Workstation<Recorder> = Workstation::default();
+    let mut shell = shell_with_tool();
     shell
         .view(&single_chart_view(None), &lengths, &FixedMeasure)
         .unwrap();
@@ -995,12 +1020,8 @@ fn top_bar_and_toolbar_clicks_act_and_leave_clears_hover() {
     assert!(moved.redraw, "moving onto toolbar button requests redraw");
     click(&mut shell, tool_pt, &lengths);
     assert!(
-        shell
-            .actions
-            .calls
-            .iter()
-            .any(|call| matches!(call, Recorded::OpenPalette { .. })),
-        "clicking toolbar Open button triggers OpenSource"
+        shell.actions.calls.contains(&trendline_call()),
+        "clicking a rail tool runs its command"
     );
     let left = send(
         &mut shell,
@@ -1011,9 +1032,9 @@ fn top_bar_and_toolbar_clicks_act_and_leave_clears_hover() {
 }
 
 #[test]
-fn touch_tap_on_toolbar_opens_source() {
+fn touch_tap_on_toolbar_runs_the_tool() {
     let lengths = Lengths::base();
-    let mut shell: Workstation<Recorder> = Workstation::default();
+    let mut shell = shell_with_tool();
     shell
         .view(&single_chart_view(None), &lengths, &FixedMeasure)
         .unwrap();
@@ -1031,12 +1052,8 @@ fn touch_tap_on_toolbar_opens_source() {
         );
     }
     assert!(
-        shell
-            .actions
-            .calls
-            .iter()
-            .any(|call| matches!(call, Recorded::OpenPalette { .. })),
-        "touching toolbar Open button triggers OpenSource"
+        shell.actions.calls.contains(&trendline_call()),
+        "touching a rail tool runs its command"
     );
 }
 
@@ -1104,3 +1121,4 @@ fn wasm_module_builds_and_handles_lifecycle() {
 }
 
 mod details;
+mod top_bar;

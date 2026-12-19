@@ -99,7 +99,12 @@ price readout, the symbol watermark and hiding the grid, on top of whatever them
 Four layouts ship:
 
 - **Workstation** (the default): drawing toolbar on the left, watchlist docked on the right.
-  Traders coming from other charting apps find everything where they expect it.
+  Traders coming from other charting apps find everything where they expect it. The top bar is
+  one control high with `space.medium` above and below it. At its left are the symbol, the
+  timeframes as a segmented control, Indicators and the link group; at its right are Search, the
+  Layout menu and Settings. The left rail holds only drawing tools and stays hidden until a
+  `tool.*` plugin offers one; the right dock stays hidden until a panel fills it. A control whose
+  feature doesn't exist yet is left out, not shown disabled.
 - **Focus**: the chart fills the window. Controls float on it in small islands that fade after
   2 s without pointer movement, and panels slide in only when called. An island doesn't fade
   while keyboard focus is inside it or a screen reader is running, and with reduced motion it
