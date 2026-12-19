@@ -4,8 +4,8 @@ use std::path::Path;
 use achart_chart::ChartView;
 use achart_core::{Settings, Timestamp};
 use achart_desktop::{
-    Cursor, Host, LogicalSize, MultiWindowApp, NewChart, PaletteAction, PaletteEffect, PlanSources,
-    RowId, Scope, ShellEffect, WindowKey,
+    CommandRef, Cursor, Host, LogicalSize, MultiWindowApp, NewChart, Owner, PaletteAction,
+    PaletteEffect, PlanSources, RowId, Scope, ShellEffect, WindowKey,
 };
 use achart_draw::input::{
     Button, Input, KeyEvent, KeyState, NamedKey, PointerAction, PointerEvent, TextEvent,
@@ -15,9 +15,9 @@ use achart_host::palette::{PanePlace, PlanStep};
 use achart_host::topics::{SYMBOL, SymbolChange, TopicMessage as _};
 use achart_palette::{CATALOG_WAIT_TIMEOUT_NANOS, check_plan};
 
-use super::{Origins, run_plan_command};
+use super::{MODULE_FILE, Origins, run_plan_command};
 use crate::app::tests::{app, press, primary_key};
-use crate::app::{AChart, PALETTE_ADD, PLUGINS, commands};
+use crate::app::{AChart, AUTOSAVE_EVERY, PALETTE_ADD, PLUGINS, commands};
 use crate::test_support::{
     PROVIDER_ID, SEARCH_ID, empty_folder, line_wasm, named_key_press, provider_wasm, search_wasm,
     shell_wasm,
@@ -174,7 +174,7 @@ fn a_command_row_runs_the_apps_command() {
     assert!(app.trust.is_open(), "and opens the plugin manager");
     let recorded = app
         .palette
-        .rows
+        .inputs
         .history
         .get(&RowId::app_command(PLUGINS))
         .unwrap();
@@ -220,7 +220,7 @@ fn an_add_previews_then_commits_as_one_undo_step() {
 }
 
 #[test]
-fn an_add_that_fails_is_reported_and_draws() {
+fn a_preview_of_a_missing_plugin_is_reported_and_shows_nothing() {
     let folder = empty_folder("palette-add-fails");
     let (mut app, mut host, window) = app_with_add(&folder);
     assert!(app.run_command(&mut host, window, PALETTE_ADD));
@@ -294,11 +294,12 @@ fn a_key_in_the_picker_in_another_window_takes_the_preview_back() {
 }
 
 #[test]
-fn text_in_another_window_takes_the_preview_back_unless_it_loses_the_keyboard() {
+fn text_in_another_window_takes_the_preview_back_unless_its_keyboard_moves() {
     let folder = empty_folder("palette-text");
     let (mut app, mut host, window) = app_with_add(&folder);
     let other = open_other(&mut app, &mut host);
     let before = previewing(&mut app, &mut host, window);
+    app.text(&mut host, other, TextEvent::FocusGained).unwrap();
     app.text(&mut host, other, TextEvent::FocusLost).unwrap();
     assert!(
         app.palette.layer.is_previewing(),
@@ -320,21 +321,30 @@ fn a_linked_symbol_takes_the_preview_back() {
         app.palette.layer.is_previewing(),
         "a delivery without a symbol keeps it"
     );
-    let change = SymbolChange {
-        source: "test.watchlist".into(),
-        group: Some(1),
-        symbol: "ETH".into(),
+    let publish = |app: &mut AChart, host: &mut Host, source: &str, group| {
+        let change = SymbolChange {
+            source: source.into(),
+            group,
+            symbol: "ETH".into(),
+        };
+        host.bus()
+            .publish(SYMBOL, change.encode().unwrap())
+            .unwrap();
+        host.deliver();
+        app.delivered(host).unwrap();
     };
-    host.bus()
-        .publish(SYMBOL, change.encode().unwrap())
-        .unwrap();
-    host.deliver();
-    app.delivered(&mut host).unwrap();
+    publish(&mut app, &mut host, "test.watchlist", None);
+    publish(&mut app, &mut host, "window:7", Some(1));
+    assert!(
+        app.palette.layer.is_previewing(),
+        "no linked chart takes a symbol with no group, and a window set its own"
+    );
+    publish(&mut app, &mut host, "test.watchlist", Some(1));
     taken_back(&app, &host, before);
 }
 
 #[test]
-fn closing_another_window_takes_the_preview_back_and_the_palettes_closes_it() {
+fn closing_a_window_takes_the_preview_back_and_closing_the_palettes_closes_it() {
     let folder = empty_folder("palette-close");
     let (mut app, mut host, window) = app_with_add(&folder);
     let other = open_other(&mut app, &mut host);
@@ -370,8 +380,8 @@ fn a_trust_screen_closes_the_palette_and_its_preview() {
     let folder = empty_folder("palette-trust");
     let (mut app, mut host, window) = app_with_add(&folder);
     let before = previewing(&mut app, &mut host, window);
-    app.trust.open_manager(&host).unwrap();
-    press(&mut app, &mut host, window, &named_key_press(NamedKey::Tab));
+    assert!(app.run_command(&mut host, window, PLUGINS));
+    assert!(app.trust.is_open());
     assert!(!app.palette.layer.is_open());
     taken_back(&app, &host, before);
 }
@@ -444,7 +454,7 @@ fn each_step_ticks_the_providers_with_the_chart_and_its_plans() {
     let (mut app, mut host, window) = app_with_add(&folder);
     let now = Timestamp(5_000_000_000);
     app.before_step(&mut host, now).unwrap();
-    assert_eq!(app.palette.rows.now, now, "the time, while closed too");
+    assert_eq!(app.palette.inputs.now, now, "the time, while closed too");
     assert!(app.run_command(&mut host, window, PALETTE_ADD));
     let add = PaletteEffect::Activate(PaletteAction::AddPlugin {
         plugin: PROVIDER_ID.into(),
@@ -460,7 +470,7 @@ fn each_step_ticks_the_providers_with_the_chart_and_its_plans() {
         PlanSources::gather(&host, &commands(), chart),
         "the plans see the node the chart just got"
     );
-    let snapshot = app.palette.rows.chart.as_ref().unwrap();
+    let snapshot = app.palette.inputs.chart.as_ref().unwrap();
     assert_eq!(snapshot.symbol, bundled::SAMPLE_SYMBOL);
     assert_eq!(
         snapshot
@@ -477,57 +487,59 @@ fn each_step_ticks_the_providers_with_the_chart_and_its_plans() {
 }
 
 #[test]
-fn bundled_plugins_come_first_and_installed_ones_by_their_install() {
+fn a_plugin_is_bundled_or_installed_when_its_folder_was_made() {
     let folder = empty_folder("palette-origins");
-    let installs = folder.join("plugins");
-    let module = installs.join(PROVIDER_ID).join("plugin.wasm");
+    let module = installed_module(&folder, PROVIDER_ID);
     fs::create_dir_all(module.parent().unwrap()).unwrap();
     fs::write(&module, b"module").unwrap();
     let origins = Origins {
-        installs,
+        installed_folder: crate::installed::folder_in(&folder).folder().to_path_buf(),
         table: bundled::table(),
     };
     assert_eq!(
         origins.of(bundled::SAMPLE_SOURCE),
         (true, Timestamp(0)),
-        "bundled"
+        "bundled, first"
     );
     let (bundled, installed_at) = origins.of(PROVIDER_ID);
     assert!(!bundled);
-    assert!(installed_at > Timestamp(0), "when its module was written");
+    assert!(
+        Timestamp(0) < installed_at && installed_at < Timestamp(i64::MAX),
+        "when its folder was made"
+    );
     assert_eq!(
         origins.of("not.installed"),
-        (false, Timestamp(0)),
-        "no module"
+        (false, Timestamp(i64::MAX)),
+        "unreadable, last"
     );
 }
 
 #[test]
-fn the_add_rows_know_their_plugins_install() {
+fn the_add_rows_know_when_their_plugin_was_installed() {
     let folder = empty_folder("palette-add-origins");
     let (mut app, mut host, window) = app_with_add(&folder);
-    let module = installed_module(&app.data);
+    let module = installed_module(&app.data, PROVIDER_ID);
     fs::create_dir_all(module.parent().unwrap()).unwrap();
     fs::write(&module, b"module").unwrap();
     assert!(app.run_command(&mut host, window, PALETTE_ADD));
     let add = app
         .palette
-        .rows
-        .sources
+        .inputs
+        .commands
         .add_plugins
         .iter()
         .find(|plugin| plugin.plugin_id == PROVIDER_ID)
         .unwrap();
     assert!(!add.bundled);
-    assert!(add.installed_at > Timestamp(0));
+    assert!(add.installed_at < Timestamp(i64::MAX));
 }
 
-/// Where `test.provider`'s module would be if the user had installed it in `data`.
-fn installed_module(data: &Path) -> std::path::PathBuf {
+/// Where the module of `plugin` would be if the user had installed it in the data folder `data`.
+fn installed_module(data: &Path, plugin: &str) -> std::path::PathBuf {
     crate::installed::folder_in(data)
         .folder()
-        .join(PROVIDER_ID)
-        .join("plugin.wasm")
+        .join(plugin)
+        .join(MODULE_FILE)
 }
 
 #[test]
@@ -590,21 +602,18 @@ fn an_enter_that_waits_for_catalogs_runs_at_a_later_step() {
 }
 
 #[test]
-fn the_providers_know_their_plugins_install() {
+fn the_providers_know_when_their_plugin_was_installed() {
     let folder = empty_folder("palette-provider-origins");
     let (mut app, mut host, window) = app_with_add(&folder);
     host.load_plugin(&search_wasm(), &[]).unwrap();
-    let module = crate::installed::folder_in(&app.data)
-        .folder()
-        .join(SEARCH_ID)
-        .join("plugin.wasm");
+    let module = installed_module(&app.data, SEARCH_ID);
     fs::create_dir_all(module.parent().unwrap()).unwrap();
     fs::write(&module, b"module").unwrap();
     press(&mut app, &mut host, window, &primary_key("k", false));
-    let providers = app.palette.rows.providers.search_providers_mut();
+    let providers = app.palette.inputs.providers.search_providers_mut();
     assert_eq!(providers.len(), 1, "its instance started");
     assert!(!providers[0].bundled);
-    assert!(providers[0].installed_at > Timestamp(0));
+    assert!(providers[0].installed_at < Timestamp(i64::MAX));
 }
 
 #[test]
@@ -644,4 +653,74 @@ fn an_undo_that_closes_the_palettes_window_closes_the_palette() {
     press(&mut app, &mut host, window, &primary_key("z", false));
     assert!(!app.windows.keys().contains(&other), "the undo closed it");
     assert!(!app.palette.layer.is_open());
+}
+
+#[test]
+fn an_autosave_waits_for_the_preview_to_end() {
+    let folder = empty_folder("palette-autosave");
+    let (mut app, mut host, window) = app_with_add(&folder);
+    let file = folder.join(achart_desktop::WORKSPACE_FILE);
+    let _none = fs::remove_file(&file);
+    app.before_step(&mut host, Timestamp(0)).unwrap();
+    previewing(&mut app, &mut host, window);
+    app.before_step(&mut host, Timestamp(AUTOSAVE_EVERY))
+        .unwrap();
+    assert!(!file.exists(), "the preview isn't saved");
+    press(
+        &mut app,
+        &mut host,
+        window,
+        &named_key_press(NamedKey::Escape),
+    );
+    assert!(!app.palette.layer.is_previewing());
+    app.before_step(&mut host, Timestamp(AUTOSAVE_EVERY + 1))
+        .unwrap();
+    assert!(file.exists(), "the first step after saves");
+}
+
+#[test]
+fn the_shells_effects_take_the_preview_back_first() {
+    let folder = empty_folder("palette-shell-effect");
+    let (mut app, mut host, window) = app_with_add(&folder);
+    host.load_plugin(&shell_wasm(), &[]).unwrap();
+    app.start_shell(&mut host);
+    let other = open_other(&mut app, &mut host);
+    let new_window = CommandRef {
+        owner: Owner::Plugin(bundled::SHELL_DEFAULT.into()),
+        command: "new-window".into(),
+    };
+    app.windows
+        .run_command(&mut host, window, &new_window)
+        .unwrap();
+    let before = previewing(&mut app, &mut host, window);
+    let moved = |x| {
+        Input::Pointer(PointerEvent {
+            action: PointerAction::Moved,
+            point: Point::new(x, 10.0),
+            modifiers: achart_draw::input::Modifiers::default(),
+        })
+    };
+    press(&mut app, &mut host, other, &moved(10.0));
+    taken_back(&app, &host, before);
+    let _gone = app.handle_shell_effects(&mut host);
+    previewing(&mut app, &mut host, window);
+    press(&mut app, &mut host, other, &moved(20.0));
+    assert!(
+        app.palette.layer.is_previewing(),
+        "a move with no effect queued edits nothing"
+    );
+}
+
+#[test]
+fn a_release_in_the_palettes_window_takes_the_preview_back() {
+    let folder = empty_folder("palette-release");
+    let (mut app, mut host, window) = app_with_add(&folder);
+    let before = previewing(&mut app, &mut host, window);
+    let release = Input::Pointer(PointerEvent {
+        action: PointerAction::Released(Button::Primary),
+        point: Point::new(2.0, 590.0),
+        modifiers: achart_draw::input::Modifiers::default(),
+    });
+    press(&mut app, &mut host, window, &release);
+    taken_back(&app, &host, before);
 }

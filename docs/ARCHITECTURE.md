@@ -673,9 +673,10 @@ alike are spelled alike. Marks of other scripts get no such check.
 How the user names, lists and picks workspaces waits on the mocks of #20: the name in the title
 bar, shown only once there are two or more workspaces, Home, History and the command palette.
 Until then the app has the commands, unbound and rebindable in `preferences.toml` and in the
-command palette (§17), and the data they need, with no UI of its own. `workspaces::named` lists the folders as the file system
-spells them, decomposed ones from macOS's older file system included, in alphabetical order
-whatever the case, and `Recent::entries` the recent list; Home and the palette will use both.
+command palette (§17), and the data they need, with no UI of its own. `workspaces::named` lists
+the folders as the file system spells them, decomposed ones from macOS's older file system
+included, in alphabetical order whatever the case, and `Recent::entries` the recent list; Home
+and the palette will use both.
 
 | Command | Does |
 |---|---|
@@ -802,32 +803,33 @@ it with `achart-palette` on the host's layer of one window. The app holds the la
 the trust screens (`app/palette.rs`) and wires it in.
 
 **Opening.** The app's commands `palette`, bound to Ctrl+K (⌘K on macOS), and `palette.commands`,
-bound to Ctrl+Shift+P (⇧⌘P), open it on every scope and on the commands; `palette.add` and
-`palette.ask`, unbound, open it on Add and Ask. The user can rebind each, and pressing an open
-one again inside the box switches scope or closes it. A shell's `OpenPalette` opens it too, below
-the shell's anchor; on the Symbols scope it opens the source picker instead (§12), since the
-palette's symbol rows wait for its catalogs. The symbols, settings and workspaces scopes have no
-commands of their own until their rows are built.
+bound to Ctrl+Shift+P (⇧⌘P), open it on all scopes and on the commands; `palette.add` and
+`palette.ask`, unbound, open it on Add and on Ask. The user can rebind each. Inside the box, the
+chord of the scope it shows closes it, and another scope's chord switches to that scope. A
+shell's `OpenPalette` opens it too, below the shell's anchor; on the Symbols scope it opens the
+source picker instead (§12), since the palette's symbol rows wait for its catalogs.
+`palette.symbols`, `palette.settings` and `palette.workspaces` come once those rows are built.
 
 **Input and drawing.** Each window event goes to the layer before anything but a trust screen. It
 takes every event in the box's window, and a press in another window closes the box and reaches
 nothing else. The box draws over the shell, the panels, the picker, Settings and the toasts, and
-under the trust screens, which close it when they open. It closes when its window does, by a
-close or an undo. The query field gets the window's input
-method and the pointer shape over the box.
+under the trust screens. A trust screen closes the box when it opens, whether the plugin manager
+or the picker's Review opens it. The box closes when its window does, by a close or an undo. The query field gets the
+window's input method and the pointer shape over the box.
 
 **Rows.** `PaletteSources::commands` builds the rows from the app's commands and the loaded
 plugins', with their chords, and the loaded compute plugins as Add rows. The host doesn't know
 which plugins are bundled or when each was installed, so the app marks them: a plugin of the
 bundled table (§5) is bundled and sorts first, and one the user installed was installed when its
-`plugin.wasm` last changed (§6). It marks the search and Ask providers the same way. The rows are
-built when the box opens.
+folder was made, or else when its `plugin.wasm` last changed (§6). One whose times can't be read
+sorts last. It marks the search and Ask providers the same way. The rows are built when the box
+opens.
 
 **Running a row.** A command row runs through `run_palette_command`: the app's own commands as a
 key would run them, a plugin's on the bus and the shell's in the shell. An Add row goes through
-`PaletteLayer::apply_add`. A contained plugin's form adds its node in an undo group the host
-leaves open and adds it again as the values change; Add closes the group, so the add is one undo
-step, and the Undo toast names it. Each `f64` column of the node's outputs is drawn by
+`PaletteLayer::apply_add`. A contained plugin's form previews its node in an undo group the host
+leaves open, and replaces the node as the values change. Add closes the group, so the add is one
+undo step, which the Undo toast names. Each `f64` column of the node's outputs is drawn by
 `chart.line`. An Ask plan runs through `PaletteLayer::apply_plan` as one undo step with the
 palette's label, and its Command steps through the app's callback. None of the app's commands is
 plannable, since none makes an undoable edit a plan could hold, so the checks refuse such a step.
@@ -835,30 +837,37 @@ plannable, since none makes an undoable edit a plan could hold, so the checks re
 **Edits from outside.** The layer takes its preview back before any edit that doesn't come from
 the palette, so the edit doesn't join the preview's undo group (`before_outside_edit`):
 
-- a key going down in a window the box isn't in, which can run a command, undo or redo, open a
-  menu or edit the picker or Settings there;
-- text the input method sends such a window, unless the window only lost the keyboard;
-- a symbol arriving on `symbol.1` for linked charts, which the app hears on a listener of its
-  own before `Windows::receive` applies it;
-- a window closing;
-- a trust screen, a workspace switch, a duplicate or a new workspace, which close the box.
+- input the box leaves to a window that can edit there: a key going down or repeating, which can
+  run a command, undo or redo, open a menu or edit the picker or Settings; or a button or finger
+  going down or up, such as a release in the box's window whose press came before it opened;
+- text the input method sends a window the box isn't in, unless the window only gained or lost
+  the keyboard;
+- the shell's effects, such as a window it opened, before they apply;
+- a symbol arriving on `symbol.1` for linked charts, from a plugin with a link group, which the
+  app hears on a listener of its own before `Windows::receive` applies it (engine #670 replaces
+  the listener with a hook);
+- a window other than the box's closing.
 
-A click in another window, a toast's button or a menu among them, closes the box, which takes
-the preview back. While the box is open, the undo chord in its window takes the preview back and
-does nothing else.
+A workspace switch, a duplicate or a new workspace close the box, as a trust screen does. A
+click in another window, a toast's button or a menu among them, closes the box, which takes the
+preview back. While the box is open, the undo chord in its window takes the preview back and
+does nothing else. An autosave due during a preview waits for it to end, and the first step
+after saves, so a preview is never written to the workspace.
 
-**Each step.** While the box is open, the app takes the chart it's over again: its symbol,
-timeframe and nodes as the chart Ask may describe, without the nodes' inputs or the chart's rows,
-and the `PlanSources` an Ask answer's plan is checked against. Then it runs the Enter that waits
-for loading catalogs and ticks `PaletteProviders` with the step's time, so a search answer
-reaches the rows and an Ask answer the card, and the window draws again when one does. No
-provider is bundled; `test-plugins/search` is one the tests load.
+**Each step.** While the box is open, the app takes the chart it's over again when the graph's
+revision or the chart changed: its symbol, timeframe and nodes as the chart Ask may describe,
+without the nodes' inputs or the chart's rows, and the `PlanSources` an Ask answer's plan is
+checked against. Then it runs the Enter that waits for loading catalogs and ticks
+`PaletteProviders` with the step's time, so a search answer reaches the rows and an Ask answer
+the card, and the window draws again when one does. No provider is bundled;
+`test-plugins/search` is one the tests load.
 
 **Memory only.** The palette's rows, its history and its providers' answers live in memory and
 go with the run. The history keeps each row the user ran, other than a sensitive command's or a
-provider's, Ask's or a plan's, for Recent and the ranking. The choices the providers' rows offer, such as "search as you type", are app settings in
-a schema no screen shows, which the engine keeps in `preferences.toml`. The app's own phrases
-(alerts at a price, ratios, definitions) wait on its `Intents` (VISION §3).
+provider's, Ask's or a plan's, for Recent and the ranking. The choices the providers' rows
+offer, such as "search as you type", are app settings in a schema no screen shows, which the
+engine keeps in `preferences.toml`. The app's own phrases (alerts at a price, ratios,
+definitions) wait on its `Intents` (VISION §3).
 
 ## 18. Checks
 

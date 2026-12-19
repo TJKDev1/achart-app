@@ -151,13 +151,13 @@ pub(crate) const DUPLICATE_WORKSPACE: &str = "duplicate-workspace";
 pub(crate) const NEW_WORKSPACE: &str = "new-workspace";
 /// The app's command that switches to the workspace the app ran before this one.
 pub(crate) const PREVIOUS_WORKSPACE: &str = "previous-workspace";
-/// The app's command that opens the command palette on every scope.
+/// The app's command that opens the command palette on all scopes.
 pub(crate) const PALETTE: &str = "palette";
 /// The app's command that opens the command palette on its commands.
 pub(crate) const PALETTE_COMMANDS: &str = "palette.commands";
-/// The app's command that opens the command palette on what it adds to a chart.
+/// The app's command that opens the command palette on Add.
 pub(crate) const PALETTE_ADD: &str = "palette.add";
-/// The app's command that opens the command palette on its questions.
+/// The app's command that opens the command palette on Ask.
 pub(crate) const PALETTE_ASK: &str = "palette.ask";
 
 /// The app's commands that turn something on or off, whose state the app sets with
@@ -174,8 +174,8 @@ pub(crate) fn commands() -> Commands {
     // picker. The workspace commands are in the command palette: most users have one
     // workspace, and a key that swaps every window for another workspace's, with no name on
     // screen to say which, would confuse more than it saves. Primary+K opens a command menu in
-    // many apps, and Primary+Shift+P an editor's commands. The palette's symbols, settings and
-    // workspaces wait until their rows are built.
+    // many apps, and Primary+Shift+P an editor's commands. `palette.symbols`, `palette.settings`
+    // and `palette.workspaces` come once those rows are built.
     let bound = [
         (PLUGINS, "Plugins", Some("primary+shift+x")),
         (OPEN, "Open", Some("primary+o")),
@@ -343,9 +343,14 @@ impl AChart {
     }
 
     /// Applies every [`ShellEffect`] queued by the shell, the plain window bar or a reserved chord.
+    /// The palette's preview is taken back first, since most of them edit.
     pub(crate) fn handle_shell_effects(&mut self, host: &mut Host) -> bool {
+        let effects = self.windows.take_shell_effects();
+        if !effects.is_empty() {
+            self.before_outside_edit(host);
+        }
         let mut redraw = false;
-        for effect in self.windows.take_shell_effects() {
+        for effect in effects {
             redraw |= self.apply_shell_effect(host, effect);
         }
         redraw
@@ -485,6 +490,16 @@ impl AChart {
             .or_else(|| self.windows.keys().first().copied())
     }
 
+    /// Opens the plugin manager over the palette, which it closes, and says whether it opened.
+    pub(crate) fn open_trust_manager(&mut self, host: &mut Host) -> bool {
+        self.close_palette(host);
+        if let Err(error) = self.trust.open_manager(host) {
+            report(&format!("can't open the plugin manager: {error}"));
+            return false;
+        }
+        true
+    }
+
     /// Runs the app's command `command`, pressed in `window`, and says whether the windows
     /// should draw again.
     pub(crate) fn run_command(
@@ -494,13 +509,7 @@ impl AChart {
         command: &str,
     ) -> bool {
         match command {
-            PLUGINS => {
-                if let Err(error) = self.trust.open_manager(host) {
-                    report(&format!("can't open the plugin manager: {error}"));
-                    return false;
-                }
-                true
-            }
+            PLUGINS => self.open_trust_manager(host),
             OPEN => self.open_picker(host),
             SETTINGS_CMD => self.open_settings_full(host, window),
             UNDO => self.walk(host, window, Walk::Undo),
@@ -807,10 +816,14 @@ impl AChart {
             Response::Close => self.close_picker(host),
             Response::Open(entry) => self.open_picked(host, &entry),
             Response::Review(plugin) => {
-                // The picker stays open under the prompt, and shows again when it closes.
+                // A trust screen sits above the palette and closes it. The picker stays open
+                // under the prompt, and shows again when it closes.
+                self.close_palette(host);
                 if let Err(error) = self.trust.review(host, &plugin) {
                     report(&error);
-                    picker.notice("Can't review");
+                    if let Some(picker) = &mut self.picker {
+                        picker.notice("Can't review");
+                    }
                 }
             }
         }
@@ -850,7 +863,13 @@ impl MultiWindowApp for AChart {
         self.sync_toggles(host);
         self.notices.step(now, host.graph(), host.series());
         self.toasts.step(now, host.graph().revision());
-        if let Some(saver) = &mut self.saver {
+        // A preview is the palette's until Add, so an autosave waits for it to end, and the
+        // clock keeps running: the first step after saves.
+        if let Some(saver) = self
+            .saver
+            .as_mut()
+            .filter(|_| !self.palette.layer.is_previewing())
+        {
             match saver.autosave(host, &self.windows, now) {
                 // The work is saved, so the next close saves again rather than quit without it.
                 Ok(true) => self.close_save_failed = false,
@@ -901,18 +920,13 @@ impl MultiWindowApp for AChart {
         size: LogicalSize<u32>,
     ) -> Result<bool, DesktopError> {
         if self.trust.is_open() {
-            // The screen sits above the palette and closes it. It takes every window's input,
-            // so nothing around it can be clicked, but only the window it's drawn in reaches it,
-            // where its controls are.
-            self.close_palette(host);
+            // The screen takes every window's input, so nothing around it can be clicked, but
+            // only the window it's drawn in reaches it, where its controls are.
             return Ok(self.trust_in(window) && self.trust_input(host, window, input, size));
         }
-        if let Some(redraw) = self.palette_input(host, window, input) {
+        if let Some(redraw) = self.route_to_palette(host, window, input) {
             return Ok(redraw);
         }
-        // A key the palette left to another window may edit there: through the keymap, a
-        // menu, the picker, Settings or a toast.
-        self.before_key(host, input);
         if self.settings_in(window) {
             return Ok(self.settings_input(host, window, input, size));
         }
@@ -949,10 +963,9 @@ impl MultiWindowApp for AChart {
         if self.trust.is_open() {
             return Ok(self.trust_in(window) && self.trust.text(host, &event, &self.theme));
         }
-        if let Some(redraw) = self.palette_text(host, window, &event) {
+        if let Some(redraw) = self.route_text_to_palette(host, window, &event) {
             return Ok(redraw);
         }
-        self.before_text(host, &event);
         if self.settings_in(window) {
             return Ok(self.settings_text(host, window, &event));
         }
@@ -1013,7 +1026,7 @@ impl MultiWindowApp for AChart {
     fn delivered(&mut self, host: &mut Host) -> Result<bool, DesktopError> {
         self.failures.delivered();
         // Linked charts take a symbol only; loading it in their own sources is #27.
-        self.before_linked_symbol(host);
+        self.take_back_if_symbol_arrived(host);
         let (changed, _symbols) = self.windows.receive(host);
         let shell_changed = self.windows.follow_shell(host);
         let picked = self.picker.as_mut().is_some_and(Picker::take_changed);
@@ -1069,11 +1082,13 @@ impl MultiWindowApp for AChart {
     /// the error is reported, and the very next close of the last window quits without saving. A
     /// save or another close in between starts over, so a later close saves again.
     fn close_requested(&mut self, host: &mut Host, window: WindowKey) -> Result<(), DesktopError> {
+        // Closing a window is an edit, which the palette's preview mustn't hold: the palette
+        // closes with its own window, and takes its preview back before another closes.
         if self.palette.layer.window() == Some(window) {
             self.close_palette(host);
+        } else {
+            self.before_outside_edit(host);
         }
-        // Closing a window is an edit, which the palette's preview mustn't hold.
-        self.before_outside_edit(host);
         if self.picker_in(window) {
             self.close_picker(host);
         }
