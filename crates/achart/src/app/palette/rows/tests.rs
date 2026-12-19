@@ -4,19 +4,24 @@ use std::path::{Path, PathBuf};
 use achart_core::{NodeId, Setting, Timestamp};
 use achart_desktop::{
     ChartWindow, Host, LayerTarget, MODE_SETTING, MultiWindowApp as _, PaletteAction,
-    PaletteEffect, Scope, SettingTarget, ShellEffect, Subject, TargetScope, Variant,
+    PaletteEffect, Scope, SettingTarget, ShellEffect, Subject, TargetScope, ThemeFiles, Variant,
     WORKSPACE_FILE, WindowKey,
 };
 use achart_draw::input::{NamedKey, TextEvent};
+use achart_host::catalog::{Entry, EntryKind};
 use achart_host::settings_schema::ToSchema;
-use achart_palette::{RowKind, Workspace};
+use achart_palette::{CatalogEntry, RowKind, SymbolSearch, Workspace};
 
 use super::{node_layer, workspace_rows};
-use crate::app::tests::{app, press};
-use crate::app::{AChart, OPEN, PALETTE_SETTINGS, PALETTE_SYMBOLS, PALETTE_WORKSPACES, commands};
+use crate::app::tests::{app, press, primary_key};
+use crate::app::{
+    AChart, OPEN, PALETTE_PIN, PALETTE_SETTINGS, PALETTE_SYMBOLS, PALETTE_WORKSPACES, commands,
+};
+use crate::bundled::{SAMPLE_SOURCE, SAMPLE_SYMBOL};
+use crate::picker::read_pins;
 use crate::test_support::{
-    BROKEN_CATALOG_ID, CATALOG_ID, NET_CATALOG_ID, broken_catalog_wasm, catalog_wasm, empty_folder,
-    named_key_press, net_catalog_wasm,
+    BROKEN_CATALOG_ID, CATALOG_ID, NET_CATALOG_ID, SECOND_CATALOG_ID, broken_catalog_wasm,
+    catalog_wasm, empty_folder, named_key_press, net_catalog_wasm, second_catalog_wasm,
 };
 use crate::{in_use, preferences, workspace};
 
@@ -237,7 +242,9 @@ fn setting<'a>(app: &'a AChart, field: &str) -> &'a achart_desktop::PaletteSetti
         .commands
         .settings
         .iter()
-        .find(|setting| setting.field.name == field)
+        .find(|setting| {
+            setting.field.name == field && !matches!(setting.target, SettingTarget::Defaults { .. })
+        })
         .unwrap_or_else(|| panic!("no {field} row"))
 }
 
@@ -256,7 +263,7 @@ fn settings_list_the_apps_and_the_charts_with_their_values() {
         SettingTarget::Node {
             node: sample,
             node_name: "Sample".into(),
-            plugin_id: crate::bundled::SAMPLE_SOURCE.into(),
+            plugin_id: SAMPLE_SOURCE.into(),
         },
         "the sample feeds the chart's series"
     );
@@ -268,18 +275,21 @@ fn settings_list_the_apps_and_the_charts_with_their_values() {
 }
 
 #[test]
-fn settings_without_a_chart_are_the_apps() {
+fn settings_without_a_chart_are_the_apps_and_your_defaults() {
     let folder = empty_folder("palette-settings-no-chart");
     let (_app, host) = app(&folder);
     let mut sources = achart_desktop::PaletteSources::default();
     super::add_settings(&mut sources, &host, None);
-    assert!(!sources.settings.is_empty());
     assert!(
         sources
             .settings
             .iter()
-            .all(|setting| setting.target == SettingTarget::App)
+            .any(|setting| setting.target == SettingTarget::App)
     );
+    assert!(sources.settings.iter().all(|setting| matches!(
+        setting.target,
+        SettingTarget::App | SettingTarget::Defaults { .. }
+    )));
 }
 
 #[test]
@@ -342,7 +352,7 @@ fn open_in_settings_opens_the_settings_screen_on_the_app_or_the_node() {
         target: SettingTarget::Node {
             node: sample,
             node_name: "Sample".into(),
-            plugin_id: crate::bundled::SAMPLE_SOURCE.into(),
+            plugin_id: SAMPLE_SOURCE.into(),
         },
         field: "live".into(),
     };
@@ -403,22 +413,38 @@ fn workspaces_are_the_named_ones_then_the_recent_ones_elsewhere() {
 }
 
 #[test]
-fn workspaces_leave_out_the_open_one_and_a_row_switches() {
+fn workspaces_mark_the_open_one_current_and_a_row_switches() {
     let (mut app, mut host, window) = app_with_catalog("palette-workspaces");
     let first = app.folder.clone();
     assert!(app.new_with_free_name(&mut host));
     let window = app.windows.keys().first().copied().unwrap_or(window);
     assert!(app.run_command(&mut host, window, PALETTE_WORKSPACES));
     let listed = &app.palette.inputs.workspaces;
-    assert!(
-        !listed.iter().any(|row| row.name == "workspace"),
-        "not the one open now: {listed:?}"
-    );
+    let current: Vec<&str> = listed
+        .iter()
+        .filter(|row| row.current)
+        .map(|row| row.name.as_str())
+        .collect();
+    assert_eq!(current, ["workspace"], "only the one open now: {listed:?}");
     let first_row = listed
         .iter()
         .find(|row| Path::new(&row.folder) == first)
         .expect("the one it left, from the recent list")
         .clone();
+    assert!(!first_row.current);
+    let here = app.folder.clone();
+    assert!(
+        !run(
+            &mut app,
+            &mut host,
+            window,
+            PaletteAction::OpenWorkspace {
+                folder: here.to_str().unwrap().into(),
+            },
+        ),
+        "the open one stays as it is"
+    );
+    assert_eq!(app.folder, here);
     assert!(run(
         &mut app,
         &mut host,
@@ -445,8 +471,7 @@ fn a_workspace_that_went_stays_where_it_is() {
 #[test]
 fn symbols_ask_only_the_charts_source_and_the_pins() {
     let (mut app, mut host, window) = app_with_catalog("palette-symbols-pins");
-    host.load_plugin(&crate::test_support::second_catalog_wasm(), &[])
-        .unwrap();
+    host.load_plugin(&second_catalog_wasm(), &[]).unwrap();
     assert!(app.run_command(&mut host, window, PALETTE_SYMBOLS));
     assert_eq!(
         host.open_catalogs().collect::<Vec<_>>(),
@@ -582,8 +607,9 @@ fn reopening_over_another_window_stops_the_catalogs() {
     );
     let other = crate::app::palette::tests::open_other(&mut app, &mut host);
     assert!(app.run_command(&mut host, other, crate::app::PALETTE_COMMANDS));
-    assert!(app.palette.inputs.catalogs.is_none(), "another stops them");
-    assert_eq!(host.open_catalogs().count(), 0);
+    assert_eq!(host.open_catalogs().count(), 0, "another stops them");
+    let tabs = app.palette.inputs.catalogs.as_ref().unwrap();
+    assert_eq!(tabs.window, other, "and lists its tabs alone");
     assert!(app.run_command(&mut host, other, PALETTE_SYMBOLS));
     let catalogs = app.palette.inputs.catalogs.as_ref().unwrap();
     assert_eq!(catalogs.window, other, "a symbol opens where the box is");
@@ -670,4 +696,488 @@ fn the_rows_are_built_from_the_workspaces_and_the_symbols() {
     assert_eq!(sources.workspaces, inputs.workspaces.as_slice());
     assert_eq!(sources.catalog_entries.len(), 1, "SYM004");
     assert_eq!(sources.catalog_entries, inputs.symbols.as_slice());
+}
+
+/// The app with the catalog test plugin and a second one, open on the palette's symbols.
+fn two_catalogs(name: &str) -> (AChart, Host, WindowKey) {
+    let (mut app, mut host, window) = app_with_catalog(name);
+    host.load_plugin(&second_catalog_wasm(), &[]).unwrap();
+    app.rebuild_keymap(&mut host);
+    assert!(app.run_command(&mut host, window, PALETTE_SYMBOLS));
+    (app, host, window)
+}
+
+/// The palette's symbol tabs, as `(plugin, pinned, current)`.
+fn tabs(app: &AChart) -> Vec<(String, bool, bool)> {
+    app.palette
+        .inputs
+        .symbol_tabs
+        .iter()
+        .map(|tab| (tab.plugin_id.clone(), tab.pinned, tab.current))
+        .collect()
+}
+
+fn tab(plugin: &str, pinned: bool, current: bool) -> (String, bool, bool) {
+    (plugin.to_owned(), pinned, current)
+}
+
+#[test]
+fn symbol_tabs_are_the_pickers_and_a_pin_saves_where_it_keeps_them() {
+    let (mut app, mut host, window) = two_catalogs("palette-symbol-tabs");
+    assert_eq!(
+        tabs(&app),
+        [
+            tab(CATALOG_ID, false, true),
+            tab(SECOND_CATALOG_ID, false, false)
+        ],
+        "the chart shows no catalog's source, so the first opens"
+    );
+    assert_eq!(
+        app.palette.inputs.symbol_tabs[0].name, CATALOG_ID,
+        "no name"
+    );
+    let pin = PaletteEffect::TogglePin {
+        plugin: SECOND_CATALOG_ID.into(),
+    };
+    app.apply_palette_effects(&mut host, window, vec![pin.clone()]);
+    assert_eq!(read_pins(preferences::of(&host)), [SECOND_CATALOG_ID]);
+    assert_eq!(
+        tabs(&app),
+        [
+            tab(SECOND_CATALOG_ID, true, true),
+            tab(CATALOG_ID, false, false)
+        ],
+        "pinned first, and the picker opens on the first"
+    );
+    assert!(app.palette.take_redraw(), "the tabs draw again");
+    app.apply_palette_effects(&mut host, window, vec![pin]);
+    assert!(read_pins(preferences::of(&host)).is_empty(), "unpinned");
+    assert_eq!(
+        tabs(&app),
+        [
+            tab(CATALOG_ID, false, true),
+            tab(SECOND_CATALOG_ID, false, false)
+        ]
+    );
+    assert!(
+        crate::picker::Picker::catalogs_only(
+            &host,
+            window,
+            app.palette.inputs.catalogs.as_ref().unwrap().chart
+        )
+        .source_tabs()
+        .all(|(_, pinned)| !pinned),
+        "the picker reads the same pins"
+    );
+}
+
+#[test]
+fn a_pin_that_cant_be_saved_leaves_the_tabs() {
+    let (mut app, mut host, window) = two_catalogs("palette-pin-unsaved");
+    let before = tabs(&app);
+    app.palette.take_redraw();
+    let file = preferences::of(&host).path().to_path_buf();
+    if file.exists() {
+        fs::remove_file(&file).unwrap();
+    }
+    fs::create_dir_all(&file).unwrap();
+    let pin = PaletteEffect::TogglePin {
+        plugin: SECOND_CATALOG_ID.into(),
+    };
+    app.apply_palette_effects(&mut host, window, vec![pin]);
+    assert_eq!(tabs(&app), before);
+    assert!(!app.palette.take_redraw(), "nothing changed");
+}
+
+#[test]
+fn the_pin_chord_pins_the_tab_the_symbols_show() {
+    let (mut app, mut host, window) = two_catalogs("palette-pin-chord");
+    press(&mut app, &mut host, window, &primary_key("d", false));
+    assert!(
+        read_pins(preferences::of(&host)).is_empty(),
+        "the Pinned tab has no pin"
+    );
+    press(&mut app, &mut host, window, &named_key_press(NamedKey::Tab));
+    press(&mut app, &mut host, window, &named_key_press(NamedKey::Tab));
+    press(&mut app, &mut host, window, &primary_key("d", false));
+    assert_eq!(read_pins(preferences::of(&host)).len(), 1, "a source's tab");
+    assert!(app.palette.layer.is_open());
+}
+
+#[test]
+fn the_pin_command_has_its_chord_and_no_row() {
+    let commands = commands();
+    let pin = commands
+        .keybindings
+        .iter()
+        .find(|binding| binding.command == PALETTE_PIN)
+        .unwrap();
+    assert_eq!(
+        achart_desktop::chord_label(&pin.chord, achart_desktop::Platform::MacOs),
+        "\u{2318}D"
+    );
+    let (app, _host, _window) = two_catalogs("palette-pin-row");
+    assert!(
+        !app.palette
+            .inputs
+            .commands
+            .app_commands
+            .iter()
+            .any(|command| command.command.id == PALETTE_PIN)
+    );
+    assert!(
+        app.palette
+            .inputs
+            .commands
+            .app_commands
+            .iter()
+            .any(|command| command.command.id == OPEN),
+        "the others stay"
+    );
+}
+
+/// Types `text` into the palette in `window`.
+fn type_in(app: &mut AChart, host: &mut Host, window: WindowKey, text: &str) {
+    app.text(host, window, TextEvent::Commit(text.into()))
+        .unwrap();
+}
+
+/// Whether `plugin`'s catalog was asked for `query` and will answer.
+fn asks(app: &AChart, plugin: &str, query: &str) -> bool {
+    let catalogs = app.palette.inputs.catalogs.as_ref().unwrap();
+    catalogs.loading().iter().any(|loading| loading == plugin)
+        && catalogs.queries_of(plugin).contains(&query.to_owned())
+}
+
+#[test]
+fn a_tab_sends_the_query_to_the_sources_it_reaches() {
+    let (mut app, mut host, window) = two_catalogs("palette-tab-routing");
+    let tab = named_key_press(NamedKey::Tab);
+    press(&mut app, &mut host, window, &tab);
+    press(&mut app, &mut host, window, &tab);
+    assert_eq!(
+        app.palette.layer.palette().symbol_search(),
+        &SymbolSearch::Source(SECOND_CATALOG_ID.into())
+    );
+    assert!(
+        asks(&app, SECOND_CATALOG_ID, ""),
+        "moving to a tab asks its source again"
+    );
+    type_in(&mut app, &mut host, window, "b");
+    assert!(asks(&app, SECOND_CATALOG_ID, "b"), "its own tab");
+    assert!(!asks(&app, CATALOG_ID, "b"));
+    // The scope's chord inside the box resets the tab to Pinned without telling the app.
+    press(&mut app, &mut host, window, &primary_key("k", false));
+    type_in(&mut app, &mut host, window, "@a");
+    assert_eq!(app.palette.layer.palette().scope(), Some(Scope::Symbols));
+    assert_eq!(
+        app.palette.layer.palette().symbol_search(),
+        &SymbolSearch::CurrentAndPinned
+    );
+    assert!(
+        asks(&app, CATALOG_ID, "a"),
+        "Pinned: the source it opens on"
+    );
+    let catalogs = app.palette.inputs.catalogs.as_ref().unwrap();
+    assert!(
+        !catalogs
+            .queries_of(SECOND_CATALOG_ID)
+            .contains(&"a".to_owned()),
+        "the unpinned source the screen no longer shows gets nothing"
+    );
+}
+
+#[test]
+fn a_symbol_with_a_timeframe_asks_for_the_symbol() {
+    let (mut app, mut host, window) = two_catalogs("palette-symbol-timeframe-query");
+    for (query, sent) in [
+        ("sym003 5m", "sym003"),
+        ("gold daily", "gold"),
+        ("btc 4 hours", "btc"),
+        ("sym 003 x", "sym 003 x"),
+        ("btc", "btc"),
+    ] {
+        let typed = PaletteEffect::QueryChanged {
+            scope: Some(Scope::Symbols),
+            query: query.into(),
+        };
+        app.apply_palette_effects(&mut host, window, vec![typed]);
+        assert!(asks(&app, CATALOG_ID, sent), "{query} sends {sent}");
+    }
+    let typed = PaletteEffect::QueryChanged {
+        scope: None,
+        query: "btc 4 hours".into(),
+    };
+    app.apply_palette_effects(&mut host, window, vec![typed]);
+    assert!(
+        !asks(&app, CATALOG_ID, "btc"),
+        "outside Symbols the engine's routing decides"
+    );
+}
+
+#[test]
+fn an_intent_opens_a_symbol_at_its_timeframe() {
+    let (mut app, mut host, window) = app_with_catalog("palette-intent-symbol");
+    assert!(app.run_command(&mut host, window, PALETTE_SYMBOLS));
+    app.text(&mut host, window, TextEvent::Commit("sym003 5m".into()))
+        .unwrap();
+    step(&mut app, &mut host, 1, 3);
+    let best = app.palette.layer.palette().rows().first().cloned().unwrap();
+    assert_eq!(best.kind, RowKind::Intent);
+    assert_eq!(best.title, "SYM003/USD · 5m");
+    press(
+        &mut app,
+        &mut host,
+        window,
+        &named_key_press(NamedKey::Enter),
+    );
+    let chart = app.windows.window(window).and_then(ChartWindow::focus);
+    let state = host.graph().chart(chart.unwrap()).unwrap();
+    assert_eq!(
+        (state.symbol.as_str(), state.timeframe.as_str()),
+        ("SYM003", "5m")
+    );
+}
+
+#[test]
+fn opening_and_typing_outside_symbols_asks_nothing_for_quotes() {
+    let (mut app, mut host, window) = app_with_catalog("palette-quotes-private");
+    host.load_plugin(&net_catalog_wasm(), &[]).unwrap();
+    host.step(Timestamp(1)).unwrap();
+    assert!(app.run_command(&mut host, window, crate::app::PALETTE));
+    assert_eq!(host.open_catalogs().count(), 0, "opening asks nothing");
+    for text in ["why is it ", "down", " #mode", " sample"] {
+        app.text(&mut host, window, TextEvent::Commit(text.into()))
+            .unwrap();
+        step(&mut app, &mut host, 1, 2);
+    }
+    assert_eq!(host.open_catalogs().count(), 0, "a sentence asks nothing");
+    assert!(app.palette.inputs.quotes.is_empty());
+    let catalogs = app.palette.inputs.catalogs.as_ref().unwrap();
+    assert!(
+        catalogs
+            .queries_of(NET_CATALOG_ID)
+            .iter()
+            .all(String::is_empty),
+        "the network catalog holds no text"
+    );
+}
+
+#[test]
+fn the_symbols_listed_take_the_quotes_of_open_charts() {
+    let (mut app, mut host, _window) = app_with_catalog("palette-quotes-listed");
+    host.step(Timestamp(1)).unwrap();
+    let manifest = host.manifest(SAMPLE_SOURCE).unwrap().clone();
+    let sample = CatalogEntry {
+        plugin_id: SAMPLE_SOURCE.into(),
+        plugin_name: "Sample".into(),
+        manifest,
+        bundled: true,
+        installed_at: Timestamp(0),
+        entry: Entry {
+            id: "sample".into(),
+            title: SAMPLE_SYMBOL.into(),
+            detail: String::new(),
+            kind: EntryKind::Symbol(SAMPLE_SYMBOL.into()),
+            settings: achart_core::Settings::new(),
+            timeframes: Vec::new(),
+        },
+    };
+    app.palette.inputs.set_symbols(&host, vec![sample]);
+    assert_eq!(app.palette.inputs.symbols.len(), 1);
+    assert_eq!(app.palette.inputs.quotes.len(), 1, "the sample chart's");
+    assert_eq!(app.palette.inputs.quotes[0].entry_id, "sample");
+    app.palette.inputs.clear_symbols();
+    assert!(app.palette.inputs.symbols.is_empty());
+    assert!(app.palette.inputs.quotes.is_empty());
+}
+
+/// The palette's setting rows whose field is `field`, with their targets.
+fn targets(app: &AChart, field: &str) -> Vec<SettingTarget> {
+    app.palette
+        .inputs
+        .commands
+        .settings
+        .iter()
+        .filter(|setting| setting.field.name == field)
+        .map(|setting| setting.target.clone())
+        .collect()
+}
+
+#[test]
+fn your_defaults_and_the_charts_series_get_rows() {
+    let (mut app, mut host, window) = app_with_catalog("palette-settings-series");
+    assert!(app.run_command(&mut host, window, PALETTE_SETTINGS));
+    let sample = workspace::sample_node(&host).unwrap();
+    assert_eq!(
+        targets(&app, "live"),
+        [
+            SettingTarget::Defaults {
+                plugin_id: SAMPLE_SOURCE.into(),
+                plugin_name: "Sample".into(),
+            },
+            SettingTarget::Node {
+                node: sample,
+                node_name: "Sample".into(),
+                plugin_id: SAMPLE_SOURCE.into(),
+            },
+        ]
+    );
+    let series: Vec<SettingTarget> = app
+        .palette
+        .inputs
+        .commands
+        .settings
+        .iter()
+        .filter(|setting| matches!(setting.target, SettingTarget::Series { .. }))
+        .map(|setting| setting.target.clone())
+        .collect();
+    let chart = app
+        .windows
+        .window(window)
+        .and_then(ChartWindow::focus)
+        .unwrap();
+    let (candles, _) = crate::charts::candles_of(host.graph(), chart).unwrap();
+    assert!(!series.is_empty(), "the candles' settings");
+    assert!(
+        series.iter().all(|target| matches!(
+            target,
+            SettingTarget::Series { series, plugin_id, .. }
+                if *series == candles && plugin_id == crate::bundled::CANDLES
+        )),
+        "{series:?}"
+    );
+}
+
+#[test]
+fn a_series_row_sets_its_own_layer_with_an_undo_toast() {
+    let (mut app, mut host, window) = app_with_catalog("palette-set-series");
+    let chart = app
+        .windows
+        .window(window)
+        .and_then(ChartWindow::focus)
+        .unwrap();
+    let (candles, _) = crate::charts::candles_of(host.graph(), chart).unwrap();
+    let field = host
+        .settings_schemas()
+        .find(|(plugin, _)| *plugin == crate::bundled::CANDLES)
+        .and_then(|(_, schema)| schema.fields().next().cloned())
+        .expect("the candles' setting");
+    let value = match field.default_value() {
+        Setting::F64(number) => Setting::F64(number / 2.0),
+        Setting::Int(number) => Setting::Int(number + 1),
+        Setting::Bool(on) => Setting::Bool(!on),
+        other @ Setting::Str(_) => panic!("a setting to change: {other:?}"),
+    };
+    let action = PaletteAction::SetSeriesSetting {
+        series: candles,
+        field: field.name.clone(),
+        value: value.clone(),
+    };
+    let before = host.graph().revision();
+    assert!(run(&mut app, &mut host, window, action));
+    assert!(host.graph().revision() > before, "a step of the history");
+    let resolved = host.resolve_settings(Subject::Series(candles)).unwrap();
+    assert_eq!(resolved.settings.get(&field.name), Some(&value));
+    assert!(app.toasts.take_changed(), "with an Undo toast");
+}
+
+#[test]
+fn a_series_that_went_changes_nothing() {
+    let (mut app, mut host, window) = app_with_catalog("palette-set-series-gone");
+    let chart = app
+        .windows
+        .window(window)
+        .and_then(ChartWindow::focus)
+        .unwrap();
+    let (candles, _) = crate::charts::candles_of(host.graph(), chart).unwrap();
+    host.graph_mut().remove_series(candles).unwrap();
+    let before = host.graph().revision();
+    let action = PaletteAction::SetSeriesSetting {
+        series: candles,
+        field: "anything".into(),
+        value: Setting::Bool(true),
+    };
+    assert!(!run(&mut app, &mut host, window, action));
+    assert_eq!(host.graph().revision(), before);
+}
+
+#[test]
+fn a_defaults_row_sets_your_defaults_as_one_step() {
+    let (mut app, mut host, window) = app_with_catalog("palette-set-defaults");
+    let action = PaletteAction::SetDefaultSetting {
+        plugin: SAMPLE_SOURCE.into(),
+        field: "live".into(),
+        value: Setting::Bool(false),
+    };
+    let before = host.graph().revision();
+    assert!(run(&mut app, &mut host, window, action));
+    assert!(host.graph().revision() > before, "a step of the history");
+    let schema = host
+        .settings_schemas()
+        .find(|(plugin, _)| *plugin == SAMPLE_SOURCE)
+        .map(|(_, schema)| schema.clone())
+        .unwrap();
+    let defaults = preferences::of(&host).plugin(SAMPLE_SOURCE, &schema);
+    assert_eq!(defaults.bool("live"), Ok(false), "in the preferences");
+    assert!(app.toasts.take_changed(), "with an Undo toast");
+}
+
+#[test]
+fn open_in_settings_opens_a_series_or_your_defaults() {
+    let (mut app, mut host, window) = app_with_catalog("palette-open-series");
+    let chart = app
+        .windows
+        .window(window)
+        .and_then(ChartWindow::focus)
+        .unwrap();
+    let (candles, _) = crate::charts::candles_of(host.graph(), chart).unwrap();
+    let open = |target| PaletteAction::OpenSettingInForm {
+        target,
+        field: "any".into(),
+    };
+    assert!(run(
+        &mut app,
+        &mut host,
+        window,
+        open(SettingTarget::Series {
+            series: candles,
+            series_name: "Candles".into(),
+            plugin_id: crate::bundled::CANDLES.into(),
+        })
+    ));
+    assert!(matches!(
+        app.settings.as_ref().unwrap().page(),
+        crate::settings_ui::Page::Subject { subject: Subject::Series(series), .. } if *series == candles
+    ));
+    assert!(run(
+        &mut app,
+        &mut host,
+        window,
+        open(SettingTarget::Defaults {
+            plugin_id: SAMPLE_SOURCE.into(),
+            plugin_name: "Sample".into(),
+        })
+    ));
+    assert!(matches!(
+        app.settings.as_ref().unwrap().page(),
+        crate::settings_ui::Page::Plugin(plugin) if plugin == SAMPLE_SOURCE
+    ));
+}
+
+#[test]
+fn the_overlays_are_the_theme_files_that_build_on_none() {
+    let folder = empty_folder("palette-overlays");
+    let bundled = folder.join("themes");
+    fs::create_dir_all(&bundled).unwrap();
+    fs::write(bundled.join("calm.toml"), "base = \"default\"\n").unwrap();
+    fs::write(bundled.join("red-up.toml"), "color.up = \"#ff0000\"\n").unwrap();
+    fs::write(bundled.join("broken.toml"), "not a theme\n").unwrap();
+    let files = ThemeFiles {
+        themes: bundled,
+        bundled: None,
+        user: folder.join("theme.toml"),
+        workspace: None,
+    };
+    assert_eq!(super::super::overlays(&files), ["red-up"]);
 }

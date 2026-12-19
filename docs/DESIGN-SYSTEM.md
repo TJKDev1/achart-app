@@ -15,6 +15,10 @@ user picks one theme, any number of overlays and presets, and one layout, so any
 with any layout (decided). Picking them is customization level 0; writing or changing a theme,
 overlay or preset is level 1, and a layout level 3.
 
+A theme names the theme it builds on with `base`, and an overlay or a preset names none, since
+it lies on whichever theme is chosen. The app tells them apart by that alone: a theme file with
+no `base` is offered as an overlay, such as by the palette's `red up on`.
+
 The engine builds the result as a stack of layers (engine ADR 0060), from the bottom: the
 engine's base, the themes the chosen theme builds on, then the theme, the overlays in order, the user's changes,
 the workspace's changes, then changes for one window or pane. The topmost layer that sets a token
