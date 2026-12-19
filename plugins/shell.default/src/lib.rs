@@ -13,14 +13,18 @@
 //! Modules:
 //! - `state`: versioned binary layout persistence (`Save` / `Start`)
 //! - `layout`: theme-scaled metrics and responsive strip geometry
-//! - `chrome`: `achart-ui` widget trees and the corner price readout
+//! - `chrome`: `achart-ui` widget trees for the top bar, the rail and the dock header
+//! - `readout`: the corner price readout
+//! - `status`: the status bar
 //! - `context`: chart context menu state, layout, drawing and input
 //! - `surface`: `achart-ui` strip driving, surface drawing helpers and `Handled` constructors
 
 mod chrome;
 mod context;
 mod layout;
+mod readout;
 mod state;
+mod status;
 mod surface;
 #[cfg(test)]
 mod tests;
@@ -49,11 +53,13 @@ use achart_ui::Ui;
 
 use chrome::{
     CHROME_STEP, CommandRef, Fit, Message, PALETTE_COMMAND, Tab, Tool, TopBar, dock_header_tree,
-    has_app_command, rail_tree, readout_item, status_commands, tools, top_bar_tree,
+    has_app_command, rail_tree, tools, top_bar_tree,
 };
 use context::{ContextAction, ContextMenu, MenuView};
 use layout::{Geometry, Metrics, Wanted, contains, to_window_rect};
+use readout::readout_item;
 use state::LayoutState;
+use status::status_commands;
 use surface::{
     Env, StripEdge, SurfaceCollector, drive, from_ui, ignored, map_cursor, popover_item,
     redraw_used, view_strip, with_redraw,
@@ -61,7 +67,8 @@ use surface::{
 
 /// The app command id that opens the source picker when present in `Installed`.
 const OPEN_COMMAND: &str = "open";
-/// The shell's command that shows or hides the drawing tools' rail.
+/// The shell's command that shows or hides the drawing tools' rail, titled "Toggle tools".
+/// The id is still `toggle-toolbar`, so keymaps saved with it keep working.
 pub(crate) const TOGGLE_TOOLS_COMMAND: &str = "toggle-toolbar";
 
 /// Commands declared by `shell.default` and exposed in the keymap and command palette.

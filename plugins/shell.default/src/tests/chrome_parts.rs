@@ -22,11 +22,12 @@ use super::{
 };
 use crate::chrome::{
     ADD_COMMAND, ChartType, CommandRef, DARK_MODE_COMMAND, Fit, Message, PALETTE_COMMAND,
-    SETTINGS_COMMAND, TopBar, bar_width, change_color, chart_types, connection_color,
-    connection_label, natural_width, readout_item, status_commands, top_bar_tree, zone_label,
+    SETTINGS_COMMAND, TopBar, bar_width, chart_types, natural_width, top_bar_tree,
 };
 use crate::layout::{Geometry, Metrics, Wanted, text_width};
+use crate::readout::{change_color, readout_item};
 use crate::state::LayoutState;
+use crate::status::{connection_color, connection_label, status_commands, zone_label};
 use crate::{TOGGLE_TOOLS_COMMAND, Workstation, window_bounds};
 
 /// [`custom_lengths`] with a 15 px icon, so the icon's side differs from every other length.

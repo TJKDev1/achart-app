@@ -11,20 +11,17 @@ use std::borrow::Cow;
 
 use achart_sdk::core::WindowId;
 use achart_sdk::draw::text::Measure;
-use achart_sdk::draw::theme::{ColorToken, FontToken, LengthToken, WeightToken};
+use achart_sdk::draw::theme::{ColorToken, FontToken, LengthToken};
 use achart_sdk::draw::{Command, Dash, Font, Length, Paint, Point, Rect, Stroke, Weight};
 use achart_sdk::host::command::Availability;
-use achart_sdk::host::source::ConnectionState;
-use achart_sdk::shell::{
-    Installed, InstalledCommand, Item, WindowChart, WindowPanel, WindowView, ZoneLabel,
-};
-use achart_sdk::view::{ChangeDirection, LinkGroup, ReadoutChange};
+use achart_sdk::shell::{Installed, InstalledCommand, WindowChart, WindowPanel, WindowView};
+use achart_sdk::view::LinkGroup;
 use achart_ui::{
     Axis, Button, ButtonIcon, ButtonKind, Gap, Icon, Key, Menu, MenuItem, MenuTrigger, Stack,
     TextStyle, Widget,
 };
 
-use crate::layout::{Metrics, READOUT_WEIGHT, Strip, text_width, ui_run};
+use crate::layout::{Metrics, Strip, text_width};
 use crate::state::LayoutState;
 
 /// Surface ladder steps (DESIGN-SYSTEM §3): chart canvas, chrome strips, floating overlays.
@@ -34,10 +31,6 @@ pub(crate) const OVERLAY_STEP: u8 = 2;
 
 /// Fraction of a line's height placed above the text baseline.
 pub(crate) const BASELINE_RATIO: f32 = 0.8;
-
-/// Minimum chart area in `space.large` multiples before the corner price readout hides.
-const MIN_READOUT_WIDTH_GAPS: f32 = 4.0;
-const MIN_READOUT_HEIGHT_GAPS: f32 = 3.0;
 
 /// Tab index 0 in the chart segmented control shows the full split layout (`All`); index `i + 1`
 /// isolates `view.charts[i]`.
@@ -256,7 +249,7 @@ pub(crate) struct Fit<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Compact {
     Full,
-    NoIndicators,
+    NoSourceOrIndicators,
     NoChartType,
     TimeframeMenu,
     NoLink,
@@ -268,7 +261,7 @@ impl Compact {
     /// Every step, roomiest first.
     pub(crate) const ALL: [Self; 7] = [
         Self::Full,
-        Self::NoIndicators,
+        Self::NoSourceOrIndicators,
         Self::NoChartType,
         Self::TimeframeMenu,
         Self::NoLink,
@@ -340,7 +333,7 @@ pub(crate) fn chart_controls(
 ) -> Vec<Widget<'static, Message>> {
     let active = state.active_chart(view);
     let mut chart = vec![symbol_button(active)];
-    if compact < Compact::NoIndicators
+    if compact < Compact::NoSourceOrIndicators
         && let Some(source) = active.and_then(source_name)
     {
         chart.push(Widget::styled(source.to_owned(), TextStyle::Muted));
@@ -364,7 +357,7 @@ pub(crate) fn chart_controls(
     if compact < Compact::NoChartType && types.len() > 1 {
         controls.push(chart_type_control(&types));
     }
-    if compact < Compact::NoIndicators && has_app_command(bar.installed, ADD_COMMAND) {
+    if compact < Compact::NoSourceOrIndicators && has_app_command(bar.installed, ADD_COMMAND) {
         controls.push(Widget::Button(Button {
             key: KEY_INDICATORS,
             label: Cow::Borrowed("Indicators"),
@@ -619,43 +612,6 @@ pub(crate) fn draw_strip(
     commands
 }
 
-/// The corner readout over a chart: its drawing, and where the chart's legend starts so the
-/// readout doesn't cover it.
-pub(crate) struct Readout {
-    /// The drawing of the symbol, timeframe and price.
-    pub(crate) item: Item,
-    /// Below the readout and in line with it, from the top-left of the charts' area.
-    pub(crate) legend: Point,
-}
-
-/// The price `chart`'s readout shows, or `None` with no value.
-fn readout_value(chart: &WindowChart) -> Option<&str> {
-    chart
-        .readout
-        .as_ref()
-        .map(|readout| readout.value.as_str())
-        .filter(|text| !text.is_empty())
-}
-
-/// The change beside the price: the amount and, when there is one, the percent, as
-/// `+1,822.2 +1.92%`.
-fn change_text(change: &ReadoutChange) -> String {
-    match &change.percent {
-        Some(percent) => format!("{} {percent}", change.amount),
-        None => change.amount.clone(),
-    }
-}
-
-/// The colour a change is written in: `color.up-text` for a rise, `color.down-text` for a fall
-/// and `color.text-muted` when the value stayed.
-pub(crate) const fn change_color(direction: ChangeDirection) -> ColorToken {
-    match direction {
-        ChangeDirection::Up => ColorToken::UpText,
-        ChangeDirection::Down => ColorToken::DownText,
-        ChangeDirection::Flat => ColorToken::TextMuted,
-    }
-}
-
 /// The name of the source `chart` shows, or `None` without one.
 pub(crate) fn source_name(chart: &WindowChart) -> Option<&str> {
     chart
@@ -663,249 +619,6 @@ pub(crate) fn source_name(chart: &WindowChart) -> Option<&str> {
         .as_ref()
         .map(|source| source.name.as_str())
         .filter(|name| !name.is_empty())
-}
-
-/// What the readout writes muted after the symbol: the source's name and the timeframe, as
-/// `Kraken · 1h`, or whichever of them there is.
-fn readout_detail(chart: &WindowChart) -> Option<String> {
-    let timeframe = (!chart.timeframe.is_empty()).then(|| timeframe_label(&chart.timeframe));
-    match (source_name(chart), timeframe) {
-        (Some(source), Some(timeframe)) => Some(format!("{source} · {timeframe}")),
-        (Some(source), None) => Some(source.to_owned()),
-        (None, Some(timeframe)) => Some(timeframe.into_owned()),
-        (None, None) => None,
-    }
-}
-
-/// How a connection state reads in the status bar (DESIGN-SYSTEM §4).
-pub(crate) const fn connection_label(state: ConnectionState) -> &'static str {
-    match state {
-        ConnectionState::Connected => "Connected",
-        ConnectionState::Connecting => "Connecting",
-        ConnectionState::Reconnecting => "Reconnecting",
-        ConnectionState::Offline => "Offline",
-        ConnectionState::Error => "Failed",
-    }
-}
-
-/// The colour a connection state is written in: muted while it is or will be connected, and
-/// `color.warning` while it isn't trying or can't.
-pub(crate) const fn connection_color(state: ConnectionState) -> ColorToken {
-    match state {
-        ConnectionState::Connected
-        | ConnectionState::Connecting
-        | ConnectionState::Reconnecting => ColorToken::TextMuted,
-        ConnectionState::Offline | ConnectionState::Error => ColorToken::Warning,
-    }
-}
-
-/// Draws the status bar in `rect` (DESIGN-SYSTEM §2): on `color.surface-1` under a divider,
-/// the source of `chart` and how its connection stands at the left and the time zone at the
-/// right, in `size.text-sm`.
-pub(crate) fn status_commands(
-    rect: Rect,
-    chart: Option<&WindowChart>,
-    zone: &ZoneLabel,
-    metrics: &Metrics,
-    measure: &dyn Measure,
-) -> Vec<Command> {
-    let y = rect.y + metrics.border / 2.0;
-    let mut texts = Vec::new();
-    let baseline = rect.y + metrics.border + metrics.space_sm + metrics.line_sm * BASELINE_RATIO;
-    let mut x = rect.x + metrics.space_md;
-    let source = chart.and_then(|chart| chart.source.as_ref());
-    if let Some(name) = chart.and_then(source_name) {
-        texts.push(small_text(
-            name,
-            Point::new(x, baseline),
-            ColorToken::TextMuted,
-        ));
-        x += text_width(name, metrics.text_sm, measure) + metrics.space_md;
-    }
-    if let Some(state) = source.and_then(|source| source.connection) {
-        texts.push(small_text(
-            connection_label(state),
-            Point::new(x, baseline),
-            connection_color(state),
-        ));
-    }
-    let zone_text = zone_label(zone);
-    let zone_w = text_width(&zone_text, metrics.text_sm, measure);
-    texts.push(small_text(
-        &zone_text,
-        Point::new(rect.x + rect.width - metrics.space_md - zone_w, baseline),
-        ColorToken::TextMuted,
-    ));
-    vec![
-        Command::FillRects {
-            color: ColorToken::Surface1.into(),
-            rects: vec![rect],
-        },
-        Command::Segments {
-            stroke: divider_stroke(),
-            segments: vec![[Point::new(rect.x, y), Point::new(rect.x + rect.width, y)]],
-        },
-        Command::Clip {
-            offset: Point::new(0.0, 0.0),
-            rect,
-            commands: texts,
-        },
-    ]
-}
-
-/// How the status bar names the time zone: its name, and its offset after it when the name
-/// doesn't already say it, as `Europe/Berlin UTC+02:00` or `UTC`.
-pub(crate) fn zone_label(zone: &ZoneLabel) -> String {
-    if zone.offset.is_empty() || zone.offset == zone.name {
-        zone.name.clone()
-    } else if zone.name.is_empty() {
-        zone.offset.clone()
-    } else {
-        format!("{} {}", zone.name, zone.offset)
-    }
-}
-
-/// Text in `size.text-sm` and `weight.text`.
-fn small_text(content: &str, origin: Point, color: ColorToken) -> Command {
-    text_command(
-        content,
-        origin,
-        Length::Token(LengthToken::TextSm),
-        color,
-        Weight::Token(WeightToken::Text),
-    )
-}
-
-/// Draws the large top-left symbol and price readout over a single shown chart (DESIGN-SYSTEM §2).
-///
-/// The drawing carries no pointer regions so drags, hovers and clicks pass straight through
-/// to the chart underneath. The chart's legend goes below the readout (#69). Uses `plugin/shell.default/readout-size` (32 px default) and weight
-/// 300; `Font::Token(FontToken::Ui)` is used until `achart-draw` exposes plugin font tokens.
-pub(crate) fn readout_item(
-    chart: &WindowChart,
-    area: Rect,
-    metrics: &Metrics,
-    measure: &dyn Measure,
-) -> Option<Readout> {
-    let has_symbol = !chart.symbol.is_empty();
-    let price = readout_value(chart);
-    if !has_symbol && price.is_none() {
-        return None;
-    }
-    if area.width < MIN_READOUT_WIDTH_GAPS * metrics.space_lg
-        || area.height < MIN_READOUT_HEIGHT_GAPS * metrics.space_lg
-    {
-        return None;
-    }
-    let left = area.x + metrics.space_lg;
-    let mut y = area.y + metrics.space_md;
-    let mut commands = Vec::new();
-    if has_symbol {
-        let baseline = y + metrics.line_lg * BASELINE_RATIO;
-        commands.extend(header_commands(
-            chart,
-            Point::new(left, baseline),
-            metrics,
-            measure,
-        ));
-        y += metrics.line_lg;
-    }
-    if let Some(price) = price {
-        if has_symbol {
-            y += metrics.space_sm;
-        }
-        let baseline = y + metrics.line_readout * BASELINE_RATIO;
-        commands.push(text_command(
-            price,
-            Point::new(left, baseline),
-            Length::Pixels(metrics.readout_size),
-            ColorToken::Text,
-            Weight::Number(READOUT_WEIGHT),
-        ));
-        commands.extend(change_command(
-            chart,
-            price,
-            Point::new(left, baseline),
-            metrics,
-            measure,
-        ));
-        y += metrics.line_readout;
-    }
-    Some(Readout {
-        item: Item::Drawing {
-            step: READOUT_STEP,
-            commands: vec![Command::Clip {
-                offset: Point::new(0.0, 0.0),
-                rect: area,
-                commands,
-            }],
-            regions: Vec::new(),
-        },
-        legend: Point::new(left - area.x, y + metrics.space_sm - area.y),
-    })
-}
-
-/// The readout's first line from `at`: the symbol in `size.text-lg` and `weight.strong`, and
-/// the source and timeframe muted after it on the same baseline.
-fn header_commands(
-    chart: &WindowChart,
-    at: Point,
-    metrics: &Metrics,
-    measure: &dyn Measure,
-) -> Vec<Command> {
-    let mut commands = vec![text_command(
-        &chart.symbol,
-        at,
-        Length::Token(LengthToken::TextLg),
-        ColorToken::Text,
-        Weight::Token(WeightToken::Strong),
-    )];
-    if let Some(detail) = readout_detail(chart) {
-        let symbol_w = strong_width(&chart.symbol, metrics.text_lg, measure);
-        commands.push(text_command(
-            &detail,
-            Point::new(at.x + symbol_w + metrics.space_md, at.y),
-            Length::Token(LengthToken::TextSm),
-            ColorToken::TextMuted,
-            Weight::Token(WeightToken::Text),
-        ));
-    }
-    commands
-}
-
-/// The change `chart`'s readout gives, in `size.text-md` coloured by its direction, after
-/// `price` written from `at` and `space.medium`, on the price's baseline.
-fn change_command(
-    chart: &WindowChart,
-    price: &str,
-    at: Point,
-    metrics: &Metrics,
-    measure: &dyn Measure,
-) -> Option<Command> {
-    let change = chart.readout.as_ref()?.change.as_ref()?;
-    let price_w = measure
-        .measure(&ui_run(
-            price,
-            metrics.readout_size,
-            Weight::Number(READOUT_WEIGHT),
-        ))
-        .advance
-        .max(0.0);
-    Some(text_command(
-        &change_text(change),
-        Point::new(at.x + price_w + metrics.space_md, at.y),
-        Length::Token(LengthToken::TextMd),
-        change_color(change.direction),
-        Weight::Token(WeightToken::Text),
-    ))
-}
-
-/// The width of `text` at `size` in `weight.strong`.
-fn strong_width(text: &str, size: f32, measure: &dyn Measure) -> f32 {
-    measure
-        .measure(&ui_run(text, size, Weight::Token(WeightToken::Strong)))
-        .advance
-        .max(0.0)
 }
 
 /// Divider stroke used between chrome surfaces and the chart area.

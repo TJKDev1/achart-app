@@ -23,11 +23,12 @@ use super::{
 };
 use crate::Workstation;
 use crate::chrome::{
-    ADD_COMMAND, CommandRef, Compact, Fit, Message, PALETTE_COMMAND, Readout, SETTINGS_COMMAND,
-    Tool, TopBar, app_controls, bar_width, chart_controls, natural_width, rail_tree, readout_item,
-    timeframe_label, tools, top_bar_tree,
+    ADD_COMMAND, CommandRef, Compact, Fit, Message, PALETTE_COMMAND, SETTINGS_COMMAND, Tool,
+    TopBar, app_controls, bar_width, chart_controls, natural_width, rail_tree, timeframe_label,
+    tools, top_bar_tree,
 };
 use crate::layout::{Metrics, text_width};
+use crate::readout::{Readout, readout_item};
 use crate::state::LayoutState;
 
 /// Base lengths' metrics, for fitting top bars in tests.
@@ -812,7 +813,7 @@ fn a_narrow_top_bar_drops_chart_controls_in_order() {
     assert!(full.contains(&"Indicators".to_owned()), "{full:?}");
     assert!(full.contains(&"text Kraken".to_owned()), "{full:?}");
     let steps = [
-        (Compact::NoIndicators, "Indicators"),
+        (Compact::NoSourceOrIndicators, "Indicators"),
         (Compact::NoChartType, "seg Candles Line@0"),
         (Compact::TimeframeMenu, "seg 15m 1h 4h 1D@1"),
         (Compact::NoLink, "menu Link A"),

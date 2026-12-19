@@ -24,14 +24,14 @@ use super::{
     send, setup_context_shell, single_chart_view, two_chart_view,
 };
 use crate::chrome::{
-    Message, Readout, Tab, dock_header_tree, draw_strip, link_label, panel_title, rail_tree,
-    readout_item,
+    Message, Tab, dock_header_tree, draw_strip, link_label, panel_title, rail_tree,
 };
 use crate::context::{self, ContextMenu, MenuView};
 use crate::layout::{
     DockGeometry, Geometry, Metrics, Strip, Wanted, contains, local_point, text_width,
     to_window_rect,
 };
+use crate::readout::{Readout, readout_item};
 use crate::state::{LayoutState, StateError};
 use crate::surface::{Env, StripEdge, SurfaceCollector};
 use crate::{Workstation, build};
