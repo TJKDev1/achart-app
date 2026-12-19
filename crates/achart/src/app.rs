@@ -9,9 +9,10 @@ use achart_chart::ChartView;
 use achart_core::{ChartId, Timestamp, Walked};
 use achart_desktop::{
     Appearance, ChartWindow, CommandRun, Cursor, DesktopError, Host, Keymap, LogicalSize,
-    ModeSetting, MultiWindowApp, Owner, PreferencesUndoError, Regranted, ReservedAction,
-    SavedWindow, Scope, ShellChoice, ShellEffect, Subject, TextArea, ThemeFiles, ThemeOptions,
-    ThemeProblem, ThemeStack, WindowFrame, WindowKey, Windows, WorkspaceError, chord_from_text,
+    ModeSetting, MultiWindowApp, Owner, PluginLoaded, PreferencesUndoError, Regranted,
+    ReservedAction, SavedWindow, Scope, ShellChoice, ShellEffect, Subject, TextArea, ThemeFiles,
+    ThemeOptions, ThemeProblem, ThemeStack, WindowFrame, WindowKey, Windows, WorkspaceError,
+    chord_from_text,
 };
 use achart_draw::Command;
 use achart_draw::input::{Input, KeyEvent, TextEvent};
@@ -31,7 +32,7 @@ use crate::settings_ui::undo::PrefUndo;
 use crate::settings_ui::{SettingsEnv, SettingsUi, SubjectOpen};
 use crate::shell;
 use crate::toast::{Pointed, Toasts, Walk, toast_height};
-use crate::trust::Trust;
+use crate::trust::{Began, Trust};
 use crate::workspace;
 
 /// The title of every AChart window.
@@ -672,9 +673,13 @@ impl AChart {
         size: LogicalSize<u32>,
     ) -> bool {
         let redraw = self.trust.input(host, input, &self.theme, size);
-        if self.trust.take_loaded() {
-            // The plugin may bring commands of its own.
-            self.rebuild_keymap(host);
+        match self.trust.take_began(window) {
+            Some(Began::Loading(_)) => self.notices.show_lasting(window, "Installing"),
+            Some(Began::Busy(_)) => self.notices.show_passing(window, "Still installing"),
+            None => {}
+        }
+        if let Some(cancelled) = self.trust.take_cancelled() {
+            self.notices.take_down(cancelled);
         }
         // The host applied the new grants at once and started the catalog again (engine #364).
         if let Some((plugin, regranted)) = self.trust.take_regranted() {
@@ -694,6 +699,27 @@ impl AChart {
             }
         }
         redraw
+    }
+
+    /// Ends the install whose load `loaded` reports, if an install began it, and says whether
+    /// the windows should draw again. A plugin that loaded brings its commands into the keymap
+    /// and its catalog into the open picker. The window that showed Installing shows how it
+    /// ended, if it's still open; closing it doesn't stop the install, which is saved already.
+    pub(crate) fn install_finished(&mut self, host: &mut Host, loaded: &PluginLoaded) -> bool {
+        let Some((window, ok)) = self.trust.finished(host, loaded) else {
+            return false;
+        };
+        if ok {
+            self.rebuild_keymap(host);
+            if let Some(picker) = &mut self.picker {
+                picker.plugin_loaded(host, &loaded.plugin);
+            }
+        }
+        if let Some(window) = window.filter(|&window| self.windows.window(window).is_some()) {
+            let label = if ok { "Installed" } else { "Install failed" };
+            self.notices.show_passing(window, label);
+        }
+        true
     }
 
     /// Shows in `window` that new grants restarted `plugin`'s nodes, as `regranted` says, with
@@ -793,6 +819,14 @@ impl MultiWindowApp for AChart {
         }
         self.failures.stepping();
         Ok(())
+    }
+
+    fn plugin_loaded(
+        &mut self,
+        host: &mut Host,
+        loaded: PluginLoaded,
+    ) -> Result<bool, DesktopError> {
+        Ok(self.install_finished(host, &loaded))
     }
 
     fn windows(&self) -> Vec<(WindowKey, String)> {
@@ -1281,5 +1315,7 @@ impl Failures {
     }
 }
 
+#[cfg(test)]
+mod install_tests;
 #[cfg(test)]
 pub(crate) mod tests;

@@ -36,6 +36,9 @@ enum Until {
     Bound(SeriesId),
     /// For [`NOTICE_FOR`] from when it first showed, `None` until the next step.
     Shown(Option<Timestamp>),
+    /// Until the app shows another in its window or takes it down, as while an install
+    /// compiles.
+    Replaced,
 }
 
 /// The notice each window shows, if any.
@@ -109,6 +112,25 @@ impl Notices {
         self.changed = true;
     }
 
+    /// Shows `label` in `window`, before any series problem the window shows, until the app
+    /// shows another there or [`take_down`](Self::take_down) takes it down.
+    pub(crate) fn show_lasting(&mut self, window: WindowKey, label: &str) {
+        let label = label.to_owned();
+        self.app.insert(
+            window,
+            Shown {
+                label,
+                until: Until::Replaced,
+            },
+        );
+        self.changed = true;
+    }
+
+    /// Takes down the app's own notice in `window`, such as when what it showed was cancelled.
+    pub(crate) fn take_down(&mut self, window: WindowKey) {
+        self.changed |= self.app.remove(&window).is_some();
+    }
+
     /// Shows `label` in every window that shows no other notice, until the app quits.
     pub(crate) fn show_standing(&mut self, label: &str) {
         self.standing = Some(label.to_owned());
@@ -129,6 +151,7 @@ impl Notices {
         let mut stays = |_: &WindowKey, shown: &mut Shown| match &mut shown.until {
             Until::Bound(id) => graph.series(*id).is_some() && series.bound(*id).is_none(),
             Until::Shown(at) => now.0.saturating_sub(at.get_or_insert(now).0) < NOTICE_FOR,
+            Until::Replaced => true,
         };
         self.shown.retain(&mut stays);
         self.app.retain(stays);

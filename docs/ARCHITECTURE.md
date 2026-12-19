@@ -190,8 +190,20 @@ starting from what the user approved for an earlier version. A trust screen is d
 window with the keyboard, or the first window while another app has it, and only that window's
 input reaches it. While it's open, the other windows' input goes nowhere, so nothing around it
 can be clicked. If the user approves,
-the plugin is installed and, unless a plugin with its id already runs, loaded at once. Dropping a
-`.wasm` file on a window would do the same, but the engine doesn't pass dropped files on yet.
+the plugin is installed and, unless a plugin with its id already runs, starts loading. Its module
+compiles on a worker thread with `Host::begin_load` (engine #519), so the windows keep drawing,
+and the window the prompt was in shows the notice Installing until the engine passes the result to
+`AChart::plugin_loaded`. Then the notice says Installed, and the plugin's commands join the keymap
+and its catalog gets a tab in an open picker, or it says Install failed and the report holds the
+compile error. The plugin stays installed either way, so the manager lists it. Approving the same
+plugin again while it compiles saves the new file but doesn't load it: the window shows Still
+installing, and the new file runs from the next start, as an upgrade of a running plugin does.
+Plugins with other ids compile side by side. Closing the window doesn't stop the load, since the
+plugin is installed already and the next start would load it anyway; only the notice goes with the
+window. A review in the manager while the plugin compiles compiles it again with the new answers
+(`Host::cancel_load`, then `begin_load`), and a removal cancels the load. The bundled plugins and
+those installed before still load synchronously on start (§5). Dropping a `.wasm` file on a window
+would install it as the argument does, but the engine doesn't pass dropped files on yet.
 
 The `plugins` command, bound to Ctrl+Shift+X (⇧⌘X on macOS), opens the engine's `PluginManager`. The
 app's commands go into the engine's `Keymap` with the plugins' commands, so the user can rebind the

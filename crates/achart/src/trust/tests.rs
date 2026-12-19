@@ -4,19 +4,20 @@ use std::path::{Path, PathBuf};
 use achart_core::Settings;
 use achart_desktop::{
     CatalogRestart, Choice, Host, InstallError, LogicalSize, ManagerRequest, ManagerStage,
-    PermissionPrompt, PluginFolder, Regranted, RowState, TrustMark, YourDefaults,
+    PermissionPrompt, PluginFolder, Regranted, RowState, TrustMark, WindowKey, YourDefaults,
 };
 use achart_draw::input::{NamedKey, TextEvent};
 use achart_draw::theme::{Mode, Theme};
 use achart_draw::{Color, Command, Paint};
 use achart_host::manifest::Permission;
 
-use super::{Origin, Shown, Trust};
+use super::{Began, Origin, Shown, Trust};
 use crate::bundled;
 use crate::installed::{self, approved};
 use crate::test_support::{
-    CATALOG_ID, FEED_ID, PROVIDER_ID, catalog_wasm, empty_folder, feed_wasm, host_with_sample,
-    kraken_wasm, named_key_press, provider_wasm, sample_wasm, user_wasm,
+    CATALOG_ID, FEED_ID, PROVIDER_ID, broken_feed_wasm, catalog_wasm, empty_folder, feed_wasm,
+    finish_loads, host_with_sample, kraken_wasm, named_key_press, provider_wasm, sample_wasm,
+    user_wasm,
 };
 use crate::trust_mark;
 
@@ -47,6 +48,16 @@ fn stored(folder: &Path) -> Option<Vec<Permission>> {
     Some(approved(&plugin))
 }
 
+/// Finishes the load of the install `trust` began, as the event loop does, and says whether
+/// the plugin loaded.
+fn load(host: &mut Host, trust: &mut Trust) -> bool {
+    let loaded = finish_loads(host, 1);
+    let (_, ok) = trust
+        .finished(host, &loaded[0])
+        .expect("an install began it");
+    ok
+}
+
 fn host_name() -> Permission {
     Permission::Net(vec!["api.example.com".into()])
 }
@@ -60,7 +71,10 @@ fn approving_an_install_installs_the_plugin_and_loads_it() {
     prompt(&mut trust).approve();
     assert!(trust.settle(&mut host), "decided");
     assert!(!trust.is_open(), "the prompt closed");
-    assert!(host.manifest(FEED_ID).is_some(), "loaded at once");
+    assert!(host.is_compiling(FEED_ID), "it compiles on a worker");
+    assert!(host.manifest(FEED_ID).is_none(), "not loaded yet");
+    assert!(load(&mut host, &mut trust), "loaded once it compiled");
+    assert!(host.manifest(FEED_ID).is_some(), "loaded");
     assert_eq!(
         stored(&folder),
         Some(vec![
@@ -179,7 +193,7 @@ fn reviewing_in_the_manager_saves_the_new_answer_and_returns_to_it() {
         panic!("the manager is open");
     };
     assert_eq!(manager.rows().len(), 1, "the feed is listed");
-    trust.request(&host, ManagerRequest::Review(FEED_ID.into()));
+    trust.request(&mut host, ManagerRequest::Review(FEED_ID.into()));
     assert!(
         matches!(trust.shown, Some(Shown::Review { .. })),
         "the prompt opened"
@@ -208,6 +222,7 @@ fn a_review_from_the_picker_closes_and_reports_a_change_of_grants() {
     trust.start_install(&host, &file).unwrap();
     prompt(&mut trust).approve();
     trust.settle(&mut host);
+    load(&mut host, &mut trust);
     assert_eq!(trust.take_regranted(), None, "an install isn't a review");
 
     trust.review(&host, FEED_ID).unwrap();
@@ -265,7 +280,7 @@ fn removing_in_the_manager_deletes_the_install() {
     prompt(&mut trust).approve();
     trust.settle(&mut host);
     trust.open_manager(&host).unwrap();
-    trust.request(&host, ManagerRequest::Remove(FEED_ID.into()));
+    trust.request(&mut host, ManagerRequest::Remove(FEED_ID.into()));
     assert!(
         matches!(
             installs(&folder).plugin(FEED_ID),
@@ -283,7 +298,7 @@ fn removing_in_the_manager_deletes_the_install() {
         "the app hears of it"
     );
     assert_eq!(trust.take_removed(), None, "once");
-    trust.request(&host, ManagerRequest::Close);
+    trust.request(&mut host, ManagerRequest::Close);
     assert!(!trust.is_open(), "closed");
 }
 
@@ -300,9 +315,10 @@ fn removing_a_plugin_others_need_asks_first_then_removes_it_anyway() {
         trust.start_install(&host, &file).unwrap();
         prompt(&mut trust).approve();
         trust.settle(&mut host);
+        load(&mut host, &mut trust);
     }
     trust.open_manager(&host).unwrap();
-    trust.request(&host, ManagerRequest::Remove(PROVIDER_ID.into()));
+    trust.request(&mut host, ManagerRequest::Remove(PROVIDER_ID.into()));
     let Some(Shown::Manager(manager)) = &trust.shown else {
         panic!("the manager stays open");
     };
@@ -318,7 +334,7 @@ fn removing_a_plugin_others_need_asks_first_then_removes_it_anyway() {
         installs(&folder).plugin(PROVIDER_ID).unwrap().is_some(),
         "still installed"
     );
-    trust.request(&host, ManagerRequest::RemoveAnyway(PROVIDER_ID.into()));
+    trust.request(&mut host, ManagerRequest::RemoveAnyway(PROVIDER_ID.into()));
     assert!(
         installs(&folder).plugin(PROVIDER_ID).unwrap().is_none(),
         "removed"
@@ -505,6 +521,7 @@ fn a_review_from_the_manager_applies_to_the_running_catalog_at_once() {
     prompt(&mut trust).choose(0, Choice::Refuse);
     prompt(&mut trust).approve();
     trust.settle(&mut host);
+    load(&mut host, &mut trust);
     let defaults = YourDefaults {
         version: 1,
         values: &Settings::new(),
@@ -513,7 +530,7 @@ fn a_review_from_the_manager_applies_to_the_running_catalog_at_once() {
     host.open_catalog(CATALOG_ID, defaults).unwrap();
 
     trust.open_manager(&host).unwrap();
-    trust.request(&host, ManagerRequest::Review(CATALOG_ID.into()));
+    trust.request(&mut host, ManagerRequest::Review(CATALOG_ID.into()));
     prompt(&mut trust).choose(0, Choice::Allow);
     prompt(&mut trust).approve();
     trust.settle(&mut host);
@@ -528,4 +545,108 @@ fn a_review_from_the_manager_applies_to_the_running_catalog_at_once() {
         Some((CATALOG_ID.into(), CatalogRestart::Restarted)),
         "the catalog started again with storage, not at the next start"
     );
+}
+
+/// Opens the install prompt for `file` and approves every permission.
+fn approve_install(host: &mut Host, trust: &mut Trust, file: &Path) {
+    trust.start_install(host, file).unwrap();
+    prompt(trust).approve();
+    assert!(trust.settle(host), "decided");
+}
+
+#[test]
+fn an_install_shows_in_its_window_until_it_loads() {
+    let folder = empty_folder("install-window");
+    let (mut host, mut trust, file) = setup(&folder);
+    approve_install(&mut host, &mut trust, &file);
+    let window = WindowKey(4);
+    assert_eq!(
+        trust.take_began(window),
+        Some(Began::Loading(FEED_ID.into()))
+    );
+    assert_eq!(trust.take_began(window), None, "once");
+    let loaded = finish_loads(&mut host, 1);
+    assert_eq!(
+        trust.finished(&host, &loaded[0]),
+        Some((Some(window), true)),
+        "the window that showed it, and it loaded"
+    );
+    assert_eq!(trust.finished(&host, &loaded[0]), None, "ended once");
+}
+
+#[test]
+fn a_module_that_doesnt_compile_is_installed_but_not_loaded() {
+    let folder = empty_folder("install-broken");
+    let (mut host, mut trust, file) = setup(&folder);
+    fs::write(&file, broken_feed_wasm()).unwrap();
+    approve_install(&mut host, &mut trust, &file);
+    assert!(!load(&mut host, &mut trust), "it didn't load");
+    assert!(host.manifest(FEED_ID).is_none(), "nothing runs");
+    assert!(stored(&folder).is_some(), "the install stays for review");
+}
+
+#[test]
+fn a_second_install_while_the_first_compiles_runs_from_the_next_start() {
+    let folder = empty_folder("install-twice");
+    let (mut host, mut trust, file) = setup(&folder);
+    approve_install(&mut host, &mut trust, &file);
+    assert!(matches!(
+        trust.take_began(WindowKey(1)),
+        Some(Began::Loading(_))
+    ));
+    approve_install(&mut host, &mut trust, &file);
+    assert_eq!(
+        trust.take_began(WindowKey(1)),
+        Some(Began::Busy(FEED_ID.into())),
+        "refused: the first is still compiling"
+    );
+    assert!(load(&mut host, &mut trust), "the first loads");
+    assert!(stored(&folder).is_some(), "the second is saved");
+}
+
+#[test]
+fn a_review_while_an_install_compiles_loads_it_with_the_new_answers() {
+    let folder = empty_folder("install-review");
+    let (mut host, mut trust, file) = setup(&folder);
+    approve_install(&mut host, &mut trust, &file);
+    trust.review(&host, FEED_ID).unwrap();
+    prompt(&mut trust).choose(2, Choice::Refuse);
+    prompt(&mut trust).approve();
+    trust.settle(&mut host);
+    assert_eq!(trust.take_regranted(), None, "nothing runs to regrant");
+    assert!(host.is_compiling(FEED_ID), "it compiles again");
+    assert!(load(&mut host, &mut trust), "and loads");
+    let grants = host.grants(FEED_ID).unwrap();
+    assert!(!grants.allows(&Permission::Storage), "without storage");
+    assert!(grants.allows(&host_name()), "with the rest");
+}
+
+#[test]
+fn removing_a_plugin_while_it_compiles_cancels_its_load() {
+    let folder = empty_folder("install-remove");
+    let (mut host, mut trust, file) = setup(&folder);
+    approve_install(&mut host, &mut trust, &file);
+    trust.take_began(WindowKey(3));
+    trust.open_manager(&host).unwrap();
+    trust.request(&mut host, ManagerRequest::Remove(FEED_ID.into()));
+    assert!(!host.is_compiling(FEED_ID), "cancelled");
+    assert_eq!(
+        trust.take_cancelled(),
+        Some(WindowKey(3)),
+        "the window hears of it"
+    );
+    assert_eq!(trust.take_cancelled(), None, "once");
+    assert_eq!(trust.take_removed().as_deref(), Some(FEED_ID));
+}
+
+#[test]
+fn removing_a_plugin_that_runs_cancels_nothing() {
+    let folder = empty_folder("remove-running");
+    let (mut host, mut trust, file) = setup(&folder);
+    approve_install(&mut host, &mut trust, &file);
+    trust.take_began(WindowKey(3));
+    load(&mut host, &mut trust);
+    trust.open_manager(&host).unwrap();
+    trust.request(&mut host, ManagerRequest::Remove(FEED_ID.into()));
+    assert_eq!(trust.take_cancelled(), None);
 }

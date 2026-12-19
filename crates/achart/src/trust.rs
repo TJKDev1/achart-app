@@ -5,12 +5,13 @@
 //! from [`Host::trust_mark`]; the app draws setup itself. A screen covers every window and takes
 //! their input while it's open, so nothing around it can be clicked.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use achart_desktop::{
-    Approval, BundledRow, Cursor, Decision, Host, InstallError, InstalledPlugin, LogicalSize,
-    ManagerRequest, PermissionPrompt, PluginFile, PluginFolder, PluginManager, Regranted, TextArea,
-    describe,
+    Approval, BundledRow, Cursor, Decision, DesktopError, Host, InstallError, InstalledPlugin,
+    LogicalSize, ManagerRequest, PermissionPrompt, PluginFile, PluginFolder, PluginLoaded,
+    PluginManager, Regranted, TextArea, WindowKey, describe,
 };
 use achart_draw::Command;
 use achart_draw::input::{Input, TextEvent};
@@ -30,9 +31,15 @@ pub(crate) struct Trust {
     /// The bundled plugins, whose ids an install can't take.
     bundled: Vec<Bundled>,
     pub(crate) shown: Option<Shown>,
-    /// Whether an install loaded a plugin since [`take_loaded`](Self::take_loaded) last asked,
-    /// so the app's keymap takes in the plugin's commands.
-    loaded: bool,
+    /// What the last approved install did, until [`take_began`](Self::take_began) asks.
+    began: Option<Began>,
+    /// The plugins whose install is compiling (engine #519), each with the window that shows
+    /// it, which [`finished`](Self::finished) tells once it ends. `None` until
+    /// [`take_began`](Self::take_began) says which window it is.
+    installing: BTreeMap<String, Option<WindowKey>>,
+    /// The window whose install a removal cancelled, until
+    /// [`take_cancelled`](Self::take_cancelled) asks.
+    cancelled: Option<WindowKey>,
     /// The plugin whose grants a review changed, and what applying them restarted, until
     /// [`take_regranted`](Self::take_regranted) asks.
     regranted: Option<(String, Regranted)>,
@@ -66,6 +73,15 @@ pub(crate) enum Shown {
     Manager(PluginManager),
 }
 
+/// What an approved install did with the plugin it saved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Began {
+    /// Its module compiles on a worker, and [`Trust::finished`] loads it.
+    Loading(String),
+    /// An earlier install of it is still compiling, so this one runs from the next start.
+    Busy(String),
+}
+
 /// Where a review was opened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Origin {
@@ -81,7 +97,9 @@ impl Trust {
             installs,
             bundled: table,
             shown: None,
-            loaded: false,
+            began: None,
+            installing: BTreeMap::new(),
+            cancelled: None,
             regranted: None,
             removed: None,
         }
@@ -315,9 +333,45 @@ impl Trust {
         true
     }
 
-    /// Whether an install loaded a plugin since the last call.
-    pub(crate) fn take_loaded(&mut self) -> bool {
-        std::mem::take(&mut self.loaded)
+    /// What the last approved install did since the last call. An install that began
+    /// loading shows in `window` until [`finished`](Self::finished) says how it ended.
+    pub(crate) fn take_began(&mut self, window: WindowKey) -> Option<Began> {
+        let began = self.began.take()?;
+        if let Began::Loading(id) = &began {
+            self.installing.insert(id.clone(), Some(window));
+        }
+        Some(began)
+    }
+
+    /// Ends the install whose load `loaded` reports: says how it went and returns the window
+    /// that showed it and whether the plugin loaded. `None` for a load no install began.
+    pub(crate) fn finished(
+        &mut self,
+        host: &Host,
+        loaded: &PluginLoaded,
+    ) -> Option<(Option<WindowKey>, bool)> {
+        let id = &loaded.plugin;
+        let window = self.installing.remove(id)?;
+        let ok = match &loaded.result {
+            Ok(_) => {
+                let version = host
+                    .manifest(id)
+                    .map(|manifest| manifest.version.as_str())
+                    .unwrap_or_default();
+                report(&format!("installed {id} {version}"));
+                true
+            }
+            Err(error) => {
+                report(&format!("installed {id}, but it didn't load: {error}"));
+                false
+            }
+        };
+        Some((window, ok))
+    }
+
+    /// The window whose install a removal cancelled since the last call.
+    pub(crate) fn take_cancelled(&mut self) -> Option<WindowKey> {
+        self.cancelled.take()
     }
 
     /// The plugin whose grants a review changed since the last call, and what applying them
@@ -351,10 +405,20 @@ impl Trust {
             ));
             return;
         }
-        match host.load_plugin(file.wasm(), &approval.approved) {
-            Ok(_) => {
-                self.loaded = true;
-                report(&format!("installed {} {}", manifest.id, manifest.version));
+        // The module compiles on a worker, so the windows keep drawing (engine #519).
+        match host.begin_load(file.wasm().to_vec(), approval.approved.clone()) {
+            Ok(id) => {
+                self.installing.insert(id.clone(), None);
+                self.began = Some(Began::Loading(id));
+            }
+            Err(DesktopError::Compiling(id)) => {
+                // An earlier install of it is still compiling: it loads that one, and the
+                // module saved now runs from the next start, as an upgrade of a running one.
+                report(&format!(
+                    "installed {id} {}; it runs from the next start",
+                    manifest.version
+                ));
+                self.began = Some(Began::Busy(id));
             }
             Err(error) => report(&format!(
                 "installed {}, but it didn't load: {error}",
@@ -367,7 +431,7 @@ impl Trust {
     /// applies them at once. Returns the plugin and what became of its catalog, or `None` when
     /// nothing changed. Grants compare as sets, so the order of the answers doesn't matter.
     fn save_and_apply_review(
-        &self,
+        &mut self,
         host: &mut Host,
         file: &PluginFile,
         decision: &Decision,
@@ -385,11 +449,20 @@ impl Trust {
         if before.is_some_and(|before| before.grants(manifest) == approval.grants(manifest)) {
             return None;
         }
+        if host.cancel_load(id) {
+            // Its install is still compiling with the earlier answers: compile it again with
+            // these. The module cache keeps the module, so it doesn't compile twice.
+            if let Err(error) = host.begin_load(file.wasm().to_vec(), approval.approved.clone()) {
+                report(&format!("installed {id}, but it didn't load: {error}"));
+                self.cancelled = self.installing.remove(id).flatten();
+            }
+            return None;
+        }
         Some((id.clone(), apply_grants(host, id, approval)))
     }
 
     /// Carries out what the user asked the manager for.
-    pub(crate) fn request(&mut self, host: &Host, request: ManagerRequest) {
+    pub(crate) fn request(&mut self, host: &mut Host, request: ManagerRequest) {
         match request {
             ManagerRequest::Close => self.shown = None,
             ManagerRequest::Review(id) => match self.installs.plugin(&id) {
@@ -413,9 +486,15 @@ impl Trust {
         }
     }
 
-    fn removed(&mut self, host: &Host, id: &str) {
-        // The host can't unload a plugin, so it runs until the app quits.
-        report(&format!("removed {id}; it stops at the next start"));
+    fn removed(&mut self, host: &mut Host, id: &str) {
+        // An install still compiling stops here, since its files are gone. The host can't
+        // unload a plugin that runs, so it runs until the app quits.
+        if host.cancel_load(id) {
+            self.cancelled = self.installing.remove(id).flatten();
+            report(&format!("removed {id} before it loaded"));
+        } else {
+            report(&format!("removed {id}; it stops at the next start"));
+        }
         self.removed = Some(id.to_owned());
         self.reopen_manager(host);
     }

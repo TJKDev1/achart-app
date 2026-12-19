@@ -23,7 +23,7 @@ use crate::test_support::{
     CATALOG_ID, FEED_ID, NET_CATALOG_ID, bars, catalog_wasm, feed_wasm, hand_empty_preferences,
     net_catalog_wasm,
 };
-use crate::test_support::{empty_folder, host_with_sample};
+use crate::test_support::{empty_folder, finish_loads, host_with_sample};
 use crate::toast::{Walk, toast_height};
 use crate::trust::Shown;
 use crate::{bundled, charts, workspace};
@@ -1161,7 +1161,12 @@ fn app_with_installed_catalog(folder: &Path) -> (AChart, Host) {
     assert!(prompt.choose(0, achart_desktop::Choice::Refuse));
     prompt.approve();
     app.trust.settle(&mut host);
-    app.rebuild_keymap(&mut host);
+    for loaded in finish_loads(&mut host, 1) {
+        assert!(
+            app.install_finished(&mut host, &loaded),
+            "an install's load"
+        );
+    }
     (app, host)
 }
 
@@ -1521,7 +1526,7 @@ fn removing_a_plugin_in_the_manager_unpins_it() {
         .unwrap();
     app.trust.open_manager(&host).unwrap();
     app.trust
-        .request(&host, ManagerRequest::Remove(NET_CATALOG_ID.into()));
+        .request(&mut host, ManagerRequest::Remove(NET_CATALOG_ID.into()));
     let window = app.windows.keys()[0];
     let moved = Input::Pointer(PointerEvent {
         action: PointerAction::Moved,
