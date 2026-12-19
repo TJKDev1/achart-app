@@ -33,9 +33,9 @@ A pair Kraken doesn't list fails the node with Kraken's message until the settin
 does a host that refuses the plugin's network access.
 
 The node tells the app how its connection stands whenever that changes, for the status bar:
-connecting until Kraken takes the first subscription, connected while one holds, reconnecting
-after the feed drops, and in error once the node fails. The report is a call to the app, not
-to Kraken, so it adds no network traffic.
+connecting until its first connection succeeds or ends, connected while a subscription holds,
+reconnecting while it waits to try again, and failed once the node stops. The report is a call
+to the app, not to Kraken, so it adds no network traffic.
 
 ## History
 

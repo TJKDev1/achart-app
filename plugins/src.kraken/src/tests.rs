@@ -1043,3 +1043,26 @@ fn an_unknown_pair_reports_an_error() {
     let _failed = run.step_at(0, false).unwrap_err();
     assert_eq!(run.link.connection(), Some(ConnectionState::Error));
 }
+
+#[test]
+fn a_first_connection_that_fails_reports_reconnecting_while_it_waits() {
+    let host = TestHost::default();
+    host.net.borrow_mut().respond(HISTORY_URL, ok(OHLC));
+    let mut run = Run::new(host, &defaults());
+    run.settle(0);
+    assert_eq!(run.link.connection(), Some(ConnectionState::Connecting));
+    let sent = run.requests().len();
+    run.break_feed();
+    run.settle(0);
+    assert_eq!(
+        run.link.connection(),
+        Some(ConnectionState::Reconnecting),
+        "the first try ended, so it waits to try again"
+    );
+    assert_eq!(run.requests().len(), sent, "reporting sends nothing");
+    assert_eq!(
+        run.socket_count(),
+        1,
+        "no new connection within the backoff"
+    );
+}

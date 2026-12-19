@@ -69,8 +69,9 @@ pub(crate) struct KrakenSource {
     fatal: Option<String>,
     /// Whether the current socket's subscription was taken and still holds.
     subscribed: bool,
-    /// Whether a subscription was ever taken, so a feed that drops is reconnecting.
-    was_subscribed: bool,
+    /// Whether a connection was ever tried and ended, or refused, so the node is reconnecting
+    /// while it waits out the backoff, rather than connecting for the first time.
+    tried: bool,
     /// The connection state the node last told the host, so it reports only a change.
     reported: Option<ConnectionState>,
 }
@@ -118,19 +119,19 @@ impl KrakenSource {
             feed_newest: None,
             fatal: None,
             subscribed: false,
-            was_subscribed: false,
+            tried: false,
             reported: None,
         }
     }
 
     /// How the node's connection to Kraken stands: in error once it can't run, connected while
-    /// a subscription holds, and connecting until the first one, or reconnecting after it.
+    /// a subscription holds, connecting until its first try ends, and reconnecting after.
     pub(crate) const fn connection_state(&self) -> ConnectionState {
         if self.fatal.is_some() {
             ConnectionState::Error
         } else if self.subscribed {
             ConnectionState::Connected
-        } else if self.was_subscribed {
+        } else if self.tried {
             ConnectionState::Reconnecting
         } else {
             ConnectionState::Connecting
@@ -278,7 +279,6 @@ impl KrakenSource {
         self.take_feed(&from.bars);
         if from.subscribed {
             self.subscribed = true;
-            self.was_subscribed = true;
             self.subscribed_at = Some(now);
             // Bars that stop before the interval open now may have missed trades since, as
             // after a reconnect, or when the history came long before the subscription.
@@ -297,6 +297,7 @@ impl KrakenSource {
             // Dropping the connection closes it.
             self.socket = None;
             self.subscribed = false;
+            self.tried = true;
             self.subscribed_at = None;
             self.feed_newest = None;
             self.resume_from = self.resume_from.or_else(|| self.bars.last_time());
@@ -347,6 +348,7 @@ impl KrakenSource {
             Err(error) => match Self::host_refusal(&error, kraken::WS_HOST) {
                 Refusal::Permanent(message) => self.fatal = Some(message),
                 refusal @ (Refusal::Transient(_) | Refusal::Throttled(_)) => {
+                    self.tried = true;
                     self.socket_backoff.failed(now, rng, least_wait(&refusal));
                 }
             },
