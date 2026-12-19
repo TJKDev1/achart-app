@@ -401,7 +401,9 @@ impl AChart {
             ShellEffect::RunCommand {
                 window, command, ..
             } => self.run_command(host, window, &command),
-            ShellEffect::PluginManager => self
+            // The app has no restore flow yet, so Restore on a chart missing a plugin opens the
+            // plugin manager, where the user can install it again.
+            ShellEffect::PluginManager | ShellEffect::RestorePlugin { .. } => self
                 .trust_window()
                 .is_some_and(|window| self.run_command(host, window, PLUGINS)),
             ShellEffect::OpenPalette {

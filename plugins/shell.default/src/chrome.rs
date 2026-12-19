@@ -16,7 +16,8 @@ use achart_sdk::draw::{Command, Dash, Font, Length, Paint, Point, Rect, Stroke, 
 use achart_sdk::shell::{Installed, InstalledCommand, Item, WindowChart, WindowPanel, WindowView};
 use achart_sdk::view::LinkGroup;
 use achart_ui::{
-    Axis, Button, ButtonKind, Gap, Key, Menu, MenuItem, MenuTrigger, Stack, TextStyle, Widget,
+    Axis, Button, ButtonIcon, ButtonKind, Gap, Key, Menu, MenuItem, MenuTrigger, Stack, TextStyle,
+    Widget,
 };
 
 use crate::layout::{Metrics, READOUT_WEIGHT, Strip, text_width, ui_run};
@@ -335,6 +336,7 @@ pub(crate) fn natural_width(widget: &Widget<'_, Message>, fit: Fit<'_>) -> f32 {
             children + gap * float(stack.children.len().saturating_sub(1))
         }
         Widget::Text(_)
+        | Widget::Icon(_)
         | Widget::Checkbox(_)
         | Widget::TextField(_)
         | Widget::NumberField(_)
@@ -452,6 +454,16 @@ pub(crate) struct Readout {
     pub(crate) legend: Point,
 }
 
+/// The price `chart`'s readout shows: its value alone, without the change the View gives
+/// beside it, or `None` with no value.
+fn readout_value(chart: &WindowChart) -> Option<&str> {
+    chart
+        .readout
+        .as_ref()
+        .map(|readout| readout.value.as_str())
+        .filter(|text| !text.is_empty())
+}
+
 /// Draws the large top-left symbol and price readout over a single shown chart (DESIGN-SYSTEM §2).
 ///
 /// The drawing carries no pointer regions so drags, hovers and clicks pass straight through
@@ -464,7 +476,7 @@ pub(crate) fn readout_item(
     measure: &dyn Measure,
 ) -> Option<Readout> {
     let has_symbol = !chart.symbol.is_empty();
-    let price = chart.readout.as_deref().filter(|text| !text.is_empty());
+    let price = readout_value(chart);
     if !has_symbol && price.is_none() {
         return None;
     }
@@ -758,6 +770,7 @@ fn quiet_button(
     on_press: Option<Message>,
 ) -> Widget<'static, Message> {
     Widget::Button(Button {
+        icon: ButtonIcon::None,
         key,
         label: label.into(),
         kind: ButtonKind::Quiet,

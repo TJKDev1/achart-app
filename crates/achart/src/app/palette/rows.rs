@@ -77,9 +77,13 @@ pub(super) fn workspace_rows<'a>(
     recent: impl IntoIterator<Item = &'a Path>,
 ) -> Vec<Workspace> {
     let row = |folder: &Path, name: String| {
+        // The palette lists only workspaces other than the open one. It counts no charts
+        // yet, so each row says "0 charts" until the palette work fills that in.
         Some(Workspace {
             folder: folder.to_str()?.to_owned(),
             name,
+            current: false,
+            charts: 0,
         })
     };
     let mut rows: Vec<Workspace> = workspaces::named(named_in)
@@ -293,6 +297,9 @@ impl AChart {
             | PaletteAction::OpenSymbol { .. }
             | PaletteAction::AddPlugin { .. }
             | PaletteAction::OpenAddForm { .. }
+            | PaletteAction::SetSeriesSetting { .. }
+            | PaletteAction::SetDefaultSetting { .. }
+            | PaletteAction::SearchAllSources
             | PaletteAction::SearchProviderOnce { .. }
             | PaletteAction::RetryProvider { .. }
             | PaletteAction::SubmitAsk { .. }
@@ -342,6 +349,9 @@ impl AChart {
             | PaletteAction::AddPlugin { .. }
             | PaletteAction::OpenAddForm { .. }
             | PaletteAction::OpenWorkspace { .. }
+            | PaletteAction::SetSeriesSetting { .. }
+            | PaletteAction::SetDefaultSetting { .. }
+            | PaletteAction::SearchAllSources
             | PaletteAction::SearchProviderOnce { .. }
             | PaletteAction::RetryProvider { .. }
             | PaletteAction::SubmitAsk { .. }
@@ -371,6 +381,8 @@ impl AChart {
                 };
                 self.open_settings_node(host, open)
             }
+            // The app adds no series or defaults settings to the palette, so no row opens one.
+            SettingTarget::Series { .. } | SettingTarget::Defaults { .. } => false,
         }
     }
 

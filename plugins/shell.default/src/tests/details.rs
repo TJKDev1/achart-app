@@ -11,6 +11,7 @@ use achart_sdk::draw::input::{
 };
 use achart_sdk::draw::theme::{ColorToken, LengthToken, Lengths};
 use achart_sdk::draw::{Command, Point, Rect};
+use achart_sdk::host::command::Availability;
 use achart_sdk::panel::{Cursor, Event};
 use achart_sdk::shell::{
     Installed, InstalledCommand, Item, KeyboardTarget, ShellInput, WindowPanel,
@@ -44,6 +45,7 @@ pub(super) fn custom_lengths() -> Lengths {
     lengths.set_length(LengthToken::MediumSpace, 8.0);
     lengths.set_length(LengthToken::LargeSpace, 16.0);
     lengths.set_length(LengthToken::ThinLineWidth, 2.0);
+    lengths.set_length(LengthToken::ControlHeight, 26.0);
     lengths
 }
 
@@ -143,10 +145,9 @@ fn metrics_derive_exact_dimensions_from_theme_tokens() {
     assert!(near(metrics.line_lg, 14.0));
     assert!(near(metrics.text_lg, 14.0));
     assert!(near(metrics.line_readout, 32.0));
-    // One 21 px control, `space.medium` above and below it and the 2 px divider: the final
-    // design's 40 px bar on these tokens' scale.
-    assert!(near(metrics.top_bar_h, 21.0 + 16.0 + 2.0));
-    assert!(near(metrics.dock_header_h, 21.0 + 8.0 + 2.0));
+    // One `size.control` control, `space.medium` above and below it and the 2 px divider.
+    assert!(near(metrics.top_bar_h, 26.0 + 16.0 + 2.0));
+    assert!(near(metrics.dock_header_h, 26.0 + 8.0 + 2.0));
     assert!(near(metrics.rail_w, widest + 16.0 + 8.0 + 2.0));
     assert!(near(metrics.dock_w, 234.0));
     assert!(near(metrics.min_chart_w, 208.0));
@@ -472,6 +473,8 @@ pub(super) fn installed_command(
     on: Option<bool>,
 ) -> InstalledCommand {
     InstalledCommand {
+        chord_labels: Vec::new(),
+        availability: Availability::Enabled,
         plugin: plugin.map(Into::into),
         id: id.into(),
         title: id.into(),
@@ -494,6 +497,7 @@ fn context_menu_marks_a_toggle_that_is_on() {
             command("Off", Some(false)),
             command("Plain", None),
         ],
+        ..Installed::default()
     };
     let rows = context::entries(&installed, &single_chart_view(None), ChartId(1));
     let labels: Vec<&str> = rows.iter().take(3).map(|row| row.label.as_str()).collect();
@@ -784,6 +788,7 @@ fn open_guard_chart_removal_zero_size_and_build_persistence_edges() {
                 installed_command(Some("other"), "open", None),
                 installed_command(None, "other", None),
             ],
+            ..Installed::default()
         })
         .unwrap();
     shell
