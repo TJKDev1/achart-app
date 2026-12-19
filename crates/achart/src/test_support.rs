@@ -11,7 +11,9 @@ use std::time::{Duration, SystemTime};
 
 use achart_chart::ChartView;
 use achart_core::{Settings, Timestamp, Walked};
-use achart_desktop::{FileStorage, Host, PLUGINS_FOLDER, Preferences, Windows, YourDefaults};
+use achart_desktop::{
+    FileStorage, Host, PLUGINS_FOLDER, PluginLoaded, Preferences, Windows, YourDefaults,
+};
 use achart_host::SettingsCodec;
 use achart_host::manifest::{self, Permission, Role, StaticManifest, StaticPermission};
 use achart_host::read_settings_schema;
@@ -22,6 +24,31 @@ use crate::workspace::stores_before_open;
 /// How old a test's folder must be before a later run deletes it. A test run, mutation runs
 /// included, finishes well within it, so no running test loses its folder.
 const LEFT_OVER_AFTER: Duration = Duration::from_hours(1);
+
+/// How long [`finish_loads`] waits for a worker. The test plugins compile in well under a
+/// second or come from the module cache, and it stays below CI's 20 s mutant timeout.
+const COMPILE_WAIT: Duration = Duration::from_secs(10);
+
+/// Finishes `host`'s loads as the event loop does once their workers wake it, waiting until at
+/// least `loads` have ended, and returns them in the order they ended.
+///
+/// # Panics
+///
+/// If they don't end within [`COMPILE_WAIT`].
+#[expect(
+    clippy::disallowed_methods,
+    reason = "waiting on a worker thread is wall-clock time"
+)]
+pub(crate) fn finish_loads(host: &mut Host, loads: usize) -> Vec<PluginLoaded> {
+    let started = std::time::Instant::now();
+    let mut finished = Vec::new();
+    while finished.len() < loads {
+        assert!(started.elapsed() < COMPILE_WAIT, "the loads finished");
+        std::thread::sleep(Duration::from_millis(5));
+        finished.extend(host.finish_loads());
+    }
+    finished
+}
 
 /// A new empty folder for a test, under the system's temporary folder. The name holds the
 /// process id and a counter, so tests running side by side, in this process or another, never
@@ -254,6 +281,44 @@ pub(crate) fn feed_wasm() -> Vec<u8> {
     with_sections(
         &sample_wasm(),
         &[(manifest::SECTION, FEED.encode::<LEN>().unwrap().to_vec())],
+    )
+}
+
+/// The feed with a second type section at its end: its sections read, so the prompt opens and
+/// the install saves it, but its module doesn't compile.
+pub(crate) fn broken_feed_wasm() -> Vec<u8> {
+    let mut wasm = feed_wasm();
+    // Section 1 (types), 1 byte long, holding 0 types.
+    wasm.extend_from_slice(&[1, 1, 0]);
+    wasm
+}
+
+/// The feed with the command `mark`, bound to the primary modifier and K.
+pub(crate) fn commanded_feed_wasm() -> Vec<u8> {
+    // `[[["mark", "Mark"]], [[[primary, [character, "k"]], "mark"]], []]` in MessagePack.
+    let mut commands = vec![0x93, 0x91, 0x92, 0xa4];
+    commands.extend_from_slice(b"mark");
+    commands.push(0xa4);
+    commands.extend_from_slice(b"Mark");
+    commands.extend_from_slice(&[0x91, 0x92, 0x92, 0x10, 0x92, 0x01, 0xa1, b'k', 0xa4]);
+    commands.extend_from_slice(b"mark");
+    commands.push(0x90);
+    with_sections(&feed_wasm(), &[("achart.commands", commands)])
+}
+
+/// The feed as a drawing tool, which isn't a graph node, so the host won't begin loading it.
+pub(crate) fn tool_feed_wasm() -> Vec<u8> {
+    const TOOL: StaticManifest = StaticManifest {
+        id: FEED_ID,
+        name: None,
+        version: "1.0.0",
+        roles: &[Role::Tool],
+        permissions: &[],
+    };
+    const LEN: usize = TOOL.encoded_len();
+    with_sections(
+        &sample_wasm(),
+        &[(manifest::SECTION, TOOL.encode::<LEN>().unwrap().to_vec())],
     )
 }
 

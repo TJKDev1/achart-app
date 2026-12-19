@@ -573,6 +573,22 @@ impl Picker {
         self.changed = true;
     }
 
+    /// Adds a tab for `plugin`, which an install just loaded, if it provides a catalog and has
+    /// no tab yet. The tab's catalog starts if it's the one the user is on, as when the picker
+    /// had no tabs.
+    pub(crate) fn plugin_loaded(&mut self, host: &mut Host, plugin: &str) {
+        let has_tab = self.tabs.iter().any(|tab| tab.plugin == plugin);
+        if has_tab || !sources(host).iter().any(|source| source == plugin) {
+            return;
+        }
+        self.tabs.push(Tab::new(false, plugin.to_owned()));
+        self.order();
+        self.changed = true;
+        if self.plugin() == Some(plugin) {
+            self.start(host, self.source);
+        }
+    }
+
     /// Reads the pins from `preferences` again, as after a removed plugin lost its pin, and
     /// puts the tabs in their order.
     pub(crate) fn reload_pins(&mut self, preferences: &Preferences) {
