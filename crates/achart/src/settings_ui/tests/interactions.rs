@@ -4,7 +4,7 @@ use achart_desktop::{
     SHELL_SETTING, Subject, TargetScope, Variant,
 };
 use achart_draw::Point;
-use achart_draw::input::{Key, Modifiers, NamedKey, PointerAction, PointerEvent, TextEvent};
+use achart_draw::input::{Input, Key, Modifiers, NamedKey, PointerAction, PointerEvent, TextEvent};
 use achart_draw::theme::{Mode, Theme};
 use achart_host::View;
 
@@ -147,7 +147,7 @@ fn outside_padding_and_header_pointer_events_route_accurately() {
     let layout = Layout::compute(&theme, SIZE, false);
 
     // Hovering outside the dialog must not close Settings; primary click does.
-    let moved_outside = achart_draw::input::Input::Pointer(PointerEvent {
+    let moved_outside = Input::Pointer(PointerEvent {
         point: Point::new(1.0, 1.0),
         action: PointerAction::Moved,
         modifiers: Modifiers::default(),
@@ -634,49 +634,85 @@ fn live_shell_setting_swaps_and_supports_undo() {
     assert_eq!(fx.host.shell(), Some(crate::bundled::SHELL_DEFAULT));
 }
 
-#[test]
-fn live_plugin_defaults_support_undo() {
-    let mut fx = Fixture::new("settings-live-plugin");
-    fx.app.open_settings_full(&mut fx.host, fx.window);
-    let schema = fx
+/// The sample source's `history` in your defaults, as `preferences.toml` holds it.
+fn default_history(fx: &Fixture) -> Option<i64> {
+    let (_, schema) = fx
         .host
         .settings_schemas()
         .find(|&(id, _)| id == SAMPLE_SOURCE)
-        .unwrap()
-        .1
-        .clone();
+        .unwrap();
+    fx.app
+        .preferences
+        .plugin(SAMPLE_SOURCE, schema)
+        .int("history")
+        .ok()
+}
 
+/// Edits `field` of `target` in Settings to `value`.
+fn edit(fx: &mut Fixture, target: EditTarget, value: Setting) {
     fx.app.apply_settings_actions(
         &mut fx.host,
         fx.window,
         vec![Action::Edit {
-            target: EditTarget::Plugin {
-                plugin: SAMPLE_SOURCE.into(),
-                field: "history".into(),
-            },
-            change: Change::Set(Setting::Int(250)),
+            target,
+            change: Change::Set(value),
         }],
     );
-    assert_eq!(
-        fx.app
-            .preferences
-            .plugin(SAMPLE_SOURCE, &schema)
-            .int("history")
-            .ok(),
-        Some(250)
-    );
+}
+
+/// Presses `key` in Settings `times` times, each of which must draw again.
+fn press_times(fx: &mut Fixture, key: &Input, times: usize) {
+    for _ in 0..times {
+        assert!(fx.app.input(&mut fx.host, fx.window, key, SIZE).unwrap());
+    }
+}
+
+fn history_default() -> EditTarget {
+    EditTarget::Plugin {
+        plugin: SAMPLE_SOURCE.into(),
+        field: "history".into(),
+    }
+}
+
+#[test]
+fn live_plugin_defaults_support_undo() {
+    let mut fx = Fixture::new("settings-live-plugin");
+    fx.app.open_settings_full(&mut fx.host, fx.window);
+    edit(&mut fx, history_default(), Setting::Int(250));
+    assert_eq!(default_history(&fx), Some(250));
+    press_times(&mut fx, &undo_key(), 1);
+    assert_eq!(default_history(&fx), Some(500));
+}
+
+#[test]
+fn a_defaults_edit_undoes_with_its_file_after_a_later_edit() {
+    let mut fx = Fixture::new("settings-defaults-history");
+    fx.app.open_settings_full(&mut fx.host, fx.window);
+    let on_disk = |fx: &Fixture| std::fs::read_to_string(fx.app.preferences.path()).unwrap();
+    edit(&mut fx, history_default(), Setting::Int(250));
+    assert!(on_disk(&fx).contains("history = 250"), "{}", on_disk(&fx));
+    // Both are steps of the graph's history, and the defaults step walks the file with it
+    // (engine #615), so the later edit no longer hides it from Undo.
+    let node = EditTarget::Layer {
+        target: LayerTarget {
+            plugin: SAMPLE_SOURCE.into(),
+            scope: TargetScope::Node(fx.sample),
+            variant: Variant::All,
+        },
+        field: "live".into(),
+    };
+    edit(&mut fx, node, Setting::Bool(false));
+    press_times(&mut fx, &undo_key(), 2);
+    assert_eq!(default_history(&fx), Some(500));
+    assert!(!on_disk(&fx).contains("history"), "{}", on_disk(&fx));
+    press_times(&mut fx, &redo_key(), 2);
+    assert_eq!(default_history(&fx), Some(250));
+    assert!(on_disk(&fx).contains("history = 250"), "{}", on_disk(&fx));
     assert!(
-        fx.app
-            .input(&mut fx.host, fx.window, &undo_key(), SIZE)
-            .unwrap()
-    );
-    assert_eq!(
-        fx.app
-            .preferences
-            .plugin(SAMPLE_SOURCE, &schema)
-            .int("history")
-            .ok(),
-        Some(500)
+        drawn_text(&fx.app.draw(&mut fx.host, fx.window, SIZE).unwrap())
+            .iter()
+            .any(|t| t == "Redone"),
+        "the Undo toast follows the walk"
     );
 }
 

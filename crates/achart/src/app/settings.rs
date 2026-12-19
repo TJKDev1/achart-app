@@ -120,8 +120,8 @@ impl AChart {
         outcome.redraw
     }
 
-    /// Undoes or redoes a pending preference edit outside the workspace graph when it applies at
-    /// `revision`, returning `true` if handled.
+    /// Undoes or redoes a pending app setting edit, which is outside the workspace graph, when it
+    /// applies at `revision`, returning `true` if handled.
     pub(super) fn try_walk_preferences(
         &mut self,
         host: &mut Host,
@@ -136,11 +136,9 @@ impl AChart {
         else {
             return false;
         };
-        match undo.apply(host, &mut self.preferences, walk) {
-            Ok(app_field) => {
-                if let Some(field) = app_field {
-                    self.refresh_after_app_edit(host, &field);
-                }
+        match undo.apply(&mut self.preferences, walk) {
+            Ok(field) => {
+                self.refresh_after_app_edit(host, &field);
                 self.toasts.walked(window, walk, revision);
             }
             Err(error) => {
@@ -220,7 +218,7 @@ impl AChart {
         self.refresh_after_app_edit(host, edit.field);
         let revision = host.graph().revision();
         self.pref_undo = Some(PrefUndo::new(
-            PrefSnapshot::App {
+            PrefSnapshot {
                 field: edit.field.to_owned(),
                 before,
                 after,
@@ -243,40 +241,37 @@ impl AChart {
         }
     }
 
+    /// Sets one of your defaults for `plugin` in the preferences file and the workspace's copy
+    /// as one step of the graph's history, which Undo walks with the file (engine ADR 0062).
     fn apply_plugin_edit(
         &mut self,
-        host: &Host,
+        host: &mut Host,
         window: WindowKey,
         plugin: &str,
         edit: &FieldEdit<'_>,
     ) {
-        let Some(schema) = plugin_schema(host, plugin) else {
+        let Some(label) = plugin_schema(host, plugin)
+            .and_then(|schema| schema.field(edit.field))
+            .map(|spec| spec.label.clone())
+        else {
             return;
         };
-        let Some(spec) = schema.field(edit.field) else {
-            return;
+        let value = match &edit.change {
+            Change::Set(value) => Some(value.clone()),
+            Change::Reset => None,
         };
-        let before = self.preferences.plugin(plugin, schema);
-        let next = match &edit.change {
-            Change::Set(value) => value.clone(),
-            Change::Reset => spec.default_value(),
-        };
-        let after = before.clone().with(edit.field, next);
-        if let Err(error) = self.preferences.set_plugin(plugin, schema, after.clone()) {
+        if let Err(error) =
+            host.set_your_defaults(&mut self.preferences, plugin, &[(edit.field, value)])
+        {
             report(&format!("couldn't save `{plugin}` defaults: {error}"));
             return;
         }
-        let revision = host.graph().revision();
-        self.pref_undo = Some(PrefUndo::new(
-            PrefSnapshot::Plugin {
-                plugin: plugin.to_owned(),
-                before,
-                after,
-            },
-            revision,
-        ));
-        self.toasts
-            .edited(window, toast_label(&edit.change, &spec.label), revision);
+        self.pref_undo = None;
+        self.toasts.edited(
+            window,
+            toast_label(&edit.change, &label),
+            host.graph().revision(),
+        );
     }
 
     fn apply_layer_edit(

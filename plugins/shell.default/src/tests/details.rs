@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use achart_sdk::Shell;
+use achart_sdk::commands::MenuContext;
 use achart_sdk::core::{ChartId, WindowId};
 use achart_sdk::draw::input::{
     Button, Input, Key, KeyEvent, KeyState, Modifiers, NamedKey, PointerAction, TextEvent,
@@ -535,6 +536,37 @@ fn chrome_trees_show_tabs_link_and_menu_actions_for_populated_windows() {
     assert!(matches!(&dock_two.children[0], Widget::Segmented(s) if s.selected == 1));
 }
 
+/// A command of `plugin`, or the app's with `None`, titled as its `id`, in no menu.
+fn installed_command(plugin: Option<&str>, id: &str, on: Option<bool>) -> InstalledCommand {
+    InstalledCommand {
+        plugin: plugin.map(Into::into),
+        id: id.into(),
+        title: id.into(),
+        chords: Vec::new(),
+        menus: Vec::new(),
+        on,
+    }
+}
+
+#[test]
+fn context_menu_marks_a_toggle_that_is_on() {
+    let command = |id: &str, on: Option<bool>| InstalledCommand {
+        menus: vec![MenuContext::Chart],
+        ..installed_command(Some("tool.cross"), id, on)
+    };
+    let installed = Installed {
+        panels: Vec::new(),
+        commands: vec![
+            command("On", Some(true)),
+            command("Off", Some(false)),
+            command("Plain", None),
+        ],
+    };
+    let rows = context::entries(&installed, &single_chart_view(None), ChartId(1));
+    let labels: Vec<&str> = rows.iter().take(3).map(|row| row.label.as_str()).collect();
+    assert_eq!(labels, ["\u{2713} On", "Off", "Plain"]);
+}
+
 #[test]
 fn context_menu_layout_and_item_place_rows_at_exact_coordinates() {
     let lengths = custom_lengths();
@@ -810,20 +842,8 @@ fn open_guard_chart_removal_zero_size_and_build_persistence_edges() {
         .installed(Installed {
             panels: vec![],
             commands: vec![
-                InstalledCommand {
-                    plugin: Some("other".into()),
-                    id: "open".into(),
-                    title: "Open".into(),
-                    chords: vec![],
-                    menus: vec![],
-                },
-                InstalledCommand {
-                    plugin: None,
-                    id: "other".into(),
-                    title: "Other".into(),
-                    chords: vec![],
-                    menus: vec![],
-                },
+                installed_command(Some("other"), "open", None),
+                installed_command(None, "other", None),
             ],
         })
         .unwrap();
