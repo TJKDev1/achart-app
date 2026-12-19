@@ -1336,3 +1336,45 @@ fn a_listed_entry_opens_in_the_timeframe_asked_or_its_first() {
             .is_none()
     );
 }
+
+/// The index of `plugin`'s tab.
+fn tab_of(setup: &Setup, plugin: &str) -> usize {
+    setup
+        .picker
+        .tabs
+        .iter()
+        .position(|tab| tab.plugin == plugin)
+        .unwrap()
+}
+
+#[test]
+fn a_page_out_for_a_catalog_no_longer_asked_asks_for_nothing_more() {
+    // `ask` with other catalogs, and `stop_asking` with none, each leave the catalog out.
+    for stop in [false, true] {
+        let mut setup = closed_with("picker-drop-in-flight", &[second_catalog_wasm()], &[]);
+        setup.ask("sym", &[CATALOG_ID]);
+        setup.step();
+        let index = tab_of(&setup, CATALOG_ID);
+        let now = Timestamp(setup.now);
+        setup.picker.send(&mut setup.host, index, now);
+        let tab = &mut setup.picker.tabs[index];
+        assert!(tab.asking.is_some(), "the first page is out");
+        // Near the end of the page that is coming, whose answer would ask for the next.
+        tab.highlight = 45;
+        if stop {
+            setup.picker.stop_asking();
+        } else {
+            setup.ask("sym", &[SECOND_CATALOG_ID]);
+        }
+        setup.step();
+        let tab = &setup.picker.tabs[index];
+        assert!(tab.asking.is_none() && tab.wanted.is_none(), "stop {stop}");
+        assert!(tab.rows.is_empty(), "stop {stop}: the late page is dropped");
+        setup.step();
+        let tab = &setup.picker.tabs[index];
+        assert!(
+            tab.asking.is_none() && tab.wanted.is_none(),
+            "stop {stop}: nothing more goes out"
+        );
+    }
+}

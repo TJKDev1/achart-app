@@ -530,6 +530,8 @@ fn text_typed_after_leaving_symbols_never_reaches_a_catalog_with_network() {
         (Some(Scope::Commands), "my secret plan"),
         (Some(Scope::Settings), "my secret plan"),
         (Some(Scope::Workspaces), "my secret plan"),
+        (Some(Scope::Ask), "my secret plan"),
+        (Some(Scope::Add), "my secret plan"),
     ] {
         let (mut app, mut host, window) = asked_the_network("palette-no-leak");
         // Within one step of typing in Symbols, the user leaves it and types.

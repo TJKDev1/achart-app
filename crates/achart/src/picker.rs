@@ -353,8 +353,9 @@ impl Picker {
 
     /// Asks the catalogs of `plugins` for the first page of `query` once the user stops
     /// typing, starting those whose catalog isn't running, so one that doesn't start waits for
-    /// nothing. Every other tab drops the request it was
-    /// to send, so it never gets text meant for another, and keeps its list, which
+    /// nothing. Every other tab drops the request it was to send and the one out, whose late
+    /// answer would ask for its next page, so it never gets text meant for another, and keeps
+    /// its list, which
     /// [`listed`](Self::listed) leaves out, since it's for another query.
     pub(crate) fn ask(&mut self, host: &mut Host, query: &str, plugins: &[String]) {
         self.listing = Some(query.to_owned());
@@ -364,7 +365,7 @@ impl Picker {
             };
             let open = host.open_catalogs().any(|open| open == tab.plugin);
             if !plugins.contains(&tab.plugin) {
-                tab.wanted = None;
+                tab.drop_requests();
             } else if open {
                 tab.asking = None;
                 tab.problem = None;
@@ -377,11 +378,11 @@ impl Picker {
         self.changed = true;
     }
 
-    /// Drops every request the tabs were to send, and lists nothing, for a query no catalog
-    /// may read.
+    /// Drops every request the tabs were to send or have out, and lists nothing, for a query
+    /// no catalog may read.
     pub(crate) fn stop_asking(&mut self) {
         for tab in &mut self.tabs {
-            tab.wanted = None;
+            tab.drop_requests();
         }
         self.listing = None;
         self.changed = true;
@@ -1113,6 +1114,13 @@ impl Tab {
         }));
         self.next = page.next;
         self.want_more();
+    }
+
+    /// Forgets the request to send and the one out: a reply that comes later is dropped, so it
+    /// lists nothing and asks for no next page.
+    fn drop_requests(&mut self) {
+        self.wanted = None;
+        self.asking = None;
     }
 
     fn failed(&mut self, error: &str) {
