@@ -835,18 +835,18 @@ screen's. The palette's mock binds the workspaces to Ctrl+Alt+O, but no app chor
 which is AltGr on many keyboards.
 `palette.pin`, bound to Ctrl+D (⌘D), pins or unpins the source whose tab the symbols show; the
 mock's Ctrl+P is the picker's `pin`, and the box takes the chord in its own window only, so it
-has no row. The user can rebind each. Inside the box, the chord of the scope it shows closes it,
-and another scope's chord switches to that scope. A shell's `OpenPalette` opens it too, below the shell's
-anchor, on the scope it names.
+has no row. The user can rebind each. Inside the box, the chord of the scope it shows closes
+it, and another scope's chord switches to that scope. A shell's `OpenPalette` opens it too,
+below the shell's anchor, on the scope it names.
 
 **Input and drawing.** Each window event goes to the layer before anything but a trust screen. It
 takes every event in the box's window, and a press in another window closes the box and reaches
 nothing else. The box draws over the shell, the panels, the picker, Settings and the toasts, and
 under the trust screens. A trust screen closes the box when it opens, whether the plugin manager
-or the picker's Review opens it. The box closes when its window does, by a close or an undo. The query field gets the
-window's input method and the pointer shape over the box. The box's look is the engine's: a
-search head, rows of icon, title, end and chevron under "Best match" and the kind groups, and a
-footer naming what Enter does, fitted to its rows.
+or the picker's Review opens it. The box closes when its window does, by a close or an undo.
+The query field gets the window's input method and the pointer shape over the box. The box's
+look is the engine's: a search head, rows of icon, title, end and chevron under "Best match"
+and the kind groups, and a footer naming what Enter does, fitted to its rows.
 
 **Rows.** `PaletteSources::commands` builds the rows from the app's commands and the loaded
 plugins', with their chords, and the loaded compute plugins as Add rows. The host doesn't know
@@ -862,9 +862,10 @@ opens, with the ones `app/palette/rows.rs` adds:
   each change of the query the app routes it as engine ADR 0075 says (`catalog_queries`): in
   Symbols to the catalogs the picker opens with, the source the chart shows, or the first, and
   the first four pinned; with no scope, only the symbol word, to catalogs with no network;
-  other scopes send nothing. In Symbols a symbol followed by a timeframe, `btc 4h`, sends the
-  symbol alone, since the palette reads the timeframe. A request queued for a catalog carries its own text, and a new
-  query drops the requests of the catalogs it doesn't go to, so text typed after leaving
+  other scopes send nothing. In Symbols a symbol followed by a timeframe, `btc 4h` or `gold
+  daily`, sends the symbol alone, since the palette reads the timeframe. A request queued for
+  a catalog carries its own text, and a new query drops the requests of the catalogs it
+  doesn't go to, so text typed after leaving
   Symbols never reaches a catalog that only Symbols may ask. It sends the query once the user
   stops typing, as the picker does, tells the palette which of the catalogs asked will answer,
   so Enter waits for those, and takes their pages in at each step. Opening the box over
@@ -875,12 +876,14 @@ opens, with the ones `app/palette/rows.rs` adds:
 
   Symbols show the picker's sources as tabs (`Sources::symbol_tabs`), in its order, Pinned
   first, built from the same `Picker` and starting no catalog. The tab the box opens on is the
-  current one: the chart's source, or the first. Moving to a tab
-  (`PaletteEffect::SymbolSearchChanged`) routes the next query to the sources it reaches: on
+  current one: the chart's source, or the first. Each query in Symbols goes to the sources
+  the palette's own tab reaches (`Palette::symbol_search`), read at the time it's sent: on
   Pinned the ones above, on a source's tab that source alone, and after All sources every
-  source; all of it inside Symbols, where the user searches on purpose. Each open starts on
-  Pinned. The pin control and `palette.pin` (`PaletteEffect::TogglePin`) pin or unpin a source
-  in `picker.pinned`, as the picker does (`picker::toggle_pin_in`), and the tabs take the new
+  source; all of it inside Symbols, where the user searches on purpose. Moving to a tab
+  (`PaletteEffect::SymbolSearchChanged`) asks again. A scope's chord inside the box and each
+  open start on Pinned, since the palette resets its tab, and the app never keeps a copy. The
+  pin control and `palette.pin` (`PaletteEffect::TogglePin`) pin or unpin a source in
+  `picker.pinned`, as the picker does (`picker::toggle_pin_in`), and the tabs take the new
   order. A pin that can't be saved is reported and changes nothing.
 
   A symbol row shows a price and change (`Sources::quotes`) only when a chart of the graph shows
@@ -949,12 +952,14 @@ phrase into the Best match row, against the same rows the user could pick, which
 checks again. They are tried in order, and the first that reads wins:
 
 - a setting to a value: `mode dark`, `turn off live bars`, `enable live bars`, and `make it
-  dark` for the one setting with that choice; an app setting or a node's;
+  dark` for the one setting with that choice; an app setting or a node's. A phrase two settings
+  could take reads as nothing;
 - an overlay on or off, `red up on`: the app's Overlays with that theme file added last or taken
-  out. An overlay is a theme file that builds on no theme;
+  out. An overlay is a theme file that names no `base` (DESIGN-SYSTEM §1);
 - an Add with its verb, `add rsi 21`, `plot a rsi new pane` or `put rsi on the chart`;
 - a symbol at a timeframe its entry offers, `btc 4h` or `gold daily`, from the symbols listed;
-- a workspace by name, `open workspace swing` or `switch to swing workspace`, not the open one.
+- a workspace by name, `open workspace swing` or `switch to swing workspace`, not the open one,
+  as "Switch to swing".
 
 A scope reads only its own phrases. Alerts at a price, ratios and comparisons, and definitions
 wait on app commands that don't exist yet (#95).
