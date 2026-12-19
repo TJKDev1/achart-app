@@ -1,33 +1,25 @@
-//! Single-step Undo/Redo for preference edits that live outside the workspace graph
+//! Single-step Undo/Redo for app setting edits, which live outside the workspace graph
 //! (`docs/SETTINGS.md` §6, §12).
 
-use achart_core::{Setting, Settings};
-use achart_desktop::{Host, Preferences, PreferencesError};
+use achart_core::Setting;
+use achart_desktop::{Preferences, PreferencesError};
 use achart_host::settings_schema::{ToSchema, same_setting};
 
-use super::catalog::plugin_schema;
 use crate::toast::Walk;
 
-/// Before and after values for one preference edit so Undo and Redo can swap between them.
+/// Before and after values for one app setting edit, so Undo and Redo can swap between them.
 ///
-/// App edits store a single field because [`Preferences::set_app_value`] updates one key at a
-/// time; plugin default edits store the whole [`Settings`] because [`Preferences::set_plugin`]
-/// validates and writes the plugin's full table.
+/// Edits of a plugin's defaults go through [`Host::set_your_defaults`](achart_desktop::Host),
+/// whose step in the graph's history takes the file back with it (engine ADR 0062), so only the
+/// app's own settings, which no plugin owns, need this.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum PrefSnapshot {
-    App {
-        field: String,
-        before: Setting,
-        after: Setting,
-    },
-    Plugin {
-        plugin: String,
-        before: Settings,
-        after: Settings,
-    },
+pub(crate) struct PrefSnapshot {
+    pub(crate) field: String,
+    pub(crate) before: Setting,
+    pub(crate) after: Setting,
 }
 
-/// The most recent preference edit made through Settings, undoable until a newer graph edit
+/// The most recent app setting edit made through Settings, undoable until a newer graph edit
 /// advances the graph's revision.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PrefUndo {
@@ -59,48 +51,29 @@ impl PrefUndo {
             }
     }
 
-    /// Restores the `before` or `after` state in `preferences` and returns the changed app field
-    /// name (if it was an app setting) so the caller can refresh theme or shell live.
+    /// Restores the `before` or `after` value in `preferences` and returns the changed field's
+    /// name so the caller can refresh theme or shell live.
     ///
     /// # Errors
     ///
     /// Propagates [`PreferencesError`] if writing `preferences.toml` fails.
     pub(crate) fn apply(
         &mut self,
-        host: &Host,
         preferences: &mut Preferences,
         walk: Walk,
-    ) -> Result<Option<String>, PreferencesError> {
-        let app_field = match &self.snapshot {
-            PrefSnapshot::App {
-                field,
-                before,
-                after,
-            } => {
-                let target = match walk {
-                    Walk::Undo => before,
-                    Walk::Redo => after,
-                };
-                write_app_setting(preferences, field, target)?;
-                Some(field.clone())
-            }
-            PrefSnapshot::Plugin {
-                plugin,
-                before,
-                after,
-            } => {
-                let target = match walk {
-                    Walk::Undo => before,
-                    Walk::Redo => after,
-                };
-                if let Some(schema) = plugin_schema(host, plugin) {
-                    preferences.set_plugin(plugin, schema, target.clone())?;
-                }
-                None
-            }
+    ) -> Result<String, PreferencesError> {
+        let PrefSnapshot {
+            field,
+            before,
+            after,
+        } = &self.snapshot;
+        let target = match walk {
+            Walk::Undo => before,
+            Walk::Redo => after,
         };
+        write_app_setting(preferences, field, target)?;
         self.undone = walk == Walk::Undo;
-        Ok(app_field)
+        Ok(field.clone())
     }
 }
 

@@ -759,6 +759,13 @@ impl Picker {
         }
     }
 
+    /// Whether the tab the user is on is pinned, which the app's `pin` toggle shows, or `None`
+    /// with no tab.
+    pub(crate) fn source_pinned(&self) -> Option<bool> {
+        let tab = self.tabs.get(self.source)?;
+        Some(self.pinned.contains(&tab.plugin))
+    }
+
     /// Pins or unpins the tab the user is on, for the app's `pin` command, as
     /// [`toggle_pin_of`](Self::toggle_pin_of) does.
     pub(crate) fn toggle_pin(&mut self, preferences: &mut Preferences) -> bool {

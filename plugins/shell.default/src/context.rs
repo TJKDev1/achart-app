@@ -18,6 +18,9 @@ use crate::chrome::{BASELINE_RATIO, OVERLAY_STEP, text_command};
 use crate::layout::{Metrics, contains, text_width};
 use crate::surface::{self, Env};
 
+/// What a toggle command's row starts with while it is on.
+const ON_MARK: &str = "\u{2713} ";
+
 /// Minimum menu width in `size.text-md` ems so short labels still give an easy click target.
 const MIN_MENU_EM_WIDTH: f32 = 8.0;
 
@@ -309,9 +312,16 @@ fn rows_f32(count: usize) -> f32 {
     f32::from(u16::try_from(count).unwrap_or(u16::MAX))
 }
 
+/// A row for `command`, with a leading check mark when it is a toggle that is on (ADR 0078), as
+/// the command palette marks it.
 fn command_entry(command: &InstalledCommand) -> ContextEntry {
+    let label = if command.on == Some(true) {
+        format!("{ON_MARK}{}", command.title)
+    } else {
+        command.title.clone()
+    };
     ContextEntry {
-        label: command.title.clone(),
+        label,
         action: ContextAction::Command {
             plugin: command.plugin.clone(),
             id: command.id.clone(),

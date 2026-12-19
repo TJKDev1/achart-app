@@ -69,10 +69,15 @@ fn kraken_catalog(_settings: &Settings) -> Result<KrakenCatalog, String> {
 const SETTINGS: SettingsSchema = SettingsSchema::new(&[Group::inputs(
     "Market",
     &[
-        Field::text("pair", "Pair", "BTC/USD").primary().not_local(),
+        Field::text("pair", "Pair", "BTC/USD")
+            .primary()
+            .not_local()
+            .with_aliases(&["symbol"])
+            .with_keywords(&["market", "ticker"]),
         Field::choice("interval", "Interval", DEFAULT_INTERVAL, INTERVAL_CHOICES)
             .primary()
-            .not_local(),
+            .not_local()
+            .with_aliases(&["timeframe"]),
     ],
 )]);
 

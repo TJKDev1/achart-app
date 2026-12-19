@@ -633,6 +633,7 @@ fn open_source_runs_app_open_or_falls_back_to_symbol_palette() {
                 title: "Open".into(),
                 chords: Vec::new(),
                 menus: Vec::new(),
+                on: None,
             }],
         })
         .unwrap();
@@ -815,6 +816,7 @@ fn setup_context_shell(lengths: &Lengths) -> (Workstation<Recorder>, WindowView,
                 title: "Add alert".into(),
                 chords: Vec::new(),
                 menus: vec![MenuContext::Chart],
+                on: None,
             }],
         })
         .unwrap();

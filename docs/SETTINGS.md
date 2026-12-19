@@ -268,9 +268,9 @@ the rule.
 - **A form with no node.** The full page edits a plugin at All charts, often with no object of it
   in view. ADR 0062 builds a form for one node, so "applies here" and the "Edit there" note need
   the current chart as context for a form whose target is your defaults.
-- **Undo across files.** ADR 0062 puts the update of the workspace's copy of your defaults in the
-  workspace's history, but an undo there can't take back the preferences file. History's Undo for
-  All charts writes the file back itself, and Ctrl+Z on such an edit has to as well.
+- **Undo across files.** An edit of your defaults is one step of the workspace's history with its
+  change to the preferences file, and `undo_with_preferences` takes both back (engine #615). Only
+  app settings stay outside the history, so their Undo writes the file back itself.
 - **Reset chart in one step.** It removes values from the workspace's layers and from your
   defaults' symbol and timeframe rules, which live in the preferences file. ADR 0062 has no single
   undoable edit across both.
@@ -278,8 +278,8 @@ the rule.
   dialog, full screen or window.
 - **Inspect.** ADR 0062 tells the form which layer set a value, but nothing maps a pixel to the
   setting and token that drew it.
-- **Search terms.** The schema has labels and help but no keywords, so search can't find "period"
-  under "Length".
+- **Search terms.** Fields now carry aliases and keywords, so search finds "period" under "Length"
+  once a plugin's schema lists it.
 
 ## 13. Task budgets
 

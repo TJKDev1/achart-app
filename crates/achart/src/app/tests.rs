@@ -1273,6 +1273,31 @@ fn primary_p_pins_in_the_picker_and_writes_only_the_pins() {
 }
 
 #[test]
+fn pin_source_is_a_toggle_that_shows_whether_the_tab_is_pinned() {
+    let folder = empty_folder("picker-pin-toggle");
+    let (mut app, mut host) = app_with_catalog(&folder);
+    app.rebuild_keymap(&mut host);
+    let window = app.windows.keys()[0];
+    let size = LogicalSize::new(800, 600);
+    assert!(
+        super::commands()
+            .commands
+            .iter()
+            .any(|command| command.id == PIN && command.flags.toggle),
+        "declared a toggle"
+    );
+    assert_eq!(host.command_state(None, PIN), None, "picker closed");
+    app.input(&mut host, window, &Input::Key(primary_o()), size)
+        .unwrap();
+    assert_eq!(host.command_state(None, PIN), Some(false));
+    app.input(&mut host, window, &primary_p(), size).unwrap();
+    assert_eq!(host.command_state(None, PIN), Some(true));
+    app.input(&mut host, window, &key(Key::Named(NamedKey::Escape)), size)
+        .unwrap();
+    assert_eq!(host.command_state(None, PIN), None, "closed again");
+}
+
+#[test]
 fn the_pin_key_can_be_bound_to_another_chord() {
     let folder = empty_folder("pin-rebind");
     let (mut app, mut host) = app_with_catalog(&folder);

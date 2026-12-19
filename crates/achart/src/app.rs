@@ -9,15 +9,15 @@ use achart_chart::ChartView;
 use achart_core::{ChartId, Timestamp, Walked};
 use achart_desktop::{
     Appearance, ChartWindow, CommandRun, Cursor, DesktopError, Host, Keymap, LogicalSize,
-    ModeSetting, MultiWindowApp, Owner, Preferences, ReservedAction, SavedWindow, Scope,
-    ShellEffect, Subject, TextArea, ThemeFiles, ThemeOptions, ThemeProblem, ThemeStack,
-    WindowFrame, WindowKey, Windows, WorkspaceError, chord_from_text,
+    ModeSetting, MultiWindowApp, Owner, Preferences, PreferencesUndoError, ReservedAction,
+    SavedWindow, Scope, ShellEffect, Subject, TextArea, ThemeFiles, ThemeOptions, ThemeProblem,
+    ThemeStack, WindowFrame, WindowKey, Windows, WorkspaceError, chord_from_text,
 };
 use achart_draw::Command;
 use achart_draw::input::{Input, KeyEvent, TextEvent};
 use achart_draw::theme::{LengthToken, Mode, Theme};
 use achart_host::settings_schema::ToSchema;
-use achart_host::{Commands, Keybinding};
+use achart_host::{CommandFlags, Commands, Keybinding};
 
 use crate::charts::{self, Bars, Picked};
 use crate::notice::Notices;
@@ -79,7 +79,7 @@ pub(crate) struct AChart {
     pub(crate) picker: Option<Picker>,
     /// The settings screen, while it's open (`docs/SETTINGS.md`, #16).
     pub(crate) settings: Option<SettingsUi>,
-    /// Most recent preference edit outside the workspace graph, for Undo/Redo.
+    /// The most recent app setting edit, which Undo walks outside the workspace graph.
     pub(crate) pref_undo: Option<PrefUndo>,
     /// The plugins whose grants the user changed since the app started, which apply from the
     /// next start (engine #364).
@@ -134,6 +134,10 @@ pub(crate) const SETTINGS_CMD: &str = "settings";
 /// while the picker is open.
 pub(crate) const PIN: &str = "pin";
 
+/// The app's commands that turn something on or off, whose state the app sets with
+/// [`AChart::sync_toggles`] so menus and the palette can mark them (engine ADR 0078).
+const TOGGLES: &[&str] = &[PIN];
+
 /// The app's commands, each with the chord it comes bound to, which the user can change in
 /// `preferences.toml`. Each chord holds the primary modifier: Command on macOS, as its apps'
 /// shortcuts do, and Control elsewhere.
@@ -153,7 +157,14 @@ pub(crate) fn commands() -> Commands {
     Commands {
         commands: bound
             .iter()
-            .map(|&(id, title, _)| achart_host::Command::new(id, title))
+            .map(|&(id, title, _)| {
+                let command = achart_host::Command::new(id, title);
+                if TOGGLES.contains(&id) {
+                    command.with_flags(CommandFlags::TOGGLE)
+                } else {
+                    command
+                }
+            })
             .collect(),
         keybindings: bound
             .iter()
@@ -422,7 +433,7 @@ impl AChart {
             return true;
         }
         let before = self.windows.keys();
-        let walked = match walk_once(host, walk) {
+        let walked = match walk_once(host, &mut self.preferences, walk) {
             Ok(walked) => walked,
             Err(error) => {
                 report(&format!("couldn't {}: {error}", walk.verb()));
@@ -435,7 +446,7 @@ impl AChart {
         };
         self.lay_out(host, &app_edits);
         if self.windows.keys().is_empty() {
-            match walk_once(host, walk.back()) {
+            match walk_once(host, &mut self.preferences, walk.back()) {
                 Ok(Walked::Step { app_edits, .. }) => self.lay_out(host, &app_edits),
                 Ok(_) => report("couldn't open the last window again: no step to walk back"),
                 Err(error) => report(&format!("couldn't open the last window again: {error}")),
@@ -549,13 +560,25 @@ impl AChart {
             picker.mark_regranted(plugin);
         }
         self.picker = Some(picker);
+        self.sync_toggles(host);
         true
+    }
+
+    /// Tells the host whether each of the app's [`TOGGLES`] is on. `pin` follows whether the
+    /// picker's current tab is pinned, and has no state while the picker is closed. The host
+    /// resends the commands only when a state changes.
+    pub(crate) fn sync_toggles(&self, host: &mut Host) {
+        let pinned = self.picker.as_ref().and_then(Picker::source_pinned);
+        if host.command_state(None, PIN) != pinned {
+            host.set_app_command_state(PIN, pinned);
+        }
     }
 
     /// Closes the source picker, if it's open, and stops the catalogs it started.
     pub(crate) fn close_picker(&mut self, host: &mut Host) {
         if self.picker.take().is_some() {
             host.close_catalogs();
+            self.sync_toggles(host);
         }
     }
 
@@ -666,6 +689,7 @@ impl MultiWindowApp for AChart {
         if let Some(picker) = &mut self.picker {
             picker.step(host, &self.preferences, now);
         }
+        self.sync_toggles(host);
         self.notices.step(now, host.graph(), host.series());
         self.toasts.step(now, host.graph().revision());
         if let Some(saver) = &mut self.saver {
@@ -718,7 +742,9 @@ impl MultiWindowApp for AChart {
             return Ok(self.settings_input(host, window, input, size));
         }
         if self.picker_in(window) {
-            return Ok(self.picker_input(host, input, size));
+            let redraw = self.picker_input(host, input, size);
+            self.sync_toggles(host);
+            return Ok(redraw);
         }
         // A toast whose step an edit has since followed walks nothing.
         self.toasts.follow(host.graph().revision());
@@ -924,11 +950,16 @@ impl MultiWindowApp for AChart {
     }
 }
 
-/// Takes back the graph's last step, or makes the last one taken back again, as `walk` says.
-fn walk_once(host: &mut Host, walk: Walk) -> Result<Walked, achart_core::UndoError> {
+/// Takes back the graph's last step, or makes the last one taken back again, as `walk` says,
+/// with any change the step made to your defaults in `preferences` (engine #615).
+fn walk_once(
+    host: &mut Host,
+    preferences: &mut Preferences,
+    walk: Walk,
+) -> Result<Walked, PreferencesUndoError> {
     match walk {
-        Walk::Undo => host.undo(),
-        Walk::Redo => host.redo(),
+        Walk::Undo => host.undo_with_preferences(preferences),
+        Walk::Redo => host.redo_with_preferences(preferences),
     }
 }
 

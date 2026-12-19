@@ -167,6 +167,8 @@ fn field(name: &str, label: &str, kind: FieldKind) -> Field {
         help: String::new(),
         when: None,
         local: false,
+        aliases: Vec::new(),
+        keywords: Vec::new(),
     }
 }
 
@@ -916,7 +918,7 @@ fn input_cursor_text_area_and_palette_swatches_are_consistent() {
 fn pref_undo_tracks_revision_and_removes_default_key_from_disk() {
     let mut fx = Fixture::new("settings-pref-undo");
     let mut pref_undo = PrefUndo::new(
-        PrefSnapshot::App {
+        PrefSnapshot {
             field: MODE_SETTING.into(),
             before: Setting::Str("system".into()),
             after: Setting::Str("dark".into()),
@@ -938,9 +940,9 @@ fn pref_undo_tracks_revision_and_removes_default_key_from_disk() {
 
     assert_eq!(
         pref_undo
-            .apply(&fx.host, &mut fx.app.preferences, Walk::Undo)
+            .apply(&mut fx.app.preferences, Walk::Undo)
             .unwrap(),
-        Some(MODE_SETTING.into())
+        MODE_SETTING
     );
     assert!(pref_undo.applies_to(Walk::Redo, 10));
     let after_reset = fs::read_to_string(fx.app.preferences.path()).unwrap();
