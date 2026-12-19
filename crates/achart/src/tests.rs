@@ -576,8 +576,9 @@ fn each_chord_parses_and_the_workspace_commands_come_unbound() {
     );
     assert_eq!(
         commands.commands.len(),
-        16,
-        "eight without a chord: three workspace commands and five palette scopes"
+        17,
+        "nine without a chord: three workspace commands, five palette scopes and the dark mode \
+         switch"
     );
 }
 

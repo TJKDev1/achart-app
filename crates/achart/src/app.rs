@@ -9,8 +9,8 @@ use std::path::PathBuf;
 use achart_chart::ChartView;
 use achart_core::{ChartId, Timestamp, Walked};
 use achart_desktop::{
-    Appearance, ChartWindow, CommandRun, Cursor, DesktopError, Host, Keymap, LogicalSize,
-    ModeSetting, MultiWindowApp, Owner, PluginLoaded, PreferencesUndoError, Regranted,
+    Appearance, CHART_TYPE_COMMAND, ChartWindow, CommandRun, Cursor, DesktopError, Host, Keymap,
+    LogicalSize, ModeSetting, MultiWindowApp, Owner, PluginLoaded, PreferencesUndoError, Regranted,
     ReservedAction, SavedWindow, ShellChoice, ShellEffect, Subject, TextArea, ThemeFiles,
     ThemeOptions, ThemeProblem, ThemeStack, WindowFrame, WindowKey, Windows, WorkspaceError,
     chord_from_text, palette_command,
@@ -87,6 +87,8 @@ pub(crate) struct AChart {
     /// which shell effects don't carry; the chord's own key sets it, so it is current when
     /// Inspect runs.
     pub(crate) latest_input: Option<(WindowKey, LogicalSize<u32>)>,
+    /// The chart whose type the chart-type commands mark, as the app last told the host.
+    pub(crate) chart_type_shown: Option<ChartId>,
     /// The most recent app setting edit, which Undo walks outside the workspace graph.
     pub(crate) pref_undo: Option<PrefUndo>,
     /// The notice each window shows: a series problem, or one of the app's own.
@@ -170,9 +172,12 @@ pub(crate) const PALETTE_SETTINGS: &str = "palette.settings";
 /// The app's command that opens the command palette on the workspaces.
 pub(crate) const PALETTE_WORKSPACES: &str = "palette.workspaces";
 
+/// The app's command that switches between the light and the dark mode, on while dark.
+pub(crate) const DARK_MODE: &str = "dark-mode";
+
 /// The app's commands that turn something on or off, whose state the app sets with
 /// [`AChart::sync_toggles`] so menus and the palette can mark them (engine ADR 0078).
-const TOGGLES: &[&str] = &[PIN];
+const TOGGLES: &[&str] = &[PIN, DARK_MODE];
 
 /// The app's commands, each with the chord it comes bound to, if any, which the user can change
 /// in `preferences.toml`. Each chord holds the primary modifier: Command on macOS, as its apps'
@@ -205,6 +210,7 @@ pub(crate) fn commands() -> Commands {
         (PALETTE_SYMBOLS, "Find symbol", None),
         (PALETTE_SETTINGS, "Find setting", None),
         (PALETTE_WORKSPACES, "Find workspace", None),
+        (DARK_MODE, "Dark mode", None),
     ];
     Commands {
         commands: bound
@@ -229,6 +235,14 @@ pub(crate) fn commands() -> Commands {
             .collect(),
         menu: Vec::new(),
     }
+}
+
+/// The app's [`commands`] and a toggle for each chart type `host` has loaded
+/// (`Host::chart_type_commands`), which the keymap and the shell's Installed list.
+pub(crate) fn installed_commands(host: &Host) -> Commands {
+    let mut app = commands();
+    app.commands.extend(host.chart_type_commands());
+    app
 }
 
 impl AChart {
@@ -294,6 +308,7 @@ impl AChart {
             settings: None,
             palette: AppPalette::new(),
             latest_input: None,
+            chart_type_shown: None,
             pref_undo: None,
             notices,
             toasts: Toasts::default(),
@@ -318,7 +333,7 @@ impl AChart {
     /// Builds the keymap again from the app's commands, those of the plugins loaded on `host`,
     /// and the user's changes, and updates any running shell's `Installed` snapshot.
     pub(crate) fn rebuild_keymap(&mut self, host: &mut Host) {
-        let app_commands = commands();
+        let app_commands = installed_commands(host);
         self.keymap = Keymap::new(
             &app_commands,
             &host.bus().commands(),
@@ -585,6 +600,8 @@ impl AChart {
             DUPLICATE_WORKSPACE => self.duplicate_with_free_name(host),
             NEW_WORKSPACE => self.new_with_free_name(host),
             PREVIOUS_WORKSPACE => self.switch_to_previous(host),
+            DARK_MODE => self.toggle_mode(host, window),
+            _ if command.starts_with(CHART_TYPE_COMMAND) => self.run_chart_type(host, command),
             _ => match palette_command(command) {
                 Some(palette) => self.open_palette(host, window, palette.scope, None),
                 // The picker takes its window's keys, so `pin` reaches it there.
@@ -750,12 +767,50 @@ impl AChart {
     }
 
     /// Tells the host whether each of the app's [`TOGGLES`] is on. `pin` follows whether the
-    /// picker's current tab is pinned, and has no state while the picker is closed. The host
-    /// resends the commands only when a state changes.
+    /// picker's current tab is pinned, and has no state while the picker is closed;
+    /// `dark-mode` follows the theme's mode. The host resends the commands only when a state
+    /// changes.
     pub(crate) fn sync_toggles(&self, host: &mut Host) {
         let pinned = self.picker.as_ref().and_then(Picker::source_pinned);
-        if host.command_state(None, PIN) != pinned {
-            host.set_app_command_state(PIN, pinned);
+        let dark = Some(self.theme.mode() == Mode::Dark);
+        for (command, state) in [(PIN, pinned), (DARK_MODE, dark)] {
+            if host.command_state(None, command) != state {
+                host.set_app_command_state(command, state);
+            }
+        }
+    }
+
+    /// The chart that has the keyboard in the window the user works in.
+    fn focused_chart(&self) -> Option<ChartId> {
+        self.trust_window()
+            .and_then(|key| self.windows.window(key))
+            .and_then(ChartWindow::focus)
+    }
+
+    /// Makes the chart-type commands mark the type of the chart the user works in, once that
+    /// chart changes.
+    pub(crate) fn sync_chart_type(&mut self, host: &mut Host) {
+        let focused = self.focused_chart();
+        if focused != self.chart_type_shown {
+            self.chart_type_shown = focused;
+            host.show_chart_type(focused);
+        }
+    }
+
+    /// Runs the chart-type command `command` on the chart the user works in, and says whether
+    /// the windows should draw again.
+    fn run_chart_type(&mut self, host: &mut Host, command: &str) -> bool {
+        let Some(chart) = self.focused_chart() else {
+            return false;
+        };
+        self.chart_type_shown = Some(chart);
+        match host.run_chart_type_command(chart, command) {
+            Some(Ok(changed)) => changed,
+            Some(Err(error)) => {
+                report(&format!("couldn't change the chart type: {error}"));
+                false
+            }
+            None => false,
         }
     }
 
@@ -931,6 +986,7 @@ impl MultiWindowApp for AChart {
         }
         self.step_palette(host, now);
         self.sync_toggles(host);
+        self.sync_chart_type(host);
         self.notices.step(now, host.graph(), host.series());
         self.toasts.step(now, host.graph().revision());
         // A preview is the palette's until Add, so an autosave waits for it to end, and the
