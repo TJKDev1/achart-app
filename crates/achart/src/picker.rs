@@ -294,6 +294,23 @@ impl Picker {
         chart: ChartId,
         current: Option<&str>,
     ) -> Self {
+        let mut picker = Self::closed(host, window, chart);
+        picker.changed = true;
+        picker.source = current
+            .and_then(|plugin| picker.tabs.iter().position(|tab| tab.plugin == plugin))
+            .unwrap_or(0);
+        picker.start(host, picker.source);
+        let current = picker.source;
+        let pinned = picker.pinned_tabs().min(MAX_PINNED_STARTED);
+        for index in (0..pinned).filter(|&index| index != current) {
+            picker.start(host, index);
+        }
+        picker
+    }
+
+    /// The picker's catalogs without its screen, for the command palette's symbols: a tab for
+    /// each source, in the picker's order, with none started. [`ask`](Self::ask) starts them.
+    pub(crate) fn closed(host: &Host, window: WindowKey, chart: ChartId) -> Self {
         let table = bundled::table();
         let tabs = sources(host)
             .into_iter()
@@ -308,19 +325,94 @@ impl Picker {
             pinned: read_pins(preferences::of(host)),
             typing: false,
             notice: None,
-            changed: true,
+            changed: false,
         };
         picker.order();
-        picker.source = current
-            .and_then(|plugin| picker.tabs.iter().position(|tab| tab.plugin == plugin))
-            .unwrap_or(0);
-        picker.start(host, picker.source);
-        let current = picker.source;
-        let pinned = picker.pinned_tabs().min(MAX_PINNED_STARTED);
-        for index in (0..pinned).filter(|&index| index != current) {
-            picker.start(host, index);
-        }
         picker
+    }
+
+    /// The sources the picker opens with for the source `current`: its tab, or the first, and
+    /// the first [`MAX_PINNED_STARTED`] pinned ones, in tab order.
+    pub(crate) fn opening_sources(&self, current: Option<&str>) -> Vec<String> {
+        let at = current
+            .and_then(|plugin| self.tabs.iter().position(|tab| tab.plugin == plugin))
+            .unwrap_or(0);
+        let pinned = self.pinned_tabs().min(MAX_PINNED_STARTED);
+        self.tabs
+            .iter()
+            .enumerate()
+            .filter(|&(index, _)| index == at || index < pinned)
+            .map(|(_, tab)| tab.plugin.clone())
+            .collect()
+    }
+
+    /// Asks the catalogs of `plugins` for the first page of `query` once the user stops
+    /// typing, starting those that haven't started. The other tabs keep their lists, which
+    /// [`listed`](Self::listed) leaves out, since they're for another query.
+    pub(crate) fn ask(&mut self, host: &mut Host, query: &str, plugins: &[String]) {
+        query.clone_into(&mut self.query);
+        for index in 0..self.tabs.len() {
+            let Some(tab) = self.tabs.get_mut(index) else {
+                continue;
+            };
+            if !plugins.contains(&tab.plugin) {
+                continue;
+            }
+            if tab.started {
+                tab.asking = None;
+                tab.problem = None;
+                tab.wanted = Some(Wanted::First);
+            } else {
+                self.start(host, index);
+            }
+        }
+        self.typing = true;
+        self.changed = true;
+    }
+
+    /// The entries listed for the query, each with its source and whether the app bundles it,
+    /// in tab order. An entry whose values fail its source's settings schema is left out, since
+    /// it can't be opened.
+    pub(crate) fn listed(&self) -> impl Iterator<Item = (&str, bool, &Row)> {
+        self.tabs
+            .iter()
+            .filter(|tab| tab.started && tab.query == self.query)
+            .flat_map(|tab| {
+                tab.rows
+                    .iter()
+                    .filter(|row| !row.invalid)
+                    .map(|row| (tab.plugin.as_str(), tab.bundled, row))
+            })
+    }
+
+    /// The sources asked for a page that hasn't come yet.
+    pub(crate) fn loading(&self) -> Vec<String> {
+        self.tabs
+            .iter()
+            .filter(|tab| tab.asking.is_some() || tab.wanted.is_some())
+            .map(|tab| tab.plugin.clone())
+            .collect()
+    }
+
+    /// The entry `entry_id` that `plugin` listed for the query, to open in `timeframe`, by its
+    /// index in the entry's, or its first, as the picker opens it.
+    pub(crate) fn picked(
+        &self,
+        plugin: &str,
+        entry_id: &str,
+        timeframe: Option<usize>,
+    ) -> Option<Picked> {
+        let (_, _, row) = self
+            .listed()
+            .find(|(source, _, row)| *source == plugin && row.entry.id == entry_id)?;
+        let timeframe = (!row.entry.timeframes.is_empty()).then(|| timeframe.unwrap_or(0));
+        Some(Picked {
+            plugin: plugin.to_owned(),
+            entry: row.entry.clone(),
+            timeframe,
+            window: self.window,
+            chart: self.chart,
+        })
     }
 
     /// Puts the pinned tabs first, in pin order, and the rest in the order of their ids,
