@@ -6,8 +6,8 @@ use achart_draw::Paint;
 use achart_draw::theme::ColorToken;
 use achart_host::settings_schema::{FieldKind, LineStyle};
 use achart_ui::{
-    Axis, Button, ButtonKind, CheckLook, Checkbox, Choices, Gap, Handler, Key, NumberField, Scroll,
-    Stack, Swatch, TextField, TextStyle, Widget,
+    Axis, Button, ButtonKind, CheckLook, Checkbox, Choices, FieldLook, Gap, Handler, Key,
+    NumberField, Scroll, Stack, Swatch, TextField, TextStyle, Widget,
 };
 
 use super::catalog::{ChangedGroups, ChangedRow, ChartSubject, WhyEntry};
@@ -123,6 +123,8 @@ pub(crate) fn sidebar_tree(data: &SidebarData<'_>) -> Widget<'static, ChromeMess
             key: SEARCH_FIELD,
             text: data.query.to_owned().into(),
             label: "Search".into(),
+            placeholder: "Search".into(),
+            look: FieldLook::Box,
             on_change: Some(Handler::new(ChromeMessage::Search)),
             on_submit: None,
         }),
@@ -389,6 +391,8 @@ fn search_control(key: Key, hit: &SearchHit) -> Widget<'static, ChromeMessage> {
                 key,
                 text: text.into(),
                 label: hit.field.label.clone().into(),
+                placeholder: "".into(),
+                look: FieldLook::Box,
                 on_change: Some(Handler::new(move |value| ChromeMessage::EditSearch {
                     target: target.clone(),
                     value: Setting::Str(value),
