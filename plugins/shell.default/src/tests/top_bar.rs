@@ -23,13 +23,15 @@ use super::{
 };
 use crate::Workstation;
 use crate::chrome::{
-    ADD_COMMAND, CommandRef, Compact, Fit, Message, PALETTE_COMMAND, SETTINGS_COMMAND, Tool,
-    TopBar, app_controls, bar_width, chart_controls, natural_width, rail_tree, timeframe_label,
-    tools, top_bar_tree,
+    ADD_COMMAND, CommandRef, Compact, DARK_MODE_COMMAND, Fit, Message, PALETTE_COMMAND,
+    SETTINGS_COMMAND, Tool, TopBar, app_controls, bar_width, chart_controls, natural_width,
+    rail_tree, timeframe_label, tools, top_bar_tree,
 };
 use crate::layout::{Metrics, text_width};
 use crate::readout::{Readout, readout_item};
 use crate::state::LayoutState;
+use crate::surface::{Env, view_strip};
+use achart_sdk::draw::semantic::Node;
 
 /// Base lengths' metrics, for fitting top bars in tests.
 static METRICS: LazyLock<Metrics> =
@@ -481,13 +483,15 @@ fn with_tools() -> Installed {
         commands: vec![
             installed_command(None, "tool.fake", None),
             installed_command(Some("panel.watchlist"), "line", None),
+            installed_command(Some("tool.fib"), "fib", None),
             InstalledCommand {
-                availability: Availability::Disabled,
-                ..installed_command(Some("tool.fib"), "fib", None)
+                availability: Availability::Hidden,
+                ..installed_command(None, "tool.use.tool.fib", None)
             },
+            installed_command(Some("tool.trendline"), "draw", None),
             InstalledCommand {
                 title: "Trend line".into(),
-                ..installed_command(Some("tool.trendline"), "draw", None)
+                ..installed_command(None, "tool.use.tool.trendline", None)
             },
         ],
         tools: vec![
@@ -513,10 +517,7 @@ fn tools_are_the_tool_plugins_as_rail_buttons_with_the_active_one_on() {
             Tool {
                 plugin: "tool.trendline".into(),
                 label: "Trend line".into(),
-                command: Some(CommandRef {
-                    plugin: Some("tool.trendline".into()),
-                    id: "draw".into(),
-                }),
+                command: Some(CommandRef::app("tool.use.tool.trendline")),
                 active: false,
             },
             Tool {
@@ -526,7 +527,8 @@ fn tools_are_the_tool_plugins_as_rail_buttons_with_the_active_one_on() {
                 active: true,
             },
         ],
-        "Installed's tool plugins in order, named or by id, each with its first enabled command"
+        "Installed's tool plugins in order, named or by id, each running the app's command that \
+         makes it the active tool, never the plugin's own"
     );
     let Widget::Stack(rail) = rail_tree(&found) else {
         panic!("expected rail column");
@@ -551,16 +553,13 @@ fn tools_are_the_tool_plugins_as_rail_buttons_with_the_active_one_on() {
     assert_eq!(buttons.len(), 2);
     assert_eq!(
         buttons[0].2,
-        &Some(Message::Run(CommandRef {
-            plugin: Some("tool.trendline".into()),
-            id: "draw".into(),
-        }))
+        &Some(Message::Run(CommandRef::app("tool.use.tool.trendline")))
     );
     assert_eq!(buttons[0].3, ButtonKind::Quiet, "an inactive tool is quiet");
     assert_eq!(buttons[1].1, "tool.fib");
     assert_eq!(
         buttons[1].2, &None,
-        "a tool with no command to run is greyed"
+        "a tool whose command the app hid is greyed"
     );
     assert_eq!(buttons[1].3, ButtonKind::On, "the active tool shows as on");
     assert_ne!(buttons[0].0, buttons[1].0, "each tool has its own key");
@@ -758,8 +757,9 @@ fn a_timeframe_outside_both_lists_names_the_more_menu() {
     assert_eq!(items(menu(&top, "30m")), ["1m", "5m"]);
 }
 
-/// Two linked charts, the first from Kraken, with Indicators, Settings and two chart types
-/// installed: every chart control shows.
+/// Two linked charts, the first from Kraken, with Indicators, Settings, the palette's
+/// shortcut, the light or dark switch and two chart types installed: every control shows once
+/// a tab isolates the first chart.
 fn crowded() -> (WindowView, Installed) {
     let mut view = two_chart_view();
     view.charts[0].link = Some(LinkGroup(0));
@@ -772,6 +772,11 @@ fn crowded() -> (WindowView, Installed) {
         commands: vec![
             installed_command(None, ADD_COMMAND, None),
             installed_command(None, SETTINGS_COMMAND, None),
+            InstalledCommand {
+                chord_labels: vec!["Ctrl+K".into()],
+                ..installed_command(None, PALETTE_COMMAND, None)
+            },
+            installed_command(None, DARK_MODE_COMMAND, Some(false)),
             chart_type("chart.candles", "Candles", true),
             chart_type("chart.line", "Line", false),
         ],
@@ -788,10 +793,45 @@ fn chart_type(kind: &str, title: &str, on: bool) -> InstalledCommand {
     }
 }
 
+/// A tab isolating the first chart of window 0.
+fn isolated_first() -> LayoutState {
+    LayoutState {
+        isolated: BTreeMap::from([(WindowId(0), ChartId(1))]),
+        ..LayoutState::default()
+    }
+}
+
+#[test]
+fn however_narrow_the_app_controls_stay() {
+    let (view, installed) = crowded();
+    let state = isolated_first();
+    let narrow = TopBar {
+        fit: Fit {
+            width: 1.0,
+            ..roomy()
+        },
+        ..bar(&installed, &[], false)
+    };
+    let at = |_: f32| flat(&top_bar_tree(&view, &state, &narrow));
+    assert_eq!(
+        at(1.0),
+        [
+            "BTCUSDT",
+            "Fill",
+            "Search Ctrl+K",
+            "menu Layout",
+            "|",
+            "Dark mode",
+            "Settings"
+        ],
+        "however narrow, the app controls stay"
+    );
+}
+
 #[test]
 fn a_narrow_top_bar_drops_chart_controls_in_order() {
     let (view, installed) = crowded();
-    let state = LayoutState::default();
+    let state = isolated_first();
     let at = |width: f32| {
         let bar = TopBar {
             fit: Fit { width, ..roomy() },
@@ -817,7 +857,7 @@ fn a_narrow_top_bar_drops_chart_controls_in_order() {
         (Compact::NoChartType, "seg Candles Line@0"),
         (Compact::TimeframeMenu, "seg 15m 1h 4h 1D@1"),
         (Compact::NoLink, "menu Link A"),
-        (Compact::NoTabs, "seg All BTCUSDT ETHUSDT@0"),
+        (Compact::NoTabs, "seg All BTCUSDT ETHUSDT@1"),
         (Compact::NoTimeframe, "menu 1h"),
     ];
     let mut width_before = needs(Compact::Full);
@@ -838,11 +878,6 @@ fn a_narrow_top_bar_drops_chart_controls_in_order() {
         at(needs(Compact::TimeframeMenu))[3],
         "menu 1h",
         "the timeframes become one menu, named for the chart's"
-    );
-    assert_eq!(
-        at(1.0),
-        ["BTCUSDT", "Fill", "Search", "menu Layout", "|", "Settings"],
-        "however narrow, the app controls stay"
     );
 }
 
@@ -933,14 +968,45 @@ fn a_narrow_window_keeps_search_layout_and_settings_inside_the_bar() {
     let viewed = shell.view(&view, &lengths, &FixedMeasure).unwrap();
     let strip = shell.windows[&WindowId(0)].geometry.top_bar;
     let right = strip.origin.x + strip.width;
-    // Settings is an icon, so its end is the app group's: Search, Layout, the divider and it.
-    for label in ["Search", "Layout"] {
+    for label in ["Search Ctrl+K", "Layout"] {
         let end = label_end(&viewed.items, label);
         assert!(
             end <= right,
             "{label} ends at {end}, past the bar's {right}"
         );
     }
+    // Settings is an icon, so find its button's right edge in the laid-out bar.
+    let metrics = shell.windows[&WindowId(0)].metrics;
+    let fit = Fit {
+        width: strip.inner_width(metrics.ring),
+        metrics: &metrics,
+        measure: &FixedMeasure,
+    };
+    let tree = shell.top_tree(&view, fit);
+    let chrome = shell.windows.get_mut(&WindowId(0)).unwrap();
+    chrome.top_ui.set_semantic_tree(true);
+    let env = Env {
+        lengths: &lengths,
+        measure: &FixedMeasure,
+    };
+    let frame = view_strip(&mut chrome.top_ui, &tree, strip, false, env);
+    let settings = find_node(&frame.semantic.expect("a semantic tree"), "Settings")
+        .expect("the Settings icon");
+    let settings_end = strip.origin.x + settings.rect.x + settings.rect.width;
+    assert!(
+        settings_end <= right - metrics.ring,
+        "Settings ends at {settings_end}, past the bar's {right} less the ring"
+    );
+}
+
+/// The node named `name` in `node`'s tree.
+fn find_node(node: &Node, name: &str) -> Option<Node> {
+    if node.name == name {
+        return Some(node.clone());
+    }
+    node.children
+        .iter()
+        .find_map(|child| find_node(child, name))
 }
 
 #[test]

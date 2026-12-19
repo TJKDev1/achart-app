@@ -999,8 +999,8 @@ fn shell_with_tool() -> Workstation<Recorder> {
             commands: vec![InstalledCommand {
                 chord_labels: Vec::new(),
                 availability: Availability::Enabled,
-                plugin: Some("tool.trendline".into()),
-                id: "draw".into(),
+                plugin: None,
+                id: "tool.use.tool.trendline".into(),
                 title: "Trend line".into(),
                 chords: Vec::new(),
                 menus: Vec::new(),
@@ -1016,12 +1016,13 @@ fn shell_with_tool() -> Workstation<Recorder> {
     shell
 }
 
-/// The call clicking the rail's trend line tool makes.
+/// The call clicking the rail's trend line tool makes: the app's command that makes it the
+/// active tool.
 fn trendline_call() -> Recorded {
     Recorded::RunCommand {
         window: WindowId(0),
-        plugin: Some("tool.trendline".into()),
-        id: "draw".into(),
+        plugin: None,
+        id: "tool.use.tool.trendline".into(),
         node: None,
     }
 }

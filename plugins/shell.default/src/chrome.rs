@@ -45,6 +45,9 @@ const ALL_TIMEFRAMES: [&str; 6] = ["1m", "5m", "15m", "1h", "4h", "1d"];
 /// The prefix of the app's chart-type commands, which the series kind follows, as in
 /// `chart.type.chart.line` (the engine's `CHART_TYPE_COMMAND`).
 pub(crate) const CHART_TYPE_PREFIX: &str = "chart.type.";
+/// The prefix of the app's command that makes a tool plugin the active tool, which the plugin's
+/// id follows, as in `tool.use.tool.trend-line`.
+pub(crate) const TOOL_USE_PREFIX: &str = "tool.use.";
 /// The app's command that switches between light and dark, on while dark.
 pub(crate) const DARK_MODE_COMMAND: &str = "dark-mode";
 /// The app's command that opens the command palette on every scope.
@@ -120,7 +123,8 @@ pub(crate) struct Tool {
     pub(crate) plugin: String,
     /// Its name, or its id without one.
     pub(crate) label: String,
-    /// What pressing it runs: the plugin's first command the user can run, if any.
+    /// What pressing it runs: the app's `tool.use.<plugin>`, which makes it the active tool, or
+    /// `None` while the app doesn't offer that.
     pub(crate) command: Option<CommandRef>,
     /// Whether it is the active tool, which the rail shows as on.
     pub(crate) active: bool,
@@ -139,17 +143,10 @@ pub(crate) fn tools(installed: &Installed) -> Vec<Tool> {
             } else {
                 tool.name.clone()
             },
-            command: installed
-                .commands
-                .iter()
-                .find(|command| {
-                    command.plugin.as_deref() == Some(tool.plugin.as_str())
-                        && command.availability == Availability::Enabled
-                })
-                .map(|command| CommandRef {
-                    plugin: command.plugin.clone(),
-                    id: command.id.clone(),
-                }),
+            command: {
+                let id = format!("{TOOL_USE_PREFIX}{}", tool.plugin);
+                has_app_command(installed, &id).then(|| CommandRef::app(&id))
+            },
             active: installed.is_active_tool(&tool.plugin),
         })
         .collect()
@@ -354,7 +351,11 @@ pub(crate) fn chart_controls(
         controls.push(timeframe_menu(active));
     }
     let types = chart_types(bar.installed);
-    if compact < Compact::NoChartType && types.len() > 1 {
+    // The app marks the type of the chart the user works in, which is the shell's active chart
+    // only while one chart shows: the window has one, or a tab isolates one.
+    let one_shown = view.charts.len() == 1 || state.isolated_in(view).is_some();
+    let marked = types.iter().any(|chart_type| chart_type.on);
+    if compact < Compact::NoChartType && types.len() > 1 && marked && one_shown {
         controls.push(chart_type_control(&types));
     }
     if compact < Compact::NoSourceOrIndicators && has_app_command(bar.installed, ADD_COMMAND) {
@@ -427,7 +428,7 @@ fn search_button(installed: &Installed) -> Widget<'static, Message> {
     })
 }
 
-/// The chart types side by side, the active chart's chosen, or none when the host marks none.
+/// The chart types side by side, the active chart's chosen.
 fn chart_type_control(types: &[ChartType]) -> Widget<'static, Message> {
     let options = types
         .iter()
@@ -436,7 +437,7 @@ fn chart_type_control(types: &[ChartType]) -> Widget<'static, Message> {
     let selected = types
         .iter()
         .position(|chart_type| chart_type.on)
-        .unwrap_or(types.len());
+        .unwrap_or_default();
     let kinds: Vec<String> = types
         .iter()
         .map(|chart_type| chart_type.kind.clone())
@@ -512,7 +513,7 @@ fn float(count: usize) -> f32 {
 }
 
 /// Builds the left rail: one button per drawing tool, in a column, the active tool's shown as
-/// on. A tool with no command the user can run is greyed.
+/// on. A tool the app offers no command for is greyed.
 pub(crate) fn rail_tree(tools: &[Tool]) -> Widget<'static, Message> {
     let children = tools
         .iter()

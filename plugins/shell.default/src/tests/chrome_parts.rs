@@ -21,13 +21,15 @@ use super::{
     single_chart_view,
 };
 use crate::chrome::{
-    ADD_COMMAND, ChartType, CommandRef, DARK_MODE_COMMAND, Fit, Message, PALETTE_COMMAND,
-    SETTINGS_COMMAND, TopBar, bar_width, chart_types, natural_width, top_bar_tree,
+    ADD_COMMAND, ChartType, CommandRef, Compact, DARK_MODE_COMMAND, Fit, Message, PALETTE_COMMAND,
+    SETTINGS_COMMAND, TopBar, bar_width, chart_controls, chart_types, natural_width, top_bar_tree,
 };
 use crate::layout::{Geometry, Metrics, Wanted, text_width};
 use crate::readout::{change_color, readout_item};
 use crate::state::LayoutState;
-use crate::status::{connection_color, connection_label, status_commands, zone_label};
+use crate::status::{
+    connection_color, connection_label, short_offset, status_commands, zone_label,
+};
 use crate::{TOGGLE_TOOLS_COMMAND, Workstation, window_bounds};
 
 /// [`custom_lengths`] with a 15 px icon, so the icon's side differs from every other length.
@@ -362,15 +364,38 @@ fn the_chart_type_control_marks_the_current_type_and_switches_it() {
         chart_type("chart.candles", "Candles", None),
         chart_type("chart.line", "Line", None),
     ]);
-    assert_eq!(
-        chart_type_choices(&unmarked).map(|choices| choices.selected),
-        Some(2),
-        "none chosen while the host marks none"
+    assert!(
+        chart_type_choices(&unmarked).is_none(),
+        "hidden while the host marks no type, as with its series plugin missing"
     );
     let one = typed_bar(vec![chart_type("chart.candles", "Candles", Some(true))]);
     assert!(
         chart_type_choices(&one).is_none(),
         "one chart type leaves nothing to switch to"
+    );
+}
+
+#[test]
+fn the_chart_type_shows_only_while_one_chart_shows() {
+    let metrics = metrics();
+    let installed = with_commands(vec![
+        chart_type("chart.candles", "Candles", Some(true)),
+        chart_type("chart.line", "Line", None),
+    ]);
+    let two = super::two_chart_view();
+    let all = top_bar_tree(&two, &LayoutState::default(), &bar(&installed, &metrics));
+    assert!(
+        chart_type_choices(&all).is_none(),
+        "in All the shell's active chart may not be the one the app marks"
+    );
+    let isolated = LayoutState {
+        isolated: std::collections::BTreeMap::from([(WindowId(0), ChartId(2))]),
+        ..LayoutState::default()
+    };
+    let tab = top_bar_tree(&two, &isolated, &bar(&installed, &metrics));
+    assert!(
+        chart_type_choices(&tab).is_some(),
+        "a tab isolating one chart shows its type"
     );
 }
 
@@ -478,6 +503,32 @@ fn the_mode_switch_shows_the_moon_while_light_and_hidden_commands_show_nothing()
         "hidden commands show nothing"
     );
     assert_eq!(dividers(&top), 1, "no icons, no divider before them");
+}
+
+#[test]
+fn the_source_goes_with_indicators_at_the_first_step() {
+    let metrics = metrics();
+    let installed = Installed::default();
+    let mut view = single_chart_view(None);
+    view.charts[0].source = Some(ChartSource {
+        name: "Kraken".into(),
+        connection: None,
+    });
+    let has_source = |compact| {
+        chart_controls(
+            &view,
+            &LayoutState::default(),
+            &bar(&installed, &metrics),
+            compact,
+        )
+        .iter()
+        .any(|widget| has_text(widget, "Kraken"))
+    };
+    assert!(has_source(Compact::Full));
+    assert!(
+        !has_source(Compact::NoSourceOrIndicators),
+        "gone exactly at the step named for it"
+    );
 }
 
 #[test]
@@ -632,18 +683,46 @@ fn connection_states_read_as_short_words_and_warn_when_not_trying() {
 }
 
 #[test]
-fn the_zone_reads_as_its_name_with_any_other_offset() {
+fn the_zone_reads_as_its_city_and_a_short_offset() {
     let zone = |name: &str, offset: &str| ZoneLabel {
         name: name.into(),
         offset: offset.into(),
     };
     assert_eq!(zone_label(&ZoneLabel::utc()), "UTC");
     assert_eq!(
-        zone_label(&zone("Europe/Berlin", "UTC+02:00")),
-        "Europe/Berlin UTC+02:00"
+        zone_label(&zone("America/New_York", "UTC-05:00")),
+        "New York UTC−5"
     );
-    assert_eq!(zone_label(&zone("", "UTC+01:00")), "UTC+01:00");
-    assert_eq!(zone_label(&zone("Etc/Fixed", "")), "Etc/Fixed");
+    assert_eq!(
+        zone_label(&zone("Europe/Berlin", "UTC+02:00")),
+        "Berlin UTC+2"
+    );
+    assert_eq!(
+        zone_label(&zone("Asia/Kolkata", "UTC+05:30")),
+        "Kolkata UTC+5:30"
+    );
+    assert_eq!(
+        zone_label(&zone("America/Argentina/Buenos_Aires", "UTC−03:00")),
+        "Buenos Aires UTC−3"
+    );
+    assert_eq!(zone_label(&zone("", "UTC+10:00")), "UTC+10");
+    assert_eq!(zone_label(&zone("Etc/Fixed", "")), "Fixed");
+    assert_eq!(
+        zone_label(&zone("Atlantic/Reykjavik", "UTC+00:00")),
+        "Reykjavik UTC+0"
+    );
+    assert_eq!(
+        zone_label(&zone("Pacific/Chatham", "UTC+12:45:30")),
+        "Chatham UTC+12:45:30",
+        "minutes and seconds stay when they aren't zero"
+    );
+    assert_eq!(
+        short_offset("GMT+1"),
+        "GMT+1",
+        "only the engine's form is shortened"
+    );
+    assert_eq!(short_offset("UTC"), "UTC");
+    assert_eq!(short_offset("UTC*02:00"), "UTC*02:00");
 }
 
 #[test]

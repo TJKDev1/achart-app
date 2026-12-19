@@ -86,16 +86,47 @@ pub(crate) fn status_commands(
     ]
 }
 
-/// How the status bar names the time zone: its name, and its offset after it when the name
-/// doesn't already say it, as `Europe/Berlin UTC+02:00` or `UTC`.
+/// How the status bar names the time zone: its city with spaces and its offset after it in
+/// short, as `New York UTC−5` or `Berlin UTC+2`, or `UTC` alone.
 pub(crate) fn zone_label(zone: &ZoneLabel) -> String {
-    if zone.offset.is_empty() || zone.offset == zone.name {
-        zone.name.clone()
-    } else if zone.name.is_empty() {
-        zone.offset.clone()
+    let city = zone
+        .name
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .replace('_', " ");
+    let offset = short_offset(&zone.offset);
+    if offset.is_empty() || offset == city {
+        city
+    } else if city.is_empty() {
+        offset
     } else {
-        format!("{} {}", zone.name, zone.offset)
+        format!("{city} {offset}")
     }
+}
+
+/// An offset as the engine writes it, `UTC+02:00` or `UTC-04:30`, in short: whole hours
+/// without a leading zero and minutes only when there are some, with a true minus sign, as
+/// `UTC+2` or `UTC−4:30`. Anything else stays as it is.
+pub(crate) fn short_offset(offset: &str) -> String {
+    let Some(rest) = offset.strip_prefix("UTC") else {
+        return offset.to_owned();
+    };
+    let mut chars = rest.chars();
+    let sign = match chars.next() {
+        Some('+') => '+',
+        Some('-' | '−') => '−',
+        _ => return offset.to_owned(),
+    };
+    let mut parts = chars.as_str().split(':');
+    let hours = parts.next().unwrap_or_default().trim_start_matches('0');
+    let hours = if hours.is_empty() { "0" } else { hours };
+    let mut short = format!("UTC{sign}{hours}");
+    for part in parts.filter(|part| part.chars().any(|digit| digit != '0')) {
+        short.push(':');
+        short.push_str(part);
+    }
+    short
 }
 
 /// Text in `size.text-sm` and `weight.text`.
