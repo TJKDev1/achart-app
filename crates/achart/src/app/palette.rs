@@ -331,6 +331,7 @@ impl AChart {
     ) -> bool {
         // The picker and the palette's symbols run the same catalogs.
         self.close_picker(host);
+        self.follow_catalogs(host, window);
         let origins = self.origins();
         let chart = self.windows.window(window).and_then(ChartWindow::focus);
         let mut sources = palette_sources(host, &self.keymap, &origins);
@@ -518,7 +519,7 @@ impl AChart {
     /// the row the user moved to. A catalog that answered may end the Enter that waited for it,
     /// whose row then runs. Returns whether the rows changed.
     fn take_symbols(&mut self, host: &mut Host, window: WindowKey, now: Timestamp) -> bool {
-        let (changed, answered) = self.step_catalogs(host, now);
+        let rows::Stepped { changed, answered } = self.step_catalogs(host, now);
         if !changed {
             return false;
         }

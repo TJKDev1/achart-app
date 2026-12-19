@@ -15,9 +15,10 @@ use super::{node_layer, workspace_rows};
 use crate::app::tests::{app, press};
 use crate::app::{AChart, OPEN, PALETTE_SETTINGS, PALETTE_SYMBOLS, PALETTE_WORKSPACES, commands};
 use crate::test_support::{
-    CATALOG_ID, NET_CATALOG_ID, catalog_wasm, empty_folder, named_key_press, net_catalog_wasm,
+    BROKEN_CATALOG_ID, CATALOG_ID, NET_CATALOG_ID, broken_catalog_wasm, catalog_wasm, empty_folder,
+    named_key_press, net_catalog_wasm,
 };
-use crate::{preferences, workspace};
+use crate::{in_use, preferences, workspace};
 
 /// The app with the catalog test plugin, and its first window.
 fn app_with_catalog(name: &str) -> (AChart, Host, WindowKey) {
@@ -400,7 +401,7 @@ fn workspaces_are_the_named_ones_then_the_recent_ones_elsewhere() {
 }
 
 #[test]
-fn workspaces_list_the_one_the_app_runs_and_a_row_switches() {
+fn workspaces_leave_out_the_open_one_and_a_row_switches() {
     let (mut app, mut host, window) = app_with_catalog("palette-workspaces");
     let first = app.folder.clone();
     assert!(app.new_with_free_name(&mut host));
@@ -408,8 +409,8 @@ fn workspaces_list_the_one_the_app_runs_and_a_row_switches() {
     assert!(app.run_command(&mut host, window, PALETTE_WORKSPACES));
     let listed = &app.palette.inputs.workspaces;
     assert!(
-        listed.iter().any(|row| row.name == "workspace"),
-        "the new one: {listed:?}"
+        !listed.iter().any(|row| row.name == "workspace"),
+        "not the one open now: {listed:?}"
     );
     let first_row = listed
         .iter()
@@ -467,4 +468,202 @@ fn a_symbol_whose_chart_went_opens_nothing() {
         timeframe: None,
     };
     assert!(!run(&mut app, &mut host, window, action));
+}
+
+#[test]
+fn a_workspace_another_run_has_open_isnt_listed() {
+    let (mut app, mut host, window) = app_with_catalog("palette-workspace-busy");
+    let busy = app.workspaces().join("busy");
+    make_workspace(&busy);
+    let lock = in_use::claim(&app.data, &busy).unwrap();
+    assert!(lock.is_some(), "this file system locks");
+    // The app holds the lock itself here, which counts as another run's: the lock is per open
+    // file, as two runs would hold it.
+    assert!(app.run_command(&mut host, window, PALETTE_WORKSPACES));
+    let named = |app: &AChart| {
+        app.palette
+            .inputs
+            .workspaces
+            .iter()
+            .any(|row| row.name == "busy")
+    };
+    assert!(!named(&app), "another run has it open");
+    drop(lock);
+    assert!(app.run_command(&mut host, window, PALETTE_WORKSPACES));
+    assert!(named(&app), "free again");
+}
+
+/// The app with the catalog test plugin and a pinned catalog with network, the palette open
+/// on its symbols with the network catalog asked for `btc` and its request not yet sent.
+fn asked_the_network(name: &str) -> (AChart, Host, WindowKey) {
+    use crate::picker::{PICKER_STATE, PINNED};
+    let (mut app, mut host, window) = app_with_catalog(name);
+    host.load_plugin(&net_catalog_wasm(), &[]).unwrap();
+    host.preferences_mut()
+        .unwrap()
+        .set_app_value(&PICKER_STATE.to_schema(), PINNED, NET_CATALOG_ID.to_owned())
+        .unwrap();
+    assert!(app.run_command(&mut host, window, PALETTE_SYMBOLS));
+    step(&mut app, &mut host, 1, 3);
+    let typed = PaletteEffect::QueryChanged {
+        scope: Some(Scope::Symbols),
+        query: "btc".into(),
+    };
+    app.apply_palette_effects(&mut host, window, vec![typed]);
+    let queued = app.palette.inputs.catalogs.as_ref().unwrap();
+    assert!(
+        queued
+            .queries_of(NET_CATALOG_ID)
+            .contains(&"btc".to_owned()),
+        "Symbols may ask it"
+    );
+    (app, host, window)
+}
+
+#[test]
+fn text_typed_after_leaving_symbols_never_reaches_a_catalog_with_network() {
+    // A sentence has no symbol word, so no catalog gets it; `eth` is one, which only the
+    // catalog with no network may get.
+    for (scope, text) in [
+        (None, "my secret plan"),
+        (None, "eth"),
+        (Some(Scope::Commands), "my secret plan"),
+        (Some(Scope::Settings), "my secret plan"),
+        (Some(Scope::Workspaces), "my secret plan"),
+    ] {
+        let (mut app, mut host, window) = asked_the_network("palette-no-leak");
+        // Within one step of typing in Symbols, the user leaves it and types.
+        let left = PaletteEffect::QueryChanged {
+            scope,
+            query: text.into(),
+        };
+        app.apply_palette_effects(&mut host, window, vec![left]);
+        let catalogs = app.palette.inputs.catalogs.as_ref().unwrap();
+        assert!(
+            !catalogs.loading().contains(&NET_CATALOG_ID.to_owned()),
+            "{scope:?} {text}: its request in Symbols is dropped, not sent later"
+        );
+        for at in 0..4 {
+            step(&mut app, &mut host, 5 + at, 1);
+            let catalogs = app.palette.inputs.catalogs.as_ref().unwrap();
+            let held = catalogs.queries_of(NET_CATALOG_ID);
+            assert!(
+                !held.iter().any(|query| query.contains(text)),
+                "{scope:?} {text}: {held:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn text_no_catalog_may_read_lists_no_symbols() {
+    let (mut app, mut host, window) = asked_the_network("palette-no-symbols");
+    let left = PaletteEffect::QueryChanged {
+        scope: Some(Scope::Settings),
+        query: "sym".into(),
+    };
+    app.apply_palette_effects(&mut host, window, vec![left]);
+    step(&mut app, &mut host, 5, 3);
+    assert!(app.palette.inputs.symbols.is_empty());
+}
+
+#[test]
+fn reopening_over_another_window_stops_the_catalogs() {
+    let (mut app, mut host, window) = app_with_catalog("palette-reopen-elsewhere");
+    assert!(app.run_command(&mut host, window, PALETTE_SYMBOLS));
+    assert!(app.run_command(&mut host, window, crate::app::PALETTE_COMMANDS));
+    assert!(
+        app.palette.inputs.catalogs.is_some(),
+        "the same window keeps them"
+    );
+    let other = crate::app::palette::tests::open_other(&mut app, &mut host);
+    assert!(app.run_command(&mut host, other, crate::app::PALETTE_COMMANDS));
+    assert!(app.palette.inputs.catalogs.is_none(), "another stops them");
+    assert_eq!(host.open_catalogs().count(), 0);
+    assert!(app.run_command(&mut host, other, PALETTE_SYMBOLS));
+    let catalogs = app.palette.inputs.catalogs.as_ref().unwrap();
+    assert_eq!(catalogs.window, other, "a symbol opens where the box is");
+}
+
+#[test]
+fn enter_waits_only_for_a_catalog_that_started() {
+    let (mut app, mut host, window) = app_with_catalog("palette-wait-started");
+    host.load_plugin(&broken_catalog_wasm(), &[]).unwrap();
+    assert!(app.run_command(&mut host, window, PALETTE_SYMBOLS));
+    let catalogs = app.palette.inputs.catalogs.as_ref().unwrap();
+    assert!(
+        catalogs.queries_of(BROKEN_CATALOG_ID).len() == 1,
+        "the first tab, asked, didn't start: {:?}",
+        catalogs.queries_of(BROKEN_CATALOG_ID)
+    );
+    app.text(&mut host, window, TextEvent::Commit("sym".into()))
+        .unwrap();
+    press(
+        &mut app,
+        &mut host,
+        window,
+        &named_key_press(NamedKey::Enter),
+    );
+    assert!(
+        !app.palette.layer.palette().is_waiting_for_catalogs(),
+        "nothing to wait for"
+    );
+}
+
+#[test]
+fn symbols_from_an_installed_source_sort_by_when_it_was_installed() {
+    let (mut app, mut host, window) = app_with_catalog("palette-symbols-installed");
+    let module = crate::installed::folder_in(&app.data)
+        .folder()
+        .join(CATALOG_ID)
+        .join(super::super::MODULE_FILE);
+    fs::create_dir_all(module.parent().unwrap()).unwrap();
+    fs::write(&module, b"module").unwrap();
+    assert!(app.run_command(&mut host, window, PALETTE_SYMBOLS));
+    app.text(&mut host, window, TextEvent::Commit("sym001".into()))
+        .unwrap();
+    step(&mut app, &mut host, 1, 3);
+    let row = app.palette.inputs.symbols.first().unwrap();
+    let (_, installed) = app.origins().of(CATALOG_ID);
+    assert_eq!(row.installed_at, installed);
+    assert!(Timestamp(0) < installed && installed < Timestamp(i64::MAX));
+}
+
+#[test]
+fn a_step_that_lists_symbols_draws_and_a_quiet_one_doesnt() {
+    let (mut app, mut host, window) = app_with_catalog("palette-symbols-redraw");
+    assert!(app.run_command(&mut host, window, PALETTE_SYMBOLS));
+    app.text(&mut host, window, TextEvent::Commit("sym002".into()))
+        .unwrap();
+    let _opened = app.palette.take_redraw();
+    step(&mut app, &mut host, 1, 1);
+    assert!(
+        app.palette.take_redraw(),
+        "held back while typing, but sent"
+    );
+    step(&mut app, &mut host, 2, 1);
+    assert_eq!(titles(&app, RowKind::Symbol), ["SYM002/USD"]);
+    assert!(app.palette.take_redraw(), "listed");
+    step(&mut app, &mut host, 3, 1);
+    assert!(!app.palette.take_redraw(), "nothing new");
+}
+
+#[test]
+fn the_rows_are_built_from_the_workspaces_and_the_symbols() {
+    let (mut app, mut host, window) = app_with_catalog("palette-query-sources");
+    make_workspace(&app.workspaces().join("swing"));
+    assert!(app.run_command(&mut host, window, PALETTE_SYMBOLS));
+    app.text(&mut host, window, TextEvent::Commit("sym004".into()))
+        .unwrap();
+    step(&mut app, &mut host, 1, 3);
+    let inputs = &app.palette.inputs;
+    let sources = inputs.query_sources();
+    assert_eq!(
+        sources.workspaces,
+        [row(&app.workspaces().join("swing"), "swing")],
+        "the workspace rows"
+    );
+    assert_eq!(sources.workspaces, inputs.workspaces.as_slice());
+    assert_eq!(sources.catalog_entries.len(), 1, "SYM004");
+    assert_eq!(sources.catalog_entries, inputs.symbols.as_slice());
 }

@@ -820,8 +820,8 @@ bound to Ctrl+Shift+P (⇧⌘P), open it on all scopes and on the commands; `pal
 `palette.ask`, `palette.symbols`, `palette.settings` and `palette.workspaces`, unbound, open it
 on Add, Ask, the symbols, the settings and the workspaces. Ctrl+O stays the source picker's
 (§12), which steps an entry's timeframes and reviews a source's grants, and Ctrl+, the settings
-screen's. The palette's mock binds the workspaces to Ctrl+Alt+O, but every app chord holds the
-primary modifier alone, since Alt types a character on macOS and is AltGr on many keyboards.
+screen's. The palette's mock binds the workspaces to Ctrl+Alt+O, but no app chord holds Alt,
+which is AltGr on many keyboards.
 The user can rebind each. Inside the box, the chord of the scope it shows closes it, and another
 scope's chord switches to that scope. A shell's `OpenPalette` opens it too, below the shell's
 anchor, on the scope it names.
@@ -843,14 +843,18 @@ folder was made, or else when its `plugin.wasm` last changed (§6). One whose ti
 sorts last. It marks the search and Ask providers the same way. The rows are built when the box
 opens, with the ones `app/palette/rows.rs` adds:
 
-- **Symbols** come from the source picker's catalogs, run by a `Picker` without its screen
-  (`Picker::closed`), so the palette and the picker share their sources, pins, pages and the
+- **Symbols** come from the source picker's catalogs, run by a `Picker` alone
+  (`Picker::catalogs_only`), so the palette and the picker share their sources, pins, pages and the
   check of each entry against its source's schema, and an entry that fails it isn't listed. On
   each change of the query the app routes it as engine ADR 0075 says (`catalog_queries`): in
   Symbols to the catalogs the picker opens with, the source the chart shows, or the first, and
-  the first four pinned; elsewhere only the symbol word, to the catalogs with no network. It
-  sends the query once the user stops typing, as the picker does, tells the palette which
-  catalogs it waits for, so Enter waits for them, and takes their pages in at each step. The
+  the first four pinned; with no scope, only the symbol word, to catalogs with no network;
+  other scopes send nothing. A request queued for a catalog carries its own text, and a new
+  query drops the requests of the catalogs it doesn't go to, so text typed after leaving
+  Symbols never reaches a catalog that only Symbols may ask. It sends the query once the user
+  stops typing, as the picker does, tells the palette which of the catalogs asked will answer,
+  so Enter waits for those, and takes their pages in at each step. Opening the box over
+  another window or chart stops the catalogs, so a symbol opens where the box is. The
   palette closes the picker when it opens and the picker the palette, since closing either
   stops every catalog. Picking a symbol opens it on the chart as the picker does
   (`charts::open`), in the timeframe the query named or the entry's first.
@@ -860,7 +864,8 @@ opens, with the ones `app/palette/rows.rs` adds:
   through the settings screen's edit (§16), with its Undo toast; Open in settings opens the
   settings screen on the app or the node.
 - **Workspaces** are the named ones (§15), then each recent folder that is there and isn't one
-  of them, named by its folder. Picking one switches to it (`AChart::open_folder`).
+  of them, named by its folder, leaving out the one open now and any another run has open, as
+  `previous-workspace` does. Picking one switches to it (`AChart::open_folder`).
 
 **Running a row.** A command row runs through `run_palette_command`: the app's own commands as a
 key would run them, a plugin's on the bus and the shell's in the shell. An Add row goes through

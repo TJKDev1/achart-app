@@ -187,7 +187,7 @@ pub(crate) fn commands() -> Commands {
     // many apps, and Primary+Shift+P an editor's commands. The palette's other scopes come
     // unbound: Primary+O stays the picker's, which steps an entry's timeframes and reviews a
     // source's grants; Primary+, opens the settings screen; and the mock's Primary+Alt+O for the
-    // workspaces holds Alt, which types a character on macOS and is AltGr on many keyboards.
+    // workspaces holds Alt, which no app chord holds, since it's AltGr on many keyboards.
     let bound = [
         (PLUGINS, "Plugins", Some("primary+shift+x")),
         (OPEN, "Open", Some("primary+o")),

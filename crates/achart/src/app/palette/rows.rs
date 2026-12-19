@@ -1,7 +1,7 @@
 //! The palette's symbol, setting and workspace rows (#89): what they're built from and what
 //! picking one does.
 //!
-//! The symbols come from the source picker's catalogs ([`Picker::closed`]): the same sources,
+//! The symbols come from the source picker's catalogs ([`Picker::catalogs_only`]): the same sources,
 //! pins, pages and checks, so an entry opens as the picker opens it. The settings are the app's
 //! and those of each node on the chart the palette is over, with their values; picking one sets
 //! it as the settings screen does, with its Undo toast. The workspaces are the named ones and
@@ -25,7 +25,7 @@ use crate::picker::{self, Picker};
 use crate::recent::same_folder;
 use crate::settings_ui::catalog::chart_subjects;
 use crate::settings_ui::{Action as SettingsAction, Change, EditTarget, SubjectOpen};
-use crate::{preferences, report, workspaces};
+use crate::{in_use, preferences, report, workspaces};
 
 /// Adds to `sources` the app's settings and those of each node on the chart `chart`, each
 /// with its value now. A node whose form doesn't build, such as one of a newer version, adds
@@ -100,6 +100,15 @@ pub(super) fn workspace_rows<'a>(
     rows
 }
 
+/// What a step of the palette's catalogs did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Stepped {
+    /// Whether the symbols changed.
+    pub(super) changed: bool,
+    /// The sources that answered.
+    pub(super) answered: Vec<String>,
+}
+
 /// A palette row for each entry `catalogs` listed, from a source whose manifest `host` holds,
 /// marked bundled or with when it was installed, as `origins` says.
 fn symbol_rows(catalogs: &Picker, host: &Host, origins: &Origins) -> Vec<CatalogEntry> {
@@ -124,10 +133,16 @@ fn symbol_rows(catalogs: &Picker, host: &Host, origins: &Origins) -> Vec<Catalog
 }
 
 impl AChart {
-    /// The workspaces the palette lists.
+    /// The workspaces the palette lists: those a row can switch to, so neither the one open
+    /// now nor one another run has open, as `previous-workspace` skips them.
     pub(super) fn palette_workspaces(&self) -> Vec<Workspace> {
         let recent: Vec<PathBuf> = self.recent.existing().map(Path::to_path_buf).collect();
-        workspace_rows(&self.workspaces(), recent.iter().map(PathBuf::as_path))
+        let mut rows = workspace_rows(&self.workspaces(), recent.iter().map(PathBuf::as_path));
+        rows.retain(|row| {
+            let folder = Path::new(&row.folder);
+            !same_folder(folder, &self.folder) && in_use::is_free(&self.data, folder)
+        });
+        rows
     }
 
     /// Sends the palette's `query` in `scope`, from `window`, to the catalogs that may read it
@@ -142,6 +157,7 @@ impl AChart {
         query: &str,
     ) {
         let Some(chart) = self.windows.window(window).and_then(ChartWindow::focus) else {
+            self.stop_asking_catalogs();
             return;
         };
         let origins = self.origins();
@@ -152,7 +168,7 @@ impl AChart {
             .palette
             .inputs
             .catalogs
-            .get_or_insert_with(|| Picker::closed(host, window, chart));
+            .get_or_insert_with(|| Picker::catalogs_only(host, window, chart));
         let candidates = match scope {
             Some(Scope::Symbols) => catalogs.opening_sources(current.as_deref()),
             _ => picker::sources(host),
@@ -162,29 +178,66 @@ impl AChart {
             .filter_map(|plugin| Some((plugin.as_str(), host.manifest(plugin)?)))
             .collect();
         let asked = catalog_queries(manifests, scope, query);
-        // Every catalog asked gets the same text; with none asked, the lists already for
-        // `query` stay, and the rest go.
-        let text = asked.first().map_or(query, |(_, text)| text.as_str());
+        // Every catalog asked gets the same routed text. With none asked, the query goes
+        // nowhere: no tab keeps a request that a later step could send with it.
+        let Some((_, text)) = asked.first() else {
+            self.stop_asking_catalogs();
+            return;
+        };
         let plugins: Vec<String> = asked.iter().map(|(plugin, _)| plugin.clone()).collect();
         catalogs.ask(host, text, &plugins);
+        // Enter waits only for the catalogs that will answer: one that didn't start won't.
+        let pending: Vec<String> = catalogs
+            .loading()
+            .into_iter()
+            .filter(|plugin| plugins.contains(plugin))
+            .collect();
         self.palette
             .layer
             .palette_mut()
-            .set_pending_catalogs(plugins);
+            .set_pending_catalogs(pending);
         self.palette.inputs.symbols = symbol_rows(catalogs, host, &origins);
     }
 
+    /// Drops every request the palette's catalogs were to send and the symbols they listed,
+    /// for a query no catalog may read, and tells the palette it waits for none.
+    fn stop_asking_catalogs(&mut self) {
+        if let Some(catalogs) = &mut self.palette.inputs.catalogs {
+            catalogs.stop_asking();
+        }
+        self.palette.inputs.symbols.clear();
+        self.palette
+            .layer
+            .palette_mut()
+            .set_pending_catalogs(Vec::new());
+    }
+
+    /// Stops the palette's catalogs if they open entries on another window or chart than
+    /// `window` and the chart it focuses, so a symbol picked there opens where the box is.
+    pub(super) fn follow_catalogs(&mut self, host: &mut Host, window: WindowKey) {
+        let chart = self.windows.window(window).and_then(ChartWindow::focus);
+        let elsewhere = self
+            .palette
+            .inputs
+            .catalogs
+            .as_ref()
+            .is_some_and(|catalogs| (catalogs.window, Some(catalogs.chart)) != (window, chart));
+        if elsewhere {
+            self.close_catalogs(host);
+        }
+    }
+
     /// Steps the palette's catalogs at `now`, if it asked any, and takes their answers into
-    /// its symbols. Returns whether the symbols changed, and the sources that answered.
-    pub(super) fn step_catalogs(&mut self, host: &mut Host, now: Timestamp) -> (bool, Vec<String>) {
+    /// its symbols.
+    pub(super) fn step_catalogs(&mut self, host: &mut Host, now: Timestamp) -> Stepped {
         let origins = self.origins();
         let Some(catalogs) = &mut self.palette.inputs.catalogs else {
-            return (false, Vec::new());
+            return Stepped::default();
         };
         let before = catalogs.loading();
         catalogs.step(host, now);
         if !catalogs.take_changed() {
-            return (false, Vec::new());
+            return Stepped::default();
         }
         let after = catalogs.loading();
         self.palette.inputs.symbols = symbol_rows(catalogs, host, &origins);
@@ -192,7 +245,10 @@ impl AChart {
             .into_iter()
             .filter(|plugin| !after.contains(plugin))
             .collect();
-        (true, answered)
+        Stepped {
+            changed: true,
+            answered,
+        }
     }
 
     /// Stops the palette's catalogs, if it started any, and forgets their symbols.
