@@ -1,30 +1,48 @@
+use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::fs;
 use std::path::{Path, PathBuf};
+use std::slice;
 
 use achart_chart::ChartView;
 use achart_core::{ChartId, ChartState, Settings, Timestamp, WindowId};
-use achart_desktop::{Host, NewChart, Preferences, SavedWindow, TrustMark, WindowKey, Windows};
+use achart_desktop::{
+    FramePosition, FrameSize, Host, MultiWindowApp, NewChart, PLUGINS_FOLDER, Preferences,
+    SavedWindow, TrustMark, WORKSPACE_FILE, WindowFrame, WindowKey, Windows,
+};
 use achart_draw::Color;
 use achart_draw::theme::ColorToken;
 use achart_host::catalog::{Entry, EntryKind};
 use achart_view::{Beside, ChartLayout, Direction, Place, Viewport};
 
 use super::{
-    ICONS, app, install_arg, load_plugins, new_host, open_theme, open_trust, open_windows,
-    release_unsaved, saver_for, start, start_notices, stores_before_open, theme_folder,
-    unopened_message, window_icon,
+    Args, ICONS, Opening, Pick, add_recent, app, args, claim_workspace, clean_up, load_plugins,
+    new_host, open_recent, open_theme, open_trust, open_windows, release_unsaved, remove_untouched,
+    saver_for, start, start_notices, stores_before_open, theme_folder, unopened_message,
+    window_icon, window_options, workspace_folder,
 };
-use crate::app::Saver;
+use crate::app::{AChart, Saver};
 use crate::bundled::{self, CANDLES, SAMPLE_SOURCE, SAMPLE_SYMBOL, SHELL_DEFAULT};
 use crate::charts::{self, Picked};
+use crate::in_use::Access;
+use crate::in_use::InUse;
 use crate::installed;
+use crate::recent::{RECENT_FILE, Recent};
 use crate::test_support::{
     CATALOG_ID, bars, candles_wasm, catalog_wasm, empty_folder, empty_host, host_for,
     host_with_catalog, host_with_sample, redo, run_catalog, sample_wasm, shell_wasm, store_at,
     undo,
 };
 use crate::trust_mark;
-use crate::workspace::{self, Started};
+use crate::workspace::{self, Location, Started, Unopened};
+
+#[test]
+fn the_windows_open_with_the_apps_title_step_and_icon() {
+    let options = window_options(achart_draw::theme::Theme::default()).unwrap();
+    assert_eq!(options.title, app::TITLE);
+    assert_eq!(options.step_every, crate::STEP_EVERY);
+    assert!(options.icon.is_some(), "the brand mark");
+}
 
 #[test]
 fn each_icon_is_square_rgba_of_its_side() {
@@ -42,30 +60,518 @@ fn each_icon_is_square_rgba_of_its_side() {
 }
 
 #[test]
-fn the_only_argument_is_a_plugin_to_install() {
-    let args = |list: &[&str]| install_arg(list.iter().map(OsString::from));
-    assert_eq!(args(&[]), Ok(None), "no arguments");
+fn the_arguments_are_a_plugin_to_install_and_a_workspace() {
+    let parse = |list: &[&str]| args(list.iter().map(OsString::from));
+    assert_eq!(parse(&[]), Ok(Args::default()), "no arguments");
     assert_eq!(
-        args(&["--install", "feed.wasm"]),
-        Ok(Some(PathBuf::from("feed.wasm"))),
+        parse(&["--install", "feed.wasm"]),
+        Ok(Args {
+            install: Some(PathBuf::from("feed.wasm")),
+            workspace: None
+        }),
         "a file to install"
     );
-    assert!(args(&["--install"]).is_err(), "no file");
-    assert!(args(&["feed.wasm"]).is_err(), "no flag");
+    assert_eq!(
+        parse(&["--workspace", "desk", "--install", "feed.wasm"]),
+        Ok(Args {
+            install: Some(PathBuf::from("feed.wasm")),
+            workspace: Some(PathBuf::from("desk"))
+        }),
+        "both, in any order"
+    );
+    assert!(parse(&["--install"]).is_err(), "no file");
+    assert!(parse(&["--workspace"]).is_err(), "no folder");
+    assert!(parse(&["feed.wasm"]).is_err(), "no flag");
     assert!(
-        args(&["--install", "a.wasm", "b.wasm"]).is_err(),
+        parse(&["--install", "a.wasm", "b.wasm"]).is_err(),
         "two files"
+    );
+    assert!(
+        parse(&["--workspace", "a", "--workspace", "b"]).is_err(),
+        "two workspaces"
+    );
+}
+
+/// The folders of `recent`, newest first.
+fn folders(recent: &Recent) -> Vec<PathBuf> {
+    recent
+        .entries()
+        .into_iter()
+        .map(|entry| entry.folder)
+        .collect()
+}
+
+#[test]
+fn a_workspace_folder_is_a_folder_or_a_new_one_where_one_could_go() {
+    let root = empty_folder("workspace-arg");
+    let empty = root.join("empty");
+    fs::create_dir_all(empty.join(PLUGINS_FOLDER)).unwrap();
+    fs::write(empty.join(".DS_Store"), b"").unwrap();
+    assert_eq!(
+        workspace_folder(&empty),
+        Ok(empty.clone()),
+        "a folder with nothing but a workspace's stores and the system's files"
+    );
+    let file = root.join("file");
+    fs::write(&file, b"").unwrap();
+    let error = workspace_folder(&root).unwrap_err();
+    assert!(error.contains("holds other files"), "{error}");
+    fs::remove_file(&file).unwrap();
+    fs::remove_dir_all(&empty).unwrap();
+    fs::write(root.join("workspace.json.partial"), b"{").unwrap();
+    let store = root.join(PLUGINS_FOLDER).join("src.sample");
+    fs::create_dir_all(&store).unwrap();
+    fs::write(store.join("store"), b"").unwrap();
+    fs::write(store.join("store.partial"), b"").unwrap();
+    assert_eq!(
+        workspace_folder(&root),
+        Ok(root.clone()),
+        "a crashed first save's files and a workspace's stores"
+    );
+    fs::write(store.join("index.js"), b"").unwrap();
+    let error = workspace_folder(&root).unwrap_err();
+    assert!(
+        error.contains("holds other files"),
+        "another tool's plugins: {error}"
+    );
+    fs::remove_file(store.join("index.js")).unwrap();
+    fs::create_dir_all(root.join(PLUGINS_FOLDER).join("Not An Id")).unwrap();
+    assert!(
+        workspace_folder(&root).is_err(),
+        "a folder not named after a plugin"
+    );
+    fs::remove_dir(root.join(PLUGINS_FOLDER).join("Not An Id")).unwrap();
+    fs::write(&file, b"").unwrap();
+    fs::write(root.join(WORKSPACE_FILE), b"{}").unwrap();
+    assert_eq!(
+        workspace_folder(&root),
+        Ok(root.clone()),
+        "a workspace among other files"
+    );
+    assert_eq!(
+        workspace_folder(&root.join("new")),
+        Ok(root.join("new")),
+        "a new one in a folder that's there"
+    );
+    let error = workspace_folder(&file).unwrap_err();
+    assert!(error.contains("isn't a folder"), "{error}");
+    let error = workspace_folder(&root.join("typo/new")).unwrap_err();
+    assert!(error.contains("nor the one"), "{error}");
+    assert_eq!(
+        workspace_folder(Path::new("new")),
+        Ok(std::env::current_dir().unwrap().join("new")),
+        "made absolute"
     );
 }
 
 #[test]
-fn every_app_command_has_its_keybinding() {
-    let commands = app::commands();
-    assert_eq!(
-        commands.keybindings.len(),
-        commands.commands.len(),
-        "each chord parses"
+fn a_given_workspace_is_claimed_or_run_without_saving_if_another_run_has_it() {
+    let data = empty_folder("claim-given");
+    let recent = Recent::empty(data.join(RECENT_FILE));
+    let given = data.join("given");
+    let first = claim_workspace(&data, Some(given.clone()), &recent).unwrap();
+    assert_eq!(first.folder, given);
+    assert!(given.is_dir(), "made");
+    assert!(first.in_use.is_some() && first.access == Access::Free);
+    let second = claim_workspace(&data, Some(given.clone()), &recent).unwrap();
+    assert_eq!(second.folder, given, "the folder it was given");
+    assert!(
+        second.in_use.is_none() && second.access == Access::Held,
+        "held by the first run"
     );
+    drop(first);
+    let again = claim_workspace(&data, Some(given), &recent).unwrap();
+    assert!(
+        again.in_use.is_some() && again.access == Access::Free,
+        "free once the first run ends"
+    );
+    assert!(claim_workspace(&data, Some(data.join("x/y")), &recent).is_err());
+    // Where the file system can't lock, the run goes on without a lock and saves.
+    let unlockable = empty_folder("claim-given-unlockable");
+    fs::write(unlockable.join("locks"), b"").unwrap();
+    let carried = claim_workspace(&unlockable, Some(data.join("given")), &recent).unwrap();
+    assert!(carried.in_use.is_none() && carried.access == Access::Free);
+}
+
+#[test]
+fn a_run_starts_in_the_newest_free_recent_workspace_or_a_free_default() {
+    let data = empty_folder("claim-recent");
+    let mut recent = Recent::empty(data.join(RECENT_FILE));
+    let default = data.join("workspaces").join("default");
+    let first = claim_workspace(&data, None, &recent).unwrap();
+    assert_eq!(first.folder, default, "no recent workspace");
+    assert!(default.is_dir(), "made");
+    assert_eq!(first.pick, Pick::Chosen);
+    let second = claim_workspace(&data, None, &recent).unwrap();
+    assert_eq!(
+        second.folder,
+        data.join("workspaces").join("default 2"),
+        "the first run has default"
+    );
+    assert!(second.in_use.is_some() && second.access == Access::Free);
+    assert_eq!(second.pick, Pick::Fallback, "a new default 2");
+    drop((first, second));
+
+    let (a, b) = (data.join("a"), data.join("b"));
+    for folder in [&a, &b] {
+        fs::create_dir_all(folder).unwrap();
+        workspace::write_empty(folder).unwrap();
+    }
+    let newer = data.join("newer");
+    fs::create_dir_all(&newer).unwrap();
+    fs::write(newer.join(WORKSPACE_FILE), br#"{"version": 4000000000}"#).unwrap();
+    recent.add(&a).unwrap();
+    recent.add(&data.join("gone")).unwrap();
+    recent.add(&b).unwrap();
+    recent.add(&newer).unwrap();
+    let newest = claim_workspace(&data, None, &recent).unwrap();
+    assert_eq!(
+        newest.folder, b,
+        "where the user was, past the one a newer app wrote"
+    );
+    assert!(
+        InUse::take(&data, &newer).is_ok(),
+        "nor holds the newer one's lock"
+    );
+    let next = claim_workspace(&data, None, &recent).unwrap();
+    assert_eq!(next.folder, a, "skipping the one held and the one gone");
+    let last = claim_workspace(&data, None, &recent).unwrap();
+    assert_eq!(last.folder, default);
+    assert!(
+        !data.join("gone").exists(),
+        "a gone workspace isn't made again"
+    );
+
+    let unlockable = empty_folder("claim-recent-unlockable");
+    fs::write(unlockable.join("locks"), b"").unwrap();
+    let carried = claim_workspace(&unlockable, None, &recent).unwrap();
+    assert_eq!(carried.folder, b, "carries on without a lock");
+    assert!(carried.in_use.is_none() && carried.access == Access::Free);
+}
+
+#[test]
+fn a_fallback_run_the_user_only_looked_at_leaves_nothing_behind() {
+    let data = empty_folder("claim-fallback");
+    let workspaces = data.join("workspaces");
+    let default = workspaces.join("default");
+    fs::create_dir_all(&default).unwrap();
+    let held = InUse::take(&data, &default).unwrap();
+    let recent = open_recent(data.join(RECENT_FILE));
+    let claimed = claim_workspace(&data, None, &recent).unwrap();
+    assert_eq!(claimed.folder, workspaces.join("default 2"));
+    assert_eq!(claimed.pick, Pick::Fallback);
+    drop(claimed.in_use);
+    {
+        let (mut app, mut host) = AChart::picked_for_test(&claimed.folder, &data, Pick::Fallback);
+        assert!(app.recent.entries().is_empty(), "not in the recent list");
+        let window = app.windows.keys()[0];
+        assert!(app.close_requested(&mut host, window).is_ok());
+        assert!(app.recent.entries().is_empty(), "nor once it closed");
+    }
+    assert!(
+        !claimed.folder.join(WORKSPACE_FILE).exists(),
+        "closing saved nothing"
+    );
+    remove_untouched(&data, &claimed.folder).unwrap();
+    drop(held);
+    assert!(!claimed.folder.exists(), "default 2 is gone");
+
+    let recent = open_recent(data.join(RECENT_FILE));
+    let next = claim_workspace(&data, None, &recent).unwrap();
+    assert_eq!(next.folder, default, "the next start is in default");
+}
+
+#[test]
+fn a_fallback_run_whose_window_the_system_placed_leaves_nothing_behind() {
+    let data = empty_folder("claim-fallback-frame");
+    let folder = data.join("workspaces").join("default 2");
+    {
+        let (mut app, mut host) = AChart::picked_for_test(&folder, &data, Pick::Fallback);
+        let window = app.windows.keys()[0];
+        let placed = WindowFrame {
+            size: Some(FrameSize {
+                width: 1200,
+                height: 800,
+            }),
+            position: Some(FramePosition { x: 80, y: 60 }),
+            ..WindowFrame::NONE
+        };
+        app.frame_changed(window, placed);
+        assert_eq!(app.frame(window), placed);
+        assert!(app.close_requested(&mut host, window).is_ok());
+    }
+    assert!(
+        !folder.join(WORKSPACE_FILE).exists(),
+        "a window's place isn't a change"
+    );
+    remove_untouched(&data, &folder).unwrap();
+    assert!(!folder.exists(), "default 2 is gone");
+}
+
+#[test]
+fn a_fallback_runs_shell_state_from_its_start_isnt_a_change() {
+    let data = empty_folder("claim-fallback-shell-start");
+    let folder = data.join("workspaces").join("default 2");
+    {
+        let (mut app, mut host) = AChart::picked_for_test(&folder, &data, Pick::Fallback);
+        let started = BTreeMap::from([(SHELL_DEFAULT.to_owned(), b"started".to_vec())]);
+        host.set_shell_states(started);
+        app.start_shell(&mut host);
+        let window = app.windows.keys()[0];
+        assert!(app.close_requested(&mut host, window).is_ok());
+    }
+    assert!(
+        !folder.join(WORKSPACE_FILE).exists(),
+        "the shell's own start isn't a change"
+    );
+    remove_untouched(&data, &folder).unwrap();
+    assert!(!folder.exists(), "default 2 is gone");
+}
+
+#[test]
+fn a_fallback_runs_shell_change_is_kept() {
+    let data = empty_folder("claim-fallback-shell");
+    let folder = data.join("workspaces").join("default 2");
+    let (mut app, mut host) = AChart::picked_for_test(&folder, &data, Pick::Fallback);
+    let split = BTreeMap::from([(SHELL_DEFAULT.to_owned(), b"split".to_vec())]);
+    host.set_shell_states(split);
+    let window = app.windows.keys()[0];
+    assert!(app.close_requested(&mut host, window).is_ok());
+    assert!(
+        folder.join(WORKSPACE_FILE).is_file(),
+        "a changed panel split is a change"
+    );
+}
+
+#[test]
+fn a_foreign_workspace_file_given_is_refused_and_left_as_it_is() {
+    let data = empty_folder("claim-foreign");
+    let repo = empty_folder("claim-foreign-repo");
+    let nx = br#"{"version": 2, "projects": {"app": "apps/app"}}"#;
+    fs::write(repo.join(WORKSPACE_FILE), nx).unwrap();
+    fs::write(repo.join("package.json"), b"{}").unwrap();
+    let plugins = repo.join(PLUGINS_FOLDER).join("eslint");
+    fs::create_dir_all(&plugins).unwrap();
+    fs::write(plugins.join("index.js"), b"module.exports = {}").unwrap();
+    let before = files_under(&repo);
+    let recent = Recent::empty(data.join(RECENT_FILE));
+    let error = claim_workspace(&data, Some(repo.clone()), &recent).unwrap_err();
+    assert!(error.contains("leaves the folder as it is"), "{error}");
+    assert_eq!(files_under(&repo), before, "every file byte for byte");
+}
+
+#[test]
+fn a_recent_workspace_that_doesnt_open_is_skipped_and_left_as_it_is() {
+    let data = empty_folder("claim-skip");
+    let mut recent = Recent::empty(data.join(RECENT_FILE));
+    let good = data.join("good");
+    fs::create_dir_all(&good).unwrap();
+    workspace::write_empty(&good).unwrap();
+    let damaged = data.join("damaged");
+    fs::create_dir_all(&damaged).unwrap();
+    fs::write(
+        damaged.join(WORKSPACE_FILE),
+        b"{\"version\": 7, \"nodes\": [",
+    )
+    .unwrap();
+    let before = files_under(&damaged);
+    recent.add(&good).unwrap();
+    recent.add(&damaged).unwrap();
+    let claimed = claim_workspace(&data, None, &recent).unwrap();
+    assert_eq!(claimed.folder, good, "the next candidate");
+    assert_eq!(files_under(&damaged), before, "the damaged one as it was");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_named_workspace_that_cant_be_set_aside_is_skipped() {
+    use std::os::unix::fs::PermissionsExt;
+    let data = empty_folder("claim-stuck");
+    let workspaces = data.join("workspaces");
+    let default = workspaces.join("default");
+    let broken = workspaces.join("broken");
+    for folder in [&default, &broken] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    workspace::write_empty(&default).unwrap();
+    fs::write(
+        broken.join(WORKSPACE_FILE),
+        b"{\"version\": 7, \"nodes\": [",
+    )
+    .unwrap();
+    let mut recent = Recent::empty(data.join(RECENT_FILE));
+    recent.add(&broken).unwrap();
+    // A folder no rename can happen in, as on a read-only volume.
+    fs::set_permissions(&workspaces, fs::Permissions::from_mode(0o555)).unwrap();
+    let claimed = claim_workspace(&data, None, &recent);
+    fs::set_permissions(&workspaces, fs::Permissions::from_mode(0o755)).unwrap();
+    let claimed = claimed.unwrap();
+    assert_eq!(claimed.folder, default, "the next candidate");
+    assert!(broken.join(WORKSPACE_FILE).is_file(), "still in its place");
+}
+
+#[test]
+fn a_damaged_named_workspace_is_set_aside_by_the_claim() {
+    let data = empty_folder("claim-set-aside");
+    let default = data.join("workspaces").join("default");
+    fs::create_dir_all(&default).unwrap();
+    fs::write(
+        default.join(WORKSPACE_FILE),
+        b"{\"version\": 7, \"nodes\": [",
+    )
+    .unwrap();
+    let recent = Recent::empty(data.join(RECENT_FILE));
+    let claimed = claim_workspace(&data, None, &recent).unwrap();
+    assert_eq!(claimed.folder, default);
+    assert!(matches!(claimed.set_aside, Some(Unopened::SetAside { .. })));
+    assert!(
+        default.is_dir() && !default.join(WORKSPACE_FILE).exists(),
+        "empty again"
+    );
+    assert!(
+        data.join("workspaces/default.damaged")
+            .join(WORKSPACE_FILE)
+            .is_file()
+    );
+}
+
+/// Every file under `folder`, by its path inside it, with its bytes.
+fn files_under(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(next) = folders.pop() {
+        for entry in fs::read_dir(&next).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let inside = path.strip_prefix(folder).unwrap().to_path_buf();
+                files.insert(inside, fs::read(&path).unwrap());
+            }
+        }
+    }
+    files
+}
+
+#[test]
+fn a_fallback_folder_thats_gone_or_holds_something_isnt_an_error() {
+    let data = empty_folder("remove-untouched-kept");
+    let workspaces = data.join("workspaces");
+    let gone = workspaces.join("default 2");
+    assert!(remove_untouched(&data, &gone).is_ok(), "gone already");
+    let themed = workspaces.join("default 3");
+    fs::create_dir_all(&themed).unwrap();
+    fs::write(themed.join("theme.toml"), b"").unwrap();
+    assert!(remove_untouched(&data, &themed).is_ok(), "holds a theme");
+    assert!(themed.exists(), "and stays");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fallback_folder_that_cant_be_deleted_is_an_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let data = empty_folder("remove-untouched-refused");
+    let workspaces = data.join("workspaces");
+    let folder = workspaces.join("default 2");
+    fs::create_dir_all(&folder).unwrap();
+    fs::set_permissions(&workspaces, fs::Permissions::from_mode(0o500)).unwrap();
+    let removed = remove_untouched(&data, &folder);
+    fs::set_permissions(&workspaces, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(removed.is_err(), "{removed:?}");
+    assert!(folder.exists());
+}
+
+#[test]
+fn the_clean_up_deletes_a_fallback_runs_untouched_folder() {
+    let data = empty_folder("clean-up-fallback");
+    let workspaces = data.join("workspaces");
+    let folder = workspaces.join("default 2");
+    fs::create_dir_all(&folder).unwrap();
+    let opening = Opening {
+        set_aside: None,
+        folder: folder.clone(),
+        access: Access::Free,
+        location: Location::of(&workspaces, &folder),
+        pick: Pick::Fallback,
+    };
+    clean_up(None, &opening, &data);
+    assert!(!folder.exists(), "default 2 is gone");
+}
+
+#[test]
+fn a_fallback_run_the_user_changed_is_kept() {
+    let data = empty_folder("claim-fallback-kept");
+    let folder = data.join("workspaces").join("default 2");
+    let (mut app, mut host) = AChart::picked_for_test(&folder, &data, Pick::Fallback);
+    let window = app.windows.keys()[0];
+    let chart = app.windows.window(window).unwrap().focus().unwrap();
+    app.windows
+        .set_symbol(&mut host, window, chart, "BTC")
+        .unwrap();
+    assert!(app.close_requested(&mut host, window).is_ok());
+    assert!(folder.join(WORKSPACE_FILE).is_file(), "saved");
+    let listed: Vec<_> = app
+        .recent
+        .entries()
+        .into_iter()
+        .map(|entry| entry.folder)
+        .collect();
+    assert_eq!(listed, slice::from_ref(&folder), "and in the recent list");
+    drop(app);
+    remove_untouched(&data, &folder).unwrap();
+    assert!(folder.exists(), "kept");
+}
+
+#[test]
+fn the_start_puts_the_workspace_it_saves_to_first_in_the_recent_list() {
+    let data = empty_folder("start-recent");
+    let file = data.join(RECENT_FILE);
+    let (a, b) = (data.join("a"), data.join("b"));
+    let saver = Saver::unsaved(a.clone());
+    let mut recent = open_recent(file.clone());
+    add_recent(&mut recent, Some(&saver));
+    assert_eq!(folders(&recent), slice::from_ref(&a));
+    add_recent(
+        &mut open_recent(file.clone()),
+        Some(&Saver::unsaved(b.clone())),
+    );
+    let mut left_alone = open_recent(file.clone());
+    add_recent(&mut left_alone, None);
+    assert_eq!(
+        folders(&left_alone),
+        [b, a],
+        "a run that saves nothing adds nothing"
+    );
+    assert_eq!(folders(&open_recent(file)).len(), 2);
+    // A folder where the file should be can't be read, so the list starts again.
+    let unreadable = data.join("unreadable");
+    fs::create_dir_all(&unreadable).unwrap();
+    let mut again = open_recent(unreadable);
+    assert!(folders(&again).is_empty());
+    add_recent(&mut again, Some(&saver));
+    assert_eq!(folders(&again), [data.join("a")]);
+}
+
+#[test]
+fn each_chord_parses_and_the_workspace_commands_come_unbound() {
+    let commands = app::commands();
+    let bound: Vec<&str> = commands
+        .keybindings
+        .iter()
+        .map(|binding| binding.command.as_str())
+        .collect();
+    assert_eq!(
+        bound,
+        [
+            app::PLUGINS,
+            app::OPEN,
+            app::SETTINGS_CMD,
+            app::UNDO,
+            app::REDO,
+            app::PIN
+        ]
+    );
+    assert_eq!(commands.commands.len(), 9, "and three without a chord");
 }
 
 #[test]
@@ -73,7 +579,14 @@ fn a_new_workspace_gets_one_window_of_the_samples_candles() {
     let folder = empty_folder("open-new");
     let mut host = host_with_sample(&folder);
     let preferences = Preferences::empty(folder.join("preferences.toml"));
-    let started = workspace::open(&mut host, &preferences, &folder).unwrap();
+    let started = workspace::open(
+        &mut host,
+        &preferences,
+        &folder,
+        Access::Free,
+        Location::Named,
+    )
+    .unwrap();
     let (windows, as_saved) = open_windows(&mut host, &started, &bars()).unwrap();
     assert_eq!(windows.keys(), [WindowKey(0)]);
     assert!(!as_saved, "a new workspace was never saved");
@@ -87,7 +600,14 @@ fn every_saved_window_opens_again_and_charts_saved_without_series_get_candles() 
     let folder = empty_folder("open-windows");
     let mut host = host_with_sample(&folder);
     let preferences = Preferences::empty(folder.join("preferences.toml"));
-    let mut started = workspace::open(&mut host, &preferences, &folder).unwrap();
+    let mut started = workspace::open(
+        &mut host,
+        &preferences,
+        &folder,
+        Access::Free,
+        Location::Named,
+    )
+    .unwrap();
     let mut zoomed = workspace::new_chart();
     zoomed.viewport = Some(Viewport::new(Timestamp(10), Timestamp(20)).unwrap());
     let mut saved = Vec::new();
@@ -127,7 +647,14 @@ fn a_reopened_workspace_draws_the_candles_of_the_source_an_entry_opened() {
     let folder = empty_folder("reopen-entry");
     let preferences = Preferences::empty(folder.join("preferences.toml"));
     let mut host = host_with_catalog(&folder);
-    let started = workspace::open(&mut host, &preferences, &folder).unwrap();
+    let started = workspace::open(
+        &mut host,
+        &preferences,
+        &folder,
+        Access::Free,
+        Location::Named,
+    )
+    .unwrap();
     let bars = bars();
     let (mut windows, _) = open_windows(&mut host, &started, &bars).unwrap();
     let key = windows.keys()[0];
@@ -150,7 +677,14 @@ fn a_reopened_workspace_draws_the_candles_of_the_source_an_entry_opened() {
     host.save_workspace(&folder, &windows.saved()).unwrap();
 
     let mut reopened = host_with_catalog(&folder);
-    let started = workspace::open(&mut reopened, &preferences, &folder).unwrap();
+    let started = workspace::open(
+        &mut reopened,
+        &preferences,
+        &folder,
+        Access::Free,
+        Location::Named,
+    )
+    .unwrap();
     assert!(started.as_saved);
     let (mut windows, as_saved) = open_windows(&mut reopened, &started, &bars).unwrap();
     assert!(as_saved, "the candles were saved");
@@ -171,12 +705,18 @@ fn a_reopened_workspace_draws_the_candles_of_the_source_an_entry_opened() {
 
 /// What `start` gives for the workspace in `folder` after `workspace.json` is set to `file`.
 fn started_with(folder: &Path, file: &[u8]) -> (Started, Windows) {
-    std::fs::write(folder.join(achart_desktop::WORKSPACE_FILE), file).unwrap();
+    fs::write(folder.join(WORKSPACE_FILE), file).unwrap();
     let preferences = Preferences::empty(folder.join("preferences.toml"));
     let mut unsaved = folder.as_os_str().to_owned();
     unsaved.push(".unsaved");
     let mut host = host_with_sample(Path::new(&unsaved));
-    let (started, windows, _) = start(&mut host, &preferences, folder, &bars()).unwrap();
+    let (started, windows, _) = start(
+        &mut host,
+        &preferences,
+        &mut Opening::chosen(folder, Location::Named),
+        &bars(),
+    )
+    .unwrap();
     (started, windows)
 }
 
@@ -200,7 +740,13 @@ fn a_workspace_that_opens_has_no_message_or_notice() {
     let folder = empty_folder("opens-quietly");
     let preferences = Preferences::empty(folder.join("preferences.toml"));
     let mut host = host_with_sample(&folder);
-    let (started, windows, _) = start(&mut host, &preferences, &folder, &bars()).unwrap();
+    let (started, windows, _) = start(
+        &mut host,
+        &preferences,
+        &mut Opening::chosen(&folder, Location::Named),
+        &bars(),
+    )
+    .unwrap();
     assert_eq!(unopened_message(&started, &folder), None, "a new workspace");
     let window = windows.keys()[0];
     assert_eq!(notice_in(&start_notices(&started, &windows), window), None);
@@ -278,19 +824,52 @@ fn only_a_workspace_the_app_may_write_gets_a_saver() {
     let folder = empty_folder("saver-for");
     let preferences = Preferences::empty(folder.join("preferences.toml"));
     let mut host = host_with_sample(&folder);
-    let (started, windows, as_saved) = start(&mut host, &preferences, &folder, &bars()).unwrap();
-    let mut saver = saver_for(started, as_saved, folder.clone(), &mut host, &windows).unwrap();
+    let (started, windows, as_saved) = start(
+        &mut host,
+        &preferences,
+        &mut Opening::chosen(&folder, Location::Named),
+        &bars(),
+    )
+    .unwrap();
+    let mut saver = saver_for(
+        started,
+        as_saved,
+        &Opening::chosen(&folder, Location::Named),
+        &mut host,
+        &windows,
+    )
+    .unwrap();
     assert!(writes(&mut saver, &mut host, &windows), "a new workspace");
 
     let mut host = host_with_sample(&folder);
-    let (started, windows, as_saved) = start(&mut host, &preferences, &folder, &bars()).unwrap();
-    let mut saver = saver_for(started, as_saved, folder.clone(), &mut host, &windows).unwrap();
+    let (started, windows, as_saved) = start(
+        &mut host,
+        &preferences,
+        &mut Opening::chosen(&folder, Location::Named),
+        &bars(),
+    )
+    .unwrap();
+    let mut saver = saver_for(
+        started,
+        as_saved,
+        &Opening::chosen(&folder, Location::Named),
+        &mut host,
+        &windows,
+    )
+    .unwrap();
     assert!(!writes(&mut saver, &mut host, &windows), "as saved");
 
     let left_alone = empty_folder("saver-for-left-alone");
     let (started, windows) = started_with(&left_alone, br#"{"version": 4000000000}"#);
     assert!(
-        saver_for(started, false, left_alone, &mut host, &windows).is_none(),
+        saver_for(
+            started,
+            false,
+            &Opening::chosen(&left_alone, Location::Named),
+            &mut host,
+            &windows
+        )
+        .is_none(),
         "a workspace left alone"
     );
 }
@@ -298,22 +877,26 @@ fn only_a_workspace_the_app_may_write_gets_a_saver() {
 #[test]
 fn a_new_workspace_after_a_damaged_one_saves_at_once_and_keeps_its_stores_there() {
     let folder = empty_folder("set-aside-saves");
-    std::fs::write(folder.join(achart_desktop::WORKSPACE_FILE), b"\xFF").unwrap();
+    fs::write(folder.join(WORKSPACE_FILE), b"\xFF").unwrap();
     let preferences = Preferences::empty(folder.join("app").join("preferences.toml"));
     let (mut host, unsaved) = host_for(&folder);
-    let (started, windows, as_saved) = start(&mut host, &preferences, &folder, &bars()).unwrap();
-    let saver = saver_for(started, as_saved, folder.clone(), &mut host, &windows);
-    assert!(
-        folder.join(achart_desktop::WORKSPACE_FILE).is_file(),
-        "saved at once"
+    let (started, windows, as_saved) = start(
+        &mut host,
+        &preferences,
+        &mut Opening::chosen(&folder, Location::Named),
+        &bars(),
+    )
+    .unwrap();
+    let saver = saver_for(
+        started,
+        as_saved,
+        &Opening::chosen(&folder, Location::Named),
+        &mut host,
+        &windows,
     );
+    assert!(folder.join(WORKSPACE_FILE).is_file(), "saved at once");
     run_catalog(&mut host);
-    let store = store_at(
-        &folder
-            .join(achart_desktop::PLUGINS_FOLDER)
-            .join(CATALOG_ID)
-            .join("store"),
-    );
+    let store = store_at(&folder.join(PLUGINS_FOLDER).join(CATALOG_ID).join("store"));
     assert_eq!(
         store.get("updates").map(String::as_str),
         Some("2"),
@@ -327,15 +910,28 @@ fn a_new_workspace_after_a_damaged_one_saves_at_once_and_keeps_its_stores_there(
 fn a_failed_save_after_a_damaged_one_leaves_the_saver_to_try_again() {
     let folder = empty_folder("set-aside-save-fails");
     let workspace = folder.join("workspace");
-    std::fs::create_dir_all(&workspace).unwrap();
-    std::fs::write(workspace.join(achart_desktop::WORKSPACE_FILE), b"\xFF").unwrap();
+    fs::create_dir_all(&workspace).unwrap();
+    fs::write(workspace.join(WORKSPACE_FILE), b"\xFF").unwrap();
     let preferences = Preferences::empty(folder.join("app").join("preferences.toml"));
     let (mut host, _) = host_for(&workspace);
-    let (started, windows, as_saved) = start(&mut host, &preferences, &workspace, &bars()).unwrap();
+    let (started, windows, as_saved) = start(
+        &mut host,
+        &preferences,
+        &mut Opening::chosen(&workspace, Location::Named),
+        &bars(),
+    )
+    .unwrap();
     // A file where the new workspace's folder goes, so the save can't write it.
-    std::fs::write(&workspace, b"").unwrap();
-    let mut saver = saver_for(started, as_saved, workspace.clone(), &mut host, &windows).unwrap();
-    std::fs::remove_file(&workspace).unwrap();
+    fs::write(&workspace, b"").unwrap();
+    let mut saver = saver_for(
+        started,
+        as_saved,
+        &Opening::chosen(&workspace, Location::Named),
+        &mut host,
+        &windows,
+    )
+    .unwrap();
+    fs::remove_file(&workspace).unwrap();
     saver.autosave(&mut host, &windows, Timestamp(0)).unwrap();
     let wrote = saver
         .autosave(&mut host, &windows, Timestamp(300_000_000_000))
@@ -357,11 +953,17 @@ fn a_run_that_leaves_its_workspace_alone_reads_none_of_its_theme() {
     // Not text, so a theme file the app reads is reported as left out.
     let unreadable = [0xFF, 0xFE];
     let opened = empty_folder("theme-opened");
-    std::fs::write(opened.join("theme.toml"), unreadable).unwrap();
+    fs::write(opened.join("theme.toml"), unreadable).unwrap();
     // Beside its own `theme.toml`, which isn't there.
     let preferences = Preferences::empty(opened.join("app").join("preferences.toml"));
     let mut host = host_with_sample(&opened);
-    let (started, mut windows, _) = start(&mut host, &preferences, &opened, &bars()).unwrap();
+    let (started, mut windows, _) = start(
+        &mut host,
+        &preferences,
+        &mut Opening::chosen(&opened, Location::Named),
+        &bars(),
+    )
+    .unwrap();
     let bundled_themes = bundled_themes_dir();
     let opened_theme = open_theme(
         &preferences,
@@ -383,7 +985,7 @@ fn a_run_that_leaves_its_workspace_alone_reads_none_of_its_theme() {
 
     let left_alone = empty_folder("theme-left-alone");
     let (started, mut windows) = started_with(&left_alone, br#"{"version": 4000000000}"#);
-    std::fs::write(left_alone.join("theme.toml"), unreadable).unwrap();
+    fs::write(left_alone.join("theme.toml"), unreadable).unwrap();
     // Beside its own `theme.toml`, which isn't there.
     let preferences = Preferences::empty(left_alone.join("app").join("preferences.toml"));
     let left_theme = open_theme(
@@ -408,7 +1010,13 @@ fn open_theme_defaults_to_bundled_achart() {
     let folder = empty_folder("bundled-achart-theme");
     let preferences = Preferences::empty(folder.join("preferences.toml"));
     let mut host = host_with_sample(&folder);
-    let (_, mut windows, _) = start(&mut host, &preferences, &folder, &bars()).unwrap();
+    let (_, mut windows, _) = start(
+        &mut host,
+        &preferences,
+        &mut Opening::chosen(&folder, Location::Named),
+        &bars(),
+    )
+    .unwrap();
     let opened = open_theme(
         &preferences,
         &bundled_themes_dir(),
@@ -433,14 +1041,20 @@ fn open_theme_defaults_to_bundled_achart() {
 fn open_theme_maps_legacy_default_preference_to_bundled_achart() {
     let folder = empty_folder("bundled-achart-legacy");
     let legacy_path = folder.join("preferences.toml");
-    std::fs::write(
+    fs::write(
         &legacy_path,
         "[app]\ntheme = \"default\"\nmode = \"light\"\n",
     )
     .unwrap();
     let legacy = Preferences::open(&legacy_path).unwrap();
     let mut host = host_with_sample(&folder);
-    let (_, mut windows, _) = start(&mut host, &legacy, &folder, &bars()).unwrap();
+    let (_, mut windows, _) = start(
+        &mut host,
+        &legacy,
+        &mut Opening::chosen(&folder, Location::Named),
+        &bars(),
+    )
+    .unwrap();
     let opened = open_theme(&legacy, &bundled_themes_dir(), Some(&folder), &mut windows);
     assert_eq!(opened.appearance.theme, bundled::DEFAULT_THEME);
     assert!(opened.problems.is_empty(), "{:?}", opened.problems);
@@ -461,7 +1075,7 @@ fn open_trust_runs_setup_when_trust_mark_is_missing_or_corrupt() {
     assert!(missing.is_open(), "missing trust-mark.toml opens setup");
     assert!(host.trust_mark().is_none(), "host has no mark yet");
 
-    std::fs::write(trust_mark::path_in(&folder), "not valid toml").unwrap();
+    fs::write(trust_mark::path_in(&folder), "not valid toml").unwrap();
     let corrupt = open_trust(&mut host, &folder, installs, bundled::table(), None);
     assert!(corrupt.is_open(), "unreadable trust-mark.toml opens setup");
     assert!(host.trust_mark().is_none(), "corrupt mark isn't loaded");
@@ -489,7 +1103,7 @@ fn open_trust_loads_saved_mark_and_handles_install_argument() {
     );
 
     let plugin = folder.join("catalog.wasm");
-    std::fs::write(&plugin, catalog_wasm()).unwrap();
+    fs::write(&plugin, catalog_wasm()).unwrap();
     assert!(
         open(&mut host, Some(&plugin)).is_open(),
         "valid module opens the permission prompt"
@@ -501,10 +1115,10 @@ fn releasing_the_unsaved_stores_deletes_their_folder_and_lock_file() {
     let data = empty_folder("release-unsaved");
     let (unsaved, _) = crate::unsaved::Unsaved::claim(&data, 5);
     let store = unsaved.folder().join("test.feed");
-    std::fs::create_dir_all(&store).unwrap();
-    std::fs::write(store.join("store"), b"unsaved").unwrap();
+    fs::create_dir_all(&store).unwrap();
+    fs::write(store.join("store"), b"unsaved").unwrap();
     release_unsaved(unsaved);
-    let left: Vec<_> = std::fs::read_dir(data.join("unsaved"))
+    let left: Vec<_> = fs::read_dir(data.join("unsaved"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
         .collect();
@@ -515,18 +1129,14 @@ fn releasing_the_unsaved_stores_deletes_their_folder_and_lock_file() {
 fn only_a_workspace_with_a_file_claims_the_unsaved_stores() {
     let data = empty_folder("stores-before-open");
     let folder = data.join("workspaces").join("default");
-    let (stores, unsaved) = stores_before_open(&data, &folder);
-    assert_eq!(
-        stores,
-        folder.join(achart_desktop::PLUGINS_FOLDER),
-        "a new workspace"
-    );
+    let (stores, unsaved) = stores_before_open(&data, &folder, Access::Free);
+    assert_eq!(stores, folder.join(PLUGINS_FOLDER), "a new workspace");
     assert!(unsaved.is_none(), "no claim");
     assert!(!data.join("unsaved").exists(), "nothing made");
 
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join(achart_desktop::WORKSPACE_FILE), b"{}").unwrap();
-    let (stores, unsaved) = stores_before_open(&data, &folder);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join(WORKSPACE_FILE), b"{}").unwrap();
+    let (stores, unsaved) = stores_before_open(&data, &folder, Access::Free);
     let unsaved = unsaved.expect("a claim");
     assert_eq!(stores, unsaved.folder(), "the claimed folder");
     assert_eq!(stores, crate::unsaved::folder_of(&data, std::process::id()));
@@ -538,7 +1148,14 @@ fn a_start_that_changed_a_saved_workspace_saves_at_the_first_autosave() {
     let folder = empty_folder("saver-for-repaired");
     let preferences = Preferences::empty(folder.join("preferences.toml"));
     let mut host = host_with_sample(&folder);
-    let mut started = workspace::open(&mut host, &preferences, &folder).unwrap();
+    let mut started = workspace::open(
+        &mut host,
+        &preferences,
+        &folder,
+        Access::Free,
+        Location::Named,
+    )
+    .unwrap();
     // A window whose chart has no candles, as charts were saved before they drew series.
     let window = WindowId(2);
     assert!(host.graph_mut().add_window(window));
@@ -553,10 +1170,23 @@ fn a_start_that_changed_a_saved_workspace_saves_at_the_first_autosave() {
     host.save_workspace(&folder, &started.windows).unwrap();
 
     let mut host = host_with_sample(&folder);
-    let (started, windows, as_saved) = start(&mut host, &preferences, &folder, &bars()).unwrap();
+    let (started, windows, as_saved) = start(
+        &mut host,
+        &preferences,
+        &mut Opening::chosen(&folder, Location::Named),
+        &bars(),
+    )
+    .unwrap();
     assert!(!as_saved, "the chart got candles");
     assert_eq!(windows.saved(), started.windows, "the windows are as saved");
-    let mut saver = saver_for(started, as_saved, folder, &mut host, &windows).unwrap();
+    let mut saver = saver_for(
+        started,
+        as_saved,
+        &Opening::chosen(&folder, Location::Named),
+        &mut host,
+        &windows,
+    )
+    .unwrap();
     saver.autosave(&mut host, &windows, Timestamp(0)).unwrap();
     let wrote = saver
         .autosave(&mut host, &windows, Timestamp(300_000_000_000))
@@ -585,7 +1215,7 @@ fn the_plugins_load_unless_a_required_one_is_missing() {
     let folder = empty_folder("load-plugins");
     let installs = installed::folder_in(&folder);
     let table = bundled::table();
-    std::fs::write(folder.join("src.sample.wasm"), sample_wasm()).unwrap();
+    fs::write(folder.join("src.sample.wasm"), sample_wasm()).unwrap();
     let error = load_plugins(&mut empty_host(&folder), &folder, &installs, &table).unwrap_err();
     assert!(
         error.starts_with("the app needs chart.candles, shell.default from "),
@@ -593,8 +1223,8 @@ fn the_plugins_load_unless_a_required_one_is_missing() {
     );
     assert!(error.ends_with("scripts/build-plugins.sh"), "{error}");
 
-    std::fs::write(folder.join("chart.candles.wasm"), candles_wasm()).unwrap();
-    std::fs::write(folder.join("shell.default.wasm"), shell_wasm()).unwrap();
+    fs::write(folder.join("chart.candles.wasm"), candles_wasm()).unwrap();
+    fs::write(folder.join("shell.default.wasm"), shell_wasm()).unwrap();
     let loaded = load_plugins(&mut empty_host(&folder), &folder, &installs, &table).unwrap();
     assert_eq!(loaded.ids, [CANDLES, SHELL_DEFAULT, SAMPLE_SOURCE]);
     assert!(
@@ -608,7 +1238,13 @@ fn the_plugins_load_unless_a_required_one_is_missing() {
 fn reopen(folder: &Path) -> (Host, Started, Windows) {
     let mut host = host_with_sample(folder);
     let preferences = Preferences::empty(folder.join("preferences.toml"));
-    let (started, windows, _) = start(&mut host, &preferences, folder, &bars()).unwrap();
+    let (started, windows, _) = start(
+        &mut host,
+        &preferences,
+        &mut Opening::chosen(folder, Location::Named),
+        &bars(),
+    )
+    .unwrap();
     (host, started, windows)
 }
 
