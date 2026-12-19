@@ -25,10 +25,10 @@ bash scripts/build-plugins.sh
 cargo run
 ```
 
-`scripts/build-plugins.sh` builds every crate in `plugins/` for `wasm32-unknown-unknown`,
-copies each module into the `plugins` folder beside the `achart` binary, and copies the bundled
+`scripts/build-plugins.sh` builds every crate in `plugins/` for `wasm32-unknown-unknown` with
+the workspace's size-optimized `plugin` profile, copies each module into the `plugins` folder beside the `achart` binary, and copies the bundled
 themes from `assets/themes/` into the `themes` folder beside it. It also fails if a module grows
-past the size budget. Run it again after you change a plugin or a bundled theme.
+past the size budget or holds a path from your home folder. Run it again after you change a plugin or a bundled theme.
 
 The app keeps your preferences (`preferences.toml`), theme files and workspace in a data
 folder: `%APPDATA%\AChart` on Windows, `~/Library/Application Support/AChart` on macOS, and

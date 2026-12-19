@@ -5,6 +5,12 @@
 # plugin module is named after its crate's folder, which is the plugin's id, such as
 # `src.sample.wasm`.
 #
+# The modules build with the workspace's `plugin` profile, which optimizes for size, links with
+# fat LTO and strips symbols. The series that draw every frame build with `plugin-series`, the
+# same at full speed (see `profile_for` and Cargo.toml). Paths under the workspace, the cargo home and the rustup home are
+# remapped to `/achart`, `/cargo` and `/rustup`, so the panic messages in shipped modules don't
+# hold the build machine's home folder, and the script fails if a module still does.
+#
 # It also checks each module's release build against a size budget, gzipped, as the engine does
 # for its SMA plugin. Every plugin carries the engine's core, ABI and SDK, so the budget catches
 # code size creeping in while it's still easy to take out. When a change grows a plugin for a good
@@ -39,6 +45,14 @@ budget_for() {
     *) echo "$default_budget" ;;
   esac
 }
+
+# The cargo profile of plugin $1.
+profile_for() {
+  case $1 in
+    chart.candles | chart.line) echo plugin-series ;;
+    *) echo plugin ;;
+  esac
+}
 cd "$(dirname "$0")/.."
 target=${CARGO_TARGET_DIR:-target}
 
@@ -49,15 +63,39 @@ for manifest in plugins/*/Cargo.toml; do
   packages+=("$(sed -n 's/^name = "\(.*\)"$/\1/p' "$manifest" | head -n 1)")
 done
 
-args=()
-for package in "${packages[@]}"; do args+=(-p "$package"); done
-cargo build --release --target wasm32-unknown-unknown "${args[@]}" "$@"
+# Add the remaps to any rustflags already set, such as CI's `-D warnings`. The encoded form keeps
+# paths with spaces in one piece, and cargo reads it before RUSTFLAGS.
+root=$(pwd -P)
+remaps=(
+  "--remap-path-prefix=$root=/achart"
+  "--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
+  "--remap-path-prefix=${RUSTUP_HOME:-$HOME/.rustup}=/rustup"
+)
+flags=()
+if [ -n "${CARGO_ENCODED_RUSTFLAGS:-}" ]; then
+  IFS=$'\x1f' read -r -a flags <<<"$CARGO_ENCODED_RUSTFLAGS"
+elif [ -n "${RUSTFLAGS:-}" ]; then
+  read -r -a flags <<<"$RUSTFLAGS"
+fi
+flags+=("${remaps[@]}")
+CARGO_ENCODED_RUSTFLAGS=$(IFS=$'\x1f'; printf '%s' "${flags[*]}")
+export CARGO_ENCODED_RUSTFLAGS
+
+for profile in plugin plugin-series; do
+  args=()
+  for i in "${!ids[@]}"; do
+    if [ "$(profile_for "${ids[$i]}")" = "$profile" ]; then args+=(-p "${packages[$i]}"); fi
+  done
+  if [ "${#args[@]}" -gt 0 ]; then
+    cargo build --profile "$profile" --target wasm32-unknown-unknown "${args[@]}" "$@"
+  fi
+done
 
 over=0
 mkdir -p "$target/debug/plugins" "$target/release/plugins"
 for i in "${!ids[@]}"; do
   id=${ids[$i]}
-  wasm="$target/wasm32-unknown-unknown/release/${packages[$i]//-/_}.wasm"
+  wasm="$target/wasm32-unknown-unknown/$(profile_for "$id")/${packages[$i]//-/_}.wasm"
   size=$(gzip -9c "$wasm" | wc -c | tr -d ' ')
   budget=$(budget_for "$id")
   echo "$id: $size bytes gzipped (budget $budget)"
@@ -65,6 +103,12 @@ for i in "${!ids[@]}"; do
     echo "error: $id is over the size budget by $((size - budget)) bytes" >&2
     over=1
   fi
+  for home in /Users/ "$HOME"; do
+    if grep -a -q -F "$home" "$wasm"; then
+      echo "error: $id holds the path $home; check the --remap-path-prefix flags above" >&2
+      over=1
+    fi
+  done
   cp "$wasm" "$target/debug/plugins/$id.wasm"
   cp "$wasm" "$target/release/plugins/$id.wasm"
 done

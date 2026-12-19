@@ -371,9 +371,17 @@ natively also depends on the engine crate that has it, such as `achart-market-se
 licensed MIT OR Apache-2.0, so authors can copy it into a plugin under any licence
 ([ADR 0001](adr/0001-plugin-crates-are-permissive.md)).
 
-`scripts/build-plugins.sh` builds every plugin crate for `wasm32-unknown-unknown` in release
-mode, then copies each module beside both the debug and the release binary, so `cargo run` and
-`cargo run --release` find them. It also gzips each module and fails if one is over its budget:
+`scripts/build-plugins.sh` builds every plugin crate for `wasm32-unknown-unknown` with the
+workspace's `plugin` profile, then copies each module beside both the debug and the release
+binary, so `cargo run` and `cargo run --release` find them. The profile inherits `release` and
+adds `opt-level = "s"`, fat LTO and `strip = "symbols"`; only the script uses it, so the native
+app and the tests build as before. `chart.candles` and `chart.line` draw every frame, and at
+`"s"` their Draw took 30 to 60 % longer against engine ADR 0070's budget, so they build with
+`plugin-series`, the same profile at `opt-level = 3`. The script also remaps the
+workspace, cargo home and rustup home to `/achart`, `/cargo` and `/rustup` with
+`--remap-path-prefix`, and fails if a module still holds `/Users/` or `$HOME`, so shipped modules
+don't carry the build machine's paths in their panic messages. It gzips each module and fails if
+one is over its budget:
 
 | Plugin | Gzip budget (bytes) | Why |
 |---|---|---|

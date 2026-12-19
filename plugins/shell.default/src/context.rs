@@ -132,8 +132,11 @@ pub(crate) fn layout(
     let height = rows_f32(rows.len()) * row_h + 2.0 * metrics.space_sm;
     let max_x = (bounds.x + bounds.width - width).max(bounds.x);
     let max_y = (bounds.y + bounds.height - height).max(bounds.y);
-    let x = menu.at.x.clamp(bounds.x, max_x);
-    let y = menu.at.y.clamp(bounds.y, max_y);
+    // `max` then `min` rather than `f32::clamp`: `max_x` and `max_y` are never below the lower
+    // bound, so the result is the same, and `clamp`'s bounds check would link float formatting
+    // into the module through its panic message (engine #732).
+    let x = menu.at.x.max(bounds.x).min(max_x);
+    let y = menu.at.y.max(bounds.y).min(max_y);
     let rects = (0..rows.len())
         .map(|index| Rect {
             x,

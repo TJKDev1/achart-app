@@ -121,6 +121,24 @@ excessive_nesting = "deny"
 lto = "thin"
 codegen-units = 1
 
+# The bundled plugins' wasm32 modules, which `scripts/build-plugins.sh` builds: small, since every
+# plugin ships in the app and loads at start. Only that script uses these two profiles; the
+# native app and the tests keep `release` and `dev`. Engine #732 measured `opt-level = "s"`, fat
+# LTO and stripping at about a quarter off `shell.default`.
+[profile.plugin]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+strip = "symbols"
+
+# The candle and line series, which draw every frame (engine ADR 0070). At `"s"` the engine's
+# candle plugin Draw of 100,000 rows took 30 to 60 % longer, against a 2 ms budget. A package
+# override for the plugin crate barely helps: the drawing code is in the engine's series crates,
+# which the shell links too, so the two series get a profile of their own.
+[profile.plugin-series]
+inherits = "plugin"
+opt-level = 3
+
 # Tests that run plugins spend most of their time in Cranelift compiling the plugins' debug
 # builds, and an unoptimized Cranelift is about ten times slower. Optimizing wasmtime and its
 # compiler took the engine's achart-desktop tests from 72-132 s to 12 s (its #275).
