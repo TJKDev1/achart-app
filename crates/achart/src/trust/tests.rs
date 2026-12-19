@@ -11,13 +11,13 @@ use achart_draw::theme::{Mode, Theme};
 use achart_draw::{Color, Command, Paint};
 use achart_host::manifest::Permission;
 
-use super::{Began, Origin, Shown, Trust};
+use super::{Ended, Origin, Shown, Trust};
 use crate::bundled;
 use crate::installed::{self, approved};
 use crate::test_support::{
     CATALOG_ID, FEED_ID, PROVIDER_ID, broken_feed_wasm, catalog_wasm, empty_folder, feed_wasm,
     finish_loads, host_with_sample, kraken_wasm, named_key_press, provider_wasm, sample_wasm,
-    user_wasm,
+    tool_feed_wasm, user_wasm,
 };
 use crate::trust_mark;
 
@@ -52,10 +52,10 @@ fn stored(folder: &Path) -> Option<Vec<Permission>> {
 /// the plugin loaded.
 fn load(host: &mut Host, trust: &mut Trust) -> bool {
     let loaded = finish_loads(host, 1);
-    let (_, ok) = trust
-        .finished(host, &loaded[0])
-        .expect("an install began it");
-    ok
+    trust
+        .install_ended(host, &loaded[0])
+        .expect("an install began it")
+        .loaded
 }
 
 fn host_name() -> Permission {
@@ -560,18 +560,41 @@ fn an_install_shows_in_its_window_until_it_loads() {
     let (mut host, mut trust, file) = setup(&folder);
     approve_install(&mut host, &mut trust, &file);
     let window = WindowKey(4);
-    assert_eq!(
-        trust.take_began(window),
-        Some(Began::Loading(FEED_ID.into()))
-    );
+    assert_eq!(trust.take_began(window), Some(window));
     assert_eq!(trust.take_began(window), None, "once");
+    assert!(trust.installs_in(window));
+    assert!(!trust.installs_in(WindowKey(5)));
     let loaded = finish_loads(&mut host, 1);
     assert_eq!(
-        trust.finished(&host, &loaded[0]),
-        Some((Some(window), true)),
+        trust.install_ended(&host, &loaded[0]),
+        Some(Ended {
+            window: Some(window),
+            loaded: true
+        }),
         "the window that showed it, and it loaded"
     );
-    assert_eq!(trust.finished(&host, &loaded[0]), None, "ended once");
+    assert!(!trust.installs_in(window), "it ended");
+    assert_eq!(trust.install_ended(&host, &loaded[0]), None, "ended once");
+}
+
+#[test]
+fn a_switch_of_workspace_forgets_the_window_of_an_install() {
+    let folder = empty_folder("install-forget");
+    let (mut host, mut trust, file) = setup(&folder);
+    approve_install(&mut host, &mut trust, &file);
+    let window = WindowKey(4);
+    trust.take_began(window);
+    trust.forget_windows();
+    assert!(!trust.installs_in(window));
+    let loaded = finish_loads(&mut host, 1);
+    assert_eq!(
+        trust.install_ended(&host, &loaded[0]),
+        Some(Ended {
+            window: None,
+            loaded: true
+        }),
+        "it still ends, shown nowhere"
+    );
 }
 
 #[test]
@@ -586,22 +609,47 @@ fn a_module_that_doesnt_compile_is_installed_but_not_loaded() {
 }
 
 #[test]
-fn a_second_install_while_the_first_compiles_runs_from_the_next_start() {
+fn a_plugin_that_cant_start_loading_ends_its_install_at_once() {
+    let folder = empty_folder("install-not-a-node");
+    let (mut host, mut trust, file) = setup(&folder);
+    approve_install(&mut host, &mut trust, &file);
+    trust.take_began(WindowKey(2));
+    fs::write(&file, tool_feed_wasm()).unwrap();
+    approve_install(&mut host, &mut trust, &file);
+    assert!(!host.is_compiling(FEED_ID), "the first stopped");
+    assert_eq!(trust.take_began(WindowKey(2)), None, "nothing compiles");
+    assert_eq!(
+        trust.take_cancelled(),
+        Some(WindowKey(2)),
+        "the window that showed the first hears of it"
+    );
+    assert!(!trust.installs_in(WindowKey(2)));
+}
+
+#[test]
+fn a_second_install_while_the_first_compiles_loads_with_its_answers() {
     let folder = empty_folder("install-twice");
     let (mut host, mut trust, file) = setup(&folder);
     approve_install(&mut host, &mut trust, &file);
-    assert!(matches!(
-        trust.take_began(WindowKey(1)),
-        Some(Began::Loading(_))
-    ));
-    approve_install(&mut host, &mut trust, &file);
+    assert_eq!(trust.take_began(WindowKey(1)), Some(WindowKey(1)));
+    trust.start_install(&host, &file).unwrap();
+    prompt(&mut trust).choose(2, Choice::Refuse);
+    prompt(&mut trust).approve();
+    trust.settle(&mut host);
     assert_eq!(
-        trust.take_began(WindowKey(1)),
-        Some(Began::Busy(FEED_ID.into())),
-        "refused: the first is still compiling"
+        trust.take_began(WindowKey(2)),
+        Some(WindowKey(1)),
+        "it shows where the first did"
     );
-    assert!(load(&mut host, &mut trust), "the first loads");
-    assert!(stored(&folder).is_some(), "the second is saved");
+    let loaded = finish_loads(&mut host, 1);
+    assert_eq!(loaded.len(), 1, "the first load was cancelled");
+    assert!(trust.install_ended(&host, &loaded[0]).unwrap().loaded);
+    let grants = host.grants(FEED_ID).unwrap();
+    assert!(
+        !grants.allows(&Permission::Storage),
+        "with the narrower answers"
+    );
+    assert!(grants.allows(&host_name()));
 }
 
 #[test]
@@ -649,4 +697,8 @@ fn removing_a_plugin_that_runs_cancels_nothing() {
     trust.open_manager(&host).unwrap();
     trust.request(&mut host, ManagerRequest::Remove(FEED_ID.into()));
     assert_eq!(trust.take_cancelled(), None);
+    assert!(
+        host.manifest(FEED_ID).is_some(),
+        "it runs until the app quits"
+    );
 }

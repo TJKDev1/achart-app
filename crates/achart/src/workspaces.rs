@@ -653,6 +653,8 @@ impl AChart {
             report(&message);
         }
         self.windows = windows;
+        // The old windows' keys may come back for the new ones.
+        self.trust.forget_windows();
         self.notices = crate::start_notices(&started, &self.windows);
         self.toasts = Toasts::default();
         self.theme_files = ThemeFiles::beside(preferences::of(host).path(), Some(folder));

@@ -9,14 +9,15 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use achart_desktop::{
-    Approval, BundledRow, Cursor, Decision, DesktopError, Host, InstallError, InstalledPlugin,
-    LogicalSize, ManagerRequest, PermissionPrompt, PluginFile, PluginFolder, PluginLoaded,
-    PluginManager, Regranted, TextArea, WindowKey, describe,
+    Approval, BundledRow, Cursor, Decision, Host, InstallError, InstalledPlugin, LogicalSize,
+    ManagerRequest, PermissionPrompt, PluginFile, PluginFolder, PluginLoaded, PluginManager,
+    Regranted, TextArea, WindowKey, describe,
 };
 use achart_draw::Command;
 use achart_draw::input::{Input, TextEvent};
 use achart_draw::text::Measure;
 use achart_draw::theme::Theme;
+use achart_host::manifest::Permission;
 
 use crate::bundled::{Bundled, granted};
 use crate::installed::is_bundled;
@@ -31,13 +32,14 @@ pub(crate) struct Trust {
     /// The bundled plugins, whose ids an install can't take.
     bundled: Vec<Bundled>,
     pub(crate) shown: Option<Shown>,
-    /// What the last approved install did, until [`take_began`](Self::take_began) asks.
-    began: Option<Began>,
+    /// The plugin whose load the last approved install or review began, until
+    /// [`take_began`](Self::take_began) asks.
+    began: Option<String>,
     /// The plugins whose install is compiling (engine #519), each with the window that shows
-    /// it, which [`finished`](Self::finished) tells once it ends. `None` until
+    /// it, which [`install_ended`](Self::install_ended) tells once it ends. `None` until
     /// [`take_began`](Self::take_began) says which window it is.
     installing: BTreeMap<String, Option<WindowKey>>,
-    /// The window whose install a removal cancelled, until
+    /// The window whose install a removal, or a new load that couldn't start, cancelled, until
     /// [`take_cancelled`](Self::take_cancelled) asks.
     cancelled: Option<WindowKey>,
     /// The plugin whose grants a review changed, and what applying them restarted, until
@@ -73,13 +75,13 @@ pub(crate) enum Shown {
     Manager(PluginManager),
 }
 
-/// What an approved install did with the plugin it saved.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Began {
-    /// Its module compiles on a worker, and [`Trust::finished`] loads it.
-    Loading(String),
-    /// An earlier install of it is still compiling, so this one runs from the next start.
-    Busy(String),
+/// How an install's load ended, which [`Trust::install_ended`] returns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Ended {
+    /// The window that showed the install, if the app still knows it.
+    pub(crate) window: Option<WindowKey>,
+    /// Whether the plugin loaded.
+    pub(crate) loaded: bool,
 }
 
 /// Where a review was opened.
@@ -308,8 +310,9 @@ impl Trust {
     /// says whether it did.
     ///
     /// An approved install goes into the folder of installed plugins and, if no plugin with its
-    /// id runs yet, loads at once. A reviewed plugin's new grants are saved, and the manager
-    /// opens again if the review came from it. A loaded plugin runs with them at once.
+    /// id runs yet, starts compiling on a worker; [`install_ended`](Self::install_ended) loads
+    /// it. A reviewed plugin's new grants are saved, and the manager opens again if the review
+    /// came from it. A loaded plugin runs with them at once.
     pub(crate) fn settle(&mut self, host: &mut Host) -> bool {
         let decided = match &self.shown {
             Some(Shown::Install { prompt, .. } | Shown::Review { prompt, .. }) => {
@@ -333,26 +336,33 @@ impl Trust {
         true
     }
 
-    /// What the last approved install did since the last call. An install that began
-    /// loading shows in `window` until [`finished`](Self::finished) says how it ended.
-    pub(crate) fn take_began(&mut self, window: WindowKey) -> Option<Began> {
-        let began = self.began.take()?;
-        if let Began::Loading(id) = &began {
-            self.installing.insert(id.clone(), Some(window));
+    /// The window that shows the load the last approved install or review began, since the
+    /// last call: the one it showed in already, or else `window`.
+    pub(crate) fn take_began(&mut self, window: WindowKey) -> Option<WindowKey> {
+        let id = self.began.take()?;
+        let shown = self.installing.get_mut(&id)?;
+        Some(*shown.get_or_insert(window))
+    }
+
+    /// Whether an install that `window` shows is still compiling.
+    pub(crate) fn installs_in(&self, window: WindowKey) -> bool {
+        self.installing.values().any(|shown| *shown == Some(window))
+    }
+
+    /// Forgets the windows that show the installs still compiling, whose keys a switch to
+    /// another workspace gave up. The installs still end and are recorded, unseen.
+    pub(crate) fn forget_windows(&mut self) {
+        for shown in self.installing.values_mut() {
+            *shown = None;
         }
-        Some(began)
     }
 
     /// Ends the install whose load `loaded` reports: says how it went and returns the window
     /// that showed it and whether the plugin loaded. `None` for a load no install began.
-    pub(crate) fn finished(
-        &mut self,
-        host: &Host,
-        loaded: &PluginLoaded,
-    ) -> Option<(Option<WindowKey>, bool)> {
+    pub(crate) fn install_ended(&mut self, host: &Host, loaded: &PluginLoaded) -> Option<Ended> {
         let id = &loaded.plugin;
         let window = self.installing.remove(id)?;
-        let ok = match &loaded.result {
+        let loaded = match &loaded.result {
             Ok(_) => {
                 let version = host
                     .manifest(id)
@@ -366,10 +376,11 @@ impl Trust {
                 false
             }
         };
-        Some((window, ok))
+        Some(Ended { window, loaded })
     }
 
-    /// The window whose install a removal cancelled since the last call.
+    /// The window whose install a removal, or a new load that couldn't start, cancelled since
+    /// the last call.
     pub(crate) fn take_cancelled(&mut self) -> Option<WindowKey> {
         self.cancelled.take()
     }
@@ -405,25 +416,23 @@ impl Trust {
             ));
             return;
         }
-        // The module compiles on a worker, so the windows keep drawing (engine #519).
-        match host.begin_load(file.wasm().to_vec(), approval.approved.clone()) {
+        self.begin(host, &manifest.id, file.wasm(), &approval.approved);
+    }
+
+    /// Starts loading the plugin `id` in `wasm` with `approved` on a worker, so the windows
+    /// keep drawing while it compiles (engine #519). A load of it still compiling had an earlier
+    /// file or earlier answers, so it stops and this one takes its place, shown where it was.
+    fn begin(&mut self, host: &mut Host, id: &str, wasm: &[u8], approved: &[Permission]) {
+        let _was_compiling = host.cancel_load(id);
+        match host.begin_load(wasm.to_vec(), approved.to_vec()) {
             Ok(id) => {
-                self.installing.insert(id.clone(), None);
-                self.began = Some(Began::Loading(id));
+                self.installing.entry(id.clone()).or_default();
+                self.began = Some(id);
             }
-            Err(DesktopError::Compiling(id)) => {
-                // An earlier install of it is still compiling: it loads that one, and the
-                // module saved now runs from the next start, as an upgrade of a running one.
-                report(&format!(
-                    "installed {id} {}; it runs from the next start",
-                    manifest.version
-                ));
-                self.began = Some(Began::Busy(id));
+            Err(error) => {
+                report(&format!("installed {id}, but it didn't load: {error}"));
+                self.cancelled = self.installing.remove(id).flatten();
             }
-            Err(error) => report(&format!(
-                "installed {}, but it didn't load: {error}",
-                manifest.id
-            )),
         }
     }
 
@@ -449,13 +458,10 @@ impl Trust {
         if before.is_some_and(|before| before.grants(manifest) == approval.grants(manifest)) {
             return None;
         }
-        if host.cancel_load(id) {
+        if host.is_compiling(id) {
             // Its install is still compiling with the earlier answers: compile it again with
-            // these. The module cache keeps the module, so it doesn't compile twice.
-            if let Err(error) = host.begin_load(file.wasm().to_vec(), approval.approved.clone()) {
-                report(&format!("installed {id}, but it didn't load: {error}"));
-                self.cancelled = self.installing.remove(id).flatten();
-            }
+            // these. If the first compile has finished, the module cache holds the module.
+            self.begin(host, id, file.wasm(), &approval.approved);
             return None;
         }
         Some((id.clone(), apply_grants(host, id, approval)))
@@ -487,13 +493,15 @@ impl Trust {
     }
 
     fn removed(&mut self, host: &mut Host, id: &str) {
-        // An install still compiling stops here, since its files are gone. The host can't
-        // unload a plugin that runs, so it runs until the app quits.
+        // An install still compiling stops here, since its files are gone.
         if host.cancel_load(id) {
             self.cancelled = self.installing.remove(id).flatten();
-            report(&format!("removed {id} before it loaded"));
-        } else {
+        }
+        if host.manifest(id).is_some() {
+            // The host can't unload a plugin that runs, so it runs until the app quits.
             report(&format!("removed {id}; it stops at the next start"));
+        } else {
+            report(&format!("removed {id}"));
         }
         self.removed = Some(id.to_owned());
         self.reopen_manager(host);

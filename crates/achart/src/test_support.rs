@@ -284,14 +284,42 @@ pub(crate) fn feed_wasm() -> Vec<u8> {
     )
 }
 
-/// The feed with an empty type section after its other sections: its sections read, so the
-/// prompt opens and the install saves it, but the type section must come first, so its module
-/// doesn't compile.
+/// The feed with a second type section at its end: its sections read, so the prompt opens and
+/// the install saves it, but its module doesn't compile.
 pub(crate) fn broken_feed_wasm() -> Vec<u8> {
     let mut wasm = feed_wasm();
     // Section 1 (types), 1 byte long, holding 0 types.
     wasm.extend_from_slice(&[1, 1, 0]);
     wasm
+}
+
+/// The feed with the command `mark`, bound to the primary modifier and K.
+pub(crate) fn commanded_feed_wasm() -> Vec<u8> {
+    // `[[["mark", "Mark"]], [[[primary, [character, "k"]], "mark"]], []]` in MessagePack.
+    let mut commands = vec![0x93, 0x91, 0x92, 0xa4];
+    commands.extend_from_slice(b"mark");
+    commands.push(0xa4);
+    commands.extend_from_slice(b"Mark");
+    commands.extend_from_slice(&[0x91, 0x92, 0x92, 0x10, 0x92, 0x01, 0xa1, b'k', 0xa4]);
+    commands.extend_from_slice(b"mark");
+    commands.push(0x90);
+    with_sections(&feed_wasm(), &[("achart.commands", commands)])
+}
+
+/// The feed as a drawing tool, which isn't a graph node, so the host won't begin loading it.
+pub(crate) fn tool_feed_wasm() -> Vec<u8> {
+    const TOOL: StaticManifest = StaticManifest {
+        id: FEED_ID,
+        name: None,
+        version: "1.0.0",
+        roles: &[Role::Tool],
+        permissions: &[],
+    };
+    const LEN: usize = TOOL.encoded_len();
+    with_sections(
+        &sample_wasm(),
+        &[(manifest::SECTION, TOOL.encode::<LEN>().unwrap().to_vec())],
+    )
 }
 
 /// The feed's next version, which also asks to notify.

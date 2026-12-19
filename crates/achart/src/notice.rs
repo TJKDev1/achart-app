@@ -36,9 +36,6 @@ enum Until {
     Bound(SeriesId),
     /// For [`NOTICE_FOR`] from when it first showed, `None` until the next step.
     Shown(Option<Timestamp>),
-    /// Until the app shows another in its window or takes it down, as while an install
-    /// compiles.
-    Replaced,
 }
 
 /// The notice each window shows, if any.
@@ -47,6 +44,9 @@ pub(crate) struct Notices {
     shown: BTreeMap<WindowKey, Shown>,
     /// The app's own passing notices, which a window shows before its series problem.
     app: BTreeMap<WindowKey, Shown>,
+    /// The app's own notices that stay until the app takes them down, as while an install
+    /// compiles. A window shows its passing notice over one and its series problem under it.
+    until_taken_down: BTreeMap<WindowKey, String>,
     /// The label every window shows while it shows no other notice, until the app quits.
     standing: Option<String>,
     /// Whether a notice came or went since [`take_changed`](Self::take_changed).
@@ -112,23 +112,19 @@ impl Notices {
         self.changed = true;
     }
 
-    /// Shows `label` in `window`, before any series problem the window shows, until the app
-    /// shows another there or [`take_down`](Self::take_down) takes it down.
-    pub(crate) fn show_lasting(&mut self, window: WindowKey, label: &str) {
-        let label = label.to_owned();
-        self.app.insert(
-            window,
-            Shown {
-                label,
-                until: Until::Replaced,
-            },
-        );
+    /// Shows `label` in `window`, before any series problem there, until
+    /// [`take_down`](Self::take_down) removes it. A passing notice shows over it while it lasts.
+    pub(crate) fn show_until_taken_down(&mut self, window: WindowKey, label: &str) {
+        self.until_taken_down.insert(window, label.to_owned());
         self.changed = true;
     }
 
-    /// Takes down the app's own notice in `window`, such as when what it showed was cancelled.
+    /// Takes down the notice [`show_until_taken_down`](Self::show_until_taken_down) put in
+    /// `window`, if it's still there.
     pub(crate) fn take_down(&mut self, window: WindowKey) {
-        self.changed |= self.app.remove(&window).is_some();
+        if self.until_taken_down.remove(&window).is_some() {
+            self.changed = true;
+        }
     }
 
     /// Shows `label` in every window that shows no other notice, until the app quits.
@@ -151,7 +147,6 @@ impl Notices {
         let mut stays = |_: &WindowKey, shown: &mut Shown| match &mut shown.until {
             Until::Bound(id) => graph.series(*id).is_some() && series.bound(*id).is_none(),
             Until::Shown(at) => now.0.saturating_sub(at.get_or_insert(now).0) < NOTICE_FOR,
-            Until::Replaced => true,
         };
         self.shown.retain(&mut stays);
         self.app.retain(stays);
@@ -168,11 +163,13 @@ impl Notices {
         self.label(window).is_some()
     }
 
-    /// The label `window` shows: the app's passing notice's, or else its series problem's, or
-    /// else the standing one.
+    /// The label `window` shows: the app's passing notice's, or else the one that stays until
+    /// taken down, or else its series problem's, or else the standing one.
     fn label(&self, window: WindowKey) -> Option<&str> {
-        let own = self.app.get(&window).or_else(|| self.shown.get(&window));
-        own.map(|shown| shown.label.as_str())
+        let passing = self.app.get(&window).map(|shown| shown.label.as_str());
+        passing
+            .or_else(|| self.until_taken_down.get(&window).map(String::as_str))
+            .or_else(|| self.shown.get(&window).map(|shown| shown.label.as_str()))
             .or(self.standing.as_deref())
     }
 
@@ -180,6 +177,7 @@ impl Notices {
     pub(crate) fn close(&mut self, window: WindowKey) {
         self.shown.remove(&window);
         self.app.remove(&window);
+        self.until_taken_down.remove(&window);
     }
 
     /// The notice of `window`, of `size`, drawn in `theme`: its label on a raised surface,

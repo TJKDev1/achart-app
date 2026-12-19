@@ -352,26 +352,61 @@ fn the_notice_sits_centred_above_the_windows_foot_around_its_label() {
 }
 
 #[test]
-fn a_lasting_notice_stays_until_another_replaces_it_or_it_is_taken_down() {
-    let (graph, _) = graph();
+fn a_notice_until_taken_down_outlasts_time_and_passing_notices() {
+    let (graph, candles) = graph();
     let series = SeriesInstances::new();
     let mut notices = Notices::default();
     let window = WindowKey(2);
-    notices.show_lasting(window, "Installing");
+    notices.add(&graph, window, &[problem(candles, unfit())]);
+    notices.show_until_taken_down(window, "Installing");
     assert!(notices.take_changed(), "the window draws it");
+    assert_eq!(
+        shown(&notices, window).as_deref(),
+        Some("Installing"),
+        "over a series problem"
+    );
     for at in [0, NOTICE_FOR, 2 * NOTICE_FOR] {
         notices.step(Timestamp(at), &graph, &series);
     }
-    assert!(!notices.take_changed(), "time doesn't take it down");
-    assert_eq!(shown(&notices, window).as_deref(), Some("Installing"));
+    assert_eq!(
+        shown(&notices, window).as_deref(),
+        Some("Installing"),
+        "time doesn't take it down"
+    );
     notices.show_passing(window, "Installed");
     assert_eq!(shown(&notices, window).as_deref(), Some("Installed"));
+    for at in [3 * NOTICE_FOR, 4 * NOTICE_FOR] {
+        notices.step(Timestamp(at), &graph, &series);
+    }
+    assert_eq!(
+        shown(&notices, window).as_deref(),
+        Some("Installing"),
+        "back once the passing one went"
+    );
+}
 
-    notices.show_lasting(window, "Installing");
+#[test]
+fn take_down_takes_only_the_notice_until_taken_down() {
+    let mut notices = Notices::default();
+    let window = WindowKey(2);
+    notices.show_until_taken_down(window, "Installing");
+    notices.show_passing(window, "Passing");
     let _ = notices.take_changed();
     notices.take_down(window);
     assert!(notices.take_changed(), "the window draws again");
-    assert_eq!(shown(&notices, window), None, "taken down");
+    assert_eq!(
+        shown(&notices, window).as_deref(),
+        Some("Passing"),
+        "an unrelated passing notice stays"
+    );
     notices.take_down(window);
     assert!(!notices.take_changed(), "nothing to take down");
+
+    notices.show_until_taken_down(WindowKey(1), "Installing");
+    notices.close(WindowKey(1));
+    assert_eq!(
+        shown(&notices, WindowKey(1)),
+        None,
+        "a closed window drops it"
+    );
 }

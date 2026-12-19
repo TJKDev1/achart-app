@@ -32,7 +32,7 @@ use crate::settings_ui::undo::PrefUndo;
 use crate::settings_ui::{SettingsEnv, SettingsUi, SubjectOpen};
 use crate::shell;
 use crate::toast::{Pointed, Toasts, Walk, toast_height};
-use crate::trust::{Began, Trust};
+use crate::trust::Trust;
 use crate::workspace;
 
 /// The title of every AChart window.
@@ -673,12 +673,12 @@ impl AChart {
         size: LogicalSize<u32>,
     ) -> bool {
         let redraw = self.trust.input(host, input, &self.theme, size);
-        match self.trust.take_began(window) {
-            Some(Began::Loading(_)) => self.notices.show_lasting(window, "Installing"),
-            Some(Began::Busy(_)) => self.notices.show_passing(window, "Still installing"),
-            None => {}
+        if let Some(shown) = self.trust.take_began(window) {
+            self.notices.show_until_taken_down(shown, "Installing");
         }
-        if let Some(cancelled) = self.trust.take_cancelled() {
+        if let Some(cancelled) = self.trust.take_cancelled()
+            && !self.trust.installs_in(cancelled)
+        {
             self.notices.take_down(cancelled);
         }
         // The host applied the new grants at once and started the catalog again (engine #364).
@@ -704,18 +704,26 @@ impl AChart {
     /// Ends the install whose load `loaded` reports, if an install began it, and says whether
     /// the windows should draw again. A plugin that loaded brings its commands into the keymap
     /// and its catalog into the open picker. The window that showed Installing shows how it
-    /// ended, if it's still open; closing it doesn't stop the install, which is saved already.
+    /// ended, if it's still open, and Installing again after it while another install it shows
+    /// compiles.
     pub(crate) fn install_finished(&mut self, host: &mut Host, loaded: &PluginLoaded) -> bool {
-        let Some((window, ok)) = self.trust.finished(host, loaded) else {
+        let Some(ended) = self.trust.install_ended(host, loaded) else {
             return false;
         };
+        let ok = ended.loaded;
         if ok {
             self.rebuild_keymap(host);
             if let Some(picker) = &mut self.picker {
                 picker.plugin_loaded(host, &loaded.plugin);
             }
         }
-        if let Some(window) = window.filter(|&window| self.windows.window(window).is_some()) {
+        if let Some(window) = ended
+            .window
+            .filter(|&window| self.windows.window(window).is_some())
+        {
+            if !self.trust.installs_in(window) {
+                self.notices.take_down(window);
+            }
             let label = if ok { "Installed" } else { "Install failed" };
             self.notices.show_passing(window, label);
         }
