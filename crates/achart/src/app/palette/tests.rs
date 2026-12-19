@@ -613,7 +613,11 @@ fn the_providers_know_when_their_plugin_was_installed() {
     let providers = app.palette.inputs.providers.search_providers_mut();
     assert_eq!(providers.len(), 1, "its instance started");
     assert!(!providers[0].bundled);
-    assert!(providers[0].installed_at < Timestamp(i64::MAX));
+    let installed = providers[0].installed_at;
+    assert!(
+        Timestamp(0) < installed && installed < Timestamp(i64::MAX),
+        "when its folder was made: {installed:?}"
+    );
 }
 
 #[test]
