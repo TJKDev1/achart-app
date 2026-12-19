@@ -83,8 +83,10 @@ pub(crate) struct AChart {
     pub(crate) settings: Option<SettingsUi>,
     /// The command palette, on the host's layer (engine ADR 0075).
     pub(crate) palette: AppPalette,
-    /// The window of the latest input and its size, which keyboard Inspect inspects it at.
-    pub(crate) input_size: Option<(WindowKey, LogicalSize<u32>)>,
+    /// The window the latest input arrived in and its size then. Keyboard Inspect needs the size,
+    /// which shell effects don't carry; the chord's own key sets it, so it is current when
+    /// Inspect runs.
+    pub(crate) latest_input: Option<(WindowKey, LogicalSize<u32>)>,
     /// The most recent app setting edit, which Undo walks outside the workspace graph.
     pub(crate) pref_undo: Option<PrefUndo>,
     /// The notice each window shows: a series problem, or one of the app's own.
@@ -280,7 +282,7 @@ impl AChart {
             picker: None,
             settings: None,
             palette: AppPalette::new(),
-            input_size: None,
+            latest_input: None,
             pref_undo: None,
             notices,
             toasts: Toasts::default(),
@@ -346,10 +348,20 @@ impl AChart {
     }
 
     /// Applies every [`ShellEffect`] queued by the shell, the plain window bar or a reserved chord.
-    /// The palette's preview is taken back first, since most of them edit.
+    /// The palette's preview is taken back first, since most of them edit; keyboard Inspect
+    /// doesn't.
     pub(crate) fn handle_shell_effects(&mut self, host: &mut Host) -> bool {
         let effects = self.windows.take_shell_effects();
-        if !effects.is_empty() {
+        let inspects = |effect: &ShellEffect| {
+            matches!(
+                effect,
+                ShellEffect::Reserved {
+                    action: ReservedAction::Inspect,
+                    ..
+                }
+            )
+        };
+        if !effects.iter().all(inspects) {
             self.before_outside_edit(host);
         }
         let mut redraw = false;
@@ -435,17 +447,17 @@ impl AChart {
                 }
                 false
             }
-            // Panic isn't reserved until live trading exists, and the host opens the Shells menu.
+            // Panic has no chord until live trading exists; the host handles Shells itself.
             ReservedAction::Panic | ReservedAction::Shells => false,
         }
     }
 
     /// Keyboard Inspect in `window` (engine ADR 0093): what has its keyboard, inspected at the
     /// size of the window's latest input, named in a line. `None` if nothing has the keyboard,
-    /// the window had no input yet, or the inspect failed, which is reported. Until the app
+    /// the latest input was in another window, or the inspect failed, which is reported. Until the app
     /// shows Inspect's card (#7, #16), the line is all it shows, on standard error.
     pub(crate) fn inspect_focused(&mut self, host: &mut Host, window: WindowKey) -> Option<String> {
-        let (_, size) = self.input_size.filter(|(input, _)| *input == window)?;
+        let (_, size) = self.latest_input.filter(|(input, _)| *input == window)?;
         match self
             .windows
             .inspect_focused(host, (window, size), &self.theme)
@@ -990,7 +1002,7 @@ impl MultiWindowApp for AChart {
         }
         // Reserved chords, the shell and charts see the event first; a bound keymap command runs
         // only when none of them used the key.
-        self.input_size = Some((window, size));
+        self.latest_input = Some((window, size));
         let routed = self.windows.input(host, window, input, size)?;
         let shell_redraw = self.handle_shell_effects(host);
         let key_redraw = match input {

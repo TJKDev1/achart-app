@@ -70,9 +70,9 @@ copy engine code or reach into its private modules.
    (§11). What steps 4 and 5 add goes in one repair, outside the undo history (§7).
 6. Load `trust-mark.toml` from the data folder into `Host::set_trust_mark`, or open first-start
    trust mark setup if missing or unreadable (§6).
-7. Set the host-reserved chords (`primary+s` to save, `primary+,` to open settings, and the
-   engine's default Shells chord for the plain-window escape hatch and Shift+F10 for keyboard
-   Inspect), build the keymap and start the shell chosen in `preferences.toml`.
+7. Set the host-reserved chords (`primary+s` to save, `primary+,` to open settings, the engine's
+   default Shells chord for the plain-window escape hatch, and Shift+F10 for keyboard Inspect),
+   build the keymap and start the shell chosen in `preferences.toml`.
 8. Hand the host and the app to `run_windows`, which steps the graph every 250 ms and draws.
    Every window has the brand mark as its icon (§13).
 
@@ -792,13 +792,12 @@ value to the value it already holds makes no step, since the graph's revision do
 shows no toast and leaves Undo with the app setting edit before it. Trust screens always sit
 above Settings and take input first.
 
-Shift+F10 asks `Windows::inspect_focused` what has the window's keyboard, at the window's size
-at its latest input, and reports the answer in a line on standard error: the app has no
-Inspect card yet.
+Shift+F10 asks `Windows::inspect_focused` what has the window's keyboard and prints the answer on
+standard error, since the app has no Inspect card yet.
 
 Some SETTINGS.md items wait on later PRs and engine issues: opening Settings as Full screen or in
-its own window, presets and share-file import/export, and Inspect's card and right-click. App settings still
-undo outside the history (SETTINGS.md §12).
+its own window, presets and share-file import/export, and Inspect's card and right-click. App
+settings still undo outside the history (SETTINGS.md §12).
 
 ## 17. Command palette
 
@@ -847,9 +846,9 @@ the palette, so the edit doesn't join the preview's undo group (`before_outside_
 - text the input method sends a window the box isn't in, unless the window only gained or lost
   the keyboard;
 - the shell's effects, such as a window it opened, before they apply;
-- a symbol arriving on `symbol.1` for linked charts, from a plugin with a link group, in the
-  `before_edit` hook `Windows::receive` runs just before the first symbol that changes a chart;
-  the windows draw again when the hook took a preview back, which `receive`'s answer leaves out;
+- a symbol arriving on `symbol.1` for linked charts from a plugin with a link group, in the
+  `before_edit` hook that `Windows::receive` runs just before the first symbol that changes a
+  chart. The app redraws when the hook took a preview back;
 - a window other than the box's closing.
 
 A workspace switch, a duplicate or a new workspace close the box, as a trust screen does. A

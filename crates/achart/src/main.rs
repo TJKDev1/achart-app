@@ -144,7 +144,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         picker: None,
         settings: None,
         palette: AppPalette::new(),
-        input_size: None,
+        latest_input: None,
         pref_undo: None,
         toasts: Toasts::default(),
         recent,

@@ -18,8 +18,8 @@ use achart_desktop::{
     ChartWindow, CommandRun, History, Host, Keymap, LogicalSize, NoIntents, PaletteAction,
     PaletteAdd, PaletteAdded, PaletteContext, PaletteEffect, PaletteLayer, PaletteLayerResponse,
     PalettePlan, PaletteProviders, PaletteRow, PaletteSources, PlanSources, Platform,
-    ProvidersContext, ProvidersTick, QueryContext, Scope, Sensitivity, Sources, WindowKey, Windows,
-    run_palette_command,
+    PrimaryModifier, ProvidersContext, ProvidersTick, QueryContext, ReservedAction, Scope,
+    Sensitivity, Sources, WindowKey, Windows, run_palette_command,
 };
 use achart_draw::input::{
     Input, KeyEvent, KeyState, PointerAction, PointerEvent, TextEvent, TouchEvent, TouchPhase,
@@ -32,7 +32,7 @@ use achart_palette::{ChartNodeSnapshot, ChartSnapshot};
 use super::{AChart, commands};
 use crate::bundled::{self, Bundled, LINE};
 use crate::installed;
-use crate::report;
+use crate::{report, shell};
 
 /// The file of an installed plugin's module in its folder, as `docs/ARCHITECTURE.md` §4 lays the
 /// data folder out.
@@ -263,8 +263,14 @@ fn run_plan_command(
 
 /// Whether `input`, which the palette left to the window, can edit there: a key going down or
 /// repeating, which can run a command, open a menu or edit a screen; or a button or finger going
-/// down or up, which can press a control. A move, the wheel or a key coming up edits nothing.
+/// down or up, which can press a control. A move, the wheel, a key coming up and the reserved
+/// Inspect chord edit nothing.
 fn can_edit(input: &Input) -> bool {
+    if let Input::Key(key) = input
+        && is_inspect_chord(key)
+    {
+        return false;
+    }
     matches!(
         input,
         Input::Key(KeyEvent {
@@ -278,6 +284,12 @@ fn can_edit(input: &Input) -> bool {
             ..
         })
     )
+}
+
+/// Whether `key` is the chord the windows reserve for keyboard Inspect, which edits nothing.
+fn is_inspect_chord(key: &KeyEvent) -> bool {
+    shell::reserved_chords().matches(key, PrimaryModifier::of_this_platform())
+        == Some(ReservedAction::Inspect)
 }
 
 /// Whether text the input method sent a window the palette isn't in can edit there. A window
@@ -357,10 +369,9 @@ impl AChart {
         take_back_preview(&mut self.palette.layer, &mut self.windows, host);
     }
 
-    /// Applies what the bus delivered to the windows: crosshairs, and symbols for linked charts,
-    /// before the first of which the palette's preview is taken back, from the hook
-    /// [`Windows::receive`] runs. Returns whether the windows draw again, also when the hook
-    /// took the preview back, which `receive` leaves out.
+    /// Applies the crosshairs and linked symbols the bus delivered. Before the first symbol that
+    /// changes a chart, the hook takes back the palette's preview. Returns whether the windows
+    /// draw again, counting a preview taken back, which [`Windows::receive`]'s answer leaves out.
     pub(super) fn receive(&mut self, host: &mut Host) -> bool {
         let layer = &mut self.palette.layer;
         let mut took_back = false;

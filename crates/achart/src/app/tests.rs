@@ -2134,7 +2134,7 @@ fn keyboard_inspect_names_the_chart_with_the_keyboard() {
         !press(&mut app, &mut host, window, &shift_f10()),
         "the reserved chord takes the key and draws nothing"
     );
-    assert_eq!(app.input_size, Some((window, LogicalSize::new(800, 600))));
+    assert_eq!(app.latest_input, Some((window, LogicalSize::new(800, 600))));
     let found = app.inspect_focused(&mut host, window).unwrap();
     assert!(
         found.starts_with("inspect at (1, 1): Chart {"),

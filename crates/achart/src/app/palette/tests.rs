@@ -8,7 +8,8 @@ use achart_desktop::{
     PaletteEffect, PlanSources, RowId, Scope, ShellEffect, WindowKey,
 };
 use achart_draw::input::{
-    Button, Input, KeyEvent, KeyState, NamedKey, PointerAction, PointerEvent, TextEvent,
+    Button, Input, Key, KeyEvent, KeyState, Modifiers, NamedKey, PointerAction, PointerEvent,
+    TextEvent,
 };
 use achart_draw::{Command, Point};
 use achart_host::palette::{PanePlace, PlanStep};
@@ -376,7 +377,7 @@ fn a_linked_symbol_takes_the_preview_back_before_it_applies() {
 }
 
 #[test]
-fn a_symbol_receive_ignores_keeps_the_preview() {
+fn a_symbol_no_chart_takes_keeps_the_preview() {
     let folder = empty_folder("palette-symbol-ignored");
     let (mut app, mut host) = app(&folder);
     host.load_plugin(&provider_wasm(), &[]).unwrap();
@@ -427,6 +428,32 @@ fn taking_the_preview_back_says_whether_there_was_one() {
 }
 
 #[test]
+fn shift_f10_in_another_window_keeps_the_preview() {
+    let folder = empty_folder("palette-inspect");
+    let (mut app, mut host, window) = app_with_add(&folder);
+    app.windows
+        .set_reserved_chords(crate::shell::reserved_chords());
+    let other = open_other(&mut app, &mut host);
+    previewing(&mut app, &mut host, window);
+    let shift_f10 = Input::Key(KeyEvent {
+        key: Key::Named(NamedKey::F10),
+        unmodified: Key::Named(NamedKey::F10),
+        state: KeyState::Pressed,
+        modifiers: Modifiers {
+            shift: true,
+            ..Modifiers::NONE
+        },
+    });
+    press(&mut app, &mut host, other, &shift_f10);
+    assert!(app.palette.layer.is_previewing(), "Inspect edits nothing");
+    press(&mut app, &mut host, other, &named_key_press(NamedKey::F10));
+    assert!(
+        !app.palette.layer.is_previewing(),
+        "F10 alone isn't the chord"
+    );
+}
+
+#[test]
 fn closing_a_window_takes_the_preview_back_and_closing_the_palettes_closes_it() {
     let folder = empty_folder("palette-close");
     let (mut app, mut host, window) = app_with_add(&folder);
@@ -451,7 +478,7 @@ fn a_click_in_another_window_closes_the_box_and_reaches_nothing() {
     let click = Input::Pointer(PointerEvent {
         action: PointerAction::Pressed(Button::Primary),
         point: Point::new(10.0, 10.0),
-        modifiers: achart_draw::input::Modifiers::default(),
+        modifiers: Modifiers::default(),
     });
     assert!(press(&mut app, &mut host, other, &click));
     assert!(!app.palette.layer.is_open());
@@ -650,7 +677,7 @@ fn the_pointer_over_the_query_field_shows_a_text_beam() {
     let over = Input::Pointer(PointerEvent {
         action: PointerAction::Moved,
         point: Point::new(field.x + field.width / 2.0, field.y + field.height / 2.0),
-        modifiers: achart_draw::input::Modifiers::default(),
+        modifiers: Modifiers::default(),
     });
     press(&mut app, &mut host, window, &over);
     assert_eq!(app.cursor(window), Cursor::Text);
@@ -799,7 +826,7 @@ fn the_shells_effects_take_the_preview_back_first() {
         Input::Pointer(PointerEvent {
             action: PointerAction::Moved,
             point: Point::new(x, 10.0),
-            modifiers: achart_draw::input::Modifiers::default(),
+            modifiers: Modifiers::default(),
         })
     };
     press(&mut app, &mut host, other, &moved(10.0));
@@ -821,7 +848,7 @@ fn a_release_in_the_palettes_window_takes_the_preview_back() {
     let release = Input::Pointer(PointerEvent {
         action: PointerAction::Released(Button::Primary),
         point: Point::new(2.0, 590.0),
-        modifiers: achart_draw::input::Modifiers::default(),
+        modifiers: Modifiers::default(),
     });
     press(&mut app, &mut host, window, &release);
     taken_back(&app, &host, before);
