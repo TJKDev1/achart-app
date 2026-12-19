@@ -227,6 +227,15 @@ fn a_new_window_of_the_sample_shows_its_symbol() {
 #[test]
 fn a_chart_with_no_symbol_takes_its_sources() {
     let mut setup = setup("charts-name");
+    // A chart whose source no named chart draws: it opened an entry, then lost its symbol.
+    let (key, orphan) = open_linked(&mut setup);
+    let picked = Picked {
+        window: key,
+        chart: orphan,
+        ..setup.picked(entry("SYM077"), None)
+    };
+    setup.open(&picked).unwrap();
+    setup.host.set_chart_symbol(orphan, String::new()).unwrap();
     setup.open(&setup.picked(entry("SYM042"), None)).unwrap();
     let node = setup.shown().unwrap();
     // Two charts with no symbol, as a split makes: one drawing the entry's source, one the
@@ -252,7 +261,7 @@ fn a_chart_with_no_symbol_takes_its_sources() {
     );
     assert_eq!(symbol(&setup, split), "", "not given, so not named");
 
-    let all = [setup.chart, split, sampled, bare];
+    let all = [setup.chart, orphan, split, sampled, bare];
     assert_eq!(
         name_charts(&mut setup.host, &all),
         Ok(1),
@@ -264,6 +273,11 @@ fn a_chart_with_no_symbol_takes_its_sources() {
         "the symbol of its source's chart"
     );
     assert_eq!(symbol(&setup, bare), "", "no candles, no symbol");
+    assert_eq!(
+        symbol(&setup, orphan),
+        "",
+        "no named chart draws its source, so it takes no other chart's symbol"
+    );
 }
 
 #[test]

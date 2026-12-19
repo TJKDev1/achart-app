@@ -129,6 +129,33 @@ fn prices_are_on_ticks_and_volumes_are_whole() {
 }
 
 #[test]
+fn each_bar_follows_the_walk_from_the_seeds_numbers() {
+    let walk = Walk {
+        tick: 0.001,
+        volatility: 0.1,
+        ..WALK
+    };
+    let mut source = SampleBars::new(walk, HOUR, 20, true).unwrap();
+    let changes = update(&mut source, &mut Rng::new(9), 0, true);
+    let [Change::Reset(bars)] = &changes[..] else {
+        panic!("the first update resets: {changes:?}");
+    };
+    // The same numbers, drawn in the same order: close, high, low, then volume.
+    let mut rng = Rng::new(9);
+    let on_tick = |price: f64| ((price / walk.tick).round() * walk.tick).max(walk.tick);
+    let mut open = walk.start;
+    for row in 0..bars.row_count() {
+        let close = on_tick(open * (1.0 + walk.volatility * (2.0 * rng.next_f64() - 1.0)));
+        let high = on_tick(open.max(close) * (1.0 + walk.volatility * rng.next_f64() / 2.0));
+        let low = on_tick(open.min(close) * (1.0 - walk.volatility * rng.next_f64() / 2.0));
+        let volume = (walk.volume * (0.5 + rng.next_f64())).round();
+        let got = ["open", "high", "low", "close", "volume"].map(|name| f64s(bars, name)[row]);
+        assert_eq!(got, [open, high, low, close, volume], "row {row}");
+        open = close;
+    }
+}
+
+#[test]
 fn a_live_source_appends_the_bars_of_the_intervals_since() {
     let mut rng = Rng::new(3);
     let mut source = source(3, true);
