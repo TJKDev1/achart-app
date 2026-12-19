@@ -1172,3 +1172,239 @@ fn removing_a_plugin_takes_its_pin_out() {
         "a plugin that isn't pinned writes nothing"
     );
 }
+
+/// A picker without its screen, for the palette, on a host with the catalog test plugin and the
+/// plugins `extra`, with `pins` pinned.
+fn closed_with(name: &str, extra: &[Vec<u8>], pins: &[&str]) -> Setup {
+    let folder = empty_folder(name);
+    let mut host = host_with_catalog(&folder);
+    for wasm in extra {
+        host.load_plugin(wasm, &[]).unwrap();
+    }
+    let mut preferences = Preferences::empty(folder.join("preferences.toml"));
+    if !pins.is_empty() {
+        preferences
+            .set_app_value(&PICKER_STATE.to_schema(), PINNED, pins.join(" "))
+            .unwrap();
+    }
+    host.set_preferences(preferences);
+    let mut picker = Picker::catalogs_only(&host, WindowKey(0), ChartId(1));
+    assert!(!picker.take_changed(), "nothing to draw yet");
+    Setup {
+        host,
+        theme: Theme::new(Mode::Dark),
+        picker,
+        now: SECOND,
+    }
+}
+
+impl Setup {
+    /// The ids of the entries listed for the query, with their sources.
+    fn listed(&self) -> Vec<(String, String)> {
+        self.picker
+            .listed()
+            .map(|(plugin, _, row)| (plugin.to_owned(), row.entry.id.clone()))
+            .collect()
+    }
+
+    fn ask(&mut self, query: &str, plugins: &[&str]) {
+        let plugins: Vec<String> = plugins.iter().map(|&plugin| plugin.to_owned()).collect();
+        self.picker.ask(&mut self.host, query, &plugins);
+    }
+}
+
+#[test]
+fn a_closed_picker_starts_no_catalog() {
+    let setup = closed_with("picker-closed", &[], &[]);
+    assert_eq!(setup.sources(), [CATALOG_ID], "a tab for each source");
+    assert_eq!(setup.host.open_catalogs().count(), 0);
+    assert!(setup.picker.loading().is_empty());
+    assert!(setup.listed().is_empty());
+}
+
+#[test]
+fn it_opens_with_the_charts_source_and_the_pins() {
+    let extra = [second_catalog_wasm(), numbered_catalog_wasm(3)];
+    let setup = closed_with("picker-opening", &extra, &[&numbered_id(3)]);
+    let third = numbered_id(3);
+    assert_eq!(
+        setup.picker.opening_sources(Some(SECOND_CATALOG_ID)),
+        [third.clone(), SECOND_CATALOG_ID.to_owned()],
+        "the pins first, then the chart's"
+    );
+    assert_eq!(
+        setup.picker.opening_sources(None),
+        std::slice::from_ref(&third),
+        "with no source of its own, the first tab, which is pinned"
+    );
+    assert_eq!(setup.picker.opening_sources(Some("not.a.source")), [third],);
+    let unpinned = closed_with("picker-opening-unpinned", &[second_catalog_wasm()], &[]);
+    assert_eq!(
+        unpinned.picker.opening_sources(Some(SECOND_CATALOG_ID)),
+        [SECOND_CATALOG_ID],
+        "only the chart's"
+    );
+    assert_eq!(unpinned.picker.opening_sources(None), [CATALOG_ID]);
+}
+
+/// The id of [`numbered_catalog_wasm`]'s plugin.
+fn numbered_id(n: u8) -> String {
+    format!("test.catalog-{n}")
+}
+
+#[test]
+fn asking_starts_the_catalogs_named_and_lists_their_entries_for_the_query() {
+    let mut setup = closed_with("picker-ask", &[second_catalog_wasm()], &[]);
+    setup.ask("sym00", &[CATALOG_ID]);
+    assert!(setup.picker.take_changed());
+    assert_eq!(setup.host.open_catalogs().collect::<Vec<_>>(), [CATALOG_ID]);
+    assert_eq!(setup.picker.loading(), [CATALOG_ID]);
+    setup.step();
+    assert_eq!(
+        setup.picker.loading(),
+        [CATALOG_ID],
+        "held back while typing"
+    );
+    setup.step();
+    assert!(setup.picker.loading().is_empty(), "answered");
+    let listed = setup.listed();
+    assert_eq!(listed.len(), 10, "SYM000 to SYM009");
+    assert!(listed.iter().all(|(plugin, _)| plugin == CATALOG_ID));
+
+    setup.ask("sym01", &[CATALOG_ID]);
+    assert_eq!(setup.host.open_catalogs().count(), 1, "started once");
+    assert!(
+        setup.listed().is_empty(),
+        "the old list is for another query"
+    );
+    setup.settle();
+    assert_eq!(setup.listed().first().unwrap().1, "SYM010");
+
+    setup.ask("sym02", &[SECOND_CATALOG_ID]);
+    setup.settle();
+    assert!(
+        setup
+            .listed()
+            .iter()
+            .all(|(plugin, _)| plugin == SECOND_CATALOG_ID),
+        "the catalog not asked keeps a list for another query, which is left out"
+    );
+}
+
+#[test]
+fn asking_a_started_catalog_drops_its_problem_and_asks_again() {
+    let mut setup = closed_with("picker-ask-again", &[], &[]);
+    setup.ask("down", &[CATALOG_ID]);
+    setup.settle();
+    assert_eq!(setup.status(), Some("Unavailable"));
+    setup.ask("sym119", &[CATALOG_ID]);
+    assert_eq!(setup.status(), Some("Loading"), "the problem went");
+    setup.settle();
+    assert_eq!(
+        setup.listed(),
+        [(CATALOG_ID.to_owned(), "SYM119".to_owned())]
+    );
+}
+
+#[test]
+fn the_list_leaves_out_an_entry_that_cant_be_opened() {
+    let mut setup = closed_with("picker-listed-invalid", &[], &[]);
+    setup.ask("bad", &[CATALOG_ID]);
+    setup.settle();
+    assert!(setup.picker.view().rows.first().unwrap().invalid);
+    assert!(setup.listed().is_empty());
+    assert!(setup.picker.picked(CATALOG_ID, "SYM000", None).is_none());
+}
+
+#[test]
+fn a_listed_entry_opens_in_the_timeframe_asked_or_its_first() {
+    let mut setup = closed_with("picker-picked", &[], &[]);
+    setup.ask("sym007", &[CATALOG_ID]);
+    setup.settle();
+    let picked = setup.picker.picked(CATALOG_ID, "SYM007", None).unwrap();
+    assert_eq!(picked.plugin, CATALOG_ID);
+    assert_eq!(picked.entry.id, "SYM007");
+    assert_eq!(picked.timeframe, Some(0), "its first");
+    assert_eq!((picked.window, picked.chart), (WindowKey(0), ChartId(1)));
+    let five = setup.picker.picked(CATALOG_ID, "SYM007", Some(1)).unwrap();
+    assert_eq!(five.timeframe, Some(1));
+    assert!(setup.picker.picked(CATALOG_ID, "SYM008", None).is_none());
+    assert!(
+        setup
+            .picker
+            .picked(SECOND_CATALOG_ID, "SYM007", None)
+            .is_none()
+    );
+}
+
+/// The index of `plugin`'s tab.
+fn tab_of(setup: &Setup, plugin: &str) -> usize {
+    setup
+        .picker
+        .tabs
+        .iter()
+        .position(|tab| tab.plugin == plugin)
+        .unwrap()
+}
+
+#[test]
+fn a_page_out_for_a_catalog_no_longer_asked_asks_for_nothing_more() {
+    // `ask` with other catalogs, and `stop_asking` with none, each leave the catalog out.
+    for stop in [false, true] {
+        let mut setup = closed_with("picker-drop-in-flight", &[second_catalog_wasm()], &[]);
+        setup.ask("sym", &[CATALOG_ID]);
+        setup.step();
+        let index = tab_of(&setup, CATALOG_ID);
+        let now = Timestamp(setup.now);
+        setup.picker.send(&mut setup.host, index, now);
+        let tab = &mut setup.picker.tabs[index];
+        assert!(tab.asking.is_some(), "the first page is out");
+        // Near the end of the page that is coming, whose answer would ask for the next.
+        tab.highlight = 45;
+        if stop {
+            setup.picker.stop_asking();
+        } else {
+            setup.ask("sym", &[SECOND_CATALOG_ID]);
+        }
+        setup.step();
+        let tab = &setup.picker.tabs[index];
+        assert!(tab.asking.is_none() && tab.wanted.is_none(), "stop {stop}");
+        assert!(tab.rows.is_empty(), "stop {stop}: the late page is dropped");
+        setup.step();
+        let tab = &setup.picker.tabs[index];
+        assert!(
+            tab.asking.is_none() && tab.wanted.is_none(),
+            "stop {stop}: nothing more goes out"
+        );
+    }
+}
+
+#[test]
+fn asking_starts_a_catalog_that_isnt_running_and_keeps_one_that_is() {
+    let mut setup = closed_with("picker-ask-running", &[broken_catalog_wasm()], &[]);
+    setup.ask("sym00", &[CATALOG_ID]);
+    setup.settle();
+    let listed = setup.listed();
+    assert_eq!(listed.len(), 10, "SYM000 to SYM009");
+
+    // A running catalog, the only one, is asked again, not started again: its list stays until
+    // the next page replaces it, where starting would empty it at once.
+    setup.ask("sym01", &[CATALOG_ID]);
+    let running = &setup.picker.tabs[tab_of(&setup, CATALOG_ID)];
+    assert_eq!(running.rows.len(), 10, "the same instance, its list kept");
+    assert_eq!(running.query, "sym00", "for the query before");
+    assert_eq!(setup.host.open_catalogs().collect::<Vec<_>>(), [CATALOG_ID]);
+    setup.settle();
+    assert_eq!(setup.listed().first().unwrap().1, "SYM010", "it answers");
+
+    // One that isn't running is started, though another is: this one doesn't start, so it
+    // shows why and waits for nothing.
+    setup.ask("sym", &[BROKEN_CATALOG_ID, CATALOG_ID]);
+    let broken = &setup.picker.tabs[tab_of(&setup, BROKEN_CATALOG_ID)];
+    assert!(broken.wanted.is_none(), "nothing to send");
+    assert_eq!(
+        broken.problem.as_ref().map(|problem| problem.shown.label),
+        Some("Didn't start")
+    );
+    assert_eq!(setup.picker.loading(), [CATALOG_ID]);
+}

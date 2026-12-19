@@ -133,6 +133,7 @@ const SERVICES: Services = Services {
 achart_sdk::compute_plugin!(
     kraken_source,
     id = "src.kraken",
+    name = "Kraken",
     settings = SETTINGS,
     services = SERVICES,
     catalog = kraken_catalog,

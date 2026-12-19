@@ -680,13 +680,13 @@ that guarantees: a new name in Latin, Greek, Cyrillic, Hangul,
 kana, Arabic, Hebrew or Devanagari that a keyboard typed is in NFC, so two such names that look
 alike are spelled alike. Marks of other scripts get no such check.
 
-How the user names, lists and picks workspaces waits on the mocks of #20: the name in the title
-bar, shown only once there are two or more workspaces, Home, History and the command palette.
-Until then the app has the commands, unbound and rebindable in `preferences.toml` and in the
-command palette (§17), and the data they need, with no UI of its own. `workspaces::named` lists
-the folders as the file system spells them, decomposed ones from macOS's older file system
-included, in alphabetical order whatever the case, and `Recent::entries` the recent list; Home
-and the palette will use both.
+How the user names and picks workspaces waits on the mocks of #20: the name in the title bar,
+shown only once there are two or more workspaces, Home and History. Until then the app has the
+commands, unbound and rebindable in `preferences.toml` and in the command palette, and the
+palette's Workspaces, which list them and switch to one (§17). `workspaces::named` lists the
+folders as the file system spells them, decomposed ones from macOS's older file system
+included, in alphabetical order whatever the case, and `Recent::entries` the recent list; the
+palette uses the first and the recent folders that are there, and Home will use both.
 
 | Command | Does |
 |---|---|
@@ -817,11 +817,14 @@ the trust screens (`app/palette.rs`) and wires it in.
 
 **Opening.** The app's commands `palette`, bound to Ctrl+K (⌘K on macOS), and `palette.commands`,
 bound to Ctrl+Shift+P (⇧⌘P), open it on all scopes and on the commands; `palette.add` and
-`palette.ask`, unbound, open it on Add and on Ask. The user can rebind each. Inside the box, the
-chord of the scope it shows closes it, and another scope's chord switches to that scope. A
-shell's `OpenPalette` opens it too, below the shell's anchor; on the Symbols scope it opens the
-source picker instead (§12), since the palette's symbol rows wait for its catalogs.
-`palette.symbols`, `palette.settings` and `palette.workspaces` come once those rows are built.
+`palette.ask`, `palette.symbols`, `palette.settings` and `palette.workspaces`, unbound, open it
+on Add, Ask, the symbols, the settings and the workspaces. Ctrl+O stays the source picker's
+(§12), which steps an entry's timeframes and reviews a source's grants, and Ctrl+, the settings
+screen's. The palette's mock binds the workspaces to Ctrl+Alt+O, but no app chord holds Alt,
+which is AltGr on many keyboards.
+The user can rebind each. Inside the box, the chord of the scope it shows closes it, and another
+scope's chord switches to that scope. A shell's `OpenPalette` opens it too, below the shell's
+anchor, on the scope it names.
 
 **Input and drawing.** Each window event goes to the layer before anything but a trust screen. It
 takes every event in the box's window, and a press in another window closes the box and reaches
@@ -838,7 +841,31 @@ which plugins are bundled or when each was installed, so the app marks them: a p
 bundled table (§5) is bundled and sorts first, and one the user installed was installed when its
 folder was made, or else when its `plugin.wasm` last changed (§6). One whose times can't be read
 sorts last. It marks the search and Ask providers the same way. The rows are built when the box
-opens.
+opens, with the ones `app/palette/rows.rs` adds:
+
+- **Symbols** come from the source picker's catalogs, run by a `Picker` alone
+  (`Picker::catalogs_only`), so the palette and the picker share their sources, pins, pages and the
+  check of each entry against its source's schema, and an entry that fails it isn't listed. On
+  each change of the query the app routes it as engine ADR 0075 says (`catalog_queries`): in
+  Symbols to the catalogs the picker opens with, the source the chart shows, or the first, and
+  the first four pinned; with no scope, only the symbol word, to catalogs with no network;
+  other scopes send nothing. A request queued for a catalog carries its own text, and a new
+  query drops the requests of the catalogs it doesn't go to, so text typed after leaving
+  Symbols never reaches a catalog that only Symbols may ask. It sends the query once the user
+  stops typing, as the picker does, tells the palette which of the catalogs asked will answer,
+  so Enter waits for those, and takes their pages in at each step. Opening the box over
+  another window or chart stops the catalogs, so a symbol opens where the box is. The
+  palette closes the picker when it opens and the picker the palette, since closing either
+  stops every catalog. Picking a symbol opens it on the chart as the picker does
+  (`charts::open`), in the timeframe the query named or the entry's first.
+- **Settings** are the app's (`crate::SETTINGS`) and each node's on the chart the box opened
+  over, the nodes the settings screen's This chart lists, with their values now. A series'
+  own settings have no row, since a row sets an app setting or a node's. Setting one goes
+  through the settings screen's edit (§16), with its Undo toast; Open in settings opens the
+  settings screen on the app or the node.
+- **Workspaces** are the named ones (§15), then each recent folder that is there and isn't one
+  of them, named by its folder, leaving out the one open now and any another run has open, as
+  `previous-workspace` does. Picking one switches to it (`AChart::open_folder`).
 
 **Running a row.** A command row runs through `run_palette_command`: the app's own commands as a
 key would run them, a plugin's on the bus and the shell's in the shell. An Add row goes through
@@ -882,7 +909,8 @@ go with the run. The history keeps each row the user ran, other than a sensitive
 provider's, Ask's or a plan's, for Recent and the ranking. The choices the providers' rows
 offer, such as "search as you type", are app settings in a schema no screen shows, which the
 engine keeps in `preferences.toml`. The app's own phrases (alerts at a price, ratios,
-definitions) wait on its `Intents` (VISION §3).
+definitions) wait on its `Intents` (VISION §3): an intent runs one of the app's commands, and
+the app has no command yet that sets an alert, compares two symbols or shows a definition.
 
 ## 18. Checks
 
