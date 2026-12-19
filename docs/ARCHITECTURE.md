@@ -833,8 +833,10 @@ on Add, Ask, the symbols, the settings and the workspaces. Ctrl+O stays the sour
 (§12), which steps an entry's timeframes and reviews a source's grants, and Ctrl+, the settings
 screen's. The palette's mock binds the workspaces to Ctrl+Alt+O, but no app chord holds Alt,
 which is AltGr on many keyboards.
-The user can rebind each. Inside the box, the chord of the scope it shows closes it, and another
-scope's chord switches to that scope. A shell's `OpenPalette` opens it too, below the shell's
+`palette.pin`, bound to Ctrl+D (⌘D), pins or unpins the source whose tab the symbols show; the
+mock's Ctrl+P is the picker's `pin`, and the box takes the chord in its own window only, so it
+has no row. The user can rebind each. Inside the box, the chord of the scope it shows closes it,
+and another scope's chord switches to that scope. A shell's `OpenPalette` opens it too, below the shell's
 anchor, on the scope it names.
 
 **Input and drawing.** Each window event goes to the layer before anything but a trust screen. It
@@ -860,7 +862,8 @@ opens, with the ones `app/palette/rows.rs` adds:
   each change of the query the app routes it as engine ADR 0075 says (`catalog_queries`): in
   Symbols to the catalogs the picker opens with, the source the chart shows, or the first, and
   the first four pinned; with no scope, only the symbol word, to catalogs with no network;
-  other scopes send nothing. A request queued for a catalog carries its own text, and a new
+  other scopes send nothing. In Symbols a symbol followed by a timeframe, `btc 4h`, sends the
+  symbol alone, since the palette reads the timeframe. A request queued for a catalog carries its own text, and a new
   query drops the requests of the catalogs it doesn't go to, so text typed after leaving
   Symbols never reaches a catalog that only Symbols may ask. It sends the query once the user
   stops typing, as the picker does, tells the palette which of the catalogs asked will answer,
@@ -869,16 +872,34 @@ opens, with the ones `app/palette/rows.rs` adds:
   palette closes the picker when it opens and the picker the palette, since closing either
   stops every catalog. Picking a symbol opens it on the chart as the picker does
   (`charts::open`), in the timeframe the query named or the entry's first.
-- **Settings** are the app's (`crate::SETTINGS`) and each node's on the chart the box opened
-  over, the nodes the settings screen's This chart lists, with their values now. A series'
-  own settings have no row, since a row sets an app setting or a node's. Setting one goes
-  through the settings screen's edit (§16), with its Undo toast; Open in settings opens the
-  settings screen on the app or the node.
+
+  Symbols show the picker's sources as tabs (`Sources::symbol_tabs`), in its order, Pinned
+  first, built from the same `Picker` and starting no catalog. The tab the box opens on is the
+  current one: the chart's source, or the first. Moving to a tab
+  (`PaletteEffect::SymbolSearchChanged`) routes the next query to the sources it reaches: on
+  Pinned the ones above, on a source's tab that source alone, and after All sources every
+  source; all of it inside Symbols, where the user searches on purpose. Each open starts on
+  Pinned. The pin control and `palette.pin` (`PaletteEffect::TogglePin`) pin or unpin a source
+  in `picker.pinned`, as the picker does (`picker::toggle_pin_in`), and the tabs take the new
+  order. A pin that can't be saved is reported and changes nothing.
+
+  A symbol row shows a price and change (`Sources::quotes`) only when a chart of the graph shows
+  that source's symbol: the last close of its candles' bars, with the column's decimals, and its
+  change from the close before in percent (`app/palette/quotes.rs`). Quotes read the graph
+  alone, so they ask no catalog or source for anything and send nothing anywhere; a symbol no
+  chart shows has none.
+- **Settings** are the app's (`crate::SETTINGS`), your defaults for each loaded plugin with
+  settings, as All charts lists them, and each series' and node's on the chart the box opened
+  over, the ones the settings screen's This chart lists, with their values now. Setting one
+  goes through the settings screen's edit (§16), with its Undo toast: your defaults through
+  `Host::set_your_defaults`, a series' or a node's in its own layer. Open in settings opens the
+  settings screen on the app, the series, the node or the plugin's defaults.
 - **Workspaces** are the named ones (§15), then each recent folder that is there and isn't one
-  of them, named by its folder, leaving out the one open now and any another run has open, as
-  `previous-workspace` does. Picking one switches to it (`AChart::open_folder`). The app
-  doesn't count a workspace's charts yet, so each row ends in "0 charts"; the engine shows the
-  folder only when two workspaces share a name.
+  of them, named by its folder, leaving out any another run has open, as `previous-workspace`
+  does. The one open now is marked Current, and picking it does nothing. Picking another
+  switches to it (`AChart::open_folder`). They are read once each time the box opens. The
+  engine has no way to count a saved workspace's charts without opening it, so every other
+  row ends in "0 charts".
 
 **Running a row.** A command row runs through `run_palette_command`: the app's own commands as a
 key would run them, a plugin's on the bus and the shell's in the shell. An Add row goes through
@@ -921,9 +942,22 @@ the card, and the window draws again when one does. No provider is bundled;
 go with the run. The history keeps each row the user ran, other than a sensitive command's or a
 provider's, Ask's or a plan's, for Recent and the ranking. The choices the providers' rows
 offer, such as "search as you type", are app settings in a schema no screen shows, which the
-engine keeps in `preferences.toml`. The app's own phrases (alerts at a price, ratios,
-definitions) wait on its `Intents` (VISION §3): an intent runs one of the app's commands, and
-the app has no command yet that sets an alert, compares two symbols or shows a definition.
+engine keeps in `preferences.toml`.
+
+**Phrases.** The app's `Intents` (`app/palette/intents.rs`, the mock's SPEC §4) read a whole
+phrase into the Best match row, against the same rows the user could pick, which the palette
+checks again. They are tried in order, and the first that reads wins:
+
+- a setting to a value: `mode dark`, `turn off live bars`, `enable live bars`, and `make it
+  dark` for the one setting with that choice; an app setting or a node's;
+- an overlay on or off, `red up on`: the app's Overlays with that theme file added last or taken
+  out. An overlay is a theme file that builds on no theme;
+- an Add with its verb, `add rsi 21`, `plot a rsi new pane` or `put rsi on the chart`;
+- a symbol at a timeframe its entry offers, `btc 4h` or `gold daily`, from the symbols listed;
+- a workspace by name, `open workspace swing` or `switch to swing workspace`, not the open one.
+
+A scope reads only its own phrases. Alerts at a price, ratios and comparisons, and definitions
+wait on app commands that don't exist yet (#95).
 
 ## 18. Checks
 
