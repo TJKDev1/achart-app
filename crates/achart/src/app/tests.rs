@@ -2093,3 +2093,57 @@ fn trust_setup_routes_text_cursor_and_text_area_only_in_trust_window() {
     assert_eq!(app.cursor(first), Cursor::Text, "hovered field cursor");
     assert_eq!(app.cursor(second), Cursor::Arrow, "other window cursor");
 }
+
+/// Shift+F10 going down, keyboard Inspect's chord.
+fn shift_f10() -> Input {
+    Input::Key(KeyEvent {
+        key: Key::Named(NamedKey::F10),
+        unmodified: Key::Named(NamedKey::F10),
+        state: KeyState::Pressed,
+        modifiers: Modifiers {
+            shift: true,
+            ..Modifiers::NONE
+        },
+    })
+}
+
+#[test]
+fn shift_f10_is_reserved_for_inspect() {
+    assert_eq!(
+        crate::shell::reserved_chords().inspect,
+        Some(achart_desktop::default_inspect_chord())
+    );
+}
+
+#[test]
+fn keyboard_inspect_names_the_chart_with_the_keyboard() {
+    let folder = empty_folder("inspect-keyboard");
+    let (mut app, mut host) = app(&folder);
+    app.windows
+        .set_reserved_chords(crate::shell::reserved_chords());
+    let window = app.windows.keys()[0];
+    let other = open_other(&mut app, &mut host);
+    assert_eq!(
+        app.inspect_focused(&mut host, window),
+        None,
+        "no input gave the window's size yet"
+    );
+    app.draw(&mut host, window, LogicalSize::new(800, 600))
+        .unwrap();
+    assert!(
+        !press(&mut app, &mut host, window, &shift_f10()),
+        "the reserved chord takes the key and draws nothing"
+    );
+    assert_eq!(app.latest_input, Some((window, LogicalSize::new(800, 600))));
+    let found = app.inspect_focused(&mut host, window).unwrap();
+    assert!(
+        found.starts_with("inspect at (1, 1): Chart {"),
+        "one pixel inside the chart: {found}"
+    );
+    assert!(found.contains("Background"), "{found}");
+    assert_eq!(
+        app.inspect_focused(&mut host, other),
+        None,
+        "the latest input was in another window"
+    );
+}

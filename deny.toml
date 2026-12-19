@@ -39,6 +39,15 @@ allow = ["GPL-3.0-only"]
 crate = "webpki-root-certs"
 allow = ["CDLA-Permissive-2.0"]
 
+# arboard's Windows clipboard and its error type, under the Boost licence, which the engine's
+# desktop host uses for the system clipboard (engine ADR 0009's clipboard amendment).
+[[licenses.exceptions]]
+crate = "clipboard-win"
+allow = ["BSL-1.0"]
+[[licenses.exceptions]]
+crate = "error-code"
+allow = ["BSL-1.0"]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"

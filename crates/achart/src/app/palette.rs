@@ -18,8 +18,8 @@ use achart_desktop::{
     ChartWindow, CommandRun, History, Host, Keymap, LogicalSize, NoIntents, PaletteAction,
     PaletteAdd, PaletteAdded, PaletteContext, PaletteEffect, PaletteLayer, PaletteLayerResponse,
     PalettePlan, PaletteProviders, PaletteRow, PaletteSources, PlanSources, Platform,
-    ProvidersContext, ProvidersTick, QueryContext, Scope, Sensitivity, Sources, WindowKey, Windows,
-    run_palette_command,
+    PrimaryModifier, ProvidersContext, ProvidersTick, QueryContext, ReservedAction, Scope,
+    Sensitivity, Sources, WindowKey, Windows, run_palette_command,
 };
 use achart_draw::input::{
     Input, KeyEvent, KeyState, PointerAction, PointerEvent, TextEvent, TouchEvent, TouchPhase,
@@ -27,14 +27,12 @@ use achart_draw::input::{
 use achart_draw::text::Measure;
 use achart_draw::theme::Theme;
 use achart_draw::{Command, Rect};
-use achart_host::topics::{SYMBOL, SymbolChange, TopicMessage as _};
-use achart_host::{Bus, Listener};
 use achart_palette::{ChartNodeSnapshot, ChartSnapshot};
 
 use super::{AChart, commands};
 use crate::bundled::{self, Bundled, LINE};
 use crate::installed;
-use crate::report;
+use crate::{report, shell};
 
 /// The file of an installed plugin's module in its folder, as `docs/ARCHITECTURE.md` §4 lays the
 /// data folder out.
@@ -42,11 +40,6 @@ const MODULE_FILE: &str = "plugin.wasm";
 
 /// The series an added node's columns are drawn with: a line.
 const ADD_SERIES: PaletteAdd<'static> = PaletteAdd { series: LINE };
-
-/// How the windows' own symbol changes name their source on `symbol.1`, which
-/// [`Windows::receive`](achart_desktop::Windows::receive) skips. Engine #670 replaces the app's
-/// listener with a hook before a symbol applies, and this with it.
-const WINDOW_SOURCE: &str = "window:";
 
 /// The palette and what its rows are built from.
 #[derive(Debug)]
@@ -61,9 +54,6 @@ pub(crate) struct AppPalette {
     /// The graph's revision and the chart [`plans`](Self::plans) and the chart snapshot were
     /// taken at, or `None` before the first.
     taken_at: Option<(u64, Option<ChartId>)>,
-    /// The symbols published on `symbol.1` for linked charts, which edit the chart from outside
-    /// the palette.
-    symbols: Listener,
     /// Whether the box changed since the windows last drew.
     redraw: bool,
     /// The selected row before the latest event; if that event ran it, the history records it.
@@ -129,8 +119,8 @@ fn palette_context<R>(
 }
 
 impl AppPalette {
-    /// A closed palette, listening on `bus` for linked symbols.
-    pub(crate) fn new(bus: &Bus) -> Self {
+    /// A closed palette.
+    pub(crate) fn new() -> Self {
         Self {
             layer: PaletteLayer::new(),
             inputs: RowInputs {
@@ -142,21 +132,9 @@ impl AppPalette {
             },
             plans: PlanSources::default(),
             taken_at: None,
-            symbols: bus.listen(SYMBOL),
             redraw: false,
             picked: None,
         }
-    }
-
-    /// Whether a symbol for linked charts arrived since the last call: one with a link group,
-    /// that no window published, as [`Windows::receive`](achart_desktop::Windows::receive)
-    /// applies it.
-    fn take_symbol_arrived(&self) -> bool {
-        self.symbols.take().iter().any(|delivered| {
-            SymbolChange::decode(&delivered.message).is_ok_and(|change| {
-                change.group.is_some() && !change.source.starts_with(WINDOW_SOURCE)
-            })
-        })
     }
 
     /// Whether the box changed since the last call.
@@ -167,6 +145,21 @@ impl AppPalette {
     /// Keeps the row selected now, which the next event may run.
     fn remember_selected(&mut self) {
         self.picked = self.layer.palette().selected_row().cloned();
+    }
+}
+
+/// Takes back `layer`'s preview in `windows` before an edit that doesn't come from the palette
+/// ([`AChart::before_outside_edit`]), reporting a failure. Returns whether the windows draw
+/// again: there was a preview, or taking it back failed partway.
+fn take_back_preview(layer: &mut PaletteLayer, windows: &mut Windows, host: &mut Host) -> bool {
+    match layer.before_outside_edit(windows, host) {
+        Ok(had) => had,
+        Err(error) => {
+            report(&format!(
+                "couldn't take back the palette's preview: {error}"
+            ));
+            true
+        }
     }
 }
 
@@ -270,8 +263,14 @@ fn run_plan_command(
 
 /// Whether `input`, which the palette left to the window, can edit there: a key going down or
 /// repeating, which can run a command, open a menu or edit a screen; or a button or finger going
-/// down or up, which can press a control. A move, the wheel or a key coming up edits nothing.
+/// down or up, which can press a control. A move, the wheel, a key coming up and the reserved
+/// Inspect chord edit nothing.
 fn can_edit(input: &Input) -> bool {
+    if let Input::Key(key) = input
+        && is_inspect_chord(key)
+    {
+        return false;
+    }
     matches!(
         input,
         Input::Key(KeyEvent {
@@ -285,6 +284,12 @@ fn can_edit(input: &Input) -> bool {
             ..
         })
     )
+}
+
+/// Whether `key` is the chord the windows reserve for keyboard Inspect, which edits nothing.
+fn is_inspect_chord(key: &KeyEvent) -> bool {
+    shell::reserved_chords().matches(key, PrimaryModifier::of_this_platform())
+        == Some(ReservedAction::Inspect)
 }
 
 /// Whether text the input method sent a window the palette isn't in can edit there. A window
@@ -357,27 +362,23 @@ impl AChart {
     /// - [`route_to_palette`](Self::route_to_palette) and
     ///   [`route_text_to_palette`](Self::route_text_to_palette), for input the palette leaves to
     ///   a window, which can reach the keymap, a menu, the picker, Settings or a toast;
-    /// - [`take_back_if_symbol_arrived`](Self::take_back_if_symbol_arrived), before linked
-    ///   charts take a symbol;
+    /// - [`receive`](Self::receive), before linked charts take a symbol;
     /// - [`handle_shell_effects`](Self::handle_shell_effects), before the shell's effects apply;
     /// - `close_requested`, before a window other than the palette's closes.
     pub(crate) fn before_outside_edit(&mut self, host: &mut Host) {
-        if let Err(error) = self
-            .palette
-            .layer
-            .before_outside_edit(&mut self.windows, host)
-        {
-            report(&format!(
-                "couldn't take back the palette's preview: {error}"
-            ));
-        }
+        take_back_preview(&mut self.palette.layer, &mut self.windows, host);
     }
 
-    /// Takes back the palette's preview before linked charts take a symbol that arrived.
-    pub(super) fn take_back_if_symbol_arrived(&mut self, host: &mut Host) {
-        if self.palette.take_symbol_arrived() {
-            self.before_outside_edit(host);
-        }
+    /// Applies the crosshairs and linked symbols the bus delivered. Before the first symbol that
+    /// changes a chart, the hook takes back the palette's preview. Returns whether the windows
+    /// draw again, counting a preview taken back, which [`Windows::receive`]'s answer leaves out.
+    pub(super) fn receive(&mut self, host: &mut Host) -> bool {
+        let layer = &mut self.palette.layer;
+        let mut took_back = false;
+        let (changed, _symbols) = self.windows.receive(host, &mut |windows, host| {
+            took_back = take_back_preview(layer, windows, host);
+        });
+        changed || took_back
     }
 
     /// Gives `input` in `window` to the palette. Returns whether the windows draw again if the

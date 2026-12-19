@@ -162,10 +162,10 @@ choice is a setting like any other and shows here.
 **Why this value?** is the page's advanced view. For each field it shows the value and every layer
 that holds one, topmost first, with the winner marked (ADR 0062's `Resolved::setters`).
 
-**Inspect.** Right-click any pixel, or press Shift+F10 or the Menu key on a focused object. The
-card names the object, the setting and the token that drew it. Actions, in order: "Change for
-this chart", "Edit theme", "Show in settings". A candle offers "Change for this chart" first too.
-"Show in settings" opens the page with the field flashed.
+**Inspect.** Right-click any pixel, or press Shift+F10 on a focused object. The card names the
+object, the setting and the token that drew it. Actions, in order: "Change for this chart", "Edit
+theme", "Show in settings". A candle offers "Change for this chart" first too. "Show in settings"
+opens the page with the field flashed.
 
 ## 8. Sharing and import
 
