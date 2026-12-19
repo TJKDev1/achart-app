@@ -98,7 +98,8 @@ workspace's folder hold changes on top. A theme file the app can't read is left 
 stderr.
 
 Problems the app can carry on after, such as a damaged preferences line or a module that won't
-load, are written to stderr. There is no status bar or log screen yet. A problem it can't carry
+load, are written to stderr. The status bar shows only the source and time zone, and there is no
+log screen yet. A problem it can't carry
 on after, such as a missing required plugin, ends the app with an error.
 
 ## 4. The data folder
@@ -431,22 +432,51 @@ and docked panel, and overlays host marks. A chart draws a series again only whe
 or settings changed.
 
 **Shell.** `shell.default` implements the Workstation layout (DESIGN-SYSTEM §2). The top bar's
-left group is the symbol, which opens a source; chart tabs when the window has two or more charts;
-the timeframes 15m, 1h, 4h and 1D, with 1m and 5m under More; Indicators, which runs the app's
-`palette.add`; and the link menu, once there is another chart to link to or the chart is linked.
-Its right group is Search, which runs the app's `palette` or opens the host's palette; a Layout
-menu with the splits, windows, installed panels and the rail and dock toggles; and Settings, which
-runs the app's `settings`. A control whose command isn't installed is left out. When the window is
-too narrow for both groups, the left group gives way in steps until the right group fits:
-Indicators goes, then the timeframes and More become one timeframe menu, then the link menu goes,
-then the chart tabs, then the timeframe menu. The shell measures each step with the theme's
-lengths and the host's text measurer. The left rail lists the commands of `tool.*` plugins and
-hides while there are none, and the right dock hides while no panel is open. Over a single chart
-the shell draws a top-left price readout and moves the chart's legend below it through the Charts
-item; split views have no readout, since `WindowView` gives no per-pane rectangles. The readout
-shows the View's value alone, not its change. The bars are sized from `size.control`, the height
-`achart-ui` draws its controls at. Restore on a chart whose plugin is gone opens the plugin
-manager, since the app has no restore flow yet.
+left groups, with an upright divider between each two, are the symbol, which opens a source,
+with the source's name muted after it and chart tabs when the window has two or more charts; the
+timeframes 15m, 1h, 4h and 1D, with 1m and 5m under More; the chart type, segments of the
+chart-type commands the app lists with the active chart's chosen, which switch it with the
+shell's Set chart type call; Indicators, with a plus, which runs the app's
+`palette.add`; and the link menu, once there is another chart to link to or the chart is
+linked. Its right group is Search, with a magnifier and the app palette's shortcut as the host
+labels it (⌘K or Ctrl+K), which runs the app's `palette` or opens the host's palette; a Layout
+menu with the splits, windows, installed panels and the rail and dock toggles; then after a
+divider the light or dark switch, a sun while dark and a moon while light, which runs the app's
+`dark-mode`, and Settings, a cog, which runs the app's `settings`. A control whose command isn't
+installed, or that the app hid, is left out. When the window is too narrow for both groups, the
+left group gives way in steps until the right group fits: the source's name and Indicators go,
+then the chart type, then the timeframes and More become one timeframe menu, then the link menu
+goes, then the chart tabs, then the timeframe menu. The shell measures each step with the
+theme's lengths and the host's text measurer. Menus open below the bar anywhere in the window
+(`Ui::set_popover_bounds`), and the bar's `achart-ui` area reaches `width.focus` past its
+controls so a focus ring isn't cut off.
+
+The left rail lists Installed's tool plugins, the active tool shown as on, and hides while there
+are none; a tool runs its plugin's first enabled command, and is greyed without one. While no
+tool plugin is installed, the shell hides its "Toggle tools" command with the Command
+availability call. The right dock hides while no panel is open. The status bar along the
+window's foot, under a window with a chart, names the active chart's source, how its connection
+stands as the source last reported it (Connected, Connecting, Reconnecting, Offline or Failed,
+the last two in `color.warning`), and the View's time zone. Over a single chart the shell draws a
+top-left price readout and moves the chart's legend below it through the Charts item; split views
+have no readout, since `WindowView` gives no per-pane rectangles. The readout writes the symbol,
+the source's name and the timeframe, then the price and its change and change in percent in
+`color.up-text`, `color.down-text` or `color.text-muted` as it rose, fell or stayed. The bars
+are sized from `size.control`, the height `achart-ui` draws its controls at, and icons from
+`size.icon`. Restore on a chart whose plugin is gone opens the plugin manager, since the app has
+no restore flow yet.
+
+**Chart types and the mode.** The app lists the host's chart-type commands
+(`Host::chart_type_commands`, `chart.type.<kind>`) with its own in the keymap and the shell's
+Installed, runs one on the focused chart, and each step tells the host which chart the user works
+in (`Host::show_chart_type`), so the shell can mark its type. The app's `dark-mode` command
+switches the mode setting to light or dark, opposite to the theme's mode, as a live edit with an
+Undo toast; the app reports it on while the theme is dark.
+
+**Sources' connections.** `src.sample` reports Connected from its first update. `src.kraken`
+reports Connecting until Kraken takes its first subscription, Connected while one holds,
+Reconnecting after the feed drops and Error once the node fails, each time it changes. A report
+is a host call (Connection state, call 38), so it adds no network traffic.
 Secondary-clicking a chart opens a context menu that marks a toggle command that is on with a
 leading ✓, where the palette shows a dot (engine ADR 0078). Input routes through the command
 palette first while it's open (§17), then

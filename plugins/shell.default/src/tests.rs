@@ -16,7 +16,7 @@ use achart_sdk::palette::Scope;
 use achart_sdk::panel::{Cursor, Event, Handled};
 use achart_sdk::shell::{
     Installed, InstalledCommand, Item, KeyboardTarget, PanelPlugin, ShellCall, ShellCallAnswer,
-    ShellCommand, ShellInput, WindowChart, WindowPanel, WindowView, ZoneLabel,
+    ShellCommand, ShellInput, ToolPlugin, WindowChart, WindowPanel, WindowView, ZoneLabel,
 };
 use achart_sdk::view::{Direction, LinkGroup, Place, Readout};
 
@@ -74,6 +74,7 @@ enum Recorded {
     SetSymbol(ChartId, String),
     SetTimeframe(ChartId, String),
     SetLinkGroup(ChartId, Option<LinkGroup>),
+    SetChartType(ChartId, String),
     RunCommand {
         window: WindowId,
         plugin: Option<String>,
@@ -94,6 +95,10 @@ struct Recorder {
     calls: Vec<Recorded>,
     next_node: u64,
     fail_move_chart: bool,
+    /// Every command availability the shell reported, in order.
+    availability: Vec<(String, Availability)>,
+    /// Refuse availability reports, as a host without command states does.
+    refuse_availability: bool,
 }
 
 impl Recorder {
@@ -152,10 +157,9 @@ impl Recorded {
                 scope,
                 anchored: anchor.is_some(),
             },
-            // Workstation never emits `OpenSettings`, `Install` or `SetChartType` yet.
-            ShellCall::OpenSettings { .. }
-            | ShellCall::Install
-            | ShellCall::SetChartType { .. } => {
+            ShellCall::SetChartType { chart, kind } => Self::SetChartType(chart, kind.to_owned()),
+            // Workstation never emits `OpenSettings` or `Install` yet.
+            ShellCall::OpenSettings { .. } | ShellCall::Install => {
                 return None;
             }
         })
@@ -176,6 +180,21 @@ impl Actions for Recorder {
             });
         }
         Ok(answer)
+    }
+
+    fn set_availability(
+        &mut self,
+        command: &str,
+        availability: Availability,
+    ) -> Result<(), HostError> {
+        self.availability.push((command.to_owned(), availability));
+        if self.refuse_availability {
+            return Err(HostError {
+                kind: ErrorKind::Failed,
+                message: "no command states".into(),
+            });
+        }
+        Ok(())
     }
 }
 
@@ -428,6 +447,7 @@ fn geometry_hides_dock_without_panels_and_caps_dock_at_one_third() {
         Wanted {
             rail: true,
             dock: false,
+            status: false,
         },
     );
     assert!(no_panels.rail.is_some(), "rail fits on wide window");
@@ -446,6 +466,7 @@ fn geometry_hides_dock_without_panels_and_caps_dock_at_one_third() {
         Wanted {
             rail: true,
             dock: true,
+            status: false,
         },
     );
     let dock = with_panels
@@ -477,6 +498,7 @@ fn geometry_collapses_rail_and_dock_on_narrow_windows() {
         Wanted {
             rail: true,
             dock: true,
+            status: false,
         },
     );
     assert!(collapsed.rail.is_none(), "rail collapses on narrow window");
@@ -984,7 +1006,11 @@ fn shell_with_tool() -> Workstation<Recorder> {
                 menus: Vec::new(),
                 on: None,
             }],
-            ..Installed::default()
+            tools: vec![ToolPlugin {
+                plugin: "tool.trendline".into(),
+                name: "Trend line".into(),
+            }],
+            active_tool: None,
         })
         .unwrap();
     shell
@@ -1133,5 +1159,6 @@ fn wasm_module_builds_and_handles_lifecycle() {
     assert!(!decoded.show_rail, "saved state preserves toggled rail");
 }
 
+mod chrome_parts;
 mod details;
 mod top_bar;

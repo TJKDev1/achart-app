@@ -13,11 +13,15 @@ use achart_sdk::core::WindowId;
 use achart_sdk::draw::text::Measure;
 use achart_sdk::draw::theme::{ColorToken, FontToken, LengthToken, WeightToken};
 use achart_sdk::draw::{Command, Dash, Font, Length, Paint, Point, Rect, Stroke, Weight};
-use achart_sdk::shell::{Installed, InstalledCommand, Item, WindowChart, WindowPanel, WindowView};
-use achart_sdk::view::LinkGroup;
+use achart_sdk::host::command::Availability;
+use achart_sdk::host::source::ConnectionState;
+use achart_sdk::shell::{
+    Installed, InstalledCommand, Item, WindowChart, WindowPanel, WindowView, ZoneLabel,
+};
+use achart_sdk::view::{ChangeDirection, LinkGroup, ReadoutChange};
 use achart_ui::{
-    Axis, Button, ButtonIcon, ButtonKind, Gap, Key, Menu, MenuItem, MenuTrigger, Stack, TextStyle,
-    Widget,
+    Axis, Button, ButtonIcon, ButtonKind, Gap, Icon, Key, Menu, MenuItem, MenuTrigger, Stack,
+    TextStyle, Widget,
 };
 
 use crate::layout::{Metrics, READOUT_WEIGHT, Strip, text_width, ui_run};
@@ -45,8 +49,11 @@ pub(crate) const TIMEFRAMES: [&str; 4] = ["15m", "1h", "4h", "1d"];
 pub(crate) const MORE_TIMEFRAMES: [&str; 2] = ["1m", "5m"];
 /// Every timeframe, shortest first, for the single menu a narrow top bar shows instead.
 const ALL_TIMEFRAMES: [&str; 6] = ["1m", "5m", "15m", "1h", "4h", "1d"];
-/// The plugin id prefix of drawing tools, whose commands fill the left rail.
-pub(crate) const TOOL_PREFIX: &str = "tool.";
+/// The prefix of the app's chart-type commands, which the series kind follows, as in
+/// `chart.type.chart.line` (the engine's `CHART_TYPE_COMMAND`).
+pub(crate) const CHART_TYPE_PREFIX: &str = "chart.type.";
+/// The app's command that switches between light and dark, on while dark.
+pub(crate) const DARK_MODE_COMMAND: &str = "dark-mode";
 /// The app's command that opens the command palette on every scope.
 pub(crate) const PALETTE_COMMAND: &str = "palette";
 /// The app's command that opens the command palette on Add.
@@ -70,9 +77,11 @@ const KEY_LINK: Key = Key::named("top.link");
 const KEY_SEARCH: Key = Key::named("top.search");
 const KEY_LAYOUT: Key = Key::named("top.layout");
 const KEY_SETTINGS: Key = Key::named("top.settings");
+const KEY_MODE: Key = Key::named("top.mode");
+const KEY_CHART_TYPE: Key = Key::named("top.chart-type");
 
 const KEY_DOCK_TABS: Key = Key::named("dock.tabs");
-/// Close button for the active docked panel; `"×"` is its visible glyph and the key identifies it.
+/// Close button for the active docked panel, an icon named "Close panel".
 const KEY_DOCK_CLOSE: Key = Key::named("dock.close-panel");
 
 /// Which chart tab the user picked in the top bar.
@@ -111,38 +120,86 @@ impl CommandRef {
     }
 }
 
-/// One drawing tool in the left rail: a command of a `tool.*` plugin.
+/// One drawing tool in the left rail: a tool plugin `Installed` lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Tool {
-    pub(crate) command: CommandRef,
+    /// The tool plugin's id.
+    pub(crate) plugin: String,
+    /// Its name, or its id without one.
     pub(crate) label: String,
+    /// What pressing it runs: the plugin's first command the user can run, if any.
+    pub(crate) command: Option<CommandRef>,
+    /// Whether it is the active tool, which the rail shows as on.
+    pub(crate) active: bool,
 }
 
-/// The drawing tools `installed` offers: every command of a `tool.*` plugin, in install order.
-/// The rail hides while this is empty.
+/// The drawing tools `installed` offers: its tool plugins, in its order. The rail hides while
+/// this is empty.
 pub(crate) fn tools(installed: &Installed) -> Vec<Tool> {
     installed
-        .commands
+        .tools
         .iter()
-        .filter_map(|command| {
-            let plugin = command.plugin.as_deref()?;
-            plugin.starts_with(TOOL_PREFIX).then(|| Tool {
-                command: CommandRef {
-                    plugin: Some(plugin.to_owned()),
+        .map(|tool| Tool {
+            plugin: tool.plugin.clone(),
+            label: if tool.name.is_empty() {
+                tool.plugin.clone()
+            } else {
+                tool.name.clone()
+            },
+            command: installed
+                .commands
+                .iter()
+                .find(|command| {
+                    command.plugin.as_deref() == Some(tool.plugin.as_str())
+                        && command.availability == Availability::Enabled
+                })
+                .map(|command| CommandRef {
+                    plugin: command.plugin.clone(),
                     id: command.id.clone(),
-                },
-                label: command_label(command).to_owned(),
-            })
+                }),
+            active: installed.is_active_tool(&tool.plugin),
         })
         .collect()
 }
 
-/// Whether the app declared command `id` in `installed`.
+/// The app's command `id` in `installed`, unless the app hid it.
+pub(crate) fn app_command<'a>(installed: &'a Installed, id: &str) -> Option<&'a InstalledCommand> {
+    installed.commands.iter().find(|command| {
+        command.plugin.is_none() && command.id == id && command.availability != Availability::Hidden
+    })
+}
+
+/// Whether the app declared command `id` in `installed` and shows it.
 pub(crate) fn has_app_command(installed: &Installed, id: &str) -> bool {
+    app_command(installed, id).is_some()
+}
+
+/// One of the app's chart types: what draws a chart's prices, such as candles or a line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ChartType {
+    /// The kind of series, such as `chart.line`.
+    pub(crate) kind: String,
+    /// Its command's title.
+    pub(crate) label: String,
+    /// Whether it draws the chart the app shows the type of.
+    pub(crate) on: bool,
+}
+
+/// The chart types `installed` offers through the app's `chart.type.*` commands, in order.
+pub(crate) fn chart_types(installed: &Installed) -> Vec<ChartType> {
     installed
         .commands
         .iter()
-        .any(|command| command.plugin.is_none() && command.id == id)
+        .filter(|command| command.plugin.is_none() && command.availability != Availability::Hidden)
+        .filter_map(|command| {
+            let kind = command.id.strip_prefix(CHART_TYPE_PREFIX)?;
+            Some(ChartType {
+                kind: kind.to_owned(),
+                label: command_label(command).to_owned(),
+                on: command.on == Some(true),
+            })
+        })
+        .collect()
 }
 
 /// An action triggered by a widget in the top bar, left rail or panel dock header.
@@ -156,6 +213,8 @@ pub(crate) enum Message {
     /// Pick `All` or isolate one chart tab in the window.
     SelectTab(Tab),
     SetTimeframe(&'static str),
+    /// Draw the active chart's prices with this kind of series.
+    SetChartType(String),
     SetLink(Option<LinkGroup>),
     SplitRight,
     SplitBelow,
@@ -191,12 +250,14 @@ pub(crate) struct Fit<'a> {
 }
 
 /// How far the top bar's chart controls give way in a narrow window, each step keeping the ones
-/// before it: Indicators goes, then the timeframe segments and More become one menu, then the
-/// link menu goes, then the chart tabs, then the timeframe menu.
+/// before it: the source's name and Indicators go, then the chart type, then the timeframe
+/// segments and More become one menu, then the link menu goes, then the chart tabs, then the
+/// timeframe menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Compact {
     Full,
     NoIndicators,
+    NoChartType,
     TimeframeMenu,
     NoLink,
     NoTabs,
@@ -205,9 +266,10 @@ pub(crate) enum Compact {
 
 impl Compact {
     /// Every step, roomiest first.
-    pub(crate) const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 7] = [
         Self::Full,
         Self::NoIndicators,
+        Self::NoChartType,
         Self::TimeframeMenu,
         Self::NoLink,
         Self::NoTabs,
@@ -224,25 +286,48 @@ pub(crate) fn top_bar_tree(
 ) -> Widget<'static, Message> {
     let app = app_controls(view, state, bar);
     let app_w = natural_width(&app, bar.fit);
-    let gap = bar.fit.metrics.space_md;
     let mut chosen = Vec::new();
     for compact in Compact::ALL {
         chosen = chart_controls(view, state, bar, compact);
-        let chart_w: f32 = chosen.iter().map(|w| natural_width(w, bar.fit)).sum();
-        // The chart controls, Fill and the app group, `space.medium` apart.
-        let width = chart_w + gap * float(chosen.len() + 1) + app_w;
-        if width <= bar.fit.width {
+        if bar_width(&chosen, app_w, bar.fit) <= bar.fit.width {
             break;
         }
     }
-    chosen.push(Widget::Fill);
-    chosen.push(app);
+    let mut children = with_dividers(chosen);
+    children.push(Widget::Fill);
+    children.push(app);
     Widget::Stack(Stack {
         axis: Axis::Row,
         gap: Gap::Medium,
         padding: Gap::None,
-        children: chosen,
+        children,
     })
+}
+
+/// How wide the top bar's row is with the chart controls `chart` and an app group `app_w`
+/// wide: the controls with a divider between each two, Fill and the app group, `space.medium`
+/// apart.
+pub(crate) fn bar_width(chart: &[Widget<'static, Message>], app_w: f32, fit: Fit<'_>) -> f32 {
+    let chart_w: f32 = chart.iter().map(|widget| natural_width(widget, fit)).sum();
+    let dividers = chart.len().saturating_sub(1);
+    // The controls and dividers, then Fill and the app group.
+    let children = chart.len() + dividers + 2;
+    chart_w
+        + fit.metrics.thin * float(dividers)
+        + fit.metrics.space_md * float(children - 1)
+        + app_w
+}
+
+/// `groups` with an upright divider between each two.
+fn with_dividers(groups: Vec<Widget<'static, Message>>) -> Vec<Widget<'static, Message>> {
+    let mut children = Vec::with_capacity(2 * groups.len());
+    for widget in groups {
+        if !children.is_empty() {
+            children.push(Widget::Divider);
+        }
+        children.push(widget);
+    }
+    children
 }
 
 /// The chart's controls, each a group: the symbol with any chart tabs, the timeframes,
@@ -255,6 +340,11 @@ pub(crate) fn chart_controls(
 ) -> Vec<Widget<'static, Message>> {
     let active = state.active_chart(view);
     let mut chart = vec![symbol_button(active)];
+    if compact < Compact::NoIndicators
+        && let Some(source) = active.and_then(source_name)
+    {
+        chart.push(Widget::styled(source.to_owned(), TextStyle::Muted));
+    }
     if view.charts.len() > 1 && compact < Compact::NoTabs {
         chart.push(chart_tabs(view, state));
     }
@@ -270,12 +360,18 @@ pub(crate) fn chart_controls(
     } else if compact < Compact::NoTimeframe {
         controls.push(timeframe_menu(active));
     }
+    let types = chart_types(bar.installed);
+    if compact < Compact::NoChartType && types.len() > 1 {
+        controls.push(chart_type_control(&types));
+    }
     if compact < Compact::NoIndicators && has_app_command(bar.installed, ADD_COMMAND) {
-        controls.push(quiet_button(
-            KEY_INDICATORS,
-            "Indicators",
-            Some(Message::Run(CommandRef::app(ADD_COMMAND))),
-        ));
+        controls.push(Widget::Button(Button {
+            key: KEY_INDICATORS,
+            label: Cow::Borrowed("Indicators"),
+            icon: ButtonIcon::Before(Icon::PLUS),
+            kind: ButtonKind::Quiet,
+            on_press: Some(Message::Run(CommandRef::app(ADD_COMMAND))),
+        }));
     }
     let can_link = view.charts.len() > 1 || bar.other_charts || active.link.is_some();
     if compact < Compact::NoLink && can_link {
@@ -284,36 +380,104 @@ pub(crate) fn chart_controls(
     controls
 }
 
-/// The app's controls, one group: Search, Layout and, with the app's command, Settings.
+/// The app's controls, one group: Search with the palette's shortcut and Layout, then after a
+/// divider the light or dark switch and Settings, each with the app's command.
 pub(crate) fn app_controls(
     view: &WindowView,
     state: &LayoutState,
     bar: &TopBar<'_>,
 ) -> Widget<'static, Message> {
-    let mut app = vec![
-        Widget::button(KEY_SEARCH, "Search", Message::Search),
-        layout_menu(view, state, bar),
-    ];
-    if has_app_command(bar.installed, SETTINGS_COMMAND) {
-        app.push(quiet_button(
-            KEY_SETTINGS,
-            "Settings",
-            Some(Message::Run(CommandRef::app(SETTINGS_COMMAND))),
+    let mut app = vec![search_button(bar.installed), layout_menu(view, state, bar)];
+    let mut icons = Vec::new();
+    if let Some(mode) = app_command(bar.installed, DARK_MODE_COMMAND) {
+        // The switch shows the mode it switches to: the sun while dark, the moon while light.
+        let (icon, label) = if mode.on == Some(true) {
+            (Icon::SUN, "Light mode")
+        } else {
+            (Icon::MOON, "Dark mode")
+        };
+        icons.push(Widget::icon_button(
+            KEY_MODE,
+            icon,
+            label,
+            Message::Run(CommandRef::app(DARK_MODE_COMMAND)),
         ));
+    }
+    if has_app_command(bar.installed, SETTINGS_COMMAND) {
+        icons.push(Widget::icon_button(
+            KEY_SETTINGS,
+            Icon::SETTING,
+            "Settings",
+            Message::Run(CommandRef::app(SETTINGS_COMMAND)),
+        ));
+    }
+    if !icons.is_empty() {
+        app.push(Widget::Divider);
+        app.extend(icons);
     }
     group(app)
 }
 
+/// Search, outlined, with the magnifier and the app palette's shortcut as the host labels it
+/// for this platform, such as `⌘K` or `Ctrl+K`.
+fn search_button(installed: &Installed) -> Widget<'static, Message> {
+    let label = match app_command(installed, PALETTE_COMMAND).and_then(InstalledCommand::shortcut) {
+        Some(shortcut) => format!("Search {shortcut}"),
+        None => "Search".to_owned(),
+    };
+    Widget::Button(Button {
+        key: KEY_SEARCH,
+        label: Cow::Owned(label),
+        icon: ButtonIcon::Before(Icon::SEARCH),
+        kind: ButtonKind::Secondary,
+        on_press: Some(Message::Search),
+    })
+}
+
+/// The chart types side by side, the active chart's chosen, or none when the host marks none.
+fn chart_type_control(types: &[ChartType]) -> Widget<'static, Message> {
+    let options = types
+        .iter()
+        .map(|chart_type| Cow::Owned(chart_type.label.clone()))
+        .collect();
+    let selected = types
+        .iter()
+        .position(|chart_type| chart_type.on)
+        .unwrap_or(types.len());
+    let kinds: Vec<String> = types
+        .iter()
+        .map(|chart_type| chart_type.kind.clone())
+        .collect();
+    Widget::segmented(
+        KEY_CHART_TYPE,
+        "Chart type",
+        options,
+        selected,
+        move |index| {
+            // An index past the types (the segment's "none chosen") reads as the last.
+            let kind = kinds.get(index).or_else(|| kinds.last());
+            Message::SetChartType(kind.cloned().unwrap_or_default())
+        },
+    )
+}
+
 /// How wide `achart-ui` lays `widget` out in a row: a label at `size.text-md` plus
-/// `space.medium` on each side; a menu's button adds `space.small` and a chevron of
-/// `space.medium`; a row adds its gaps.
+/// `space.medium` on each side, and an icon and `space.small` before it; an icon alone is a
+/// square one control high; a menu's button adds `space.small` and a chevron of
+/// `space.medium`; text is its width; a divider is a thin line; a row adds its gaps.
 pub(crate) fn natural_width(widget: &Widget<'_, Message>, fit: Fit<'_>) -> f32 {
     let Fit {
         metrics, measure, ..
     } = fit;
     let label = |text: &str| text_width(text, metrics.text_md, measure) + 2.0 * metrics.space_md;
     match widget {
-        Widget::Button(button) => label(&button.label),
+        Widget::Button(button) => match button.icon {
+            ButtonIcon::None => label(&button.label),
+            ButtonIcon::Before(_) => metrics.icon + metrics.space_sm + label(&button.label),
+            ButtonIcon::Only(_) => metrics.control,
+        },
+        Widget::Text(text) => text_width(&text.content, metrics.text_md, measure),
+        Widget::Divider => metrics.thin,
         Widget::Menu(menu) => match &menu.trigger {
             MenuTrigger::Button { label: text, .. } => {
                 label(text) + metrics.space_sm + metrics.space_md
@@ -335,8 +499,7 @@ pub(crate) fn natural_width(widget: &Widget<'_, Message>, fit: Fit<'_>) -> f32 {
                 .sum();
             children + gap * float(stack.children.len().saturating_sub(1))
         }
-        Widget::Text(_)
-        | Widget::Icon(_)
+        Widget::Icon(_)
         | Widget::Checkbox(_)
         | Widget::TextField(_)
         | Widget::NumberField(_)
@@ -346,8 +509,7 @@ pub(crate) fn natural_width(widget: &Widget<'_, Message>, fit: Fit<'_>) -> f32 {
         | Widget::Table(_)
         | Widget::Scroll(_)
         | Widget::Grid(_)
-        | Widget::Fill
-        | Widget::Divider => 0.0,
+        | Widget::Fill => 0.0,
     }
 }
 
@@ -356,16 +518,23 @@ fn float(count: usize) -> f32 {
     u16::try_from(count).map_or(f32::from(u16::MAX), f32::from)
 }
 
-/// Builds the left rail: one quiet button per drawing tool, in a column.
+/// Builds the left rail: one button per drawing tool, in a column, the active tool's shown as
+/// on. A tool with no command the user can run is greyed.
 pub(crate) fn rail_tree(tools: &[Tool]) -> Widget<'static, Message> {
     let children = tools
         .iter()
         .map(|tool| {
-            quiet_button(
-                tool_key(&tool.command),
-                tool.label.clone(),
-                Some(Message::Run(tool.command.clone())),
-            )
+            Widget::Button(Button {
+                key: Key::named(&format!("tool:{}", tool.plugin)),
+                label: Cow::Owned(tool.label.clone()),
+                icon: ButtonIcon::None,
+                kind: if tool.active {
+                    ButtonKind::On
+                } else {
+                    ButtonKind::Quiet
+                },
+                on_press: tool.command.clone().map(Message::Run),
+            })
         })
         .collect();
     Widget::Stack(Stack {
@@ -409,7 +578,12 @@ pub(crate) fn dock_header_tree(
         children: vec![
             leading,
             Widget::Fill,
-            quiet_button(KEY_DOCK_CLOSE, "×", Some(Message::ClosePanel(active.node))),
+            Widget::icon_button(
+                KEY_DOCK_CLOSE,
+                Icon::CLOSE,
+                "Close panel",
+                Message::ClosePanel(active.node),
+            ),
         ],
     })
 }
@@ -454,14 +628,152 @@ pub(crate) struct Readout {
     pub(crate) legend: Point,
 }
 
-/// The price `chart`'s readout shows: its value alone, without the change the View gives
-/// beside it, or `None` with no value.
+/// The price `chart`'s readout shows, or `None` with no value.
 fn readout_value(chart: &WindowChart) -> Option<&str> {
     chart
         .readout
         .as_ref()
         .map(|readout| readout.value.as_str())
         .filter(|text| !text.is_empty())
+}
+
+/// The change beside the price: the amount and, when there is one, the percent, as
+/// `+1,822.2 +1.92%`.
+fn change_text(change: &ReadoutChange) -> String {
+    match &change.percent {
+        Some(percent) => format!("{} {percent}", change.amount),
+        None => change.amount.clone(),
+    }
+}
+
+/// The colour a change is written in: `color.up-text` for a rise, `color.down-text` for a fall
+/// and `color.text-muted` when the value stayed.
+pub(crate) const fn change_color(direction: ChangeDirection) -> ColorToken {
+    match direction {
+        ChangeDirection::Up => ColorToken::UpText,
+        ChangeDirection::Down => ColorToken::DownText,
+        ChangeDirection::Flat => ColorToken::TextMuted,
+    }
+}
+
+/// The name of the source `chart` shows, or `None` without one.
+pub(crate) fn source_name(chart: &WindowChart) -> Option<&str> {
+    chart
+        .source
+        .as_ref()
+        .map(|source| source.name.as_str())
+        .filter(|name| !name.is_empty())
+}
+
+/// What the readout writes muted after the symbol: the source's name and the timeframe, as
+/// `Kraken · 1h`, or whichever of them there is.
+fn readout_detail(chart: &WindowChart) -> Option<String> {
+    let timeframe = (!chart.timeframe.is_empty()).then(|| timeframe_label(&chart.timeframe));
+    match (source_name(chart), timeframe) {
+        (Some(source), Some(timeframe)) => Some(format!("{source} · {timeframe}")),
+        (Some(source), None) => Some(source.to_owned()),
+        (None, Some(timeframe)) => Some(timeframe.into_owned()),
+        (None, None) => None,
+    }
+}
+
+/// How a connection state reads in the status bar (DESIGN-SYSTEM §4).
+pub(crate) const fn connection_label(state: ConnectionState) -> &'static str {
+    match state {
+        ConnectionState::Connected => "Connected",
+        ConnectionState::Connecting => "Connecting",
+        ConnectionState::Reconnecting => "Reconnecting",
+        ConnectionState::Offline => "Offline",
+        ConnectionState::Error => "Failed",
+    }
+}
+
+/// The colour a connection state is written in: muted while it is or will be connected, and
+/// `color.warning` while it isn't trying or can't.
+pub(crate) const fn connection_color(state: ConnectionState) -> ColorToken {
+    match state {
+        ConnectionState::Connected
+        | ConnectionState::Connecting
+        | ConnectionState::Reconnecting => ColorToken::TextMuted,
+        ConnectionState::Offline | ConnectionState::Error => ColorToken::Warning,
+    }
+}
+
+/// Draws the status bar in `rect` (DESIGN-SYSTEM §2): on `color.surface-1` under a divider,
+/// the source of `chart` and how its connection stands at the left and the time zone at the
+/// right, in `size.text-sm`.
+pub(crate) fn status_commands(
+    rect: Rect,
+    chart: Option<&WindowChart>,
+    zone: &ZoneLabel,
+    metrics: &Metrics,
+    measure: &dyn Measure,
+) -> Vec<Command> {
+    let y = rect.y + metrics.border / 2.0;
+    let mut texts = Vec::new();
+    let baseline = rect.y + metrics.border + metrics.space_sm + metrics.line_sm * BASELINE_RATIO;
+    let mut x = rect.x + metrics.space_md;
+    let source = chart.and_then(|chart| chart.source.as_ref());
+    if let Some(name) = chart.and_then(source_name) {
+        texts.push(small_text(
+            name,
+            Point::new(x, baseline),
+            ColorToken::TextMuted,
+        ));
+        x += text_width(name, metrics.text_sm, measure) + metrics.space_md;
+    }
+    if let Some(state) = source.and_then(|source| source.connection) {
+        texts.push(small_text(
+            connection_label(state),
+            Point::new(x, baseline),
+            connection_color(state),
+        ));
+    }
+    let zone_text = zone_label(zone);
+    let zone_w = text_width(&zone_text, metrics.text_sm, measure);
+    texts.push(small_text(
+        &zone_text,
+        Point::new(rect.x + rect.width - metrics.space_md - zone_w, baseline),
+        ColorToken::TextMuted,
+    ));
+    vec![
+        Command::FillRects {
+            color: ColorToken::Surface1.into(),
+            rects: vec![rect],
+        },
+        Command::Segments {
+            stroke: divider_stroke(),
+            segments: vec![[Point::new(rect.x, y), Point::new(rect.x + rect.width, y)]],
+        },
+        Command::Clip {
+            offset: Point::new(0.0, 0.0),
+            rect,
+            commands: texts,
+        },
+    ]
+}
+
+/// How the status bar names the time zone: its name, and its offset after it when the name
+/// doesn't already say it, as `Europe/Berlin UTC+02:00` or `UTC`.
+pub(crate) fn zone_label(zone: &ZoneLabel) -> String {
+    if zone.offset.is_empty() || zone.offset == zone.name {
+        zone.name.clone()
+    } else if zone.name.is_empty() {
+        zone.offset.clone()
+    } else {
+        format!("{} {}", zone.name, zone.offset)
+    }
+}
+
+/// Text in `size.text-sm` and `weight.text`.
+fn small_text(content: &str, origin: Point, color: ColorToken) -> Command {
+    text_command(
+        content,
+        origin,
+        Length::Token(LengthToken::TextSm),
+        color,
+        Weight::Token(WeightToken::Text),
+    )
 }
 
 /// Draws the large top-left symbol and price readout over a single shown chart (DESIGN-SYSTEM §2).
@@ -489,26 +801,13 @@ pub(crate) fn readout_item(
     let mut y = area.y + metrics.space_md;
     let mut commands = Vec::new();
     if has_symbol {
-        // The symbol in `size.text-lg` and `weight.strong`, the timeframe muted after it on the
-        // same baseline.
         let baseline = y + metrics.line_lg * BASELINE_RATIO;
-        commands.push(text_command(
-            &chart.symbol,
+        commands.extend(header_commands(
+            chart,
             Point::new(left, baseline),
-            Length::Token(LengthToken::TextLg),
-            ColorToken::Text,
-            Weight::Token(WeightToken::Strong),
+            metrics,
+            measure,
         ));
-        if !chart.timeframe.is_empty() {
-            let symbol_w = strong_width(&chart.symbol, metrics.text_lg, measure);
-            commands.push(text_command(
-                &timeframe_label(&chart.timeframe),
-                Point::new(left + symbol_w + metrics.space_md, baseline),
-                Length::Token(LengthToken::TextSm),
-                ColorToken::TextMuted,
-                Weight::Token(WeightToken::Text),
-            ));
-        }
         y += metrics.line_lg;
     }
     if let Some(price) = price {
@@ -522,6 +821,13 @@ pub(crate) fn readout_item(
             Length::Pixels(metrics.readout_size),
             ColorToken::Text,
             Weight::Number(READOUT_WEIGHT),
+        ));
+        commands.extend(change_command(
+            chart,
+            price,
+            Point::new(left, baseline),
+            metrics,
+            measure,
         ));
         y += metrics.line_readout;
     }
@@ -537,6 +843,61 @@ pub(crate) fn readout_item(
         },
         legend: Point::new(left - area.x, y + metrics.space_sm - area.y),
     })
+}
+
+/// The readout's first line from `at`: the symbol in `size.text-lg` and `weight.strong`, and
+/// the source and timeframe muted after it on the same baseline.
+fn header_commands(
+    chart: &WindowChart,
+    at: Point,
+    metrics: &Metrics,
+    measure: &dyn Measure,
+) -> Vec<Command> {
+    let mut commands = vec![text_command(
+        &chart.symbol,
+        at,
+        Length::Token(LengthToken::TextLg),
+        ColorToken::Text,
+        Weight::Token(WeightToken::Strong),
+    )];
+    if let Some(detail) = readout_detail(chart) {
+        let symbol_w = strong_width(&chart.symbol, metrics.text_lg, measure);
+        commands.push(text_command(
+            &detail,
+            Point::new(at.x + symbol_w + metrics.space_md, at.y),
+            Length::Token(LengthToken::TextSm),
+            ColorToken::TextMuted,
+            Weight::Token(WeightToken::Text),
+        ));
+    }
+    commands
+}
+
+/// The change `chart`'s readout gives, in `size.text-md` coloured by its direction, after
+/// `price` written from `at` and `space.medium`, on the price's baseline.
+fn change_command(
+    chart: &WindowChart,
+    price: &str,
+    at: Point,
+    metrics: &Metrics,
+    measure: &dyn Measure,
+) -> Option<Command> {
+    let change = chart.readout.as_ref()?.change.as_ref()?;
+    let price_w = measure
+        .measure(&ui_run(
+            price,
+            metrics.readout_size,
+            Weight::Number(READOUT_WEIGHT),
+        ))
+        .advance
+        .max(0.0);
+    Some(text_command(
+        &change_text(change),
+        Point::new(at.x + price_w + metrics.space_md, at.y),
+        Length::Token(LengthToken::TextMd),
+        change_color(change.direction),
+        Weight::Token(WeightToken::Text),
+    ))
 }
 
 /// The width of `text` at `size` in `weight.strong`.
@@ -791,13 +1152,6 @@ fn group(mut children: Vec<Widget<'static, Message>>) -> Widget<'static, Message
         padding: Gap::None,
         children,
     })
-}
-
-/// The key of a rail button, from its command, so a button keeps its hover when tools before it
-/// come or go.
-fn tool_key(command: &CommandRef) -> Key {
-    let plugin = command.plugin.as_deref().unwrap_or_default();
-    Key::named(&format!("tool:{plugin}/{}", command.id))
 }
 
 /// What a command shows: its title, or its id without one.

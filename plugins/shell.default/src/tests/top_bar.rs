@@ -8,11 +8,13 @@ use achart_sdk::Shell;
 use achart_sdk::core::{ChartId, WindowId};
 use achart_sdk::draw::theme::{ColorToken, LengthToken, Lengths, WeightToken};
 use achart_sdk::draw::{Command, Length, Paint, Point, Weight};
+use achart_sdk::host::command::Availability;
 use achart_sdk::shell::{
-    Installed, InstalledCommand, Item, KeyboardTarget, PanelPlugin, WindowView,
+    ChartSource, Installed, InstalledCommand, Item, KeyboardTarget, PanelPlugin, ToolPlugin,
+    WindowView,
 };
 use achart_sdk::view::LinkGroup;
-use achart_ui::{Axis, Gap, Menu, MenuItem, Widget};
+use achart_ui::{Axis, ButtonKind, Gap, Menu, MenuItem, Widget};
 
 use super::details::{custom_lengths, installed_command, rect};
 use super::{
@@ -22,7 +24,7 @@ use super::{
 use crate::Workstation;
 use crate::chrome::{
     ADD_COMMAND, CommandRef, Compact, Fit, Message, PALETTE_COMMAND, Readout, SETTINGS_COMMAND,
-    Tool, TopBar, app_controls, chart_controls, natural_width, rail_tree, readout_item,
+    Tool, TopBar, app_controls, bar_width, chart_controls, natural_width, rail_tree, readout_item,
     timeframe_label, tools, top_bar_tree,
 };
 use crate::layout::{Metrics, text_width};
@@ -54,7 +56,7 @@ fn bar<'a>(installed: &'a Installed, other_windows: &'a [WindowId], has_tools: b
 }
 
 /// `widget`'s controls in order, nested rows flattened: a button's label, `menu <label>`,
-/// `seg <options>@<selected>` and `Fill`.
+/// `seg <options>@<selected>`, `text <content>`, `|` for a divider and `Fill`.
 fn flat(widget: &Widget<'_, Message>) -> Vec<String> {
     let mut out = Vec::new();
     flatten(widget, &mut out);
@@ -76,8 +78,9 @@ fn flatten(widget: &Widget<'_, Message>, out: &mut Vec<String>) {
             choices.selected
         )),
         Widget::Fill => out.push("Fill".to_owned()),
-        Widget::Text(_)
-        | Widget::Icon(_)
+        Widget::Divider => out.push("|".to_owned()),
+        Widget::Text(text) => out.push(format!("text {}", text.content)),
+        Widget::Icon(_)
         | Widget::Checkbox(_)
         | Widget::TextField(_)
         | Widget::NumberField(_)
@@ -86,8 +89,7 @@ fn flatten(widget: &Widget<'_, Message>, out: &mut Vec<String>) {
         | Widget::List(_)
         | Widget::Table(_)
         | Widget::Scroll(_)
-        | Widget::Grid(_)
-        | Widget::Divider => out.push(format!("{widget:?}")),
+        | Widget::Grid(_) => out.push(format!("{widget:?}")),
     }
 }
 
@@ -182,6 +184,7 @@ fn one_chart_shows_a_link_menu_only_with_something_to_link() {
         flat(&plain),
         [
             "BTCUSDT",
+            "|",
             "seg 15m 1h 4h 1D@1",
             "menu More",
             "Fill",
@@ -209,7 +212,7 @@ fn one_chart_shows_a_link_menu_only_with_something_to_link() {
         &bar(&installed, &[], false),
     );
     assert_eq!(
-        flat(&linked)[3],
+        flat(&linked)[5],
         "menu Link B",
         "a linked chart keeps its link menu so it can leave the group"
     );
@@ -223,7 +226,7 @@ fn one_chart_shows_a_link_menu_only_with_something_to_link() {
         &bar(&installed, &[WindowId(1)], false),
     );
     assert_eq!(
-        flat(&other_window)[3],
+        flat(&other_window)[5],
         "menu Link",
         "another window has a chart to link to"
     );
@@ -267,11 +270,18 @@ fn top_bar_groups_the_chart_controls_and_the_app_controls() {
         "a group of one is the control itself"
     );
     assert!(
-        matches!(&row.children[1], Widget::Stack(group) if group.gap == Gap::Small
+        matches!(&row.children[1], Widget::Divider),
+        "an upright divider stands between two groups"
+    );
+    assert!(
+        matches!(&row.children[2], Widget::Stack(group) if group.gap == Gap::Small
             && group.children.len() == 2),
         "the timeframes and More are one group, `space.small` apart"
     );
-    assert!(matches!(&row.children[2], Widget::Fill));
+    assert!(
+        matches!(&row.children[3], Widget::Fill),
+        "no divider before Fill"
+    );
 }
 
 #[test]
@@ -318,8 +328,10 @@ fn two_charts_show_tabs_and_layout_lists_moves_and_toggles() {
         [
             "ETHUSDT",
             "seg All BTCUSDT ETHUSDT@2",
+            "|",
             "seg 15m 1h 4h 1D@2",
             "menu More",
+            "|",
             "menu Link",
             "Fill",
             "Search",
@@ -366,12 +378,15 @@ fn top_bar_shows_app_buttons_only_for_the_apps_commands() {
         flat(&top),
         [
             "BTCUSDT",
+            "|",
             "seg 15m 1h 4h 1D@4",
             "menu 5m",
+            "|",
             "Indicators",
             "Fill",
             "Search",
             "menu Layout",
+            "|",
             "Settings"
         ],
         "a timeframe outside the four chooses none and names the More menu"
@@ -457,7 +472,8 @@ fn top_bar_controls_set_timeframes_and_run_app_commands() {
     );
 }
 
-/// An app command, a panel's command and two tools, one untitled.
+/// An app command, a panel's command and two tool plugins: Trend line with a command, and an
+/// unnamed one, the active tool, whose only command is disabled.
 fn with_tools() -> Installed {
     Installed {
         panels: Vec::new(),
@@ -465,40 +481,51 @@ fn with_tools() -> Installed {
             installed_command(None, "tool.fake", None),
             installed_command(Some("panel.watchlist"), "line", None),
             InstalledCommand {
+                availability: Availability::Disabled,
+                ..installed_command(Some("tool.fib"), "fib", None)
+            },
+            InstalledCommand {
                 title: "Trend line".into(),
                 ..installed_command(Some("tool.trendline"), "draw", None)
             },
-            InstalledCommand {
-                title: String::new(),
-                ..installed_command(Some("tool.fib"), "fib", None)
+        ],
+        tools: vec![
+            ToolPlugin {
+                plugin: "tool.trendline".into(),
+                name: "Trend line".into(),
+            },
+            ToolPlugin {
+                plugin: "tool.fib".into(),
+                name: String::new(),
             },
         ],
-        ..Installed::default()
+        active_tool: Some("tool.fib".into()),
     }
 }
 
 #[test]
-fn tools_are_the_tool_plugins_commands_as_rail_buttons() {
+fn tools_are_the_tool_plugins_as_rail_buttons_with_the_active_one_on() {
     let found = tools(&with_tools());
     assert_eq!(
         found,
         [
             Tool {
-                command: CommandRef {
+                plugin: "tool.trendline".into(),
+                label: "Trend line".into(),
+                command: Some(CommandRef {
                     plugin: Some("tool.trendline".into()),
                     id: "draw".into(),
-                },
-                label: "Trend line".into(),
+                }),
+                active: false,
             },
             Tool {
-                command: CommandRef {
-                    plugin: Some("tool.fib".into()),
-                    id: "fib".into(),
-                },
-                label: "fib".into(),
+                plugin: "tool.fib".into(),
+                label: "tool.fib".into(),
+                command: None,
+                active: true,
             },
         ],
-        "only `tool.*` plugins' commands, titled or by id, in install order"
+        "Installed's tool plugins in order, named or by id, each with its first enabled command"
     );
     let Widget::Stack(rail) = rail_tree(&found) else {
         panic!("expected rail column");
@@ -509,15 +536,32 @@ fn tools_are_the_tool_plugins_commands_as_rail_buttons() {
         .iter()
         .filter_map(|child| {
             if let Widget::Button(button) = child {
-                Some((button.key, button.label.to_string(), &button.on_press))
+                Some((
+                    button.key,
+                    button.label.to_string(),
+                    &button.on_press,
+                    button.kind,
+                ))
             } else {
                 None
             }
         })
         .collect();
     assert_eq!(buttons.len(), 2);
-    assert_eq!(buttons[1].1, "fib");
-    assert_eq!(buttons[1].2, &Some(Message::Run(found[1].command.clone())));
+    assert_eq!(
+        buttons[0].2,
+        &Some(Message::Run(CommandRef {
+            plugin: Some("tool.trendline".into()),
+            id: "draw".into(),
+        }))
+    );
+    assert_eq!(buttons[0].3, ButtonKind::Quiet, "an inactive tool is quiet");
+    assert_eq!(buttons[1].1, "tool.fib");
+    assert_eq!(
+        buttons[1].2, &None,
+        "a tool with no command to run is greyed"
+    );
+    assert_eq!(buttons[1].3, ButtonKind::On, "the active tool shows as on");
     assert_ne!(buttons[0].0, buttons[1].0, "each tool has its own key");
 }
 
@@ -709,23 +753,38 @@ fn a_timeframe_outside_both_lists_names_the_more_menu() {
         &LayoutState::default(),
         &bar(&installed, &[], false),
     );
-    assert_eq!(flat(&top)[1..3], ["seg 15m 1h 4h 1D@4", "menu 30m"]);
+    assert_eq!(flat(&top)[2..4], ["seg 15m 1h 4h 1D@4", "menu 30m"]);
     assert_eq!(items(menu(&top, "30m")), ["1m", "5m"]);
 }
 
-/// Two linked charts with Indicators and Settings installed: every chart control shows.
+/// Two linked charts, the first from Kraken, with Indicators, Settings and two chart types
+/// installed: every chart control shows.
 fn crowded() -> (WindowView, Installed) {
     let mut view = two_chart_view();
     view.charts[0].link = Some(LinkGroup(0));
+    view.charts[0].source = Some(ChartSource {
+        name: "Kraken".into(),
+        connection: None,
+    });
     let installed = Installed {
         panels: Vec::new(),
         commands: vec![
             installed_command(None, ADD_COMMAND, None),
             installed_command(None, SETTINGS_COMMAND, None),
+            chart_type("chart.candles", "Candles", true),
+            chart_type("chart.line", "Line", false),
         ],
         ..Installed::default()
     };
     (view, installed)
+}
+
+/// The app's chart-type command for `kind`, titled `title`, on when it draws the chart.
+fn chart_type(kind: &str, title: &str, on: bool) -> InstalledCommand {
+    InstalledCommand {
+        title: title.into(),
+        ..installed_command(None, &format!("chart.type.{kind}"), Some(on))
+    }
 }
 
 #[test]
@@ -739,20 +798,22 @@ fn a_narrow_top_bar_drops_chart_controls_in_order() {
         };
         flat(&top_bar_tree(&view, &state, &bar))
     };
-    // The width each step needs: its chart controls, Fill and the app group, `space.medium`
-    // apart.
+    // The width each step needs: its chart controls with dividers, Fill and the app group.
     let probe = bar(&installed, &[], false);
     let app_w = natural_width(&app_controls(&view, &state, &probe), roomy());
     let needs = |compact: Compact| {
-        let controls = chart_controls(&view, &state, &probe, compact);
-        let widths: f32 = controls.iter().map(|w| natural_width(w, roomy())).sum();
-        let gaps = METRICS.space_md * f32::from(u8::try_from(controls.len() + 1).unwrap());
-        widths + gaps + app_w
+        bar_width(
+            &chart_controls(&view, &state, &probe, compact),
+            app_w,
+            roomy(),
+        )
     };
     let full = at(needs(Compact::Full));
     assert!(full.contains(&"Indicators".to_owned()), "{full:?}");
+    assert!(full.contains(&"text Kraken".to_owned()), "{full:?}");
     let steps = [
         (Compact::NoIndicators, "Indicators"),
+        (Compact::NoChartType, "seg Candles Line@0"),
         (Compact::TimeframeMenu, "seg 15m 1h 4h 1D@1"),
         (Compact::NoLink, "menu Link A"),
         (Compact::NoTabs, "seg All BTCUSDT ETHUSDT@0"),
@@ -773,13 +834,13 @@ fn a_narrow_top_bar_drops_chart_controls_in_order() {
         width_before = needs(compact);
     }
     assert_eq!(
-        at(needs(Compact::TimeframeMenu))[2],
+        at(needs(Compact::TimeframeMenu))[3],
         "menu 1h",
         "the timeframes become one menu, named for the chart's"
     );
     assert_eq!(
         at(1.0),
-        ["BTCUSDT", "Fill", "Search", "menu Layout", "Settings"],
+        ["BTCUSDT", "Fill", "Search", "menu Layout", "|", "Settings"],
         "however narrow, the app controls stay"
     );
 }
@@ -871,7 +932,8 @@ fn a_narrow_window_keeps_search_layout_and_settings_inside_the_bar() {
     let viewed = shell.view(&view, &lengths, &FixedMeasure).unwrap();
     let strip = shell.windows[&WindowId(0)].geometry.top_bar;
     let right = strip.origin.x + strip.width;
-    for label in ["Search", "Layout", "Settings"] {
+    // Settings is an icon, so its end is the app group's: Search, Layout, the divider and it.
+    for label in ["Search", "Layout"] {
         let end = label_end(&viewed.items, label);
         assert!(
             end <= right,
@@ -902,7 +964,7 @@ fn natural_width_adds_padding_chevrons_and_gaps_exactly() {
         label: "More".into(),
         trigger: achart_ui::MenuTrigger::Button {
             label: "More".into(),
-            kind: achart_ui::ButtonKind::Quiet,
+            kind: ButtonKind::Quiet,
         },
         items: Vec::new(),
     });

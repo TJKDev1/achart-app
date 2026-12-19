@@ -46,6 +46,7 @@ pub(super) fn custom_lengths() -> Lengths {
     lengths.set_length(LengthToken::LargeSpace, 16.0);
     lengths.set_length(LengthToken::ThinLineWidth, 2.0);
     lengths.set_length(LengthToken::ControlHeight, 26.0);
+    lengths.set_length(LengthToken::FocusWidth, 3.0);
     lengths
 }
 
@@ -162,13 +163,16 @@ fn geometry_places_top_bar_and_rail_from_non_zero_origin() {
         Wanted {
             rail: true,
             dock: true,
+            status: false,
         },
     );
     let bar_h = metrics.top_bar_h;
     assert!(near_rect(geo.top_bar.rect, rect(10.0, 20.0, 1000.0, bar_h)));
-    assert!(near_pt(geo.top_bar.origin, Point::new(18.0, 28.0)));
-    assert!(near(geo.top_bar.width, 984.0));
-    assert!(near(geo.top_bar.height, bar_h - 18.0));
+    // `space.medium` 8 in, less the focus ring's 3 that `achart-ui` keeps inside the area.
+    assert!(near_pt(geo.top_bar.origin, Point::new(15.0, 25.0)));
+    assert!(near(geo.top_bar.width, 990.0));
+    assert!(near(geo.top_bar.height, bar_h - 2.0 - 10.0));
+    assert!(near(geo.top_bar.inner_width(metrics.ring), 984.0));
 
     let tb = geo.rail.expect("rail visible");
     let body_y = 20.0 + bar_h;
@@ -191,6 +195,7 @@ fn geometry_places_dock_and_charts_from_non_zero_origin() {
         Wanted {
             rail: true,
             dock: true,
+            status: false,
         },
     );
     let bar_h = metrics.top_bar_h;
@@ -239,6 +244,7 @@ fn geometry_enforces_exact_dock_and_rail_collapse_thresholds() {
         Wanted {
             rail: true,
             dock: true,
+            status: false,
         },
     );
     assert!(flat.rail.is_none() && flat.dock.is_none());
@@ -246,6 +252,7 @@ fn geometry_enforces_exact_dock_and_rail_collapse_thresholds() {
     let dock_only = Wanted {
         rail: false,
         dock: true,
+        status: false,
     };
     // 600 px width clamps dock to 600 / 3 = 200 (< dock_w 260).
     let clamped = Geometry::compute(rect(0.0, 0.0, 600.0, 400.0), &metrics, dock_only);
@@ -637,14 +644,14 @@ fn context_menu_input_ignores_non_escape_keys_and_deduplicates_hover() {
 }
 
 /// A point on the top bar's More timeframes menu for a `BTCUSDT` chart on
-/// [`custom_lengths`]: past the symbol button, `space.medium`, the four timeframe segments and
-/// `space.small`.
+/// [`custom_lengths`]: past the focus ring's 3, the symbol button, a divider 2 wide with
+/// `space.medium` on each side, the four timeframe segments and `space.small`.
 fn more_menu_point(top_bar: Strip) -> Point {
     let button = |label: &str| text_width(label, 13.0, &FixedMeasure) + 16.0;
     let segments: f32 = ["15m", "1h", "4h", "1D"].into_iter().map(button).sum();
     Point::new(
-        top_bar.origin.x + button("BTCUSDT") + 8.0 + segments + 4.0 + 8.0,
-        top_bar.origin.y + 8.0,
+        top_bar.origin.x + 3.0 + button("BTCUSDT") + 8.0 + 2.0 + 8.0 + segments + 4.0 + 8.0,
+        top_bar.origin.y + 3.0 + 8.0,
     )
 }
 
