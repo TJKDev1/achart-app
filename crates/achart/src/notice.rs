@@ -181,12 +181,14 @@ impl Notices {
     }
 
     /// The notice of `window`, of `size`, drawn in `theme`: its label on a raised surface,
-    /// centred above the window's foot. Empty if it has none.
+    /// centred above the window's foot, raised `above` more to clear a status bar. Empty if it
+    /// has none.
     pub(crate) fn draw(
         &self,
         window: WindowKey,
         theme: &Theme,
         size: LogicalSize<u32>,
+        above: f32,
     ) -> Vec<Command> {
         let Some(label) = self.label(window) else {
             return Vec::new();
@@ -201,7 +203,7 @@ impl Notices {
         #[expect(clippy::cast_precision_loss, reason = "window sizes fit in f32")]
         let (window_width, window_height) = (size.width as f32, size.height as f32);
         let x = (window_width - width) / 2.0;
-        let y = window_height - height - theme.length(LengthToken::LargeSpace);
+        let y = window_height - height - theme.length(LengthToken::LargeSpace) - above;
         let (right, bottom) = (x + width, y + height);
         let corner = Point::new(x, y);
         vec![

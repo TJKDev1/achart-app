@@ -705,7 +705,7 @@ fn notice_in(notices: &crate::notice::Notices, window: WindowKey) -> Option<Stri
     let theme = achart_draw::theme::Theme::new(achart_draw::theme::Mode::Dark);
     let size = achart_desktop::LogicalSize::new(800, 600);
     notices
-        .draw(window, &theme, size)
+        .draw(window, &theme, size, 0.0)
         .into_iter()
         .find_map(|command| {
             let achart_draw::Command::Text { content, .. } = command else {

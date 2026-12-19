@@ -18,8 +18,8 @@ use achart_draw::input::{
 use achart_draw::theme::{LengthToken, Mode, Theme};
 
 use super::{
-    AChart, AUTOSAVE_EVERY, DARK_MODE, Failures, OPEN, PIN, PLUGINS, REDO, Saver, UNDO,
-    installed_commands,
+    AChart, AUTOSAVE_EVERY, DARK_MODE, Failures, OPEN, PIN, PLUGINS, REDO, Saver, TOOL_USE_COMMAND,
+    UNDO, installed_commands,
 };
 use crate::picker::{PICKER_STATE, PINNED};
 use crate::test_support::{
@@ -2173,6 +2173,7 @@ fn dark_mode_switches_the_mode_with_undo_and_shows_whether_it_is_dark() {
     let (mut app, mut host) = app(&folder);
     app.rebuild_keymap(&mut host);
     let window = app.windows.keys()[0];
+    let size = LogicalSize::new(1200, 800);
     assert!(
         super::commands()
             .commands
@@ -2182,19 +2183,58 @@ fn dark_mode_switches_the_mode_with_undo_and_shows_whether_it_is_dark() {
     );
     app.sync_toggles(&mut host);
     assert_eq!(app.theme.mode(), Mode::Dark, "the system's mode at first");
+    assert_eq!(app.appearance.mode, ModeSetting::System);
     assert_eq!(host.command_state(None, DARK_MODE), Some(true));
 
     assert!(app.run_command(&mut host, window, DARK_MODE), "draws again");
-    assert_eq!(app.appearance.mode, ModeSetting::Light);
+    assert_eq!(
+        app.appearance.mode,
+        ModeSetting::Light,
+        "the system is dark"
+    );
     assert_eq!(app.theme.mode(), Mode::Light);
     assert_eq!(host.command_state(None, DARK_MODE), Some(false));
-
-    assert!(app.run_command(&mut host, window, DARK_MODE));
-    assert_eq!(app.appearance.mode, ModeSetting::Dark);
-    assert_eq!(host.command_state(None, DARK_MODE), Some(true));
+    let drawn = app.draw(&mut host, window, size).unwrap();
+    assert!(
+        has_text(&drawn, "Light mode"),
+        "the toast names the new mode"
+    );
+    assert!(!has_text(&drawn, "Updated Mode"));
 
     app.run_command(&mut host, window, UNDO);
-    assert_eq!(app.theme.mode(), Mode::Light, "Undo takes the switch back");
+    assert_eq!(
+        app.appearance.mode,
+        ModeSetting::System,
+        "Undo puts back following the system"
+    );
+    assert_eq!(app.theme.mode(), Mode::Dark);
+}
+
+#[test]
+fn dark_mode_back_to_the_systems_mode_follows_the_system_again() {
+    let folder = empty_folder("dark-mode-system");
+    let (mut app, mut host) = app(&folder);
+    let window = app.windows.keys()[0];
+    assert!(app.run_command(&mut host, window, DARK_MODE));
+    assert_eq!(app.appearance.mode, ModeSetting::Light);
+    assert!(app.run_command(&mut host, window, DARK_MODE));
+    assert_eq!(
+        app.appearance.mode,
+        ModeSetting::System,
+        "dark is the system's mode, so the setting goes back to the system"
+    );
+    assert_eq!(app.theme.mode(), Mode::Dark);
+    let drawn = app
+        .draw(&mut host, window, LogicalSize::new(1200, 800))
+        .unwrap();
+    assert!(has_text(&drawn, "Dark mode"));
+
+    assert!(!app.system_mode_changed(Mode::Dark));
+    assert!(
+        app.system_mode_changed(Mode::Light),
+        "following the system, the app turns light with it"
+    );
+    assert_eq!(app.theme.mode(), Mode::Light);
 }
 
 #[test]
@@ -2270,5 +2310,113 @@ fn chart_type_commands_switch_the_focused_charts_type_and_mark_it() {
         app.chart_type_shown,
         Some(chart),
         "follows the focused chart"
+    );
+}
+
+#[test]
+fn toasts_and_notices_sit_above_the_status_bar_of_a_window_with_a_chart() {
+    let folder = empty_folder("toast-above-status");
+    let (mut app, host) = app_with_shell(&folder);
+    let window = app.windows.keys()[0];
+    let size = app.theme.length(LengthToken::TextSm);
+    let run = achart_draw::text::Run {
+        content: "Ag",
+        size,
+        font: achart_draw::Font::Token(achart_draw::theme::FontToken::Ui),
+        weight: achart_draw::Weight::Token(achart_draw::theme::WeightToken::Text),
+    };
+    let line = host.measurer().measure(&run).height().max(size);
+    let status = line
+        + 2.0 * app.theme.length(LengthToken::SmallSpace)
+        + app.theme.length(LengthToken::ThinLineWidth).max(1.0);
+    assert!(status > 0.0);
+    assert!((app.status_bar_height(&host, window) - status).abs() < 0.001);
+    assert!((app.toast_above(&host, window) - status).abs() < 0.001);
+
+    app.notices.show_until_taken_down(window, "Installing");
+    let notice = toast_height(&app.theme) + app.theme.length(LengthToken::SmallSpace);
+    assert!(
+        (app.toast_above(&host, window) - (status + notice)).abs() < 0.001,
+        "above the notice, which is above the status bar"
+    );
+
+    let plain = empty_folder("toast-above-plain");
+    let (plain_app, plain_host) = super::tests::app(&plain);
+    let window = plain_app.windows.keys()[0];
+    assert_eq!(plain_host.shell(), None);
+    assert!(
+        plain_app.status_bar_height(&plain_host, window).abs() < f32::EPSILON,
+        "no shell, no status bar"
+    );
+}
+
+#[test]
+fn a_tool_command_makes_its_tool_plugin_the_active_tool() {
+    let folder = empty_folder("tool-use-command");
+    let (mut app, mut host) = app(&folder);
+    host.load_tool_plugin(&crate::test_support::tool_feed_wasm())
+        .unwrap();
+    let id = format!("{TOOL_USE_COMMAND}{FEED_ID}");
+    let listed: Vec<String> = installed_commands(&host)
+        .commands
+        .into_iter()
+        .map(|command| command.id)
+        .filter(|command| command.starts_with(TOOL_USE_COMMAND))
+        .collect();
+    assert_eq!(
+        listed,
+        std::slice::from_ref(&id),
+        "one command per tool plugin"
+    );
+    app.rebuild_keymap(&mut host);
+    let window = app.windows.keys()[0];
+    assert_eq!(host.active_tool(), None);
+    assert!(app.run_command(&mut host, window, &id), "draws again");
+    assert_eq!(host.active_tool(), Some(FEED_ID));
+    assert!(
+        !app.run_command(&mut host, window, "tool.use.missing"),
+        "a tool that isn't loaded stays unpicked"
+    );
+    assert_eq!(host.active_tool(), Some(FEED_ID));
+}
+
+#[test]
+fn the_chart_type_mark_follows_the_focused_chart_after_another_is_marked() {
+    let folder = empty_folder("chart-type-resync");
+    let (mut app, mut host) = app(&folder);
+    host.load_series_plugin(&line_wasm()).unwrap();
+    app.rebuild_keymap(&mut host);
+    app.sync_chart_type(&mut host);
+    let candles = "chart.type.chart.candles";
+    assert_eq!(host.command_state(None, candles), Some(true));
+    // As the shell's Set chart type call does for its own chart, which marks that one.
+    host.show_chart_type(None);
+    assert_eq!(host.command_state(None, candles), None);
+    app.sync_chart_type(&mut host);
+    assert_eq!(
+        host.command_state(None, candles),
+        Some(true),
+        "the focused chart's type is marked again"
+    );
+}
+
+#[test]
+fn the_shell_hides_toggle_tools_until_a_tool_plugin_loads() {
+    let folder = empty_folder("toggle-tools-hidden");
+    let (mut app, mut host) = app_with_shell(&folder);
+    let shell = Some(bundled::SHELL_DEFAULT);
+    // Availability's wire tags: 0 enabled, 1 disabled, 2 hidden.
+    assert_eq!(
+        host.command_availability(shell, "toggle-toolbar").tag(),
+        2,
+        "the shell reported it hidden through the host"
+    );
+    host.load_tool_plugin(&crate::test_support::tool_feed_wasm())
+        .unwrap();
+    app.rebuild_keymap(&mut host);
+    assert_eq!(
+        host.command_availability(shell, "toggle-toolbar").tag(),
+        0,
+        "a tool plugin brings it back"
     );
 }

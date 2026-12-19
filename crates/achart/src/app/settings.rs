@@ -179,6 +179,7 @@ impl AChart {
                         field: &field,
                         change,
                     },
+                    None,
                 ),
                 EditTarget::Plugin { plugin, field } => self.apply_plugin_edit(
                     host,
@@ -203,7 +204,15 @@ impl AChart {
         }
     }
 
-    fn apply_app_edit(&mut self, host: &mut Host, window: WindowKey, edit: &FieldEdit<'_>) {
+    /// Sets the app setting `edit` names live, with an Undo toast that reads `toast`, or what
+    /// the edit did to the setting without one.
+    fn apply_app_edit(
+        &mut self,
+        host: &mut Host,
+        window: WindowKey,
+        edit: &FieldEdit<'_>,
+        toast: Option<&str>,
+    ) {
         let schema = crate::SETTINGS.to_schema();
         let Some(spec) = schema.field(edit.field) else {
             return;
@@ -229,24 +238,32 @@ impl AChart {
             },
             revision,
         ));
-        self.toasts
-            .edited(window, toast_label(&edit.change, &spec.label), revision);
+        let label = toast.map_or_else(|| toast_label(&edit.change, &spec.label), str::to_owned);
+        self.toasts.edited(window, label, revision);
     }
 
     /// Switches the mode to light if the theme is dark now, and to dark otherwise, as a live
-    /// edit of the mode setting with an Undo toast, and says whether the windows draw again.
+    /// edit of the mode setting with an Undo toast that names the new mode, and says whether
+    /// the windows draw again. A mode the system shows too is saved as `system`, so the app
+    /// follows the system again from then on.
     pub(crate) fn toggle_mode(&mut self, host: &mut Host, window: WindowKey) -> bool {
-        let next = match self.theme.mode() {
-            Mode::Dark => "light",
-            Mode::Light => "dark",
+        let (next, value, label) = match self.theme.mode() {
+            Mode::Dark => (Mode::Light, "light", "Light mode"),
+            Mode::Light => (Mode::Dark, "dark", "Dark mode"),
+        };
+        let value = if next == self.system_mode {
+            "system"
+        } else {
+            value
         };
         self.apply_app_edit(
             host,
             window,
             &FieldEdit {
                 field: MODE_SETTING,
-                change: Change::Set(Setting::Str(next.into())),
+                change: Change::Set(Setting::Str(value.into())),
             },
+            Some(label),
         );
         self.sync_toggles(host);
         true

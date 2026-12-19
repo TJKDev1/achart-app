@@ -15,12 +15,14 @@ use achart_desktop::{
     ThemeOptions, ThemeProblem, ThemeStack, WindowFrame, WindowKey, Windows, WorkspaceError,
     chord_from_text, palette_command,
 };
-use achart_draw::Command;
 use achart_draw::input::{Input, KeyEvent, TextEvent};
-use achart_draw::theme::{LengthToken, Mode, Theme};
+use achart_draw::text::Run;
+use achart_draw::theme::{FontToken, LengthToken, Mode, Theme, WeightToken};
+use achart_draw::{Command, Font, Weight};
 use achart_host::settings_schema::ToSchema;
 use achart_host::{CommandFlags, Commands, Keybinding};
 
+use crate::bundled;
 use crate::charts::{self, Bars, Picked};
 use crate::in_use::InUse;
 use crate::notice::Notices;
@@ -237,12 +239,31 @@ pub(crate) fn commands() -> Commands {
     }
 }
 
-/// The app's [`commands`] and a toggle for each chart type `host` has loaded
-/// (`Host::chart_type_commands`), which the keymap and the shell's Installed list.
+/// The prefix of the app's command that makes a tool plugin the active tool, which the
+/// plugin's id follows, as in `tool.use.tool.trend-line`.
+pub(crate) const TOOL_USE_COMMAND: &str = "tool.use.";
+
+/// The app's [`commands`], a toggle for each chart type `host` has loaded
+/// (`Host::chart_type_commands`), and one command for each tool plugin it has loaded that makes
+/// it the active tool, titled with its name, which the keymap and the shell's Installed list.
 pub(crate) fn installed_commands(host: &Host) -> Commands {
     let mut app = commands();
     app.commands.extend(host.chart_type_commands());
+    let tools = host.installed(&app, &Keymap::default(), &[]).tools;
+    app.commands.extend(tools.into_iter().map(|tool| {
+        achart_host::Command::new(format!("{TOOL_USE_COMMAND}{}", tool.plugin), tool.name)
+    }));
     app
+}
+
+/// Whether the chart-type command of `chart`'s type is marked on, or `chart` has no chart
+/// type to mark.
+fn chart_type_marked(host: &Host, chart: Option<ChartId>) -> bool {
+    let Some((_, series)) = chart.and_then(|chart| host.price_series(chart)) else {
+        return true;
+    };
+    let command = format!("{CHART_TYPE_COMMAND}{}", series.kind);
+    host.command_state(None, &command) == Some(true)
 }
 
 impl AChart {
@@ -302,7 +323,7 @@ impl AChart {
             saver,
             close_save_failed: false,
             failures: Failures::default(),
-            trust: Trust::new(crate::installed::folder_in(data), crate::bundled::table()),
+            trust: Trust::new(crate::installed::folder_in(data), bundled::table()),
             keymap: Keymap::default(),
             picker: None,
             settings: None,
@@ -602,6 +623,13 @@ impl AChart {
             PREVIOUS_WORKSPACE => self.switch_to_previous(host),
             DARK_MODE => self.toggle_mode(host, window),
             _ if command.starts_with(CHART_TYPE_COMMAND) => self.run_chart_type(host, command),
+            _ if let Some(tool) = command.strip_prefix(TOOL_USE_COMMAND) => {
+                if let Err(error) = host.set_active_tool(Some(tool)) {
+                    report(&format!("couldn't pick the tool: {error}"));
+                    return false;
+                }
+                true
+            }
             _ => match palette_command(command) {
                 Some(palette) => self.open_palette(host, window, palette.scope, None),
                 // The picker takes its window's keys, so `pin` reaches it there.
@@ -715,7 +743,7 @@ impl AChart {
         let Input::Pointer(event) = input else {
             return false;
         };
-        let above = self.toast_above(window);
+        let above = self.toast_above(host, window);
         let surface = Surface {
             theme: &self.theme,
             size,
@@ -736,13 +764,37 @@ impl AChart {
         }
     }
 
-    /// How far above the foot of `window` its toast goes: clear of its notice, if it shows one.
-    fn toast_above(&self, window: WindowKey) -> f32 {
-        if self.notices.shows(window) {
+    /// How far above the foot of `window` its toast goes: clear of the status bar and of its
+    /// notice, if it shows them (docs/SETTINGS.md: toasts sit above the status bar).
+    pub(crate) fn toast_above(&self, host: &Host, window: WindowKey) -> f32 {
+        let notice = if self.notices.shows(window) {
             toast_height(&self.theme) + self.theme.length(LengthToken::SmallSpace)
         } else {
             0.0
+        };
+        self.status_bar_height(host, window) + notice
+    }
+
+    /// The height of the status bar `shell.default` draws along the foot of `window` while it
+    /// shows a chart, or 0 when it draws none: a line of `size.text-sm`, `space.small` above
+    /// and below it, and its divider, as the shell's `Metrics::status_h` measures it.
+    pub(crate) fn status_bar_height(&self, host: &Host, window: WindowKey) -> f32 {
+        let shows = host.shell() == Some(bundled::SHELL_DEFAULT)
+            && host.shell_failure().is_none()
+            && !self.windows.shown_charts(window).is_empty();
+        if !shows {
+            return 0.0;
         }
+        let size = self.theme.length(LengthToken::TextSm).max(1.0);
+        let run = Run {
+            content: "Ag",
+            size,
+            font: Font::Token(FontToken::Ui),
+            weight: Weight::Token(WeightToken::Text),
+        };
+        let line = host.measurer().measure(&run).height().max(size);
+        line + 2.0 * self.theme.length(LengthToken::SmallSpace).max(0.0)
+            + self.theme.length(LengthToken::ThinLineWidth).max(1.0)
     }
 
     /// Opens the source picker on the chart that has the keyboard, at the tab of the source it
@@ -788,10 +840,11 @@ impl AChart {
     }
 
     /// Makes the chart-type commands mark the type of the chart the user works in, once that
-    /// chart changes.
+    /// chart changes, or once its type is no longer the one marked, as after the shell set
+    /// another chart's type, which marks that chart.
     pub(crate) fn sync_chart_type(&mut self, host: &mut Host) {
         let focused = self.focused_chart();
-        if focused != self.chart_type_shown {
+        if focused != self.chart_type_shown || !chart_type_marked(host, focused) {
             self.chart_type_shown = focused;
             host.show_chart_type(focused);
         }
@@ -1171,8 +1224,9 @@ impl MultiWindowApp for AChart {
         let mut commands = self.windows.draw_window(host, window, size, &self.theme)?;
         let problems = host.series_mut().take_problems();
         self.notices.add(host.graph(), window, &problems);
-        commands.extend(self.notices.draw(window, &self.theme, size));
-        let above = self.toast_above(window);
+        let foot = self.status_bar_height(host, window);
+        commands.extend(self.notices.draw(window, &self.theme, size, foot));
+        let above = self.toast_above(host, window);
         let surface = Surface {
             theme: &self.theme,
             size,
