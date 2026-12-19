@@ -572,11 +572,12 @@ fn each_chord_parses_and_the_workspace_commands_come_unbound() {
             app::PIN,
             app::PALETTE,
             app::PALETTE_COMMANDS,
+            app::PALETTE_PIN,
         ]
     );
     assert_eq!(
         commands.commands.len(),
-        16,
+        17,
         "eight without a chord: three workspace commands and five palette scopes"
     );
 }

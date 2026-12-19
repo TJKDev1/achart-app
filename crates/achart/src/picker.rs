@@ -252,6 +252,34 @@ fn save_pins(preferences: &mut Preferences, pinned: &[String]) -> Result<(), Pre
     preferences.set_app_value(&PICKER_STATE.to_schema(), PINNED, pinned.join(" "))
 }
 
+/// `pinned` with `plugin` pinned after the others, or unpinned if it was pinned.
+fn toggled(pinned: &[String], plugin: &str) -> Vec<String> {
+    if pinned.iter().any(|pin| pin == plugin) {
+        pinned
+            .iter()
+            .filter(|pin| *pin != plugin)
+            .cloned()
+            .collect()
+    } else {
+        let mut pinned = pinned.to_vec();
+        pinned.push(plugin.to_owned());
+        pinned
+    }
+}
+
+/// Pins `plugin` after the pinned sources in `preferences`, or unpins it, as the picker's pin
+/// does, for the command palette's source tabs.
+///
+/// # Errors
+///
+/// If the preferences file can't be written. The pins stay as they were.
+pub(crate) fn toggle_pin_in(
+    preferences: &mut Preferences,
+    plugin: &str,
+) -> Result<(), PreferencesError> {
+    save_pins(preferences, &toggled(&read_pins(preferences), plugin))
+}
+
 /// Takes `plugin`'s pin out of `preferences`, as when the user removes the plugin, which then
 /// has no tab to unpin it from. Writes nothing if it isn't pinned.
 ///
@@ -401,6 +429,14 @@ impl Picker {
                     .filter(|row| !row.invalid)
                     .map(|row| (tab.plugin.as_str(), tab.bundled, row))
             })
+    }
+
+    /// Each source's plugin, in tab order, with whether the user pinned it: the pinned ones
+    /// first, in pin order, as the picker's tabs are.
+    pub(crate) fn source_tabs(&self) -> impl Iterator<Item = (&str, bool)> {
+        self.tabs
+            .iter()
+            .map(|tab| (tab.plugin.as_str(), self.pinned.contains(&tab.plugin)))
     }
 
     /// The sources asked for a page that hasn't come yet.
@@ -902,12 +938,7 @@ impl Picker {
         let Some(plugin) = self.tabs.get(index).map(|tab| tab.plugin.clone()) else {
             return false;
         };
-        let mut pinned = self.pinned.clone();
-        if let Some(at) = pinned.iter().position(|pin| *pin == plugin) {
-            pinned.remove(at);
-        } else {
-            pinned.push(plugin);
-        }
+        let pinned = toggled(&self.pinned, &plugin);
         if let Err(error) =
             preferences::of_mut(host).and_then(|preferences| save_pins(preferences, &pinned))
         {

@@ -46,6 +46,19 @@ impl AChart {
         true
     }
 
+    /// Opens Full Settings in `window` on your defaults for `plugin`.
+    pub(crate) fn open_settings_plugin(
+        &mut self,
+        host: &mut Host,
+        window: WindowKey,
+        plugin: &str,
+    ) -> bool {
+        self.close_picker(host);
+        let chart = self.windows.window(window).and_then(ChartWindow::focus);
+        self.settings = Some(SettingsUi::open_plugin(window, chart, plugin));
+        true
+    }
+
     /// Opens Settings for `open.subject` at `open.target` in `open.view`
     /// (`ShellEffect::OpenSettings`).
     pub(crate) fn open_settings_node(&mut self, host: &mut Host, open: SubjectOpen) -> bool {
