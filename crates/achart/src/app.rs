@@ -10,8 +10,8 @@ use achart_core::{ChartId, Timestamp, Walked};
 use achart_desktop::{
     Appearance, ChartWindow, CommandRun, Cursor, DesktopError, Host, Keymap, LogicalSize,
     ModeSetting, MultiWindowApp, Owner, Preferences, ReservedAction, SavedWindow, Scope,
-    ShellEffect, Subject, TextArea, ThemeFiles, ThemeOptions, ThemeProblem, ThemeStack, WindowKey,
-    Windows, WorkspaceError, chord_from_text,
+    ShellEffect, Subject, TextArea, ThemeFiles, ThemeOptions, ThemeProblem, ThemeStack,
+    WindowFrame, WindowKey, Windows, WorkspaceError, chord_from_text,
 };
 use achart_draw::Command;
 use achart_draw::input::{Input, KeyEvent, TextEvent};
@@ -689,6 +689,17 @@ impl MultiWindowApp for AChart {
             .into_iter()
             .map(|key| (key, TITLE.into()))
             .collect()
+    }
+
+    /// Where the window opens: where it was when the workspace was saved (engine #334).
+    fn frame(&self, window: WindowKey) -> WindowFrame {
+        self.windows.frame(window)
+    }
+
+    /// Keeps the window's new size and position for the next save. Moving a window is saved
+    /// with the workspace but isn't an undo step.
+    fn frame_changed(&mut self, window: WindowKey, frame: WindowFrame) {
+        self.windows.set_frame(window, frame);
     }
 
     fn input(
