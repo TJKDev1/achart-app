@@ -1,13 +1,16 @@
 //! The app's market phrases (#95): the palette's [`Intents`], which turn a whole phrase into
 //! the row Enter runs (the mock's SPEC §4).
 //!
-//! The parsers are tried in the order SPEC §4 gives them, and the first that parses wins: a
-//! setting to a value (`mode dark`, `turn off live bars`, `make it dark`), an overlay on or off
-//! (`red up on`), an Add with its
-//! inputs (`add rsi 21 new pane`), a symbol at a timeframe (`btc 4h`, `gold daily`) and a
-//! workspace (`open workspace swing`, `switch to swing workspace`). Each reads only what the
-//! rows are built from, so a phrase names nothing the user couldn't pick by hand, and the
-//! palette checks each action again as it checks a picked row.
+//! The parsers are tried in the order SPEC §4 gives them, and the first that parses wins:
+//!
+//! - a setting to a value (`mode dark`, `turn off live bars`, `make it dark`);
+//! - an overlay on or off (`red up on`);
+//! - an Add with its inputs (`add rsi 21 new pane`);
+//! - a symbol at a timeframe (`btc 4h`, `gold daily`);
+//! - a workspace (`open workspace swing`, `switch to swing workspace`).
+//!
+//! Each reads only what the rows are built from, so a phrase names nothing the user couldn't
+//! pick by hand, and the palette checks each action again as it checks a picked row.
 //!
 //! Alerts at a price, ratios and comparisons, and definitions need app commands that don't
 //! exist yet, so those phrases parse to nothing.
@@ -27,7 +30,7 @@ use crate::settings_ui::catalog::format_setting;
 
 /// The verbs that make a phrase an Add (SPEC §4: `add rsi 21`, `put rsi 21 on chart`).
 const ADD_VERBS: [&str; 4] = ["add", "put", "plot", "draw"];
-/// The words between an Add's verb and its plugin that say nothing (`add a 200 ema`).
+/// The words between an Add's verb and its plugin that say nothing (`add a rsi 21`).
 const FILLERS: [&str; 3] = ["a", "an", "the"];
 
 /// The app's phrases, read against the sources the palette builds its rows from.
@@ -35,96 +38,105 @@ const FILLERS: [&str; 3] = ["a", "an", "the"];
 pub(super) struct AppIntents<'a> {
     /// What the rows are built from.
     pub(super) sources: &'a Sources<'a>,
-    /// The overlays the user can lie on the theme, by their file names, such as `red-up`.
+    /// Overlay file names a phrase can turn on or off.
     pub(super) overlays: &'a [String],
+}
+
+/// A parser of one kind of phrase.
+type Parser<'a> = fn(&AppIntents<'a>, &[String]) -> Option<IntentRow>;
+
+impl<'a> AppIntents<'a> {
+    /// The parsers in the order SPEC §4 tries them, each with the scope whose phrases it reads.
+    const PARSERS: [(Scope, Parser<'a>); 4] = [
+        (Scope::Settings, Self::setting),
+        (Scope::Add, Self::add),
+        (Scope::Symbols, Self::symbol),
+        (Scope::Workspaces, Self::workspace),
+    ];
 }
 
 impl Intents for AppIntents<'_> {
     fn parse(&self, context: IntentContext<'_>) -> Vec<IntentRow> {
         let words = split_words(context.query);
-        let allows = |scope: Scope| context.scope.is_none_or(|current| current == scope);
-        let parsed = None
-            .or_else(|| {
-                allows(Scope::Settings)
-                    .then(|| self.setting(&words))
-                    .flatten()
-            })
-            .or_else(|| allows(Scope::Add).then(|| self.add(&words)).flatten())
-            .or_else(|| {
-                allows(Scope::Symbols)
-                    .then(|| self.symbol(&words))
-                    .flatten()
-            })
-            .or_else(|| {
-                allows(Scope::Workspaces)
-                    .then(|| self.workspace(&words))
-                    .flatten()
-            });
-        parsed.into_iter().collect()
+        Self::PARSERS
+            .iter()
+            .filter(|(scope, _)| context.scope.is_none_or(|current| current == *scope))
+            .find_map(|(_, parser)| parser(self, &words))
+            .into_iter()
+            .collect()
     }
 }
 
-/// `word` in lowercase, for comparing what the user typed with names.
-fn lower(word: &str) -> String {
-    word.to_lowercase()
-}
-
 /// Whether `words`, joined by spaces, name `name`, whatever the case.
-fn names(words: &[String], name: &str) -> bool {
-    !words.is_empty() && lower(&words.join(" ")) == lower(name)
+fn is_named(words: &[String], name: &str) -> bool {
+    !words.is_empty() && words.join(" ").to_lowercase() == name.to_lowercase()
 }
 
 /// `words` without the leading words `lead`, compared in lowercase, if they start with them.
-fn after<'a>(words: &'a [String], lead: &[&str]) -> Option<&'a [String]> {
+fn strip_lead<'a>(words: &'a [String], lead: &[&str]) -> Option<&'a [String]> {
     let starts = words.len() >= lead.len()
         && words
             .iter()
             .zip(lead)
-            .all(|(word, expected)| lower(word) == *expected);
+            .all(|(word, expected)| word.to_lowercase() == *expected);
     starts.then(|| words.get(lead.len()..)).flatten()
 }
 
+/// The setting and the value of a phrase that sets one: `turn on <setting>`, `turn <setting>
+/// off`, `enable <setting>`, `disable <setting>` or `<setting> <value>`.
+fn split_switch(words: &[String]) -> Option<(&[String], &str)> {
+    if let Some(rest) = strip_lead(words, &["turn"]) {
+        return match rest {
+            [switch, name @ ..] if is_switch(switch) => Some((name, switch)),
+            [name @ .., switch] if is_switch(switch) => Some((name, switch)),
+            _ => None,
+        };
+    }
+    if let Some(name) = strip_lead(words, &["enable"]) {
+        return Some((name, "on"));
+    }
+    if let Some(name) = strip_lead(words, &["disable"]) {
+        return Some((name, "off"));
+    }
+    let (value, name) = words.split_last()?;
+    Some((name, value))
+}
+
 impl AppIntents<'_> {
-    /// A setting to a value: `<setting> <value>`, `turn on <setting>`, `turn <setting> off`,
-    /// `enable <setting>`, `disable <setting>`, or `make it <choice>` for the one setting with
-    /// that choice.
+    /// A setting to a value, as [`split_switch`] reads it, or `make it <choice>` for the one
+    /// setting with that choice. Two settings the phrase could set leave it unread, as two
+    /// with the choice do, and with none it may turn an overlay on or off.
     fn setting(&self, words: &[String]) -> Option<IntentRow> {
-        if let Some([value]) = after(words, &["make", "it"]) {
+        if let Some([value]) = strip_lead(words, &["make", "it"]) {
             return self.setting_with_choice(value);
         }
-        let (name, value): (&[String], &str) = if let Some(rest) = after(words, &["turn"]) {
-            match rest {
-                [switch, name @ ..] if is_switch(switch) => (name, switch),
-                [name @ .., switch] if is_switch(switch) => (name, switch),
-                _ => return None,
-            }
-        } else if let Some(name) = after(words, &["enable"]) {
-            (name, "on")
-        } else if let Some(name) = after(words, &["disable"]) {
-            (name, "off")
-        } else {
-            let (value, name) = words.split_last()?;
-            (name, value)
-        };
-        self.settable()
-            .filter(|setting| names(name, &setting.field.label) || names(name, &setting.field.name))
-            .find_map(|setting| setting_row(setting, value))
-            .or_else(|| self.overlay(name, value))
+        let (name, value) = split_switch(words)?;
+        let mut rows = self
+            .settable()
+            .filter(|setting| {
+                is_named(name, &setting.field.label) || is_named(name, &setting.field.name)
+            })
+            .filter_map(|setting| setting_row(setting, value));
+        match (rows.next(), rows.next()) {
+            (Some(row), None) => Some(row),
+            (Some(_), Some(_)) => None,
+            (None, _) => self.overlay(name, value),
+        }
     }
 
     /// An overlay on or off, `red up on`: the app's Overlays with the overlay `name` names
     /// added last or taken out. One already as asked parses to nothing.
     fn overlay(&self, name: &[String], value: &str) -> Option<IntentRow> {
-        let on = match lower(value).as_str() {
+        let on = match value.to_lowercase().as_str() {
             "on" => true,
             "off" => false,
             _ => return None,
         };
-        let wanted = lower(&name.join("-"));
+        let wanted = name.join("-").to_lowercase();
         let overlay = self
             .overlays
             .iter()
-            .find(|overlay| lower(overlay) == wanted)?;
+            .find(|overlay| overlay.to_lowercase() == wanted)?;
         let setting = self.settable().find(|setting| {
             setting.target == SettingTarget::App && setting.field.name == OVERLAYS_SETTING
         })?;
@@ -183,11 +195,11 @@ impl AppIntents<'_> {
     /// after the verb start with, and inputs from the rest.
     fn add(&self, words: &[String]) -> Option<IntentRow> {
         let (verb, mut rest) = words.split_first()?;
-        if !ADD_VERBS.contains(&lower(verb).as_str()) {
+        if !ADD_VERBS.contains(&verb.to_lowercase().as_str()) {
             return None;
         }
         while let Some((first, more)) = rest.split_first()
-            && FILLERS.contains(&lower(first).as_str())
+            && FILLERS.contains(&first.to_lowercase().as_str())
         {
             rest = more;
         }
@@ -230,7 +242,8 @@ impl AppIntents<'_> {
     /// The plugin an Add row adds whose name or one of whose aliases `words` are.
     fn add_plugin(&self, words: &[String]) -> Option<&AddPlugin> {
         self.sources.add_plugins.iter().find(|plugin| {
-            names(words, &plugin.name) || plugin.aliases.iter().any(|alias| names(words, alias))
+            is_named(words, &plugin.name)
+                || plugin.aliases.iter().any(|alias| is_named(words, alias))
         })
     }
 
@@ -268,20 +281,20 @@ impl AppIntents<'_> {
     fn workspace(&self, words: &[String]) -> Option<IntentRow> {
         let rest = [&["open"][..], &["switch", "to"], &["go", "to"]]
             .iter()
-            .find_map(|lead| after(words, lead))
+            .find_map(|lead| strip_lead(words, lead))
             .unwrap_or(words);
-        let name = after(rest, &["workspace"]).or_else(|| {
+        let name = strip_lead(rest, &["workspace"]).or_else(|| {
             let (last, name) = rest.split_last()?;
-            (lower(last) == "workspace").then_some(name)
+            (last.to_lowercase() == "workspace").then_some(name)
         })?;
         let workspace = self
             .sources
             .workspaces
             .iter()
-            .find(|workspace| !workspace.current && names(name, &workspace.name))?;
+            .find(|workspace| !workspace.current && is_named(name, &workspace.name))?;
         Some(IntentRow {
             id: "workspace".into(),
-            title: format!("Open {}", workspace.name),
+            title: format!("Switch to {}", workspace.name),
             hint: "Workspace".into(),
             action: IntentAction::OpenWorkspace {
                 folder: workspace.folder.clone(),
@@ -300,7 +313,7 @@ fn capitalised(text: &str) -> String {
 
 /// Whether `word` turns a switch on or off.
 fn is_switch(word: &str) -> bool {
-    matches!(lower(word).as_str(), "on" | "off")
+    matches!(word.to_lowercase().as_str(), "on" | "off")
 }
 
 /// `value` as `setting`'s field reads it, if it reads it.
@@ -365,7 +378,7 @@ fn without_chart_suffix(words: &[String]) -> &[String] {
     ] {
         if let Some(start) = words.len().checked_sub(suffix.len())
             && let Some(tail) = words.get(start..)
-            && after(tail, suffix).is_some()
+            && strip_lead(tail, suffix).is_some()
         {
             return words.get(..start).unwrap_or_default();
         }
@@ -377,7 +390,7 @@ fn without_chart_suffix(words: &[String]) -> &[String] {
 /// a row's title leaves out since its hint says it.
 fn is_pane_word(word: &str) -> bool {
     matches!(
-        lower(word).as_str(),
+        word.to_lowercase().as_str(),
         "new" | "price" | "pane" | "in" | "on" | "own"
     )
 }
@@ -385,9 +398,9 @@ fn is_pane_word(word: &str) -> bool {
 /// The timeframe `words` name, as a chart names it, such as `4h`, `1d` or `1M` (SPEC §4): a
 /// count and its unit in one word or two, or `daily`, `weekly` or `monthly`. A bare number is
 /// never a timeframe, and only a lone `M` means months.
-fn timeframe_token(words: &[String]) -> Option<String> {
+pub(super) fn timeframe_token(words: &[String]) -> Option<String> {
     let (count, unit) = match words {
-        [word] => match lower(word).as_str() {
+        [word] => match word.to_lowercase().as_str() {
             "daily" => return Some("1d".into()),
             "weekly" => return Some("1w".into()),
             "monthly" => return Some("1M".into()),
@@ -406,7 +419,7 @@ fn timeframe_token(words: &[String]) -> Option<String> {
     let unit = match unit {
         "m" => 'm',
         "M" => 'M',
-        _ => match lower(unit).as_str() {
+        _ => match unit.to_lowercase().as_str() {
             "min" | "mins" | "minute" | "minutes" => 'm',
             "mo" | "mon" | "month" | "months" => 'M',
             "h" | "hr" | "hrs" | "hour" | "hours" => 'h',
@@ -421,15 +434,15 @@ fn timeframe_token(words: &[String]) -> Option<String> {
 /// Whether `word` names `entry`: its id, its symbol, its title, or its title without the `/`
 /// of a pair or before it, whatever the case (`btc` names `BTC/USD`).
 fn symbol_names(word: &str, entry: &Entry) -> bool {
-    let word = lower(word);
-    let title = lower(&entry.title);
+    let word = word.to_lowercase();
+    let title = entry.title.to_lowercase();
     let base = title.split('/').next().unwrap_or_default();
     let symbol = match &entry.kind {
-        EntryKind::Symbol(symbol) => lower(symbol),
+        EntryKind::Symbol(symbol) => symbol.to_lowercase(),
         EntryKind::File | EntryKind::Metric => String::new(),
     };
     [
-        lower(&entry.id),
+        entry.id.to_lowercase(),
         symbol,
         title.replace('/', ""),
         base.to_owned(),

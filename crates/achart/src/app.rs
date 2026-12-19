@@ -211,7 +211,7 @@ pub(crate) fn commands() -> Commands {
         (PALETTE_SYMBOLS, "Find symbol", None),
         (PALETTE_SETTINGS, "Find setting", None),
         (PALETTE_WORKSPACES, "Find workspace", None),
-        (PALETTE_PIN, "Pin source tab", Some("primary+d")),
+        (PALETTE_PIN, "Pin palette tab", Some("primary+d")),
     ];
     Commands {
         commands: bound

@@ -256,6 +256,11 @@ fn a_switch_turns_on_and_off_in_any_order() {
     assert_eq!(fixture.one("disable live bars").action, off);
     assert_eq!(fixture.one("enable live bars").action, on);
     assert!(fixture.none("turn live bars"), "turn needs on or off");
+    assert!(
+        fixture.none("enable dark bars"),
+        "no such setting to enable"
+    );
+    assert!(fixture.none("disable mode"), "Mode isn't a switch");
     assert!(fixture.none("turn up live bars"));
 }
 
@@ -435,7 +440,7 @@ fn a_workspace_opens_by_its_name_but_not_the_current_one() {
         let row = fixture.one(query);
         assert_eq!(
             (row.id.as_str(), row.title.as_str(), row.hint.as_str()),
-            ("workspace", "Open Long term", "Workspace"),
+            ("workspace", "Switch to Long term", "Workspace"),
             "{query}"
         );
         assert_eq!(row.action, open, "{query}");
@@ -487,11 +492,54 @@ fn small_helpers_read_as_they_say() {
         words("rsi chart").as_slice()
     );
     assert!(without_chart_suffix(&words("on the chart")).is_empty());
-    assert!(!names(&[], ""));
-    assert_eq!(after(&words("a b"), &["a", "b", "c"]), None);
+    assert!(without_chart_suffix(&words("on chart")).is_empty());
+    assert_eq!(
+        without_chart_suffix(&words("rsi to the chart")),
+        words("rsi").as_slice()
+    );
+    assert_eq!(
+        without_chart_suffix(&words("rsi to chart")),
+        words("rsi").as_slice()
+    );
+    assert!(!is_named(&[], ""));
+    assert_eq!(strip_lead(&words("a b"), &["a", "b", "c"]), None);
     for word in ["new", "price", "pane", "in", "on", "own"] {
         assert!(is_pane_word(word), "{word}");
     }
     assert!(!is_pane_word("21"));
     assert!(is_switch("ON") && is_switch("off") && !is_switch("up"));
+}
+
+#[test]
+fn a_symbol_is_named_by_its_id_symbol_title_or_base() {
+    let listed = entry("XBTUSD", "Bitcoin/USD", "BTC", Vec::new()).entry;
+    for word in ["xbtusd", "BTC", "bitcoin/usd", "bitcoinusd", "Bitcoin"] {
+        assert!(symbol_names(word, &listed), "{word}");
+    }
+    assert!(!symbol_names("usd", &listed));
+    let mut file = listed;
+    file.kind = EntryKind::File;
+    assert!(!symbol_names("btc", &file), "a file has no symbol");
+}
+
+#[test]
+fn two_settings_a_phrase_could_set_leave_it_unread() {
+    let mut fixture = Fixture::new();
+    let mut twin = fixture
+        .settings
+        .iter()
+        .find(|setting| {
+            setting.field.name == "live" && matches!(setting.target, SettingTarget::Node { .. })
+        })
+        .unwrap()
+        .clone();
+    twin.target = SettingTarget::Node {
+        node: NodeId::from_index(4),
+        node_name: "Other".into(),
+        plugin_id: "src.other".into(),
+    };
+    fixture.settings.push(twin);
+    assert!(fixture.none("live bars off"), "two nodes have Live bars");
+    assert!(fixture.none("turn off live bars"));
+    assert_eq!(fixture.one("mode dark").id, "set", "Mode is still one");
 }
