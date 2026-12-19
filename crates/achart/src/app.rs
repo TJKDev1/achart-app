@@ -318,7 +318,8 @@ impl AChart {
         }
     }
 
-    /// Gives a newly opened or split chart candles from `from`'s source or the sample source.
+    /// Gives a newly opened or split chart candles from `from`'s source or the sample source, and
+    /// that source's symbol ([`charts::name_charts`]).
     fn attach_candles(
         &self,
         host: &mut Host,
@@ -342,6 +343,10 @@ impl AChart {
         if let Err(error) = charts::show_bars(host.graph_mut(), &self.bars, chart, &layout, source)
         {
             report(&format!("couldn't place candles on new chart: {error}"));
+            return;
+        }
+        if let Err(error) = charts::name_charts(host, &[chart]) {
+            report(&format!("couldn't name new chart: {error}"));
         }
     }
 

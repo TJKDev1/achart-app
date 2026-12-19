@@ -47,6 +47,7 @@ fn the_host_refuses_settings_outside_the_schema() {
     let wasm = achart_host_wasmtime::build_plugin!().unwrap();
     let cases = [
         ("volatility", defaults().with("volatility", 0.9)),
+        ("tick", defaults().with("tick", 0.0)),
         ("history", defaults().with("history", 0_i64)),
         ("interval", defaults().with("interval", "2m")),
     ];
@@ -94,6 +95,7 @@ fn the_native_node_refuses_what_the_schema_would() {
         ("no history", defaults().with("history", 0_i64)),
         ("an unknown interval", defaults().with("interval", "2m")),
         ("a start of 0", defaults().with("start", 0.0)),
+        ("a tick of 0", defaults().with("tick", 0.0)),
         ("a missing setting", Settings::new()),
     ];
     for (case, settings) in cases {

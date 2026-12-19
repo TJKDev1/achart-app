@@ -1,15 +1,18 @@
 //! The sample source's node: bars on a grid of intervals, with prices from a random walk.
 
 use achart_sdk::core::{
-    Change, Column, ColumnSpec, ColumnType, ColumnValues, Context, Dataset, Input, Node, NodeError,
-    Rng, Schema, Timestamp,
+    Change, Column, ColumnMeta, ColumnSpec, ColumnType, ColumnValues, Context, Dataset, Input,
+    Node, NodeError, Precision, Rng, Schema, Timestamp,
 };
 
 /// How the prices move from one bar to the next.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Walk {
-    /// The open of the first bar.
+    /// The open of the first bar, which the walk moves to the nearest tick.
     pub(crate) start: f64,
+    /// The tick size: every price is a multiple of it, as on a real market, and the chart
+    /// shows as many decimals as it has.
+    pub(crate) tick: f64,
     /// The most a bar's close moves from its open, as a share of the open. The high and low
     /// reach up to half of that beyond the open and close.
     pub(crate) volatility: f64,
@@ -36,14 +39,17 @@ pub(crate) struct SampleBars {
 }
 
 impl SampleBars {
-    /// A source whose first bar opens at `walk.start`.
+    /// A source whose first bar opens at `walk.start`, on the nearest tick.
     ///
-    /// `None` unless the start is positive and finite, the volatility is from 0 to 0.5, the
+    /// `None` unless the start and the tick are positive and finite, the volatility is from 0
+    /// to 0.5, the
     /// volume is finite and at least 0, the interval is positive and the history is at least
-    /// one bar. With a volatility of at most 0.5, no price can reach 0.
+    /// one bar. No price goes below one tick.
     pub(crate) fn new(walk: Walk, interval: i64, history: usize, live: bool) -> Option<Self> {
         let valid = walk.start.is_finite()
             && walk.start > 0.0
+            && walk.tick.is_finite()
+            && walk.tick > 0.0
             && (0.0..=0.5).contains(&walk.volatility)
             && walk.volume.is_finite()
             && walk.volume >= 0.0
@@ -54,7 +60,7 @@ impl SampleBars {
             interval,
             history,
             live,
-            last_close: walk.start,
+            last_close: on_tick(walk.start, walk.tick),
             bars: Bars::default(),
         })
     }
@@ -110,16 +116,29 @@ impl SampleBars {
         Ok(())
     }
 
-    /// Adds the bar that opens at `time`, at the last close.
+    /// Adds the bar that opens at `time`, at the last close. Its prices are on ticks and its
+    /// volume is whole.
     fn push_bar(&mut self, time: Timestamp, rng: &mut Rng) -> Result<(), NodeError> {
         let Walk {
-            volatility, volume, ..
+            tick,
+            volatility,
+            volume,
+            ..
         } = self.walk;
         let open = self.last_close;
-        let close = open * (1.0 + volatility * (2.0 * rng.next_f64() - 1.0));
-        let high = open.max(close) * (1.0 + volatility * rng.next_f64() / 2.0);
-        let low = open.min(close) * (1.0 - volatility * rng.next_f64() / 2.0);
-        let volume = volume * (0.5 + rng.next_f64());
+        let close = on_tick(
+            open * (1.0 + volatility * (2.0 * rng.next_f64() - 1.0)),
+            tick,
+        );
+        let high = on_tick(
+            open.max(close) * (1.0 + volatility * rng.next_f64() / 2.0),
+            tick,
+        );
+        let low = on_tick(
+            open.min(close) * (1.0 - volatility * rng.next_f64() / 2.0),
+            tick,
+        );
+        let volume = (volume * (0.5 + rng.next_f64())).round();
         // The high is the largest price, so it overflows first.
         if !high.is_finite() {
             return Err(error(format!("the price overflowed after {open}")));
@@ -152,8 +171,10 @@ impl Node for SampleBars {
             added
         };
         let changes = match added {
-            Added::Restarted => vec![Change::Reset(self.bars.rows_from(0)?)],
-            Added::Appended { first_new } => vec![Change::Append(self.bars.rows_from(first_new)?)],
+            Added::Restarted => vec![Change::Reset(self.bars.rows_from(0, self.walk.tick)?)],
+            Added::Appended { first_new } => vec![Change::Append(
+                self.bars.rows_from(first_new, self.walk.tick)?,
+            )],
             Added::Nothing => Vec::new(),
         };
         Ok(vec![changes])
@@ -220,20 +241,35 @@ impl Bars {
         self.time.last().copied()
     }
 
-    /// The bars from row `first` on, as a dataset of [`bars_schema`].
-    fn rows_from(&self, first: usize) -> Result<Dataset, NodeError> {
+    /// The bars from row `first` on, as a dataset of [`bars_schema`] whose prices are on
+    /// multiples of `tick` and whose volumes are whole.
+    fn rows_from(&self, first: usize, tick: f64) -> Result<Dataset, NodeError> {
         let tail = |values: &[f64]| values.get(first..).unwrap_or_default().to_vec();
         let mut columns = vec![Column::new(
             "time",
             ColumnValues::Timestamp(self.time.get(first..).unwrap_or_default().to_vec()),
         )];
         for (name, values) in PRICE_COLUMNS.into_iter().zip(&self.prices) {
-            columns.push(Column::new(name, ColumnValues::F64(tail(values))));
+            let precision = if name == "volume" {
+                Precision::Decimals(0)
+            } else {
+                Precision::Step(tick)
+            };
+            let meta = ColumnMeta {
+                precision,
+                ..ColumnMeta::default()
+            };
+            columns.push(Column::new(name, ColumnValues::F64(tail(values))).with_meta(meta));
         }
         // The times only go up, which is all a dataset asks of its key.
         Dataset::new(columns, Some("time"))
             .map_err(|problem| error(format!("the bars aren't a dataset: {problem}")))
     }
+}
+
+/// The multiple of `tick` nearest `price`, and at least one tick, so a price never reaches 0.
+fn on_tick(price: f64, tick: f64) -> f64 {
+    ((price / tick).round() * tick).max(tick)
 }
 
 fn error(message: impl Into<String>) -> NodeError {

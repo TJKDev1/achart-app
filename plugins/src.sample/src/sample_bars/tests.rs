@@ -1,4 +1,4 @@
-use achart_sdk::core::{Change, ColumnValues, Context, Dataset, Node, Rng, Timestamp};
+use achart_sdk::core::{Change, ColumnValues, Context, Dataset, Node, Precision, Rng, Timestamp};
 
 use super::{SampleBars, Walk};
 
@@ -6,6 +6,7 @@ const HOUR: i64 = 3_600_000_000_000;
 
 const WALK: Walk = Walk {
     start: 100.0,
+    tick: 0.01,
     volatility: 0.02,
     volume: 1_000.0,
 };
@@ -80,14 +81,51 @@ fn each_bar_opens_at_the_last_close_and_stays_between_its_high_and_low() {
             low[row] > 0.0 && low[row] <= *body.start() && high[row] >= *body.end(),
             "row {row}: the high and low hold the open and close"
         );
-        let moved = (close[row] - open[row]).abs() / open[row];
+        // The close moves to the nearest tick after the walk, so up to half a tick further.
+        let moved = ((close[row] - open[row]).abs() - WALK.tick / 2.0) / open[row];
         assert!(moved <= WALK.volatility, "row {row} moved {moved}");
     }
     let volume = f64s(bars, "volume");
     assert!(
-        volume.iter().all(|&v| (500.0..1_500.0).contains(&v)),
+        volume.iter().all(|&v| (500.0..=1_500.0).contains(&v)),
         "volumes are from half to one and a half times the average"
     );
+}
+
+#[test]
+fn prices_are_on_ticks_and_volumes_are_whole() {
+    let walk = Walk {
+        start: 1.234_567,
+        tick: 0.25,
+        ..WALK
+    };
+    let mut source = SampleBars::new(walk, HOUR, 100, true).unwrap();
+    let changes = update(&mut source, &mut Rng::new(8), 0, true);
+    let [Change::Reset(bars)] = &changes[..] else {
+        panic!("the first update resets: {changes:?}");
+    };
+    assert_eq!(
+        f64s(bars, "open")[0],
+        1.25,
+        "the start moves to the nearest tick"
+    );
+    for name in ["open", "high", "low", "close"] {
+        for &price in f64s(bars, name) {
+            let ticks = price / walk.tick;
+            assert!(
+                (ticks - ticks.round()).abs() < 1e-9 && price >= walk.tick,
+                "{name} {price} is a tick or more, on a tick"
+            );
+        }
+        let precision = bars.column(name).unwrap().meta.precision;
+        assert_eq!(precision, Precision::Step(0.25), "{name} declares the tick");
+    }
+    assert!(
+        f64s(bars, "volume").iter().all(|v| v.fract() == 0.0),
+        "whole volumes"
+    );
+    let volume = bars.column("volume").unwrap().meta.precision;
+    assert_eq!(volume, Precision::Decimals(0), "volume shows no decimals");
 }
 
 #[test]
@@ -170,6 +208,16 @@ fn the_same_seed_and_times_give_the_same_bars() {
 fn new_refuses_settings_that_could_make_a_bad_price() {
     let cases = [
         ("a start of 0", Walk { start: 0.0, ..WALK }, HOUR, 1),
+        ("a tick of 0", Walk { tick: 0.0, ..WALK }, HOUR, 1),
+        (
+            "an infinite tick",
+            Walk {
+                tick: f64::INFINITY,
+                ..WALK
+            },
+            HOUR,
+            1,
+        ),
         (
             "an infinite start",
             Walk {

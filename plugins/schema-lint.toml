@@ -5,8 +5,8 @@
 # Each entry says why the rule doesn't fit.
 
 ["src.sample"]
-# Made-up price and volume have no currency or asset; volatility is a fraction of open price.
-unitless = ["start", "volatility", "volume"]
+# Made-up price, tick and volume have no currency or asset; volatility is a fraction of open price.
+unitless = ["start", "tick", "volatility", "volume"]
 
 ["chart.candles"]
 # Body width is a fraction of the bar spacing (0 to 1).

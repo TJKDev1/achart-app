@@ -8,7 +8,9 @@
 //! When the node first updates, it makes `history` bars that end with the bar open at that time.
 //! While `live` is on, each update after that adds a bar for every `interval` that started since
 //! the last one. The prices are a random walk from `start`, drawn from the graph's seeded random
-//! numbers, so the same seed and the same update times give the same bars.
+//! numbers, so the same seed and the same update times give the same bars. Every price is a
+//! multiple of `tick`, which the price columns declare as their precision so the chart shows
+//! as many decimals as the tick has, and every volume is whole.
 //!
 //! The output is the engine's bar schema: `time`, `open`, `high`, `low`, `close` and `volume`,
 //! keyed by `time`, which is when each bar opens.
@@ -29,6 +31,7 @@ mod sample_bars;
 fn sample_bars(settings: &Settings) -> Result<SampleBars, String> {
     let walk = Walk {
         start: settings.f64("start")?,
+        tick: settings.f64("tick")?,
         volatility: settings.f64("volatility")?,
         volume: settings.f64("volume")?,
     };
@@ -40,7 +43,9 @@ fn sample_bars(settings: &Settings) -> Result<SampleBars, String> {
         .ok_or("the history must be at least one bar")?;
     let live = settings.bool("live")?;
     SampleBars::new(walk, interval, history, live).ok_or_else(|| {
-        "the start must be positive, the volatility from 0 to 0.5 and the volume at least 0".into()
+        "the start and the tick must be positive, the volatility from 0 to 0.5 and the volume at \
+         least 0"
+            .into()
     })
 }
 
@@ -60,13 +65,16 @@ fn interval_nanos(value: &str) -> Option<i64> {
 }
 
 /// The plugin's settings (engine ADR 0040). Their names are what [`sample_bars()`] reads, and the
-/// ranges keep every price positive: a bar moves at most half its open price.
+/// ranges keep every price positive: a bar moves at most half its open price, and no price goes
+/// below one tick.
 const SETTINGS: SettingsSchema = SettingsSchema::new(&[
     Group::inputs(
         "Prices",
         &[
             Field::f64("start", "First price", 100.0, 0.01..=1_000_000.0, 1.0)
                 .with_f64_slider(1.0..=1_000.0),
+            Field::f64("tick", "Tick size", 0.01, 0.000_000_01..=10_000.0, 0.01)
+                .with_f64_slider(0.01..=10.0),
             Field::f64("volatility", "Volatility", 0.01, 0.0..=0.5, 0.005),
             Field::f64("volume", "Average volume", 1_000.0, 0.0..=1e12, 100.0)
                 .with_f64_slider(0.0..=100_000.0),

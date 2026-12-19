@@ -20,7 +20,7 @@ use achart_host::catalog::Entry;
 use achart_host::settings_schema::SettingsSchema;
 use achart_view::Chart;
 
-use crate::bundled::CANDLES;
+use crate::bundled::{CANDLES, SAMPLE_SOURCE, SAMPLE_SYMBOL};
 use crate::workspace;
 
 /// How every chart draws its source's bars: a series of [`CANDLES`] that starts with these
@@ -69,6 +69,54 @@ pub(crate) fn candles_of(graph: &Graph, chart: ChartId) -> Option<(SeriesId, &Se
     graph
         .series_in_order()
         .find(|(_, series)| series.kind == CANDLES && series.owner == Some(Owner::Chart(chart)))
+}
+
+/// Gives each of `charts` that has no symbol the symbol of the source its candles draw, so the
+/// top bar, the chart's tab and its readout say what it shows, and returns how many it named.
+/// The sample source's symbol is [`SAMPLE_SYMBOL`]; another source's is that of a chart of the
+/// graph whose candles draw the same source, such as the chart a new one was split from. A
+/// chart with no candles, or whose source no named chart draws, stays as it is.
+///
+/// A chart's symbol picks the settings its nodes and series resolve with (engine ADR 0062), so
+/// each goes through [`Host::set_chart_symbol`], in the undo group the caller has open.
+///
+/// # Errors
+///
+/// If the host refuses a symbol. The charts named before it keep theirs.
+pub(crate) fn name_charts(host: &mut Host, charts: &[ChartId]) -> Result<usize, String> {
+    let graph = host.graph();
+    let drawn: Vec<(ChartId, NodeId, String)> = graph
+        .charts()
+        .filter_map(|(chart, state)| {
+            let (_, candles) = candles_of(graph, chart)?;
+            Some((chart, candles.inputs.first()?.node, state.symbol.clone()))
+        })
+        .collect();
+    let mut named = 0;
+    for &(chart, source, ref symbol) in &drawn {
+        if !symbol.is_empty() || !charts.contains(&chart) {
+            continue;
+        }
+        let is_sample = host
+            .graph()
+            .description(source)
+            .is_some_and(|description| description.kind == SAMPLE_SOURCE);
+        let symbol = if is_sample {
+            Some(SAMPLE_SYMBOL.to_owned())
+        } else {
+            drawn
+                .iter()
+                .find(|(_, other, symbol)| *other == source && !symbol.is_empty())
+                .map(|(_, _, symbol)| symbol.clone())
+        };
+        let Some(symbol) = symbol else {
+            continue;
+        };
+        host.set_chart_symbol(chart, symbol)
+            .map_err(|error| format!("couldn't name {chart}: {error}"))?;
+        named += 1;
+    }
+    Ok(named)
 }
 
 /// Where a chart laid out as `chart` puts its main series: its first pane's first axis.
@@ -140,7 +188,8 @@ pub(crate) fn show_bars(
         .map_err(|error| error.to_string())
 }
 
-/// Opens a window of a new chart of `sample`'s bars, as one undo step, and returns its key. The
+/// Opens a window of a new chart of `sample`'s bars, showing [`SAMPLE_SYMBOL`], as one undo
+/// step, and returns its key. The
 /// first window of a new workspace opens in the start's repair, so no undo closes it.
 ///
 /// # Errors
@@ -155,7 +204,7 @@ pub(crate) fn open_window(
     let new = NewChart {
         view: ChartView::new(),
         chart: workspace::new_chart(),
-        symbol: String::new(),
+        symbol: SAMPLE_SYMBOL.into(),
         timeframe: String::new(),
     };
     let layout = new.chart.clone();
@@ -349,6 +398,7 @@ pub(crate) fn open(
             })
             .map_err(NotOpened::Entry)?;
         show_bars(host.graph_mut(), bars, chart, &layout, opened.node).map_err(NotOpened::Graph)?;
+        name_charts(host, &[chart]).map_err(NotOpened::Graph)?;
         let symbol = host
             .graph()
             .chart(chart)

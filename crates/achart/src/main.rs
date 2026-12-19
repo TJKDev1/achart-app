@@ -341,6 +341,11 @@ fn open_windows(
         let placed = charts::place_missing_bars(host, &mut windows, bars, sample)?;
         started.as_saved && placed == 0
     };
+    // A workspace saved before charts took their source's symbol has charts with none. Naming
+    // them in the repair drops the saved undo steps that touched them.
+    let all: Vec<_> = host.graph().charts().map(|(chart, _)| chart).collect();
+    let named = charts::name_charts(host, &all)?;
+    let as_saved = as_saved && named == 0;
     workspace::end_repair(host, &started.relaid);
     Ok((windows, as_saved))
 }

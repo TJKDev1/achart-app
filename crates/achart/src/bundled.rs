@@ -25,6 +25,8 @@ use achart_host::{read_manifest, read_settings_schema};
 
 /// The id of the sample source, which a new workspace charts until the picker (#1) exists.
 pub(crate) const SAMPLE_SOURCE: &str = "src.sample";
+/// The symbol a chart of the sample source shows, in the top bar, its tab and its readout.
+pub(crate) const SAMPLE_SYMBOL: &str = "SAMPLE";
 /// The id of the Kraken source, which reads Kraken's public market data.
 pub(crate) const KRAKEN_SOURCE: &str = "src.kraken";
 /// The hosts the Kraken source may reach: Kraken's REST API and its WebSocket.

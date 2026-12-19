@@ -211,12 +211,15 @@ missing or unreadable on startup, setup opens again, replacing the file when con
   its key and its charts, each with the range the user panned and zoomed to, its panes, link
   group and symbol (engine ADR 0066). A chart that showed every bar still does, as new bars
   arrive. A chart saved without series, as every chart was before the app drew them, gets the
-  candles of §11. Each of the graph's charts no window shows, which an older file can hold
+  candles of §11, and a chart saved without a symbol gets its source's (`charts::name_charts`):
+  `SAMPLE` for the sample source, or the symbol of a chart drawing the same source. Naming it
+  there drops the saved undo steps that touched that chart. Each of the graph's charts no window shows, which an older file can hold
   (engine ADR 0066), opens in the window of its graph window after that window's last chart,
   or in a new window of its own, showing every bar, so no chart or source the user had is lost
   or runs unseen.
 - **A new workspace.** With no `workspace.json`, the app adds a node of `src.sample` with the
-  settings from `preferences.toml`, and opens one window with a chart of every bar.
+  settings from `preferences.toml`, and opens one window with a chart of every bar, whose
+  symbol is `SAMPLE`.
 - **A damaged workspace.** If `workspace.json` isn't text, isn't valid workspace JSON, or its graph
   doesn't load, the app renames the workspace's folder to `default.damaged`, or `.damaged.1`,
   `.damaged.2` and so on, so an older damaged one is never overwritten. The plugins' stores go with
@@ -474,7 +477,8 @@ sends it input; the other windows work as before.
 loads the entry in the chart's source, or adds a new source the chart owns if it has none, so the
 sample source stays for the other charts, and sets a symbol entry's symbol and timeframe on the
 chart. The chart's candles then read the new source's bars (§11); a source of another plugin
-in the chart's place takes them over by itself. Last, `Windows::set_symbol` sets the symbol on
+in the chart's place takes them over by itself. An entry that names no symbol leaves the chart's,
+or gives a chart with none its source's (`charts::name_charts`), as a new or split chart gets. Last, `Windows::set_symbol` sets the symbol on
 the charts linked to the chart and publishes it on `symbol.1`. One undo takes all three back.
 Loading the symbol in linked charts' own sources is #27. If the entry doesn't open, the picker
 stays open and shows why in a few words for 5 seconds, and the whole error goes to stderr.
