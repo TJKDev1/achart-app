@@ -209,17 +209,18 @@ missing or unreadable on startup, setup opens again, replacing the file when con
 
 `workspace::open` decides what the app runs:
 
-- **A saved workspace.** If `workspace.json` exists and opens, the graph is the saved one. A
-  node whose plugin isn't loaded is left out and reported. Every saved window opens again with
-  its key and its charts, each with the range the user panned and zoomed to, its panes, link
-  group and symbol (engine ADR 0066). A chart that showed every bar still does, as new bars
-  arrive. A chart saved without series, as every chart was before the app drew them, gets the
-  candles of §11, and a chart saved without a symbol gets its source's (`charts::name_charts`):
-  `SAMPLE` for the sample source, or the symbol of a chart drawing the same source. Naming it
-  there drops the saved undo steps that touched that chart. Each of the graph's charts no window shows, which an older file can hold
-  (engine ADR 0066), opens in the window of its graph window after that window's last chart,
-  or in a new window of its own, showing every bar, so no chart or source the user had is lost
-  or runs unseen.
+- **A saved workspace.** If `workspace.json` exists and opens, the graph is the saved one. A node
+  whose plugin isn't loaded is left out and reported. Every saved window opens again with its key,
+  its size and place on the screen (engine #334; one on a monitor that's gone moves to the primary
+  one), and its charts, each with the range the user panned and zoomed to, its panes, link group
+  and symbol (engine ADR 0066). A chart that showed every bar still does, as new bars arrive. A
+  chart saved without series, as every chart was before the app drew them, gets the candles of
+  §11, and a chart saved without a symbol gets its source's (`charts::name_charts`): `SAMPLE` for
+  the sample source, or the symbol of a chart drawing the same source. Naming it there drops the
+  saved undo steps that touched that chart. Each of the graph's charts no window shows, which an
+  older file can hold (engine ADR 0066), opens in the window of its graph window after that
+  window's last chart, or in a new window of its own, showing every bar, so no chart or source the
+  user had is lost or runs unseen.
 - **A new workspace.** With no `workspace.json`, the app adds a node of `src.sample` with the
   settings from `preferences.toml`, and opens one window with a chart of every bar, whose
   symbol is `SAMPLE`.

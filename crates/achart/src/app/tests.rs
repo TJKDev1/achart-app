@@ -6,8 +6,8 @@ use achart_chart::{Problem, SeriesProblem};
 use achart_core::{HostEdit, NodeId, SeriesId, Timestamp};
 use achart_desktop::{
     Appearance, CommandRef, Cursor, Host, Keymap, LogicalSize, ModeSetting, MultiWindowApp,
-    NewChart, Owner, Platform, Preferences, ShellChoice, ShellEffect, WORKSPACE_FILE, WindowKey,
-    Windows, chord_label,
+    NewChart, Owner, Platform, Preferences, ShellChoice, ShellEffect, WORKSPACE_FILE, WindowFrame,
+    WindowKey, Windows, chord_label,
 };
 use achart_draw::Command;
 use achart_draw::Point;
@@ -99,6 +99,38 @@ fn autosave_waits_for_its_interval_and_a_change() {
     assert!(!autosave(&mut host, minutes(12)), "changed, but not due");
     assert!(autosave(&mut host, minutes(15)), "due, and changed");
     assert_eq!(AUTOSAVE_EVERY, minutes(5).0, "five minutes apart");
+}
+
+#[test]
+fn a_moved_window_is_saved_but_isnt_an_undo_step() {
+    let folder = empty_folder("frame");
+    let (mut app, mut host) = app(&folder);
+    let key = app.windows.keys()[0];
+    assert_eq!(
+        app.frame(key),
+        WindowFrame::NONE,
+        "a new window lets the system pick"
+    );
+    let mut saver = Saver::unsaved(folder.clone());
+    saver.save(&mut host, &app.windows).unwrap();
+    let can_undo = host.graph().can_undo();
+    let moved = WindowFrame {
+        size: Some(achart_desktop::FrameSize {
+            width: 900,
+            height: 600,
+        }),
+        position: Some(achart_desktop::FramePosition { x: 40, y: 30 }),
+        ..WindowFrame::NONE
+    };
+    app.frame_changed(key, moved);
+    assert_eq!(app.frame(key), moved, "the window opens there next time");
+    assert_eq!(host.graph().can_undo(), can_undo, "no undo step");
+    let mut autosave = |host: &mut Host, now| saver.autosave(host, &app.windows, now).unwrap();
+    assert!(!autosave(&mut host, minutes(0)), "starts the clock");
+    assert!(
+        autosave(&mut host, minutes(5)),
+        "the move is a change to save"
+    );
 }
 
 #[test]
