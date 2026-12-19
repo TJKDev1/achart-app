@@ -733,6 +733,19 @@ fn edit_mode_to_light(fx: &mut Fixture) {
 }
 
 #[test]
+fn a_default_changed_after_an_app_setting_is_the_one_undo_takes_back() {
+    let mut fx = Fixture::new("settings-defaults-changed");
+    fx.app.open_settings_full(&mut fx.host, fx.window);
+    edit(&mut fx, history_field(), Setting::Int(250));
+    edit_mode_to_light(&mut fx);
+    edit(&mut fx, history_field(), Setting::Int(500));
+    assert!(toast_shows(&mut fx, "Updated Initial bars"));
+    press_times(&mut fx, &undo_key(), 1);
+    assert_eq!(saved_history(&fx), Some(250), "Undo took back the default");
+    assert_eq!(fx.app.theme.mode(), Mode::Light, "and left the mode");
+}
+
+#[test]
 fn a_default_set_to_the_value_it_holds_leaves_undo_to_the_app_setting() {
     let mut fx = Fixture::new("settings-defaults-unchanged");
     fx.app.open_settings_full(&mut fx.host, fx.window);
