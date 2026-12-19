@@ -14,13 +14,14 @@ use achart_draw::{Command, Point};
 use achart_host::palette::{PanePlace, PlanStep};
 use achart_host::topics::{SYMBOL, SymbolChange, TopicMessage as _};
 use achart_palette::{CATALOG_WAIT_TIMEOUT_NANOS, check_plan};
+use achart_view::{Chart, LinkGroup};
 
-use super::{MODULE_FILE, Origins, run_plan_command};
+use super::{MODULE_FILE, Origins, run_plan_command, take_back_preview};
 use crate::app::tests::{app, press, primary_key};
 use crate::app::{AChart, AUTOSAVE_EVERY, PALETTE_ADD, PLUGINS, commands};
 use crate::test_support::{
     PROVIDER_ID, SEARCH_ID, empty_folder, line_wasm, named_key_press, provider_wasm, search_wasm,
-    shell_wasm,
+    shell_wasm, undo,
 };
 use crate::{bundled, workspace};
 
@@ -215,7 +216,7 @@ fn an_add_previews_then_commits_as_one_undo_step() {
         draws_text(&mut app, &mut host, window, &label),
         "the Undo toast names the step"
     );
-    crate::test_support::undo(&mut host, &mut app.windows);
+    undo(&mut host, &mut app.windows);
     assert_eq!(nodes(&host), before, "one undo takes it back");
 }
 
@@ -310,36 +311,118 @@ fn text_in_another_window_takes_the_preview_back_unless_its_keyboard_moves() {
     taken_back(&app, &host, before);
 }
 
-#[test]
-fn a_linked_symbol_takes_the_preview_back() {
-    let folder = empty_folder("palette-symbol");
-    let (mut app, mut host, window) = app_with_add(&folder);
-    let before = previewing(&mut app, &mut host, window);
-    host.deliver();
-    app.delivered(&mut host).unwrap();
-    assert!(
-        app.palette.layer.is_previewing(),
-        "a delivery without a symbol keeps it"
-    );
-    let publish = |app: &mut AChart, host: &mut Host, source: &str, group| {
-        let change = SymbolChange {
-            source: source.into(),
-            group,
-            symbol: "ETH".into(),
-        };
-        host.bus()
-            .publish(SYMBOL, change.encode().unwrap())
-            .unwrap();
-        host.deliver();
-        app.delivered(host).unwrap();
+/// Opens another window of a chart in link group 1, with no series.
+fn open_linked(app: &mut AChart, host: &mut Host) -> WindowKey {
+    let new = NewChart {
+        view: ChartView::new(),
+        chart: Chart {
+            link: Some(LinkGroup(1)),
+            ..workspace::new_chart()
+        },
+        symbol: String::new(),
+        timeframe: String::new(),
     };
-    publish(&mut app, &mut host, "test.watchlist", None);
-    publish(&mut app, &mut host, "window:7", Some(1));
+    app.windows.open(host, new).unwrap().0
+}
+
+/// Publishes `symbol` on `symbol.1` from `source` for link group `group`, delivers it and
+/// returns whether the windows draw again.
+fn receive_symbol(
+    app: &mut AChart,
+    host: &mut Host,
+    (source, group): (&str, Option<u64>),
+    symbol: &str,
+) -> bool {
+    let change = SymbolChange {
+        source: source.into(),
+        group,
+        symbol: symbol.into(),
+    };
+    host.bus()
+        .publish(SYMBOL, change.encode().unwrap())
+        .unwrap();
+    host.deliver();
+    app.delivered(host).unwrap()
+}
+
+/// The symbol the chart of `window` shows.
+fn shown_symbol(app: &AChart, host: &Host, window: WindowKey) -> String {
+    let chart = app.windows.shown_charts(window)[0];
+    host.graph().chart(chart).unwrap().symbol.clone()
+}
+
+#[test]
+fn a_linked_symbol_takes_the_preview_back_before_it_applies() {
+    let folder = empty_folder("palette-symbol");
+    let (mut app, mut host) = app(&folder);
+    host.load_plugin(&provider_wasm(), &[]).unwrap();
+    host.load_series_plugin(&line_wasm()).unwrap();
+    app.rebuild_keymap(&mut host);
+    let linked = open_linked(&mut app, &mut host);
+    let before = previewing(&mut app, &mut host, linked);
+    assert!(
+        receive_symbol(&mut app, &mut host, ("test.watchlist", Some(1)), "ETH"),
+        "the windows draw again"
+    );
+    taken_back(&app, &host, before);
+    assert_eq!(shown_symbol(&app, &host, linked), "ETH");
+    undo(&mut host, &mut app.windows);
+    assert_eq!(
+        shown_symbol(&app, &host, linked),
+        "",
+        "one undo takes the symbol back"
+    );
+    assert_eq!(nodes(&host), before, "and brings no preview back");
+}
+
+#[test]
+fn a_symbol_receive_ignores_keeps_the_preview() {
+    let folder = empty_folder("palette-symbol-ignored");
+    let (mut app, mut host) = app(&folder);
+    host.load_plugin(&provider_wasm(), &[]).unwrap();
+    host.load_series_plugin(&line_wasm()).unwrap();
+    app.rebuild_keymap(&mut host);
+    let linked = open_linked(&mut app, &mut host);
+    previewing(&mut app, &mut host, linked);
+    host.deliver();
+    assert!(!app.delivered(&mut host).unwrap(), "nothing arrived");
+    receive_symbol(&mut app, &mut host, ("test.watchlist", None), "ETH");
+    receive_symbol(&mut app, &mut host, ("window:7", Some(1)), "ETH");
+    receive_symbol(&mut app, &mut host, ("test.watchlist", Some(2)), "ETH");
     assert!(
         app.palette.layer.is_previewing(),
-        "no linked chart takes a symbol with no group, and a window set its own"
+        "no chart takes a symbol with no group, a window's own or another group's"
     );
-    publish(&mut app, &mut host, "test.watchlist", Some(1));
+    assert_eq!(shown_symbol(&app, &host, linked), "");
+}
+
+#[test]
+fn a_linked_symbol_with_no_preview_draws_the_windows_again() {
+    let folder = empty_folder("palette-symbol-plain");
+    let (mut app, mut host) = app(&folder);
+    let linked = open_linked(&mut app, &mut host);
+    assert!(receive_symbol(
+        &mut app,
+        &mut host,
+        ("test.watchlist", Some(1)),
+        "ETH"
+    ));
+    assert_eq!(shown_symbol(&app, &host, linked), "ETH");
+}
+
+#[test]
+fn taking_the_preview_back_says_whether_there_was_one() {
+    let folder = empty_folder("palette-take-back");
+    let (mut app, mut host, window) = app_with_add(&folder);
+    let AChart {
+        palette, windows, ..
+    } = &mut app;
+    assert!(!take_back_preview(&mut palette.layer, windows, &mut host));
+    let before = previewing(&mut app, &mut host, window);
+    let AChart {
+        palette, windows, ..
+    } = &mut app;
+    assert!(take_back_preview(&mut palette.layer, windows, &mut host));
     taken_back(&app, &host, before);
 }
 
@@ -421,7 +504,7 @@ fn a_plan_runs_as_one_undo_step() {
     assert_eq!(nodes(&host), before + 1);
     assert_eq!(host.graph().undo_label(), Some("Add one"));
     assert!(draws_text(&mut app, &mut host, window, "Add one"));
-    crate::test_support::undo(&mut host, &mut app.windows);
+    undo(&mut host, &mut app.windows);
     assert_eq!(nodes(&host), before);
 }
 
