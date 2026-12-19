@@ -11,8 +11,8 @@ use achart_draw::text::{Measure, Metrics, Run};
 use achart_draw::theme::{ColorToken, FontToken, LengthToken, Lengths, Theme, WeightToken};
 use achart_draw::{Color, Command, Dash, Length, Paint, Point, Rect, Stroke};
 use achart_ui::{
-    Area, Axis, Button, ButtonKind, FieldLook, Gap, Grid, Handler, Key, Scroll, Stack, Swatch,
-    TextField, TextStyle, Ui, Widget,
+    Area, Axis, Button, ButtonIcon, ButtonKind, FieldLook, Gap, Grid, Handler, Key, Scroll, Stack,
+    Swatch, TextField, TextStyle, Ui, Widget,
 };
 
 use super::{format_hex_color, parse_hex_color};
@@ -306,6 +306,7 @@ impl TrustMarkSetup {
                     ButtonKind::Quiet
                 };
                 Widget::Button(Button {
+                    icon: ButtonIcon::None,
                     key: SYMBOL_KEYS.child(index as u64),
                     label: preset.into(),
                     kind,
@@ -379,6 +380,7 @@ fn footer(enabled: bool) -> Widget<'static, Message> {
         children: vec![
             Widget::Fill,
             Widget::Button(Button {
+                icon: ButtonIcon::None,
                 key: CONFIRM_KEY,
                 label: "Save trust mark".into(),
                 kind: ButtonKind::Primary,

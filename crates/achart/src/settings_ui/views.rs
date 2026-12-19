@@ -6,8 +6,8 @@ use achart_draw::Paint;
 use achart_draw::theme::ColorToken;
 use achart_host::settings_schema::{FieldKind, LineStyle};
 use achart_ui::{
-    Axis, Button, ButtonKind, CheckLook, Checkbox, Choices, FieldLook, Gap, Handler, Key,
-    NumberField, Scroll, Stack, Swatch, TextField, TextStyle, Widget,
+    Axis, Button, ButtonIcon, ButtonKind, CheckLook, Checkbox, Choices, FieldLook, Gap, Handler,
+    Key, NumberField, Scroll, Stack, Swatch, TextField, TextStyle, Widget,
 };
 
 use super::catalog::{ChangedGroups, ChangedRow, ChartSubject, WhyEntry};
@@ -628,6 +628,7 @@ fn button(
     message: ChromeMessage,
 ) -> Widget<'static, ChromeMessage> {
     Widget::Button(Button {
+        icon: ButtonIcon::None,
         key,
         label: label.into().into(),
         kind,

@@ -77,6 +77,7 @@ fn flatten(widget: &Widget<'_, Message>, out: &mut Vec<String>) {
         )),
         Widget::Fill => out.push("Fill".to_owned()),
         Widget::Text(_)
+        | Widget::Icon(_)
         | Widget::Checkbox(_)
         | Widget::TextField(_)
         | Widget::NumberField(_)
@@ -352,6 +353,7 @@ fn top_bar_shows_app_buttons_only_for_the_apps_commands() {
             installed_command(None, ADD_COMMAND, None),
             installed_command(None, SETTINGS_COMMAND, None),
         ],
+        ..Installed::default()
     };
     let mut chart = single_chart_view(None);
     chart.charts[0].timeframe = "5m".into();
@@ -387,6 +389,7 @@ fn top_bar_shows_app_buttons_only_for_the_apps_commands() {
             installed_command(Some("tool.line"), ADD_COMMAND, None),
             installed_command(Some("tool.line"), SETTINGS_COMMAND, None),
         ],
+        ..Installed::default()
     };
     let without = flat(&top_bar_tree(
         &chart,
@@ -407,6 +410,7 @@ fn top_bar_controls_set_timeframes_and_run_app_commands() {
             installed_command(None, ADD_COMMAND, None),
             installed_command(None, SETTINGS_COMMAND, None),
         ],
+        ..Installed::default()
     };
     let chart = single_chart_view(None);
     let top = top_bar_tree(
@@ -469,6 +473,7 @@ fn with_tools() -> Installed {
                 ..installed_command(Some("tool.fib"), "fib", None)
             },
         ],
+        ..Installed::default()
     }
 }
 
@@ -566,6 +571,7 @@ fn search_runs_the_app_palette_or_opens_the_host_palette() {
                 // A plugin's command of the same id is not the app's.
                 installed_command(Some("panel.watchlist"), PALETTE_COMMAND, None),
             ],
+            ..Installed::default()
         })
         .unwrap();
     shell.apply_message(WindowId(0), Message::Search);
@@ -577,6 +583,7 @@ fn search_runs_the_app_palette_or_opens_the_host_palette() {
         .installed(Installed {
             panels: Vec::new(),
             commands: vec![installed_command(None, PALETTE_COMMAND, None)],
+            ..Installed::default()
         })
         .unwrap();
     shell.apply_message(WindowId(0), Message::Search);
@@ -716,6 +723,7 @@ fn crowded() -> (WindowView, Installed) {
             installed_command(None, ADD_COMMAND, None),
             installed_command(None, SETTINGS_COMMAND, None),
         ],
+        ..Installed::default()
     };
     (view, installed)
 }

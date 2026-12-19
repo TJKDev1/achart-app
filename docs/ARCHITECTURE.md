@@ -435,7 +435,10 @@ then the chart tabs, then the timeframe menu. The shell measures each step with 
 lengths and the host's text measurer. The left rail lists the commands of `tool.*` plugins and
 hides while there are none, and the right dock hides while no panel is open. Over a single chart
 the shell draws a top-left price readout and moves the chart's legend below it through the Charts
-item; split views have no readout, since `WindowView` gives no per-pane rectangles.
+item; split views have no readout, since `WindowView` gives no per-pane rectangles. The readout
+shows the View's value alone, not its change. The bars are sized from `size.control`, the height
+`achart-ui` draws its controls at. Restore on a chart whose plugin is gone opens the plugin
+manager, since the app has no restore flow yet.
 Secondary-clicking a chart opens a context menu that marks a toggle command that is on with a
 leading ✓, where the palette shows a dot (engine ADR 0078). Input routes through the command
 palette first while it's open (§17), then
@@ -865,7 +868,9 @@ opens, with the ones `app/palette/rows.rs` adds:
   settings screen on the app or the node.
 - **Workspaces** are the named ones (§15), then each recent folder that is there and isn't one
   of them, named by its folder, leaving out the one open now and any another run has open, as
-  `previous-workspace` does. Picking one switches to it (`AChart::open_folder`).
+  `previous-workspace` does. Picking one switches to it (`AChart::open_folder`). The app
+  doesn't count a workspace's charts yet, so each row ends in "0 charts"; the engine shows the
+  folder only when two workspaces share a name.
 
 **Running a row.** A command row runs through `run_palette_command`: the app's own commands as a
 key would run them, a plugin's on the bus and the shell's in the shell. An Add row goes through

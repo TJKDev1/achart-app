@@ -10,14 +10,15 @@ use achart_sdk::draw::input::{
 use achart_sdk::draw::text::{Measure, Metrics as TextMetrics, Run};
 use achart_sdk::draw::theme::Lengths;
 use achart_sdk::draw::{Command, Length, Point, Rect, Weight};
+use achart_sdk::host::command::Availability;
 use achart_sdk::host::{ErrorKind, HostError};
 use achart_sdk::palette::Scope;
 use achart_sdk::panel::{Cursor, Event, Handled};
 use achart_sdk::shell::{
     Installed, InstalledCommand, Item, KeyboardTarget, PanelPlugin, ShellCall, ShellCallAnswer,
-    ShellCommand, ShellInput, WindowChart, WindowPanel, WindowView,
+    ShellCommand, ShellInput, WindowChart, WindowPanel, WindowView, ZoneLabel,
 };
-use achart_sdk::view::{Direction, LinkGroup, Place};
+use achart_sdk::view::{Direction, LinkGroup, Place, Readout};
 
 use crate::chrome::{Message, Tab};
 use crate::layout::{Geometry, Metrics, READOUT_SIZE_TOKEN, READOUT_WEIGHT, Wanted};
@@ -151,8 +152,12 @@ impl Recorded {
                 scope,
                 anchored: anchor.is_some(),
             },
-            // Workstation never emits `OpenSettings` or `Install` yet.
-            ShellCall::OpenSettings { .. } | ShellCall::Install => return None,
+            // Workstation never emits `OpenSettings`, `Install` or `SetChartType` yet.
+            ShellCall::OpenSettings { .. }
+            | ShellCall::Install
+            | ShellCall::SetChartType { .. } => {
+                return None;
+            }
         })
     }
 }
@@ -180,7 +185,11 @@ fn sample_chart(id: u64, symbol: &str, timeframe: &str, readout: Option<&str>) -
         symbol: symbol.to_owned(),
         timeframe: timeframe.to_owned(),
         link: None,
-        readout: readout.map(str::to_owned),
+        readout: readout.map(|value| Readout {
+            value: value.to_owned(),
+            change: None,
+        }),
+        source: None,
     }
 }
 
@@ -191,6 +200,7 @@ fn sample_view(
     keyboard: KeyboardTarget,
 ) -> WindowView {
     WindowView {
+        zone: ZoneLabel::utc(),
         window: WindowId(window),
         width: 1200.0,
         height: 800.0,
@@ -628,6 +638,8 @@ fn open_source_runs_app_open_or_falls_back_to_symbol_palette() {
         .installed(Installed {
             panels: Vec::new(),
             commands: vec![InstalledCommand {
+                chord_labels: Vec::new(),
+                availability: Availability::Enabled,
                 plugin: None,
                 id: "open".into(),
                 title: "Open".into(),
@@ -635,6 +647,7 @@ fn open_source_runs_app_open_or_falls_back_to_symbol_palette() {
                 menus: Vec::new(),
                 on: None,
             }],
+            ..Installed::default()
         })
         .unwrap();
     shell.apply_message(WindowId(0), Message::OpenSource);
@@ -804,6 +817,8 @@ fn setup_context_shell(lengths: &Lengths) -> (Workstation<Recorder>, WindowView,
                 name: "Watchlist".into(),
             }],
             commands: vec![InstalledCommand {
+                chord_labels: Vec::new(),
+                availability: Availability::Enabled,
                 plugin: Some("tool.alert".into()),
                 id: "add-alert".into(),
                 title: "Add alert".into(),
@@ -811,6 +826,7 @@ fn setup_context_shell(lengths: &Lengths) -> (Workstation<Recorder>, WindowView,
                 menus: vec![MenuContext::Chart],
                 on: None,
             }],
+            ..Installed::default()
         })
         .unwrap();
     let view = sample_view(
@@ -959,6 +975,8 @@ fn shell_with_tool() -> Workstation<Recorder> {
         .installed(Installed {
             panels: Vec::new(),
             commands: vec![InstalledCommand {
+                chord_labels: Vec::new(),
+                availability: Availability::Enabled,
                 plugin: Some("tool.trendline".into()),
                 id: "draw".into(),
                 title: "Trend line".into(),
@@ -966,6 +984,7 @@ fn shell_with_tool() -> Workstation<Recorder> {
                 menus: Vec::new(),
                 on: None,
             }],
+            ..Installed::default()
         })
         .unwrap();
     shell

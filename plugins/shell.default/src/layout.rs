@@ -95,7 +95,8 @@ impl Metrics {
         let line_sm = line_height(text_sm, Weight::Token(WeightToken::Text), measure);
         let line_lg = line_height(text_lg, Weight::Token(WeightToken::Strong), measure);
         let line_readout = line_height(readout_size, Weight::Number(READOUT_WEIGHT), measure);
-        let control_h = line_md + 2.0 * space_sm;
+        // `achart-ui` draws a button, segmented control or menu `size.control` tall.
+        let control_h = lengths.length(LengthToken::ControlHeight).max(1.0);
         let bar_h = control_h + 2.0 * space_md + border;
         let rail_w = rail_labels
             .iter()
