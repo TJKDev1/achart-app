@@ -79,7 +79,7 @@ pub(crate) struct AChart {
     pub(crate) picker: Option<Picker>,
     /// The settings screen, while it's open (`docs/SETTINGS.md`, #16).
     pub(crate) settings: Option<SettingsUi>,
-    /// Most recent preference edit outside the workspace graph, for Undo/Redo.
+    /// The most recent app setting edit, which Undo walks outside the workspace graph.
     pub(crate) pref_undo: Option<PrefUndo>,
     /// The plugins whose grants the user changed since the app started, which apply from the
     /// next start (engine #364).
@@ -564,9 +564,9 @@ impl AChart {
         true
     }
 
-    /// Tells the host whether each of the app's [`TOGGLES`] is on: `pin` while the picker is
-    /// open, by whether the tab the user is on is pinned, and unknown while it's closed. The
-    /// host sends the shell its commands again only when a state changes.
+    /// Tells the host whether each of the app's [`TOGGLES`] is on. `pin` follows whether the
+    /// picker's current tab is pinned, and has no state while the picker is closed. The host
+    /// resends the commands only when a state changes.
     pub(crate) fn sync_toggles(&self, host: &mut Host) {
         let pinned = self.picker.as_ref().and_then(Picker::source_pinned);
         if host.command_state(None, PIN) != pinned {

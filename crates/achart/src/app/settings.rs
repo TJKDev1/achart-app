@@ -260,18 +260,14 @@ impl AChart {
             Change::Set(value) => Some(value.clone()),
             Change::Reset => None,
         };
+        let before = host.graph().revision();
         if let Err(error) =
             host.set_your_defaults(&mut self.preferences, plugin, &[(edit.field, value)])
         {
             report(&format!("couldn't save `{plugin}` defaults: {error}"));
             return;
         }
-        self.pref_undo = None;
-        self.toasts.edited(
-            window,
-            toast_label(&edit.change, &label),
-            host.graph().revision(),
-        );
+        self.edited_graph(host, window, before, toast_label(&edit.change, &label));
     }
 
     fn apply_layer_edit(
@@ -288,16 +284,31 @@ impl AChart {
             Change::Set(value) => Some(value.clone()),
             Change::Reset => None,
         };
+        let before = host.graph().revision();
         if let Err(error) = host.set_layer_value(target, edit.field, next) {
             report(&format!("couldn't update `{}`: {error}", edit.field));
             return;
         }
-        self.pref_undo = None;
-        self.toasts.edited(
+        self.edited_graph(
+            host,
             window,
+            before,
             toast_label(&edit.change, &field_label),
-            host.graph().revision(),
         );
+    }
+
+    /// Shows the Undo toast `label` for a live edit that the graph's history took as a step,
+    /// which it did only if its revision moved on from `before`. An edit to the value already
+    /// set makes no step, so it shows nothing and an app setting edit stays the one to undo.
+    fn edited_graph(&mut self, host: &Host, window: WindowKey, before: u64, label: String) {
+        let revision = host.graph().revision();
+        if revision == before {
+            return;
+        }
+        // This edit is a step of the graph's history now, so an older app setting edit can't
+        // be undone past it.
+        self.pref_undo = None;
+        self.toasts.edited(window, label, revision);
     }
 
     /// Removes every chart, object and applicable symbol/timeframe layer on `chart` in a single

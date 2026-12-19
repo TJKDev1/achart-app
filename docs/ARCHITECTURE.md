@@ -387,11 +387,12 @@ toolbar rail, a collapsible right panel dock that hides when no panels are open,
 readout over single charts (omitted in multi-chart split views where `WindowView` exposes no
 per-pane rectangles), which moves the chart's legend below it through the Charts item, and a chart
 context menu, which marks a toggle command that is on with a leading ✓, as the palette does
-(engine ADR 0078). Input routes through `Windows::input` first (so reserved chords, shell menus, panels
-and charts take keys before app keybindings), and a keymap command runs only when `Routed::used` is
-false. When the shell opens a new window or splits a chart, `AChart::apply_shell_effect` attaches
-candles from the parent chart's source or the sample source. `Saver` snapshots the shell's binary
-layout state with `Host::save_shell_state` alongside the graph and windows.
+(engine ADR 0078). Input routes through `Windows::input` first (so reserved chords, shell menus,
+panels and charts take keys before app keybindings), and a keymap command runs only when
+`Routed::used` is false. When the shell opens a new window or splits a chart,
+`AChart::apply_shell_effect` attaches candles from the parent chart's source or the sample source.
+`Saver` snapshots the shell's binary layout state with `Host::save_shell_state` alongside the graph
+and windows.
 
 **Budget.** The host times each Draw with `monotonic_clock`, outside the journal, against the
 engine's budget of 2 ms (`DRAW_BUDGET_NANOS`). A series over it in 60 frames running is reported
@@ -433,10 +434,10 @@ manifests carry a name for people (engine #444).
 tab after the pinned ones, or unpin it, and the tabs take their new order at once (#37). `pin` is
 an app command like `open`, so the user can rebind it. It acts only while the picker is open: the
 app looks it up in the keymap before the picker takes its window's keys. It is a toggle (engine
-ADR 0078): while the picker is open, `AChart::sync_toggles` sets it on with
-`Host::set_app_command_state` when the tab the user is on is pinned, and to unknown once the picker
-closes, so menus and the palette mark it. The pins are the app
-setting `picker.pinned` in `[app]` of `preferences.toml`: plugin ids in pin order, between spaces.
+ADR 0078): while the picker is open, `AChart::sync_toggles` sets it on or off with
+`Host::set_app_command_state` by whether the tab the user is on is pinned, and clears it when the
+picker closes, so menus and the palette can mark it. The pins are the app setting `picker.pinned`
+in `[app]` of `preferences.toml`: plugin ids in pin order, between spaces.
 It lives in a schema of its own, `picker::PICKER_STATE`, which the app doesn't pass to the settings
 pages, since users never see ids (SETTINGS.md §1). The picker writes it alone with
 `Preferences::set_app_value`, and takes it out with `reset_app_value` once nothing is pinned, so a
@@ -535,11 +536,11 @@ graph's (engine ADR 0045), and it is saved with the workspace, so an undo after 
 back the last step before it.
 
 Each walk goes through `Host::undo_with_preferences` or `Host::redo_with_preferences`, which
-also walk the changes a step made to your defaults in `preferences.toml` (engine #615), then hands the step's app edits to
-`Windows::walked`, which lays the windows out again, before the app would apply its own. The app
-records no app edits of its own yet, so any `walked` hands back come from a later version and are
-skipped. A window the walk closed takes its notice and its toast with it, and the picker closes
-if its window or its chart went. With nothing to walk, nothing happens.
+also walk the changes a step made to your defaults in `preferences.toml` (engine #615), then hands
+the step's app edits to `Windows::walked`, which lays the windows out again, before the app would
+apply its own. The app records no app edits of its own yet, so any `walked` hands back come from a
+later version and are skipped. A window the walk closed takes its notice and its toast with it,
+and the picker closes if its window or its chart went. With nothing to walk, nothing happens.
 
 A step that would close the last window, which only a workspace saved before the start's repair
 can hold, is walked back at once, so an undo never leaves the app without a window. The app
@@ -576,13 +577,16 @@ Settings, Search or Changed. Changed enumerates every set layer across a chart's
 overridden values, so no non-default setting is hidden.
 
 Each edit applies live without an Apply button: theme, overlay and mode edits rebuild the theme
-stack immediately, shell edits swap the active shell, plugin defaults go through `Host::set_your_defaults`, which
-saves them to `preferences.toml` and the workspace's copy as one step of the history,
-layered chart edits update the graph in one undo group, and Reset chart clears chart layers,
-object layers and applicable symbol or timeframe rules in one labeled undo group. Live edits show
-an Undo toast inside the settings window, drawn on top of the dialog. App setting edits, which no
-plugin owns, keep a single-step `PrefUndo` so Undo and Redo also reach `preferences.toml` until a
-newer graph edit advances the revision. Trust screens always sit above Settings and take input first.
+stack immediately, shell edits swap the active shell, plugin defaults go through
+`Host::set_your_defaults`, which saves them to `preferences.toml` and the workspace's copy as one
+step of the history, layered chart edits update the graph in one undo group, and Reset chart
+clears chart layers, object layers and applicable symbol or timeframe rules in one labeled undo
+group. Live edits show an Undo toast inside the settings window, drawn on top of the dialog. App
+setting edits, which no plugin owns, keep a single-step `PrefUndo` so Undo and Redo also reach
+`preferences.toml` until a newer graph edit advances the revision. An edit of a default or a chart
+value to the value it already holds makes no step, since the graph's revision doesn't move, so it
+shows no toast and leaves Undo with the app setting edit before it. Trust screens always sit
+above Settings and take input first.
 
 Some SETTINGS.md items wait on later PRs and engine issues: opening Settings as Full screen or in
 its own window, presets and share-file import/export, and pixel-level Inspect. App settings still

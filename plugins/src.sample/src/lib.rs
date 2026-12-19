@@ -91,7 +91,7 @@ const SETTINGS: SettingsSchema = SettingsSchema::new(&[
                 .with_aliases(&["timeframe"]),
             Field::int("history", "Initial bars", 500, 1..=10_000, 50)
                 .with_unit("bars")
-                .with_keywords(&["bars", "history"]),
+                .with_keywords(&["history", "lookback"]),
             Field::bool("live", "Live bars", true)
                 .primary()
                 .with_help("Add a new bar each interval"),
