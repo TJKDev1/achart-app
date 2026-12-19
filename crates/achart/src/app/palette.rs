@@ -589,8 +589,10 @@ impl AChart {
             | PaletteEffect::DisableSearchAsYouType { .. }
             | PaletteEffect::UpdatePreview { .. }
             | PaletteEffect::AbandonPreview
-            // The app passes no symbol tabs, so every search reaches the same catalogs.
+            // The app passes no symbol tabs, so every search reaches the same catalogs and no
+            // tab has a pin to toggle.
             | PaletteEffect::SymbolSearchChanged(_)
+            | PaletteEffect::TogglePin { .. }
             | PaletteEffect::RunPlan { .. }
             | PaletteEffect::SubmitAsk { .. } => {}
         }
