@@ -220,17 +220,26 @@ pub(crate) fn draw_strip(
     commands
 }
 
+/// The corner readout over a chart: its drawing, and where the chart's legend starts so the
+/// readout doesn't cover it.
+pub(crate) struct Readout {
+    /// The drawing of the symbol, timeframe and price.
+    pub(crate) item: Item,
+    /// Below the readout and in line with it, from the top-left of the charts' area.
+    pub(crate) legend: Point,
+}
+
 /// Draws the large top-left symbol and price readout over a single shown chart (DESIGN-SYSTEM §2).
 ///
-/// The returned item carries no pointer regions so drags, hovers and clicks pass straight through
-/// to the chart underneath. Uses `plugin/shell.default/readout-size` (32 px default) and weight
+/// The drawing carries no pointer regions so drags, hovers and clicks pass straight through
+/// to the chart underneath. The chart's legend goes below the readout (#69). Uses `plugin/shell.default/readout-size` (32 px default) and weight
 /// 300; `Font::Token(FontToken::Ui)` is used until `achart-draw` exposes plugin font tokens.
 pub(crate) fn readout_item(
     chart: &WindowChart,
     area: Rect,
     metrics: &Metrics,
     measure: &dyn Measure,
-) -> Option<Item> {
+) -> Option<Readout> {
     let has_symbol = !chart.symbol.is_empty();
     let price = chart.readout.as_deref().filter(|text| !text.is_empty());
     if !has_symbol && price.is_none() {
@@ -263,9 +272,12 @@ pub(crate) fn readout_item(
                 Weight::Token(WeightToken::Text),
             ));
         }
-        y += metrics.line_sm + metrics.space_sm;
+        y += metrics.line_sm;
     }
     if let Some(price) = price {
+        if has_symbol {
+            y += metrics.space_sm;
+        }
         let baseline = y + metrics.line_readout * BASELINE_RATIO;
         commands.push(text_command(
             price,
@@ -274,15 +286,19 @@ pub(crate) fn readout_item(
             ColorToken::Text,
             Weight::Number(READOUT_WEIGHT),
         ));
+        y += metrics.line_readout;
     }
-    Some(Item::Drawing {
-        step: READOUT_STEP,
-        commands: vec![Command::Clip {
-            offset: Point::new(0.0, 0.0),
-            rect: area,
-            commands,
-        }],
-        regions: Vec::new(),
+    Some(Readout {
+        item: Item::Drawing {
+            step: READOUT_STEP,
+            commands: vec![Command::Clip {
+                offset: Point::new(0.0, 0.0),
+                rect: area,
+                commands,
+            }],
+            regions: Vec::new(),
+        },
+        legend: Point::new(left - area.x, y + metrics.space_sm - area.y),
     })
 }
 
