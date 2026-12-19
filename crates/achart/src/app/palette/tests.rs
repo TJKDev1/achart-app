@@ -40,7 +40,7 @@ fn app_with_add(folder: &Path) -> (AChart, Host, WindowKey) {
 }
 
 /// Opens another window of a chart with no series.
-fn open_other(app: &mut AChart, host: &mut Host) -> WindowKey {
+pub(super) fn open_other(app: &mut AChart, host: &mut Host) -> WindowKey {
     let new = NewChart {
         view: ChartView::new(),
         chart: workspace::new_chart(),
@@ -767,6 +767,40 @@ fn a_providers_answer_reaches_the_rows_at_a_step() {
     }
     assert!(found(&app), "the provider's row");
     assert!(app.palette.take_redraw(), "and the window draws it");
+}
+
+#[test]
+fn a_providers_answer_alone_draws_the_window_again() {
+    let folder = empty_folder("palette-provider-redraw");
+    let (mut app, mut host, window) = app_with_add(&folder);
+    host.load_plugin(&search_wasm(), &[]).unwrap();
+    let mut now = Timestamp(1_000_000_000);
+    app.before_step(&mut host, now).unwrap();
+    press(&mut app, &mut host, window, &primary_key("k", false));
+    app.text(&mut host, window, TextEvent::Commit("find".into()))
+        .unwrap();
+    let found = |app: &AChart| {
+        app.palette
+            .layer
+            .palette()
+            .rows()
+            .iter()
+            .any(|row| row.title == "Found")
+    };
+    // The first step takes in the new query; what draws after it is the answer alone, with
+    // no Enter waiting and no catalog listing anything.
+    now = Timestamp(now.0 + 100_000_000);
+    app.before_step(&mut host, now).unwrap();
+    assert!(!found(&app), "not yet");
+    let _query = app.palette.take_redraw();
+    while !found(&app) {
+        assert!(!app.palette.take_redraw(), "nothing new before the answer");
+        assert!(now.0 < 3_000_000_000, "the provider answers");
+        now = Timestamp(now.0 + 100_000_000);
+        app.before_step(&mut host, now).unwrap();
+    }
+    assert!(!app.palette.layer.palette().is_waiting_for_catalogs());
+    assert!(app.palette.take_redraw(), "the answer draws");
 }
 
 #[test]
