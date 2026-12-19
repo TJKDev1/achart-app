@@ -16,14 +16,15 @@
 //! The engine reads no clock, so the app keeps the time: a page not answered in [`TIMEOUT`]
 //! shows as Unavailable, and its answer is dropped if it comes later.
 //!
-//! When a catalog answers Denied, because the host refused a call it needs, the status line
-//! shows Not allowed with the source's message and a Review control, which opens the
+//! When a catalog answers Denied after the host refused one of its calls for want of a
+//! permission ([`Host::catalog_refused_permissions`]), the status line names what it needs,
+//! such as Needs network, beside the source's message, with a Review control, which opens the
 //! permission prompt for the plugin as the plugin manager's Review does (engine ADR 0067,
-//! ADR 0059). Enter opens it too when nothing is listed. A bundled plugin's grants come from
-//! the bundled table, so it gets no Review. Once the user changed a plugin's grants, its line
-//! says Restart to apply in place of Review until the app starts again: a loaded plugin keeps
-//! the grants it started with (engine #364). The app can't yet tell a host's refusal from a
-//! catalog that only says Denied (engine #481).
+//! ADR 0059). Enter opens it too when nothing is listed. A Denied with no such refusal is only
+//! the source's word, so the line shows Not allowed and its message, with no Review. A bundled
+//! plugin's grants come from the bundled table, so it gets no Review either. Once a review
+//! changes the grants, the app applies them at once and the host starts the catalog again
+//! ([`Picker::regranted`]), which the picker asks for the query's first page again.
 //!
 //! The model here talks to the host and acts on input; [`draw`] lays it out from a [`View`].
 //! The model draws nothing, so the layout can move to an `achart-ui` panel (engine #300, #303)
@@ -32,13 +33,16 @@
 use std::cmp::Ordering;
 
 use achart_core::{ChartId, Timestamp};
-use achart_desktop::{Host, Preferences, PreferencesError, WindowKey, YourDefaults};
+use achart_desktop::{
+    CatalogRestart, Host, Preferences, PreferencesError, WindowKey, YourDefaults,
+};
 use achart_draw::input::{
     Button, Input, Key, KeyEvent, KeyState, NamedKey, PointerAction, WheelDelta,
 };
 use achart_host::catalog::{
     CatalogAnswer, CatalogRequest, Entry, MAX_QUERY_BYTES, Page, Problem, SERVICE,
 };
+use achart_host::manifest::Permission;
 use achart_host::settings_schema::{StaticField, StaticGroup, StaticSettingsSchema, ToSchema};
 use achart_host::{Reply, VersionRange, check_entry};
 
@@ -95,9 +99,6 @@ pub(crate) struct Picker {
     /// The plugins the user pinned, in pin order, as the app setting [`PINNED`] holds them.
     /// A plugin that isn't loaded keeps its pin.
     pinned: Vec<String>,
-    /// The plugins whose grants the user changed since the app started. Their catalogs run
-    /// with the old grants until the next start.
-    regranted: Vec<String>,
     /// Whether the user typed since the last step. The query goes out at the first step after
     /// the user stops typing.
     typing: bool,
@@ -136,9 +137,9 @@ pub(crate) struct Tab {
 #[derive(Clone, Debug)]
 struct Failure {
     shown: Shown,
-    /// The problem the catalog answered with, or `None` if it didn't answer, such as when it
-    /// didn't start or the page timed out.
-    answer: Option<Problem>,
+    /// Whether the catalog answered Denied after the host refused one of its calls for want of
+    /// a permission, so a review of the plugin's grants may help.
+    refused: bool,
 }
 
 /// An entry the picker lists.
@@ -204,17 +205,9 @@ pub(crate) struct View<'a> {
     pub(crate) top: usize,
     /// What the line under the rows says, if anything.
     pub(crate) status: Option<Shown>,
-    /// What the status line shows at its right end, if anything.
-    pub(crate) aside: Option<Aside>,
-}
-
-/// What the status line of a source that answered Denied shows at its right end.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Aside {
-    /// The Review control, which opens the review of the source's grants.
-    Review,
-    /// Restart to apply: the user changed the source's grants, which apply from the next start.
-    Restart,
+    /// Whether the status line ends with the Review control, which opens the review of the
+    /// source's grants.
+    pub(crate) review: bool,
 }
 
 /// The plugins that provide `source.catalog` in a version the picker reads, in the order of
@@ -315,7 +308,6 @@ impl Picker {
             source: 0,
             query: String::new(),
             pinned: read_pins(preferences),
-            regranted: Vec::new(),
             typing: false,
             notice: None,
             changed: true,
@@ -399,7 +391,7 @@ impl Picker {
                     "couldn't start the catalog of {}: {error}",
                     tab.plugin
                 ));
-                tab.problem = Some(Failure::new("Didn't start", None));
+                tab.problem = Some(Failure::new("Didn't start"));
             }
         }
     }
@@ -496,6 +488,9 @@ impl Picker {
 
     /// Takes the answer to the tab `index`'s request out, or gives up on it if it waited
     /// [`TIMEOUT`] at `now`.
+    ///
+    /// A Denied shows the first permission the host refused the catalog, such as Needs
+    /// storage, or Not allowed when the host refused nothing.
     fn receive(&mut self, host: &Host, index: usize, now: Timestamp) {
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
@@ -507,7 +502,7 @@ impl Picker {
             if now.0.saturating_sub(asking.sent.0) >= TIMEOUT {
                 // Dropping the reply drops an answer that comes later.
                 tab.asking = None;
-                tab.problem = Some(Failure::new("Unavailable", None));
+                tab.problem = Some(Failure::new("Unavailable"));
                 self.changed = true;
             }
             return;
@@ -524,17 +519,22 @@ impl Picker {
                 Err(error) => tab.failed(&error.to_string()),
             },
             Ok(CatalogAnswer::Problem { problem, message }) => {
-                let label = match problem {
-                    Problem::Denied => "Not allowed",
-                    Problem::Unavailable => "Unavailable",
-                    Problem::Failed => "Failed",
+                let refused = match problem {
+                    Problem::Denied => host.catalog_refused_permissions(&tab.plugin),
+                    Problem::Unavailable | Problem::Failed => Vec::new(),
+                };
+                let label = match (problem, refused.first()) {
+                    (Problem::Denied, Some(permission)) => needs(permission),
+                    (Problem::Denied, None) => "Not allowed",
+                    (Problem::Unavailable, _) => "Unavailable",
+                    (Problem::Failed, _) => "Failed",
                 };
                 tab.problem = Some(Failure {
                     shown: Shown {
                         label,
                         detail: plain(&message),
                     },
-                    answer: Some(problem),
+                    refused: !refused.is_empty(),
                 });
             }
             Err(error) => tab.failed(&error),
@@ -553,10 +553,30 @@ impl Picker {
         self.changed = true;
     }
 
-    /// Notes that the user changed `plugin`'s grants, so its line says Restart to apply in
-    /// place of Review. A plugin noted twice is listed twice, which changes nothing.
-    pub(crate) fn mark_regranted(&mut self, plugin: &str) {
-        self.regranted.push(plugin.to_owned());
+    /// Takes in what [`Host::set_approval`] did with `plugin`'s catalog after a review changed
+    /// its grants. A catalog that started again is asked for the query's first page; the
+    /// requests the old one held are dropped, and fail later without reaching the picker. One
+    /// that didn't start again shows Didn't start.
+    pub(crate) fn regranted(&mut self, plugin: &str, catalog: &CatalogRestart) {
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.plugin == plugin) else {
+            return;
+        };
+        // Either way the list is for the query on screen, as when `start` opens a catalog.
+        match catalog {
+            CatalogRestart::Restarted => {
+                tab.clear(self.query.clone());
+                tab.wanted = Some(Wanted::First);
+            }
+            CatalogRestart::Failed(error) => {
+                report(&format!(
+                    "couldn't start the catalog of {plugin} again: {}",
+                    error.message
+                ));
+                tab.clear(self.query.clone());
+                tab.problem = Some(Failure::new("Didn't start"));
+            }
+            CatalogRestart::NotOpen => return,
+        }
         self.changed = true;
     }
 
@@ -585,7 +605,7 @@ impl Picker {
             highlight: tab.map_or(0, |tab| tab.highlight),
             top: tab.map_or(0, |tab| tab.top),
             status: self.status(),
-            aside: self.aside(),
+            review: self.offers_review(),
         }
     }
 
@@ -615,31 +635,19 @@ impl Picker {
         None
     }
 
-    /// What the status line shows at its right end: for a source whose catalog answered
-    /// Denied and that the app doesn't bundle, Review, or Restart to apply once the user
-    /// changed its grants. A notice on the line leaves it.
-    fn aside(&self) -> Option<Aside> {
-        let tab = self.tab()?;
-        let denied = tab
-            .problem
-            .as_ref()
-            .is_some_and(|problem| problem.answer == Some(Problem::Denied));
-        if !denied || tab.bundled {
-            return None;
-        }
-        if self.regranted.contains(&tab.plugin) {
-            Some(Aside::Restart)
-        } else {
-            Some(Aside::Review)
-        }
+    /// Whether the status line offers Review: for a source the app doesn't bundle whose
+    /// catalog answered Denied after the host refused it a permission. A notice on the line
+    /// leaves it.
+    fn offers_review(&self) -> bool {
+        self.tab().is_some_and(|tab| {
+            let refused = tab.problem.as_ref().is_some_and(|problem| problem.refused);
+            refused && !tab.bundled
+        })
     }
 
     /// The plugin of the tab the user is on, if the status line offers to review its grants.
     fn review_offered(&self) -> Option<&str> {
-        if self.aside() != Some(Aside::Review) {
-            return None;
-        }
-        self.plugin()
+        self.plugin().filter(|_| self.offers_review())
     }
 
     /// Acts on `input` in the window the picker shows in, `surface`. A pin or an unpin is
@@ -918,15 +926,31 @@ impl Picker {
 }
 
 impl Failure {
-    /// A failure shown as `label`, with the catalog's `answer`, if it gave one.
-    fn new(label: &'static str, answer: Option<Problem>) -> Self {
+    /// A failure shown as `label`, which no review can help.
+    fn new(label: &'static str) -> Self {
         Self {
             shown: Shown {
                 label,
                 detail: String::new(),
             },
-            answer,
+            refused: false,
         }
+    }
+}
+
+/// What the status line says a source needs when the host refused it `permission`: a word or
+/// two for the kind, as the review names it in full.
+fn needs(permission: &Permission) -> &'static str {
+    match permission {
+        Permission::Net(_) | Permission::UserHosts => "Needs network",
+        Permission::Storage => "Needs storage",
+        Permission::Secrets(_) => "Needs API keys",
+        Permission::Orders(_) => "Needs orders",
+        Permission::ReadGraph => "Needs chart data",
+        Permission::Notify => "Needs notifications",
+        Permission::Clipboard => "Needs clipboard",
+        Permission::FilesPick => "Needs files",
+        Permission::Bus { .. } => "Needs messages",
     }
 }
 
@@ -977,7 +1001,7 @@ impl Tab {
 
     fn failed(&mut self, error: &str) {
         report(&format!("the catalog of {} failed: {error}", self.plugin));
-        self.problem = Some(Failure::new("Failed", None));
+        self.problem = Some(Failure::new("Failed"));
     }
 
     /// Asks for the next page if the highlight is near the end of the list and there is one.

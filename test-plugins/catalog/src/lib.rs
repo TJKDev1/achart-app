@@ -10,6 +10,10 @@
 //!
 //! - `silent` is never answered;
 //! - `denied` is answered with `Denied`, and `down` with `Unavailable`;
+//! - `refused` reads the catalog's store, and is answered with `Denied` when the host refuses
+//!   that for want of the storage grant, or lists every symbol when it allows it;
+//! - `fragile` lists the one symbol `FRAGILE`, whose node doesn't start once the host grants
+//!   the plugin storage, so the tests can see a restart remove it;
 //! - `paged-denied` lists every symbol's first page, and answers the next with `Denied`;
 //! - `wide-denied` is answered with `Denied` and a message of 50 full-width letters, wider
 //!   than the app's estimate, inside a right-to-left override and an isolate, then a line
@@ -80,11 +84,13 @@ impl Node for Bars {
     }
 }
 
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "the SDK's macro takes a function that can refuse the settings"
-)]
-fn bars(_settings: &Settings) -> Result<Bars, String> {
+/// The symbol whose node doesn't start with the storage grant.
+const FRAGILE: &str = "FRAGILE";
+
+fn bars(settings: &Settings) -> Result<Bars, String> {
+    if settings.str("symbol") == Ok(FRAGILE) && storage::get("grant").is_ok() {
+        return Err(format!("{FRAGILE} doesn't start with storage"));
+    }
     Ok(Bars { updates: 0 })
 }
 
@@ -133,12 +139,21 @@ impl Node for Symbols {
 fn answer(request: &CatalogRequest) -> CatalogAnswer {
     match request.query.as_str() {
         "denied" => return problem(Problem::Denied, "no key"),
+        "refused" if storage::get("grant").is_err() => {
+            return problem(Problem::Denied, "no storage");
+        }
         "wide-denied" => {
             let letters = "\u{FF37}".repeat(50);
             let message = format!("\u{202E}\u{2067}{letters}\u{2069}\u{202C}\nkey\u{7}");
             return problem(Problem::Denied, &message);
         }
         "down" => return problem(Problem::Unavailable, "the server is down"),
+        "fragile" => {
+            return CatalogAnswer::Page(Page {
+                entries: vec![entry(FRAGILE)],
+                next: None,
+            });
+        }
         "trap" => trap(),
         "paged-denied" if request.after.is_some() => {
             return problem(Problem::Denied, "no key for more");
@@ -154,7 +169,7 @@ fn answer(request: &CatalogRequest) -> CatalogAnswer {
         _ => {}
     }
     let query = match request.query.as_str() {
-        "paged-denied" => String::new(),
+        "paged-denied" | "refused" => String::new(),
         query => query.to_uppercase(),
     };
     let offset = request

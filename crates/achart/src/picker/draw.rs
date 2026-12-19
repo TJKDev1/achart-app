@@ -9,7 +9,7 @@ use achart_desktop::LogicalSize;
 use achart_draw::theme::{ColorToken, FontToken, LengthToken, Theme, WeightToken};
 use achart_draw::{Command, Dash, Length, Paint, Point, Rect, Stroke};
 
-use super::{Aside, Row, Shown, Tab, View};
+use super::{Row, Shown, Tab, View};
 
 /// The widest the picker gets, in pixels.
 const MAX_WIDTH: f32 = 560.0;
@@ -24,8 +24,6 @@ pub(crate) const CHAR_WIDTH: f32 = 0.6;
 const ELLIPSIS: char = '\u{2026}';
 /// The label of the status line's control that opens the review of a source's grants.
 const REVIEW: &str = "Review";
-/// What the status line says in place of [`REVIEW`] once the user changed the source's grants.
-const RESTART: &str = "Restart to apply";
 
 /// The picker as drawn: its commands, and what a click can hit.
 #[derive(Debug, Default)]
@@ -124,7 +122,7 @@ pub(crate) fn draw(view: &View<'_>, surface: Surface<'_>) -> Drawn {
         painter.entry_row(index, row, index == view.highlight, y);
     }
     if let Some(status) = &view.status {
-        painter.status(status, rows_bottom, view.aside);
+        painter.status(status, rows_bottom, view.review);
     }
     painter.drawn
 }
@@ -357,13 +355,15 @@ impl<'t> Painter<'t> {
     }
 
     /// The status line, whose top is `y`: a strong label and the words that came with it,
-    /// and `aside` at its right end. The words are clipped where `aside` starts, so a message
-    /// whose characters are wider than the estimate can't draw over it.
-    fn status(&mut self, status: &Shown, y: f32, aside: Option<Aside>) {
+    /// and, if `review`, the Review control at its right end. The words are clipped where the
+    /// control starts, so a message whose characters are wider than the estimate can't draw
+    /// over it.
+    fn status(&mut self, status: &Shown, y: f32, review: bool) {
         let (left, width) = self.inner();
-        let right = match aside {
-            Some(aside) => self.aside(aside, y) - self.space,
-            None => left + width,
+        let right = if review {
+            self.review(y) - self.space
+        } else {
+            left + width
         };
         let top = y;
         let y = y + self.space / 2.0;
@@ -400,16 +400,11 @@ impl<'t> Painter<'t> {
         }
     }
 
-    /// `aside` at the right end of the status line whose top is `y`: the Review control in the
-    /// accent colour, which a click hits, or Restart to apply in muted text. Returns where it
-    /// starts.
-    fn aside(&mut self, aside: Aside, y: f32) -> f32 {
+    /// The Review control at the right end of the status line whose top is `y`, in the accent
+    /// colour, which a click hits. Returns where it starts.
+    fn review(&mut self, y: f32) -> f32 {
         let (left, width) = self.inner();
-        let (label, color, weight) = match aside {
-            Aside::Review => (REVIEW, ColorToken::Accent, WeightToken::Strong),
-            Aside::Restart => (RESTART, ColorToken::TextMuted, WeightToken::Text),
-        };
-        let label_width = text_width(label, self.theme);
+        let label_width = text_width(REVIEW, self.theme);
         let rect = Rect {
             x: left + width - label_width - self.space,
             y,
@@ -417,11 +412,14 @@ impl<'t> Painter<'t> {
             height: line_height(self.theme) + self.space,
         };
         let origin = Point::new(rect.x + self.space, y + self.space / 2.0);
-        self.push(text(origin, label.to_owned(), self.theme, color, weight));
-        match aside {
-            Aside::Review => self.drawn.hits.push((rect, Hit::Review)),
-            Aside::Restart => {}
-        }
+        self.push(text(
+            origin,
+            REVIEW.to_owned(),
+            self.theme,
+            ColorToken::Accent,
+            WeightToken::Strong,
+        ));
+        self.drawn.hits.push((rect, Hit::Review));
         rect.x
     }
 }
