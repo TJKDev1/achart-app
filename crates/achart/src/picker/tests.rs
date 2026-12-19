@@ -1378,3 +1378,33 @@ fn a_page_out_for_a_catalog_no_longer_asked_asks_for_nothing_more() {
         );
     }
 }
+
+#[test]
+fn asking_starts_a_catalog_that_isnt_running_and_keeps_one_that_is() {
+    let mut setup = closed_with("picker-ask-running", &[broken_catalog_wasm()], &[]);
+    setup.ask("sym00", &[CATALOG_ID]);
+    setup.settle();
+    let listed = setup.listed();
+    assert_eq!(listed.len(), 10, "SYM000 to SYM009");
+
+    // A running catalog, the only one, is asked again, not started again: its list stays until
+    // the next page replaces it, where starting would empty it at once.
+    setup.ask("sym01", &[CATALOG_ID]);
+    let running = &setup.picker.tabs[tab_of(&setup, CATALOG_ID)];
+    assert_eq!(running.rows.len(), 10, "the same instance, its list kept");
+    assert_eq!(running.query, "sym00", "for the query before");
+    assert_eq!(setup.host.open_catalogs().collect::<Vec<_>>(), [CATALOG_ID]);
+    setup.settle();
+    assert_eq!(setup.listed().first().unwrap().1, "SYM010", "it answers");
+
+    // One that isn't running is started, though another is: this one doesn't start, so it
+    // shows why and waits for nothing.
+    setup.ask("sym", &[BROKEN_CATALOG_ID, CATALOG_ID]);
+    let broken = &setup.picker.tabs[tab_of(&setup, BROKEN_CATALOG_ID)];
+    assert!(broken.wanted.is_none(), "nothing to send");
+    assert_eq!(
+        broken.problem.as_ref().map(|problem| problem.shown.label),
+        Some("Didn't start")
+    );
+    assert_eq!(setup.picker.loading(), [CATALOG_ID]);
+}
