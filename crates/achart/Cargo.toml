@@ -35,6 +35,8 @@ achart-core.workspace = true
 achart-desktop.workspace = true
 achart-draw.workspace = true
 achart-host.workspace = true
+# The chart the palette tells its Ask providers about (engine ADR 0075).
+achart-palette.workspace = true
 # Widgets built on theme tokens for host-drawn screens (settings and trust-mark setup).
 achart-ui.workspace = true
 # The chart a window lays out (engine ADR 0058).

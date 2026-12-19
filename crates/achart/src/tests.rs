@@ -569,10 +569,16 @@ fn each_chord_parses_and_the_workspace_commands_come_unbound() {
             app::SETTINGS_CMD,
             app::UNDO,
             app::REDO,
-            app::PIN
+            app::PIN,
+            app::PALETTE,
+            app::PALETTE_COMMANDS,
         ]
     );
-    assert_eq!(commands.commands.len(), 9, "and three without a chord");
+    assert_eq!(
+        commands.commands.len(),
+        13,
+        "and the three workspace commands and two of the palette's without a chord"
+    );
 }
 
 #[test]

@@ -389,6 +389,15 @@ pub(crate) fn user_wasm() -> Vec<u8> {
     )
 }
 
+/// The id of [`search_wasm`]'s plugin.
+pub(crate) const SEARCH_ID: &str = "test.search";
+
+/// A palette search provider that answers every query with the row `Found`, from
+/// `test-plugins/search`.
+pub(crate) fn search_wasm() -> Vec<u8> {
+    achart_host_wasmtime::build_plugin!("achart-test-plugin-search").unwrap()
+}
+
 // The functions below write wasm sections, LEB128 numbers and the services section's MessagePack
 // by hand, because the engine has no test helper that builds a module with a given manifest or
 // services, and `achart_host` doesn't re-export `StaticServices`. They go once it has one.

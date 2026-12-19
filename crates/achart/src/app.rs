@@ -1,5 +1,6 @@
 //! What AChart does in its windows while it runs.
 
+mod palette;
 mod settings;
 
 use std::collections::BTreeMap;
@@ -12,7 +13,7 @@ use achart_desktop::{
     ModeSetting, MultiWindowApp, Owner, PluginLoaded, PreferencesUndoError, Regranted,
     ReservedAction, SavedWindow, Scope, ShellChoice, ShellEffect, Subject, TextArea, ThemeFiles,
     ThemeOptions, ThemeProblem, ThemeStack, WindowFrame, WindowKey, Windows, WorkspaceError,
-    chord_from_text,
+    chord_from_text, palette_command,
 };
 use achart_draw::Command;
 use achart_draw::input::{Input, KeyEvent, TextEvent};
@@ -34,6 +35,8 @@ use crate::shell;
 use crate::toast::{Pointed, Toasts, Walk, toast_height};
 use crate::trust::Trust;
 use crate::workspace;
+
+pub(crate) use palette::AppPalette;
 
 /// The title of every AChart window.
 pub(crate) const TITLE: &str = "AChart";
@@ -78,6 +81,8 @@ pub(crate) struct AChart {
     pub(crate) picker: Option<Picker>,
     /// The settings screen, while it's open (`docs/SETTINGS.md`, #16).
     pub(crate) settings: Option<SettingsUi>,
+    /// The command palette, on the host's layer (engine ADR 0075).
+    pub(crate) palette: AppPalette,
     /// The most recent app setting edit, which Undo walks outside the workspace graph.
     pub(crate) pref_undo: Option<PrefUndo>,
     /// The notice each window shows: a series problem, or one of the app's own.
@@ -146,6 +151,14 @@ pub(crate) const DUPLICATE_WORKSPACE: &str = "duplicate-workspace";
 pub(crate) const NEW_WORKSPACE: &str = "new-workspace";
 /// The app's command that switches to the workspace the app ran before this one.
 pub(crate) const PREVIOUS_WORKSPACE: &str = "previous-workspace";
+/// The app's command that opens the command palette on every scope.
+pub(crate) const PALETTE: &str = "palette";
+/// The app's command that opens the command palette on its commands.
+pub(crate) const PALETTE_COMMANDS: &str = "palette.commands";
+/// The app's command that opens the command palette on what it adds to a chart.
+pub(crate) const PALETTE_ADD: &str = "palette.add";
+/// The app's command that opens the command palette on its questions.
+pub(crate) const PALETTE_ASK: &str = "palette.ask";
 
 /// The app's commands that turn something on or off, whose state the app sets with
 /// [`AChart::sync_toggles`] so menus and the palette can mark them (engine ADR 0078).
@@ -158,9 +171,11 @@ pub(crate) fn commands() -> Commands {
     // Primary+Shift+X opens the extensions in other editors and browsers, Primary+O opens a
     // file, Primary+, opens settings, Primary+Z undoes and Primary+Shift+Z redoes in nearly every
     // app. Primary+P prints elsewhere; AChart has nothing to print, and pins only inside the
-    // picker. The workspace commands wait for the command palette: most users have one
+    // picker. The workspace commands are in the command palette: most users have one
     // workspace, and a key that swaps every window for another workspace's, with no name on
-    // screen to say which, would confuse more than it saves.
+    // screen to say which, would confuse more than it saves. Primary+K opens a command menu in
+    // many apps, and Primary+Shift+P an editor's commands. The palette's symbols, settings and
+    // workspaces wait until their rows are built.
     let bound = [
         (PLUGINS, "Plugins", Some("primary+shift+x")),
         (OPEN, "Open", Some("primary+o")),
@@ -171,6 +186,10 @@ pub(crate) fn commands() -> Commands {
         (DUPLICATE_WORKSPACE, "Duplicate workspace", None),
         (NEW_WORKSPACE, "New workspace", None),
         (PREVIOUS_WORKSPACE, "Previous workspace", None),
+        (PALETTE, "Command palette", Some("primary+k")),
+        (PALETTE_COMMANDS, "Find command", Some("primary+shift+p")),
+        (PALETTE_ADD, "Add to chart", None),
+        (PALETTE_ASK, "Ask", None),
     ];
     Commands {
         commands: bound
@@ -258,6 +277,7 @@ impl AChart {
             keymap: Keymap::default(),
             picker: None,
             settings: None,
+            palette: AppPalette::new(host.bus()),
             pref_undo: None,
             notices,
             toasts: Toasts::default(),
@@ -353,10 +373,16 @@ impl AChart {
             ShellEffect::PluginManager => self
                 .trust_window()
                 .is_some_and(|window| self.run_command(host, window, PLUGINS)),
+            // The palette's symbols wait for its catalogs, so the picker opens them.
             ShellEffect::OpenPalette {
-                scope: None | Some(Scope::Symbols),
+                scope: Some(Scope::Symbols),
                 ..
             } => self.open_picker(host),
+            ShellEffect::OpenPalette {
+                window,
+                scope,
+                anchor,
+            } => self.open_palette(host, window, scope, anchor),
             ShellEffect::ShellChanged(choice) => {
                 save_shell_choice(host, &choice);
                 true
@@ -386,11 +412,9 @@ impl AChart {
                     view,
                 },
             ),
-            // In-app install flow, command palette scopes beyond Symbols, and unconfigured
-            // reserved actions (panic/shells) aren't wired yet.
-            ShellEffect::Install
-            | ShellEffect::OpenPalette { scope: Some(_), .. }
-            | ShellEffect::Reserved { .. } => false,
+            // In-app install flow and unconfigured reserved actions (panic/shells) aren't wired
+            // yet.
+            ShellEffect::Install | ShellEffect::Reserved { .. } => false,
         }
     }
 
@@ -484,8 +508,11 @@ impl AChart {
             DUPLICATE_WORKSPACE => self.duplicate_with_free_name(host),
             NEW_WORKSPACE => self.new_with_free_name(host),
             PREVIOUS_WORKSPACE => self.switch_to_previous(host),
-            // The picker takes its window's keys, so the command reaches it there.
-            _ => false,
+            _ => match palette_command(command) {
+                Some(palette) => self.open_palette(host, window, palette.scope, None),
+                // The picker takes its window's keys, so `pin` reaches it there.
+                None => false,
+            },
         }
     }
 
@@ -548,7 +575,8 @@ impl AChart {
     }
 
     /// Forgets what each window of `before` that is no longer open showed: its notice and its
-    /// toast. Closes the picker if its window went or its chart did.
+    /// toast. Closes the picker if its window went or its chart did, and the palette if its
+    /// window went.
     fn forget_gone(&mut self, host: &mut Host, before: &[WindowKey]) {
         let after = self.windows.keys();
         for &gone in before.iter().filter(|key| !after.contains(key)) {
@@ -564,6 +592,14 @@ impl AChart {
         });
         if picker_gone {
             self.close_picker(host);
+        }
+        if self
+            .palette
+            .layer
+            .window()
+            .is_some_and(|window| !after.contains(&window))
+        {
+            self.close_palette(host);
         }
         if self
             .settings
@@ -810,6 +846,7 @@ impl MultiWindowApp for AChart {
         if let Some(picker) = &mut self.picker {
             picker.step(host, now);
         }
+        self.step_palette(host, now);
         self.sync_toggles(host);
         self.notices.step(now, host.graph(), host.series());
         self.toasts.step(now, host.graph().revision());
@@ -864,10 +901,18 @@ impl MultiWindowApp for AChart {
         size: LogicalSize<u32>,
     ) -> Result<bool, DesktopError> {
         if self.trust.is_open() {
-            // The screen takes every window's input, so nothing around it can be clicked, but
-            // only the window it's drawn in reaches it, where its controls are.
+            // The screen sits above the palette and closes it. It takes every window's input,
+            // so nothing around it can be clicked, but only the window it's drawn in reaches it,
+            // where its controls are.
+            self.close_palette(host);
             return Ok(self.trust_in(window) && self.trust_input(host, window, input, size));
         }
+        if let Some(redraw) = self.palette_input(host, window, input) {
+            return Ok(redraw);
+        }
+        // A key the palette left to another window may edit there: through the keymap, a
+        // menu, the picker, Settings or a toast.
+        self.before_key(host, input);
         if self.settings_in(window) {
             return Ok(self.settings_input(host, window, input, size));
         }
@@ -904,6 +949,10 @@ impl MultiWindowApp for AChart {
         if self.trust.is_open() {
             return Ok(self.trust_in(window) && self.trust.text(host, &event, &self.theme));
         }
+        if let Some(redraw) = self.palette_text(host, window, &event) {
+            return Ok(redraw);
+        }
+        self.before_text(host, &event);
         if self.settings_in(window) {
             return Ok(self.settings_text(host, window, &event));
         }
@@ -924,6 +973,9 @@ impl MultiWindowApp for AChart {
                 Cursor::Arrow
             };
         }
+        if self.palette.layer.window() == Some(window) {
+            return self.palette.layer.cursor();
+        }
         if let Some(settings) = self.settings_for(window) {
             return settings.cursor();
         }
@@ -942,6 +994,9 @@ impl MultiWindowApp for AChart {
                 None
             };
         }
+        if self.palette.layer.window() == Some(window) {
+            return self.palette.layer.text_area();
+        }
         if let Some(settings) = self.settings_for(window) {
             return settings.text_area();
         }
@@ -958,12 +1013,14 @@ impl MultiWindowApp for AChart {
     fn delivered(&mut self, host: &mut Host) -> Result<bool, DesktopError> {
         self.failures.delivered();
         // Linked charts take a symbol only; loading it in their own sources is #27.
+        self.before_linked_symbol(host);
         let (changed, _symbols) = self.windows.receive(host);
         let shell_changed = self.windows.follow_shell(host);
         let picked = self.picker.as_mut().is_some_and(Picker::take_changed);
         let noticed = self.notices.take_changed();
         let toasted = self.toasts.take_changed();
-        Ok(changed || shell_changed || picked || noticed || toasted)
+        let paletted = self.palette.take_redraw();
+        Ok(changed || shell_changed || picked || noticed || toasted || paletted)
     }
 
     fn draw(
@@ -998,6 +1055,8 @@ impl MultiWindowApp for AChart {
         }
         // Toast renders above settings so Undo stays visible and clickable (docs/SETTINGS.md §10).
         commands.extend(self.toasts.draw(window, surface, above));
+        // The palette is on the host's layer, under the trust screens only.
+        commands.extend(self.draw_palette(host, window, size));
         if self.trust_window() == Some(window) {
             commands.extend(self.trust.draw(&self.theme, size, host.measurer()));
         }
@@ -1010,6 +1069,11 @@ impl MultiWindowApp for AChart {
     /// the error is reported, and the very next close of the last window quits without saving. A
     /// save or another close in between starts over, so a later close saves again.
     fn close_requested(&mut self, host: &mut Host, window: WindowKey) -> Result<(), DesktopError> {
+        if self.palette.layer.window() == Some(window) {
+            self.close_palette(host);
+        }
+        // Closing a window is an edit, which the palette's preview mustn't hold.
+        self.before_outside_edit(host);
         if self.picker_in(window) {
             self.close_picker(host);
         }

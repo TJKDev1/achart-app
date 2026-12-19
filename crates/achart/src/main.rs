@@ -46,7 +46,7 @@ use achart_draw::theme::{Mode, Theme};
 use achart_host::manifest::valid_id;
 use achart_host::settings_schema::{StaticField, StaticGroup, StaticSettingsSchema, ToSchema};
 
-use crate::app::{AChart, Failures, Saver, TITLE, build_theme};
+use crate::app::{AChart, AppPalette, Failures, Saver, TITLE, build_theme};
 use crate::bundled::{Bundled, CANDLES, DEFAULT_THEME};
 use crate::charts::Bars;
 use crate::data_folder::{System, data_folder};
@@ -143,6 +143,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         keymap: Keymap::default(),
         picker: None,
         settings: None,
+        palette: AppPalette::new(host.bus()),
         pref_undo: None,
         toasts: Toasts::default(),
         recent,
