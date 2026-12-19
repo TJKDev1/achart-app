@@ -1188,7 +1188,7 @@ fn closed_with(name: &str, extra: &[Vec<u8>], pins: &[&str]) -> Setup {
             .unwrap();
     }
     host.set_preferences(preferences);
-    let mut picker = Picker::closed(&host, WindowKey(0), ChartId(1));
+    let mut picker = Picker::catalogs_only(&host, WindowKey(0), ChartId(1));
     assert!(!picker.take_changed(), "nothing to draw yet");
     Setup {
         host,

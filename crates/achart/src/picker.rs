@@ -105,6 +105,9 @@ pub(crate) struct Picker {
     notice: Option<(Shown, Option<Timestamp>)>,
     /// Whether anything shown changed since [`take_changed`](Self::take_changed).
     changed: bool,
+    /// The query the entries [`listed`](Self::listed) are for: the one [`ask`](Self::ask) last
+    /// sent, or `None` once [`stop_asking`](Self::stop_asking) asked nothing.
+    listing: Option<String>,
 }
 
 /// A source's tab: its catalog's list for one query, and where the user is in it.
@@ -161,10 +164,11 @@ struct Asking {
 }
 
 /// Which page to ask for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Wanted {
-    /// The first page of the query, in place of what's listed.
-    First,
+    /// The first page of this query, in place of what's listed. The query travels with the
+    /// request, so a send never reads text typed after it was queued.
+    First(String),
     /// The page after the last one listed.
     More,
 }
@@ -294,23 +298,23 @@ impl Picker {
         chart: ChartId,
         current: Option<&str>,
     ) -> Self {
-        let mut picker = Self::closed(host, window, chart);
+        let mut picker = Self::catalogs_only(host, window, chart);
         picker.changed = true;
         picker.source = current
             .and_then(|plugin| picker.tabs.iter().position(|tab| tab.plugin == plugin))
             .unwrap_or(0);
-        picker.start(host, picker.source);
+        picker.start(host, picker.source, String::new());
         let current = picker.source;
         let pinned = picker.pinned_tabs().min(MAX_PINNED_STARTED);
         for index in (0..pinned).filter(|&index| index != current) {
-            picker.start(host, index);
+            picker.start(host, index, String::new());
         }
         picker
     }
 
-    /// The picker's catalogs without its screen, for the command palette's symbols: a tab for
-    /// each source, in the picker's order, with none started. [`ask`](Self::ask) starts them.
-    pub(crate) fn closed(host: &Host, window: WindowKey, chart: ChartId) -> Self {
+    /// The picker's catalogs alone, for the command palette's symbols: a tab for each source,
+    /// in the picker's order, with none started. [`ask`](Self::ask) starts them.
+    pub(crate) fn catalogs_only(host: &Host, window: WindowKey, chart: ChartId) -> Self {
         let table = bundled::table();
         let tabs = sources(host)
             .into_iter()
@@ -326,6 +330,7 @@ impl Picker {
             typing: false,
             notice: None,
             changed: false,
+            listing: None,
         };
         picker.order();
         picker
@@ -347,26 +352,38 @@ impl Picker {
     }
 
     /// Asks the catalogs of `plugins` for the first page of `query` once the user stops
-    /// typing, starting those that haven't started. The other tabs keep their lists, which
-    /// [`listed`](Self::listed) leaves out, since they're for another query.
+    /// typing, starting those whose catalog isn't running, so one that doesn't start waits for
+    /// nothing. Every other tab drops the request it was
+    /// to send, so it never gets text meant for another, and keeps its list, which
+    /// [`listed`](Self::listed) leaves out, since it's for another query.
     pub(crate) fn ask(&mut self, host: &mut Host, query: &str, plugins: &[String]) {
-        query.clone_into(&mut self.query);
+        self.listing = Some(query.to_owned());
         for index in 0..self.tabs.len() {
             let Some(tab) = self.tabs.get_mut(index) else {
                 continue;
             };
+            let open = host.open_catalogs().any(|open| open == tab.plugin);
             if !plugins.contains(&tab.plugin) {
-                continue;
-            }
-            if tab.started {
+                tab.wanted = None;
+            } else if open {
                 tab.asking = None;
                 tab.problem = None;
-                tab.wanted = Some(Wanted::First);
+                tab.wanted = Some(Wanted::First(query.to_owned()));
             } else {
-                self.start(host, index);
+                self.start(host, index, query.to_owned());
             }
         }
         self.typing = true;
+        self.changed = true;
+    }
+
+    /// Drops every request the tabs were to send, and lists nothing, for a query no catalog
+    /// may read.
+    pub(crate) fn stop_asking(&mut self) {
+        for tab in &mut self.tabs {
+            tab.wanted = None;
+        }
+        self.listing = None;
         self.changed = true;
     }
 
@@ -376,7 +393,7 @@ impl Picker {
     pub(crate) fn listed(&self) -> impl Iterator<Item = (&str, bool, &Row)> {
         self.tabs
             .iter()
-            .filter(|tab| tab.started && tab.query == self.query)
+            .filter(|tab| tab.started && self.listing.as_ref() == Some(&tab.query))
             .flat_map(|tab| {
                 tab.rows
                     .iter()
@@ -459,18 +476,17 @@ impl Picker {
         self.tab().map(|tab| tab.plugin.as_str())
     }
 
-    /// Starts the catalog of the tab `index`, and asks it for the query's first page.
-    fn start(&mut self, host: &mut Host, index: usize) {
+    /// Starts the catalog of the tab `index`, and asks it for the first page of `query`.
+    fn start(&mut self, host: &mut Host, index: usize, query: String) {
         self.changed = true;
-        let query = self.query.clone();
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
-        tab.clear(query);
+        tab.clear(query.clone());
         tab.started = true;
         let yours = your_defaults(host, &tab.plugin);
         match host.open_catalog(&tab.plugin, yours.as_your_defaults()) {
-            Ok(()) => tab.wanted = Some(Wanted::First),
+            Ok(()) => tab.wanted = Some(Wanted::First(query)),
             Err(error) => {
                 report(&format!(
                     "couldn't start the catalog of {}: {error}",
@@ -513,27 +529,30 @@ impl Picker {
     }
 
     /// Sends the page the tab `index` wants to its catalog, sent at `now`. A first page is of
-    /// the query and clears the list; a later one is of the query the list is for.
-    /// A catalog that stopped, such as one that trapped, starts again first.
+    /// the query queued with it and clears the list; a later one is of the query the list is
+    /// for. A catalog that stopped, such as one that trapped, starts again first, asked for the
+    /// same query.
     fn send(&mut self, host: &mut Host, index: usize, now: Timestamp) {
         let Some(tab) = self.tabs.get(index) else {
             return;
         };
-        if tab.wanted.is_none() {
-            return;
-        }
+        let again = match &tab.wanted {
+            None => return,
+            Some(Wanted::First(query)) => query.clone(),
+            Some(Wanted::More) => tab.query.clone(),
+        };
         if !host.open_catalogs().any(|open| open == tab.plugin) {
-            self.start(host, index);
+            self.start(host, index, again);
         }
-        let query = self.query.clone();
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
-        let Some(wanted) = tab.wanted else {
+        let Some(wanted) = tab.wanted.clone() else {
             return;
         };
+        let first = matches!(wanted, Wanted::First(_));
         let (query, after) = match wanted {
-            Wanted::First => (query, None),
+            Wanted::First(query) => (query, None),
             Wanted::More => {
                 let Some(cursor) = &tab.next else {
                     tab.wanted = None;
@@ -557,7 +576,7 @@ impl Picker {
         };
         // A full bus leaves the request wanted, for the next step.
         if let Ok(reply) = host.bus().call_catalog(&tab.plugin, SERVICE, bytes) {
-            if wanted == Wanted::First {
+            if first {
                 tab.clear(request.query.clone());
             }
             tab.problem = None;
@@ -650,7 +669,7 @@ impl Picker {
         match catalog {
             CatalogRestart::Restarted => {
                 tab.clear(self.query.clone());
-                tab.wanted = Some(Wanted::First);
+                tab.wanted = Some(Wanted::First(self.query.clone()));
             }
             CatalogRestart::Failed(error) => {
                 report(&format!(
@@ -677,7 +696,7 @@ impl Picker {
         self.order();
         self.changed = true;
         if self.plugin() == Some(plugin) {
-            self.start(host, self.source);
+            self.start(host, self.source, self.query.clone());
         }
     }
 
@@ -915,10 +934,11 @@ impl Picker {
     /// Asks the tab the user is on for the first page of the query at the next step, in place
     /// of any request out. A catalog that stopped starts again then.
     fn search(&mut self) {
+        let query = self.query.clone();
         if let Some(tab) = self.tab_mut() {
             tab.asking = None;
             tab.problem = None;
-            tab.wanted = Some(Wanted::First);
+            tab.wanted = Some(Wanted::First(query));
         }
         self.changed = true;
     }
@@ -935,7 +955,7 @@ impl Picker {
             .tab()
             .is_some_and(|tab| tab.started && tab.query == self.query);
         if !current {
-            self.start(host, index);
+            self.start(host, index, self.query.clone());
         }
     }
 
@@ -1116,6 +1136,25 @@ impl Response {
             (Self::Redraw(mine), Self::Redraw(theirs)) => Self::Redraw(mine || theirs),
             (_, other) => other,
         }
+    }
+}
+
+#[cfg(test)]
+impl Picker {
+    /// Every query `plugin`'s tab holds: the one its list is for, the one out, and the one
+    /// queued, so a test can tell whether text ever reached or was bound for its catalog.
+    pub(crate) fn queries_of(&self, plugin: &str) -> Vec<String> {
+        let Some(tab) = self.tabs.iter().find(|tab| tab.plugin == plugin) else {
+            return Vec::new();
+        };
+        let mut queries = vec![tab.query.clone()];
+        if let Some(asking) = &tab.asking {
+            queries.push(asking.request.query.clone());
+        }
+        if let Some(Wanted::First(query)) = &tab.wanted {
+            queries.push(query.clone());
+        }
+        queries
     }
 }
 
