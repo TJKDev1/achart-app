@@ -26,8 +26,9 @@ use crate::workspace::stores_before_open;
 const LEFT_OVER_AFTER: Duration = Duration::from_hours(1);
 
 /// How long [`finish_loads`] waits for a worker. The test plugins compile in well under a
-/// second or come from the module cache, and it stays below CI's 20 s mutant timeout.
-const COMPILE_WAIT: Duration = Duration::from_secs(10);
+/// second on an idle machine, but a CI runner busy with other tests can take many seconds
+/// to compile one cold; the wait only ends a run that hangs.
+const COMPILE_WAIT: Duration = Duration::from_mins(2);
 
 /// Finishes `host`'s loads as the event loop does once their workers wake it, waiting until at
 /// least `loads` have ended, and returns them in the order they ended.
