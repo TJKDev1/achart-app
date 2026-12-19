@@ -576,8 +576,9 @@ fn each_chord_parses_and_the_workspace_commands_come_unbound() {
     );
     assert_eq!(
         commands.commands.len(),
-        16,
-        "eight without a chord: three workspace commands and five palette scopes"
+        17,
+        "nine without a chord: three workspace commands, five palette scopes and the dark mode \
+         switch"
     );
 }
 
@@ -704,7 +705,7 @@ fn notice_in(notices: &crate::notice::Notices, window: WindowKey) -> Option<Stri
     let theme = achart_draw::theme::Theme::new(achart_draw::theme::Mode::Dark);
     let size = achart_desktop::LogicalSize::new(800, 600);
     notices
-        .draw(window, &theme, size)
+        .draw(window, &theme, size, 0.0)
         .into_iter()
         .find_map(|command| {
             let achart_draw::Command::Text { content, .. } = command else {
