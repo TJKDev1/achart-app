@@ -186,8 +186,11 @@ app's commands go into the engine's `Keymap` with the plugins' commands, so the 
 key in `preferences.toml`. Every app command's chord holds the engine's primary modifier, `primary`
 in `preferences.toml` (engine #474): Command on macOS, as its apps' shortcuts do, and Control
 elsewhere. A `[keys]` line for `primary+o` binds or frees the same keys on every platform; one for
-`control+o` names Control on macOS too. From the manager the user reviews a plugin's permissions in
-the prompt or removes the plugin. The host can't unload a plugin or change a loaded plugin's grants,
+`control+o` names Control on macOS too. The manager lists the bundled plugins that loaded under
+Built in (`trust::bundled_rows`), each with its version and the permissions the bundled table gives
+it, above the plugins the user installed. Built-in rows have no actions until #73 decides what the
+user may do with them. From the manager the user reviews an installed plugin's permissions in the
+prompt or removes the plugin. The host can't unload a plugin or change a loaded plugin's grants,
 so a removal, a review or an upgrade of a running plugin takes effect at the next start, and the app
 says so.
 

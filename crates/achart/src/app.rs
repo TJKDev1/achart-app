@@ -982,15 +982,14 @@ impl Saver {
         host: &mut Host,
         windows: &Windows,
     ) -> Result<(), WorkspaceError> {
-        // Asks the running shell to snapshot its state; returns whether its bytes changed.
-        let _shell_changed = host.save_shell_state();
-        let saved = Saved {
+        let windows = windows.saved();
+        // The host asks the running shell for its state as it saves (engine #309).
+        host.save_workspace(&self.folder, &windows)?;
+        self.saved = Some(Saved {
             revision: host.graph().revision(),
-            windows: windows.saved(),
+            windows,
             shells: host.shell_states().clone(),
-        };
-        host.save_workspace(&self.folder, &saved.windows)?;
-        self.saved = Some(saved);
+        });
         Ok(())
     }
 
@@ -1014,7 +1013,7 @@ impl Saver {
             return Ok(false);
         }
         self.last_due = Some(now);
-        // Asks the running shell to snapshot its state; returns whether its bytes changed.
+        // Asks the running shell for its state, to tell whether it changed since the last save.
         let _shell_changed = host.save_shell_state();
         let unchanged = self.saved.as_ref().is_some_and(|saved| {
             saved.revision == host.graph().revision()

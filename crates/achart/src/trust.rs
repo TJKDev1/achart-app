@@ -8,15 +8,15 @@
 use std::path::{Path, PathBuf};
 
 use achart_desktop::{
-    Cursor, Decision, Host, InstallError, InstalledPlugin, LogicalSize, ManagerRequest,
-    PermissionPrompt, PluginFile, PluginFolder, PluginManager, TextArea,
+    BundledRow, Cursor, Decision, Host, InstallError, InstalledPlugin, LogicalSize, ManagerRequest,
+    PermissionPrompt, PluginFile, PluginFolder, PluginManager, TextArea, describe,
 };
 use achart_draw::Command;
 use achart_draw::input::{Input, TextEvent};
 use achart_draw::text::Measure;
 use achart_draw::theme::Theme;
 
-use crate::bundled::Bundled;
+use crate::bundled::{Bundled, granted};
 use crate::installed::is_bundled;
 use crate::report;
 use crate::trust_mark;
@@ -136,7 +136,9 @@ impl Trust {
     /// If the folder of installed plugins can't be listed.
     pub(crate) fn open_manager(&mut self, host: &Host) -> Result<(), InstallError> {
         let listed = self.installs.list()?;
-        let manager = PluginManager::new(&listed).with_trust_mark(host.trust_mark().cloned());
+        let manager = PluginManager::new(&listed)
+            .with_bundled(bundled_rows(host, &self.bundled))
+            .with_trust_mark(host.trust_mark().cloned());
         self.shown = Some(Shown::Manager(manager));
         Ok(())
     }
@@ -424,6 +426,27 @@ impl Trust {
             self.shown = None;
         }
     }
+}
+
+/// The manager's Built in rows: each plugin of the bundled `table` that loaded, with its
+/// manifest's version and the permissions it runs with, which are those its manifest asks for
+/// that the table grants. A bundled module that didn't load isn't listed.
+fn bundled_rows(host: &Host, table: &[Bundled]) -> Vec<BundledRow> {
+    table
+        .iter()
+        .filter_map(|bundled| {
+            let manifest = host.manifest(bundled.id)?;
+            Some(BundledRow {
+                id: bundled.id.into(),
+                version: manifest.version.clone(),
+                granted: granted(&manifest.permissions, &bundled.grants)
+                    .iter()
+                    .map(describe)
+                    .collect(),
+                required: bundled.required,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

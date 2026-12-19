@@ -14,7 +14,7 @@ use super::{Origin, Shown, Trust};
 use crate::bundled;
 use crate::installed::{self, approved};
 use crate::test_support::{
-    FEED_ID, PROVIDER_ID, empty_folder, feed_wasm, host_with_sample, named_key_press,
+    FEED_ID, PROVIDER_ID, empty_folder, feed_wasm, host_with_sample, kraken_wasm, named_key_press,
     provider_wasm, sample_wasm, user_wasm,
 };
 use crate::trust_mark;
@@ -128,6 +128,41 @@ fn a_file_that_isnt_a_plugin_cant_be_installed() {
     fs::write(&file, b"not wasm").unwrap();
     assert!(trust.start_install(&host, &file).is_err(), "refused");
     assert!(!trust.is_open(), "no prompt");
+}
+
+#[test]
+fn the_manager_lists_the_bundled_plugins_that_loaded() {
+    let folder = empty_folder("manager-bundled");
+    let (mut host, mut trust, _) = setup(&folder);
+    let grants = [
+        Permission::Net(bundled::KRAKEN_HOSTS.iter().map(|&h| h.into()).collect()),
+        Permission::Storage,
+    ];
+    host.load_plugin(&kraken_wasm(), &grants).unwrap();
+    trust.open_manager(&host).unwrap();
+    let Some(Shown::Manager(manager)) = &trust.shown else {
+        panic!("the manager is open");
+    };
+    let rows: Vec<_> = manager
+        .bundled()
+        .iter()
+        .map(|row| (row.id.as_str(), row.required, row.granted.len()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (bundled::SAMPLE_SOURCE, true, 0),
+            (bundled::KRAKEN_SOURCE, false, 2),
+            (bundled::CANDLES, true, 0),
+        ],
+        "the loaded ones in the table's order, with what they run with; line and the shell \
+         didn't load here"
+    );
+    assert!(
+        manager.bundled().iter().all(|row| !row.version.is_empty()),
+        "each with its version"
+    );
+    assert!(manager.rows().is_empty(), "nothing installed");
 }
 
 #[test]

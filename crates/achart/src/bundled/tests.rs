@@ -223,7 +223,16 @@ fn the_series_load_as_series_with_their_settings_and_no_grants() {
             read_settings_schema(&wasm).unwrap().as_ref(),
             "{id} keeps its settings schema"
         );
-        assert!(host.manifest(id).is_none(), "{id} isn't a node plugin");
+        assert_eq!(
+            host.manifest(id).map(|manifest| manifest.id.as_str()),
+            Some(id),
+            "the host keeps {id}'s manifest"
+        );
+        assert!(
+            host.grants(id)
+                .is_some_and(|grants| grants.permissions().is_empty()),
+            "{id} runs with no permissions"
+        );
         assert!(
             matches!(
                 host.load_series_plugin(&wasm),
