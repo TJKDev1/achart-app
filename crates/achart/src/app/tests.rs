@@ -1140,37 +1140,30 @@ fn an_undo_that_takes_the_pickers_chart_closes_the_picker() {
     assert!(app.picker.is_none(), "its chart went");
 }
 
-#[test]
-fn enter_on_not_allowed_opens_the_review_and_the_picker_comes_back() {
-    let folder = empty_folder("picker-review-app");
-    let (mut app, mut host) = app(&folder);
-    // The catalog test plugin, installed as a user would.
+/// The app with the catalog test plugin installed as a user would, its storage refused.
+fn app_with_installed_catalog(folder: &Path) -> (AChart, Host) {
+    let (mut app, mut host) = app(folder);
     let file = folder.join("catalog.wasm");
     fs::write(&file, catalog_wasm()).unwrap();
     app.trust.start_install(&host, &file).unwrap();
-    let window = app.windows.keys()[0];
-    let size = LogicalSize::new(800, 600);
     let Some(Shown::Install { prompt, .. }) = &mut app.trust.shown else {
         panic!("the install prompt is open");
     };
+    assert!(prompt.choose(0, achart_desktop::Choice::Refuse));
     prompt.approve();
     app.trust.settle(&mut host);
     app.rebuild_keymap(&mut host);
+    (app, host)
+}
 
-    app.input(&mut host, window, &Input::Key(primary_o()), size)
-        .unwrap();
-    for character in "denied".chars() {
-        app.input(
-            &mut host,
-            window,
-            &key(Key::Character(character.into())),
-            size,
-        )
-        .unwrap();
-    }
-    app.before_step(&mut host, minutes(1)).unwrap();
-    app.before_step(&mut host, minutes(2)).unwrap();
-    assert!(draws_text(&mut app, &mut host, window, "Not allowed"));
+#[test]
+fn enter_on_a_refusal_opens_the_review_and_the_picker_comes_back() {
+    let folder = empty_folder("picker-review-app");
+    let (mut app, mut host) = app_with_installed_catalog(&folder);
+    let window = app.windows.keys()[0];
+    let size = LogicalSize::new(800, 600);
+    search(&mut app, &mut host, window, "refused");
+    assert!(draws_text(&mut app, &mut host, window, "Needs storage"));
 
     let enter = key(Key::Named(NamedKey::Enter));
     assert!(app.input(&mut host, window, &enter, size).unwrap());
@@ -1187,8 +1180,8 @@ fn enter_on_not_allowed_opens_the_review_and_the_picker_comes_back() {
         "Escape closed the prompt, and the manager didn't open"
     );
     let picker = app.picker.as_ref().expect("the picker came back");
-    assert_eq!(picker.view().query, "denied", "as it was");
-    assert!(draws_text(&mut app, &mut host, window, "Not allowed"));
+    assert_eq!(picker.view().query, "refused", "as it was");
+    assert!(draws_text(&mut app, &mut host, window, "Needs storage"));
 }
 
 /// Primary+P going down.
@@ -1335,7 +1328,7 @@ fn a_review_that_cant_open_says_so_in_the_picker() {
     // The catalog test plugin is loaded, not installed, so there's nothing to review.
     let (mut app, mut host) = app_with_catalog(&folder);
     let window = app.windows.keys()[0];
-    search(&mut app, &mut host, window, "denied");
+    search(&mut app, &mut host, window, "refused");
     let enter = key(Key::Named(NamedKey::Enter));
     let size = LogicalSize::new(800, 600);
     assert!(app.input(&mut host, window, &enter, size).unwrap());
@@ -1344,28 +1337,19 @@ fn a_review_that_cant_open_says_so_in_the_picker() {
 }
 
 #[test]
-fn a_review_that_changes_grants_says_they_apply_after_a_restart() {
+fn a_review_from_the_picker_applies_at_once_and_lists_again() {
     let folder = empty_folder("picker-review-change");
-    let (mut app, mut host) = app(&folder);
-    let file = folder.join("net-catalog.wasm");
-    fs::write(&file, net_catalog_wasm()).unwrap();
-    app.trust.start_install(&host, &file).unwrap();
-    let Some(Shown::Install { prompt, .. }) = &mut app.trust.shown else {
-        panic!("the install prompt is open");
-    };
-    prompt.approve();
-    app.trust.settle(&mut host);
-    assert!(host.manifest(NET_CATALOG_ID).is_some());
-    app.rebuild_keymap(&mut host);
+    let (mut app, mut host) = app_with_installed_catalog(&folder);
     let window = app.windows.keys()[0];
-    search(&mut app, &mut host, window, "denied");
+    search(&mut app, &mut host, window, "refused");
+    assert!(draws_text(&mut app, &mut host, window, "Needs storage"));
     let size = LogicalSize::new(800, 600);
     let enter = key(Key::Named(NamedKey::Enter));
     app.input(&mut host, window, &enter, size).unwrap();
     let Some(Shown::Review { prompt, .. }) = &mut app.trust.shown else {
         panic!("the review is open");
     };
-    assert!(prompt.choose(0, achart_desktop::Choice::Refuse));
+    assert!(prompt.choose(0, achart_desktop::Choice::Allow));
     prompt.approve();
     // The decision is carried out at the next input the prompt takes.
     let moved = Input::Pointer(PointerEvent {
@@ -1376,29 +1360,17 @@ fn a_review_that_changes_grants_says_they_apply_after_a_restart() {
     app.input(&mut host, window, &moved, size).unwrap();
     assert!(!app.trust.is_open());
     assert!(app.picker.is_some());
-    assert!(draws_text(&mut app, &mut host, window, "Restart to apply"));
-    assert!(
-        !draws_text(&mut app, &mut host, window, "Review"),
-        "in Review's place"
-    );
-    assert_eq!(
-        host.open_catalogs().collect::<Vec<_>>(),
-        [NET_CATALOG_ID],
-        "its catalog runs on, as a restart of it would get the old grants"
-    );
+    assert!(draws_text(&mut app, &mut host, window, "Loading"));
+    assert!(!draws_text(&mut app, &mut host, window, "Restart to apply"));
+    assert!(!draws_text(&mut app, &mut host, window, "Review"));
+
     app.before_step(&mut host, minutes(5)).unwrap();
     assert!(
-        draws_text(&mut app, &mut host, window, "Restart to apply"),
-        "it stays, unlike a notice"
+        draws_text(&mut app, &mut host, window, "SYM000/USD"),
+        "the first page, asked of the catalog started again with storage"
     );
-    let escape = key(Key::Named(NamedKey::Escape));
-    app.input(&mut host, window, &escape, size).unwrap();
-    assert!(app.picker.is_none());
-    search(&mut app, &mut host, window, "denied");
-    assert!(
-        draws_text(&mut app, &mut host, window, "Restart to apply"),
-        "until the app starts again"
-    );
+    assert!(!draws_text(&mut app, &mut host, window, "Needs storage"));
+    assert_eq!(host.open_catalogs().collect::<Vec<_>>(), [CATALOG_ID]);
 }
 
 #[test]

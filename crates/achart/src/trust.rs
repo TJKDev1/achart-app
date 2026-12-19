@@ -8,8 +8,8 @@
 use std::path::{Path, PathBuf};
 
 use achart_desktop::{
-    BundledRow, Cursor, Decision, Host, InstallError, InstalledPlugin, LogicalSize, ManagerRequest,
-    PermissionPrompt, PluginFile, PluginFolder, PluginManager, TextArea, describe,
+    BundledRow, CatalogRestart, Cursor, Decision, Host, InstallError, InstalledPlugin, LogicalSize,
+    ManagerRequest, PermissionPrompt, PluginFile, PluginFolder, PluginManager, TextArea, describe,
 };
 use achart_draw::Command;
 use achart_draw::input::{Input, TextEvent};
@@ -32,9 +32,9 @@ pub(crate) struct Trust {
     /// Whether an install loaded a plugin since [`take_loaded`](Self::take_loaded) last asked,
     /// so the app's keymap takes in the plugin's commands.
     loaded: bool,
-    /// The plugin whose grants a review changed, until
+    /// The plugin whose grants a review changed, and what the host did with its catalog, until
     /// [`take_regranted`](Self::take_regranted) asks.
-    regranted: Option<String>,
+    regranted: Option<(String, CatalogRestart)>,
     /// The plugin the user removed, until [`take_removed`](Self::take_removed) asks.
     removed: Option<String>,
 }
@@ -290,7 +290,7 @@ impl Trust {
     ///
     /// An approved install goes into the folder of installed plugins and, if no plugin with its
     /// id runs yet, loads at once. A reviewed plugin's new grants are saved, and the manager
-    /// opens again if the review came from it.
+    /// opens again if the review came from it. A loaded plugin runs with them at once.
     pub(crate) fn settle(&mut self, host: &mut Host) -> bool {
         let decided = match &self.shown {
             Some(Shown::Install { prompt, .. } | Shown::Review { prompt, .. }) => {
@@ -304,9 +304,7 @@ impl Trust {
         match self.shown.take() {
             Some(Shown::Install { file, .. }) => self.install(host, &file, &decision),
             Some(Shown::Review { file, from, .. }) => {
-                if self.save_review(&file, &decision) {
-                    self.regranted = Some(file.manifest().id.clone());
-                }
+                self.regranted = self.save_review(host, &file, &decision);
                 if from == Origin::Manager {
                     self.reopen_manager(host);
                 }
@@ -321,9 +319,9 @@ impl Trust {
         std::mem::take(&mut self.loaded)
     }
 
-    /// The plugin whose grants a review changed since the last call, so a catalog of it that
-    /// runs can start again.
-    pub(crate) fn take_regranted(&mut self) -> Option<String> {
+    /// The plugin whose grants a review changed since the last call, and what the host did
+    /// with its catalog, so the picker can ask the catalog that started again for its page.
+    pub(crate) fn take_regranted(&mut self) -> Option<(String, CatalogRestart)> {
         self.regranted.take()
     }
 
@@ -363,29 +361,51 @@ impl Trust {
         }
     }
 
-    /// Saves what the user approved in a review, and says whether it changed what the plugin
-    /// may do: the grants its manifest and the approval give, which hold each permission once
-    /// and don't depend on the order the user's answers were listed in.
-    fn save_review(&self, file: &PluginFile, decision: &Decision) -> bool {
+    /// Saves what the user approved in a review and, if the plugin is loaded, runs it with
+    /// that from now on (`Host::set_approval`), which restarts its nodes in one undo step and
+    /// its open catalog. Returns the plugin and what happened to its catalog if the review
+    /// changed what the plugin may do: the grants its manifest and the approval give, which
+    /// hold each permission once and don't depend on the order the user's answers were listed
+    /// in.
+    fn save_review(
+        &self,
+        host: &mut Host,
+        file: &PluginFile,
+        decision: &Decision,
+    ) -> Option<(String, CatalogRestart)> {
         let Decision::Approved(approval) = decision else {
-            return false;
+            return None;
         };
         let manifest = file.manifest();
         let id = &manifest.id;
         let before = self.installs.approval(id).ok().flatten();
-        match self.installs.set_approval(file, approval) {
-            // The host can't change a loaded plugin's grants, so they apply from the next start.
-            Ok(()) => {
-                report(&format!(
-                    "saved what {id} may do; it applies from the next start"
-                ));
-                before.is_none_or(|before| before.grants(manifest) != approval.grants(manifest))
-            }
-            Err(error) => {
-                report(&format!("couldn't save what {id} may do: {error}"));
-                false
-            }
+        if let Err(error) = self.installs.set_approval(file, approval) {
+            report(&format!("couldn't save what {id} may do: {error}"));
+            return None;
         }
+        if before.is_some_and(|before| before.grants(manifest) == approval.grants(manifest)) {
+            return None;
+        }
+        let catalog = if host.manifest(id).is_some() {
+            match host.set_approval(id, &approval.approved) {
+                Ok(regranted) => {
+                    for gone in &regranted.removed {
+                        report(&format!(
+                            "removed a node of {id} that didn't start with its new grants: {}",
+                            gone.error
+                        ));
+                    }
+                    regranted.catalog
+                }
+                Err(error) => {
+                    report(&format!("couldn't apply what {id} may do: {error}"));
+                    CatalogRestart::NotOpen
+                }
+            }
+        } else {
+            CatalogRestart::NotOpen
+        };
+        Some((id.clone(), catalog))
     }
 
     /// Carries out what the user asked the manager for.

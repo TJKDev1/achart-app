@@ -190,9 +190,10 @@ elsewhere. A `[keys]` line for `primary+o` binds or frees the same keys on every
 Built in (`trust::bundled_rows`), each with its version and the permissions the bundled table gives
 it, above the plugins the user installed. Built-in rows have no actions until #73 decides what the
 user may do with them. From the manager the user reviews an installed plugin's permissions in the
-prompt or removes the plugin. The host can't unload a plugin or change a loaded plugin's grants,
-so a removal, a review or an upgrade of a running plugin takes effect at the next start, and the app
-says so.
+prompt or removes the plugin. A review that changes what a running plugin may do applies at once:
+`Host::set_approval` restarts the plugin's nodes in one undo step and its open catalog (engine
+#364). The host can't unload a plugin, so a removal or an upgrade of a running plugin takes effect
+at the next start, and the app says so.
 
 **The trust mark (#31).** On first start, before any plugin install prompt or normal window
 interaction, the app shows a host-drawn trust mark setup screen (`trust_mark/setup.rs`) built on
@@ -459,9 +460,12 @@ problem shows as Not allowed, Unavailable or Failed, with the source's message a
 tries again when nothing is listed. A catalog that stopped, such as one that trapped, starts
 again with the next request.
 
-**Not allowed.** When a catalog answers `Denied`, the status line shows Not allowed and the
-source's message, and a Review control at its right end, in the accent colour (#41, engine ADR
-0067, ADR 0059). The message is plain text: the picker takes out control characters, line breaks
+**Not allowed.** When a catalog answers `Denied` after the host refused one of its calls for want
+of a permission (`Host::catalog_refused_permissions`, engine #481), the status line names the first
+permission refused, such as Needs network or Needs storage, with the source's message, and a
+Review control at its right end, in the accent colour (#41, engine ADR 0067, ADR 0059). A `Denied`
+with no such refusal is only the source's word: the line shows Not allowed and its message, with
+no Review, and Enter tries again. The message is plain text: the picker takes out control characters, line breaks
 and the bidirectional marks, embeddings, overrides and isolates, and clips it where Review starts,
 so a message can't break the line, reorder it or draw over the control. A click on Review, or Enter
 when nothing is listed, opens the permission prompt for the plugin, as the plugin manager's Review
@@ -469,11 +473,11 @@ does; with entries listed, Enter opens the highlighted one. A notice on the line
 review, leaves the control, and Enter still reviews. The picker stays open under the prompt, and
 shows again as it was when the prompt closes. If the plugin can't be reviewed, such as one no
 longer installed, the status line says Can't review. A bundled plugin's grants come from the
-bundled table, so its line has no Review, and Enter tries again. Once the user changed what a
-plugin may do, its line says Restart to apply in place of Review until the app starts again, and
-Enter tries again: the host can't change a loaded plugin's grants yet (engine #364), so the catalog
-runs on with the old ones (#57). The app can't yet tell a host's refusal from a catalog that only
-says `Denied` (engine #481).
+bundled table, so its line has no Review, and Enter tries again. A review that changes what the
+plugin may do applies at once (#57): `Trust::settle` calls `Host::set_approval`, which restarts
+the plugin's nodes and its open catalog with the new grants, and `Picker::regranted` asks the new
+catalog for the query's first page. The requests the old catalog held fail later and reach no
+tab; the picker dropped them. A catalog that doesn't start again shows Didn't start.
 
 **Keys.** Typing searches, Backspace deletes, the arrows, Page Up, Page Down, Home and End move the
 highlight, Left and Right choose the highlighted entry's timeframe, Tab and Shift+Tab move between

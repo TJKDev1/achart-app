@@ -24,8 +24,6 @@ pub(crate) const CHAR_WIDTH: f32 = 0.6;
 const ELLIPSIS: char = '\u{2026}';
 /// The label of the status line's control that opens the review of a source's grants.
 const REVIEW: &str = "Review";
-/// What the status line says in place of [`REVIEW`] once the user changed the source's grants.
-const RESTART: &str = "Restart to apply";
 
 /// The picker as drawn: its commands, and what a click can hit.
 #[derive(Debug, Default)]
@@ -401,13 +399,11 @@ impl<'t> Painter<'t> {
     }
 
     /// `aside` at the right end of the status line whose top is `y`: the Review control in the
-    /// accent colour, which a click hits, or Restart to apply in muted text. Returns where it
-    /// starts.
+    /// accent colour, which a click hits. Returns where it starts.
     fn aside(&mut self, aside: Aside, y: f32) -> f32 {
         let (left, width) = self.inner();
         let (label, color, weight) = match aside {
             Aside::Review => (REVIEW, ColorToken::Accent, WeightToken::Strong),
-            Aside::Restart => (RESTART, ColorToken::TextMuted, WeightToken::Text),
         };
         let label_width = text_width(label, self.theme);
         let rect = Rect {
@@ -420,7 +416,6 @@ impl<'t> Painter<'t> {
         self.push(text(origin, label.to_owned(), self.theme, color, weight));
         match aside {
             Aside::Review => self.drawn.hits.push((rect, Hit::Review)),
-            Aside::Restart => {}
         }
         rect.x
     }

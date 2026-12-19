@@ -132,7 +132,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         picker: None,
         settings: None,
         pref_undo: None,
-        regranted: Vec::new(),
         toasts: Toasts::default(),
     };
     app.rebuild_keymap(&mut host);

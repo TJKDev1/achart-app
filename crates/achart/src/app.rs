@@ -81,9 +81,6 @@ pub(crate) struct AChart {
     pub(crate) settings: Option<SettingsUi>,
     /// The most recent app setting edit, which Undo walks outside the workspace graph.
     pub(crate) pref_undo: Option<PrefUndo>,
-    /// The plugins whose grants the user changed since the app started, which apply from the
-    /// next start (engine #364).
-    pub(crate) regranted: Vec<String>,
     /// The notice each window shows: a series problem, or one of the app's own.
     pub(crate) notices: Notices,
     /// The toast after an undo or a redo.
@@ -204,7 +201,6 @@ impl AChart {
             picker: None,
             settings: None,
             pref_undo: None,
-            regranted: Vec::new(),
             notices: Notices::default(),
             toasts: Toasts::default(),
         };
@@ -555,11 +551,13 @@ impl AChart {
         let current = charts::source_of(graph, chart)
             .and_then(|node| graph.description(node))
             .map(|description| description.kind.clone());
-        let mut picker = Picker::open(host, &self.preferences, key, chart, current.as_deref());
-        for plugin in &self.regranted {
-            picker.mark_regranted(plugin);
-        }
-        self.picker = Some(picker);
+        self.picker = Some(Picker::open(
+            host,
+            &self.preferences,
+            key,
+            chart,
+            current.as_deref(),
+        ));
         self.sync_toggles(host);
         true
     }
@@ -592,23 +590,19 @@ impl AChart {
 
     /// Applies `input` to the open trust screen in a window of `size`, and says whether the
     /// windows should draw again. After a review that changed what a plugin may do, the
-    /// picker says the change applies from the next start, until then. A removed plugin loses
-    /// its pin.
+    /// picker asks its catalog, started again with the new grants, for the query's first page.
+    /// A removed plugin loses its pin.
     fn trust_input(&mut self, host: &mut Host, input: &Input, size: LogicalSize<u32>) -> bool {
         let redraw = self.trust.input(host, input, &self.theme, size);
         if self.trust.take_loaded() {
             // The plugin may bring commands of its own.
             self.rebuild_keymap(host);
         }
-        // The host can't change a loaded plugin's grants yet (engine #364), so its catalog
-        // would start again with the old ones and answer as before.
-        if let Some(plugin) = self.trust.take_regranted() {
-            if let Some(picker) = &mut self.picker {
-                picker.mark_regranted(&plugin);
-            }
-            if !self.regranted.contains(&plugin) {
-                self.regranted.push(plugin);
-            }
+        // The host applied the new grants at once and started the catalog again (engine #364).
+        if let Some((plugin, catalog)) = self.trust.take_regranted()
+            && let Some(picker) = &mut self.picker
+        {
+            picker.regranted(&plugin, &catalog);
         }
         if let Some(plugin) = self.trust.take_removed() {
             if let Err(error) = picker::unpin(&mut self.preferences, &plugin) {

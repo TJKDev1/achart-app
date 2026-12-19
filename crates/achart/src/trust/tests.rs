@@ -1,9 +1,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use achart_core::Settings;
 use achart_desktop::{
-    Choice, Host, InstallError, LogicalSize, ManagerRequest, ManagerStage, PermissionPrompt,
-    PluginFolder, RowState, TrustMark,
+    CatalogRestart, Choice, Host, InstallError, LogicalSize, ManagerRequest, ManagerStage,
+    PermissionPrompt, PluginFolder, RowState, TrustMark, YourDefaults,
 };
 use achart_draw::input::{NamedKey, TextEvent};
 use achart_draw::theme::{Mode, Theme};
@@ -14,8 +15,8 @@ use super::{Origin, Shown, Trust};
 use crate::bundled;
 use crate::installed::{self, approved};
 use crate::test_support::{
-    FEED_ID, PROVIDER_ID, empty_folder, feed_wasm, host_with_sample, kraken_wasm, named_key_press,
-    provider_wasm, sample_wasm, user_wasm,
+    CATALOG_ID, FEED_ID, PROVIDER_ID, catalog_wasm, empty_folder, feed_wasm, host_with_sample,
+    kraken_wasm, named_key_press, provider_wasm, sample_wasm, user_wasm,
 };
 use crate::trust_mark;
 
@@ -230,7 +231,11 @@ fn a_review_from_the_picker_closes_and_reports_a_change_of_grants() {
     prompt(&mut trust).choose(0, Choice::Refuse);
     prompt(&mut trust).approve();
     trust.settle(&mut host);
-    assert_eq!(trust.take_regranted().as_deref(), Some(FEED_ID));
+    assert_eq!(
+        trust.take_regranted(),
+        Some((FEED_ID.into(), CatalogRestart::NotOpen)),
+        "no catalog of it runs"
+    );
     assert_eq!(trust.take_regranted(), None, "once");
 
     trust.review(&host, FEED_ID).unwrap();
@@ -487,5 +492,38 @@ fn confirming_setup_saves_mark_updates_host_and_opens_deferred_install() {
     assert!(
         has_text(&install_draw, saved.symbol()),
         "install prompt draws the newly saved trust mark"
+    );
+}
+
+#[test]
+fn a_review_from_the_manager_applies_to_the_running_catalog_at_once() {
+    let folder = empty_folder("review-manager-catalog");
+    let (mut host, mut trust, _) = setup(&folder);
+    let file = folder.join("catalog.wasm");
+    fs::write(&file, catalog_wasm()).unwrap();
+    trust.start_install(&host, &file).unwrap();
+    prompt(&mut trust).choose(0, Choice::Refuse);
+    prompt(&mut trust).approve();
+    trust.settle(&mut host);
+    let defaults = YourDefaults {
+        version: 1,
+        values: &Settings::new(),
+        variants: &[],
+    };
+    host.open_catalog(CATALOG_ID, defaults).unwrap();
+
+    trust.open_manager(&host).unwrap();
+    trust.request(&host, ManagerRequest::Review(CATALOG_ID.into()));
+    prompt(&mut trust).choose(0, Choice::Allow);
+    prompt(&mut trust).approve();
+    trust.settle(&mut host);
+    assert!(
+        matches!(trust.shown, Some(Shown::Manager(_))),
+        "the manager opens again"
+    );
+    assert_eq!(
+        trust.take_regranted(),
+        Some((CATALOG_ID.into(), CatalogRestart::Restarted)),
+        "the catalog started again with storage, not at the next start"
     );
 }

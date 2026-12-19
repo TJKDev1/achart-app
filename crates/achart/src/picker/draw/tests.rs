@@ -506,24 +506,6 @@ fn the_status_line_and_its_aside_follow_the_themes_lengths() {
     };
     assert!(near_rect(clip, expected), "the words' clip: {clip:?}");
 
-    let drawn = status_line("Not allowed", "no key", Some(Aside::Restart));
-    let restart_at = 664.0 - 16.0 * 7.2 - 8.0;
-    assert!(
-        near(
-            origin_of(&drawn, "Restart to apply"),
-            Point::new(restart_at + 8.0, 512.0)
-        ),
-        "Restart to apply ends at the line's right edge"
-    );
-    let clip = clip_of(&drawn, "no key").unwrap();
-    assert!(
-        near(
-            Point::new(clip.width, 0.0),
-            Point::new(restart_at - 8.0 - start, 0.0)
-        ),
-        "the words' clip ends a gap before Restart to apply: {clip:?}"
-    );
-
     let drawn = status_line("Not allowed", "no key", None);
     let clip = clip_of(&drawn, "no key").unwrap();
     assert!(
@@ -897,31 +879,6 @@ fn a_message_of_wide_characters_cant_draw_over_review() {
             "the clip {clip:?} ends before the control {control:?}"
         );
     }
-}
-
-#[test]
-fn restart_to_apply_takes_reviews_place_and_isnt_a_control() {
-    let theme = theme();
-    let drawn = not_allowed(&theme, "no key", Some(Aside::Restart));
-    let restart = texts(&drawn.commands)
-        .into_iter()
-        .find(|(content, _, _)| content == "Restart to apply");
-    assert_eq!(
-        restart.map(|(_, color, weight)| (color, weight)),
-        Some((ColorToken::TextMuted, WeightToken::Text)),
-        "Restart to apply is muted text"
-    );
-    assert_eq!(
-        review_control(&drawn),
-        None,
-        "no Review control with Restart to apply"
-    );
-    assert!(
-        texts(&drawn.commands)
-            .iter()
-            .all(|(content, _, _)| content != "Review"),
-        "no Review label with Restart to apply"
-    );
 }
 
 #[test]
