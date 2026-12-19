@@ -11,7 +11,7 @@ use achart_core::{ChartId, Timestamp, Walked};
 use achart_desktop::{
     Appearance, ChartWindow, CommandRun, Cursor, DesktopError, Host, Keymap, LogicalSize,
     ModeSetting, MultiWindowApp, Owner, PluginLoaded, PreferencesUndoError, Regranted,
-    ReservedAction, SavedWindow, Scope, ShellChoice, ShellEffect, Subject, TextArea, ThemeFiles,
+    ReservedAction, SavedWindow, ShellChoice, ShellEffect, Subject, TextArea, ThemeFiles,
     ThemeOptions, ThemeProblem, ThemeStack, WindowFrame, WindowKey, Windows, WorkspaceError,
     chord_from_text, palette_command,
 };
@@ -163,6 +163,12 @@ pub(crate) const PALETTE_COMMANDS: &str = "palette.commands";
 pub(crate) const PALETTE_ADD: &str = "palette.add";
 /// The app's command that opens the command palette on Ask.
 pub(crate) const PALETTE_ASK: &str = "palette.ask";
+/// The app's command that opens the command palette on the sources' symbols.
+pub(crate) const PALETTE_SYMBOLS: &str = "palette.symbols";
+/// The app's command that opens the command palette on the settings.
+pub(crate) const PALETTE_SETTINGS: &str = "palette.settings";
+/// The app's command that opens the command palette on the workspaces.
+pub(crate) const PALETTE_WORKSPACES: &str = "palette.workspaces";
 
 /// The app's commands that turn something on or off, whose state the app sets with
 /// [`AChart::sync_toggles`] so menus and the palette can mark them (engine ADR 0078).
@@ -178,8 +184,10 @@ pub(crate) fn commands() -> Commands {
     // picker. The workspace commands are in the command palette: most users have one
     // workspace, and a key that swaps every window for another workspace's, with no name on
     // screen to say which, would confuse more than it saves. Primary+K opens a command menu in
-    // many apps, and Primary+Shift+P an editor's commands. `palette.symbols`, `palette.settings`
-    // and `palette.workspaces` come once those rows are built.
+    // many apps, and Primary+Shift+P an editor's commands. The palette's other scopes come
+    // unbound: Primary+O stays the picker's, which steps an entry's timeframes and reviews a
+    // source's grants; Primary+, opens the settings screen; and the mock's Primary+Alt+O for the
+    // workspaces holds Alt, which types a character on macOS and is AltGr on many keyboards.
     let bound = [
         (PLUGINS, "Plugins", Some("primary+shift+x")),
         (OPEN, "Open", Some("primary+o")),
@@ -194,6 +202,9 @@ pub(crate) fn commands() -> Commands {
         (PALETTE_COMMANDS, "Find command", Some("primary+shift+p")),
         (PALETTE_ADD, "Add to chart", None),
         (PALETTE_ASK, "Ask", None),
+        (PALETTE_SYMBOLS, "Find symbol", None),
+        (PALETTE_SETTINGS, "Find setting", None),
+        (PALETTE_WORKSPACES, "Find workspace", None),
     ];
     Commands {
         commands: bound
@@ -393,11 +404,6 @@ impl AChart {
             ShellEffect::PluginManager => self
                 .trust_window()
                 .is_some_and(|window| self.run_command(host, window, PLUGINS)),
-            // The palette's symbols wait for its catalogs, so the picker opens them.
-            ShellEffect::OpenPalette {
-                scope: Some(Scope::Symbols),
-                ..
-            } => self.open_picker(host),
             ShellEffect::OpenPalette {
                 window,
                 scope,
@@ -724,6 +730,8 @@ impl AChart {
     /// shows, and says whether it opened. A picker open in another window closes first.
     pub(crate) fn open_picker(&mut self, host: &mut Host) -> bool {
         self.close_picker(host);
+        // The palette's symbols run the same catalogs, which the picker starts again.
+        self.close_palette(host);
         let Some(key) = self.trust_window() else {
             return false;
         };

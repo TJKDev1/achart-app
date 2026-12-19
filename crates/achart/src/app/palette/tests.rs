@@ -143,20 +143,16 @@ fn each_scope_command_opens_the_palette_on_its_scope() {
 }
 
 #[test]
-fn the_shell_opens_the_palette_and_the_picker_takes_symbols() {
+fn the_shell_opens_the_palette() {
     let folder = empty_folder("palette-shell");
     let (mut app, mut host, window) = app_with_add(&folder);
-    let open = |scope| ShellEffect::OpenPalette {
+    let open = ShellEffect::OpenPalette {
         window,
-        scope,
+        scope: Some(Scope::Ask),
         anchor: None,
     };
-    assert!(app.apply_shell_effect(&mut host, open(Some(Scope::Ask))));
+    assert!(app.apply_shell_effect(&mut host, open));
     assert_eq!(app.palette.layer.palette().scope(), Some(Scope::Ask));
-    app.close_palette(&mut host);
-    assert!(app.apply_shell_effect(&mut host, open(Some(Scope::Symbols))));
-    assert!(app.picker.is_some(), "the picker opens symbols");
-    assert!(!app.palette.layer.is_open());
 }
 
 #[test]

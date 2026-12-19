@@ -43,10 +43,7 @@ pub(crate) struct Recent {
 /// A workspace of the list, as the user would see it.
 #[cfg_attr(
     not(test),
-    expect(
-        dead_code,
-        reason = "for Home and the palette, which the mocks of #20 design"
-    )
+    expect(dead_code, reason = "for Home, which the mocks of #20 design")
 )]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Entry {
@@ -106,10 +103,7 @@ impl Recent {
     /// The workspaces, newest first, each with whether its `workspace.json` is missing.
     #[cfg_attr(
         not(test),
-        expect(
-            dead_code,
-            reason = "for Home and the palette, which the mocks of #20 design"
-        )
+        expect(dead_code, reason = "for Home, which the mocks of #20 design")
     )]
     pub(crate) fn entries(&self) -> Vec<Entry> {
         self.folders

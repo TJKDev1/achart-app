@@ -576,8 +576,8 @@ fn each_chord_parses_and_the_workspace_commands_come_unbound() {
     );
     assert_eq!(
         commands.commands.len(),
-        13,
-        "four without a chord: three workspace commands and two palette scopes"
+        16,
+        "eight without a chord: three workspace commands and five palette scopes"
     );
 }
 

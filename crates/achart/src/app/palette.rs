@@ -7,7 +7,7 @@
 //! [`ShellEffect::OpenPalette`](achart_desktop::ShellEffect::OpenPalette).
 //!
 //! What the palette knows lives in memory only: its rows, its history and its providers' answers
-//! go with the run.
+//! go with the run. [`rows`] builds its symbols, settings and workspaces and runs their rows.
 
 use std::fs;
 use std::path::PathBuf;
@@ -27,11 +27,12 @@ use achart_draw::input::{
 use achart_draw::text::Measure;
 use achart_draw::theme::Theme;
 use achart_draw::{Command, Rect};
-use achart_palette::{ChartNodeSnapshot, ChartSnapshot};
+use achart_palette::{CatalogEntry, ChartNodeSnapshot, ChartSnapshot, Workspace};
 
 use super::{AChart, commands};
 use crate::bundled::{self, Bundled, LINE};
 use crate::installed;
+use crate::picker::Picker;
 use crate::{report, shell};
 
 /// The file of an installed plugin's module in its folder, as `docs/ARCHITECTURE.md` §4 lays the
@@ -73,6 +74,12 @@ pub(crate) struct RowInputs {
     pub(crate) chart: Option<ChartSnapshot>,
     /// The time of the latest step.
     pub(crate) now: Timestamp,
+    /// The source picker's catalogs, without its screen, once the palette asked one.
+    pub(crate) catalogs: Option<Picker>,
+    /// The entries the catalogs listed for the query.
+    pub(crate) symbols: Vec<CatalogEntry>,
+    /// The workspaces a row opens.
+    pub(crate) workspaces: Vec<Workspace>,
 }
 
 impl RowInputs {
@@ -81,6 +88,8 @@ impl RowInputs {
         let sources = self.providers.sources(self.commands.sources());
         let chart = self.chart.as_ref();
         Sources {
+            catalog_entries: &self.symbols,
+            workspaces: &self.workspaces,
             chart_symbol: chart.map(|chart| chart.symbol.as_str()),
             chart_timeframe: chart.map(|chart| chart.timeframe.as_str()),
             chart_snapshot: chart,
@@ -129,6 +138,9 @@ impl AppPalette {
                 history: History::new(),
                 chart: None,
                 now: Timestamp(0),
+                catalogs: None,
+                symbols: Vec::new(),
+                workspaces: Vec::new(),
             },
             plans: PlanSources::default(),
             taken_at: None,
@@ -317,8 +329,14 @@ impl AChart {
         scope: Option<Scope>,
         anchor: Option<Rect>,
     ) -> bool {
+        // The picker and the palette's symbols run the same catalogs.
+        self.close_picker(host);
         let origins = self.origins();
-        self.palette.inputs.commands = palette_sources(host, &self.keymap, &origins);
+        let chart = self.windows.window(window).and_then(ChartWindow::focus);
+        let mut sources = palette_sources(host, &self.keymap, &origins);
+        rows::add_settings(&mut sources, host, chart);
+        self.palette.inputs.commands = sources;
+        self.palette.inputs.workspaces = self.palette_workspaces();
         for (plugin, error) in self.palette.inputs.providers.open(host) {
             report(&format!("{plugin} didn't start for the palette: {error}"));
         }
@@ -329,6 +347,10 @@ impl AChart {
         let layer = &mut self.palette.layer;
         let effects = inputs.query(inputs.now, |rows| layer.open(window, scope, anchor, rows));
         self.apply_palette_effects(host, window, effects);
+        if scope == Some(Scope::Symbols) {
+            // The box opens on the symbols, with no query that would ask the catalogs.
+            self.ask_catalogs(host, window, scope, "");
+        }
         true
     }
 
@@ -476,6 +498,7 @@ impl AChart {
         self.palette.remember_selected();
         let layer = &mut self.palette.layer;
         let waited = self.palette.inputs.query(now, |rows| layer.tick(rows));
+        let listed = self.take_symbols(host, window, now);
         let tick = self.palette.inputs.providers.tick(
             host,
             self.palette.layer.palette_mut(),
@@ -487,8 +510,29 @@ impl AChart {
             self.palette.inputs.query(now, |rows| palette.refresh(rows));
         }
         // The layer draws again whenever the wait ran its Enter.
-        self.palette.redraw |= tick != ProvidersTick::default() || waited.redraw;
+        self.palette.redraw |= tick != ProvidersTick::default() || waited.redraw || listed;
         self.apply_palette_effects(host, window, waited.effects);
+    }
+
+    /// Steps the palette's catalogs at `now` and takes what they listed into its rows, keeping
+    /// the row the user moved to. A catalog that answered may end the Enter that waited for it,
+    /// whose row then runs. Returns whether the rows changed.
+    fn take_symbols(&mut self, host: &mut Host, window: WindowKey, now: Timestamp) -> bool {
+        let (changed, answered) = self.step_catalogs(host, now);
+        if !changed {
+            return false;
+        }
+        let inputs = &self.palette.inputs;
+        let palette = self.palette.layer.palette_mut();
+        let mut effects = Vec::new();
+        inputs.query(now, |rows| {
+            palette.refresh(rows);
+            for plugin in &answered {
+                effects.extend(palette.catalog_answered(plugin, rows));
+            }
+        });
+        self.apply_palette_effects(host, window, effects);
+        true
     }
 
     /// Carries out the palette's `effects` from `window`, in order, and says whether the windows
@@ -514,6 +558,7 @@ impl AChart {
         window: WindowKey,
         effect: &PaletteEffect,
     ) -> bool {
+        self.catalog_effect(host, window, effect);
         if let Some(redraw) = self.provider_effect(host, effect) {
             return redraw;
         }
@@ -528,6 +573,24 @@ impl AChart {
             return self.run_palette_action(host, window, action);
         }
         false
+    }
+
+    /// Asks the catalogs for a changed query, or stops them when the palette closes. The
+    /// providers take both effects too, so this leaves them to
+    /// [`provider_effect`](Self::provider_effect).
+    fn catalog_effect(&mut self, host: &mut Host, window: WindowKey, effect: &PaletteEffect) {
+        match effect {
+            PaletteEffect::QueryChanged { scope, query } => {
+                self.ask_catalogs(host, window, *scope, query);
+            }
+            PaletteEffect::Close => self.close_catalogs(host),
+            PaletteEffect::Activate(_)
+            | PaletteEffect::DisableSearchAsYouType { .. }
+            | PaletteEffect::UpdatePreview { .. }
+            | PaletteEffect::AbandonPreview
+            | PaletteEffect::RunPlan { .. }
+            | PaletteEffect::SubmitAsk { .. } => {}
+        }
     }
 
     /// Gives `effect` to the providers: a changed query, a provider's row, a question, Turn off,
@@ -643,6 +706,9 @@ impl AChart {
         window: WindowKey,
         action: &PaletteAction,
     ) -> bool {
+        if let Some(redraw) = self.run_row_action(host, window, action) {
+            return redraw;
+        }
         match run_palette_command(&mut self.windows, host, window, action) {
             Some(Ok(CommandRun::App)) => {
                 // Only an app command's row runs the app's command.
@@ -664,5 +730,6 @@ impl AChart {
     }
 }
 
+mod rows;
 #[cfg(test)]
 mod tests;

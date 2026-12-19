@@ -390,13 +390,6 @@ fn clash(workspaces: &Path, name: &str) -> Option<String> {
 /// folder with a valid [folder name](check_folder_name) that holds a `workspace.json`, named as
 /// the file system stores it, which on macOS can be in Unicode's decomposed form. A folder a
 /// damaged workspace was moved to isn't one.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "for Home and the palette, which the mocks of #20 design"
-    )
-)]
 pub(crate) fn named(workspaces: &Path) -> Vec<String> {
     let Ok(entries) = fs::read_dir(workspaces) else {
         return Vec::new();
