@@ -422,20 +422,23 @@ draws the plain-window host bar when no shell runs or the escape hatch is open),
 and docked panel, and overlays host marks. A chart draws a series again only when its frame, rows
 or settings changed.
 
-**Shell.** `shell.default` implements the Workstation layout (DESIGN-SYSTEM §2) as the final
-design draws it (#90). Its top bar holds, at the left, the symbol (which opens a source), chart
-tabs when a window has two or more charts, the timeframes 15m, 1h, 4h and 1D side by side with
-1m and 5m in a More menu, Indicators (the app's `palette.add`), and the link group, shown once
-there is another chart to link to or the chart is linked; at the right, Search (the app's
-`palette`, or the host's palette without it), a Layout menu with the splits, windows, the
-installed panels and the rail and dock toggles, and Settings (the app's `settings`). A control
-whose command isn't installed is left out rather than shown disabled. The left rail is the
-drawing tools' slot: it lists the commands of `tool.*` plugins and stays hidden while there are
-none. The right panel dock, the watchlist's slot, hides when no panels are open. A top-left price
-readout over single charts (omitted in multi-chart split views where `WindowView` exposes no
-per-pane rectangles), which moves the chart's legend below it through the Charts item, and a chart
-context menu, which marks a toggle command that is on with a leading ✓, where the palette shows
-a dot (engine ADR 0078). Input routes through the command palette first while it's open (§17), then
+**Shell.** `shell.default` implements the Workstation layout (DESIGN-SYSTEM §2). The top bar's
+left group is the symbol, which opens a source; chart tabs when the window has two or more charts;
+the timeframes 15m, 1h, 4h and 1D, with 1m and 5m under More; Indicators, which runs the app's
+`palette.add`; and the link menu, once there is another chart to link to or the chart is linked.
+Its right group is Search, which runs the app's `palette` or opens the host's palette; a Layout
+menu with the splits, windows, installed panels and the rail and dock toggles; and Settings, which
+runs the app's `settings`. A control whose command isn't installed is left out. When the window is
+too narrow for both groups, the left group gives way in steps until the right group fits:
+Indicators goes, then the timeframes and More become one timeframe menu, then the link menu goes,
+then the chart tabs, then the timeframe menu. The shell measures each step with the theme's
+lengths and the host's text measurer. The left rail lists the commands of `tool.*` plugins and
+hides while there are none, and the right dock hides while no panel is open. Over a single chart
+the shell draws a top-left price readout and moves the chart's legend below it through the Charts
+item; split views have no readout, since `WindowView` gives no per-pane rectangles.
+Secondary-clicking a chart opens a context menu that marks a toggle command that is on with a
+leading ✓, where the palette shows a dot (engine ADR 0078). Input routes through the command
+palette first while it's open (§17), then
 `Windows::input` (so reserved chords, shell menus, panels and charts take keys before app
 keybindings), and a keymap command runs only when
 `Routed::used` is false. When the shell opens a new window or splits a chart,

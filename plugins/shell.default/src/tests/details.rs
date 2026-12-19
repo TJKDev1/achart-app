@@ -23,8 +23,8 @@ use super::{
     send, setup_context_shell, single_chart_view, two_chart_view,
 };
 use crate::chrome::{
-    Message, Readout, Tab, dock_header_tree, draw_strip, link_label, panel_title, readout_item,
-    toolbar_tree,
+    Message, Readout, Tab, dock_header_tree, draw_strip, link_label, panel_title, rail_tree,
+    readout_item,
 };
 use crate::context::{self, ContextMenu, MenuView};
 use crate::layout::{
@@ -147,19 +147,19 @@ fn metrics_derive_exact_dimensions_from_theme_tokens() {
     // design's 40 px bar on these tokens' scale.
     assert!(near(metrics.top_bar_h, 21.0 + 16.0 + 2.0));
     assert!(near(metrics.dock_header_h, 21.0 + 8.0 + 2.0));
-    assert!(near(metrics.toolbar_w, widest + 16.0 + 8.0 + 2.0));
+    assert!(near(metrics.rail_w, widest + 16.0 + 8.0 + 2.0));
     assert!(near(metrics.dock_w, 234.0));
     assert!(near(metrics.min_chart_w, 208.0));
 }
 
 #[test]
-fn geometry_places_top_bar_and_toolbar_from_non_zero_origin() {
+fn geometry_places_top_bar_and_rail_from_non_zero_origin() {
     let metrics = Metrics::of(&custom_lengths(), &FixedMeasure, RAIL);
     let geo = Geometry::compute(
         rect(10.0, 20.0, 1000.0, 600.0),
         &metrics,
         Wanted {
-            toolbar: true,
+            rail: true,
             dock: true,
         },
     );
@@ -169,15 +169,15 @@ fn geometry_places_top_bar_and_toolbar_from_non_zero_origin() {
     assert!(near(geo.top_bar.width, 984.0));
     assert!(near(geo.top_bar.height, bar_h - 18.0));
 
-    let tb = geo.toolbar.expect("toolbar visible");
+    let tb = geo.rail.expect("rail visible");
     let body_y = 20.0 + bar_h;
     let body_h = 600.0 - bar_h;
     assert!(near_rect(
         tb.rect,
-        rect(10.0, body_y, metrics.toolbar_w, body_h)
+        rect(10.0, body_y, metrics.rail_w, body_h)
     ));
     assert!(near_pt(tb.origin, Point::new(14.0, body_y + 4.0)));
-    assert!(near(tb.width, metrics.toolbar_w - 10.0));
+    assert!(near(tb.width, metrics.rail_w - 10.0));
     assert!(near(tb.height, body_h - 8.0));
 }
 
@@ -188,7 +188,7 @@ fn geometry_places_dock_and_charts_from_non_zero_origin() {
         rect(10.0, 20.0, 1000.0, 600.0),
         &metrics,
         Wanted {
-            toolbar: true,
+            rail: true,
             dock: true,
         },
     );
@@ -197,8 +197,8 @@ fn geometry_places_dock_and_charts_from_non_zero_origin() {
     let body_h = 600.0 - bar_h;
     let dock = geo.dock.expect("dock visible");
     let head_h = metrics.dock_header_h;
-    let rem_x = 10.0 + metrics.toolbar_w;
-    let rem_w = 1000.0 - metrics.toolbar_w;
+    let rem_x = 10.0 + metrics.rail_w;
+    let rem_w = 1000.0 - metrics.rail_w;
     let dock_x = rem_x + rem_w - metrics.dock_w;
     assert!(near_rect(
         dock.frame,
@@ -230,20 +230,20 @@ fn geometry_places_dock_and_charts_from_non_zero_origin() {
 }
 
 #[test]
-fn geometry_enforces_exact_dock_and_toolbar_collapse_thresholds() {
+fn geometry_enforces_exact_dock_and_rail_collapse_thresholds() {
     let metrics = Metrics::of(&custom_lengths(), &FixedMeasure, RAIL);
     let flat = Geometry::compute(
         rect(0.0, 0.0, 1000.0, metrics.top_bar_h),
         &metrics,
         Wanted {
-            toolbar: true,
+            rail: true,
             dock: true,
         },
     );
-    assert!(flat.toolbar.is_none() && flat.dock.is_none());
+    assert!(flat.rail.is_none() && flat.dock.is_none());
 
     let dock_only = Wanted {
-        toolbar: false,
+        rail: false,
         dock: true,
     };
     // 600 px width clamps dock to 600 / 3 = 200 (< dock_w 260).
@@ -453,7 +453,7 @@ fn chrome_helpers_and_empty_view_trees_use_fallback_labels_and_disable_actions()
     };
     assert_eq!(panel_title(&unnamed), "panel.x");
 
-    let Widget::Stack(tool) = toolbar_tree(&[]) else {
+    let Widget::Stack(tool) = rail_tree(&[]) else {
         panic!("expected stack");
     };
     assert!(tool.children.is_empty(), "no tools, no rail buttons");
@@ -830,14 +830,14 @@ fn open_guard_chart_removal_zero_size_and_build_persistence_edges() {
 fn save_before_view_build_and_reopened_menu_after_focus_loss() {
     let lengths = custom_lengths();
     let pre = LayoutState {
-        show_toolbar: false,
+        show_rail: false,
         isolated: BTreeMap::from([(WindowId(9), ChartId(3))]),
         ..LayoutState::default()
     };
     let fresh: Workstation<Recorder> = Workstation::with_actions(pre.clone(), Recorder::default());
     let encoded = fresh.save().unwrap();
     assert_eq!(LayoutState::decode(&encoded).unwrap(), pre);
-    assert!(!build(Some(&encoded)).unwrap().state.show_toolbar);
+    assert!(!build(Some(&encoded)).unwrap().state.show_rail);
     assert!(build(Some(b"bad")).is_err());
 
     let (mut ctx_shell, _, _) = setup_context_shell(&lengths);

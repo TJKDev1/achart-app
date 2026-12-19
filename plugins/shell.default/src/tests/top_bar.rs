@@ -1,13 +1,16 @@
-//! Tests of the top bar, the drawing-tools rail and the readout as the final design lays them
-//! out (#90): which controls show, what they send, and when the rail appears.
+//! Tests of the top bar, the drawing-tools rail and the readout: which controls show, what they
+//! send, how the top bar compacts in a narrow window, and when the rail appears.
 
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 use achart_sdk::Shell;
 use achart_sdk::core::{ChartId, WindowId};
 use achart_sdk::draw::theme::{ColorToken, LengthToken, Lengths, WeightToken};
 use achart_sdk::draw::{Command, Length, Paint, Point, Weight};
-use achart_sdk::shell::{Installed, InstalledCommand, Item, KeyboardTarget, PanelPlugin};
+use achart_sdk::shell::{
+    Installed, InstalledCommand, Item, KeyboardTarget, PanelPlugin, WindowView,
+};
 use achart_sdk::view::LinkGroup;
 use achart_ui::{Axis, Gap, Menu, MenuItem, Widget};
 
@@ -18,18 +21,35 @@ use super::{
 };
 use crate::Workstation;
 use crate::chrome::{
-    ADD_COMMAND, CommandRef, Message, PALETTE_COMMAND, Readout, SETTINGS_COMMAND, Tool, TopBar,
-    readout_item, toolbar_tree, tools, top_bar_tree,
+    ADD_COMMAND, CommandRef, Compact, Fit, Message, PALETTE_COMMAND, Readout, SETTINGS_COMMAND,
+    Tool, TopBar, app_controls, chart_controls, natural_width, rail_tree, readout_item,
+    timeframe_label, tools, top_bar_tree,
 };
 use crate::layout::{Metrics, text_width};
 use crate::state::LayoutState;
 
-/// The top bar's context, for building its tree in tests.
+/// Base lengths' metrics, for fitting top bars in tests.
+static METRICS: LazyLock<Metrics> =
+    LazyLock::new(|| Metrics::of(&Lengths::base(), &FixedMeasure, RAIL));
+
+/// Room for the whole top bar.
+fn roomy() -> Fit<'static> {
+    Fit {
+        width: 10_000.0,
+        metrics: &METRICS,
+        measure: &FixedMeasure,
+    }
+}
+
+/// The top bar's context, for building its tree in tests: roomy, with the other windows holding
+/// charts.
 fn bar<'a>(installed: &'a Installed, other_windows: &'a [WindowId], has_tools: bool) -> TopBar<'a> {
     TopBar {
         installed,
         other_windows,
+        other_charts: !other_windows.is_empty(),
         has_tools,
+        fit: roomy(),
     }
 }
 
@@ -149,7 +169,7 @@ fn a_window_with_no_chart_offers_opening_one_search_and_layout() {
 }
 
 #[test]
-fn one_chart_shows_its_timeframes_and_a_link_menu_only_when_linked() {
+fn one_chart_shows_a_link_menu_only_with_something_to_link() {
     let installed = Installed::default();
     let mut chart = single_chart_view(None);
     let plain = top_bar_tree(
@@ -209,6 +229,27 @@ fn one_chart_shows_its_timeframes_and_a_link_menu_only_when_linked() {
 }
 
 #[test]
+fn another_window_with_no_chart_gives_nothing_to_link_to() {
+    let installed = Installed::default();
+    let empty_other = top_bar_tree(
+        &single_chart_view(None),
+        &LayoutState::default(),
+        &TopBar {
+            other_charts: false,
+            ..bar(&installed, &[WindowId(1)], false)
+        },
+    );
+    assert!(
+        !flat(&empty_other).contains(&"menu Link".to_owned()),
+        "another window with no chart gives nothing to link to"
+    );
+    assert!(
+        items(menu(&empty_other, "Layout")).contains(&"To window 2".to_owned()),
+        "the chart can still move to that window"
+    );
+}
+
+#[test]
 fn top_bar_groups_the_chart_controls_and_the_app_controls() {
     let installed = Installed::default();
     let top = top_bar_tree(
@@ -238,7 +279,13 @@ fn the_shell_passes_its_tools_to_the_top_bar() {
     let layout_items = |shell: &mut Workstation<Recorder>| {
         let view = single_chart_view(None);
         shell.view(&view, &lengths, &FixedMeasure).unwrap();
-        items(menu(&shell.top_tree(&view), "Layout"))
+        let chrome = &shell.windows[&WindowId(0)];
+        let fit = Fit {
+            width: chrome.geometry.top_bar.width,
+            metrics: &chrome.metrics,
+            measure: &FixedMeasure,
+        };
+        items(menu(&shell.top_tree(&view, fit), "Layout"))
     };
     let mut shell: Workstation<Recorder> = Workstation::default();
     assert!(!layout_items(&mut shell).contains(&"Hide tools".to_owned()));
@@ -309,7 +356,7 @@ fn top_bar_shows_app_buttons_only_for_the_apps_commands() {
     let mut chart = single_chart_view(None);
     chart.charts[0].timeframe = "5m".into();
     let state = LayoutState {
-        show_toolbar: false,
+        show_rail: false,
         ..LayoutState::default()
     };
     let top = top_bar_tree(&chart, &state, &bar(&installed, &[], true));
@@ -379,7 +426,7 @@ fn top_bar_controls_set_timeframes_and_run_app_commands() {
             }
         })
         .expect("enabled timeframe segments");
-    let picked: Vec<Message> = (0..=4).map(|index| select.message(index)).collect();
+    let picked: Vec<Message> = (0..4).map(|index| select.message(index)).collect();
     assert_eq!(
         picked,
         [
@@ -387,7 +434,6 @@ fn top_bar_controls_set_timeframes_and_run_app_commands() {
             Message::SetTimeframe("1h"),
             Message::SetTimeframe("4h"),
             Message::SetTimeframe("1d"),
-            Message::SetTimeframe(""),
         ],
         "1D sends the chart's 1d timeframe"
     );
@@ -449,7 +495,7 @@ fn tools_are_the_tool_plugins_commands_as_rail_buttons() {
         ],
         "only `tool.*` plugins' commands, titled or by id, in install order"
     );
-    let Widget::Stack(rail) = toolbar_tree(&found) else {
+    let Widget::Stack(rail) = rail_tree(&found) else {
         panic!("expected rail column");
     };
     assert_eq!(rail.axis, Axis::Column);
@@ -477,7 +523,7 @@ fn rail_shows_only_with_tools_and_hides_on_toggle() {
         shell
             .view(&single_chart_view(None), &lengths, &FixedMeasure)
             .unwrap();
-        shell.windows[&WindowId(0)].geometry.toolbar
+        shell.windows[&WindowId(0)].geometry.rail
     };
     let mut shell: Workstation<Recorder> = Workstation::default();
     assert!(
@@ -492,7 +538,7 @@ fn rail_shows_only_with_tools_and_hides_on_toggle() {
         &FixedMeasure,
     );
     assert!(shown.rect.width > widest, "the rail fits its widest label");
-    shell.apply_message(WindowId(0), Message::ToggleToolbar);
+    shell.apply_message(WindowId(0), Message::ToggleRail);
     assert!(rail(&mut shell).is_none(), "Hide tools hides the rail");
 }
 
@@ -617,4 +663,211 @@ fn readout_symbol_is_large_and_strong_with_the_timeframe_muted() {
     assert!(near(legend.y, 8.0 + 14.0 + 4.0 + 32.0 + 4.0));
     assert!(near(legend.x, 16.0));
     assert_eq!(legend, Point::new(16.0, legend.y));
+}
+
+#[test]
+fn timeframes_read_with_days_and_weeks_in_upper_case() {
+    for (timeframe, label) in [
+        ("1d", "1D"),
+        ("1w", "1W"),
+        ("15m", "15m"),
+        ("4h", "4h"),
+        ("d", "d"),
+        ("", ""),
+    ] {
+        assert_eq!(timeframe_label(timeframe), label);
+    }
+    let metrics = Metrics::of(&custom_lengths(), &FixedMeasure, RAIL);
+    let Readout { item, .. } = readout_item(
+        &sample_chart(1, "BTCUSDT", "1d", Some("94,200")),
+        rect(0.0, 0.0, 800.0, 600.0),
+        &metrics,
+        &FixedMeasure,
+    )
+    .expect("readout");
+    assert_eq!(
+        readout_runs(&item)[1].0,
+        "1D",
+        "the readout reads 1D as the bar does"
+    );
+}
+
+#[test]
+fn a_timeframe_outside_both_lists_names_the_more_menu() {
+    let mut chart = single_chart_view(None);
+    chart.charts[0].timeframe = "30m".into();
+    let installed = Installed::default();
+    let top = top_bar_tree(
+        &chart,
+        &LayoutState::default(),
+        &bar(&installed, &[], false),
+    );
+    assert_eq!(flat(&top)[1..3], ["seg 15m 1h 4h 1D@4", "menu 30m"]);
+    assert_eq!(items(menu(&top, "30m")), ["1m", "5m"]);
+}
+
+/// Two linked charts with Indicators and Settings installed: every chart control shows.
+fn crowded() -> (WindowView, Installed) {
+    let mut view = two_chart_view();
+    view.charts[0].link = Some(LinkGroup(0));
+    let installed = Installed {
+        panels: Vec::new(),
+        commands: vec![
+            installed_command(None, ADD_COMMAND, None),
+            installed_command(None, SETTINGS_COMMAND, None),
+        ],
+    };
+    (view, installed)
+}
+
+#[test]
+fn a_narrow_top_bar_drops_chart_controls_in_order() {
+    let (view, installed) = crowded();
+    let state = LayoutState::default();
+    let at = |width: f32| {
+        let bar = TopBar {
+            fit: Fit { width, ..roomy() },
+            ..bar(&installed, &[], false)
+        };
+        flat(&top_bar_tree(&view, &state, &bar))
+    };
+    // The width each step needs: its chart controls, Fill and the app group, `space.medium`
+    // apart.
+    let probe = bar(&installed, &[], false);
+    let app_w = natural_width(&app_controls(&view, &state, &probe), roomy());
+    let needs = |compact: Compact| {
+        let controls = chart_controls(&view, &state, &probe, compact);
+        let widths: f32 = controls.iter().map(|w| natural_width(w, roomy())).sum();
+        let gaps = METRICS.space_md * f32::from(u8::try_from(controls.len() + 1).unwrap());
+        widths + gaps + app_w
+    };
+    let full = at(needs(Compact::Full));
+    assert!(full.contains(&"Indicators".to_owned()), "{full:?}");
+    let steps = [
+        (Compact::NoIndicators, "Indicators"),
+        (Compact::TimeframeMenu, "seg 15m 1h 4h 1D@1"),
+        (Compact::NoLink, "menu Link A"),
+        (Compact::NoTabs, "seg All BTCUSDT ETHUSDT@0"),
+        (Compact::NoTimeframe, "menu 1h"),
+    ];
+    let mut width_before = needs(Compact::Full);
+    for (compact, gone) in steps {
+        let shown = at(needs(compact));
+        let before = at(width_before - 0.5);
+        assert!(
+            !shown.contains(&gone.to_owned()),
+            "{compact:?} drops {gone}: {shown:?}"
+        );
+        assert_eq!(
+            shown, before,
+            "{compact:?} is the step just short of the one before"
+        );
+        width_before = needs(compact);
+    }
+    assert_eq!(
+        at(needs(Compact::TimeframeMenu))[2],
+        "menu 1h",
+        "the timeframes become one menu, named for the chart's"
+    );
+    assert_eq!(
+        at(1.0),
+        ["BTCUSDT", "Fill", "Search", "menu Layout", "Settings"],
+        "however narrow, the app controls stay"
+    );
+}
+
+#[test]
+fn the_timeframe_menu_lists_every_timeframe() {
+    let (view, installed) = crowded();
+    let controls = chart_controls(
+        &view,
+        &LayoutState::default(),
+        &bar(&installed, &[], false),
+        Compact::TimeframeMenu,
+    );
+    let Some(Widget::Menu(menu)) = controls.get(1) else {
+        panic!("expected the timeframe menu: {controls:?}");
+    };
+    assert_eq!(
+        items(menu),
+        ["1m", "5m", "15m", "1h", "4h", "1D"],
+        "shortest first"
+    );
+    assert!(matches!(
+        &menu.items[5],
+        MenuItem::Action(a) if a.on_select == Some(Message::SetTimeframe("1d"))
+    ));
+    let mut blank = view.clone();
+    blank.charts[0].timeframe = String::new();
+    let controls = chart_controls(
+        &blank,
+        &LayoutState::default(),
+        &bar(&installed, &[], false),
+        Compact::TimeframeMenu,
+    );
+    assert!(matches!(controls.get(1), Some(Widget::Menu(m)) if m.label == "Timeframe"));
+}
+
+/// Where the top bar's text `label` ends, in window pixels, from a View's chrome drawing.
+fn label_end(items: &[Item], label: &str) -> f32 {
+    fn find(commands: &[Command], offset: Point, label: &str) -> Option<f32> {
+        commands.iter().find_map(|command| match command {
+            Command::Text {
+                content,
+                origin,
+                size,
+                ..
+            } if content == label => {
+                let size = match *size {
+                    Length::Token(token) => Lengths::base().length(token),
+                    Length::Pixels(pixels) => pixels,
+                };
+                Some(offset.x + origin.x + text_width(label, size, &FixedMeasure))
+            }
+            Command::Clip {
+                offset: inner,
+                commands,
+                ..
+            } => find(
+                commands,
+                Point::new(offset.x + inner.x, offset.y + inner.y),
+                label,
+            ),
+            Command::Text { .. }
+            | Command::FillRects { .. }
+            | Command::FillTriangles { .. }
+            | Command::Segments { .. }
+            | Command::Polyline { .. }
+            | Command::StrokeRects { .. } => None,
+        })
+    }
+    items
+        .iter()
+        .find_map(|item| match item {
+            Item::Drawing {
+                step: 1, commands, ..
+            } => find(commands, Point::new(0.0, 0.0), label),
+            Item::Drawing { .. } | Item::Charts { .. } | Item::Panel { .. } => None,
+        })
+        .unwrap_or_else(|| panic!("the top bar draws {label}"))
+}
+
+#[test]
+fn a_narrow_window_keeps_search_layout_and_settings_inside_the_bar() {
+    let lengths = Lengths::base();
+    let (mut view, installed) = crowded();
+    view.width = 420.0;
+    view.content.width = 420.0;
+    let mut shell: Workstation<Recorder> = Workstation::default();
+    shell.installed(installed).unwrap();
+    let viewed = shell.view(&view, &lengths, &FixedMeasure).unwrap();
+    let strip = shell.windows[&WindowId(0)].geometry.top_bar;
+    let right = strip.origin.x + strip.width;
+    for label in ["Search", "Layout", "Settings"] {
+        let end = label_end(&viewed.items, label);
+        assert!(
+            end <= right,
+            "{label} ends at {end}, past the bar's {right}"
+        );
+    }
 }

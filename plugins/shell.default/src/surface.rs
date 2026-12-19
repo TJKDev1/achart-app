@@ -60,7 +60,7 @@ pub(crate) struct SurfaceCollector {
 }
 
 impl SurfaceCollector {
-    /// Appends a surface-1 strip (`top_bar` or `toolbar`), its divider edge and its hit region.
+    /// Appends a surface-1 strip (`top_bar` or `rail`), its divider edge and its hit region.
     pub(crate) fn append_strip(
         &mut self,
         strip: Strip,

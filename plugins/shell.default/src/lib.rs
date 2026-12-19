@@ -1,8 +1,8 @@
 //! `shell.default`, AChart's bundled shell plugin with the Workstation layout (engine ADR 0064,
 //! `docs/DESIGN-SYSTEM.md` §2 and §4).
 //!
-//! Workstation frames the chart area with three collapsible chrome strips built on `achart-ui`,
-//! laid out as the final design draws them (#90): a top bar with the symbol, chart tabs,
+//! Workstation frames the chart area with three collapsible chrome strips built on `achart-ui`:
+//! a top bar with the symbol, chart tabs,
 //! timeframes, Indicators and link at the left and Search, Layout and Settings at the right; a
 //! left rail that holds the drawing tools and stays hidden until a `tool.*` plugin offers one;
 //! and a right panel dock, the watchlist's slot, that collapses completely when a window has no
@@ -46,8 +46,8 @@ use achart_sdk::view::{Direction, Place};
 use achart_ui::Ui;
 
 use chrome::{
-    CHROME_STEP, CommandRef, Message, PALETTE_COMMAND, Tab, Tool, TopBar, dock_header_tree,
-    has_app_command, readout_item, toolbar_tree, tools, top_bar_tree,
+    CHROME_STEP, CommandRef, Fit, Message, PALETTE_COMMAND, Tab, Tool, TopBar, dock_header_tree,
+    has_app_command, rail_tree, readout_item, tools, top_bar_tree,
 };
 use context::{ContextAction, ContextMenu, MenuView};
 use layout::{Geometry, Metrics, Wanted, contains, to_window_rect};
@@ -109,7 +109,7 @@ struct WindowChrome {
     /// Widget state for the top bar and its dropdown menus.
     top_ui: Ui,
     /// Widget state for the left drawing-tools rail.
-    toolbar_ui: Ui,
+    rail_ui: Ui,
     /// Widget state for the right panel dock header.
     dock_ui: Ui,
     /// Bounds of an open top-bar menu popover in window pixels, if any.
@@ -127,7 +127,7 @@ struct WindowChrome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Zone {
     TopBar,
-    Toolbar,
+    Rail,
     DockHeader,
     ContextMenu,
 }
@@ -175,8 +175,15 @@ impl<A> Workstation<A> {
         tools(&self.installed)
     }
 
-    /// The top bar's widget tree for `view`.
-    fn top_tree(&self, view: &WindowView) -> achart_ui::Widget<'static, Message> {
+    /// Whether a window other than `current` has a chart, as last viewed.
+    fn other_charts(&self, current: WindowId) -> bool {
+        self.windows
+            .iter()
+            .any(|(&id, chrome)| id != current && !chrome.view.charts.is_empty())
+    }
+
+    /// The top bar's widget tree for `view`, fitted to `fit`.
+    fn top_tree(&self, view: &WindowView, fit: Fit<'_>) -> achart_ui::Widget<'static, Message> {
         let other = self.other_windows(view.window);
         top_bar_tree(
             view,
@@ -184,7 +191,9 @@ impl<A> Workstation<A> {
             &TopBar {
                 installed: &self.installed,
                 other_windows: &other,
+                other_charts: self.other_charts(view.window),
                 has_tools: !self.tools().is_empty(),
+                fit,
             },
         )
     }
@@ -209,7 +218,7 @@ impl<A> Workstation<A> {
                 geometry,
                 metrics,
                 top_ui: Ui::new(),
-                toolbar_ui: Ui::new(),
+                rail_ui: Ui::new(),
                 dock_ui: Ui::new(),
                 top_popover: None,
                 context_menu: None,
@@ -236,10 +245,10 @@ impl<A> Workstation<A> {
         }
         if chrome
             .geometry
-            .toolbar
+            .rail
             .is_some_and(|strip| contains(strip.rect, point))
         {
-            return Some(Zone::Toolbar);
+            return Some(Zone::Rail);
         }
         if chrome
             .geometry
@@ -293,7 +302,7 @@ impl<A: Actions> Workstation<A> {
                 drop(self.call(ShellCall::OpenWindow));
             }
             Message::MoveChartTo(target) => self.move_chart_to(window, target),
-            Message::ToggleToolbar => self.state.show_toolbar = !self.state.show_toolbar,
+            Message::ToggleRail => self.state.show_rail = !self.state.show_rail,
             Message::TogglePanels => self.state.show_panels = !self.state.show_panels,
             Message::OpenPanel(plugin) => self.open_panel(window, &plugin),
             Message::SelectPanel(index) => self.select_panel(window, index),
@@ -499,8 +508,13 @@ impl<A: Actions> Workstation<A> {
 
     fn handle_top_bar_input(&mut self, window: WindowId, input: &Input, env: Env<'_>) -> Handled {
         let Some((tree, strip, was_open)) = self.windows.get(&window).map(|chrome| {
+            let fit = Fit {
+                width: chrome.geometry.top_bar.width,
+                metrics: &chrome.metrics,
+                measure: env.measure,
+            };
             (
-                self.top_tree(&chrome.view),
+                self.top_tree(&chrome.view, fit),
                 chrome.geometry.top_bar,
                 chrome.top_popover.is_some(),
             )
@@ -532,18 +546,18 @@ impl<A: Actions> Workstation<A> {
         )
     }
 
-    fn handle_toolbar_input(&mut self, window: WindowId, input: &Input, env: Env<'_>) -> Handled {
+    fn handle_rail_input(&mut self, window: WindowId, input: &Input, env: Env<'_>) -> Handled {
         let tools = self.tools();
         let Some((tree, strip)) = self.windows.get(&window).and_then(|chrome| {
-            let strip = chrome.geometry.toolbar?;
-            Some((toolbar_tree(&tools), strip))
+            let strip = chrome.geometry.rail?;
+            Some((rail_tree(&tools), strip))
         }) else {
             return ignored();
         };
         let Some(chrome) = self.windows.get_mut(&window) else {
             return ignored();
         };
-        let response = drive(&mut chrome.toolbar_ui, &tree, strip, input, env);
+        let response = drive(&mut chrome.rail_ui, &tree, strip, input, env);
         for message in response.messages {
             self.apply_message(window, message);
         }
@@ -612,7 +626,7 @@ impl<A: Actions> Workstation<A> {
         });
         match zone {
             Zone::TopBar => self.handle_top_bar_input(window, &leave, env).redraw,
-            Zone::Toolbar => self.handle_toolbar_input(window, &leave, env).redraw,
+            Zone::Rail => self.handle_rail_input(window, &leave, env).redraw,
             Zone::DockHeader => self.handle_dock_header_input(window, &leave, env).redraw,
             Zone::ContextMenu => self
                 .windows
@@ -632,7 +646,7 @@ impl<A: Actions> Workstation<A> {
     ) -> Handled {
         match zone {
             Some(Zone::TopBar) => self.handle_top_bar_input(window, event, env),
-            Some(Zone::Toolbar) => self.handle_toolbar_input(window, event, env),
+            Some(Zone::Rail) => self.handle_rail_input(window, event, env),
             Some(Zone::DockHeader) => self.handle_dock_header_input(window, event, env),
             Some(Zone::ContextMenu) | None => ignored(),
         }
@@ -655,8 +669,13 @@ impl<A: Actions> Workstation<A> {
         metrics: Metrics,
         env: Env<'_>,
     ) -> (Item, Option<achart_ui::Popover>, Option<TextArea>) {
-        let top_tree = self.top_tree(view);
-        let tool_tree = toolbar_tree(&self.tools());
+        let fit = Fit {
+            width: geometry.top_bar.width,
+            metrics: &metrics,
+            measure: env.measure,
+        };
+        let top_tree = self.top_tree(view, fit);
+        let tool_tree = rail_tree(&self.tools());
         let dock_tree = self
             .state
             .active_panel_in(view)
@@ -683,9 +702,9 @@ impl<A: Actions> Workstation<A> {
             metrics.border,
             top.commands,
         );
-        if let Some(toolbar) = geometry.toolbar {
-            let frame = view_strip(&mut chrome.toolbar_ui, &tool_tree, toolbar, false, env);
-            surface.append_strip(toolbar, StripEdge::Right, metrics.border, frame.commands);
+        if let Some(rail) = geometry.rail {
+            let frame = view_strip(&mut chrome.rail_ui, &tool_tree, rail, false, env);
+            surface.append_strip(rail, StripEdge::Right, metrics.border, frame.commands);
         }
         if let (Some(dock), Some(tree)) = (geometry.dock, dock_tree.as_ref()) {
             let frame = view_strip(&mut chrome.dock_ui, tree, dock.header, false, env);
@@ -737,7 +756,7 @@ impl<A: Actions> Shell for Workstation<A> {
             view.content,
             &metrics,
             Wanted {
-                toolbar: self.state.show_toolbar && !tools.is_empty(),
+                rail: self.state.show_rail && !tools.is_empty(),
                 dock: self.state.show_panels && !view.panels.is_empty(),
             },
         );
@@ -857,7 +876,7 @@ impl<A: Actions> Shell for Workstation<A> {
             "split-right" => self.apply_message(command.window, Message::SplitRight),
             "split-below" => self.apply_message(command.window, Message::SplitBelow),
             "close-chart" => self.apply_message(command.window, Message::CloseChart),
-            "toggle-toolbar" => self.apply_message(command.window, Message::ToggleToolbar),
+            "toggle-toolbar" => self.apply_message(command.window, Message::ToggleRail),
             "toggle-panels" => self.apply_message(command.window, Message::TogglePanels),
             "show-all-charts" => {
                 self.state.isolated.remove(&command.window);

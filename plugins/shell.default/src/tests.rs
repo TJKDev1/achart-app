@@ -278,17 +278,17 @@ fn click(shell: &mut Workstation<Recorder>, point: Point, lengths: &Lengths) {
     }
 }
 
-fn first_toolbar_button(shell: &Workstation<Recorder>) -> Point {
-    let toolbar = shell
+fn first_rail_button(shell: &Workstation<Recorder>) -> Point {
+    let rail = shell
         .windows
         .get(&WindowId(0))
         .expect("window 0 viewed")
         .geometry
-        .toolbar
-        .expect("toolbar visible");
+        .rail
+        .expect("rail visible");
     Point::new(
-        toolbar.origin.x + FIRST_BUTTON_X,
-        toolbar.origin.y + FIRST_BUTTON_Y,
+        rail.origin.x + FIRST_BUTTON_X,
+        rail.origin.y + FIRST_BUTTON_Y,
     )
 }
 
@@ -318,7 +318,7 @@ fn near(a: f32, b: f32) -> bool {
 #[test]
 fn state_round_trips_and_filters_closed_windows() {
     let mut state = LayoutState {
-        show_toolbar: false,
+        show_rail: false,
         show_panels: true,
         isolated: BTreeMap::from([(WindowId(1), ChartId(2)), (WindowId(3), ChartId(4))]),
         active_panel: BTreeMap::from([(WindowId(1), 10), (WindowId(3), 20)]),
@@ -343,10 +343,10 @@ fn state_round_trips_and_filters_closed_windows() {
         "closed windows' panel selections drop out too"
     );
 
-    state.show_toolbar = true;
+    state.show_rail = true;
     state.show_panels = false;
     let toggled = LayoutState::decode(&state.encode(None)).unwrap();
-    assert!(toggled.show_toolbar, "toolbar flag should decode true");
+    assert!(toggled.show_rail, "rail flag should decode true");
     assert!(!toggled.show_panels, "panels flag should decode false");
 }
 
@@ -416,11 +416,11 @@ fn geometry_hides_dock_without_panels_and_caps_dock_at_one_third() {
         wide,
         &metrics,
         Wanted {
-            toolbar: true,
+            rail: true,
             dock: false,
         },
     );
-    assert!(no_panels.toolbar.is_some(), "toolbar fits on wide window");
+    assert!(no_panels.rail.is_some(), "rail fits on wide window");
     assert!(
         no_panels.dock.is_none(),
         "right dock stays hidden when no panels are open"
@@ -434,7 +434,7 @@ fn geometry_hides_dock_without_panels_and_caps_dock_at_one_third() {
         wide,
         &metrics,
         Wanted {
-            toolbar: true,
+            rail: true,
             dock: true,
         },
     );
@@ -452,7 +452,7 @@ fn geometry_hides_dock_without_panels_and_caps_dock_at_one_third() {
 }
 
 #[test]
-fn geometry_collapses_toolbar_and_dock_on_narrow_windows() {
+fn geometry_collapses_rail_and_dock_on_narrow_windows() {
     let lengths = Lengths::base();
     let metrics = Metrics::of(&lengths, &FixedMeasure, RAIL);
     let narrow = Rect {
@@ -465,14 +465,11 @@ fn geometry_collapses_toolbar_and_dock_on_narrow_windows() {
         narrow,
         &metrics,
         Wanted {
-            toolbar: true,
+            rail: true,
             dock: true,
         },
     );
-    assert!(
-        collapsed.toolbar.is_none(),
-        "toolbar collapses on narrow window"
-    );
+    assert!(collapsed.rail.is_none(), "rail collapses on narrow window");
     assert!(collapsed.dock.is_none(), "dock collapses on narrow window");
     assert!(
         near(collapsed.charts.width, narrow.width),
@@ -782,7 +779,7 @@ fn shell_commands_dispatch_actions_and_reject_unknown() {
     }
 
     run_cmd(&mut shell, "toggle-toolbar").unwrap();
-    assert!(!shell.state.show_toolbar, "toggle-toolbar hides toolbar");
+    assert!(!shell.state.show_rail, "toggle-toolbar hides rail");
     run_cmd(&mut shell, "toggle-panels").unwrap();
     assert!(!shell.state.show_panels, "toggle-panels hides panel dock");
 
@@ -985,7 +982,7 @@ fn trendline_call() -> Recorded {
 }
 
 #[test]
-fn top_bar_and_toolbar_clicks_act_and_leave_clears_hover() {
+fn top_bar_and_rail_clicks_act_and_leave_clears_hover() {
     let lengths = Lengths::base();
     let mut shell = shell_with_tool();
     shell
@@ -1011,13 +1008,13 @@ fn top_bar_and_toolbar_clicks_act_and_leave_clears_hover() {
     );
 
     shell.actions.calls.clear();
-    let tool_pt = first_toolbar_button(&shell);
+    let tool_pt = first_rail_button(&shell);
     let moved = send(
         &mut shell,
         pointer_event(PointerAction::Moved, tool_pt),
         &lengths,
     );
-    assert!(moved.redraw, "moving onto toolbar button requests redraw");
+    assert!(moved.redraw, "moving onto rail button requests redraw");
     click(&mut shell, tool_pt, &lengths);
     assert!(
         shell.actions.calls.contains(&trendline_call()),
@@ -1032,13 +1029,13 @@ fn top_bar_and_toolbar_clicks_act_and_leave_clears_hover() {
 }
 
 #[test]
-fn touch_tap_on_toolbar_runs_the_tool() {
+fn touch_tap_on_rail_runs_the_tool() {
     let lengths = Lengths::base();
     let mut shell = shell_with_tool();
     shell
         .view(&single_chart_view(None), &lengths, &FixedMeasure)
         .unwrap();
-    let tool_pt = first_toolbar_button(&shell);
+    let tool_pt = first_rail_button(&shell);
 
     for phase in [TouchPhase::Started, TouchPhase::Ended] {
         send(
@@ -1114,10 +1111,7 @@ fn wasm_module_builds_and_handles_lifecycle() {
         )
         .unwrap();
     let decoded = LayoutState::decode(&plugin.save().unwrap()).unwrap();
-    assert!(
-        !decoded.show_toolbar,
-        "saved state preserves toggled toolbar"
-    );
+    assert!(!decoded.show_rail, "saved state preserves toggled rail");
 }
 
 mod details;

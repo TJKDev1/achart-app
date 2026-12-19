@@ -1,9 +1,9 @@
 //! Theme-scaled geometry for the Workstation layout (DESIGN-SYSTEM §2 and §4).
 //!
 //! Every size derives from the theme's [`Lengths`] tokens and measured text, so no pixel size is
-//! hardcoded. The top bar is one control high plus `space.medium` above and below it, as in the
-//! final design's 40 px bar on AChart's tokens. When a window shrinks, the drawing-tools rail and
-//! panel dock collapse before the chart loses its minimum space.
+//! hardcoded. The top bar is one control high with `space.medium` above and below it. When a window
+//! shrinks, the drawing-tools rail and panel dock collapse before the chart loses its minimum
+//! space.
 
 use achart_sdk::draw::text::{Measure, Run};
 use achart_sdk::draw::theme::{FontToken, LengthToken, Lengths, WeightToken};
@@ -11,7 +11,7 @@ use achart_sdk::draw::{Font, Point, Rect, Weight};
 use achart_ui::Area as UiArea;
 
 /// Em-multiples of `size.text-md` that keep docked panels and charts readable across text scales.
-/// The dock is 18 em wide: 234 px at AChart's 13 px `size.text-md`, the final design's 232 px.
+/// 18 em: 234 px at 13 px `size.text-md`.
 const DOCK_EM_WIDTH: f32 = 18.0;
 const MIN_CHART_EM_WIDTH: f32 = 16.0;
 const MIN_DOCK_EM_WIDTH: f32 = 8.0;
@@ -30,7 +30,7 @@ pub(crate) const READOUT_WEIGHT: u16 = 300;
 pub(crate) struct Wanted {
     /// Show the left drawing-tools rail when the window is wide enough: the toggle is on and a
     /// `tool.*` plugin offers at least one command.
-    pub(crate) toolbar: bool,
+    pub(crate) rail: bool,
     /// Show the right panel dock (requires both the toggle on and at least one open panel).
     pub(crate) dock: bool,
 }
@@ -68,7 +68,7 @@ pub(crate) struct Metrics {
     pub(crate) dock_header_h: f32,
     /// Full width of the left drawing-tools rail, including its right divider: its widest label
     /// plus a button's padding, or 0 with no tools.
-    pub(crate) toolbar_w: f32,
+    pub(crate) rail_w: f32,
     /// Target width of the right panel dock before window clamping.
     pub(crate) dock_w: f32,
     /// Minimum width reserved for the chart area before chrome strips collapse.
@@ -97,7 +97,7 @@ impl Metrics {
         let line_readout = line_height(readout_size, Weight::Number(READOUT_WEIGHT), measure);
         let control_h = line_md + 2.0 * space_sm;
         let bar_h = control_h + 2.0 * space_md + border;
-        let toolbar_w = rail_labels
+        let rail_w = rail_labels
             .iter()
             .map(|label| text_width(label, text_md, measure))
             .reduce(f32::max)
@@ -119,7 +119,7 @@ impl Metrics {
             line_readout,
             top_bar_h: bar_h,
             dock_header_h: control_h + 2.0 * space_sm + border,
-            toolbar_w,
+            rail_w,
             dock_w: DOCK_EM_WIDTH * text_md,
             min_chart_w: MIN_CHART_EM_WIDTH * text_md,
         }
@@ -159,13 +159,13 @@ pub(crate) struct DockGeometry {
 pub(crate) struct Geometry {
     pub(crate) content: Rect,
     pub(crate) top_bar: Strip,
-    pub(crate) toolbar: Option<Strip>,
+    pub(crate) rail: Option<Strip>,
     pub(crate) dock: Option<DockGeometry>,
     pub(crate) charts: Rect,
 }
 
 impl Geometry {
-    /// Splits `content` into the top bar, optional left toolbar rail, optional right panel dock
+    /// Splits `content` into the top bar, optional left rail, optional right panel dock
     /// and the remaining chart area.
     pub(crate) fn compute(content: Rect, metrics: &Metrics, wanted: Wanted) -> Self {
         let top_bar = compute_top_bar(content, metrics);
@@ -175,12 +175,12 @@ impl Geometry {
             width: content.width.max(0.0),
             height: (content.height - top_bar.rect.height).max(0.0),
         };
-        let toolbar = compute_toolbar(body, metrics, wanted.toolbar);
-        let toolbar_used = toolbar.map_or(0.0, |strip| strip.rect.width);
+        let rail = compute_rail(body, metrics, wanted.rail);
+        let rail_used = rail.map_or(0.0, |strip| strip.rect.width);
         let remaining = Rect {
-            x: body.x + toolbar_used,
+            x: body.x + rail_used,
             y: body.y,
-            width: (body.width - toolbar_used).max(0.0),
+            width: (body.width - rail_used).max(0.0),
             height: body.height,
         };
         let dock = compute_dock(remaining, metrics, wanted.dock);
@@ -194,7 +194,7 @@ impl Geometry {
         Self {
             content,
             top_bar,
-            toolbar,
+            rail,
             dock,
             charts,
         }
@@ -216,17 +216,17 @@ fn compute_top_bar(content: Rect, metrics: &Metrics) -> Strip {
     }
 }
 
-fn compute_toolbar(body: Rect, metrics: &Metrics, enabled: bool) -> Option<Strip> {
-    (enabled && body.height > 0.0 && body.width >= metrics.toolbar_w + metrics.min_chart_w).then(
+fn compute_rail(body: Rect, metrics: &Metrics, enabled: bool) -> Option<Strip> {
+    (enabled && body.height > 0.0 && body.width >= metrics.rail_w + metrics.min_chart_w).then(
         || Strip {
             rect: Rect {
                 x: body.x,
                 y: body.y,
-                width: metrics.toolbar_w,
+                width: metrics.rail_w,
                 height: body.height,
             },
             origin: Point::new(body.x + metrics.space_sm, body.y + metrics.space_sm),
-            width: (metrics.toolbar_w - metrics.border - 2.0 * metrics.space_sm).max(0.0),
+            width: (metrics.rail_w - metrics.border - 2.0 * metrics.space_sm).max(0.0),
             height: (body.height - 2.0 * metrics.space_sm).max(0.0),
         },
     )

@@ -1,9 +1,10 @@
 //! `achart-ui` chrome widget trees and the corner price readout for `shell.default`.
 //!
 //! The top bar, the left drawing-tools rail and the right dock header build on `achart-ui`
-//! widgets so every bundled theme and overlay restyles them through tokens. The top bar follows
-//! the final design: the symbol, the timeframes, Indicators, then Search, Layout and Settings at
-//! the right. A control shows only when what it runs exists (#90). The corner price readout draws raw
+//! widgets so every bundled theme and overlay restyles them through tokens. The top bar holds the
+//! symbol, the timeframes, Indicators and the link menu at the left, and Search, Layout and
+//! Settings at the right. A control shows only when what it runs exists, and the left group
+//! compacts in a narrow window so the right group always fits. The corner price readout draws raw
 //! [`Command`]s using theme tokens and `plugin/shell.default/readout-size` (DESIGN-SYSTEM §2, §3).
 
 use std::borrow::Cow;
@@ -18,7 +19,7 @@ use achart_ui::{
     Axis, Button, ButtonKind, Gap, Key, Menu, MenuItem, MenuTrigger, Stack, TextStyle, Widget,
 };
 
-use crate::layout::{Metrics, READOUT_WEIGHT, Strip, ui_run};
+use crate::layout::{Metrics, READOUT_WEIGHT, Strip, text_width, ui_run};
 use crate::state::LayoutState;
 
 /// Surface ladder steps (DESIGN-SYSTEM §3): chart canvas, chrome strips, floating overlays.
@@ -37,12 +38,12 @@ const MIN_READOUT_HEIGHT_GAPS: f32 = 3.0;
 /// isolates `view.charts[i]`.
 const ALL_TAB: usize = 0;
 
-/// The timeframes the top bar shows side by side, as `(timeframe, label)`: the final design's
-/// 15m 1h 4h 1D.
-pub(crate) const TIMEFRAMES: [(&str, &str); 4] =
-    [("15m", "15m"), ("1h", "1h"), ("4h", "4h"), ("1d", "1D")];
+/// The timeframes the top bar shows side by side: 15m 1h 4h 1D.
+pub(crate) const TIMEFRAMES: [&str; 4] = ["15m", "1h", "4h", "1d"];
 /// The other timeframes, in the More menu after them.
 pub(crate) const MORE_TIMEFRAMES: [&str; 2] = ["1m", "5m"];
+/// Every timeframe, shortest first, for the single menu a narrow top bar shows instead.
+const ALL_TIMEFRAMES: [&str; 6] = ["1m", "5m", "15m", "1h", "4h", "1d"];
 /// The plugin id prefix of drawing tools, whose commands fill the left rail.
 pub(crate) const TOOL_PREFIX: &str = "tool.";
 /// The app's command that opens the command palette on every scope.
@@ -117,7 +118,7 @@ pub(crate) struct Tool {
 }
 
 /// The drawing tools `installed` offers: every command of a `tool.*` plugin, in install order.
-/// The rail stays hidden while this is empty, so no tool is faked before the A2 plugins exist.
+/// The rail hides while this is empty.
 pub(crate) fn tools(installed: &Installed) -> Vec<Tool> {
     installed
         .commands
@@ -160,7 +161,7 @@ pub(crate) enum Message {
     CloseChart,
     NewWindow,
     MoveChartTo(WindowId),
-    ToggleToolbar,
+    ToggleRail,
     TogglePanels,
     OpenPanel(String),
     SelectPanel(usize),
@@ -168,46 +169,129 @@ pub(crate) enum Message {
 }
 
 /// What the top bar draws from besides the window: the installed commands and panels, the other
-/// windows a chart can move to, and whether any drawing tool exists.
+/// windows a chart can move to, whether one of them has a chart, whether any drawing tool exists,
+/// and the room it has.
 pub(crate) struct TopBar<'a> {
     pub(crate) installed: &'a Installed,
     pub(crate) other_windows: &'a [WindowId],
+    /// Another window has a chart, so this window's chart has something to link to.
+    pub(crate) other_charts: bool,
     pub(crate) has_tools: bool,
+    pub(crate) fit: Fit<'a>,
 }
 
-/// Builds the top bar widget tree for `view`: the chart's group at the left (symbol, chart tabs,
-/// timeframes, Indicators, link) and the app's at the right (Search, Layout, Settings).
+/// The room the top bar's widgets have, and what measures them.
+#[derive(Clone, Copy)]
+pub(crate) struct Fit<'a> {
+    /// The top bar strip's inner width.
+    pub(crate) width: f32,
+    pub(crate) metrics: &'a Metrics,
+    pub(crate) measure: &'a dyn Measure,
+}
+
+/// How far the top bar's chart controls give way in a narrow window, each step keeping the ones
+/// before it: Indicators goes, then the timeframe segments and More become one menu, then the
+/// link menu goes, then the chart tabs, then the timeframe menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Compact {
+    Full,
+    NoIndicators,
+    TimeframeMenu,
+    NoLink,
+    NoTabs,
+    NoTimeframe,
+}
+
+impl Compact {
+    /// Every step, roomiest first.
+    pub(crate) const ALL: [Self; 6] = [
+        Self::Full,
+        Self::NoIndicators,
+        Self::TimeframeMenu,
+        Self::NoLink,
+        Self::NoTabs,
+        Self::NoTimeframe,
+    ];
+}
+
+/// Builds the top bar widget tree for `view`: the chart controls at the left and the app
+/// controls at the right, with the chart controls compacted as far as `bar.fit` needs.
 pub(crate) fn top_bar_tree(
     view: &WindowView,
     state: &LayoutState,
     bar: &TopBar<'_>,
 ) -> Widget<'static, Message> {
+    let app = app_controls(view, state, bar);
+    let app_w = natural_width(&app, bar.fit);
+    let gap = bar.fit.metrics.space_md;
+    let mut chosen = Vec::new();
+    for compact in Compact::ALL {
+        chosen = chart_controls(view, state, bar, compact);
+        let chart_w: f32 = chosen.iter().map(|w| natural_width(w, bar.fit)).sum();
+        // The chart controls, Fill and the app group, `space.medium` apart.
+        let width = chart_w + gap * float(chosen.len() + 1) + app_w;
+        if width <= bar.fit.width {
+            break;
+        }
+    }
+    chosen.push(Widget::Fill);
+    chosen.push(app);
+    Widget::Stack(Stack {
+        axis: Axis::Row,
+        gap: Gap::Medium,
+        padding: Gap::None,
+        children: chosen,
+    })
+}
+
+/// The chart's controls, each a group: the symbol with any chart tabs, the timeframes,
+/// Indicators and the link menu, less what `compact` leaves out.
+pub(crate) fn chart_controls(
+    view: &WindowView,
+    state: &LayoutState,
+    bar: &TopBar<'_>,
+    compact: Compact,
+) -> Vec<Widget<'static, Message>> {
     let active = state.active_chart(view);
     let mut chart = vec![symbol_button(active)];
-    if view.charts.len() > 1 {
+    if view.charts.len() > 1 && compact < Compact::NoTabs {
         chart.push(chart_tabs(view, state));
     }
-    let mut children = vec![group(chart)];
-    if let Some(active) = active {
-        children.push(group(vec![
+    let mut controls = vec![group(chart)];
+    let Some(active) = active else {
+        return controls;
+    };
+    if compact < Compact::TimeframeMenu {
+        controls.push(group(vec![
             timeframe_segments(active),
             more_timeframes_menu(active),
         ]));
-        if has_app_command(bar.installed, ADD_COMMAND) {
-            children.push(quiet_button(
-                KEY_INDICATORS,
-                "Indicators",
-                Some(Message::Run(CommandRef::app(ADD_COMMAND))),
-            ));
-        }
-        if view.charts.len() > 1 || !bar.other_windows.is_empty() || active.link.is_some() {
-            children.push(link_menu(active));
-        }
+    } else if compact < Compact::NoTimeframe {
+        controls.push(timeframe_menu(active));
     }
-    children.push(Widget::Fill);
+    if compact < Compact::NoIndicators && has_app_command(bar.installed, ADD_COMMAND) {
+        controls.push(quiet_button(
+            KEY_INDICATORS,
+            "Indicators",
+            Some(Message::Run(CommandRef::app(ADD_COMMAND))),
+        ));
+    }
+    let can_link = view.charts.len() > 1 || bar.other_charts || active.link.is_some();
+    if compact < Compact::NoLink && can_link {
+        controls.push(link_menu(active));
+    }
+    controls
+}
+
+/// The app's controls, one group: Search, Layout and, with the app's command, Settings.
+pub(crate) fn app_controls(
+    view: &WindowView,
+    state: &LayoutState,
+    bar: &TopBar<'_>,
+) -> Widget<'static, Message> {
     let mut app = vec![
         Widget::button(KEY_SEARCH, "Search", Message::Search),
-        layout_menu(view, state, active, bar),
+        layout_menu(view, state, bar),
     ];
     if has_app_command(bar.installed, SETTINGS_COMMAND) {
         app.push(quiet_button(
@@ -216,17 +300,62 @@ pub(crate) fn top_bar_tree(
             Some(Message::Run(CommandRef::app(SETTINGS_COMMAND))),
         ));
     }
-    children.push(group(app));
-    Widget::Stack(Stack {
-        axis: Axis::Row,
-        gap: Gap::Medium,
-        padding: Gap::None,
-        children,
-    })
+    group(app)
+}
+
+/// How wide `achart-ui` lays `widget` out in a row: a label at `size.text-md` plus
+/// `space.medium` on each side; a menu's button adds `space.small` and a chevron of
+/// `space.medium`; a row adds its gaps.
+pub(crate) fn natural_width(widget: &Widget<'_, Message>, fit: Fit<'_>) -> f32 {
+    let Fit {
+        metrics, measure, ..
+    } = fit;
+    let label = |text: &str| text_width(text, metrics.text_md, measure) + 2.0 * metrics.space_md;
+    match widget {
+        Widget::Button(button) => label(&button.label),
+        Widget::Menu(menu) => match &menu.trigger {
+            MenuTrigger::Button { label: text, .. } => {
+                label(text) + metrics.space_sm + metrics.space_md
+            }
+            MenuTrigger::Context(_) => 0.0,
+        },
+        Widget::Segmented(choices) => choices.options.iter().map(|option| label(option)).sum(),
+        Widget::Stack(stack) => {
+            let gap = match stack.gap {
+                Gap::None => 0.0,
+                Gap::Small => metrics.space_sm,
+                Gap::Medium => metrics.space_md,
+                Gap::Large => metrics.space_lg,
+            };
+            let children: f32 = stack
+                .children
+                .iter()
+                .map(|child| natural_width(child, fit))
+                .sum();
+            children + gap * float(stack.children.len().saturating_sub(1))
+        }
+        Widget::Text(_)
+        | Widget::Checkbox(_)
+        | Widget::TextField(_)
+        | Widget::NumberField(_)
+        | Widget::Dropdown(_)
+        | Widget::Swatch(_)
+        | Widget::List(_)
+        | Widget::Table(_)
+        | Widget::Scroll(_)
+        | Widget::Grid(_)
+        | Widget::Fill
+        | Widget::Divider => 0.0,
+    }
+}
+
+/// `count` as a float, for multiplying a gap.
+fn float(count: usize) -> f32 {
+    u16::try_from(count).map_or(f32::from(u16::MAX), f32::from)
 }
 
 /// Builds the left rail: one quiet button per drawing tool, in a column.
-pub(crate) fn toolbar_tree(tools: &[Tool]) -> Widget<'static, Message> {
+pub(crate) fn rail_tree(tools: &[Tool]) -> Widget<'static, Message> {
     let children = tools
         .iter()
         .map(|tool| {
@@ -283,7 +412,7 @@ pub(crate) fn dock_header_tree(
     })
 }
 
-/// Draws a surface-1 chrome strip (`top_bar`, `toolbar`, `dock_header`) with one divider edge.
+/// Draws a surface-1 chrome strip (`top_bar`, `rail`, `dock_header`) with one divider edge.
 pub(crate) fn draw_strip(
     strip: Strip,
     edge: [Point; 2],
@@ -349,7 +478,7 @@ pub(crate) fn readout_item(
     let mut commands = Vec::new();
     if has_symbol {
         // The symbol in `size.text-lg` and `weight.strong`, the timeframe muted after it on the
-        // same baseline, as in the final design's price header.
+        // same baseline.
         let baseline = y + metrics.line_lg * BASELINE_RATIO;
         commands.push(text_command(
             &chart.symbol,
@@ -361,7 +490,7 @@ pub(crate) fn readout_item(
         if !chart.timeframe.is_empty() {
             let symbol_w = strong_width(&chart.symbol, metrics.text_lg, measure);
             commands.push(text_command(
-                &chart.timeframe,
+                &timeframe_label(&chart.timeframe),
                 Point::new(left + symbol_w + metrics.space_md, baseline),
                 Length::Token(LengthToken::TextSm),
                 ColorToken::TextMuted,
@@ -460,37 +589,68 @@ fn chart_tabs(view: &WindowView, state: &LayoutState) -> Widget<'static, Message
     })
 }
 
+/// How a timeframe reads: a day, week or month count in upper case, as `1D`; minutes and hours
+/// as written, as `15m` and `4h`.
+pub(crate) fn timeframe_label(timeframe: &str) -> Cow<'_, str> {
+    for unit in ['d', 'w'] {
+        if let Some(count) = timeframe.strip_suffix(unit)
+            && !count.is_empty()
+        {
+            return Cow::Owned(format!("{count}{}", unit.to_ascii_uppercase()));
+        }
+    }
+    Cow::Borrowed(timeframe)
+}
+
 /// The four main timeframes side by side, none chosen when the chart is on another one.
 fn timeframe_segments(active: &WindowChart) -> Widget<'static, Message> {
     let options = TIMEFRAMES
         .iter()
-        .map(|&(_, label)| Cow::Borrowed(label))
+        .map(|timeframe| Cow::Owned(timeframe_label(timeframe).into_owned()))
         .collect();
     let selected = TIMEFRAMES
         .iter()
-        .position(|&(timeframe, _)| timeframe == active.timeframe)
+        .position(|&timeframe| timeframe == active.timeframe)
         .unwrap_or(TIMEFRAMES.len());
     Widget::segmented(KEY_TIMEFRAME, "Timeframe", options, selected, |index| {
-        Message::SetTimeframe(
-            TIMEFRAMES
-                .get(index)
-                .map_or("", |&(timeframe, _)| timeframe),
-        )
+        // An index past the four (the segment's "none chosen") reads as the last.
+        let [.., last] = TIMEFRAMES;
+        Message::SetTimeframe(TIMEFRAMES.get(index).copied().unwrap_or(last))
     })
 }
 
-/// The other timeframes, labelled with the chart's when it is one of them.
+/// The other timeframes, labelled with the chart's when it isn't one of the four.
 fn more_timeframes_menu(active: &WindowChart) -> Widget<'static, Message> {
-    let label = MORE_TIMEFRAMES
-        .iter()
-        .find(|&&timeframe| timeframe == active.timeframe)
-        .copied()
-        .unwrap_or("More");
+    let other = !active.timeframe.is_empty() && !TIMEFRAMES.contains(&active.timeframe.as_str());
+    let label = if other {
+        timeframe_label(&active.timeframe).into_owned()
+    } else {
+        "More".to_owned()
+    };
     let items = MORE_TIMEFRAMES
         .iter()
         .map(|&timeframe| MenuItem::action(timeframe, Message::SetTimeframe(timeframe)))
         .collect();
-    quiet_menu(KEY_MORE_TIMEFRAMES, label.to_owned(), items)
+    quiet_menu(KEY_MORE_TIMEFRAMES, label, items)
+}
+
+/// Every timeframe in one menu, labelled with the chart's, for a narrow top bar.
+fn timeframe_menu(active: &WindowChart) -> Widget<'static, Message> {
+    let label = if active.timeframe.is_empty() {
+        "Timeframe".to_owned()
+    } else {
+        timeframe_label(&active.timeframe).into_owned()
+    };
+    let items = ALL_TIMEFRAMES
+        .iter()
+        .map(|&timeframe| {
+            MenuItem::action(
+                timeframe_label(timeframe).into_owned(),
+                Message::SetTimeframe(timeframe),
+            )
+        })
+        .collect();
+    quiet_menu(KEY_MORE_TIMEFRAMES, label, items)
 }
 
 fn link_menu(active: &WindowChart) -> Widget<'static, Message> {
@@ -502,15 +662,13 @@ fn link_menu(active: &WindowChart) -> Widget<'static, Message> {
     quiet_menu(KEY_LINK, label.to_owned(), items)
 }
 
-/// Splits, windows, the panels to open and the rail and dock toggles. The left rail's old Split,
-/// Window and Panels buttons live here, and its Open button was the symbol button again (#72).
+/// Splits, windows, panels to open, and the rail and dock toggles.
 fn layout_menu(
     view: &WindowView,
     state: &LayoutState,
-    active: Option<&WindowChart>,
     bar: &TopBar<'_>,
 ) -> Widget<'static, Message> {
-    let has_chart = active.is_some();
+    let has_chart = state.active_chart(view).is_some();
     let can_close_chart = view.charts.len() > 1;
     let mut items = vec![
         option_item("Split right", has_chart.then_some(Message::SplitRight)),
@@ -530,28 +688,48 @@ fn layout_menu(
             ));
         }
     }
-    if !bar.installed.panels.is_empty() {
-        items.push(MenuItem::separator());
-        for panel in &bar.installed.panels {
+    for section in [
+        panel_items(bar.installed),
+        toggle_items(view, state, bar.has_tools),
+    ] {
+        if !section.is_empty() {
+            items.push(MenuItem::separator());
+            items.extend(section);
+        }
+    }
+    quiet_menu(KEY_LAYOUT, "Layout".to_owned(), items)
+}
+
+/// One item per installed panel, which opens it.
+fn panel_items(installed: &Installed) -> Vec<MenuItem<'static, Message>> {
+    installed
+        .panels
+        .iter()
+        .map(|panel| {
             let label = if panel.name.is_empty() {
                 panel.plugin.clone()
             } else {
                 panel.name.clone()
             };
-            items.push(MenuItem::action(
-                label,
-                Message::OpenPanel(panel.plugin.clone()),
-            ));
-        }
-    }
+            MenuItem::action(label, Message::OpenPanel(panel.plugin.clone()))
+        })
+        .collect()
+}
+
+/// Show or hide the rail, once a tool exists, and the dock, once a panel is open.
+fn toggle_items(
+    view: &WindowView,
+    state: &LayoutState,
+    has_tools: bool,
+) -> Vec<MenuItem<'static, Message>> {
     let mut toggles = Vec::new();
-    if bar.has_tools {
-        let label = if state.show_toolbar {
+    if has_tools {
+        let label = if state.show_rail {
             "Hide tools"
         } else {
             "Show tools"
         };
-        toggles.push(MenuItem::action(label, Message::ToggleToolbar));
+        toggles.push(MenuItem::action(label, Message::ToggleRail));
     }
     if !view.panels.is_empty() {
         let label = if state.show_panels {
@@ -561,11 +739,7 @@ fn layout_menu(
         };
         toggles.push(MenuItem::action(label, Message::TogglePanels));
     }
-    if !toggles.is_empty() {
-        items.push(MenuItem::separator());
-        items.extend(toggles);
-    }
-    quiet_menu(KEY_LAYOUT, "Layout".to_owned(), items)
+    toggles
 }
 
 fn option_item(

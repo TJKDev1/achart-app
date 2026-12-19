@@ -1611,7 +1611,7 @@ fn shell_start_loads_workstation_by_default_and_draws_its_top_bar() {
     );
     assert!(
         !has_text(&drawn, "Plugins"),
-        "the plugin manager is a command, not a top-bar button (#90)"
+        "the plugin manager is a command, not a top-bar button"
     );
 }
 
@@ -1993,7 +1993,7 @@ fn shell_text_focus_loss_redraws_and_open_menu_blocks_keymap_chords() {
 
     // Clicking the Layout menu's trigger, just above its label's baseline, opens a popover
     // that consumes keys before keymap.
-    let tf_pt = Point::new(layout.x + 4.0, layout.y - 4.0);
+    let layout_pt = Point::new(layout.x + 4.0, layout.y - 4.0);
     for action in [
         PointerAction::Moved,
         PointerAction::Pressed(Button::Primary),
@@ -2001,7 +2001,7 @@ fn shell_text_focus_loss_redraws_and_open_menu_blocks_keymap_chords() {
     ] {
         let ev = Input::Pointer(PointerEvent {
             action,
-            point: tf_pt,
+            point: layout_pt,
             modifiers: Modifiers::NONE,
         });
         app.input(&mut host, window, &ev, size).unwrap();
