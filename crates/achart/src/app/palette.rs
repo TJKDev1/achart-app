@@ -1,0 +1,667 @@
+//! The engine's command palette in AChart's windows (engine ADR 0075, #85).
+//!
+//! The app holds a [`PaletteLayer`] as it holds the trust screens: each window event goes to it
+//! before [`Windows::input`](achart_desktop::Windows::input), and it draws on the host's layer
+//! over the shell, the panels, the picker, Settings and the toasts, under the trust screens. The
+//! keymap's `palette` and `palette.<scope>` commands open it, and so does a shell's
+//! [`ShellEffect::OpenPalette`](achart_desktop::ShellEffect::OpenPalette).
+//!
+//! What the palette knows lives in memory only: its rows, its history and its providers' answers
+//! go with the run.
+
+use std::fs;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use achart_core::{ChartId, Settings, Timestamp};
+use achart_desktop::{
+    ChartWindow, CommandRun, History, Host, Keymap, LogicalSize, NoIntents, PaletteAction,
+    PaletteAdd, PaletteAdded, PaletteContext, PaletteEffect, PaletteLayer, PaletteLayerResponse,
+    PalettePlan, PaletteProviders, PaletteRow, PaletteSources, PlanSources, Platform,
+    ProvidersContext, ProvidersTick, QueryContext, Scope, Sensitivity, Sources, WindowKey, Windows,
+    run_palette_command,
+};
+use achart_draw::input::{
+    Input, KeyEvent, KeyState, PointerAction, PointerEvent, TextEvent, TouchEvent, TouchPhase,
+};
+use achart_draw::text::Measure;
+use achart_draw::theme::Theme;
+use achart_draw::{Command, Rect};
+use achart_host::topics::{SYMBOL, SymbolChange, TopicMessage as _};
+use achart_host::{Bus, Listener};
+use achart_palette::{ChartNodeSnapshot, ChartSnapshot};
+
+use super::{AChart, commands};
+use crate::bundled::{self, Bundled, LINE};
+use crate::installed;
+use crate::report;
+
+/// The file of an installed plugin's module in its folder, as `docs/ARCHITECTURE.md` §4 lays the
+/// data folder out.
+const MODULE_FILE: &str = "plugin.wasm";
+
+/// The series an added node's columns are drawn with: a line.
+const ADD_SERIES: PaletteAdd<'static> = PaletteAdd { series: LINE };
+
+/// How the windows' own symbol changes name their source on `symbol.1`, which
+/// [`Windows::receive`](achart_desktop::Windows::receive) skips. Engine #670 replaces the app's
+/// listener with a hook before a symbol applies, and this with it.
+const WINDOW_SOURCE: &str = "window:";
+
+/// The palette and what its rows are built from.
+#[derive(Debug)]
+pub(crate) struct AppPalette {
+    /// The box on the host's layer of one window.
+    pub(crate) layer: PaletteLayer,
+    /// What the rows are built from.
+    pub(crate) inputs: RowInputs,
+    /// What an Ask answer's plan is checked against: the app's commands, the loaded compute
+    /// plugins and the nodes of the chart the palette is over.
+    pub(crate) plans: PlanSources,
+    /// The graph's revision and the chart [`plans`](Self::plans) and the chart snapshot were
+    /// taken at, or `None` before the first.
+    taken_at: Option<(u64, Option<ChartId>)>,
+    /// The symbols published on `symbol.1` for linked charts, which edit the chart from outside
+    /// the palette.
+    symbols: Listener,
+    /// Whether the box changed since the windows last drew.
+    redraw: bool,
+    /// The selected row before the latest event; if that event ran it, the history records it.
+    picked: Option<PaletteRow>,
+}
+
+/// What the palette's rows are built from.
+#[derive(Debug)]
+pub(crate) struct RowInputs {
+    /// The commands and the plugins an Add row adds.
+    pub(crate) commands: PaletteSources,
+    /// The search and Ask providers while the palette is open.
+    pub(crate) providers: PaletteProviders,
+    /// What the user picked lately, for Recent and the ranking.
+    pub(crate) history: History,
+    /// The chart the palette is over, which Ask may tell its provider about.
+    pub(crate) chart: Option<ChartSnapshot>,
+    /// The time of the latest step.
+    pub(crate) now: Timestamp,
+}
+
+impl RowInputs {
+    /// The sources the rows are built from.
+    fn query_sources(&self) -> Sources<'_> {
+        let sources = self.providers.sources(self.commands.sources());
+        let chart = self.chart.as_ref();
+        Sources {
+            chart_symbol: chart.map(|chart| chart.symbol.as_str()),
+            chart_timeframe: chart.map(|chart| chart.timeframe.as_str()),
+            chart_snapshot: chart,
+            ..sources
+        }
+    }
+
+    /// Runs `f` with what the rows are built from at `now`.
+    fn query<R>(&self, now: Timestamp, f: impl FnOnce(&QueryContext<'_>) -> R) -> R {
+        let sources = self.query_sources();
+        f(&QueryContext {
+            sources: &sources,
+            intents: &NoIntents,
+            history: &self.history,
+            now,
+        })
+    }
+}
+
+/// Runs `f` with what the palette's layer needs for an event or a frame: `inputs` at their
+/// time, `keymap`, and the window's `theme` and `measure`.
+fn palette_context<R>(
+    inputs: &RowInputs,
+    keymap: &Keymap,
+    (theme, measure): (&Theme, &dyn Measure),
+    f: impl FnOnce(&PaletteContext<'_>) -> R,
+) -> R {
+    inputs.query(inputs.now, |rows| {
+        f(&PaletteContext {
+            rows: *rows,
+            keymap,
+            theme,
+            measure,
+        })
+    })
+}
+
+impl AppPalette {
+    /// A closed palette, listening on `bus` for linked symbols.
+    pub(crate) fn new(bus: &Bus) -> Self {
+        Self {
+            layer: PaletteLayer::new(),
+            inputs: RowInputs {
+                commands: PaletteSources::default(),
+                providers: PaletteProviders::new(),
+                history: History::new(),
+                chart: None,
+                now: Timestamp(0),
+            },
+            plans: PlanSources::default(),
+            taken_at: None,
+            symbols: bus.listen(SYMBOL),
+            redraw: false,
+            picked: None,
+        }
+    }
+
+    /// Whether a symbol for linked charts arrived since the last call: one with a link group,
+    /// that no window published, as [`Windows::receive`](achart_desktop::Windows::receive)
+    /// applies it.
+    fn take_symbol_arrived(&self) -> bool {
+        self.symbols.take().iter().any(|delivered| {
+            SymbolChange::decode(&delivered.message).is_ok_and(|change| {
+                change.group.is_some() && !change.source.starts_with(WINDOW_SOURCE)
+            })
+        })
+    }
+
+    /// Whether the box changed since the last call.
+    pub(crate) fn take_redraw(&mut self) -> bool {
+        std::mem::take(&mut self.redraw)
+    }
+
+    /// Keeps the row selected now, which the next event may run.
+    fn remember_selected(&mut self) {
+        self.picked = self.layer.palette().selected_row().cloned();
+    }
+}
+
+/// Where each plugin comes from, which orders the rows that rank the same.
+struct Origins {
+    /// The folder of the plugins the user installed.
+    installed_folder: PathBuf,
+    /// The bundled table, which says which plugins are bundled.
+    table: Vec<Bundled>,
+}
+
+impl Origins {
+    /// Whether `plugin` is bundled, and when it was installed: at 0 for a bundled one, so it sorts
+    /// first, and for one the user installed when its folder was made, or else when its module
+    /// last changed. One whose times can't be read sorts last.
+    fn of(&self, plugin: &str) -> (bool, Timestamp) {
+        if installed::is_bundled(plugin, &self.table) {
+            return (true, Timestamp(0));
+        }
+        let folder = self.installed_folder.join(plugin);
+        let created = fs::metadata(&folder).and_then(|metadata| metadata.created());
+        let changed = || fs::metadata(folder.join(MODULE_FILE)).and_then(|m| m.modified());
+        let installed = created
+            .or_else(|_| changed())
+            .ok()
+            .and_then(nanos_since_epoch);
+        (false, Timestamp(installed.unwrap_or(i64::MAX)))
+    }
+}
+
+/// `time` in nanoseconds since 1970, if it's after it and fits.
+fn nanos_since_epoch(time: SystemTime) -> Option<i64> {
+    let since = time.duration_since(UNIX_EPOCH).ok()?;
+    i64::try_from(since.as_nanos()).ok()
+}
+
+/// The palette's rows from the commands of the app and of the plugins loaded in `host`, each
+/// marked bundled or with when it was installed, as `origins` says.
+fn palette_sources(host: &Host, keymap: &Keymap, origins: &Origins) -> PaletteSources {
+    let mut sources = PaletteSources::commands(host, &commands(), keymap, Platform::current());
+    for command in &mut sources.plugin_commands {
+        (command.bundled, command.installed_at) = origins.of(&command.plugin_id);
+    }
+    for plugin in &mut sources.add_plugins {
+        (plugin.bundled, plugin.installed_at) = origins.of(&plugin.plugin_id);
+    }
+    sources
+}
+
+/// Marks each of `providers` bundled or with when it was installed, as `origins` says.
+fn mark_providers(providers: &mut PaletteProviders, origins: &Origins) {
+    for provider in providers.search_providers_mut() {
+        (provider.bundled, provider.installed_at) = origins.of(&provider.plugin_id);
+    }
+    for provider in providers.ask_providers_mut() {
+        (provider.bundled, provider.installed_at) = origins.of(&provider.plugin_id);
+    }
+}
+
+/// The chart `window` focuses, as Ask may tell its provider about it: its symbol, its timeframe
+/// and the nodes it owns, without their inputs or the chart's rows.
+fn chart_snapshot(host: &Host, windows: &Windows, window: WindowKey) -> Option<ChartSnapshot> {
+    let chart = windows.window(window)?.focus()?;
+    let graph = host.graph();
+    let state = graph.chart(chart)?;
+    let nodes = graph
+        .owned_by(achart_core::Owner::Chart(chart))
+        .into_iter()
+        .filter_map(|node| {
+            let plugin = &graph.description(node)?.kind;
+            let manifest = host.manifest(plugin)?;
+            Some(ChartNodeSnapshot {
+                node: u64::try_from(node.index()).ok()?,
+                plugin: plugin.clone(),
+                name: manifest.display_name().to_owned(),
+                manifest: manifest.clone(),
+                inputs: Settings::new(),
+            })
+        })
+        .collect();
+    Some(ChartSnapshot {
+        symbol: state.symbol.clone(),
+        timeframe: state.timeframe.clone(),
+        visible: None,
+        nodes,
+        rows: None,
+    })
+}
+
+/// Runs the app's command `command` as a step of a plan. None of the app's commands is
+/// plannable, so the checks refuse such a step before it runs, and this refuses any that gets
+/// here.
+fn run_plan_command(
+    _: &mut Windows,
+    _: &mut Host,
+    command: &str,
+    _: Option<&Settings>,
+) -> Result<(), String> {
+    Err(format!("{command} can't run in a plan"))
+}
+
+/// Whether `input`, which the palette left to the window, can edit there: a key going down or
+/// repeating, which can run a command, open a menu or edit a screen; or a button or finger going
+/// down or up, which can press a control. A move, the wheel or a key coming up edits nothing.
+fn can_edit(input: &Input) -> bool {
+    matches!(
+        input,
+        Input::Key(KeyEvent {
+            state: KeyState::Pressed | KeyState::Repeated,
+            ..
+        }) | Input::Pointer(PointerEvent {
+            action: PointerAction::Pressed(_) | PointerAction::Released(_),
+            ..
+        }) | Input::Touch(TouchEvent {
+            phase: TouchPhase::Started | TouchPhase::Ended | TouchPhase::Cancelled,
+            ..
+        })
+    )
+}
+
+/// Whether text the input method sent a window the palette isn't in can edit there. A window
+/// gaining or losing the keyboard, as when the user clicks into the palette's, edits nothing.
+fn text_can_edit(event: &TextEvent) -> bool {
+    !matches!(event, TextEvent::FocusGained | TextEvent::FocusLost)
+}
+
+impl AChart {
+    /// Where each plugin comes from: the bundled table, and the installed plugins' folder.
+    fn origins(&self) -> Origins {
+        Origins {
+            installed_folder: installed::folder_in(&self.data).folder().to_path_buf(),
+            table: bundled::table(),
+        }
+    }
+
+    /// Opens the palette in `window` on `scope`, below `anchor` or at the top of the window, and
+    /// says whether the windows draw again. It starts the providers and builds the rows from
+    /// the host as it is now.
+    pub(crate) fn open_palette(
+        &mut self,
+        host: &mut Host,
+        window: WindowKey,
+        scope: Option<Scope>,
+        anchor: Option<Rect>,
+    ) -> bool {
+        let origins = self.origins();
+        self.palette.inputs.commands = palette_sources(host, &self.keymap, &origins);
+        for (plugin, error) in self.palette.inputs.providers.open(host) {
+            report(&format!("{plugin} didn't start for the palette: {error}"));
+        }
+        mark_providers(&mut self.palette.inputs.providers, &origins);
+        self.palette.taken_at = None;
+        self.follow_chart(host, window);
+        let inputs = &self.palette.inputs;
+        let layer = &mut self.palette.layer;
+        let effects = inputs.query(inputs.now, |rows| layer.open(window, scope, anchor, rows));
+        self.apply_palette_effects(host, window, effects);
+        true
+    }
+
+    /// Takes the chart `window` focuses as the one the palette is over, for Ask and plans, if
+    /// the graph or the chart changed since it last did.
+    fn follow_chart(&mut self, host: &Host, window: WindowKey) {
+        let chart = self.windows.window(window).and_then(ChartWindow::focus);
+        let now = Some((host.graph().revision(), chart));
+        if self.palette.taken_at == now {
+            return;
+        }
+        self.palette.taken_at = now;
+        self.palette.inputs.chart = chart_snapshot(host, &self.windows, window);
+        self.palette.plans = PlanSources::gather(host, &commands(), chart);
+    }
+
+    /// Closes the palette if it's open, taking back its preview. A trust screen opening
+    /// ([`open_trust_manager`](Self::open_trust_manager), the picker's Review), a workspace
+    /// switch, duplicate or new workspace, and the palette's window closing call it.
+    pub(crate) fn close_palette(&mut self, host: &mut Host) {
+        let Some(window) = self.palette.layer.window() else {
+            return;
+        };
+        let effects = self.palette.layer.close();
+        self.apply_palette_effects(host, window, effects);
+    }
+
+    /// Takes back the palette's preview before an edit that doesn't come from the palette, so
+    /// the edit doesn't join the preview's undo group (engine ADR 0075). Its callers:
+    ///
+    /// - [`route_to_palette`](Self::route_to_palette) and
+    ///   [`route_text_to_palette`](Self::route_text_to_palette), for input the palette leaves to
+    ///   a window, which can reach the keymap, a menu, the picker, Settings or a toast;
+    /// - [`take_back_if_symbol_arrived`](Self::take_back_if_symbol_arrived), before linked
+    ///   charts take a symbol;
+    /// - [`handle_shell_effects`](Self::handle_shell_effects), before the shell's effects apply;
+    /// - `close_requested`, before a window other than the palette's closes.
+    pub(crate) fn before_outside_edit(&mut self, host: &mut Host) {
+        if let Err(error) = self
+            .palette
+            .layer
+            .before_outside_edit(&mut self.windows, host)
+        {
+            report(&format!(
+                "couldn't take back the palette's preview: {error}"
+            ));
+        }
+    }
+
+    /// Takes back the palette's preview before linked charts take a symbol that arrived.
+    pub(super) fn take_back_if_symbol_arrived(&mut self, host: &mut Host) {
+        if self.palette.take_symbol_arrived() {
+            self.before_outside_edit(host);
+        }
+    }
+
+    /// Gives `input` in `window` to the palette. Returns whether the windows draw again if the
+    /// palette took it. Otherwise it goes on to the window, so the palette's preview is taken
+    /// back first if the input can edit there, and returns `None`.
+    pub(super) fn route_to_palette(
+        &mut self,
+        host: &mut Host,
+        window: WindowKey,
+        input: &Input,
+    ) -> Option<bool> {
+        self.palette.remember_selected();
+        let theme = self.windows.theme(window).unwrap_or(&self.theme);
+        let layer = &mut self.palette.layer;
+        let response = palette_context(
+            &self.palette.inputs,
+            &self.keymap,
+            (theme, host.measurer()),
+            |context| layer.input(window, input, context),
+        );
+        let taken = self.apply_palette_response(host, window, response);
+        if taken.is_none() && can_edit(input) {
+            self.before_outside_edit(host);
+        }
+        taken
+    }
+
+    /// Gives text the input method sent `window` to the palette, as
+    /// [`route_to_palette`](Self::route_to_palette) does input.
+    pub(super) fn route_text_to_palette(
+        &mut self,
+        host: &mut Host,
+        window: WindowKey,
+        event: &TextEvent,
+    ) -> Option<bool> {
+        self.palette.remember_selected();
+        let theme = self.windows.theme(window).unwrap_or(&self.theme);
+        let layer = &mut self.palette.layer;
+        let response = palette_context(
+            &self.palette.inputs,
+            &self.keymap,
+            (theme, host.measurer()),
+            |context| layer.text(window, event, context),
+        );
+        let taken = self.apply_palette_response(host, window, response);
+        if taken.is_none() && text_can_edit(event) {
+            self.before_outside_edit(host);
+        }
+        taken
+    }
+
+    /// Carries out what the palette did with an event in `window`, and returns whether the
+    /// windows draw again if it took the event.
+    fn apply_palette_response(
+        &mut self,
+        host: &mut Host,
+        window: WindowKey,
+        response: PaletteLayerResponse,
+    ) -> Option<bool> {
+        if !response.used {
+            return None;
+        }
+        let ran = self.apply_palette_effects(host, window, response.effects);
+        Some(response.redraw || ran)
+    }
+
+    /// The palette's box in `window` of `size`, if it's open there.
+    pub(super) fn draw_palette(
+        &mut self,
+        host: &Host,
+        window: WindowKey,
+        size: LogicalSize<u32>,
+    ) -> Vec<Command> {
+        let theme = self.windows.theme(window).unwrap_or(&self.theme);
+        let layer = &mut self.palette.layer;
+        palette_context(
+            &self.palette.inputs,
+            &self.keymap,
+            (theme, host.measurer()),
+            |context| layer.draw(window, size, context),
+        )
+        .map(|frame| frame.commands)
+        .unwrap_or_default()
+    }
+
+    /// Runs the palette at the step at `now` while it's open: follows the chart it's over, runs
+    /// the Enter that waits for catalogs, and ticks the providers with the chart and the plan
+    /// sources, so their answers reach the rows and Ask's card.
+    pub(super) fn step_palette(&mut self, host: &mut Host, now: Timestamp) {
+        self.palette.inputs.now = now;
+        let Some(window) = self.palette.layer.window() else {
+            return;
+        };
+        self.follow_chart(host, window);
+        self.palette.remember_selected();
+        let layer = &mut self.palette.layer;
+        let waited = self.palette.inputs.query(now, |rows| layer.tick(rows));
+        let tick = self.palette.inputs.providers.tick(
+            host,
+            self.palette.layer.palette_mut(),
+            &self.palette.plans,
+            now,
+        );
+        if tick.refresh {
+            let palette = self.palette.layer.palette_mut();
+            self.palette.inputs.query(now, |rows| palette.refresh(rows));
+        }
+        // The layer draws again whenever the wait ran its Enter.
+        self.palette.redraw |= tick != ProvidersTick::default() || waited.redraw;
+        self.apply_palette_effects(host, window, waited.effects);
+    }
+
+    /// Carries out the palette's `effects` from `window`, in order, and says whether the windows
+    /// draw again.
+    pub(super) fn apply_palette_effects(
+        &mut self,
+        host: &mut Host,
+        window: WindowKey,
+        effects: Vec<PaletteEffect>,
+    ) -> bool {
+        let mut redraw = false;
+        for effect in effects {
+            redraw |= self.apply_palette_effect(host, window, &effect);
+        }
+        redraw
+    }
+
+    /// Carries out one of the palette's effects: the providers' own, an Add, a plan, or a
+    /// picked command row.
+    fn apply_palette_effect(
+        &mut self,
+        host: &mut Host,
+        window: WindowKey,
+        effect: &PaletteEffect,
+    ) -> bool {
+        if let Some(redraw) = self.provider_effect(host, effect) {
+            return redraw;
+        }
+        if let Some(redraw) = self.add_effect(host, window, effect) {
+            return redraw;
+        }
+        if let Some(redraw) = self.plan_effect(host, window, effect) {
+            return redraw;
+        }
+        if let PaletteEffect::Activate(action) = effect {
+            self.record_pick(action);
+            return self.run_palette_action(host, window, action);
+        }
+        false
+    }
+
+    /// Gives `effect` to the providers: a changed query, a provider's row, a question, Turn off,
+    /// or the palette closing. Returns `None` if it's none of those. The providers' rows and
+    /// Ask's card draw at the next step, so the windows don't draw now.
+    fn provider_effect(&mut self, host: &mut Host, effect: &PaletteEffect) -> Option<bool> {
+        let context = ProvidersContext {
+            host,
+            chart: self.palette.inputs.chart.as_ref(),
+            now: self.palette.inputs.now,
+        };
+        match self.palette.inputs.providers.apply(effect, context) {
+            Ok(true) => Some(false),
+            Ok(false) => None,
+            Err(error) => {
+                report(&format!("couldn't save the palette's choice: {error}"));
+                Some(false)
+            }
+        }
+    }
+
+    /// Applies `effect` if it's an Add's: a preview, the add itself, or the preview taken back.
+    /// An add shows its Undo toast in `window`. Returns `None` for any other effect.
+    fn add_effect(
+        &mut self,
+        host: &mut Host,
+        window: WindowKey,
+        effect: &PaletteEffect,
+    ) -> Option<bool> {
+        let added = self
+            .palette
+            .layer
+            .apply_add(&mut self.windows, host, effect, &ADD_SERIES)?;
+        Some(match added {
+            Ok(PaletteAdded::Added(_)) => self.show_undo_toast(host, window),
+            Ok(PaletteAdded::Previewed(_) | PaletteAdded::Abandoned) => true,
+            Err(error) => {
+                report(&format!("couldn't add from the palette: {error}"));
+                true
+            }
+        })
+    }
+
+    /// Runs `effect` if it's a plan, as one undo step whose Undo toast shows in `window`.
+    /// Returns `None` for any other effect.
+    fn plan_effect(
+        &mut self,
+        host: &mut Host,
+        window: WindowKey,
+        effect: &PaletteEffect,
+    ) -> Option<bool> {
+        let app = commands();
+        let mut run = run_plan_command;
+        let mut plan = PalettePlan {
+            add: ADD_SERIES,
+            app: &app,
+            run_app_command: &mut run,
+        };
+        let ran = self
+            .palette
+            .layer
+            .apply_plan(&mut self.windows, host, effect, &mut plan)?;
+        // A failed plan's take-back gives back the app edits that aren't the windows'; the app
+        // makes none of its own, so there's nothing more to apply.
+        Some(match ran {
+            Ok(_) => self.show_undo_toast(host, window),
+            Err(error) => {
+                report(&format!("the plan didn't run: {error}"));
+                true
+            }
+        })
+    }
+
+    /// Records the row that ran `action` in the history, for Recent and the ranking. A
+    /// sensitive command and a provider's, Ask's or a plan's row are never recorded.
+    fn record_pick(&mut self, action: &PaletteAction) {
+        let Some(row) = self
+            .palette
+            .picked
+            .take()
+            .filter(|row| row.action == *action)
+        else {
+            return;
+        };
+        let sensitivity = if row.sensitive {
+            Sensitivity::Sensitive
+        } else {
+            Sensitivity::Normal
+        };
+        // Whether the history changed doesn't matter: a row it may not keep just isn't kept.
+        let _recorded =
+            self.palette
+                .inputs
+                .history
+                .record(&row.id, sensitivity, self.palette.inputs.now);
+    }
+
+    /// Shows in `window` the Undo toast for the step the palette just made, named as the
+    /// history names it.
+    fn show_undo_toast(&mut self, host: &Host, window: WindowKey) -> bool {
+        let graph = host.graph();
+        if let Some(label) = graph.undo_label() {
+            self.toasts.edited(window, label, graph.revision());
+        }
+        true
+    }
+
+    /// Runs the command row picked in `window`: the app's own here, a plugin's on the bus or in
+    /// the shell.
+    fn run_palette_action(
+        &mut self,
+        host: &mut Host,
+        window: WindowKey,
+        action: &PaletteAction,
+    ) -> bool {
+        match run_palette_command(&mut self.windows, host, window, action) {
+            Some(Ok(CommandRun::App)) => {
+                // Only an app command's row runs the app's command.
+                if let PaletteAction::RunAppCommand { command, .. } = action {
+                    return self.run_command(host, window, command);
+                }
+                false
+            }
+            Some(Ok(CommandRun::Shell { redraw })) => {
+                let effects = self.handle_shell_effects(host);
+                redraw || effects
+            }
+            Some(Ok(CommandRun::Queued)) | None => false,
+            Some(Err(error)) => {
+                report(&format!("couldn't run the command: {error}"));
+                false
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

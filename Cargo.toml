@@ -24,6 +24,7 @@ achart-desktop = { git = "https://github.com/TJKDev1/achartengine", rev = "3e993
 achart-draw = { git = "https://github.com/TJKDev1/achartengine", rev = "3e9939778fd2635bd3b7413a80ab0219d1bd9dea" }
 achart-host = { git = "https://github.com/TJKDev1/achartengine", rev = "3e9939778fd2635bd3b7413a80ab0219d1bd9dea" }
 achart-host-wasmtime = { git = "https://github.com/TJKDev1/achartengine", rev = "3e9939778fd2635bd3b7413a80ab0219d1bd9dea" }
+achart-palette = { git = "https://github.com/TJKDev1/achartengine", rev = "3e9939778fd2635bd3b7413a80ab0219d1bd9dea" }
 achart-market-series = { git = "https://github.com/TJKDev1/achartengine", rev = "3e9939778fd2635bd3b7413a80ab0219d1bd9dea" }
 achart-sdk = { git = "https://github.com/TJKDev1/achartengine", rev = "3e9939778fd2635bd3b7413a80ab0219d1bd9dea" }
 achart-series = { git = "https://github.com/TJKDev1/achartengine", rev = "3e9939778fd2635bd3b7413a80ab0219d1bd9dea" }
