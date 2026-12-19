@@ -480,6 +480,15 @@ fn each_step_ticks_the_providers_with_the_chart_and_its_plans() {
             .collect::<Vec<_>>(),
         [PROVIDER_ID]
     );
+    let sources = app.palette.inputs.query_sources();
+    assert_eq!(
+        (sources.chart_symbol, sources.chart_timeframe),
+        (
+            Some(snapshot.symbol.as_str()),
+            Some(snapshot.timeframe.as_str())
+        ),
+        "the rows see the chart's symbol and timeframe"
+    );
     assert!(
         !app.palette.take_redraw(),
         "with no provider, a quiet step draws nothing"
