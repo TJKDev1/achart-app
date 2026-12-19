@@ -490,6 +490,12 @@ fn each_step_ticks_the_providers_with_the_chart_and_its_plans() {
         "the rows see the chart's symbol and timeframe"
     );
     assert!(
+        sources
+            .chart_snapshot
+            .is_some_and(|seen| std::ptr::eq(seen, snapshot)),
+        "and Ask its snapshot"
+    );
+    assert!(
         !app.palette.take_redraw(),
         "with no provider, a quiet step draws nothing"
     );
