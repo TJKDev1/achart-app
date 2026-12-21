@@ -48,6 +48,7 @@ pub(crate) struct Trust {
     regranted: Option<(String, Regranted)>,
     /// The plugin the user removed, until [`take_removed`](Self::take_removed) asks.
     removed: Option<Removal>,
+    manager_message: Option<&'static str>,
 }
 
 /// What happened to a plugin after its files were deleted.
@@ -124,6 +125,7 @@ impl Trust {
             cancelled: None,
             regranted: None,
             removed: None,
+            manager_message: None,
         }
     }
 
@@ -487,20 +489,29 @@ impl Trust {
         Some((id.clone(), apply_grants(host, id, approval)))
     }
 
+    /// The manager closes first because trust screens cover message dialogs.
+    pub(crate) fn take_manager_message(&mut self) -> Option<&'static str> {
+        self.manager_message.take()
+    }
+
     /// Carries out what the user asked the manager for.
     pub(crate) fn request(&mut self, host: &mut Host, request: ManagerRequest) {
         match request {
             ManagerRequest::Close => self.shown = None,
-            // The engine always draws these controls. Keep the bundled list read-only
-            // and clear its pending Undo until the app supports removal.
+            // Closing also discards the manager's pending Undo. Nothing changed on disk (#74).
             ManagerRequest::RemoveBundled(_)
             | ManagerRequest::RestoreBundled(_)
             | ManagerRequest::RestoreDefaults => {
-                if let Some(Shown::Manager(manager)) = &mut self.shown {
-                    manager.set_bundled(bundled_rows(host, &self.bundled));
-                }
+                self.shown = None;
+                self.manager_message = Some("Built-in plugins are read-only. No plugins changed.");
             }
-            ManagerRequest::Install => report("drop a plugin file on the chart to install it"),
+            ManagerRequest::Install => {
+                self.shown = None;
+                self.manager_message = Some(
+                    "Quit AChart, then run achart --install plugin.wasm in a terminal. \
+                     Replace plugin.wasm with your plugin’s path.",
+                );
+            }
             ManagerRequest::Review(id) => match self.installs.plugin(&id) {
                 Ok(Some(plugin)) => self.open_review(host, plugin, Origin::Manager),
                 Ok(None) => self.reopen_manager(host),
@@ -619,7 +630,7 @@ fn bundled_rows(host: &Host, table: &[Bundled]) -> Vec<BundledRow> {
                 .into(),
                 granted: granted(&manifest.permissions, &bundled.grants),
                 state: BundledState::Loaded,
-                usage: String::new(),
+                usage: "Read-only".into(),
                 effects: vec!["Removal unavailable".into()],
                 confirm: ConfirmLevel::Ask,
                 required: bundled.required,

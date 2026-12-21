@@ -27,7 +27,7 @@ use achart_ui::{Response, Ui, Widget};
 
 use self::catalog::{
     changed_entries, chart_reset_plan, chart_subjects, default_target, display_name,
-    non_default_settings, plugin_schema, stack_labels, subject_title, why_entries,
+    named_stack_labels, non_default_settings, plugin_schema, subject_title, why_entries,
 };
 use self::layout::{
     Layout, area_of, clipped_frame, contains, frame_commands, inset, local_input, to_cursor,
@@ -568,7 +568,7 @@ impl SettingsUi {
                 view,
             } => {
                 let stack = host.settings_stack(*subject).ok()?;
-                let labels = stack_labels(&stack);
+                let labels = named_stack_labels(host, &stack);
                 let target_index = stack.iter().position(|entry| entry == target).unwrap_or(0);
                 let active = stack.get(target_index)?;
                 let form = host.settings_form(*subject, active, *view, None).ok()?;

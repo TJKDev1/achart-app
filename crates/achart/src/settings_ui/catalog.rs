@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 
 use achart_core::{ChartId, Owner, Setting, Settings};
-use achart_desktop::{Host, LayerTarget, Preferences, Subject, TargetScope, Variant};
+use achart_desktop::{Host, LayerTarget, Preferences, PresetId, Subject, TargetScope, Variant};
 use achart_host::settings_schema::{Field, FieldKind, SettingsSchema, ToSchema, same_setting};
 use achart_host::{LayerValues, Resolved};
 
@@ -147,7 +147,12 @@ pub(crate) fn scope_label(target: &LayerTarget, has_chart: bool) -> String {
     let base = match target.scope {
         TargetScope::Defaults => return defaults_label(&target.variant),
         TargetScope::Workspace => "Workspace",
-        TargetScope::Preset(..) => "Preset",
+        TargetScope::Preset(_, ref id) => {
+            let name = match id.as_ref() {
+                PresetId::BuiltIn(name) | PresetId::User(name) => name,
+            };
+            return preset_label(name);
+        }
         TargetScope::Window(_) => "This window",
         TargetScope::Chart(_) => "This chart",
         TargetScope::Node(_) | TargetScope::Series(_) => {
@@ -173,6 +178,30 @@ fn defaults_label(variant: &Variant) -> String {
         Variant::Timeframe(timeframe) => format!("{timeframe} charts"),
         Variant::Both { symbol, timeframe } => format!("{symbol} {timeframe} charts"),
     }
+}
+
+fn preset_label(name: &str) -> String {
+    if name.trim().is_empty() {
+        "Preset".into()
+    } else {
+        format!(r#"Preset "{name}""#)
+    }
+}
+
+/// Prefer the schema's display label over a built-in preset's internal name.
+pub(crate) fn named_stack_labels(host: &Host, stack: &[LayerTarget]) -> Vec<String> {
+    let mut labels = stack_labels(stack);
+    for (target, label) in stack.iter().zip(&mut labels) {
+        if let TargetScope::Preset(_, id) = &target.scope
+            && let PresetId::BuiltIn(name) = id.as_ref()
+            && let Some(schema) = plugin_schema(host, &target.plugin)
+            && let Some(preset) = schema.presets.iter().find(|preset| preset.name == *name)
+            && !preset.label.trim().is_empty()
+        {
+            *label = preset_label(&preset.label);
+        }
+    }
+    labels
 }
 
 /// Labels for every layer in `stack`, using [`scope_label`].
@@ -336,7 +365,7 @@ fn collect_chart_changed(host: &Host, chart: ChartId, out: &mut Vec<ChangedRow>)
         ) else {
             continue;
         };
-        let labels = stack_labels(&stack);
+        let labels = named_stack_labels(host, &stack);
         for field in schema.fields() {
             for &index in resolved.setters(&field.name) {
                 let Some(target) = stack.get(index) else {
@@ -380,7 +409,7 @@ pub(crate) fn why_entries(host: &Host, subject: Subject) -> Vec<WhyEntry> {
     else {
         return Vec::new();
     };
-    let labels = stack_labels(&stack);
+    let labels = named_stack_labels(host, &stack);
     schema
         .fields()
         .map(|field| why_entry(field, &resolved, &labels))
