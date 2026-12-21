@@ -596,34 +596,7 @@ fn the_picker_opens_an_entry_on_the_chart_and_closes() {
     app.input(&mut host, window, &Input::Key(primary_o()), size)
         .unwrap();
     app.before_step(&mut host, minutes(2)).unwrap();
-    let other = link_five_minute_chart(&mut app, &mut host, window);
-    assert!(app.picker_input(&mut host, &enter, size));
-    let first = app.linked.as_ref().unwrap().picked.clone();
-    assert!(!app.loading_in(window), "the picker has its own status");
-    let mut release = primary_o();
-    release.state = KeyState::Released;
-    app.picker_input(&mut host, &Input::Key(release), size);
-    assert!(app.linked.is_some(), "a key release keeps the lookup");
-    assert!(app.picker_input(&mut host, &down, size));
-    assert!(app.linked.is_none(), "browsing cancels the lookup");
-    assert!(app.picker.as_ref().unwrap().view().status.is_none());
-    assert_eq!(host.graph().chart(chart).unwrap().symbol, "SYM001");
-
-    assert!(app.picker_input(&mut host, &down, size));
-    assert!(app.picker_input(&mut host, &enter, size));
-    app.before_step(&mut host, minutes(3)).unwrap();
-    assert!(app.picker.is_none());
-    assert_eq!(host.graph().chart(chart).unwrap().symbol, "SYM002");
-    let state = host.graph().chart(other).unwrap();
-    assert_eq!(
-        (state.symbol.as_str(), state.timeframe.as_str()),
-        ("SYM002", "5m")
-    );
-    let source = charts::source_of(host.graph(), other).unwrap();
-    assert_eq!(
-        host.graph().description(source).unwrap().kind,
-        crate::test_support::SECOND_CATALOG_ID
-    );
+    let (first, other) = check_linked_picker(&mut app, &mut host, window);
 
     app.input(&mut host, window, &Input::Key(primary_o()), size)
         .unwrap();
@@ -640,6 +613,48 @@ fn the_picker_opens_an_entry_on_the_chart_and_closes() {
     assert_eq!(host.graph().chart(other).unwrap().symbol, "SYM000");
 }
 
+/// A release leaves the lookup running. Browsing cancels it, then the next pick
+/// updates both charts while keeping the follower's five-minute interval.
+fn check_linked_picker(
+    app: &mut AChart,
+    host: &mut Host,
+    window: WindowKey,
+) -> (charts::Picked, achart_core::ChartId) {
+    let size = LogicalSize::new(800, 600);
+    let enter = key(Key::Named(NamedKey::Enter));
+    let down = key(Key::Named(NamedKey::ArrowDown));
+    let chart = app.picker.as_ref().unwrap().chart;
+    let other = link_five_minute_chart(app, host, window);
+    assert!(app.picker_input(host, &enter, size));
+    let first = app.linked.as_ref().unwrap().picked.clone();
+    assert!(!app.loading_in(window), "the picker has its own status");
+    let mut release = primary_o();
+    release.state = KeyState::Released;
+    app.picker_input(host, &Input::Key(release), size);
+    assert!(app.linked.is_some(), "a key release keeps the lookup");
+    assert!(app.picker_input(host, &down, size));
+    assert!(app.linked.is_none(), "browsing cancels the lookup");
+    assert!(app.picker.as_ref().unwrap().view().status.is_none());
+    assert_eq!(host.graph().chart(chart).unwrap().symbol, "SYM001");
+
+    assert!(app.picker_input(host, &down, size));
+    assert!(app.picker_input(host, &enter, size));
+    app.before_step(host, minutes(3)).unwrap();
+    assert!(app.picker.is_none());
+    assert_eq!(host.graph().chart(chart).unwrap().symbol, "SYM002");
+    let state = host.graph().chart(other).unwrap();
+    assert_eq!(
+        (state.symbol.as_str(), state.timeframe.as_str()),
+        ("SYM002", "5m")
+    );
+    let source = charts::source_of(host.graph(), other).unwrap();
+    assert_eq!(
+        host.graph().description(source).unwrap().kind,
+        crate::test_support::SECOND_CATALOG_ID
+    );
+    (first, other)
+}
+
 /// Give the follower its own catalog and a different timeframe before linking it.
 fn link_five_minute_chart(
     app: &mut AChart,
@@ -648,6 +663,7 @@ fn link_five_minute_chart(
 ) -> achart_core::ChartId {
     use crate::test_support::{SECOND_CATALOG_ID, second_catalog_wasm};
 
+    // The second catalog lists the same entries under a different plugin id.
     host.load_plugin(&second_catalog_wasm(), &[]).unwrap();
     let other = open_other(app, host);
     let mut picked = app
@@ -1841,7 +1857,13 @@ fn reopening_a_workspace_restores_shell_default_layout_state() {
         workspace::Location::Named,
     )
     .unwrap();
-    let (mut windows, _) = crate::open_windows(&mut reopened_host, &started, &bars()).unwrap();
+    let (mut windows, _) = crate::open_windows(
+        &mut reopened_host,
+        &started,
+        &bars(),
+        &mut achart_desktop::Dialogs::new(),
+    )
+    .unwrap();
     let theme = Theme::new(Mode::Dark);
     let keymap = Keymap::new(
         &crate::app::commands(),

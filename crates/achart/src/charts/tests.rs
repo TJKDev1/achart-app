@@ -572,6 +572,20 @@ fn a_symbol_entry_sets_the_linked_charts_symbol_in_the_same_step() {
         "candles placed"
     );
 
+    let mut stale = check_unmatched_symbols(&mut setup, picked);
+    undo(&mut setup.host, &mut setup.windows);
+    assert!(matches!(
+        stale.ready(&mut setup.host, Timestamp(0)),
+        Err(NotOpened::Stale)
+    ));
+    assert_eq!(symbol(&setup, chart), "", "one undo takes back the group");
+    assert_eq!(symbol(&setup, other), "");
+    assert!(candles_of(setup.host.graph(), chart).is_none());
+}
+
+/// Check that a prefix and a silent catalog leave the graph alone, then
+/// return a pending selection so the caller can invalidate it with Undo.
+fn check_unmatched_symbols(setup: &mut Setup, picked: Picked) -> crate::picker::linked::Lookup {
     // A different catalog must supply an exact match for the existing followers.
     // A prefix lists several symbols but none of them is the prefix itself.
     let revision = setup.host.graph().revision();
@@ -606,17 +620,9 @@ fn a_symbol_entry_sets_the_linked_charts_symbol_in_the_same_step() {
         assert_eq!(setup.host.graph().revision(), revision);
     }
     next.entry = entry("SYM043");
-    let mut stale = crate::picker::linked::Lookup::new(&setup.host, &setup.windows, &next)
+    crate::picker::linked::Lookup::new(&setup.host, &setup.windows, &next)
         .unwrap()
-        .unwrap();
-    undo(&mut setup.host, &mut setup.windows);
-    assert!(matches!(
-        stale.ready(&mut setup.host, Timestamp(0)),
-        Err(NotOpened::Stale)
-    ));
-    assert_eq!(symbol(&setup, chart), "", "one undo takes back the group");
-    assert_eq!(symbol(&setup, other), "");
-    assert!(candles_of(setup.host.graph(), chart).is_none());
+        .unwrap()
 }
 
 #[test]

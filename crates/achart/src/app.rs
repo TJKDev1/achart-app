@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use achart_chart::ChartView;
 use achart_core::{ChartId, Timestamp, Walked};
 use achart_desktop::{
-    Appearance, ChartWindow, CommandRun, Cursor, DesktopError, Host, Keymap, LogicalSize,
+    Appearance, ChartWindow, CommandRun, Cursor, DesktopError, Dialogs, Host, Keymap, LogicalSize,
     ModeSetting, MultiWindowApp, Owner, PluginLoaded, PreferencesUndoError, Regranted,
     ReservedAction, SavedWindow, ShellChoice, ShellEffect, Subject, TextArea, ThemeFiles,
     ThemeOptions, ThemeProblem, ThemeStack, WindowFrame, WindowKey, Windows, WorkspaceError,
@@ -51,6 +51,7 @@ pub(crate) const AUTOSAVE_EVERY: i64 = 5 * 60 * 1_000_000_000;
 pub(crate) struct AChart {
     /// How a chart draws its source's bars.
     pub(crate) bars: Bars,
+    pub(crate) dialogs: Dialogs,
     pub(crate) windows: Windows,
     /// The theme, overlays and mode the user picked, which [`theme`](Self::theme) is built from.
     pub(crate) appearance: Appearance,
@@ -274,14 +275,17 @@ impl AChart {
             location: workspace::Location::of(&data.join(crate::workspaces::FOLDER), folder),
             pick,
         };
-        let (started, windows, as_saved) = crate::start(&mut host, &mut opening, &bars).unwrap();
+        let mut dialogs = Dialogs::new();
+        let (started, windows, as_saved) =
+            crate::start(&mut host, &mut opening, &bars, &mut dialogs).unwrap();
         let theme_folder = started.saves().then_some(folder);
-        let notices = crate::start_notices(&started, &windows);
+        let notices = crate::start_notices(&started);
         let saver = crate::saver_for(started, as_saved, &opening, &mut host, &windows);
         let mut recent = crate::open_recent(data.join(crate::recent::RECENT_FILE));
         crate::add_recent(&mut recent, saver.as_ref());
         let app = Self {
             bars,
+            dialogs,
             windows,
             appearance: Appearance::default(),
             theme_files: ThemeFiles::beside(preferences::of(&host).path(), theme_folder),
@@ -1108,6 +1112,12 @@ impl MultiWindowApp for AChart {
             // only the window it's drawn in reaches it, where its controls are.
             return Ok(self.trust_in(window) && self.trust_input(host, window, input, size));
         }
+        if self.dialogs.is_open() {
+            return Ok(self
+                .dialogs
+                .input(input, &self.theme, size, host.measurer())
+                .redraw);
+        }
         if let Some(redraw) = self.route_to_palette(host, window, input) {
             return Ok(redraw);
         }
@@ -1148,6 +1158,9 @@ impl MultiWindowApp for AChart {
         if self.trust.is_open() {
             return Ok(self.trust_in(window) && self.trust.text(host, &event, &self.theme));
         }
+        if self.dialogs.is_open() {
+            return Ok(false);
+        }
         if let Some(redraw) = self.route_text_to_palette(host, window, &event) {
             return Ok(redraw);
         }
@@ -1171,6 +1184,9 @@ impl MultiWindowApp for AChart {
                 Cursor::Arrow
             };
         }
+        if self.dialogs.is_open() {
+            return Cursor::Arrow;
+        }
         if self.palette.layer.window() == Some(window) {
             return self.palette.layer.cursor();
         }
@@ -1191,6 +1207,9 @@ impl MultiWindowApp for AChart {
             } else {
                 None
             };
+        }
+        if self.dialogs.is_open() {
+            return None;
         }
         if self.palette.layer.window() == Some(window) {
             return self.palette.layer.text_area();
@@ -1255,8 +1274,12 @@ impl MultiWindowApp for AChart {
         }
         // Toast renders above settings so Undo stays visible and clickable (docs/SETTINGS.md §10).
         commands.extend(self.toasts.draw(window, surface, above));
-        // The palette is on the host's layer, under the trust screens only.
         commands.extend(self.draw_palette(host, window, size));
+        commands.extend(
+            self.dialogs
+                .draw(&self.theme, size, host.measurer())
+                .commands,
+        );
         if self.trust_window() == Some(window) {
             commands.extend(self.trust.draw(&self.theme, size, host.measurer()));
         }

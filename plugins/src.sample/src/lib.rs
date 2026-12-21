@@ -72,7 +72,8 @@ const SETTINGS: SettingsSchema = SettingsSchema::new(&[
         "Prices",
         &[
             Field::f64("start", "First price", 100.0, 0.01..=1_000_000.0, 1.0)
-                .with_f64_slider(1.0..=1_000.0),
+                .with_f64_slider(1.0..=1_000.0)
+                .with_aliases(&["starting price", "initial price"]),
             Field::f64("tick", "Tick size", 0.01, 0.000_000_01..=10_000.0, 0.01)
                 .with_f64_slider(0.01..=10.0)
                 .with_keywords(&["increment", "step"]),
@@ -80,7 +81,8 @@ const SETTINGS: SettingsSchema = SettingsSchema::new(&[
                 .with_aliases(&["vol"])
                 .with_keywords(&["noise"]),
             Field::f64("volume", "Average volume", 1_000.0, 0.0..=1e12, 100.0)
-                .with_f64_slider(0.0..=100_000.0),
+                .with_f64_slider(0.0..=100_000.0)
+                .with_aliases(&["mean volume"]),
         ],
     ),
     Group::inputs(
@@ -88,13 +90,15 @@ const SETTINGS: SettingsSchema = SettingsSchema::new(&[
         &[
             Field::choice("interval", "Interval", "1h", INTERVAL_CHOICES)
                 .primary()
-                .with_aliases(&["timeframe"]),
+                .with_aliases(&["timeframe"])
+                .with_keywords(&["period", "bar duration"]),
             Field::int("history", "Initial bars", 500, 1..=10_000, 50)
                 .with_unit("bars")
                 .with_keywords(&["history", "lookback"]),
             Field::bool("live", "Live bars", true)
                 .primary()
-                .with_help("Add a new bar each interval"),
+                .with_help("Add a new bar each interval")
+                .with_keywords(&["streaming", "real time"]),
         ],
     ),
 ]);

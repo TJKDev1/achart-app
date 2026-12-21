@@ -278,13 +278,10 @@ impl AChart {
                 timeframe,
             } => Some(self.open_palette_entry(host, plugin, entry_id, *timeframe)),
             PaletteAction::OpenWorkspace { folder } => {
-                Some(match self.open_folder(host, Path::new(folder)) {
-                    Ok(()) => true,
-                    Err(error) => {
-                        report(&format!("couldn't switch to {folder}: {error}"));
-                        false
-                    }
-                })
+                if let Err(error) = self.open_folder(host, Path::new(folder)) {
+                    report(&format!("couldn't switch to {folder}: {error}"));
+                }
+                Some(true)
             }
             PaletteAction::SetAppSetting { .. }
             | PaletteAction::SetNodeSetting { .. }

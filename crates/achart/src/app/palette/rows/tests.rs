@@ -438,7 +438,11 @@ fn a_workspace_that_went_stays_where_it_is() {
     let action = PaletteAction::OpenWorkspace {
         folder: gone.to_str().unwrap().into(),
     };
-    assert!(!run(&mut app, &mut host, window, action));
+    assert!(
+        run(&mut app, &mut host, window, action),
+        "redraw the dialog"
+    );
+    assert!(app.dialogs.is_open(), "reports the missing workspace");
     assert_eq!(app.folder, here);
 }
 
