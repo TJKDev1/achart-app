@@ -220,6 +220,12 @@ fn picker_pinned_and_unknown_app_keys_never_appear_in_changed_search_or_form() {
     let theme = Theme::new(Mode::Dark);
     let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
     let text = drawn_text(&ui.draw(fx.env(&theme), SIZE));
+    for heading in ["Appearance", "Overlays"] {
+        assert!(
+            text.iter().any(|line| line == heading),
+            "App form missing {heading} heading: {text:?}"
+        );
+    }
     assert!(
         text.iter()
             .all(|line| !line.contains("picker") && !line.contains("secret")),
@@ -934,6 +940,8 @@ fn input_cursor_text_area_and_palette_swatches_are_consistent() {
 
 #[test]
 fn pref_undo_tracks_revision_and_removes_default_key_from_disk() {
+    use achart_desktop::{OVERLAYS_SETTING, THEME_SETTING};
+
     let mut fx = Fixture::new("settings-pref-undo");
     let mut pref_undo = PrefUndo::new(
         PrefSnapshot {
@@ -966,4 +974,26 @@ fn pref_undo_tracks_revision_and_removes_default_key_from_disk() {
         !after_reset.contains("mode ="),
         "restoring default must drop mode from preferences.toml: {after_reset}"
     );
+
+    // The first edit of a legacy theme must keep its implicit overlay while
+    // replacing its implicit light mode with the explicit System choice.
+    let schema = crate::SETTINGS.to_schema();
+    fx.preferences_mut()
+        .set_app_value(&schema, THEME_SETTING, Setting::Str("color-blind".into()))
+        .unwrap();
+    write_app_setting(
+        fx.preferences_mut(),
+        MODE_SETTING,
+        &Setting::Str("system".into()),
+    )
+    .unwrap();
+    let saved = Preferences::open(fx.preferences().path())
+        .unwrap()
+        .app(&schema);
+    assert_eq!(
+        saved.str(THEME_SETTING).unwrap(),
+        crate::bundled::DEFAULT_THEME
+    );
+    assert_eq!(saved.str(OVERLAYS_SETTING).unwrap(), "color-blind");
+    assert_eq!(saved.str(MODE_SETTING).unwrap(), "system");
 }

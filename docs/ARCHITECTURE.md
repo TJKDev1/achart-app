@@ -578,16 +578,35 @@ picker. A click on an entry opens it, a click on a tab moves to it, a secondary 
 it, the wheel moves the highlight and a click outside closes the picker. Only the picker's window
 sends it input; the other windows work as before.
 
-**Opening an entry.** `charts::open` makes one undo step of three edits. `Host::open_entry`
-loads the entry in the chart's source, or adds a new source the chart owns if it has none, so the
-sample source stays for the other charts, and sets a symbol entry's symbol and timeframe on the
-chart. The chart's candles then read the new source's bars (§11); a source of another plugin in
-the chart's place takes them over by itself. An entry that names no symbol leaves the chart's,
-or gives a chart with none its source's (`charts::name_charts`), as a new or split chart gets.
-Last, `Windows::set_symbol` sets the symbol on the charts linked to the chart and publishes it
-on `symbol.1`. One undo takes all three back.
-Loading the symbol in linked charts' own sources is #27. If the entry doesn't open, the picker
-stays open and shows why in a few words for 5 seconds, and the whole error goes to stderr.
+**Opening an entry.** The picker and the palette send the picked entry to
+`AChart::open_picked`. For a symbol, `charts::followers` finds the other charts of its link
+group in every window. A chart follows with the source it owns, or the one its candles draw
+if it borrows a source after a split. A chart with no source or with only the shared sample
+takes the picked entry, as does a chart using the picked plugin.
+
+Before any edit, `picker::linked::Lookup` asks each other plugin once for the symbol, paging
+until it finds the first valid entry whose `EntryKind::Symbol` equals the whole symbol, case
+included. A title, id or partial match doesn't count. It uses the picker's requests and checks
+and keeps only one page per source. The picker pauses its requests while these run. A pick from
+the palette starts the search after the palette closes its catalogs. Browsing again, opening
+another picker or palette, or leaving the workspace cancels the search. An edit, undo or redo
+changes the graph's revision and invalidates the answers. Bars can keep arriving.
+
+The picker shows "Loading" during the search, or the chart does if the pick came from the
+palette. A missing catalog, failed search or missing match shows "Symbol unavailable". After
+ten seconds the search times out. A change to the workspace cancels the selection. In each
+case the lookup leaves the charts and history untouched.
+
+`charts::open` opens all the entries in one undo group. `Host::open_entry` loads each in the
+chart's source or adds a source the chart owns, and `show_bars` points its candles at that
+source (§11). Each follower keeps its timeframe if the entry lists it, otherwise the host
+uses the entry's default. Only after every chart loads does `Windows::set_symbol` publish the
+symbol once on `symbol.1`. The Undo toast names the step. A refused edit abandons the group.
+The picker stays open on failure and shows the reason for 5 seconds. Files and metrics open on
+the picked chart alone. An entry without a symbol keeps the chart's current symbol. If the
+chart has none, `charts::name_charts` uses `SAMPLE` for the sample source or copies the symbol
+from another chart drawing the same source, if available. Symbols published by plugins on
+the bus still go through `Windows::receive` (§17).
 
 **Drawing.** The picker is drawn as a popover over the chart: a tab for each source on a track, the
 search field with the 2 px focus ring, up to 12 entries with `color.list-rule` between them and a
@@ -830,6 +849,18 @@ preset's label or the user file's name without its extension. App settings read 
 so internal `[app]` keys in `preferences.toml` such as `picker.pinned` never appear in Settings,
 Search or Changed. Changed enumerates every set layer across a chart's stack, including
 overridden values, so no non-default setting is hidden.
+
+The App page and Search share controls. `settings_ui::appearance` turns the engine's text
+preferences into a dropdown for the seven bundled themes and switches for Clear signal, Red up
+and Projector. Mode offers System, Light and Dark. The command palette uses the same fields.
+Changed lists each stored preference once. A saved theme outside the bundle shows as Custom.
+Custom theme accepts a file name. Clearing a custom name restores AChart. Overlay order lists
+all names, including custom files and the legacy `color-blind` overlay, lowest first.
+Enter or Done commits a changed field as one edit. Another settings action discards the draft,
+so a partial name never changes the chart. Switching an overlay on appends it to
+the stack, and switching it off or resetting it removes just that name. Undo restores the whole
+list in order, including user overlays. The first appearance edit splits a legacy theme name
+into its theme, mode and overlays in one write.
 
 Search ranks fields across pages with the palette's `match_candidate` (engine ADR 0077). It passes
 the label, aliases and keywords, leaving the field's storage key out. An alias that matches

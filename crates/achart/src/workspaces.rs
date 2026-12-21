@@ -461,6 +461,11 @@ impl AChart {
             }
             report(&format!("copied the workspace to {name}, but: {error}"));
         }
+        // The stores now belong to the copy. A selection made in the original mustn't
+        // change the copy when its catalogs answer.
+        if self.linked.is_some() {
+            self.close_picker(host);
+        }
         self.saver = Some(saver);
         self.folder.clone_from(&folder);
         self.in_use = lock;

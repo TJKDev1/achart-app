@@ -170,6 +170,13 @@ fn all_kind_hits() -> Vec<SearchHit> {
             },
             Setting::Str("hi".into()),
         ),
+        hit(
+            "custom-theme",
+            FieldKind::Text {
+                default: String::new(),
+            },
+            Setting::Str(String::new()),
+        ),
     ]
 }
 
@@ -181,9 +188,10 @@ fn search_tree_builds_live_controls_for_every_field_kind() {
             nearest: None,
         },
         400.0,
+        None,
     );
     let rows = unwrap_column(&tree);
-    assert_eq!(rows.len(), 8);
+    assert_eq!(rows.len(), 9);
 
     let Widget::Checkbox(cb) = control_of(&rows[0]) else {
         panic!("expected Checkbox");
@@ -198,6 +206,7 @@ fn search_tree_builds_live_controls_for_every_field_kind() {
     );
     test_int_and_f64_controls(rows);
     test_choice_and_style_controls(rows);
+    check_file_control(rows);
 
     let Widget::Swatch(swatch) = control_of(&rows[6]) else {
         panic!("expected Swatch");
@@ -225,6 +234,48 @@ fn search_tree_builds_live_controls_for_every_field_kind() {
             value: Setting::Str("next".into()),
         }
     );
+}
+
+fn check_file_control(rows: &[Widget<'_, ChromeMessage>]) {
+    let Widget::TextField(input) = control_of(&rows[8]) else {
+        panic!("expected custom theme input");
+    };
+    assert!(
+        input.on_submit.is_none(),
+        "Enter must not reset a bundled theme"
+    );
+    let target = EditTarget::App {
+        field: "custom-theme".into(),
+    };
+    let text = "dark-ocean".to_owned();
+    assert_eq!(
+        input.on_change.as_ref().unwrap().message(text.clone()),
+        ChromeMessage::DraftFile {
+            target: target.clone(),
+            text: text.clone()
+        }
+    );
+    let results = SearchResults {
+        hits: all_kind_hits(),
+        nearest: None,
+    };
+    let draft = (target.clone(), text.clone());
+    let tree = search_tree(&results, 400.0, Some(&draft));
+    let Widget::Stack(controls) = control_of(&unwrap_column(&tree)[8]) else {
+        panic!("expected file input and Done");
+    };
+    let Widget::TextField(input) = &controls.children[0] else {
+        panic!("expected draft");
+    };
+    let Widget::Button(done) = &controls.children[1] else {
+        panic!("expected Done");
+    };
+    let submit = Some(ChromeMessage::EditSearch {
+        target,
+        value: Setting::Str(text),
+    });
+    assert_eq!(input.on_submit, submit);
+    assert_eq!(done.on_press, submit);
 }
 
 #[test]

@@ -7,6 +7,8 @@
 //! source the chart owns, or the sample source's if it owns none. Opening an entry gives the
 //! chart such a source, or loads the entry in the one it has, and points its candles at it.
 
+use std::collections::BTreeMap;
+
 use achart_chart::ChartView;
 use achart_core::{
     AxisId, ChartId, ColumnType, Graph, NodeId, OutputPort, Owner, PaneId, Placement, Schema,
@@ -16,7 +18,7 @@ use achart_desktop::{
     EntryError, Host, NewChart, OpenEntry, Preferences, SavedDefaults, WindowKey, Windows,
 };
 use achart_host::SettingsCodec as _;
-use achart_host::catalog::Entry;
+use achart_host::catalog::{Entry, EntryKind};
 use achart_host::settings_schema::SettingsSchema;
 use achart_view::Chart;
 
@@ -307,6 +309,12 @@ pub(crate) struct Picked {
 /// Why an entry didn't open. The graph is as it was.
 #[derive(Debug)]
 pub(crate) enum NotOpened {
+    /// A linked source couldn't load the exact symbol.
+    Unavailable,
+    /// Another edit invalidated the pending selection.
+    Stale,
+    /// The linked catalogs took too long to answer.
+    TimedOut,
     /// The window or its chart closed while the picker was open.
     NoChart,
     /// The graph refused the chart's candles or its symbol.
@@ -319,6 +327,9 @@ impl NotOpened {
     /// A few words for the picker to show.
     pub(crate) fn label(&self) -> &'static str {
         match self {
+            Self::Unavailable => "Symbol unavailable",
+            Self::Stale => "Selection cancelled",
+            Self::TimedOut => "Search timed out",
             Self::NoChart => "Chart closed",
             Self::Graph(_) => "Couldn't open",
             Self::Entry(error) => match error {
@@ -336,6 +347,9 @@ impl NotOpened {
 impl std::fmt::Display for NotOpened {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Unavailable => f.write_str("a linked source couldn't supply the symbol"),
+            Self::Stale => f.write_str("the workspace changed during the symbol search"),
+            Self::TimedOut => f.write_str("the linked symbol search timed out"),
             Self::NoChart => f.write_str("the chart closed"),
             Self::Graph(error) => f.write_str(error),
             Self::Entry(error) => write!(f, "{error}"),
@@ -359,55 +373,99 @@ pub(crate) fn your_defaults(host: &Host, plugin: &str) -> SavedDefaults {
         )
 }
 
-/// Opens `picked` on its chart as one undo step: the edits of [`Host::open_entry`], which
-/// loads the entry in the chart's source or adds one, then the chart's candles on that source
-/// ([`show_bars`]), then a symbol entry's symbol on the charts linked to it, which goes out on
-/// `symbol.1`.
-///
-/// The charts linked to it take the symbol only. Loading it in their own sources, which the
-/// undo step would hold too, is achart-app #27.
-///
-/// # Errors
-///
-/// Why it didn't open. The graph is then as it was.
+/// The source to ask for each other chart in the group. A split can still draw its
+/// parent's source. Give it its own node of that plugin when it follows the symbol.
+/// A chart with no bars yet can open the picked entry itself.
+pub(crate) fn followers(
+    graph: &Graph,
+    windows: &Windows,
+    picked: &Picked,
+) -> Result<Vec<(WindowKey, ChartId, String)>, NotOpened> {
+    let mut targets = Vec::new();
+    if !matches!(picked.entry.kind, EntryKind::Symbol(_)) {
+        return Ok(targets);
+    }
+    let chart = windows
+        .window(picked.window)
+        .and_then(|window| window.layout()?.chart(picked.chart))
+        .ok_or(NotOpened::NoChart)?;
+    let Some(group) = chart.link else {
+        return Ok(targets);
+    };
+    for key in windows.keys() {
+        let Some(layout) = windows.window(key).and_then(|window| window.layout()) else {
+            continue;
+        };
+        for id in layout.charts_in(group) {
+            if id == picked.chart {
+                continue;
+            }
+            let plugin = follower_plugin(graph, id, &picked.plugin)?;
+            targets.push((key, id, plugin));
+        }
+    }
+    Ok(targets)
+}
+
+/// The shared sample is a placeholder with no catalog. Only a borrowed sample
+/// can give way to the picked plugin; an owned source must answer for itself.
+fn follower_plugin(graph: &Graph, chart: ChartId, picked: &str) -> Result<String, NotOpened> {
+    let owned = source_of(graph, chart);
+    let source = owned.or_else(|| Some(candles_of(graph, chart)?.1.inputs.first()?.node));
+    let Some(node) = source else {
+        return Ok(picked.to_owned());
+    };
+    let kind = &graph.description(node).ok_or(NotOpened::Unavailable)?.kind;
+    if owned.is_none() && kind == SAMPLE_SOURCE {
+        return Ok(picked.to_owned());
+    }
+    Ok(kind.clone())
+}
+
+/// Opens the selection and its exact matches in one undo step. Only the last edit
+/// publishes, once every chart has its source and candles.
 pub(crate) fn open(
     host: &mut Host,
     windows: &mut Windows,
     bars: &Bars,
     picked: &Picked,
+    matches: &BTreeMap<String, Entry>,
 ) -> Result<(), NotOpened> {
-    let layout = windows
-        .window(picked.window)
-        .and_then(|window| window.layout()?.chart(picked.chart))
-        .cloned()
-        .filter(|_| host.graph().chart(picked.chart).is_some())
-        .ok_or(NotOpened::NoChart)?;
-    let yours = your_defaults(host, &picked.plugin);
-    let chart = picked.chart;
-    host.graph_mut().begin_group();
+    let mut linked = Vec::new();
+    for (window, chart, plugin) in followers(host.graph(), windows, picked)? {
+        let entry = if plugin == picked.plugin {
+            &picked.entry
+        } else {
+            matches
+                .get(&plugin)
+                .filter(|entry| entry.kind == picked.entry.kind)
+                .ok_or(NotOpened::Unavailable)?
+        };
+        let state = host.graph().chart(chart).ok_or(NotOpened::NoChart)?;
+        let timeframe = entry
+            .timeframes
+            .iter()
+            .position(|frame| frame.chart_timeframe() == state.timeframe);
+        linked.push(Picked {
+            plugin,
+            chart,
+            window,
+            timeframe,
+            entry: entry.clone(),
+        });
+    }
+    let label = match picked.entry.kind {
+        EntryKind::Symbol(_) => "Symbol changed",
+        EntryKind::File | EntryKind::Metric => "Source changed",
+    };
+    host.graph_mut().begin_group_with_label(label);
     let opened = (|| {
-        let opened = host
-            .open_entry(&OpenEntry {
-                plugin: &picked.plugin,
-                entry: &picked.entry,
-                timeframe: picked.timeframe,
-                chart,
-                source: source_of(host.graph(), chart),
-                linked: &[],
-                your_defaults: yours.as_your_defaults(),
-                pane: None,
-            })
-            .map_err(NotOpened::Entry)?;
-        show_bars(host.graph_mut(), bars, chart, &layout, opened.node).map_err(NotOpened::Graph)?;
-        name_charts(host, &[chart]).map_err(NotOpened::Graph)?;
-        let symbol = host
-            .graph()
-            .chart(chart)
-            .map(|state| state.symbol.clone())
-            .unwrap_or_default();
-        if !symbol.is_empty() {
+        for selection in std::iter::once(picked).chain(&linked) {
+            load(host, windows, bars, selection)?;
+        }
+        if let EntryKind::Symbol(symbol) = &picked.entry.kind {
             windows
-                .set_symbol(host, picked.window, chart, &symbol)
+                .set_symbol(host, picked.window, picked.chart, symbol)
                 .map_err(|error| NotOpened::Graph(error.to_string()))?;
         }
         Ok(())
@@ -424,6 +482,32 @@ pub(crate) fn open(
         return Err(error);
     }
     host.graph_mut().end_group();
+    Ok(())
+}
+
+/// Loads one chart without publishing a change to the group.
+fn load(host: &mut Host, windows: &Windows, bars: &Bars, picked: &Picked) -> Result<(), NotOpened> {
+    let chart = picked.chart;
+    let layout = windows
+        .window(picked.window)
+        .and_then(|window| window.layout()?.chart(chart))
+        .filter(|_| host.graph().chart(chart).is_some())
+        .ok_or(NotOpened::NoChart)?;
+    let yours = your_defaults(host, &picked.plugin);
+    let opened = host
+        .open_entry(&OpenEntry {
+            plugin: &picked.plugin,
+            entry: &picked.entry,
+            timeframe: picked.timeframe,
+            chart,
+            source: source_of(host.graph(), chart),
+            linked: &[],
+            your_defaults: yours.as_your_defaults(),
+            pane: None,
+        })
+        .map_err(NotOpened::Entry)?;
+    show_bars(host.graph_mut(), bars, chart, layout, opened.node).map_err(NotOpened::Graph)?;
+    name_charts(host, &[chart]).map_err(NotOpened::Graph)?;
     Ok(())
 }
 
