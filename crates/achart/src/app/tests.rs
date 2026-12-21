@@ -666,15 +666,16 @@ fn link_five_minute_chart(
     // The second catalog lists the same entries under a different plugin id.
     host.load_plugin(&second_catalog_wasm(), &[]).unwrap();
     let other = open_other(app, host);
-    let mut picked = app
-        .picker
-        .as_ref()
-        .unwrap()
-        .picked(CATALOG_ID, "SYM000", Some(1))
-        .unwrap();
-    picked.window = other;
-    picked.chart = app.windows.window(other).unwrap().focus().unwrap();
-    SECOND_CATALOG_ID.clone_into(&mut picked.plugin);
+    let view = app.picker.as_ref().unwrap().view();
+    let row = view.rows.first().expect("the picker has its first page");
+    assert_eq!(row.entry.id, "SYM000");
+    let picked = charts::Picked {
+        window: other,
+        chart: app.windows.window(other).unwrap().focus().unwrap(),
+        plugin: SECOND_CATALOG_ID.into(),
+        entry: row.entry.clone(),
+        timeframe: Some(1),
+    };
     charts::open(
         host,
         &mut app.windows,
