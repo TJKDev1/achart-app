@@ -578,6 +578,7 @@ fn the_picker_opens_an_entry_on_the_chart_and_closes() {
     assert!(app.input(&mut host, window, &enter, size).unwrap());
     assert!(app.picker.is_none(), "it closes");
     assert_eq!(host.open_catalogs().count(), 0, "with its catalogs");
+    assert!(draws_text(&mut app, &mut host, window, "Symbol changed"));
     assert!(!draws_text(&mut app, &mut host, window, "SYM000/USD"));
     let layout = app.windows.window(window).unwrap().layout().unwrap();
     let (chart, _) = layout.charts()[0];
@@ -594,10 +595,85 @@ fn the_picker_opens_an_entry_on_the_chart_and_closes() {
     // The picker opens again at the source the chart shows.
     app.input(&mut host, window, &Input::Key(primary_o()), size)
         .unwrap();
+    app.before_step(&mut host, minutes(2)).unwrap();
+    let other = link_five_minute_chart(&mut app, &mut host, window);
+    assert!(app.picker_input(&mut host, &enter, size));
+    let first = app.linked.as_ref().unwrap().picked.clone();
+    assert!(!app.loading_in(window), "the picker has its own status");
+    let mut release = primary_o();
+    release.state = KeyState::Released;
+    app.picker_input(&mut host, &Input::Key(release), size);
+    assert!(app.linked.is_some(), "a key release keeps the lookup");
+    assert!(app.picker_input(&mut host, &down, size));
+    assert!(app.linked.is_none(), "browsing cancels the lookup");
+    assert!(app.picker.as_ref().unwrap().view().status.is_none());
+    assert_eq!(host.graph().chart(chart).unwrap().symbol, "SYM001");
+
+    assert!(app.picker_input(&mut host, &down, size));
+    assert!(app.picker_input(&mut host, &enter, size));
+    app.before_step(&mut host, minutes(3)).unwrap();
+    assert!(app.picker.is_none());
+    assert_eq!(host.graph().chart(chart).unwrap().symbol, "SYM002");
+    let state = host.graph().chart(other).unwrap();
+    assert_eq!(
+        (state.symbol.as_str(), state.timeframe.as_str()),
+        ("SYM002", "5m")
+    );
+    let source = charts::source_of(host.graph(), other).unwrap();
+    assert_eq!(
+        host.graph().description(source).unwrap().kind,
+        crate::test_support::SECOND_CATALOG_ID
+    );
+
+    app.input(&mut host, window, &Input::Key(primary_o()), size)
+        .unwrap();
     let escape = key(Key::Named(NamedKey::Escape));
     assert!(app.input(&mut host, window, &escape, size).unwrap());
     assert!(app.picker.is_none());
     assert_eq!(host.open_catalogs().count(), 0);
+
+    // The palette submits the same selection without a picker to show progress.
+    assert!(app.open_picked(&mut host, &first));
+    assert!(app.loading_in(window));
+    app.before_step(&mut host, minutes(4)).unwrap();
+    assert!(!app.loading_in(window));
+    assert_eq!(host.graph().chart(other).unwrap().symbol, "SYM000");
+}
+
+/// Give the follower its own catalog and a different timeframe before linking it.
+fn link_five_minute_chart(
+    app: &mut AChart,
+    host: &mut Host,
+    window: WindowKey,
+) -> achart_core::ChartId {
+    use crate::test_support::{SECOND_CATALOG_ID, second_catalog_wasm};
+
+    host.load_plugin(&second_catalog_wasm(), &[]).unwrap();
+    let other = open_other(app, host);
+    let mut picked = app
+        .picker
+        .as_ref()
+        .unwrap()
+        .picked(CATALOG_ID, "SYM000", Some(1))
+        .unwrap();
+    picked.window = other;
+    picked.chart = app.windows.window(other).unwrap().focus().unwrap();
+    SECOND_CATALOG_ID.clone_into(&mut picked.plugin);
+    charts::open(
+        host,
+        &mut app.windows,
+        &app.bars,
+        &picked,
+        &std::collections::BTreeMap::new(),
+    )
+    .unwrap();
+    for key in [window, other] {
+        let chart = app.windows.window(key).unwrap().focus().unwrap();
+        app.windows
+            .set_link_group(host, key, chart, Some(achart_view::LinkGroup(1)))
+            .unwrap();
+    }
+    picked.chart
 }
 
 #[test]

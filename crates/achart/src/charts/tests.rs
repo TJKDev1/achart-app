@@ -247,6 +247,16 @@ fn a_chart_with_no_symbol_takes_its_sources() {
     let graph = setup.host.graph_mut();
     show_bars(graph, &setup.bars, split, &layout, node).unwrap();
     show_bars(graph, &setup.bars, sampled, &layout, setup.sample).unwrap();
+    let picked = crate::test_support::SECOND_CATALOG_ID;
+    assert_eq!(
+        super::follower_plugin(graph, split, picked).unwrap(),
+        CATALOG_ID
+    );
+    assert_eq!(
+        super::follower_plugin(graph, sampled, picked).unwrap(),
+        picked
+    );
+    assert_eq!(super::follower_plugin(graph, bare, picked).unwrap(), picked);
     let symbol = |setup: &Setup, chart| setup.host.graph().chart(chart).unwrap().symbol.clone();
 
     assert_eq!(
@@ -527,6 +537,15 @@ fn a_symbol_entry_sets_the_linked_charts_symbol_in_the_same_step() {
     let mut setup = setup("charts-linked");
     let (key, chart) = open_linked(&mut setup);
     let (_, other) = open_linked(&mut setup);
+    let (_, sampled) = open_linked(&mut setup);
+    show_bars(
+        setup.host.graph_mut(),
+        &setup.bars,
+        sampled,
+        &workspace::new_chart(),
+        setup.sample,
+    )
+    .unwrap();
     let picked = Picked {
         window: key,
         chart,
@@ -536,6 +555,13 @@ fn a_symbol_entry_sets_the_linked_charts_symbol_in_the_same_step() {
     let symbol = |setup: &Setup, chart| setup.host.graph().chart(chart).unwrap().symbol.clone();
     assert_eq!(symbol(&setup, chart), "SYM042");
     assert_eq!(symbol(&setup, other), "SYM042", "the linked chart follows");
+    for follower in [other, sampled] {
+        let source = source_of(setup.host.graph(), follower).unwrap();
+        assert_eq!(setup.settings(source).str("symbol").unwrap(), "SYM042");
+        let (_, candles) = candles_of(setup.host.graph(), follower).unwrap();
+        assert_eq!(candles.inputs, [source.output(0)]);
+    }
+    assert_eq!(setup.host.graph().undo_label(), Some("Symbol changed"));
     assert_eq!(
         symbol(&setup, setup.chart),
         "SAMPLE",
@@ -546,8 +572,49 @@ fn a_symbol_entry_sets_the_linked_charts_symbol_in_the_same_step() {
         "candles placed"
     );
 
+    // A different catalog must supply an exact match for the existing followers.
+    // A prefix lists several symbols but none of them is the prefix itself.
+    let revision = setup.host.graph().revision();
+    let mut next = Picked {
+        plugin: crate::test_support::SECOND_CATALOG_ID.into(),
+        ..picked
+    };
+    for query in ["SYM", "silent"] {
+        next.entry = entry(query);
+        let mut lookup = crate::picker::linked::Lookup::new(&setup.host, &setup.windows, &next)
+            .unwrap()
+            .unwrap();
+        assert!(!lookup.ready(&mut setup.host, Timestamp(0)).unwrap());
+        if query == "silent" {
+            assert!(
+                !lookup
+                    .ready(&mut setup.host, Timestamp(crate::picker::TIMEOUT - 1))
+                    .unwrap()
+            );
+            assert!(matches!(
+                lookup.ready(&mut setup.host, Timestamp(crate::picker::TIMEOUT)),
+                Err(NotOpened::TimedOut)
+            ));
+        } else {
+            // 120 partial matches, 50 to a page. Only the last page rules it out.
+            assert!(!lookup.ready(&mut setup.host, Timestamp(1)).unwrap());
+            assert!(matches!(
+                lookup.ready(&mut setup.host, Timestamp(2)),
+                Err(NotOpened::Unavailable)
+            ));
+        }
+        assert_eq!(setup.host.graph().revision(), revision);
+    }
+    next.entry = entry("SYM043");
+    let mut stale = crate::picker::linked::Lookup::new(&setup.host, &setup.windows, &next)
+        .unwrap()
+        .unwrap();
     undo(&mut setup.host, &mut setup.windows);
-    assert_eq!(symbol(&setup, chart), "", "one undo takes back both");
+    assert!(matches!(
+        stale.ready(&mut setup.host, Timestamp(0)),
+        Err(NotOpened::Stale)
+    ));
+    assert_eq!(symbol(&setup, chart), "", "one undo takes back the group");
     assert_eq!(symbol(&setup, other), "");
     assert!(candles_of(setup.host.graph(), chart).is_none());
 }
