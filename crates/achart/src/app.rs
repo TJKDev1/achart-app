@@ -33,7 +33,7 @@ use crate::settings_ui::undo::PrefUndo;
 use crate::settings_ui::{SettingsEnv, SettingsUi, SubjectOpen};
 use crate::shell;
 use crate::toast::{Pointed, Toasts, Walk, toast_height};
-use crate::trust::Trust;
+use crate::trust::{Removal, RemovalOutcome, Trust};
 use crate::workspace;
 
 pub(crate) use palette::AppPalette;
@@ -803,17 +803,41 @@ impl AChart {
             }
             self.restarted(host, window, &plugin, &regranted);
         }
-        if let Some(plugin) = self.trust.take_removed() {
-            if let Err(error) = preferences::of_mut(host)
-                .and_then(|preferences| picker::unpin(preferences, &plugin))
-            {
-                report(&format!("couldn't unpin {plugin}: {error}"));
-            }
+        if let Some(removal) = self.trust.take_removed() {
+            self.plugin_removed(host, window, removal);
+        }
+        redraw
+    }
+
+    fn plugin_removed(&mut self, host: &mut Host, window: WindowKey, removal: Removal) {
+        let Removal { id, outcome } = removal;
+        if let Err(error) =
+            preferences::of_mut(host).and_then(|preferences| picker::unpin(preferences, &id))
+        {
+            report(&format!("couldn't unpin {id}: {error}"));
+        }
+        if let RemovalOutcome::StillRunning { name, reason } = outcome {
             if let Some(picker) = &mut self.picker {
                 picker.reload_pins(preferences::of(host));
             }
+            let message = if matches!(reason, achart_desktop::UnloadError::Needed(_)) {
+                "needed until quit"
+            } else {
+                "active until quit"
+            };
+            self.notices
+                .show_passing(window, &format!("{name} {message}"));
+            return;
         }
-        redraw
+        self.rebuild_keymap(host);
+        // A picker behind the manager may still list entries from the closed catalog.
+        self.close_picker(host);
+        if let RemovalOutcome::LeftChart(name) = outcome {
+            self.toasts
+                .edited(window, format!("{name} removed"), host.graph().revision());
+            self.notices
+                .show_passing(window, &format!("{name} removed from chart"));
+        }
     }
 
     /// Ends the install whose load `loaded` reports, if an install began it, and says whether

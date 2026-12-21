@@ -43,6 +43,7 @@ fn install(app: &mut AChart, host: &mut Host, folder: &Path, window: WindowKey, 
     };
     prompt.approve();
     move_pointer(app, host, window);
+    assert!(app.trust.installs_in(window), "the install started");
 }
 
 /// Moves the pointer in `window`, which carries out what the user decided in a prompt there.
