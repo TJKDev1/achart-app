@@ -8,7 +8,9 @@ use std::collections::BTreeSet;
 
 use achart_core::{ChartId, Owner, Setting, Settings};
 use achart_desktop::{Host, LayerTarget, Preferences, PresetId, Subject, TargetScope, Variant};
-use achart_host::settings_schema::{Field, FieldKind, SettingsSchema, ToSchema, same_setting};
+use achart_host::settings_schema::{
+    Field, FieldKind, Preset, SettingsSchema, ToSchema, same_setting,
+};
 use achart_host::{LayerValues, Resolved};
 
 use super::EditTarget;
@@ -151,7 +153,7 @@ pub(crate) fn scope_label(target: &LayerTarget, has_chart: bool) -> String {
             let name = match id.as_ref() {
                 PresetId::BuiltIn(name) | PresetId::User(name) => name,
             };
-            return preset_label(name, None);
+            return preset_label(name, &[]);
         }
         TargetScope::Window(_) => "This window",
         TargetScope::Chart(_) => "This chart",
@@ -181,8 +183,11 @@ fn defaults_label(variant: &Variant) -> String {
 }
 
 /// Use the schema's display label when present, otherwise the saved preset name.
-pub(super) fn preset_label(name: &str, display: Option<&str>) -> String {
-    let name = display
+pub(super) fn preset_label(name: &str, presets: &[Preset]) -> String {
+    let name = presets
+        .iter()
+        .find(|preset| preset.name == name)
+        .map(|preset| preset.label.as_str())
         .filter(|label| !label.trim().is_empty())
         .unwrap_or(name);
     if name.trim().is_empty() {
@@ -199,9 +204,8 @@ pub(crate) fn named_stack_labels(host: &Host, stack: &[LayerTarget]) -> Vec<Stri
         if let TargetScope::Preset(_, id) = &target.scope
             && let PresetId::BuiltIn(name) = id.as_ref()
             && let Some(schema) = plugin_schema(host, &target.plugin)
-            && let Some(preset) = schema.presets.iter().find(|preset| preset.name == *name)
         {
-            *label = preset_label(name, Some(&preset.label));
+            *label = preset_label(name, &schema.presets);
         }
     }
     labels

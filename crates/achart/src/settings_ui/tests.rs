@@ -15,7 +15,7 @@ use achart_draw::input::{
 };
 use achart_draw::theme::{ColorToken, FontToken, LengthToken, Mode, Theme, WeightToken};
 use achart_draw::{Command, Dash, Length, Paint, Point, Rect, Stroke};
-use achart_host::settings_schema::{Choice, Field, FieldKind, Importance, ToSchema};
+use achart_host::settings_schema::{Choice, Field, FieldKind, Importance, Preset, ToSchema};
 
 use super::catalog::{
     changed_entries, chart_reset_plan, chart_subjects, default_target, display_name,
@@ -241,12 +241,18 @@ fn display_name_humanizes_ids_and_prefers_manifest_display_name() {
     assert_eq!(humanize_id("ind.moving_avg-fast"), "Moving avg fast");
     assert_eq!(display_name(&fx.host, SAMPLE_SOURCE), "Sample");
     assert_eq!(display_name(&fx.host, "chart.candles"), "Candles");
-    assert_eq!(
-        preset_label("fast", Some("Fast feed")),
-        r#"Preset "Fast feed""#
-    );
-    assert_eq!(preset_label("fast", Some(" ")), r#"Preset "fast""#);
-    assert_eq!(preset_label("", None), "Preset");
+    let presets =
+        [("slow", "Slow feed"), ("fast", "Fast feed"), ("plain", " ")].map(|(name, label)| {
+            Preset {
+                name: name.into(),
+                label: label.into(),
+                values: achart_core::Settings::default(),
+            }
+        });
+    assert_eq!(preset_label("fast", &presets), r#"Preset "Fast feed""#);
+    assert_eq!(preset_label("plain", &presets), r#"Preset "plain""#);
+    assert_eq!(preset_label("other", &presets), r#"Preset "other""#);
+    assert_eq!(preset_label("", &[]), "Preset");
     let target = LayerTarget {
         plugin: SAMPLE_SOURCE.into(),
         scope: TargetScope::Preset(
