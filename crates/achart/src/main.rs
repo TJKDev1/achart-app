@@ -103,7 +103,7 @@ const SYSTEM_MODE_AT_START: Mode = Mode::Dark;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut reports = Vec::new();
-    let launch = match prepare(&mut reports) {
+    let mut launch = match prepare(&mut reports) {
         Ok(launch) => launch,
         Err(error) => {
             if let Err(display) = dialogs::show_failure(&reports, &error.to_string()) {
@@ -112,6 +112,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             return Err(error);
         }
     };
+    launch.app.start_shell(&mut launch.host);
     let options = window_options(launch.app.theme.clone());
     let ran = run_windows(launch.host, launch.app, options);
     clean_up(launch.unsaved, &launch.opening, &launch.data);
@@ -156,7 +157,7 @@ fn prepare(reports: &mut Vec<String>) -> Result<Launch, Box<dyn Error>> {
     let saver = saver_for(started, as_saved, &opening, &mut host, &windows);
     add_recent(&mut recent, saver.as_ref());
     let trust = open_trust(&mut host, &data, installs, table, install.as_deref());
-    let mut app = AChart {
+    let app = AChart {
         bars,
         dialogs,
         notices,
@@ -182,7 +183,6 @@ fn prepare(reports: &mut Vec<String>) -> Result<Launch, Box<dyn Error>> {
         in_use,
         data: data.clone(),
     };
-    app.start_shell(&mut host);
     Ok(Launch {
         host,
         app,
