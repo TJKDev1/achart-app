@@ -15,7 +15,6 @@ use achart_desktop::{
     ChartWindow, Host, LayerTarget, PaletteAction, PaletteSources, Scope, SettingTarget, Subject,
     TargetScope, Variant, WindowKey,
 };
-use achart_host::settings_schema::ToSchema;
 use achart_host::{SettingsForm, View};
 use achart_palette::{CatalogEntry, Workspace, catalog_queries};
 
@@ -31,8 +30,7 @@ use crate::{in_use, preferences, report, workspaces};
 /// with its value now. A node whose form doesn't build, such as one of a newer version, adds
 /// nothing.
 pub(super) fn add_settings(sources: &mut PaletteSources, host: &Host, chart: Option<ChartId>) {
-    let schema = crate::SETTINGS.to_schema();
-    let values = preferences::of(host).app(&schema);
+    let (schema, values) = crate::settings_ui::appearance::app_fields(preferences::of(host));
     sources.add_settings(
         &SettingsForm::new(&schema, &values, None),
         &SettingTarget::App,

@@ -822,6 +822,18 @@ Every page shows human-readable plugin names and jargon-free scope labels. App s
 Settings, Search or Changed. Changed enumerates every set layer across a chart's stack, including
 overridden values, so no non-default setting is hidden.
 
+The App page and Search share controls. `settings_ui::appearance` turns the engine's text
+preferences into a dropdown for the seven bundled themes and switches for Clear signal, Red up
+and Projector. Mode offers System, Light and Dark. The command palette uses the same fields.
+Changed lists each stored preference once. A saved theme outside the bundle shows as Custom.
+Custom theme accepts a file name. Clearing a custom name restores AChart. Overlay order lists
+all names, including custom files and the legacy `color-blind` overlay, lowest first.
+Enter or Done commits a changed field as one edit. Another settings action discards the draft,
+so a partial name never changes the chart. Switching an overlay on appends it to
+the stack, and switching it off or resetting it removes just that name. Undo restores the whole
+list in order, including user overlays. The first appearance edit splits a legacy theme name
+into its theme, mode and overlays in one write.
+
 Search ranks fields across pages with the palette's `match_candidate` (engine ADR 0077). It passes
 the label, aliases and keywords, leaving the field's storage key out. An alias that matches
 another field's label ranks as a keyword, below even a fuzzy label or alias match. Page, group

@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use achart_core::{ChartId, Setting, Settings};
 use achart_desktop::{Host, Preferences, Subject};
-use achart_host::settings_schema::{Field, SettingsSchema, ToSchema};
+use achart_host::settings_schema::{Field, SettingsSchema};
 use achart_palette::{AliasContext, MatchCandidate, MatchScore, match_candidate};
 
 use super::EditTarget;
@@ -56,9 +56,8 @@ pub(crate) fn search_fields(
     if needle.is_empty() {
         return SearchResults::default();
     }
-    let app_schema = crate::SETTINGS.to_schema();
+    let (app_schema, app_values) = super::appearance::app_fields(preferences);
     let mut collector = SearchCollector::new(&needle, &app_schema, host);
-    let app_values = preferences.app(&app_schema);
     collector.scan(
         &ScanPage {
             schema: &app_schema,

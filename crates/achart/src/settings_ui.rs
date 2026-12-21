@@ -7,6 +7,7 @@
 //! value?" provenance and an inline colour picker. Every change applies immediately via [`Action`],
 //! which [`AChart`](crate::app::AChart) runs and pairs with an Undo toast.
 
+pub(crate) mod appearance;
 pub(crate) mod catalog;
 mod layout;
 pub(crate) mod search;
@@ -121,6 +122,7 @@ enum Focus {
 /// Single source of truth for what the right pane currently shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Pane {
+    App,
     Form,
     Colour(EditTarget),
     Search,
@@ -148,6 +150,8 @@ pub(crate) struct SettingsUi {
     page: Page,
     /// Live search query typed in the sidebar.
     query: String,
+    /// A file name or overlay list being typed, before Enter or Done.
+    file_draft: Option<(EditTarget, String)>,
     /// Whether a chart subject shows "Why this value?" instead of its form.
     why: bool,
     /// Setting target whose inline colour picker is open, if any.
@@ -189,11 +193,16 @@ impl SettingsUi {
         Self {
             window,
             chart,
+            focus: if page == Page::App {
+                Focus::Pane
+            } else {
+                Focus::Form
+            },
             page,
             query: String::new(),
+            file_draft: None,
             why: false,
             colour_pick: None,
-            focus: Focus::Form,
             screen: SettingsScreen::new(),
             sidebar_ui: Ui::new(),
             header_ui: Ui::new(),
@@ -246,7 +255,8 @@ impl SettingsUi {
         match &self.page {
             Page::Changed => Pane::Changed,
             Page::Subject { subject, .. } if self.why => Pane::Why(*subject),
-            Page::App | Page::Plugin(_) | Page::Subject { .. } => Pane::Form,
+            Page::App => Pane::App,
+            Page::Plugin(_) | Page::Subject { .. } => Pane::Form,
         }
     }
 
@@ -537,18 +547,6 @@ impl SettingsUi {
         run: impl FnOnce(&mut SettingsScreen, &FormContext<'_>) -> R,
     ) -> Option<R> {
         match &self.page {
-            Page::App => {
-                let schema = crate::SETTINGS.to_schema();
-                let changed = non_default_settings(&schema, &preferences.app(&schema));
-                let form = SettingsForm::new(&schema, &changed, None);
-                let context = FormContext {
-                    form: &form,
-                    title: "App",
-                    targets: &[],
-                    target: 0,
-                };
-                Some(run(&mut self.screen, &context))
-            }
             Page::Plugin(id) => {
                 let schema = plugin_schema(host, id)?;
                 let changed = non_default_settings(schema, &preferences.plugin(id, schema));
@@ -581,7 +579,7 @@ impl SettingsUi {
                 };
                 Some(run(&mut self.screen, &context))
             }
-            Page::Changed => None,
+            Page::Changed | Page::App => None,
         }
     }
 
@@ -654,7 +652,9 @@ impl SettingsUi {
     ) {
         for message in messages {
             outcome.redraw = true;
+            self.file_draft = None;
             match message {
+                ChromeMessage::DraftFile { target, text } => self.file_draft = Some((target, text)),
                 ChromeMessage::Search(query) => {
                     self.query = query;
                     self.colour_pick = None;
@@ -766,7 +766,7 @@ impl SettingsUi {
                     HeaderMode::Changed { resettable_chart }
                 }
                 Pane::Why(_) => HeaderMode::Subject { why: true },
-                Pane::Form | Pane::Colour(_) => match &self.page {
+                Pane::App | Pane::Form | Pane::Colour(_) => match &self.page {
                     Page::Subject { .. } => HeaderMode::Subject { why: false },
                     Page::App | Page::Plugin(_) | Page::Changed => HeaderMode::Plain,
                 },
@@ -783,13 +783,14 @@ impl SettingsUi {
         height: f32,
     ) -> Widget<'static, ChromeMessage> {
         match pane {
+            Pane::App => views::app_tree(preferences, height, self.file_draft.as_ref()),
             Pane::Colour(target) => {
                 let (label, default_colour) = colour_field_info(host, target);
                 colour_picker_tree(&label, &default_colour, height)
             }
             Pane::Search => {
                 let results = search_fields(host, preferences, self.chart, &self.query);
-                search_tree(&results, height)
+                search_tree(&results, height, self.file_draft.as_ref())
             }
             Pane::Changed | Pane::Form => {
                 let groups = changed_entries(host, preferences, self.chart);

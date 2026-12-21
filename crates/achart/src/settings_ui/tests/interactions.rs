@@ -197,8 +197,8 @@ fn sidebar_search_pane_and_form_route_ime_and_keys() {
         ui.text_area().is_some(),
         "search field reports IME text_area"
     );
-    assert!(ui.text(env, &TextEvent::Commit("them".into())).redraw);
-    assert!(ui.text(env, &TextEvent::Commit("ex".into())).redraw);
+    assert!(ui.text(env, &TextEvent::Commit("shel".into())).redraw);
+    assert!(ui.text(env, &TextEvent::Commit("lx".into())).redraw);
     let backspace = key_press(
         Key::Named(NamedKey::Backspace),
         Key::Named(NamedKey::Backspace),
@@ -208,7 +208,7 @@ fn sidebar_search_pane_and_form_route_ime_and_keys() {
     assert!(
         drawn_text(&ui.draw(env, SIZE))
             .iter()
-            .any(|t| t.contains("Theme")),
+            .any(|t| t.contains("Shell")),
         "incremental text and Backspace stayed routed to sidebar search"
     );
 
@@ -216,12 +216,8 @@ fn sidebar_search_pane_and_form_route_ime_and_keys() {
     let view_pt = Point::new(layout.body.x + 60.0, layout.body.y + 40.0);
     drop(ui.input(env, &click(view_pt), SIZE));
     drop(ui.input(env, &release(view_pt), SIZE));
-    let tab = key_press(
-        Key::Named(NamedKey::Tab),
-        Key::Named(NamedKey::Tab),
-        Modifiers::default(),
-    );
-    drop(ui.input(env, &tab, SIZE));
+    let tab = |mods| key_press(Key::Named(NamedKey::Tab), Key::Named(NamedKey::Tab), mods);
+    drop(ui.input(env, &tab(Modifiers::default()), SIZE));
     drop(ui.draw(env, SIZE));
     assert!(
         ui.text_area().is_some(),
@@ -230,13 +226,16 @@ fn sidebar_search_pane_and_form_route_ime_and_keys() {
     let edited = ui.text(env, &TextEvent::Commit("x".into()));
     assert!(edited.redraw && !edited.actions.is_empty());
 
-    // Clicking body returns focus to the engine form and reports IME text_area.
+    // Shift+Tab from the App page background reaches Shell, the last control.
     send(&mut ui, &fx.host, vec![ChromeMessage::ClearSearch]);
     drop(ui.draw(env, SIZE));
-    let body_pt = Point::new(layout.body.x + 120.0, layout.body.y + 80.0);
+    let body_pt = Point::new(
+        layout.body.x + 120.0,
+        layout.body.y + layout.body.height - 20.0,
+    );
     drop(ui.input(env, &click(body_pt), SIZE));
     drop(ui.input(env, &release(body_pt), SIZE));
-    drop(ui.input(env, &tab, SIZE));
+    drop(ui.input(env, &tab(Modifiers::SHIFT), SIZE));
     drop(ui.draw(env, SIZE));
     assert!(ui.text_area().is_some(), "form field reports IME text_area");
     assert!(ui.text(env, &TextEvent::Commit("a".into())).redraw);
@@ -538,21 +537,29 @@ fn settings_input_redraws_on_toast_expiry_alone() {
     );
 }
 
+fn edit_app(fx: &mut Fixture, field: &str, change: Change) {
+    fx.app.apply_settings_actions(
+        &mut fx.host,
+        fx.window,
+        vec![Action::Edit {
+            target: EditTarget::App {
+                field: field.into(),
+            },
+            change,
+        }],
+    );
+}
+
 #[test]
 fn live_app_theme_edits_show_toasts_and_support_undo_redo() {
     let mut fx = Fixture::new("settings-live-app");
     fx.app.open_settings_full(&mut fx.host, fx.window);
 
     assert_eq!(fx.app.theme.mode(), Mode::Dark);
-    fx.app.apply_settings_actions(
-        &mut fx.host,
-        fx.window,
-        vec![Action::Edit {
-            target: EditTarget::App {
-                field: MODE_SETTING.into(),
-            },
-            change: Change::Set(Setting::Str("light".into())),
-        }],
+    edit_app(
+        &mut fx,
+        MODE_SETTING,
+        Change::Set(Setting::Str("light".into())),
     );
     assert_eq!(fx.app.appearance.mode, ModeSetting::Light);
     assert_eq!(fx.app.theme.mode(), Mode::Light);
@@ -575,16 +582,7 @@ fn live_app_theme_edits_show_toasts_and_support_undo_redo() {
     );
     assert_eq!(fx.app.theme.mode(), Mode::Light);
 
-    fx.app.apply_settings_actions(
-        &mut fx.host,
-        fx.window,
-        vec![Action::Edit {
-            target: EditTarget::App {
-                field: MODE_SETTING.into(),
-            },
-            change: Change::Reset,
-        }],
-    );
+    edit_app(&mut fx, MODE_SETTING, Change::Reset);
     assert_eq!(fx.app.appearance.mode, ModeSetting::System);
     assert!(
         drawn_text(&fx.app.draw(&mut fx.host, fx.window, SIZE).unwrap())
@@ -592,8 +590,91 @@ fn live_app_theme_edits_show_toasts_and_support_undo_redo() {
             .any(|t| t == "Reset Mode")
     );
 
+    check_theme_choices(&mut fx);
+    check_overlay_order(&mut fx);
     fx.app.close_requested(&mut fx.host, fx.window).unwrap();
     assert!(fx.app.settings.is_none());
+}
+
+fn check_theme_choices(fx: &mut Fixture) {
+    use super::super::appearance::app_fields;
+    use achart_desktop::THEME_SETTING;
+    use achart_host::settings_schema::FieldKind;
+
+    edit_app(fx, THEME_SETTING, Change::Set(Setting::Str("stone".into())));
+    let (schema, values) = app_fields(fx.preferences());
+    assert_eq!(values.str(THEME_SETTING).unwrap(), "stone");
+    assert_eq!(values.str("custom-theme").unwrap(), "");
+    let FieldKind::Choice { options, .. } = &schema.field(THEME_SETTING).unwrap().kind else {
+        panic!("expected bundled themes");
+    };
+    assert_eq!(options.len(), 7);
+
+    edit_app(
+        fx,
+        "custom-theme",
+        Change::Set(Setting::Str(" dark-ocean ".into())),
+    );
+    let (schema, values) = app_fields(fx.preferences());
+    assert_eq!(values.str("custom-theme").unwrap(), "dark-ocean");
+    assert_eq!(fx.app.appearance.theme, "dark-ocean");
+    let FieldKind::Choice { options, .. } = &schema.field(THEME_SETTING).unwrap().kind else {
+        panic!("expected a custom theme choice");
+    };
+    assert!(
+        options
+            .iter()
+            .any(|option| option.value == "dark-ocean" && option.label == "Custom")
+    );
+    edit_app(fx, "custom-theme", Change::Reset);
+    assert_eq!(fx.app.appearance.theme, crate::bundled::DEFAULT_THEME);
+}
+
+fn check_overlay_order(fx: &mut Fixture) {
+    use super::super::appearance::app_fields;
+    use achart_desktop::{MAX_OVERLAYS, OVERLAYS_SETTING};
+
+    edit_app(
+        fx,
+        OVERLAYS_SETTING,
+        Change::Set(Setting::Str("custom  projector".into())),
+    );
+    edit_app(fx, "red-up", Change::Set(Setting::Bool(true)));
+    // Repeating the same selection must not append a second copy.
+    edit_app(fx, "red-up", Change::Set(Setting::Bool(true)));
+    let (_, values) = app_fields(fx.preferences());
+    assert_eq!(
+        values.str(OVERLAYS_SETTING).unwrap(),
+        "custom projector red-up"
+    );
+    assert_eq!(values.get("red-up"), Some(&Setting::Bool(true)));
+    assert_eq!(values.get("clear-signal"), Some(&Setting::Bool(false)));
+    edit_app(fx, "projector", Change::Reset);
+    assert_eq!(fx.app.appearance.overlays, ["custom", "red-up"]);
+    // A no-op text edit must leave the last real edit available to Undo.
+    edit_app(
+        fx,
+        OVERLAYS_SETTING,
+        Change::Set(Setting::Str("custom   red-up".into())),
+    );
+    assert!(
+        fx.app
+            .input(&mut fx.host, fx.window, &undo_key(), SIZE)
+            .unwrap()
+    );
+    assert_eq!(
+        fx.app.appearance.overlays,
+        ["custom", "projector", "red-up"]
+    );
+
+    let full: Vec<_> = (0..MAX_OVERLAYS).map(|i| format!("file{i}")).collect();
+    edit_app(
+        fx,
+        OVERLAYS_SETTING,
+        Change::Set(Setting::Str(full.join(" "))),
+    );
+    edit_app(fx, "red-up", Change::Set(Setting::Bool(true)));
+    assert_eq!(fx.app.appearance.overlays, full);
 }
 
 #[test]
