@@ -816,7 +816,7 @@ impl AChart {
         {
             report(&format!("couldn't unpin {id}: {error}"));
         }
-        if let RemovalOutcome::StillRunning(reason) = outcome {
+        if let RemovalOutcome::StillRunning { name, reason } = outcome {
             if let Some(picker) = &mut self.picker {
                 picker.reload_pins(preferences::of(host));
             }
@@ -826,7 +826,7 @@ impl AChart {
                 "active until quit"
             };
             self.notices
-                .show_passing(window, &format!("{id} {message}"));
+                .show_passing(window, &format!("{name} {message}"));
             return;
         }
         self.rebuild_keymap(host);

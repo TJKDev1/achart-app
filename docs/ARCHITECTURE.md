@@ -231,8 +231,8 @@ Otherwise, after deleting an install, the manager calls `Host::unload_plugin`. T
 a pending load or stops the plugin and removes its nodes and series in one undo step. The app
 drops its pin, closes the picker and rebuilds the keymap. If anything left the chart, the
 manager closes to show the notice and Undo toast. Undo restores chart entries without
-reinstalling the plugin. Until it returns, the host keeps the restored nodes and wires in the
-workspace as on open (§7).
+reinstalling the plugin. The host keeps the restored nodes and wires in the workspace as on
+open (§7) until the plugin is installed again.
 
 If another loaded plugin needs a service only this plugin provides, the manager names the
 dependents and asks before deleting the install. Even after confirmation the host refuses to

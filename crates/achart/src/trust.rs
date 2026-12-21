@@ -62,7 +62,10 @@ pub(crate) enum RemovalOutcome {
     /// The display name for the chart notice and Undo toast.
     LeftChart(String),
     /// The host refused to unload the plugin.
-    StillRunning(UnloadError),
+    StillRunning {
+        name: String,
+        reason: UnloadError,
+    },
 }
 
 /// A trust screen.
@@ -526,7 +529,9 @@ impl Trust {
         let outcome = match host.unload_plugin(id) {
             Ok(unloaded) => {
                 // Unloading also cancels a pending install.
-                self.cancelled = self.installing.remove(id).flatten();
+                if let Some(window) = self.installing.remove(id).flatten() {
+                    self.cancelled = Some(window);
+                }
                 if unloaded.nodes.is_empty() && unloaded.series.is_empty() {
                     RemovalOutcome::Stopped
                 } else {
@@ -534,15 +539,15 @@ impl Trust {
                 }
             }
             Err(UnloadError::NotLoaded(_)) => RemovalOutcome::Stopped,
-            Err(error) => RemovalOutcome::StillRunning(error),
+            Err(reason) => RemovalOutcome::StillRunning { name, reason },
         };
         // A trust screen covers the chart notice and blocks its Undo button.
         match &outcome {
             RemovalOutcome::Stopped => self.reopen_manager(host),
-            RemovalOutcome::LeftChart(_) | RemovalOutcome::StillRunning(_) => self.shown = None,
+            RemovalOutcome::LeftChart(_) | RemovalOutcome::StillRunning { .. } => self.shown = None,
         }
-        if let RemovalOutcome::StillRunning(error) = &outcome {
-            report(&format!("removed {id}; it runs until quit: {error}"));
+        if let RemovalOutcome::StillRunning { reason, .. } = &outcome {
+            report(&format!("removed {id}; it runs until quit: {reason}"));
         } else {
             report(&format!("removed {id}"));
         }
