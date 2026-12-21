@@ -423,10 +423,10 @@ fn trust_screens_draw_and_handle_input_while_open() {
     let drawn = trust.draw(&theme, size, host.measurer());
     assert!(has_text(&drawn, ""), "the manager draws text");
     assert!(
-        !trust.input(&mut host, &escape, &theme, size),
-        "Escape does nothing on the manager's list"
+        trust.input(&mut host, &escape, &theme, size),
+        "Escape closes the manager and redraws"
     );
-    assert!(trust.is_open(), "the manager stays open");
+    assert!(!trust.is_open(), "the manager closed");
 }
 
 #[test]
