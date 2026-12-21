@@ -198,6 +198,51 @@ fn resolved_checks_catch_low_contrast_purple_teal_accent_and_live_hue() {
 }
 
 #[test]
+fn series_checks_reject_detached_colours_and_changed_strokes() {
+    let theme = theme_from_toml(
+        r#"
+        color.candle-up-body = "{color.down}"
+        color.candle-up-border = "{color.down}"
+        color.candle-up-wick = "{color.down}"
+        color.candle-down-body = "{color.up}"
+        color.candle-down-border = "{color.up}"
+        color.candle-down-wick = "{color.up}"
+        color.line = "{color.text}"
+        width.thin = 2
+        width.line = 1
+        dash.series-1 = "4 2"
+        "#,
+        Mode::Dark,
+    );
+    let mut violations = Vec::new();
+    check_resolved_theme("graphite (dark)", "graphite", &[], &theme, &mut violations);
+    for token in [
+        "color.candle-up-body",
+        "color.candle-up-border",
+        "color.candle-up-wick",
+        "color.candle-down-body",
+        "color.candle-down-border",
+        "color.candle-down-wick",
+        "color.line",
+        "width.thin",
+        "width.line",
+        "dash.series-1",
+    ] {
+        assert_has(&violations, token, &format!("`{token}` must"));
+    }
+}
+
+#[test]
+fn stone_and_print_require_hollow_up_bodies() {
+    let theme = theme_from_toml("", Mode::Light);
+    for name in ["stone", "print"] {
+        let mut violations = Vec::new();
+        check_resolved_theme(name, name, &[], &theme, &mut violations);
+        assert_has(&violations, name, "`color.candle-up-body` must be hollow");
+    }
+}
+
+#[test]
 fn standard_live_hue_check_catches_non_blue_and_achromatic_marks() {
     // Built-in `color-blind` sets `color.live` to hue 198°, outside 225°..=249°.
     let non_blue_live = Theme::from_layers(Mode::Dark, BuiltIn::ColorBlind.layers());

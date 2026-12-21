@@ -371,10 +371,14 @@ system title bar, the host draws the `color.live` frame just inside the window e
 
 ## 8. Checks
 
-`scripts/check-themes.sh` (`theme-check`) checks every bundled theme, overlay and preset, each on
-Graphite and on every bundled theme, in light and dark:
+`scripts/check-themes.sh` (`theme-check`) checks every bundled theme in each mode it supports,
+alone and with the bundled overlays and presets:
 
 - contrast as in §4;
+- that candle bodies, borders and wicks follow the resolved up and down colours, including
+  under Red up. Stone and Print keep hollow up bodies, and Print uses text ink for the rest;
+- that `color.line` follows `color.series-1` and `dash.series-1` stays solid. Candle strokes
+  (`width.thin`) and lines (`width.line`) measure 1 and 2 px, or 1.5 and 3 px with Projector;
 - that no colour with OKLCH chroma above 0.04 has a hue between 250° and 340°;
 - that no colour with OKLCH chroma above 0.04 comes within 10° of the brand teal's hue;
 - that Clear signal's `color.up` and `color.down` stay apart under simulated protanopia,
@@ -389,8 +393,8 @@ Graphite and on every bundled theme, in light and dark:
 Chroma measures how colourful a colour looks, so a near-black with a faint cast passes, where HSL
 saturation would call it strongly coloured.
 
-First-party plugins are rendered under each theme, Red up included, and a screenshot diff
-catches a plugin that ignores the theme.
+The checker reads resolved tokens. To catch a plugin that ignores them, render it under each
+theme, Red up included, and compare screenshots. CI doesn't run that visual check yet.
 
 ## 9. Open questions
 
