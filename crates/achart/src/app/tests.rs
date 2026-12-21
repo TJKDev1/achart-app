@@ -13,7 +13,7 @@ use achart_draw::Command;
 use achart_draw::Point;
 use achart_draw::input::{
     Button, Input, Key, KeyEvent, KeyState, Modifiers, NamedKey, PointerAction, PointerEvent,
-    TextEvent,
+    TextEvent, TouchEvent, TouchPhase,
 };
 use achart_draw::theme::{LengthToken, Mode, Theme};
 
@@ -628,10 +628,25 @@ fn check_linked_picker(
     assert!(app.picker_input(host, &enter, size));
     let first = app.linked.as_ref().unwrap().picked.clone();
     assert!(!app.loading_in(window), "the picker has its own status");
+    let status = app.picker.as_ref().unwrap().view().status.unwrap();
+    assert_eq!(status.label, "Loading");
     let mut release = primary_o();
     release.state = KeyState::Released;
     app.picker_input(host, &Input::Key(release), size);
     assert!(app.linked.is_some(), "a key release keeps the lookup");
+    let touch = |phase| {
+        Input::Touch(TouchEvent {
+            finger: 1,
+            phase,
+            point: Point::new(100.0, 100.0),
+        })
+    };
+    app.picker_input(host, &touch(TouchPhase::Ended), size);
+    assert!(app.linked.is_some(), "lifting a finger keeps the lookup");
+    assert!(app.picker_input(host, &touch(TouchPhase::Started), size));
+    assert!(app.linked.is_none(), "a new touch cancels the lookup");
+    assert!(app.picker_input(host, &enter, size));
+    assert!(app.linked.is_some());
     assert!(app.picker_input(host, &down, size));
     assert!(app.linked.is_none(), "browsing cancels the lookup");
     assert!(app.picker.as_ref().unwrap().view().status.is_none());
