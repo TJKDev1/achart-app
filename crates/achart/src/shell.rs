@@ -1,8 +1,7 @@
 //! Shell startup, host-reserved chords and the app's shell preference group (engine ADR 0064).
 
 use achart_desktop::{
-    Host, Keymap, ReservedChords, ShellChoice, ShellContext, chord_from_text,
-    default_inspect_chord, default_shell_chord, shell_field,
+    Host, Keymap, ReservedChords, ShellChoice, ShellContext, chord_from_text, shell_field,
 };
 use achart_draw::theme::Theme;
 use achart_host::settings_schema::{StaticField, StaticGroup, ToSchema};
@@ -27,10 +26,7 @@ pub(crate) fn reserved_chords() -> ReservedChords {
     ReservedChords {
         save: chord_from_text("primary+s"),
         settings: chord_from_text("primary+,"),
-        // Reserved once live trading / panic cancellation exists (engine ADR 0064).
-        panic: None,
-        shells: default_shell_chord(),
-        inspect: Some(default_inspect_chord()),
+        ..ReservedChords::default()
     }
 }
 

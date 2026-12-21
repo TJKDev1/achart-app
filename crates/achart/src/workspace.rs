@@ -257,10 +257,22 @@ fn repair(
     opened: Option<Opened>,
     unopened: Option<Unopened>,
 ) -> Result<Started, Box<dyn Error>> {
-    let was_saved = opened.is_some();
+    let was_saved = opened
+        .as_ref()
+        .is_some_and(|opened| !opened.settings_changed());
     let mut windows = Vec::new();
     let mut relaid = BTreeSet::new();
     if let Some(opened) = opened {
+        for node in &opened.seeded_layers {
+            report(&format!(
+                "kept the saved settings of {node:?} in its own layer"
+            ));
+        }
+        for migration in &opened.migrated_layers {
+            if let Some(message) = migration_message(&migration.target, migration.dropped.len()) {
+                report(&message);
+            }
+        }
         for unbuilt in &opened.unbuilt {
             report(&format!(
                 "left out a node the plugins can't build: {unbuilt:?}"
@@ -298,6 +310,16 @@ fn repair(
 pub(crate) fn end_repair(host: &mut Host, relaid: &BTreeSet<WindowKey>) -> Repaired {
     host.graph_mut()
         .end_repair_with(|step| lays_out(step, relaid))
+}
+
+/// A settings upgrade is silent unless it reset saved values.
+fn migration_message(target: impl std::fmt::Display, dropped: usize) -> Option<String> {
+    let noun = match dropped {
+        0 => return None,
+        1 => "setting",
+        _ => "settings",
+    };
+    Some(format!("reset {dropped} {noun} while upgrading {target}"))
 }
 
 /// What to tell the user if `repaired` dropped saved steps: how many.

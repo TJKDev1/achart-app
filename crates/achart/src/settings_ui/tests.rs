@@ -15,11 +15,11 @@ use achart_draw::input::{
 };
 use achart_draw::theme::{ColorToken, FontToken, LengthToken, Mode, Theme, WeightToken};
 use achart_draw::{Command, Dash, Length, Paint, Point, Rect, Stroke};
-use achart_host::settings_schema::{Choice, Field, FieldKind, Importance, ToSchema};
+use achart_host::settings_schema::{Choice, Field, FieldKind, Importance, Preset, ToSchema};
 
 use super::catalog::{
     changed_entries, chart_reset_plan, chart_subjects, default_target, display_name,
-    format_setting, humanize_id, non_default_settings, scope_label, why_entries,
+    format_setting, humanize_id, non_default_settings, preset_label, scope_label, why_entries,
 };
 use super::layout::{
     Layout, MAX_FULL_WIDTH, MAX_QUICK_WIDTH, area_of, clipped_frame, contains, frame_commands,
@@ -159,6 +159,7 @@ fn drawn_text(commands: &[Command]) -> Vec<String> {
             Command::Text { content, .. } => out.push(content.clone()),
             Command::Clip { commands, .. } => out.extend(drawn_text(commands)),
             Command::FillRects { .. }
+            | Command::Shadow { .. }
             | Command::FillTriangles { .. }
             | Command::Segments { .. }
             | Command::Polyline { .. }
@@ -240,6 +241,27 @@ fn display_name_humanizes_ids_and_prefers_manifest_display_name() {
     assert_eq!(humanize_id("ind.moving_avg-fast"), "Moving avg fast");
     assert_eq!(display_name(&fx.host, SAMPLE_SOURCE), "Sample");
     assert_eq!(display_name(&fx.host, "chart.candles"), "Candles");
+    let presets =
+        [("slow", "Slow feed"), ("fast", "Fast feed"), ("plain", " ")].map(|(name, label)| {
+            Preset {
+                name: name.into(),
+                label: label.into(),
+                values: achart_core::Settings::default(),
+            }
+        });
+    assert_eq!(preset_label("fast", &presets), r#"Preset "Fast feed""#);
+    assert_eq!(preset_label("plain", &presets), r#"Preset "plain""#);
+    assert_eq!(preset_label("other", &presets), r#"Preset "other""#);
+    assert_eq!(preset_label("", &[]), "Preset");
+    let target = LayerTarget {
+        plugin: SAMPLE_SOURCE.into(),
+        scope: TargetScope::Preset(
+            fx.sample,
+            Box::new(achart_desktop::PresetId::User("Night".into())),
+        ),
+        variant: Variant::All,
+    };
+    assert_eq!(scope_label(&target, false), r#"Preset "Night""#);
 }
 
 #[test]
@@ -286,7 +308,7 @@ fn scope_labels_match_settings_doc_and_avoid_engine_jargon() {
     for (scope, variant, has_chart, expected) in cases {
         let target = LayerTarget {
             plugin: SAMPLE_SOURCE.into(),
-            scope,
+            scope: scope.clone(),
             variant: variant.clone(),
         };
         let label = scope_label(&target, has_chart);

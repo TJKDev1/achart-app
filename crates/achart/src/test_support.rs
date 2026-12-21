@@ -591,6 +591,7 @@ pub(crate) fn find_text_origin(
                 }
                 achart_draw::Command::Text { .. }
                 | achart_draw::Command::FillRects { .. }
+                | achart_draw::Command::Shadow { .. }
                 | achart_draw::Command::FillTriangles { .. }
                 | achart_draw::Command::Segments { .. }
                 | achart_draw::Command::Polyline { .. }

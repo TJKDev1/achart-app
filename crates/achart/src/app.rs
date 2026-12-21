@@ -463,8 +463,11 @@ impl AChart {
                 }
                 false
             }
-            // Panic has no chord until live trading exists; the host handles Shells itself.
-            ReservedAction::Panic | ReservedAction::Shells => false,
+            // Panic has no chord until live trading exists; the host handles Shells and focus.
+            ReservedAction::Panic
+            | ReservedAction::Shells
+            | ReservedAction::FocusNext
+            | ReservedAction::FocusPrevious => false,
         }
     }
 
@@ -806,6 +809,9 @@ impl AChart {
         size: LogicalSize<u32>,
     ) -> bool {
         let redraw = self.trust.input(host, input, &self.theme, size);
+        if let Some(message) = self.trust.take_manager_message() {
+            crate::dialogs::message(&mut self.dialogs, message);
+        }
         if let Some(shown) = self.trust.take_began(window) {
             self.notices.show_until_taken_down(shown, "Installing");
         }

@@ -237,65 +237,31 @@ pub(crate) const fn to_cursor(cursor: achart_ui::Cursor) -> Cursor {
 ///
 /// For [`Command::Clip`], only `offset` shifts; `rect` and inner commands stay clip-local on
 /// purpose so child draw lists don't shift twice.
-pub(crate) fn translate_commands(commands: Vec<Command>, dx: f32, dy: f32) -> Vec<Command> {
-    let point = |p: Point| Point::new(p.x + dx, p.y + dy);
-    let rect = |r: Rect| Rect {
-        x: r.x + dx,
-        y: r.y + dy,
-        ..r
+pub(crate) fn translate_commands(mut commands: Vec<Command>, dx: f32, dy: f32) -> Vec<Command> {
+    let point = |p: &mut Point| {
+        p.x += dx;
+        p.y += dy;
     };
+    let rect = |r: &mut Rect| {
+        r.x += dx;
+        r.y += dy;
+    };
+    for command in &mut commands {
+        match command {
+            Command::FillRects { rects, .. } | Command::StrokeRects { rects, .. } => {
+                rects.iter_mut().for_each(rect);
+            }
+            Command::Shadow { rect: surface, .. } => rect(surface),
+            Command::FillTriangles { triangles, .. } => {
+                triangles.iter_mut().flatten().for_each(point);
+            }
+            Command::Segments { segments, .. } => segments.iter_mut().flatten().for_each(point),
+            Command::Polyline { points, .. } => points.iter_mut().for_each(point),
+            Command::Text { origin, .. } => point(origin),
+            Command::Clip { offset, .. } => point(offset),
+        }
+    }
     commands
-        .into_iter()
-        .map(|command| match command {
-            Command::FillRects { color, rects } => Command::FillRects {
-                color,
-                rects: rects.into_iter().map(rect).collect(),
-            },
-            Command::FillTriangles { color, triangles } => Command::FillTriangles {
-                color,
-                triangles: triangles
-                    .into_iter()
-                    .map(|corners| corners.map(point))
-                    .collect(),
-            },
-            Command::Segments { stroke, segments } => Command::Segments {
-                stroke,
-                segments: segments.into_iter().map(|ends| ends.map(point)).collect(),
-            },
-            Command::Polyline { stroke, points } => Command::Polyline {
-                stroke,
-                points: points.into_iter().map(point).collect(),
-            },
-            Command::StrokeRects { stroke, rects } => Command::StrokeRects {
-                stroke,
-                rects: rects.into_iter().map(rect).collect(),
-            },
-            Command::Text {
-                origin,
-                content,
-                size,
-                color,
-                font,
-                weight,
-            } => Command::Text {
-                origin: point(origin),
-                content,
-                size,
-                color,
-                font,
-                weight,
-            },
-            Command::Clip {
-                offset,
-                rect,
-                commands,
-            } => Command::Clip {
-                offset: point(offset),
-                rect,
-                commands,
-            },
-        })
-        .collect()
 }
 
 /// Shifts pointer, wheel and touch coordinates of `input` into a pane whose top-left is `(dx, dy)`.

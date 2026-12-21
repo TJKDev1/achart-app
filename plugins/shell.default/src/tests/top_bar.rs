@@ -77,6 +77,7 @@ fn flatten(widget: &Widget<'_, Message>, out: &mut Vec<String>) {
         )),
         Widget::Fill => out.push("Fill".to_owned()),
         Widget::Text(_)
+        | Widget::KeyHint(_)
         | Widget::Icon(_)
         | Widget::Checkbox(_)
         | Widget::TextField(_)
@@ -843,6 +844,7 @@ fn label_end(items: &[Item], label: &str) -> f32 {
             ),
             Command::Text { .. }
             | Command::FillRects { .. }
+            | Command::Shadow { .. }
             | Command::FillTriangles { .. }
             | Command::Segments { .. }
             | Command::Polyline { .. }

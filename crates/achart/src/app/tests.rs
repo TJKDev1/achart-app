@@ -2240,10 +2240,15 @@ fn shift_f10() -> Input {
 }
 
 #[test]
-fn shift_f10_is_reserved_for_inspect() {
+fn inspect_and_settings_keep_their_reserved_chords() {
+    let chords = crate::shell::reserved_chords();
     assert_eq!(
-        crate::shell::reserved_chords().inspect,
+        chords.inspect,
         Some(achart_desktop::default_inspect_chord())
+    );
+    assert_eq!(
+        chords.settings,
+        Some(achart_desktop::chord_from_text("primary+,").unwrap())
     );
 }
 
