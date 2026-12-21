@@ -181,6 +181,7 @@ fn search_tree_builds_live_controls_for_every_field_kind() {
             nearest: None,
         },
         400.0,
+        None,
     );
     let rows = unwrap_column(&tree);
     assert_eq!(rows.len(), 8);

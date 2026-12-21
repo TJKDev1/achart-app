@@ -65,6 +65,7 @@ pub(crate) enum ChromeMessage {
     SetWhy(bool),
     Reset(EditTarget),
     ResetChart(ChartId),
+    DraftFile { target: EditTarget, text: String },
     EditSearch { target: EditTarget, value: Setting },
     PickSearchColour { target: EditTarget },
     PickColourValue(String),
@@ -311,7 +312,11 @@ fn append_changed_group(
 }
 
 /// The App page shares its controls with Search so short choices stay segmented.
-pub(super) fn app_tree(preferences: &Preferences, height: f32) -> Widget<'static, ChromeMessage> {
+pub(super) fn app_tree(
+    preferences: &Preferences,
+    height: f32,
+    draft: Option<&(EditTarget, String)>,
+) -> Widget<'static, ChromeMessage> {
     let (schema, values) = super::appearance::app_fields(preferences);
     let mut items = Vec::new();
     for group in schema.groups {
@@ -337,7 +342,7 @@ pub(super) fn app_tree(preferences: &Preferences, height: f32) -> Widget<'static
             if changed {
                 cells.push(Widget::styled("•", TextStyle::Muted));
             }
-            cells.extend([Widget::Fill, search_control(key, &hit)]);
+            cells.extend([Widget::Fill, search_control(key, &hit, draft)]);
             if changed {
                 cells.push(button(
                     key.child(1),
@@ -353,7 +358,11 @@ pub(super) fn app_tree(preferences: &Preferences, height: f32) -> Widget<'static
 }
 
 /// Builds live, editable Search results (`docs/SETTINGS.md` §7).
-pub(crate) fn search_tree(results: &SearchResults, height: f32) -> Widget<'static, ChromeMessage> {
+pub(crate) fn search_tree(
+    results: &SearchResults,
+    height: f32,
+    draft: Option<&(EditTarget, String)>,
+) -> Widget<'static, ChromeMessage> {
     let mut items = Vec::new();
     if results.hits.is_empty() {
         items.push(Widget::styled("No matches", TextStyle::Muted));
@@ -374,7 +383,7 @@ pub(crate) fn search_tree(results: &SearchResults, height: f32) -> Widget<'stati
     } else {
         for (index, hit) in results.hits.iter().enumerate() {
             let label = format!("{} · {}", hit.page_name, hit.field.label);
-            let control = search_control(SEARCH_CONTROL.child(index as u64), hit);
+            let control = search_control(SEARCH_CONTROL.child(index as u64), hit, draft);
             items.push(row(
                 Gap::Medium,
                 vec![
@@ -395,8 +404,20 @@ pub(crate) fn search_tree(results: &SearchResults, height: f32) -> Widget<'stati
 }
 
 /// Interactive in-place control for one [`SearchHit`], matching `docs/SETTINGS.md` §10.
-fn search_control(key: Key, hit: &SearchHit) -> Widget<'static, ChromeMessage> {
+fn search_control(
+    key: Key,
+    hit: &SearchHit,
+    draft: Option<&(EditTarget, String)>,
+) -> Widget<'static, ChromeMessage> {
     let target = hit.edit_target.clone();
+    if let EditTarget::App { field } = &target
+        && super::appearance::is_file_input(field)
+        && let Setting::Str(saved) = &hit.value
+    {
+        let pending = draft.filter(|(editing, _)| editing == &target);
+        let text = pending.map_or(saved, |(_, text)| text);
+        return file_control(key, target, &hit.field.label, text, text != saved);
+    }
     match &hit.field.kind {
         FieldKind::Bool { .. } => Widget::Checkbox(Checkbox {
             key,
@@ -443,6 +464,43 @@ fn search_control(key: Key, hit: &SearchHit) -> Widget<'static, ChromeMessage> {
                 on_submit: None,
             })
         }
+    }
+}
+
+/// Keep partial file names out of the running theme and its single Undo snapshot.
+fn file_control(
+    key: Key,
+    target: EditTarget,
+    label: &str,
+    text: &str,
+    changed: bool,
+) -> Widget<'static, ChromeMessage> {
+    let submit = ChromeMessage::EditSearch {
+        target: target.clone(),
+        value: Setting::Str(text.to_owned()),
+    };
+    let input = Widget::TextField(TextField {
+        key,
+        text: text.to_owned().into(),
+        label: label.to_owned().into(),
+        placeholder: "".into(),
+        look: FieldLook::Box,
+        on_change: Some(Handler::new(move |text| ChromeMessage::DraftFile {
+            target: target.clone(),
+            text,
+        })),
+        on_submit: Some(submit.clone()),
+    });
+    if changed {
+        row(
+            Gap::Small,
+            vec![
+                input,
+                button(key.child(2), "Done", ButtonKind::Quiet, submit),
+            ],
+        )
+    } else {
+        input
     }
 }
 

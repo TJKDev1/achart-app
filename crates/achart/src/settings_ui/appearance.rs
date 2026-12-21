@@ -86,13 +86,7 @@ pub(crate) fn app_fields(preferences: &Preferences) -> (SettingsSchema, Settings
             options,
         };
     }
-    // Keep spaces while the user types the next overlay name. Only a legacy
-    // theme needs its implicit mode and overlays expanded into separate fields.
-    let values = if saved.str(THEME_SETTING).ok() == Some(appearance.theme.as_str()) {
-        saved
-    } else {
-        appearance.write(saved)
-    };
+    let values = appearance.write(saved);
     let mut values = values.with(
         CUSTOM_THEME,
         if custom {
@@ -117,10 +111,25 @@ pub(crate) fn current(saved: &Settings) -> Appearance {
     appearance
 }
 
+pub(super) fn is_file_input(field: &str) -> bool {
+    matches!(field, CUSTOM_THEME | OVERLAYS_SETTING)
+}
+
 /// Translate display controls to a single edit of the underlying preference.
 pub(crate) fn stored_value(field: &str, value: Setting, saved: &Settings) -> Option<Setting> {
-    if field == CUSTOM_THEME && matches!(&value, Setting::Str(name) if name.is_empty()) {
-        return Some(Setting::Str(DEFAULT_THEME.into()));
+    if is_file_input(field) {
+        let Setting::Str(text) = value else {
+            return None;
+        };
+        if field == OVERLAYS_SETTING {
+            return Some(Setting::Str(
+                text.split_whitespace().collect::<Vec<_>>().join(" "),
+            ));
+        }
+        let name = text.trim();
+        return Some(Setting::Str(
+            if name.is_empty() { DEFAULT_THEME } else { name }.to_owned(),
+        ));
     }
     if !is_switch(field) {
         return Some(value);

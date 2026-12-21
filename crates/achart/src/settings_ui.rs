@@ -150,6 +150,8 @@ pub(crate) struct SettingsUi {
     page: Page,
     /// Live search query typed in the sidebar.
     query: String,
+    /// A file name or overlay list being typed, before Enter or Done.
+    file_draft: Option<(EditTarget, String)>,
     /// Whether a chart subject shows "Why this value?" instead of its form.
     why: bool,
     /// Setting target whose inline colour picker is open, if any.
@@ -198,6 +200,7 @@ impl SettingsUi {
             },
             page,
             query: String::new(),
+            file_draft: None,
             why: false,
             colour_pick: None,
             screen: SettingsScreen::new(),
@@ -649,7 +652,9 @@ impl SettingsUi {
     ) {
         for message in messages {
             outcome.redraw = true;
+            self.file_draft = None;
             match message {
+                ChromeMessage::DraftFile { target, text } => self.file_draft = Some((target, text)),
                 ChromeMessage::Search(query) => {
                     self.query = query;
                     self.colour_pick = None;
@@ -778,14 +783,14 @@ impl SettingsUi {
         height: f32,
     ) -> Widget<'static, ChromeMessage> {
         match pane {
-            Pane::App => views::app_tree(preferences, height),
+            Pane::App => views::app_tree(preferences, height, self.file_draft.as_ref()),
             Pane::Colour(target) => {
                 let (label, default_colour) = colour_field_info(host, target);
                 colour_picker_tree(&label, &default_colour, height)
             }
             Pane::Search => {
                 let results = search_fields(host, preferences, self.chart, &self.query);
-                search_tree(&results, height)
+                search_tree(&results, height, self.file_draft.as_ref())
             }
             Pane::Changed | Pane::Form => {
                 let groups = changed_entries(host, preferences, self.chart);
