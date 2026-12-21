@@ -98,7 +98,7 @@ const APPEARANCE_FIELDS: [StaticField; 3] = {
     [
         theme.with_aliases(&["colour scheme", "color scheme"]),
         overlays.with_keywords(&["preset"]),
-        mode.with_keywords(&["light", "dark", "system"]),
+        mode.with_keywords(&["light", "dark", "system", "colour scheme", "color scheme"]),
     ]
 };
 const APPEARANCE_GROUP: StaticGroup = StaticGroup::inputs("Appearance", &APPEARANCE_FIELDS);

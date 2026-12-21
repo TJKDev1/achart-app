@@ -150,10 +150,10 @@ an undo the toast offers Redo ("Undone: hollow up candles").
 
 ## 7. Search, Changed, "Why this value?" and Inspect
 
-**Search** finds fields across every plugin and App. Labels and aliases rank above keywords,
-followed by matches in the page name, group or help. Results are live
-field rows at the page's current scope, shown above them, so a result can be edited in place.
-With no results, it offers the nearest term.
+**Search** finds fields across every plugin and App. Labels and aliases match even when the
+letters appear in order with gaps. These matches rank above keywords, followed by matches in
+the page name, group or help. Each result shows its scope and can be edited in place. With
+no results, search suggests the nearest term.
 
 **Changed** lists every value that isn't a default, grouped by This chart, All charts and App,
 each with its dot and Reset. "This chart" includes the symbol and timeframe rules that apply here
