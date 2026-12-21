@@ -151,7 +151,7 @@ pub(crate) fn scope_label(target: &LayerTarget, has_chart: bool) -> String {
             let name = match id.as_ref() {
                 PresetId::BuiltIn(name) | PresetId::User(name) => name,
             };
-            return preset_label(name);
+            return preset_label(name, None);
         }
         TargetScope::Window(_) => "This window",
         TargetScope::Chart(_) => "This chart",
@@ -180,7 +180,11 @@ fn defaults_label(variant: &Variant) -> String {
     }
 }
 
-fn preset_label(name: &str) -> String {
+/// Use the schema's display label when present, otherwise the saved preset name.
+pub(super) fn preset_label(name: &str, display: Option<&str>) -> String {
+    let name = display
+        .filter(|label| !label.trim().is_empty())
+        .unwrap_or(name);
     if name.trim().is_empty() {
         "Preset".into()
     } else {
@@ -196,9 +200,8 @@ pub(crate) fn named_stack_labels(host: &Host, stack: &[LayerTarget]) -> Vec<Stri
             && let PresetId::BuiltIn(name) = id.as_ref()
             && let Some(schema) = plugin_schema(host, &target.plugin)
             && let Some(preset) = schema.presets.iter().find(|preset| preset.name == *name)
-            && !preset.label.trim().is_empty()
         {
-            *label = preset_label(&preset.label);
+            *label = preset_label(name, Some(&preset.label));
         }
     }
     labels

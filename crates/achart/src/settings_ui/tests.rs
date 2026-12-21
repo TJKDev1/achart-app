@@ -19,7 +19,7 @@ use achart_host::settings_schema::{Choice, Field, FieldKind, Importance, ToSchem
 
 use super::catalog::{
     changed_entries, chart_reset_plan, chart_subjects, default_target, display_name,
-    format_setting, humanize_id, non_default_settings, scope_label, why_entries,
+    format_setting, humanize_id, non_default_settings, preset_label, scope_label, why_entries,
 };
 use super::layout::{
     Layout, MAX_FULL_WIDTH, MAX_QUICK_WIDTH, area_of, clipped_frame, contains, frame_commands,
@@ -235,6 +235,21 @@ fn display_name_humanizes_ids_and_prefers_manifest_display_name() {
     assert_eq!(humanize_id("ind.moving_avg-fast"), "Moving avg fast");
     assert_eq!(display_name(&fx.host, SAMPLE_SOURCE), "Sample");
     assert_eq!(display_name(&fx.host, "chart.candles"), "Candles");
+    assert_eq!(
+        preset_label("fast", Some("Fast feed")),
+        r#"Preset "Fast feed""#
+    );
+    assert_eq!(preset_label("fast", Some(" ")), r#"Preset "fast""#);
+    assert_eq!(preset_label("", None), "Preset");
+    let target = LayerTarget {
+        plugin: SAMPLE_SOURCE.into(),
+        scope: TargetScope::Preset(
+            fx.sample,
+            Box::new(achart_desktop::PresetId::User("Night".into())),
+        ),
+        variant: Variant::All,
+    };
+    assert_eq!(scope_label(&target, false), r#"Preset "Night""#);
 }
 
 #[test]

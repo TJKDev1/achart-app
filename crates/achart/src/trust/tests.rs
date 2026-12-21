@@ -176,14 +176,21 @@ fn the_manager_lists_the_bundled_plugins_that_loaded() {
     let rows: Vec<_> = manager
         .bundled()
         .iter()
-        .map(|row| (row.id.as_str(), row.required, row.granted.len()))
+        .map(|row| {
+            (
+                row.id.as_str(),
+                row.kind.as_str(),
+                row.required,
+                row.granted.len(),
+            )
+        })
         .collect();
     assert_eq!(
         rows,
         [
-            (bundled::SAMPLE_SOURCE, true, 0),
-            (bundled::KRAKEN_SOURCE, false, 2),
-            (bundled::CANDLES, true, 0),
+            (bundled::SAMPLE_SOURCE, "Data", true, 0),
+            (bundled::KRAKEN_SOURCE, "Data", false, 2),
+            (bundled::CANDLES, "Series", true, 0),
         ],
         "the loaded ones in the table's order, with what they run with; line and the shell \
          didn't load here"
@@ -193,6 +200,26 @@ fn the_manager_lists_the_bundled_plugins_that_loaded() {
         "each with its version"
     );
     assert!(manager.rows().is_empty(), "nothing installed");
+    trust.request(&mut host, ManagerRequest::RestoreDefaults);
+    assert!(!trust.is_open());
+    assert_eq!(
+        trust.take_manager_message(),
+        Some("Built-in plugins are read-only. No plugins changed.")
+    );
+    assert_eq!(
+        trust.take_manager_message(),
+        None,
+        "only show the message once"
+    );
+    trust.open_manager(&host).unwrap();
+    trust.request(&mut host, ManagerRequest::Install);
+    assert!(!trust.is_open());
+    assert!(
+        trust
+            .take_manager_message()
+            .unwrap()
+            .contains("achart --install plugin.wasm")
+    );
 }
 
 #[test]
