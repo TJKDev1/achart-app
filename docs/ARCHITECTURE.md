@@ -567,8 +567,8 @@ sends it input; the other windows work as before.
 **Opening an entry.** The picker and the palette send the picked entry to
 `AChart::open_picked`. For a symbol, `charts::followers` finds the other charts of its link
 group in every window. A chart follows with the source it owns, or the one its candles draw
-if it borrows a source after a split. A chart without either takes the picked entry. Charts
-on the picked plugin use that entry too.
+if it borrows a source after a split. A chart with no source or with only the shared sample
+takes the picked entry, as does a chart using the picked plugin.
 
 Before any edit, `picker::linked::Lookup` asks each other plugin once for the symbol, paging
 until it finds the first valid entry whose `EntryKind::Symbol` equals the whole symbol, case
@@ -578,17 +578,19 @@ the palette starts the search after the palette closes its catalogs. Browsing ag
 another picker or palette, or leaving the workspace cancels the search. An edit, undo or redo
 changes the graph's revision and invalidates the answers. Bars can keep arriving.
 
-A missing catalog, failed search, ten seconds without a complete set of matches or a source
-with no match leaves every chart and the history as they were. The picker shows
-"Symbol unavailable", or the chart shows it if the pick came from the palette.
+The picker shows "Loading" during the search, or the chart does if the pick came from the
+palette. A missing catalog, failed search or missing match shows "Symbol unavailable". After
+ten seconds the search times out. A change to the workspace cancels the selection. In each
+case the lookup leaves the charts and history untouched.
 
 `charts::open` opens all the entries in one undo group. `Host::open_entry` loads each in the
 chart's source or adds a source the chart owns, and `show_bars` points its candles at that
 source (§11). Each follower keeps its timeframe if the entry lists it, otherwise the host
 uses the entry's default. Only after every chart loads does `Windows::set_symbol` publish the
-symbol once on `symbol.1`. A refused edit abandons the group. The picker stays open on failure
-and shows the reason for 5 seconds. Files and metrics open on the picked chart alone.
-Symbols plugins publish on the bus still go through `Windows::receive` (§17).
+symbol once on `symbol.1`. The Undo toast names the step. A refused edit abandons the group.
+The picker stays open on failure and shows the reason for 5 seconds. Files and metrics open on
+the picked chart alone. Symbols plugins publish on the bus still go through `Windows::receive`
+(§17).
 
 **Drawing.** The picker is drawn as a popover over the chart: a tab for each source on a track, the
 search field with the 2 px focus ring, up to 12 entries with `color.list-rule` between them and a

@@ -10,12 +10,15 @@ use achart_host::catalog::{Entry, EntryKind};
 use super::{Picker, TIMEOUT};
 use crate::charts::{NotOpened, Picked, followers};
 
+/// One pending selection, valid only while the workspace stays at the same revision.
 #[derive(Debug)]
 pub(crate) struct Lookup {
+    /// The original selection from the picker or palette.
     pub(crate) picked: Picked,
     revision: u64,
     catalogs: Picker,
     started: Option<Timestamp>,
+    /// The first valid exact match from each other source, keyed by plugin id.
     pub(crate) matches: BTreeMap<String, Entry>,
 }
 
@@ -52,14 +55,14 @@ impl Lookup {
     /// Bound the whole search as well as each request: a source can page forever.
     pub(crate) fn ready(&mut self, host: &mut Host, now: Timestamp) -> Result<bool, NotOpened> {
         if self.revision != host.graph().revision() {
-            return Err(NotOpened::Unavailable);
+            return Err(NotOpened::Stale);
         }
         let EntryKind::Symbol(symbol) = &self.picked.entry.kind else {
             return Err(NotOpened::Unavailable);
         };
         if let Some(started) = self.started {
             if now.0.saturating_sub(started.0) >= TIMEOUT {
-                return Err(NotOpened::Unavailable);
+                return Err(NotOpened::TimedOut);
             }
         } else {
             self.started = Some(now);
@@ -82,6 +85,7 @@ impl Lookup {
             } else if tab.problem.is_some() || (tab.next.is_none() && tab.wanted.is_none()) {
                 return Err(NotOpened::Unavailable);
             } else {
+                // Keep the cursor but discard the page before asking for the next one.
                 tab.rows.clear();
                 tab.want_more();
             }

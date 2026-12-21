@@ -306,6 +306,10 @@ pub(crate) struct Picked {
 pub(crate) enum NotOpened {
     /// A linked source couldn't load the exact symbol.
     Unavailable,
+    /// Another edit invalidated the pending selection.
+    Stale,
+    /// The linked catalogs took too long to answer.
+    TimedOut,
     /// The window or its chart closed while the picker was open.
     NoChart,
     /// The graph refused the chart's candles or its symbol.
@@ -319,6 +323,8 @@ impl NotOpened {
     pub(crate) fn label(&self) -> &'static str {
         match self {
             Self::Unavailable => "Symbol unavailable",
+            Self::Stale => "Selection cancelled",
+            Self::TimedOut => "Search timed out",
             Self::NoChart => "Chart closed",
             Self::Graph(_) => "Couldn't open",
             Self::Entry(error) => match error {
@@ -336,7 +342,9 @@ impl NotOpened {
 impl std::fmt::Display for NotOpened {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Unavailable => f.write_str("a linked source has no matching symbol"),
+            Self::Unavailable => f.write_str("a linked source couldn't supply the symbol"),
+            Self::Stale => f.write_str("the workspace changed during the symbol search"),
+            Self::TimedOut => f.write_str("the linked symbol search timed out"),
             Self::NoChart => f.write_str("the chart closed"),
             Self::Graph(error) => f.write_str(error),
             Self::Entry(error) => write!(f, "{error}"),
@@ -387,16 +395,26 @@ pub(crate) fn followers(
             if id == picked.chart {
                 continue;
             }
-            let source = source_of(graph, id)
-                .or_else(|| Some(candles_of(graph, id)?.1.inputs.first()?.node));
-            let plugin = match source {
-                Some(node) => &graph.description(node).ok_or(NotOpened::Unavailable)?.kind,
-                None => &picked.plugin,
-            };
-            targets.push((key, id, plugin.clone()));
+            let plugin = follower_plugin(graph, id, &picked.plugin)?;
+            targets.push((key, id, plugin));
         }
     }
     Ok(targets)
+}
+
+/// The shared sample is a placeholder with no catalog. Only a borrowed sample
+/// can give way to the picked plugin; an owned source must answer for itself.
+fn follower_plugin(graph: &Graph, chart: ChartId, picked: &str) -> Result<String, NotOpened> {
+    let owned = source_of(graph, chart);
+    let source = owned.or_else(|| Some(candles_of(graph, chart)?.1.inputs.first()?.node));
+    let Some(node) = source else {
+        return Ok(picked.to_owned());
+    };
+    let kind = &graph.description(node).ok_or(NotOpened::Unavailable)?.kind;
+    if owned.is_none() && kind == SAMPLE_SOURCE {
+        return Ok(picked.to_owned());
+    }
+    Ok(kind.clone())
 }
 
 /// Opens the selection and its exact matches in one undo step. Only the last edit
@@ -431,7 +449,11 @@ pub(crate) fn open(
             entry: entry.clone(),
         });
     }
-    host.graph_mut().begin_group();
+    let label = match picked.entry.kind {
+        EntryKind::Symbol(_) => "Symbol changed",
+        EntryKind::File | EntryKind::Metric => "Source changed",
+    };
+    host.graph_mut().begin_group_with_label(label);
     let opened = (|| {
         for selection in std::iter::once(picked).chain(&linked) {
             load(host, windows, bars, selection)?;
