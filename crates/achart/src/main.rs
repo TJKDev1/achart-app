@@ -93,7 +93,14 @@ const STEP_EVERY: Duration = Duration::from_millis(250);
 /// The app's own settings shown in its settings pages: appearance (defaulting to AChart's bundled
 /// theme) and shell. Split into constants because `StaticGroup::inputs` borrows its fields. The
 /// picker keeps its pins apart, in `picker::PICKER_STATE`.
-const APPEARANCE_FIELDS: [StaticField; 3] = appearance_fields(DEFAULT_THEME);
+const APPEARANCE_FIELDS: [StaticField; 3] = {
+    let [theme, overlays, mode] = appearance_fields(DEFAULT_THEME);
+    [
+        theme.with_aliases(&["colour scheme", "color scheme"]),
+        overlays.with_keywords(&["preset"]),
+        mode.with_keywords(&["light", "dark", "system"]),
+    ]
+};
 const APPEARANCE_GROUP: StaticGroup = StaticGroup::inputs("Appearance", &APPEARANCE_FIELDS);
 pub(crate) const SETTINGS: StaticSettingsSchema =
     StaticSettingsSchema::new(&[APPEARANCE_GROUP, shell::GROUP]);

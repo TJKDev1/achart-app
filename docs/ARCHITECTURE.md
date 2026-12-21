@@ -815,6 +815,12 @@ Every page shows human-readable plugin names and jargon-free scope labels. App s
 Settings, Search or Changed. Changed enumerates every set layer across a chart's stack, including
 overridden values, so no non-default setting is hidden.
 
+Search ranks fields across pages with the palette's `match_candidate` (engine ADR 0077). It passes
+the label, aliases and keywords, leaving the field's storage key out. An alias that matches
+another field's label ranks as a keyword, below even a fuzzy label or alias match. Page, group
+and help text matches come last. Ties keep page and field order. With no hits, Search suggests
+the nearest field or group label.
+
 Each edit applies live without an Apply button: theme, overlay and mode edits rebuild the theme
 stack immediately, shell edits swap the active shell, plugin defaults go through
 `Host::set_your_defaults`, which saves them to `preferences.toml` and the workspace's copy as one

@@ -13,7 +13,7 @@ use crate::preferences;
 use crate::{SETTINGS, report};
 
 /// The app's shell setting field, defaulting to AChart's bundled Workstation shell.
-const SHELL_FIELDS: [StaticField; 1] = [shell_field(SHELL_DEFAULT)];
+const SHELL_FIELDS: [StaticField; 1] = [shell_field(SHELL_DEFAULT).with_aliases(&["layout"])];
 
 /// The settings group for choosing the active shell plugin.
 pub(crate) const GROUP: StaticGroup = StaticGroup::inputs("Shell", &SHELL_FIELDS);

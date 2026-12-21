@@ -150,7 +150,8 @@ an undo the toast offers Redo ("Undone: hollow up candles").
 
 ## 7. Search, Changed, "Why this value?" and Inspect
 
-**Search** finds fields by label, help and group, across every plugin and App. Results are live
+**Search** finds fields across every plugin and App. Labels and aliases rank above keywords,
+followed by matches in the page name, group or help. Results are live
 field rows at the page's current scope, shown above them, so a result can be edited in place.
 With no results, it offers the nearest term.
 
@@ -278,8 +279,6 @@ the rule.
   dialog, full screen or window.
 - **Inspect.** ADR 0062 tells the form which layer set a value, but nothing maps a pixel to the
   setting and token that drew it.
-- **Search terms.** Fields now carry aliases and keywords, so search finds "period" under "Length"
-  once a plugin's schema lists it.
 
 ## 13. Task budgets
 
