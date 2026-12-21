@@ -564,15 +564,31 @@ picker. A click on an entry opens it, a click on a tab moves to it, a secondary 
 it, the wheel moves the highlight and a click outside closes the picker. Only the picker's window
 sends it input; the other windows work as before.
 
-**Opening an entry.** `charts::open` makes one undo step of three edits. `Host::open_entry`
-loads the entry in the chart's source, or adds a new source the chart owns if it has none, so the
-sample source stays for the other charts, and sets a symbol entry's symbol and timeframe on the
-chart. The chart's candles then read the new source's bars (§11); a source of another plugin
-in the chart's place takes them over by itself. An entry that names no symbol leaves the chart's,
-or gives a chart with none its source's (`charts::name_charts`), as a new or split chart gets. Last, `Windows::set_symbol` sets the symbol on
-the charts linked to the chart and publishes it on `symbol.1`. One undo takes all three back.
-Loading the symbol in linked charts' own sources is #27. If the entry doesn't open, the picker
-stays open and shows why in a few words for 5 seconds, and the whole error goes to stderr.
+**Opening an entry.** The picker and the palette send the picked entry to
+`AChart::open_picked`. For a symbol, `charts::followers` finds the other charts of its link
+group in every window. A chart follows with the source it owns, or the one its candles draw
+if it borrows a source after a split. A chart without either takes the picked entry. Charts
+on the picked plugin use that entry too.
+
+Before any edit, `picker::linked::Lookup` asks each other plugin once for the symbol, paging
+until it finds the first valid entry whose `EntryKind::Symbol` equals the whole symbol, case
+included. A title, id or partial match doesn't count. It uses the picker's requests and checks
+and keeps only one page per source. The picker pauses its requests while these run. A pick from
+the palette starts the search after the palette closes its catalogs. Browsing again, opening
+another picker or palette, or leaving the workspace cancels the search. An edit, undo or redo
+changes the graph's revision and invalidates the answers. Bars can keep arriving.
+
+A missing catalog, failed search, ten seconds without a complete set of matches or a source
+with no match leaves every chart and the history as they were. The picker shows
+"Symbol unavailable", or the chart shows it if the pick came from the palette.
+
+`charts::open` opens all the entries in one undo group. `Host::open_entry` loads each in the
+chart's source or adds a source the chart owns, and `show_bars` points its candles at that
+source (§11). Each follower keeps its timeframe if the entry lists it, otherwise the host
+uses the entry's default. Only after every chart loads does `Windows::set_symbol` publish the
+symbol once on `symbol.1`. A refused edit abandons the group. The picker stays open on failure
+and shows the reason for 5 seconds. Files and metrics open on the picked chart alone.
+Symbols plugins publish on the bus still go through `Windows::receive` (§17).
 
 **Drawing.** The picker is drawn as a popover over the chart: a tab for each source on a track, the
 search field with the 2 px focus ring, up to 12 entries with `color.list-rule` between them and a

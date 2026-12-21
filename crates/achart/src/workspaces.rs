@@ -461,6 +461,9 @@ impl AChart {
             }
             report(&format!("copied the workspace to {name}, but: {error}"));
         }
+        if self.linked.is_some() {
+            self.close_picker(host);
+        }
         self.saver = Some(saver);
         self.folder.clone_from(&folder);
         self.in_use = lock;

@@ -659,7 +659,7 @@ fn a_reopened_workspace_draws_the_candles_of_the_source_an_entry_opened() {
         window: key,
         chart,
     };
-    charts::open(&mut host, &mut windows, &bars, &picked).unwrap();
+    charts::open(&mut host, &mut windows, &bars, &picked, &BTreeMap::new()).unwrap();
     host.save_workspace(&folder, &windows.saved()).unwrap();
 
     let mut reopened = host_with_catalog(&folder);

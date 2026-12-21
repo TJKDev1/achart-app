@@ -142,6 +142,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         trust,
         keymap: Keymap::default(),
         picker: None,
+        linked: None,
         settings: None,
         palette: AppPalette::new(),
         latest_input: None,

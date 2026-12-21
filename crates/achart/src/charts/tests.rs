@@ -81,7 +81,13 @@ impl Setup {
     }
 
     fn open(&mut self, picked: &Picked) -> Result<(), NotOpened> {
-        open(&mut self.host, &mut self.windows, &self.bars, picked)
+        open(
+            &mut self.host,
+            &mut self.windows,
+            &self.bars,
+            picked,
+            &std::collections::BTreeMap::new(),
+        )
     }
 
     /// The source the chart owns, if any.
