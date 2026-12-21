@@ -197,8 +197,8 @@ fn sidebar_search_pane_and_form_route_ime_and_keys() {
         ui.text_area().is_some(),
         "search field reports IME text_area"
     );
-    assert!(ui.text(env, &TextEvent::Commit("them".into())).redraw);
-    assert!(ui.text(env, &TextEvent::Commit("ex".into())).redraw);
+    assert!(ui.text(env, &TextEvent::Commit("shel".into())).redraw);
+    assert!(ui.text(env, &TextEvent::Commit("lx".into())).redraw);
     let backspace = key_press(
         Key::Named(NamedKey::Backspace),
         Key::Named(NamedKey::Backspace),
@@ -208,7 +208,7 @@ fn sidebar_search_pane_and_form_route_ime_and_keys() {
     assert!(
         drawn_text(&ui.draw(env, SIZE))
             .iter()
-            .any(|t| t.contains("Theme")),
+            .any(|t| t.contains("Shell")),
         "incremental text and Backspace stayed routed to sidebar search"
     );
 
@@ -216,12 +216,8 @@ fn sidebar_search_pane_and_form_route_ime_and_keys() {
     let view_pt = Point::new(layout.body.x + 60.0, layout.body.y + 40.0);
     drop(ui.input(env, &click(view_pt), SIZE));
     drop(ui.input(env, &release(view_pt), SIZE));
-    let tab = key_press(
-        Key::Named(NamedKey::Tab),
-        Key::Named(NamedKey::Tab),
-        Modifiers::default(),
-    );
-    drop(ui.input(env, &tab, SIZE));
+    let tab = |mods| key_press(Key::Named(NamedKey::Tab), Key::Named(NamedKey::Tab), mods);
+    drop(ui.input(env, &tab(Modifiers::default()), SIZE));
     drop(ui.draw(env, SIZE));
     assert!(
         ui.text_area().is_some(),
@@ -230,13 +226,16 @@ fn sidebar_search_pane_and_form_route_ime_and_keys() {
     let edited = ui.text(env, &TextEvent::Commit("x".into()));
     assert!(edited.redraw && !edited.actions.is_empty());
 
-    // Clicking body returns focus to the engine form and reports IME text_area.
+    // Shift+Tab from the App page background reaches Shell, the last control.
     send(&mut ui, &fx.host, vec![ChromeMessage::ClearSearch]);
     drop(ui.draw(env, SIZE));
-    let body_pt = Point::new(layout.body.x + 120.0, layout.body.y + 80.0);
+    let body_pt = Point::new(
+        layout.body.x + 120.0,
+        layout.body.y + layout.body.height - 20.0,
+    );
     drop(ui.input(env, &click(body_pt), SIZE));
     drop(ui.input(env, &release(body_pt), SIZE));
-    drop(ui.input(env, &tab, SIZE));
+    drop(ui.input(env, &tab(Modifiers::SHIFT), SIZE));
     drop(ui.draw(env, SIZE));
     assert!(ui.text_area().is_some(), "form field reports IME text_area");
     assert!(ui.text(env, &TextEvent::Commit("a".into())).redraw);

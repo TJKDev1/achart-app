@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 use achart_core::{ChartId, Owner, Setting, Settings};
 use achart_desktop::{Host, LayerTarget, Preferences, Subject, TargetScope, Variant};
-use achart_host::settings_schema::{Field, FieldKind, SettingsSchema, ToSchema, same_setting};
+use achart_host::settings_schema::{Field, FieldKind, SettingsSchema, same_setting};
 use achart_host::{LayerValues, Resolved};
 
 use super::EditTarget;
@@ -272,10 +272,10 @@ pub(crate) fn changed_entries(
     chart: Option<ChartId>,
 ) -> ChangedGroups {
     let mut groups = ChangedGroups::default();
-    let app_schema = crate::SETTINGS.to_schema();
+    let (app_schema, app_values) = super::appearance::app_fields(preferences);
     collect_schema_changed(
         &app_schema,
-        &preferences.app(&app_schema),
+        &app_values,
         "App",
         |field| EditTarget::App {
             field: field.name.clone(),

@@ -2,9 +2,10 @@
 //! "Why this value?" provenance and inline colour picker (`docs/SETTINGS.md` §2, §7, §10; #16).
 
 use achart_core::{ChartId, Setting};
+use achart_desktop::Preferences;
 use achart_draw::Paint;
 use achart_draw::theme::ColorToken;
-use achart_host::settings_schema::{FieldKind, LineStyle};
+use achart_host::settings_schema::{FieldKind, LineStyle, same_setting};
 use achart_ui::{
     Axis, Button, ButtonIcon, ButtonKind, CheckLook, Checkbox, Choices, FieldLook, Gap, Handler,
     Key, NumberField, Scroll, Stack, Swatch, TextField, TextStyle, Widget,
@@ -307,6 +308,48 @@ fn append_changed_group(
             ],
         ));
     }
+}
+
+/// The App page shares its controls with Search so short choices stay segmented.
+pub(super) fn app_tree(preferences: &Preferences, height: f32) -> Widget<'static, ChromeMessage> {
+    let (schema, values) = super::appearance::app_fields(preferences);
+    let mut items = Vec::new();
+    for group in schema.groups {
+        if group.fields.iter().any(|field| field.label != group.label) {
+            items.push(Widget::styled(group.label.clone(), TextStyle::Muted));
+        }
+        for field in group.fields {
+            let value = super::catalog::value_or_default(&field, &values);
+            let hit = SearchHit {
+                page_name: "App".into(),
+                group_label: group.label.clone(),
+                edit_target: EditTarget::App {
+                    field: field.name.clone(),
+                },
+                destination: Destination::App,
+                value_text: super::catalog::format_setting(&field, &value),
+                field,
+                value,
+            };
+            let key = Key::named(&hit.field.name);
+            let changed = !same_setting(&hit.value, &hit.field.default_value());
+            let mut cells = vec![Widget::text(hit.field.label.clone())];
+            if changed {
+                cells.push(Widget::styled("•", TextStyle::Muted));
+            }
+            cells.extend([Widget::Fill, search_control(key, &hit)]);
+            if changed {
+                cells.push(button(
+                    key.child(1),
+                    "Reset",
+                    ButtonKind::Quiet,
+                    ChromeMessage::Reset(hit.edit_target),
+                ));
+            }
+            items.push(row(Gap::Medium, cells));
+        }
+    }
+    scrolled(PANE_SCROLL, height, Gap::Small, items)
 }
 
 /// Builds live, editable Search results (`docs/SETTINGS.md` §7).
