@@ -1765,7 +1765,13 @@ fn reopening_a_workspace_restores_shell_default_layout_state() {
         workspace::Location::Named,
     )
     .unwrap();
-    let (mut windows, _) = crate::open_windows(&mut reopened_host, &started, &bars()).unwrap();
+    let (mut windows, _) = crate::open_windows(
+        &mut reopened_host,
+        &started,
+        &bars(),
+        &mut achart_desktop::Dialogs::new(),
+    )
+    .unwrap();
     let theme = Theme::new(Mode::Dark);
     let keymap = Keymap::new(
         &crate::app::commands(),

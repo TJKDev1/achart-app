@@ -117,10 +117,20 @@ pub(crate) struct Loaded {
     /// plugin starts from: the host keeps the schemas of node plugins only.
     pub(crate) series: Vec<(String, SettingsSchema)>,
     /// Why each module it skipped didn't load, or why the folder couldn't be listed.
-    pub(crate) problems: Vec<String>,
+    pub(crate) problems: Vec<LoadProblem>,
+}
+
+#[derive(Debug)]
+pub(crate) struct LoadProblem {
+    pub(crate) summary: String,
+    pub(crate) detail: String,
 }
 
 impl Loaded {
+    pub(crate) fn problem(&mut self, summary: String, detail: String) {
+        self.problems.push(LoadProblem { summary, detail });
+    }
+
     /// The settings schema of the series plugin `id`, if it loaded.
     pub(crate) fn series_schema(&self, id: &str) -> Option<&SettingsSchema> {
         self.series
@@ -147,10 +157,13 @@ pub(crate) fn load(host: &mut Host, folder: &Path, table: &[Bundled]) -> Loaded 
     let modules = match modules(folder) {
         Ok(modules) => modules,
         Err(error) => {
-            loaded.problems.push(format!(
-                "couldn't list the bundled plugins in {}: {error}",
-                folder.display()
-            ));
+            loaded.problem(
+                "Couldn't list bundled plugins".into(),
+                format!(
+                    "couldn't list the bundled plugins in {}: {error}",
+                    folder.display()
+                ),
+            );
             return loaded;
         }
     };
@@ -162,9 +175,13 @@ pub(crate) fn load(host: &mut Host, folder: &Path, table: &[Bundled]) -> Loaded 
                 }
                 loaded.ids.push(id);
             }
-            Err(problem) => loaded
-                .problems
-                .push(format!("skipped {}: {problem}", path.display())),
+            Err(problem) => loaded.problem(
+                format!(
+                    "Couldn't load {}",
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                ),
+                format!("skipped {}: {problem}", path.display()),
+            ),
         }
     }
     loaded
