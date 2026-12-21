@@ -541,7 +541,7 @@ impl AChart {
             report("no other recent workspace to switch to");
             return false;
         };
-        succeeded(self.open_folder(host, &folder))
+        succeeded(self.open_folder(host, &folder)) || self.dialogs.is_open()
     }
 
     /// Saves this workspace, then opens the one in `folder` in its place, with its windows,
@@ -557,6 +557,17 @@ impl AChart {
     /// open, this workspace can't be saved, or the other doesn't open. The app stays in this
     /// workspace.
     pub(crate) fn open_folder(&mut self, host: &mut Host, folder: &Path) -> Result<(), String> {
+        let result = self.try_open_folder(host, folder);
+        if result.is_err() {
+            crate::dialogs::message(
+                &mut self.dialogs,
+                &format!("Couldn't open workspace: {}", folder.display()),
+            );
+        }
+        result
+    }
+
+    fn try_open_folder(&mut self, host: &mut Host, folder: &Path) -> Result<(), String> {
         if same_folder(&self.folder, folder) {
             return Ok(());
         }
@@ -638,17 +649,17 @@ impl AChart {
         #[cfg(test)]
         tests::fail_if_set(folder)?;
         let (windows, as_saved) =
-            crate::open_windows(host, &started, &self.bars).map_err(|message| Unswitched {
-                message,
-                graph_kept: false,
-            })?;
-        if let Some(message) = crate::unopened_message(&started, folder) {
-            report(&message);
-        }
+            crate::open_windows(host, &started, &self.bars, &mut self.dialogs).map_err(
+                |message| Unswitched {
+                    message,
+                    graph_kept: false,
+                },
+            )?;
+        crate::report_unopened(&mut self.dialogs, &started, folder);
         self.windows = windows;
         // The old windows' keys may come back for the new ones.
         self.trust.forget_windows();
-        self.notices = crate::start_notices(&started, &self.windows);
+        self.notices = crate::start_notices(&started);
         self.toasts = Toasts::default();
         self.theme_files = ThemeFiles::beside(preferences::of(host).path(), Some(folder));
         self.rebuild_theme();

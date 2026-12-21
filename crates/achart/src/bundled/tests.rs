@@ -71,8 +71,8 @@ fn load_skips_a_bad_module_and_loads_the_rest() {
         panic!("one problem: {:?}", loaded.problems);
     };
     assert!(
-        problem.contains("zz-notes.wasm"),
-        "it names the module: {problem}"
+        problem.detail.contains("zz-notes.wasm"),
+        "it names the module: {problem:?}"
     );
     assert!(
         loaded.missing(&table).is_empty(),
@@ -100,8 +100,10 @@ fn load_refuses_a_plugin_the_table_doesnt_list() {
         panic!("one problem: {:?}", loaded.problems);
     };
     assert!(
-        problem.contains("`src.sample` isn't a plugin the app bundles"),
-        "it says why: {problem}"
+        problem
+            .detail
+            .contains("`src.sample` isn't a plugin the app bundles"),
+        "it says why: {problem:?}"
     );
     assert_eq!(
         loaded.missing(&table),

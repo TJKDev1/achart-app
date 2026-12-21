@@ -675,7 +675,7 @@ fn switching_to_a_damaged_workspace_sets_it_aside_and_starts_a_new_one() {
     );
     assert!(sample_node(&host).is_some());
     assert_eq!(app.windows.keys().len(), 1, "with its first window");
-    assert!(app.notices.shows(app.windows.keys()[0]), "and a notice");
+    assert!(app.dialogs.is_open(), "the move needs acknowledgement");
     assert!(!host.graph().can_undo(), "and nothing to undo");
 
     // The workspace it left was saved.
@@ -982,7 +982,8 @@ fn the_next_start_is_in_the_workspace_the_app_left() {
         app.new_workspace(&mut host, "other").unwrap();
     }
     let list = crate::open_recent(root.join(crate::recent::RECENT_FILE));
-    let claimed = crate::claim_workspace(&root, None, &list).unwrap();
+    let claimed =
+        crate::claim_workspace(&root, None, &list, &mut achart_desktop::Dialogs::new()).unwrap();
     assert_eq!(claimed.folder, workspaces.join("other"));
     drop(claimed.in_use);
     let (app, _host) = started_app(&claimed.folder, &root);

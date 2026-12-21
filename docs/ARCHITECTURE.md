@@ -97,9 +97,15 @@ one (X11). Older preference values of `default`, `light`, `dark` or `color-blind
 workspace's folder hold changes on top. A theme file the app can't read is left out and reported on
 stderr.
 
-Problems the app can carry on after, such as a damaged preferences line or a module that won't
-load, are written to stderr. There is no status bar or log screen yet. A problem it can't carry
-on after, such as a missing required plugin, ends the app with an error.
+The app writes diagnostics to stderr. Plugin load problems, workspaces it couldn't open or
+moved aside and undo steps lost in a repair also go to the engine's `Dialogs`. The queue belongs
+to `AChart` and shows the same messages over every window. A trust screen draws above them and
+takes input first. Otherwise, while a message is open, only the dialog gets pointer, wheel,
+touch and key events. Text input stops and the pointer becomes an arrow.
+
+If preparation fails before `run_windows`, for example because a required plugin is missing or
+every default workspace is taken, `FailedLaunch` opens one window with an empty host. Dismissing
+the last message closes it. The process returns the original error.
 
 ## 4. The data folder
 
@@ -261,12 +267,12 @@ missing or unreadable on startup, setup opens again, replacing the file when con
   - A named workspace, in the data folder's `workspaces`, holds nothing else, so its whole folder
     is renamed to `<name>.damaged`, such as `default.damaged`, or `.damaged.1`, `.damaged.2` and
     so on, never over an older one. Renaming it back restores the old workspace whole. Then the
-    app starts a new workspace there, reports where the old one went, and shows a passing
-    notice. If the rename fails, the app stops rather than overwrite a file it couldn't read.
+    app starts a new workspace there and shows the old one's new path in a dialog. If the rename
+    fails, the app leaves the file alone and either tries another folder or stops (§15).
   - Outside the data folder the app never moves or deletes anything; a `workspace.json` it can't
     open there is refused. The folder may be the user's own, and its `workspace.json` another
-    program's file. The refusal is said in the terminal, for now (#77), and the folder stays as
-    it was, whatever the reason the file didn't open: damaged, newer or another program's.
+    program's file. A dialog reports the refusal. The folder stays as it was, whatever the
+    reason the file didn't open: damaged, newer or another program's.
 - **A workspace the app leaves alone.** A file of a format version newer than this engine reads may
   come from a newer app, and saving over it would lose what the newer app keeps. The app leaves
   the folder as it is, starts a new workspace that it never saves, and shows a notice in every
@@ -312,8 +318,8 @@ as the add of a chart that now has candles. The layouts are the app's, so `works
 also drops each step with a layout app edit (`achart-desktop.layouts.1`, engine ADR 0066) that
 names a window which adopted a chart: undoing or redoing it would lay that window out without
 the chart. A dropped step takes every step beyond it, so the repair is the floor of the history.
-The app reports how many steps it dropped. `workspace::lays_out` reads the windows each app edit
-names with the engine's `layout_edit_windows` (engine #473), which gives none for a later tag
+A dialog reports how many steps the repair dropped. `workspace::lays_out` reads the windows each
+app edit names with the engine's `layout_edit_windows` (engine #473), which gives none for a later tag
 that `Windows::walked` skips too, so such an edit never counts. A kept step of such a tag,
 such as `achart-desktop.layouts.2` from a later version, is harmless: `walked` skips it, so it
 can't lay a window out at all, and the windows only follow the graph.
@@ -766,10 +772,9 @@ holds none. A path to something that isn't a folder is refused, and so is a fold
 other files but no `workspace.json`, so a new workspace never mixes with the user's files; a
 workspace's `theme.toml`, unfinished `*.partial` writes and the files systems leave in any folder,
 such as `.DS_Store`, don't count. Nor does `plugins`, but only when it holds nothing but folders
-named by plugin ids, each with only a `store` or `store.partial` in it. For now the refusal is
-said in the terminal; the app's dialogs are #77. A missing folder whose parent is there becomes a
-new workspace; if the parent is missing too, the path is more likely a typo, and the app stops
-with an error.
+named by plugin ids, each with only a `store` or `store.partial` in it. A dialog reports the
+refusal. A missing folder whose parent is there becomes a new workspace; if the parent is missing
+too, the path is more likely a typo, and the app stops with an error.
 
 **The recent list.** `recent::Recent` keeps up to 10 folders, newest first, each once: two paths
 count as one folder if their components match or, where both exist, they resolve to the same one.
@@ -837,11 +842,11 @@ The user can rebind each. Inside the box, the chord of the scope it shows closes
 scope's chord switches to that scope. A shell's `OpenPalette` opens it too, below the shell's
 anchor, on the scope it names.
 
-**Input and drawing.** Each window event goes to the layer before anything but a trust screen. It
+**Input and drawing.** Trust screens and message dialogs take input before the palette. It
 takes every event in the box's window, and a press in another window closes the box and reaches
 nothing else. The box draws over the shell, the panels, the picker, Settings and the toasts, and
-under the trust screens. A trust screen closes the box when it opens, whether the plugin manager
-or the picker's Review opens it. The box closes when its window does, by a close or an undo. The query field gets the
+under messages and trust screens. A trust screen closes the box when it opens, whether the plugin
+manager or the picker's Review opens it. The box closes when its window does, by a close or an undo. The query field gets the
 window's input method and the pointer shape over the box. The box's look is the engine's: a
 search head, rows of icon, title, end and chevron under "Best match" and the kind groups, and a
 footer naming what Enter does, fitted to its rows.

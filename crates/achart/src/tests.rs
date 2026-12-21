@@ -7,7 +7,7 @@ use std::slice;
 use achart_chart::ChartView;
 use achart_core::{ChartId, ChartState, Settings, Timestamp, WindowId};
 use achart_desktop::{
-    FramePosition, FrameSize, Host, MultiWindowApp, NewChart, PLUGINS_FOLDER, Preferences,
+    Dialogs, FramePosition, FrameSize, Host, MultiWindowApp, NewChart, PLUGINS_FOLDER, Preferences,
     SavedWindow, TrustMark, WORKSPACE_FILE, WindowFrame, WindowKey, Windows,
 };
 use achart_draw::Color;
@@ -16,8 +16,8 @@ use achart_host::catalog::{Entry, EntryKind};
 use achart_view::{Beside, ChartLayout, Direction, Place, Viewport};
 
 use super::{
-    Args, ICONS, Opening, Pick, add_recent, app, args, claim_workspace, clean_up, load_plugins,
-    new_host, open_recent, open_theme, open_trust, open_windows, release_unsaved, remove_untouched,
+    Args, ICONS, Opening, Pick, add_recent, app, args, clean_up, load_plugins, new_host,
+    open_recent, open_theme, open_trust, open_windows, release_unsaved, remove_untouched,
     saver_for, start, start_notices, stores_before_open, theme_folder, unopened_message,
     window_icon, window_options, workspace_folder,
 };
@@ -91,6 +91,14 @@ fn the_arguments_are_a_plugin_to_install_and_a_workspace() {
         parse(&["--workspace", "a", "--workspace", "b"]).is_err(),
         "two workspaces"
     );
+}
+
+fn claim_workspace(
+    data: &Path,
+    workspace: Option<PathBuf>,
+    recent: &Recent,
+) -> Result<super::Claimed, String> {
+    super::claim_workspace(data, workspace, recent, &mut Dialogs::new())
 }
 
 /// The folders of `recent`, newest first.
@@ -587,7 +595,8 @@ fn a_new_workspace_gets_one_window_of_the_samples_candles() {
     let mut host = host_with_sample(&folder);
     hand_empty_preferences(&mut host, &folder);
     let started = workspace::open(&mut host, &folder, Access::Free, Location::Named).unwrap();
-    let (windows, as_saved) = open_windows(&mut host, &started, &bars()).unwrap();
+    let (windows, as_saved) =
+        open_windows(&mut host, &started, &bars(), &mut Dialogs::new()).unwrap();
     assert_eq!(windows.keys(), [WindowKey(0)]);
     assert!(!as_saved, "a new workspace was never saved");
     let chart = windows.window(WindowKey(0)).unwrap().focus().unwrap();
@@ -619,7 +628,8 @@ fn every_saved_window_opens_again_and_charts_saved_without_series_get_candles() 
     }
     started.windows = saved;
     started.as_saved = true;
-    let (windows, as_saved) = open_windows(&mut host, &started, &bars()).unwrap();
+    let (windows, as_saved) =
+        open_windows(&mut host, &started, &bars(), &mut Dialogs::new()).unwrap();
     assert_eq!(
         windows.keys(),
         [WindowKey(2), WindowKey(5)],
@@ -642,7 +652,7 @@ fn a_reopened_workspace_draws_the_candles_of_the_source_an_entry_opened() {
     hand_empty_preferences(&mut host, &folder);
     let started = workspace::open(&mut host, &folder, Access::Free, Location::Named).unwrap();
     let bars = bars();
-    let (mut windows, _) = open_windows(&mut host, &started, &bars).unwrap();
+    let (mut windows, _) = open_windows(&mut host, &started, &bars, &mut Dialogs::new()).unwrap();
     let key = windows.keys()[0];
     let chart = windows.window(key).unwrap().focus().unwrap();
     let picked = Picked {
@@ -666,7 +676,8 @@ fn a_reopened_workspace_draws_the_candles_of_the_source_an_entry_opened() {
     hand_empty_preferences(&mut reopened, &folder);
     let started = workspace::open(&mut reopened, &folder, Access::Free, Location::Named).unwrap();
     assert!(started.as_saved);
-    let (mut windows, as_saved) = open_windows(&mut reopened, &started, &bars).unwrap();
+    let (mut windows, as_saved) =
+        open_windows(&mut reopened, &started, &bars, &mut Dialogs::new()).unwrap();
     assert!(as_saved, "the candles were saved");
     let graph = reopened.graph();
     let shown = charts::source_of(graph, chart).unwrap();
@@ -694,6 +705,7 @@ fn started_with(folder: &Path, file: &[u8]) -> (Started, Windows) {
         &mut host,
         &mut Opening::chosen(folder, Location::Named),
         &bars(),
+        &mut Dialogs::new(),
     )
     .unwrap();
     (started, windows)
@@ -723,11 +735,12 @@ fn a_workspace_that_opens_has_no_message_or_notice() {
         &mut host,
         &mut Opening::chosen(&folder, Location::Named),
         &bars(),
+        &mut Dialogs::new(),
     )
     .unwrap();
     assert_eq!(unopened_message(&started, &folder), None, "a new workspace");
     let window = windows.keys()[0];
-    assert_eq!(notice_in(&start_notices(&started, &windows), window), None);
+    assert_eq!(notice_in(&start_notices(&started), window), None);
 }
 
 #[test]
@@ -742,7 +755,7 @@ fn a_damaged_workspace_says_where_it_went() {
         )),
         "{message}"
     );
-    let mut to = folder.into_os_string();
+    let mut to = folder.as_os_str().to_owned();
     to.push(".damaged");
     assert!(
         message.ends_with(&format!(
@@ -751,14 +764,10 @@ fn a_damaged_workspace_says_where_it_went() {
         )),
         "{message}"
     );
-    let notices = start_notices(&started, &windows);
-    let window = windows.keys()[0];
-    assert_eq!(
-        notice_in(&notices, window).as_deref(),
-        Some("Damaged workspace set aside")
-    );
-    let other = WindowKey(window.0 + 1);
-    assert_eq!(notice_in(&notices, other), None, "only the first window");
+    let mut dialogs = Dialogs::new();
+    crate::report_unopened(&mut dialogs, &started, &folder);
+    assert!(dialogs.is_open(), "the move needs acknowledgement");
+    assert_eq!(notice_in(&start_notices(&started), windows.keys()[0]), None);
 }
 
 #[test]
@@ -780,7 +789,7 @@ fn a_workspace_left_alone_says_the_run_saves_nothing() {
         )),
         "{message}"
     );
-    let notices = start_notices(&started, &windows);
+    let notices = start_notices(&started);
     for window in [windows.keys()[0], WindowKey(windows.keys()[0].0 + 1)] {
         assert_eq!(
             notice_in(&notices, window).as_deref(),
@@ -806,6 +815,7 @@ fn only_a_workspace_the_app_may_write_gets_a_saver() {
         &mut host,
         &mut Opening::chosen(&folder, Location::Named),
         &bars(),
+        &mut Dialogs::new(),
     )
     .unwrap();
     let mut saver = saver_for(
@@ -824,6 +834,7 @@ fn only_a_workspace_the_app_may_write_gets_a_saver() {
         &mut host,
         &mut Opening::chosen(&folder, Location::Named),
         &bars(),
+        &mut Dialogs::new(),
     )
     .unwrap();
     let mut saver = saver_for(
@@ -861,6 +872,7 @@ fn a_new_workspace_after_a_damaged_one_saves_at_once_and_keeps_its_stores_there(
         &mut host,
         &mut Opening::chosen(&folder, Location::Named),
         &bars(),
+        &mut Dialogs::new(),
     )
     .unwrap();
     let saver = saver_for(
@@ -894,6 +906,7 @@ fn a_failed_save_after_a_damaged_one_leaves_the_saver_to_try_again() {
         &mut host,
         &mut Opening::chosen(&workspace, Location::Named),
         &bars(),
+        &mut Dialogs::new(),
     )
     .unwrap();
     // A file where the new workspace's folder goes, so the save can't write it.
@@ -937,6 +950,7 @@ fn a_run_that_leaves_its_workspace_alone_reads_none_of_its_theme() {
         &mut host,
         &mut Opening::chosen(&opened, Location::Named),
         &bars(),
+        &mut Dialogs::new(),
     )
     .unwrap();
     let bundled_themes = bundled_themes_dir();
@@ -990,6 +1004,7 @@ fn open_theme_defaults_to_bundled_achart() {
         &mut host,
         &mut Opening::chosen(&folder, Location::Named),
         &bars(),
+        &mut Dialogs::new(),
     )
     .unwrap();
     let opened = open_theme(
@@ -1027,6 +1042,7 @@ fn open_theme_maps_legacy_default_preference_to_bundled_achart() {
         &mut host,
         &mut Opening::chosen(&folder, Location::Named),
         &bars(),
+        &mut Dialogs::new(),
     )
     .unwrap();
     let opened = open_theme(
@@ -1147,6 +1163,7 @@ fn a_start_that_changed_a_saved_workspace_saves_at_the_first_autosave() {
         &mut host,
         &mut Opening::chosen(&folder, Location::Named),
         &bars(),
+        &mut Dialogs::new(),
     )
     .unwrap();
     assert!(!as_saved, "the chart got candles");
@@ -1188,7 +1205,14 @@ fn the_plugins_load_unless_a_required_one_is_missing() {
     let installs = installed::folder_in(&folder);
     let table = bundled::table();
     fs::write(folder.join("src.sample.wasm"), sample_wasm()).unwrap();
-    let error = load_plugins(&mut empty_host(&folder), &folder, &installs, &table).unwrap_err();
+    let error = load_plugins(
+        &mut empty_host(&folder),
+        &folder,
+        &installs,
+        &table,
+        &mut Dialogs::new(),
+    )
+    .unwrap_err();
     assert!(
         error.starts_with("the app needs chart.candles, shell.default from "),
         "{error}"
@@ -1197,7 +1221,14 @@ fn the_plugins_load_unless_a_required_one_is_missing() {
 
     fs::write(folder.join("chart.candles.wasm"), candles_wasm()).unwrap();
     fs::write(folder.join("shell.default.wasm"), shell_wasm()).unwrap();
-    let loaded = load_plugins(&mut empty_host(&folder), &folder, &installs, &table).unwrap();
+    let loaded = load_plugins(
+        &mut empty_host(&folder),
+        &folder,
+        &installs,
+        &table,
+        &mut Dialogs::new(),
+    )
+    .unwrap();
     assert_eq!(loaded.ids, [CANDLES, SHELL_DEFAULT, SAMPLE_SOURCE]);
     assert!(
         loaded.series_schema(CANDLES).is_some(),
@@ -1214,6 +1245,7 @@ fn reopen(folder: &Path) -> (Host, Started, Windows) {
         &mut host,
         &mut Opening::chosen(folder, Location::Named),
         &bars(),
+        &mut Dialogs::new(),
     )
     .unwrap();
     (host, started, windows)
