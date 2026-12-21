@@ -19,7 +19,7 @@ use achart_host::{SettingsForm, View};
 use achart_palette::{CatalogEntry, Workspace, catalog_queries};
 
 use super::{AChart, Origins};
-use crate::charts::{self, source_of};
+use crate::charts::source_of;
 use crate::picker::{self, Picker};
 use crate::recent::same_folder;
 use crate::settings_ui::catalog::chart_subjects;
@@ -400,13 +400,7 @@ impl AChart {
             report(&format!("{plugin} no longer lists {entry_id}"));
             return false;
         };
-        match charts::open(host, &mut self.windows, &self.bars, &picked) {
-            Ok(()) => true,
-            Err(error) => {
-                report(&format!("couldn't open {entry_id} from {plugin}: {error}"));
-                false
-            }
-        }
+        self.open_picked(host, &picked)
     }
 }
 

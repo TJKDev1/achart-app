@@ -166,7 +166,6 @@ fn prepare(reports: &mut Vec<String>) -> Result<Launch, Box<dyn Error>> {
     let notices = start_notices(&started);
     let saver = saver_for(started, as_saved, &opening, &mut host, &windows);
     add_recent(&mut recent, saver.as_ref());
-    let trust = open_trust(&mut host, &data, installs, table, install.as_deref());
     let app = AChart {
         bars,
         dialogs,
@@ -180,9 +179,10 @@ fn prepare(reports: &mut Vec<String>) -> Result<Launch, Box<dyn Error>> {
         theme_problems: opened_theme.problems,
         close_save_failed: false,
         failures: Failures::default(),
-        trust,
+        trust: open_trust(&mut host, &data, installs, table, install.as_deref()),
         keymap: Keymap::default(),
         picker: None,
+        linked: None,
         settings: None,
         palette: AppPalette::new(),
         latest_input: None,

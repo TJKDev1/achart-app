@@ -191,6 +191,10 @@ impl Notices {
         let Some(label) = self.label(window) else {
             return Vec::new();
         };
+        Self::draw_label(label, theme, size)
+    }
+
+    pub(crate) fn draw_label(label: &str, theme: &Theme, size: LogicalSize<u32>) -> Vec<Command> {
         let font = theme.length(LengthToken::TextMd);
         let padding = theme.length(LengthToken::MediumSpace);
         // Labels are a few words, far below where `f32` loses whole numbers.

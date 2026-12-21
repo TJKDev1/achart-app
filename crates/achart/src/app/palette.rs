@@ -695,7 +695,7 @@ impl AChart {
 
     /// Shows in `window` the Undo toast for the step the palette just made, named as the
     /// history names it.
-    fn show_undo_toast(&mut self, host: &Host, window: WindowKey) -> bool {
+    pub(super) fn show_undo_toast(&mut self, host: &Host, window: WindowKey) -> bool {
         let graph = host.graph();
         if let Some(label) = graph.undo_label() {
             self.toasts.edited(window, label, graph.revision());
