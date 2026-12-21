@@ -7,8 +7,8 @@ use std::slice;
 use achart_chart::ChartView;
 use achart_core::{ChartId, ChartState, Settings, Timestamp, WindowId};
 use achart_desktop::{
-    Dialogs, FramePosition, FrameSize, Host, MultiWindowApp, NewChart, PLUGINS_FOLDER, Preferences,
-    SavedWindow, TrustMark, WORKSPACE_FILE, WindowFrame, WindowKey, Windows,
+    App, Dialogs, FramePosition, FrameSize, Host, MultiWindowApp, NewChart, PLUGINS_FOLDER,
+    Preferences, SavedWindow, TrustMark, WORKSPACE_FILE, WindowFrame, WindowKey, Windows,
 };
 use achart_draw::Color;
 use achart_draw::theme::ColorToken;
@@ -24,6 +24,7 @@ use super::{
 use crate::app::{AChart, Saver};
 use crate::bundled::{self, CANDLES, SAMPLE_SOURCE, SAMPLE_SYMBOL, SHELL_DEFAULT};
 use crate::charts::{self, Picked};
+use crate::dialogs;
 use crate::in_use::Access;
 use crate::in_use::InUse;
 use crate::installed;
@@ -731,13 +732,15 @@ fn a_workspace_that_opens_has_no_message_or_notice() {
     let folder = empty_folder("opens-quietly");
     let mut host = host_with_sample(&folder);
     hand_empty_preferences(&mut host, &folder);
+    let mut dialogs = Dialogs::new();
     let (started, windows, _) = start(
         &mut host,
         &mut Opening::chosen(&folder, Location::Named),
         &bars(),
-        &mut Dialogs::new(),
+        &mut dialogs,
     )
     .unwrap();
+    assert!(!dialogs.is_open(), "no repair warning");
     assert_eq!(unopened_message(&started, &folder), None, "a new workspace");
     let window = windows.keys()[0];
     assert_eq!(notice_in(&start_notices(&started), window), None);
@@ -767,7 +770,41 @@ fn a_damaged_workspace_says_where_it_went() {
     let mut dialogs = Dialogs::new();
     crate::report_unopened(&mut dialogs, &started, &folder);
     assert!(dialogs.is_open(), "the move needs acknowledgement");
+    // A long path keeps both the warning and the name of the moved folder.
+    let mut actual = Dialogs::new();
+    let mut expected = Dialogs::new();
+    dialogs::message(&mut actual, "folder\nname");
+    expected.message("folder name").unwrap();
+    let exact = "é".repeat(Dialogs::MAX_TEXT);
+    dialogs::message(&mut actual, &exact);
+    expected.message(exact).unwrap();
+    let prefix = "a".repeat(120);
+    let suffix = format!("{}.damaged.2", "é".repeat(109));
+    dialogs::message(&mut actual, &format!("{prefix}/x{suffix}"));
+    expected.message(format!("{prefix}…{suffix}")).unwrap();
+    assert_eq!(actual, expected);
+    check_startup_reports(dialogs);
     assert_eq!(notice_in(&start_notices(&started), windows.keys()[0]), None);
+}
+
+fn check_startup_reports(mut expected: Dialogs) {
+    // Workspace and repair messages occupy the first two slots at startup.
+    expected.message("History repaired").unwrap();
+    let first = expected.clone();
+    let mut reports = Vec::new();
+    for index in 0..29 {
+        let text = format!("Skipped plugin {index}");
+        expected.message(&text).unwrap();
+        reports.push(text);
+    }
+    let mut exact = first.clone();
+    dialogs::startup_reports(&mut exact, &reports);
+    assert_eq!(exact, expected, "no overflow message at the limit");
+    reports.extend(["Extra one".to_owned(), "Extra two".to_owned()]);
+    let mut overflow = first;
+    dialogs::startup_reports(&mut overflow, &reports);
+    expected.message("Other startup problems: 2").unwrap();
+    assert_eq!(overflow, expected, "the last slot counts omitted problems");
 }
 
 #[test]
@@ -1218,6 +1255,8 @@ fn the_plugins_load_unless_a_required_one_is_missing() {
         "missing required plugins: chart.candles, shell.default"
     );
 
+    check_failure_window(&error);
+
     fs::write(folder.join("chart.candles.wasm"), candles_wasm()).unwrap();
     fs::write(folder.join("shell.default.wasm"), shell_wasm()).unwrap();
     let loaded = load_plugins(
@@ -1233,6 +1272,20 @@ fn the_plugins_load_unless_a_required_one_is_missing() {
         loaded.series_schema(CANDLES).is_some(),
         "with the candles' schema"
     );
+}
+
+fn check_failure_window(error: &str) {
+    let (mut host, mut failure, _) = dialogs::failure_window(&[], error).unwrap();
+    let size = achart_desktop::LogicalSize::new(1200, 800);
+    assert!(
+        failure.is_open(),
+        "the launch error stays until acknowledged"
+    );
+    let drawn = failure.draw(&mut host, size).unwrap();
+    assert!(crate::test_support::find_text_origin(&drawn, "OK").is_some());
+    let enter = crate::test_support::named_key_press(achart_draw::input::NamedKey::Enter);
+    assert!(failure.input(&mut host, &enter, size).unwrap());
+    assert!(!failure.is_open(), "OK closes the last message");
 }
 
 /// The workspace in `folder` opened as the app starts it, on a new host with the sample source

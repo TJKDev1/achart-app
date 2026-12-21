@@ -3,7 +3,7 @@
 use std::env;
 
 use achart_core::Timestamp;
-use achart_desktop::{App, DesktopError, Dialogs, Host, LogicalSize, run};
+use achart_desktop::{App, DesktopError, Dialogs, Host, LogicalSize, WindowOptions};
 use achart_draw::Command;
 use achart_draw::input::Input;
 use achart_draw::theme::Theme;
@@ -33,7 +33,7 @@ pub(crate) fn message(dialogs: &mut Dialogs, text: &str) {
 }
 
 /// A failed launch has no workspace or plugins. The empty host supplies the text measurer.
-struct FailedLaunch {
+pub(crate) struct FailedLaunch {
     dialogs: Dialogs,
     theme: Theme,
 }
@@ -52,7 +52,11 @@ pub(crate) fn startup_reports(dialogs: &mut Dialogs, reports: &[String]) {
     }
 }
 
-pub(crate) fn show_failure(reports: &[String], reason: &str) -> Result<(), DesktopError> {
+/// Prepare the failure window before main starts the desktop event loop.
+pub(crate) fn failure_window(
+    reports: &[String],
+    reason: &str,
+) -> Result<(Host, FailedLaunch, WindowOptions), DesktopError> {
     let mut dialogs = Dialogs::new();
     message(&mut dialogs, &format!("Couldn't start AChart: {reason}"));
     startup_reports(&mut dialogs, reports);
@@ -60,7 +64,7 @@ pub(crate) fn show_failure(reports: &[String], reason: &str) -> Result<(), Deskt
     let host = new_host(&temp, &temp)?;
     let theme = Theme::new(SYSTEM_MODE_AT_START);
     let options = window_options(theme.clone());
-    run(host, FailedLaunch { dialogs, theme }, options)
+    Ok((host, FailedLaunch { dialogs, theme }, options))
 }
 
 impl App for FailedLaunch {

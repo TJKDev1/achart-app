@@ -106,7 +106,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut launch = match prepare(&mut reports) {
         Ok(launch) => launch,
         Err(error) => {
-            if let Err(display) = dialogs::show_failure(&reports, &error.to_string()) {
+            let window = dialogs::failure_window(&reports, &error.to_string());
+            if let Err(display) =
+                window.and_then(|(host, app, options)| achart_desktop::run(host, app, options))
+            {
                 report(&display.to_string());
             }
             return Err(error);
