@@ -42,5 +42,6 @@ color.series-6 = "#758547"
 color.series-7 = "#96784c"
 color.series-8 = "#7c705c"
 color.warning = "#967630"
-color.danger = "#96623c"
+# Keep OnAccent text above 4.5:1 on destructive buttons within the 60% channel cap.
+color.danger = "#997240"
 color.info = "#7e8756"
