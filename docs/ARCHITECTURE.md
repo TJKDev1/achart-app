@@ -830,6 +830,12 @@ the stack, and switching it off or resetting it removes just that name. Undo res
 list in order, including user overlays. The first appearance edit splits a legacy theme name
 into its theme, mode and overlays in one write.
 
+Search ranks fields across pages with the palette's `match_candidate` (engine ADR 0077). It passes
+the label, aliases and keywords, leaving the field's storage key out. An alias that matches
+another field's label ranks as a keyword, below even a fuzzy label or alias match. Page, group
+and help text matches come last. Ties keep page and field order. With no hits, Search suggests
+the nearest field or group label.
+
 Each edit applies live without an Apply button: theme, overlay and mode edits rebuild the theme
 stack immediately, shell edits swap the active shell, plugin defaults go through
 `Host::set_your_defaults`, which saves them to `preferences.toml` and the workspace's copy as one

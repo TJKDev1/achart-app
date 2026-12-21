@@ -77,7 +77,8 @@ const SETTINGS: SettingsSchema = SettingsSchema::new(&[Group::inputs(
         Field::choice("interval", "Interval", DEFAULT_INTERVAL, INTERVAL_CHOICES)
             .primary()
             .not_local()
-            .with_aliases(&["timeframe"]),
+            .with_aliases(&["timeframe"])
+            .with_keywords(&["period", "bar duration"]),
     ],
 )]);
 
