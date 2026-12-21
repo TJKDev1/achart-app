@@ -20,8 +20,7 @@ use achart_draw::theme::{LengthToken, Mode, Theme};
 use super::{AChart, AUTOSAVE_EVERY, Failures, OPEN, PIN, PLUGINS, REDO, Saver};
 use crate::picker::{PICKER_STATE, PINNED};
 use crate::test_support::{
-    CATALOG_ID, FEED_ID, NET_CATALOG_ID, bars, catalog_wasm, feed_wasm, hand_empty_preferences,
-    net_catalog_wasm,
+    CATALOG_ID, FEED_ID, bars, catalog_wasm, feed_wasm, hand_empty_preferences,
 };
 use crate::test_support::{empty_folder, finish_loads, host_with_sample};
 use crate::toast::{Walk, toast_height};
@@ -1510,31 +1509,38 @@ fn a_review_of_a_plugin_with_no_nodes_shows_no_toast() {
 #[test]
 fn removing_a_plugin_in_the_manager_unpins_it() {
     let folder = empty_folder("picker-unpin-removed-app");
-    let (mut app, mut host) = app(&folder);
-    let file = folder.join("net-catalog.wasm");
-    fs::write(&file, net_catalog_wasm()).unwrap();
-    app.trust.start_install(&host, &file).unwrap();
-    let Some(Shown::Install { prompt, .. }) = &mut app.trust.shown else {
-        panic!("the install prompt is open");
-    };
-    prompt.approve();
-    app.trust.settle(&mut host);
+    let (mut app, mut host) = app_with_installed_catalog(&folder);
+    let window = app.windows.keys()[0];
+    open_then_allow_storage(&mut app, &mut host, window, "sym000");
     let schema = PICKER_STATE.to_schema();
     host.preferences_mut()
         .unwrap()
-        .set_app_value(&schema, PINNED, format!("{NET_CATALOG_ID} other"))
+        .set_app_value(&schema, PINNED, format!("{CATALOG_ID} other"))
         .unwrap();
     app.trust.open_manager(&host).unwrap();
     app.trust
-        .request(&mut host, ManagerRequest::Remove(NET_CATALOG_ID.into()));
-    let window = app.windows.keys()[0];
+        .request(&mut host, ManagerRequest::Remove(CATALOG_ID.into()));
     let moved = Input::Pointer(PointerEvent {
         action: PointerAction::Moved,
         point: Point::new(1.0, 1.0),
         modifiers: Modifiers::default(),
     });
-    app.input(&mut host, window, &moved, LogicalSize::new(800, 600))
-        .unwrap();
+    app.trust_input(&mut host, window, &moved, LogicalSize::new(800, 600));
+    assert!(!app.trust.is_open());
+    assert!(draws_text(
+        &mut app,
+        &mut host,
+        window,
+        "test.catalog removed from chart"
+    ));
+    assert!(draws_text(
+        &mut app,
+        &mut host,
+        window,
+        "test.catalog removed"
+    ));
+    assert!(press(&mut app, &mut host, window, &primary_key("z", false)));
+    assert_eq!(host.unbuilt_nodes().len(), 1);
     let saved = Preferences::open(host.preferences().unwrap().path()).unwrap();
     assert_eq!(
         saved.app(&schema).str(PINNED),

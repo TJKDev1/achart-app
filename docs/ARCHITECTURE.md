@@ -217,14 +217,28 @@ in `preferences.toml` (engine #474): Command on macOS, as its apps' shortcuts do
 elsewhere. A `[keys]` line for `primary+o` binds or frees the same keys on every platform; one for
 `control+o` names Control on macOS too. The manager lists the bundled plugins that loaded under
 Built in (`trust::bundled_rows`), each with its version and the permissions the bundled table gives
-it, above the plugins the user installed. Built-in rows have no actions until #73 decides what the
-user may do with them. From the manager the user reviews an installed plugin's permissions in the
-prompt or removes the plugin. A review that changes what a running plugin may do applies at once:
+it, above the plugins the user installed. Built-in rows have no actions yet. #73 calls for a
+warning about what stops working before removing a bundled plugin, including a required one
+(#74). From the manager the user reviews an installed plugin's permissions in the prompt or
+removes the plugin. A review that changes what a running plugin may do applies at once:
 `Host::set_approval` restarts the plugin's nodes in one undo step and its open catalog
 (engine #364). If it had nodes, the window shows the Undo toast "<plugin> restarted" for that
 step, and the notice "<plugin> removed from chart" if some didn't start with the new grants and
-went (`AChart::restarted`). The host can't unload a plugin, so a removal or an upgrade of a running
-plugin takes effect at the next start, and the app says so.
+went (`AChart::restarted`). An upgrade of a running plugin takes effect at the next start.
+
+If an update bundled the same id, deleting the skipped install leaves the bundled plugin alone.
+Otherwise, after deleting an install, the manager calls `Host::unload_plugin`. The host cancels
+a pending load or stops the plugin and removes its nodes and series in one undo step. The app
+drops its pin, closes the picker and rebuilds the keymap. If anything left the chart, the
+manager closes to show the notice and Undo toast. Undo restores chart entries without
+reinstalling the plugin. Until it returns, the host keeps the restored nodes and wires in the
+workspace as on open (§7).
+
+If another loaded plugin needs a service only this plugin provides, the manager names the
+dependents and asks before deleting the install. Even after confirmation the host refuses to
+unload the provider. The manager closes and a notice says why it runs until quit. If the
+running shell or an open repair blocks removal, the notice says the plugin stays active until
+quit and the log gives the reason.
 
 **The trust mark (#31).** On first start, before any plugin install prompt or normal window
 interaction, the app shows a host-drawn trust mark setup screen (`trust_mark/setup.rs`) built on

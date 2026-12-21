@@ -127,12 +127,23 @@ fn a_refused_permission_stays_refused_on_the_next_install() {
 #[test]
 fn a_bundled_plugin_cant_be_installed() {
     let folder = empty_folder("bundled-id");
-    let (host, mut trust, _) = setup(&folder);
+    let (mut host, mut trust, _) = setup(&folder);
     let file = folder.join("sample.wasm");
     fs::write(&file, sample_wasm()).unwrap();
     let error = trust.start_install(&host, &file).unwrap_err();
     assert!(error.contains("bundles"), "says why: {error}");
     assert!(!trust.is_open(), "no prompt");
+
+    // An older app may have installed this id before it was bundled.
+    let id = bundled::SAMPLE_SOURCE;
+    let copy = installs(&folder).folder().join(id);
+    fs::create_dir_all(&copy).unwrap();
+    fs::copy(file, copy.join("plugin.wasm")).unwrap();
+    trust.open_manager(&host).unwrap();
+    trust.request(&mut host, ManagerRequest::Remove(id.into()));
+    assert!(!copy.exists(), "the skipped install is gone");
+    assert!(host.manifest(id).is_some(), "the bundled source stays");
+    assert_eq!(trust.take_removed(), None, "it keeps its pin");
 }
 
 #[test]
@@ -293,7 +304,7 @@ fn removing_in_the_manager_deletes_the_install() {
     };
     assert!(manager.rows().is_empty(), "and lists nothing");
     assert_eq!(
-        trust.take_removed().as_deref(),
+        trust.take_removed().map(|removed| removed.id).as_deref(),
         Some(FEED_ID),
         "the app hears of it"
     );
@@ -339,6 +350,11 @@ fn removing_a_plugin_others_need_asks_first_then_removes_it_anyway() {
         installs(&folder).plugin(PROVIDER_ID).unwrap().is_none(),
         "removed"
     );
+    assert!(
+        host.manifest(PROVIDER_ID).is_some(),
+        "still needed until quit"
+    );
+    assert!(!trust.is_open(), "the notice is visible");
 }
 
 #[test]
@@ -684,11 +700,14 @@ fn removing_a_plugin_while_it_compiles_cancels_its_load() {
         "the window hears of it"
     );
     assert_eq!(trust.take_cancelled(), None, "once");
-    assert_eq!(trust.take_removed().as_deref(), Some(FEED_ID));
+    assert_eq!(
+        trust.take_removed().map(|removed| removed.id).as_deref(),
+        Some(FEED_ID)
+    );
 }
 
 #[test]
-fn removing_a_plugin_that_runs_cancels_nothing() {
+fn removing_a_running_plugin_unloads_it() {
     let folder = empty_folder("remove-running");
     let (mut host, mut trust, file) = setup(&folder);
     approve_install(&mut host, &mut trust, &file);
@@ -697,8 +716,5 @@ fn removing_a_plugin_that_runs_cancels_nothing() {
     trust.open_manager(&host).unwrap();
     trust.request(&mut host, ManagerRequest::Remove(FEED_ID.into()));
     assert_eq!(trust.take_cancelled(), None);
-    assert!(
-        host.manifest(FEED_ID).is_some(),
-        "it runs until the app quits"
-    );
+    assert!(host.manifest(FEED_ID).is_none(), "unloaded at once");
 }

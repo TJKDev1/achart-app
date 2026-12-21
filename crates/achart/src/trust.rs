@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use achart_desktop::{
     Approval, BundledRow, Cursor, Decision, Host, InstallError, InstalledPlugin, LogicalSize,
     ManagerRequest, PermissionPrompt, PluginFile, PluginFolder, PluginLoaded, PluginManager,
-    Regranted, TextArea, WindowKey, describe,
+    Regranted, TextArea, UnloadError, WindowKey, describe,
 };
 use achart_draw::Command;
 use achart_draw::input::{Input, TextEvent};
@@ -46,7 +46,23 @@ pub(crate) struct Trust {
     /// [`take_regranted`](Self::take_regranted) asks.
     regranted: Option<(String, Regranted)>,
     /// The plugin the user removed, until [`take_removed`](Self::take_removed) asks.
-    removed: Option<String>,
+    removed: Option<Removal>,
+}
+
+/// What happened to a plugin after its files were deleted.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Removal {
+    pub(crate) id: String,
+    pub(crate) outcome: RemovalOutcome,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum RemovalOutcome {
+    Stopped,
+    /// The display name for the chart notice and Undo toast.
+    LeftChart(String),
+    /// The host refused to unload the plugin.
+    StillRunning(UnloadError),
 }
 
 /// A trust screen.
@@ -394,7 +410,7 @@ impl Trust {
 
     /// The plugin the user removed since the last call, so the app can drop what it kept for
     /// it, such as its pin.
-    pub(crate) fn take_removed(&mut self) -> Option<String> {
+    pub(crate) fn take_removed(&mut self) -> Option<Removal> {
         self.removed.take()
     }
 
@@ -409,7 +425,7 @@ impl Trust {
             return;
         }
         if host.manifest(&manifest.id).is_some() {
-            // The host can't unload a plugin, so the old version runs until the next start.
+            // Unloading the old version would remove its nodes from the workspace.
             report(&format!(
                 "installed {} {}; it runs from the next start",
                 manifest.id, manifest.version
@@ -476,6 +492,16 @@ impl Trust {
                 Ok(None) => self.reopen_manager(host),
                 Err(error) => report(&format!("can't review {id}: {error}")),
             },
+            // An update can bundle an id the user already installed. Startup skipped that
+            // copy, so neither the running plugin nor its dependents belong to this install.
+            ManagerRequest::Remove(id) | ManagerRequest::RemoveAnyway(id)
+                if is_bundled(&id, &self.bundled) =>
+            {
+                match self.installs.remove_anyway(&id) {
+                    Ok(()) => self.reopen_manager(host),
+                    Err(error) => report(&format!("couldn't remove {id}: {error}")),
+                }
+            }
             ManagerRequest::Remove(id) => match self.installs.remove(&id, host.bus()) {
                 Ok(_rerouted) => self.removed(host, &id),
                 Err(InstallError::Needed(dependents)) => {
@@ -493,18 +519,37 @@ impl Trust {
     }
 
     fn removed(&mut self, host: &mut Host, id: &str) {
-        // An install still compiling stops here, since its files are gone.
-        if host.cancel_load(id) {
-            self.cancelled = self.installing.remove(id).flatten();
+        let name = host
+            .manifest(id)
+            .map_or(id, |manifest| manifest.display_name())
+            .to_owned();
+        let outcome = match host.unload_plugin(id) {
+            Ok(unloaded) => {
+                // Unloading also cancels a pending install.
+                self.cancelled = self.installing.remove(id).flatten();
+                if unloaded.nodes.is_empty() && unloaded.series.is_empty() {
+                    RemovalOutcome::Stopped
+                } else {
+                    RemovalOutcome::LeftChart(name)
+                }
+            }
+            Err(UnloadError::NotLoaded(_)) => RemovalOutcome::Stopped,
+            Err(error) => RemovalOutcome::StillRunning(error),
+        };
+        // A trust screen covers the chart notice and blocks its Undo button.
+        match &outcome {
+            RemovalOutcome::Stopped => self.reopen_manager(host),
+            RemovalOutcome::LeftChart(_) | RemovalOutcome::StillRunning(_) => self.shown = None,
         }
-        if host.manifest(id).is_some() {
-            // The host can't unload a plugin that runs, so it runs until the app quits.
-            report(&format!("removed {id}; it stops at the next start"));
+        if let RemovalOutcome::StillRunning(error) = &outcome {
+            report(&format!("removed {id}; it runs until quit: {error}"));
         } else {
             report(&format!("removed {id}"));
         }
-        self.removed = Some(id.to_owned());
-        self.reopen_manager(host);
+        self.removed = Some(Removal {
+            id: id.to_owned(),
+            outcome,
+        });
     }
 
     fn reopen_manager(&mut self, host: &Host) {
