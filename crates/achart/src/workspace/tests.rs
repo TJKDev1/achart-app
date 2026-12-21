@@ -500,18 +500,17 @@ fn dropped_steps_are_reported_with_their_count() {
         })
     };
     assert_eq!(message(0, 0), None, "nothing dropped");
-    let end = "that no longer apply to the workspace as opened";
     assert_eq!(
-        message(1, 0),
-        Some(format!("dropped 1 saved undo step {end}"))
+        message(1, 0).as_deref(),
+        Some("Repair removed 1 history step")
     );
     assert_eq!(
-        message(0, 1),
-        Some(format!("dropped 1 saved undo step {end}"))
+        message(0, 1).as_deref(),
+        Some("Repair removed 1 history step")
     );
     assert_eq!(
-        message(2, 3),
-        Some(format!("dropped 5 saved undo steps {end}"))
+        message(2, 3).as_deref(),
+        Some("Repair removed 5 history steps")
     );
 }
 

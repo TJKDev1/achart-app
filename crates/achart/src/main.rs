@@ -479,13 +479,9 @@ fn open_windows(
     let named = charts::name_charts(host, &all)?;
     let as_saved = as_saved && named == 0;
     let repaired = workspace::end_repair(host, &started.relaid);
-    let dropped = repaired.undo_dropped + repaired.redo_dropped;
-    if dropped > 0 {
-        let steps = if dropped == 1 { "step" } else { "steps" };
-        dialogs::message(
-            dialogs,
-            &format!("Repair removed {dropped} history {steps}"),
-        );
+    if let Some(message) = workspace::dropped_message(repaired) {
+        report(&message);
+        dialogs::message(dialogs, &message);
     }
     Ok((windows, as_saved))
 }
@@ -941,7 +937,7 @@ fn load_plugins(
         "Build the plugins in {} with scripts/build-plugins.sh",
         folder.display()
     ));
-    Err(format!("Missing required plugins: {}", missing.join(", ")))
+    Err(format!("missing required plugins: {}", missing.join(", ")))
 }
 
 /// The preferences in the file at `path`. Until the app has a settings screen (#16), it

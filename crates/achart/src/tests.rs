@@ -1215,7 +1215,7 @@ fn the_plugins_load_unless_a_required_one_is_missing() {
     .unwrap_err();
     assert_eq!(
         error,
-        "Missing required plugins: chart.candles, shell.default"
+        "missing required plugins: chart.candles, shell.default"
     );
 
     fs::write(folder.join("chart.candles.wasm"), candles_wasm()).unwrap();

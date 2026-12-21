@@ -12,12 +12,17 @@ use crate::{SYSTEM_MODE_AT_START, new_host, report, window_options};
 
 /// Paths and plugin errors can contain control characters or exceed the dialog's text limit.
 fn bounded(text: &str) -> String {
-    let mut chars = text.chars().map(|c| if c.is_control() { ' ' } else { c });
-    let mut short: String = chars.by_ref().take(Dialogs::MAX_TEXT).collect();
-    if chars.next().is_some() {
-        short.pop();
-        short.push('…');
+    let chars = text.chars().map(|c| if c.is_control() { ' ' } else { c });
+    let count = text.chars().count();
+    if count <= Dialogs::MAX_TEXT {
+        return chars.collect();
     }
+    // Keep the warning at the start and the folder name (including .damaged.N) at the end.
+    let prefix = Dialogs::MAX_TEXT / 2;
+    let suffix = Dialogs::MAX_TEXT - prefix - 1;
+    let mut short: String = chars.clone().take(prefix).collect();
+    short.push('…');
+    short.extend(chars.skip(count - suffix));
     short
 }
 

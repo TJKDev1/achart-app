@@ -293,15 +293,11 @@ fn repair(
 
 /// Ends the repair [`open`] started, dropping the saved steps that no longer apply: those the
 /// graph finds clash with the repair, and those that lay out a window of `relaid`, whose layout
-/// the repair changed. Reports how many steps it dropped. With no repair open it does nothing.
+/// the repair changed. Returns the number of undo and redo steps dropped. With no repair open
+/// it does nothing.
 pub(crate) fn end_repair(host: &mut Host, relaid: &BTreeSet<WindowKey>) -> Repaired {
-    let repaired = host
-        .graph_mut()
-        .end_repair_with(|step| lays_out(step, relaid));
-    if let Some(message) = dropped_message(repaired) {
-        report(&message);
-    }
-    repaired
+    host.graph_mut()
+        .end_repair_with(|step| lays_out(step, relaid))
 }
 
 /// What to tell the user if `repaired` dropped saved steps: how many.
@@ -312,9 +308,7 @@ pub(crate) fn dropped_message(repaired: Repaired) -> Option<String> {
         1 => "step",
         _ => "steps",
     };
-    Some(format!(
-        "dropped {dropped} saved undo {steps} that no longer apply to the workspace as opened"
-    ))
+    Some(format!("Repair removed {dropped} history {steps}"))
 }
 
 /// Whether `step`, as the graph's history saves it, lays out one of `windows`: whether one of its
