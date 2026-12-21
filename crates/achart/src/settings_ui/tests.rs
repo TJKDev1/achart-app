@@ -219,6 +219,12 @@ fn picker_pinned_and_unknown_app_keys_never_appear_in_changed_search_or_form() {
     let theme = Theme::new(Mode::Dark);
     let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
     let text = drawn_text(&ui.draw(fx.env(&theme), SIZE));
+    for heading in ["Appearance", "Overlays"] {
+        assert!(
+            text.iter().any(|line| line == heading),
+            "App form missing {heading} heading: {text:?}"
+        );
+    }
     assert!(
         text.iter()
             .all(|line| !line.contains("picker") && !line.contains("secret")),
