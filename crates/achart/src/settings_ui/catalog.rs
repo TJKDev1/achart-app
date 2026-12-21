@@ -147,6 +147,7 @@ pub(crate) fn scope_label(target: &LayerTarget, has_chart: bool) -> String {
     let base = match target.scope {
         TargetScope::Defaults => return defaults_label(&target.variant),
         TargetScope::Workspace => "Workspace",
+        TargetScope::Preset(..) => "Preset",
         TargetScope::Window(_) => "This window",
         TargetScope::Chart(_) => "This chart",
         TargetScope::Node(_) | TargetScope::Series(_) => {
@@ -445,9 +446,10 @@ pub(crate) fn chart_reset_plan(host: &Host, chart: ChartId) -> ChartResetPlan {
                 || match target.scope {
                     TargetScope::Chart(id) => id == chart,
                     TargetScope::Node(_) | TargetScope::Series(_) => true,
-                    TargetScope::Defaults | TargetScope::Workspace | TargetScope::Window(_) => {
-                        false
-                    }
+                    TargetScope::Preset(..)
+                    | TargetScope::Defaults
+                    | TargetScope::Workspace
+                    | TargetScope::Window(_) => false,
                 };
             if !belongs
                 || plan.targets.contains(&target)

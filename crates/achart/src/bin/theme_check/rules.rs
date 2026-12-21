@@ -531,7 +531,8 @@ fn check_low_light_limits(target: &str, theme: &Theme, violations: &mut Vec<Viol
 
 /// Verifies Terminal uses monospace UI text and zero corner radius.
 fn check_terminal_tokens(target: &str, theme: &Theme, violations: &mut Vec<Violation>) {
-    if theme.families(Font::Token(FontToken::Ui)) != theme.families(Font::Token(FontToken::Mono)) {
+    if theme.families(&Font::Token(FontToken::Ui)) != theme.families(&Font::Token(FontToken::Mono))
+    {
         violations.push(Violation::new(
             target,
             "Terminal must set `font.ui` to `{font.mono}`",

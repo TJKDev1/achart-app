@@ -374,7 +374,7 @@ fn row(folder: &Path, name: &str) -> Workspace {
         folder: folder.to_str().unwrap().to_owned(),
         name: name.into(),
         current: false,
-        charts: 0,
+        charts: None,
     }
 }
 

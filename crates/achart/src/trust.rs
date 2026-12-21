@@ -9,9 +9,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use achart_desktop::{
-    Approval, BundledRow, Cursor, Decision, Host, InstallError, InstalledPlugin, LogicalSize,
-    ManagerRequest, PermissionPrompt, PluginFile, PluginFolder, PluginLoaded, PluginManager,
-    Regranted, TextArea, UnloadError, WindowKey, describe,
+    Approval, BundledRow, BundledState, ConfirmLevel, Cursor, Decision, Host, InstallError,
+    InstalledPlugin, LogicalSize, ManagerRequest, PermissionPrompt, PluginFile, PluginFolder,
+    PluginLoaded, PluginManager, Regranted, TextArea, UnloadError, WindowKey,
 };
 use achart_draw::Command;
 use achart_draw::input::{Input, TextEvent};
@@ -19,9 +19,10 @@ use achart_draw::text::Measure;
 use achart_draw::theme::Theme;
 use achart_host::manifest::Permission;
 
-use crate::bundled::{Bundled, granted};
+use crate::bundled::{Bundled, CANDLES, LINE, SHELL_DEFAULT, granted};
 use crate::installed::is_bundled;
 use crate::report;
+use crate::settings_ui::catalog::display_name;
 use crate::trust_mark;
 use crate::trust_mark::setup::{SetupOutcome, TrustMarkSetup};
 
@@ -91,7 +92,7 @@ pub(crate) enum Shown {
         prompt: PermissionPrompt,
         from: Origin,
     },
-    Manager(PluginManager),
+    Manager(Box<PluginManager>),
 }
 
 /// How an install's load ended, which [`Trust::install_ended`] returns.
@@ -179,7 +180,7 @@ impl Trust {
         let manager = PluginManager::new(&listed)
             .with_bundled(bundled_rows(host, &self.bundled))
             .with_trust_mark(host.trust_mark().cloned());
-        self.shown = Some(Shown::Manager(manager));
+        self.shown = Some(Shown::Manager(Box::new(manager)));
         Ok(())
     }
 
@@ -490,6 +491,16 @@ impl Trust {
     pub(crate) fn request(&mut self, host: &mut Host, request: ManagerRequest) {
         match request {
             ManagerRequest::Close => self.shown = None,
+            // The engine always draws these controls. Keep the bundled list read-only
+            // and clear its pending Undo until the app supports removal.
+            ManagerRequest::RemoveBundled(_)
+            | ManagerRequest::RestoreBundled(_)
+            | ManagerRequest::RestoreDefaults => {
+                if let Some(Shown::Manager(manager)) = &mut self.shown {
+                    manager.set_bundled(bundled_rows(host, &self.bundled));
+                }
+            }
+            ManagerRequest::Install => report("drop a plugin file on the chart to install it"),
             ManagerRequest::Review(id) => match self.installs.plugin(&id) {
                 Ok(Some(plugin)) => self.open_review(host, plugin, Origin::Manager),
                 Ok(None) => self.reopen_manager(host),
@@ -599,10 +610,18 @@ fn bundled_rows(host: &Host, table: &[Bundled]) -> Vec<BundledRow> {
             Some(BundledRow {
                 id: bundled.id.into(),
                 version: manifest.version.clone(),
-                granted: granted(&manifest.permissions, &bundled.grants)
-                    .iter()
-                    .map(describe)
-                    .collect(),
+                name: display_name(host, bundled.id),
+                kind: match bundled.id {
+                    CANDLES | LINE => "Series",
+                    SHELL_DEFAULT => "Shell",
+                    _ => "Data",
+                }
+                .into(),
+                granted: granted(&manifest.permissions, &bundled.grants),
+                state: BundledState::Loaded,
+                usage: String::new(),
+                effects: vec!["Removal unavailable".into()],
+                confirm: ConfirmLevel::Ask,
                 required: bundled.required,
             })
         })

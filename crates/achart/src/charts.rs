@@ -29,6 +29,7 @@ use crate::{preferences, workspace};
 pub(crate) struct Bars {
     /// The settings a new series starts with, encoded as the graph keeps them.
     pub(crate) settings: Vec<u8>,
+    settings_version: u32,
 }
 
 impl Bars {
@@ -43,7 +44,10 @@ impl Bars {
             .plugin(CANDLES, schema)
             .encode()
             .map_err(|error| error.to_string())?;
-        Ok(Self { settings })
+        Ok(Self {
+            settings,
+            settings_version: schema.version,
+        })
     }
 }
 
@@ -178,6 +182,7 @@ pub(crate) fn show_bars(
     let series = Series {
         kind: CANDLES.into(),
         settings: bars.settings.clone(),
+        settings_version: Some(bars.settings_version),
         inputs: vec![input],
         owner: Some(Owner::Chart(chart)),
         placements: vec![Placement { chart, pane, axis }],

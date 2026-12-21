@@ -159,6 +159,7 @@ fn drawn_text(commands: &[Command]) -> Vec<String> {
             Command::Text { content, .. } => out.push(content.clone()),
             Command::Clip { commands, .. } => out.extend(drawn_text(commands)),
             Command::FillRects { .. }
+            | Command::Shadow { .. }
             | Command::FillTriangles { .. }
             | Command::Segments { .. }
             | Command::Polyline { .. }
@@ -280,7 +281,7 @@ fn scope_labels_match_settings_doc_and_avoid_engine_jargon() {
     for (scope, variant, has_chart, expected) in cases {
         let target = LayerTarget {
             plugin: SAMPLE_SOURCE.into(),
-            scope,
+            scope: scope.clone(),
             variant: variant.clone(),
         };
         let label = scope_label(&target, has_chart);

@@ -215,6 +215,9 @@ fn palette_sources(host: &Host, keymap: &Keymap, origins: &Origins) -> PaletteSo
     for command in &mut sources.plugin_commands {
         (command.bundled, command.installed_at) = origins.of(&command.plugin_id);
     }
+    for plugin in &mut sources.series_plugins {
+        (plugin.bundled, plugin.installed_at) = origins.of(&plugin.plugin_id);
+    }
     for plugin in &mut sources.add_plugins {
         (plugin.bundled, plugin.installed_at) = origins.of(&plugin.plugin_id);
     }
@@ -586,6 +589,7 @@ impl AChart {
             }
             PaletteEffect::Close => self.close_catalogs(host),
             PaletteEffect::Activate(_)
+            | PaletteEffect::Rebind(_)
             | PaletteEffect::DisableSearchAsYouType { .. }
             | PaletteEffect::UpdatePreview { .. }
             | PaletteEffect::AbandonPreview

@@ -459,8 +459,11 @@ impl AChart {
                 }
                 false
             }
-            // Panic has no chord until live trading exists; the host handles Shells itself.
-            ReservedAction::Panic | ReservedAction::Shells => false,
+            // Panic has no chord until live trading exists; the host handles Shells and focus.
+            ReservedAction::Panic
+            | ReservedAction::Shells
+            | ReservedAction::FocusNext
+            | ReservedAction::FocusPrevious => false,
         }
     }
 

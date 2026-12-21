@@ -257,10 +257,26 @@ fn repair(
     opened: Option<Opened>,
     unopened: Option<Unopened>,
 ) -> Result<Started, Box<dyn Error>> {
-    let was_saved = opened.is_some();
+    let was_saved = opened
+        .as_ref()
+        .is_some_and(|opened| !opened.settings_changed());
     let mut windows = Vec::new();
     let mut relaid = BTreeSet::new();
     if let Some(opened) = opened {
+        for node in &opened.seeded_layers {
+            report(&format!(
+                "kept the saved settings of {node:?} in its own layer"
+            ));
+        }
+        for migration in &opened.migrated_layers {
+            if !migration.dropped.is_empty() {
+                report(&format!(
+                    "reset {} settings while upgrading {}",
+                    migration.dropped.len(),
+                    migration.target
+                ));
+            }
+        }
         for unbuilt in &opened.unbuilt {
             report(&format!(
                 "left out a node the plugins can't build: {unbuilt:?}"

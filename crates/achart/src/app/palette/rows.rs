@@ -77,13 +77,11 @@ pub(super) fn workspace_rows<'a>(
     recent: impl IntoIterator<Item = &'a Path>,
 ) -> Vec<Workspace> {
     let row = |folder: &Path, name: String| {
-        // The palette lists only workspaces other than the open one. It counts no charts
-        // yet, so each row says "0 charts" until the palette work fills that in.
         Some(Workspace {
             folder: folder.to_str()?.to_owned(),
             name,
             current: false,
-            charts: 0,
+            charts: None,
         })
     };
     let mut rows: Vec<Workspace> = workspaces::named(named_in)
@@ -296,6 +294,7 @@ impl AChart {
             | PaletteAction::OpenAddForm { .. }
             | PaletteAction::SetSeriesSetting { .. }
             | PaletteAction::SetDefaultSetting { .. }
+            | PaletteAction::UseScope { .. }
             | PaletteAction::SearchAllSources
             | PaletteAction::SearchProviderOnce { .. }
             | PaletteAction::RetryProvider { .. }
@@ -348,6 +347,7 @@ impl AChart {
             | PaletteAction::OpenWorkspace { .. }
             | PaletteAction::SetSeriesSetting { .. }
             | PaletteAction::SetDefaultSetting { .. }
+            | PaletteAction::UseScope { .. }
             | PaletteAction::SearchAllSources
             | PaletteAction::SearchProviderOnce { .. }
             | PaletteAction::RetryProvider { .. }

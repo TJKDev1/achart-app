@@ -52,6 +52,7 @@ fn graph_of(kind: &str) -> (Graph, SeriesId) {
     let series = Series {
         kind: kind.into(),
         settings: Vec::new(),
+        settings_version: None,
         inputs: Vec::new(),
         owner: Some(Owner::Chart(chart)),
         placements: vec![Placement {

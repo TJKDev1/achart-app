@@ -71,7 +71,8 @@ copy engine code or reach into its private modules.
 6. Load `trust-mark.toml` from the data folder into `Host::set_trust_mark`, or open first-start
    trust mark setup if missing or unreadable (§6).
 7. Set the host-reserved chords (`primary+s` to save, `primary+,` to open settings, the engine's
-   default Shells chord for the plain-window escape hatch, and Shift+F10 for keyboard Inspect),
+   default Shells chord for the plain-window escape hatch, Shift+F10 for keyboard Inspect, and
+   F6 and Shift+F6 to cycle focus between the chart and panels),
    build the keymap and start the shell chosen in `preferences.toml`.
 8. Hand the host and the app to `run_windows`, which steps the graph every 250 ms and draws.
    Every window has the brand mark as its icon (§13).
@@ -224,10 +225,10 @@ key in `preferences.toml`. Every app command's chord holds the engine's primary 
 in `preferences.toml` (engine #474): Command on macOS, as its apps' shortcuts do, and Control
 elsewhere. A `[keys]` line for `primary+o` binds or frees the same keys on every platform; one for
 `control+o` names Control on macOS too. The manager lists the bundled plugins that loaded under
-Built in (`trust::bundled_rows`), each with its version and the permissions the bundled table gives
-it, above the plugins the user installed. Built-in rows have no actions yet. #73 calls for a
-warning about what stops working before removing a bundled plugin, including a required one
-(#74). From the manager the user reviews an installed plugin's permissions in the prompt or
+Built in (`trust::bundled_rows`), above the plugins the user installed. Click a name to see the
+permissions the bundled table grants. The engine draws Remove on those rows, but the app reports
+that removal is unavailable and keeps the plugin loaded (#74). Install still needs a file drop
+or `--install`. From the manager the user reviews an installed plugin's permissions in the prompt or
 removes the plugin. A review that changes what a running plugin may do applies at once:
 `Host::set_approval` restarts the plugin's nodes in one undo step and its open catalog
 (engine #364). If it had nodes, the window shows the Undo toast "<plugin> restarted" for that
@@ -264,9 +265,11 @@ missing or unreadable on startup, setup opens again, replacing the file when con
 `workspace::open` decides what the app runs:
 
 - **A saved workspace.** If `workspace.json` exists and opens, the graph is the saved one. A node
-  whose plugin isn't loaded is left out and reported. Every saved window opens again with its key,
-  its size and place on the screen (engine #334; one on a monitor that's gone moves to the primary
-  one), and its charts, each with the range the user panned and zoomed to, its panes, link group
+  whose plugin isn't loaded is left out and reported. The engine upgrades node and series settings
+  on open. If it creates layers for older nodes, migrates layers or rewrites cached settings,
+  the app marks the workspace unsaved so the next save keeps those changes. Every saved window
+  opens again with its key, its size and place on the screen (engine #334; one on a monitor
+  that's gone moves to the primary one), and its charts, each with the range the user panned and zoomed to, its panes, link group
   and symbol (engine ADR 0066). A chart that showed every bar still does, as new bars arrive. A
   chart saved without series, as every chart was before the app drew them, gets the candles of
   §11, and a chart saved without a symbol gets its source's (`charts::name_charts`): `SAMPLE` for
@@ -440,7 +443,8 @@ window's layout. A chart draws the series the graph places on it (engine ADR 006
 Every chart gets one series of `chart.candles`, owned by the chart and placed on the first axis
 of its first pane, which reads the bars of the source the chart owns, or of the sample source
 if it owns none: the source's first output with a time key and `f64` columns `open`, `high`,
-`low` and `close`, or its first output if none has them. It starts with the plugin's defaults under its section of `preferences.toml`.
+`low` and `close`, or its first output if none has them. It starts with the plugin's defaults under
+its section of `preferences.toml` and records the schema version with those settings.
 `charts::open_window` opens a window of such a chart as one undo step; opening an entry points
 the candles at the entry's source in the entry's undo step (§12). `chart.line` is bundled for
 the series that draw one value, such as another symbol compared on a chart, and nothing places
@@ -904,8 +908,7 @@ opens, with the ones `app/palette/rows.rs` adds:
 - **Workspaces** are the named ones (§15), then each recent folder that is there and isn't one
   of them, named by its folder, leaving out the one open now and any another run has open, as
   `previous-workspace` does. Picking one switches to it (`AChart::open_folder`). The app
-  doesn't count a workspace's charts yet, so each row ends in "0 charts"; the engine shows the
-  folder only when two workspaces share a name.
+  leaves the chart count blank. The engine shows the folder only when two workspaces share a name.
 
 **Running a row.** A command row runs through `run_palette_command`: the app's own commands as a
 key would run them, a plugin's on the bus and the shell's in the shell. An Add row goes through

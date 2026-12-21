@@ -67,6 +67,7 @@ fn texts(commands: &[Command]) -> Vec<(String, ColorToken, WeightToken)> {
             Command::Clip { commands, .. } => texts(commands),
             Command::Text { .. }
             | Command::FillRects { .. }
+            | Command::Shadow { .. }
             | Command::FillTriangles { .. }
             | Command::Segments { .. }
             | Command::Polyline { .. }
@@ -309,6 +310,7 @@ fn find_origin(commands: &[Command], content: &str) -> Option<Point> {
         } => (drawn == content).then_some(*origin),
         Command::Clip { commands, .. } => find_origin(commands, content),
         Command::FillRects { .. }
+        | Command::Shadow { .. }
         | Command::FillTriangles { .. }
         | Command::Segments { .. }
         | Command::Polyline { .. }
@@ -798,6 +800,7 @@ fn clipped_texts(
             }
             Command::Text { .. }
             | Command::FillRects { .. }
+            | Command::Shadow { .. }
             | Command::FillTriangles { .. }
             | Command::Segments { .. }
             | Command::Polyline { .. }

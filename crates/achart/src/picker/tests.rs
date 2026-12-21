@@ -1090,6 +1090,7 @@ fn a_sources_message_shows_on_one_line_in_its_own_order() {
             Command::Clip { .. }
             | Command::Text { .. }
             | Command::FillRects { .. }
+            | Command::Shadow { .. }
             | Command::FillTriangles { .. }
             | Command::Segments { .. }
             | Command::Polyline { .. }
