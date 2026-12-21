@@ -269,12 +269,8 @@ fn repair(
             ));
         }
         for migration in &opened.migrated_layers {
-            if !migration.dropped.is_empty() {
-                report(&format!(
-                    "reset {} settings while upgrading {}",
-                    migration.dropped.len(),
-                    migration.target
-                ));
+            if let Some(message) = migration_message(&migration.target, migration.dropped.len()) {
+                report(&message);
             }
         }
         for unbuilt in &opened.unbuilt {
@@ -314,6 +310,16 @@ fn repair(
 pub(crate) fn end_repair(host: &mut Host, relaid: &BTreeSet<WindowKey>) -> Repaired {
     host.graph_mut()
         .end_repair_with(|step| lays_out(step, relaid))
+}
+
+/// A settings upgrade is silent unless it reset saved values.
+fn migration_message(target: impl std::fmt::Display, dropped: usize) -> Option<String> {
+    let noun = match dropped {
+        0 => return None,
+        1 => "setting",
+        _ => "settings",
+    };
+    Some(format!("reset {dropped} {noun} while upgrading {target}"))
 }
 
 /// What to tell the user if `repaired` dropped saved steps: how many.
