@@ -826,9 +826,9 @@ The App page and Search share controls. `settings_ui::appearance` turns the engi
 preferences into a dropdown for the seven bundled themes and switches for Clear signal, Red up
 and Projector. Mode offers System, Light and Dark. The command palette uses the same fields.
 Changed lists each stored preference once. A saved theme outside the bundle shows as Custom.
-Custom theme accepts a file name;
-clearing it restores AChart. Overlay order lists all names, including custom files and the
-legacy color-blind overlay, lowest first. Enter or Done commits either text field as one edit,
+Custom theme accepts a file name. Clearing a custom name restores AChart. Overlay order lists
+all names, including custom files and the legacy `color-blind` overlay, lowest first.
+Enter or Done commits a changed field as one edit. Another settings action discards the draft,
 so a partial name never changes the chart. Switching an overlay on appends it to
 the stack, and switching it off or resetting it removes just that name. Undo restores the whole
 list in order, including user overlays. The first appearance edit splits a legacy theme name

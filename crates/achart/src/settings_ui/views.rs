@@ -416,7 +416,7 @@ fn search_control(
     {
         let pending = draft.filter(|(editing, _)| editing == &target);
         let text = pending.map_or(saved, |(_, text)| text);
-        return file_control(key, target, &hit.field.label, text, text != saved);
+        return file_control(key, target, &hit.field.label, text, text.trim() != saved);
     }
     match &hit.field.kind {
         FieldKind::Bool { .. } => Widget::Checkbox(Checkbox {
@@ -489,7 +489,7 @@ fn file_control(
             target: target.clone(),
             text,
         })),
-        on_submit: Some(submit.clone()),
+        on_submit: changed.then(|| submit.clone()),
     });
     if changed {
         row(
