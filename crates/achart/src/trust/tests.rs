@@ -17,7 +17,7 @@ use crate::installed::{self, approved};
 use crate::test_support::{
     CATALOG_ID, FEED_ID, PROVIDER_ID, broken_feed_wasm, catalog_wasm, empty_folder, feed_wasm,
     finish_loads, host_with_sample, kraken_wasm, named_key_press, provider_wasm, sample_wasm,
-    tool_feed_wasm, user_wasm,
+    shell_wasm, tool_feed_wasm, user_wasm,
 };
 use crate::trust_mark;
 
@@ -169,6 +169,7 @@ fn the_manager_lists_the_bundled_plugins_that_loaded() {
         Permission::Storage,
     ];
     host.load_plugin(&kraken_wasm(), &grants).unwrap();
+    host.load_plugin(&shell_wasm(), &[]).unwrap();
     trust.open_manager(&host).unwrap();
     let Some(Shown::Manager(manager)) = &trust.shown else {
         panic!("the manager is open");
@@ -191,9 +192,9 @@ fn the_manager_lists_the_bundled_plugins_that_loaded() {
             (bundled::SAMPLE_SOURCE, "Data", true, 0),
             (bundled::KRAKEN_SOURCE, "Data", false, 2),
             (bundled::CANDLES, "Series", true, 0),
+            (bundled::SHELL_DEFAULT, "Shell", true, 0),
         ],
-        "the loaded ones in the table's order, with what they run with; line and the shell \
-         didn't load here"
+        "loaded plugins in table order, with their grants; line was not loaded"
     );
     assert!(
         manager.bundled().iter().all(|row| !row.version.is_empty()),
@@ -214,12 +215,8 @@ fn the_manager_lists_the_bundled_plugins_that_loaded() {
     trust.open_manager(&host).unwrap();
     trust.request(&mut host, ManagerRequest::Install);
     assert!(!trust.is_open());
-    assert!(
-        trust
-            .take_manager_message()
-            .unwrap()
-            .contains("achart --install plugin.wasm")
-    );
+    let message = trust.take_manager_message().unwrap();
+    assert!(message.contains("achart --install plugin.wasm"));
 }
 
 #[test]
