@@ -51,6 +51,10 @@ fn stored(folder: &Path) -> Option<Vec<Permission>> {
 /// Finishes the load of the install `trust` began, as the event loop does, and says whether
 /// the plugin loaded.
 fn load(host: &mut Host, trust: &mut Trust) -> bool {
+    assert!(
+        trust.installing.keys().any(|id| host.is_compiling(id)),
+        "no install started a load"
+    );
     let loaded = finish_loads(host, 1);
     trust
         .install_ended(host, &loaded[0])
@@ -599,7 +603,7 @@ fn a_switch_of_workspace_forgets_the_window_of_an_install() {
     let (mut host, mut trust, file) = setup(&folder);
     approve_install(&mut host, &mut trust, &file);
     let window = WindowKey(4);
-    trust.take_began(window);
+    assert_eq!(trust.take_began(window), Some(window));
     trust.forget_windows();
     assert!(!trust.installs_in(window));
     let loaded = finish_loads(&mut host, 1);

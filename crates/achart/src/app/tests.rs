@@ -1160,6 +1160,7 @@ fn app_with_installed_catalog(folder: &Path) -> (AChart, Host) {
     assert!(prompt.choose(0, achart_desktop::Choice::Refuse));
     prompt.approve();
     app.trust.settle(&mut host);
+    assert!(host.is_compiling(CATALOG_ID), "the catalog started loading");
     for loaded in finish_loads(&mut host, 1) {
         assert!(
             app.install_finished(&mut host, &loaded),
