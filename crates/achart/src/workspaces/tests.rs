@@ -982,8 +982,7 @@ fn the_next_start_is_in_the_workspace_the_app_left() {
         app.new_workspace(&mut host, "other").unwrap();
     }
     let list = crate::open_recent(root.join(crate::recent::RECENT_FILE));
-    let claimed =
-        crate::claim_workspace(&root, None, &list, &mut achart_desktop::Dialogs::new()).unwrap();
+    let claimed = crate::claim_workspace(&root, None, &list, &mut Vec::new()).unwrap();
     assert_eq!(claimed.folder, workspaces.join("other"));
     drop(claimed.in_use);
     let (app, _host) = started_app(&claimed.folder, &root);

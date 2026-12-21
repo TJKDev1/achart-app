@@ -98,10 +98,12 @@ workspace's folder hold changes on top. A theme file the app can't read is left 
 stderr.
 
 The app writes diagnostics to stderr. Plugin load problems, workspaces it couldn't open or
-moved aside and undo steps lost in a repair also go to the engine's `Dialogs`. The queue belongs
+moved aside and history lost in a repair also go to the engine's `Dialogs`. The queue belongs
 to `AChart` and shows the same messages over every window. A trust screen draws above them and
 takes input first. Otherwise, while a message is open, only the dialog gets pointer, wheel,
-touch and key events. Text input stops and the pointer becomes an arrow.
+touch and key events. Text input stops and the pointer becomes an arrow. Workspace and repair
+warnings come first. After 29 plugin or skipped workspace reports, the last message counts the
+rest. The log keeps the details.
 
 If preparation fails before `run_windows`, for example because a required plugin is missing or
 every default workspace is taken, `FailedLaunch` opens one window with an empty host. Dismissing
@@ -157,7 +159,7 @@ no more, and a module whose id isn't in the table doesn't load at all
 The app loads the modules in byte order of their file names, so the order is the same on every
 run. A module that can't be read, has no valid manifest, isn't in the table or fails to load is
 skipped and reported, and the rest still load. If a required plugin is missing afterwards, the
-app stops and says to run `scripts/build-plugins.sh`.
+app lists the missing plugins and stops. The log points to `scripts/build-plugins.sh`.
 
 | Id | Grants | Required |
 |---|---|---|

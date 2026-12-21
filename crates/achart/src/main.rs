@@ -102,17 +102,17 @@ pub(crate) const SETTINGS: StaticSettingsSchema =
 const SYSTEM_MODE_AT_START: Mode = Mode::Dark;
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let mut dialogs = Dialogs::new();
-    let launch = match prepare(&mut dialogs) {
+    let mut reports = Vec::new();
+    let launch = match prepare(&mut reports) {
         Ok(launch) => launch,
         Err(error) => {
-            if let Err(display) = dialogs::show_failure(dialogs, &error.to_string()) {
+            if let Err(display) = dialogs::show_failure(&reports, &error.to_string()) {
                 report(&display.to_string());
             }
             return Err(error);
         }
     };
-    let options = window_options(launch.app.theme.clone())?;
+    let options = window_options(launch.app.theme.clone());
     let ran = run_windows(launch.host, launch.app, options);
     clean_up(launch.unsaved, &launch.opening, &launch.data);
     Ok(ran?)
@@ -127,12 +127,12 @@ struct Launch {
 }
 
 // After run_windows starts, the desktop event loop can't be started a second time.
-fn prepare(dialogs: &mut Dialogs) -> Result<Launch, Box<dyn Error>> {
+fn prepare(reports: &mut Vec<String>) -> Result<Launch, Box<dyn Error>> {
     let Args { install, workspace } = args(env::args_os().skip(1))?;
     let data = data_folder(System::current(), |name| env::var_os(name))
         .ok_or("can't find the data folder: the variable that names it is unset")?;
     let mut recent = open_recent(data.join(RECENT_FILE));
-    let claimed = claim_workspace(&data, workspace, &recent, dialogs)?;
+    let claimed = claim_workspace(&data, workspace, &recent, reports)?;
     let (mut opening, in_use) = claimed.opening(&data.join(workspaces::FOLDER));
     let (stores, unsaved) = stores_before_open(&data, &opening.folder, opening.access);
     let mut host = new_host(&data, &stores)?;
@@ -141,8 +141,10 @@ fn prepare(dialogs: &mut Dialogs) -> Result<Launch, Box<dyn Error>> {
     let table = bundled::table();
     let installs = installed::folder_in(&data);
     let exe = env::current_exe()?;
-    let bars = load_bars(&mut host, &exe, &installs, &table, dialogs)?;
-    let (started, mut windows, as_saved) = start(&mut host, &mut opening, &bars, dialogs)?;
+    let bars = load_bars(&mut host, &exe, &installs, &table, reports)?;
+    let mut dialogs = Dialogs::new();
+    let (started, mut windows, as_saved) = start(&mut host, &mut opening, &bars, &mut dialogs)?;
+    dialogs::startup_reports(&mut dialogs, reports);
     windows.set_reserved_chords(shell::reserved_chords());
     let opened_theme = open_theme(
         preferences::of(&host),
@@ -156,7 +158,7 @@ fn prepare(dialogs: &mut Dialogs) -> Result<Launch, Box<dyn Error>> {
     let trust = open_trust(&mut host, &data, installs, table, install.as_deref());
     let mut app = AChart {
         bars,
-        dialogs: std::mem::take(dialogs),
+        dialogs,
         notices,
         saver,
         windows,
@@ -248,9 +250,9 @@ fn load_bars(
     exe: &Path,
     installs: &PluginFolder,
     table: &[Bundled],
-    dialogs: &mut Dialogs,
+    reports: &mut Vec<String>,
 ) -> Result<Bars, Box<dyn Error>> {
-    let loaded = load_plugins(host, &bundled::folder_beside(exe), installs, table, dialogs)?;
+    let loaded = load_plugins(host, &bundled::folder_beside(exe), installs, table, reports)?;
     let candles = loaded
         .series_schema(CANDLES)
         .ok_or_else(|| format!("{CANDLES} has no settings schema"))?;
@@ -290,17 +292,15 @@ fn open_trust(
 }
 
 /// The options the app's windows open with, drawn with `theme` until it changes.
-///
-/// # Errors
-///
-/// If the window icon can't be made.
-fn window_options(theme: Theme) -> Result<WindowOptions, DesktopError> {
-    Ok(WindowOptions {
+fn window_options(theme: Theme) -> WindowOptions {
+    WindowOptions {
         title: TITLE.into(),
         step_every: STEP_EVERY,
         theme,
-        icon: Some(window_icon()?),
-    })
+        icon: window_icon()
+            .inspect_err(|error| report(&error.to_string()))
+            .ok(),
+    }
 }
 
 /// The saver of the workspace `started` in `opening`'s folder, `None` if the app saves nothing this run.
@@ -482,7 +482,10 @@ fn open_windows(
     let dropped = repaired.undo_dropped + repaired.redo_dropped;
     if dropped > 0 {
         let steps = if dropped == 1 { "step" } else { "steps" };
-        dialogs::message(dialogs, &format!("Repair dropped {dropped} undo {steps}"));
+        dialogs::message(
+            dialogs,
+            &format!("Repair removed {dropped} history {steps}"),
+        );
     }
     Ok((windows, as_saved))
 }
@@ -666,11 +669,11 @@ fn claim_workspace(
     data: &Path,
     workspace: Option<PathBuf>,
     recent: &Recent,
-    dialogs: &mut Dialogs,
+    reports: &mut Vec<String>,
 ) -> Result<Claimed, String> {
     match workspace {
         Some(given) => claim_given(data, &given),
-        None => claim_first_free(data, recent, dialogs),
+        None => claim_first_free(data, recent, reports),
     }
 }
 
@@ -720,7 +723,7 @@ fn claim_given(data: &Path, given: &Path) -> Result<Claimed, String> {
 fn claim_first_free(
     data: &Path,
     recent: &Recent,
-    dialogs: &mut Dialogs,
+    reports: &mut Vec<String>,
 ) -> Result<Claimed, String> {
     let workspaces = data.join(workspaces::FOLDER);
     for folder in recent.existing() {
@@ -736,7 +739,7 @@ fn claim_first_free(
             }
             Err(message) => {
                 report(&message);
-                dialogs::message(dialogs, &format!("Skipped workspace: {}", folder.display()));
+                reports.push(format!("Skipped workspace: {}", folder.display()));
             }
         }
     }
@@ -752,7 +755,7 @@ fn claim_first_free(
             Ok(set_aside) => set_aside,
             Err(message) => {
                 report(&message);
-                dialogs::message(dialogs, &format!("Skipped workspace: {}", folder.display()));
+                reports.push(format!("Skipped workspace: {}", folder.display()));
                 continue;
             }
         };
@@ -922,23 +925,23 @@ fn load_plugins(
     folder: &Path,
     installs: &PluginFolder,
     table: &[Bundled],
-    dialogs: &mut Dialogs,
+    reports: &mut Vec<String>,
 ) -> Result<bundled::Loaded, String> {
     let loaded = bundled::load(host, folder, table);
     let installed = installed::load(host, installs, table);
     for problem in loaded.problems.iter().chain(&installed.problems) {
         report(&problem.detail);
-        dialogs::message(dialogs, &problem.summary);
+        reports.push(problem.summary.clone());
     }
     let missing = loaded.missing(table);
     if missing.is_empty() {
         return Ok(loaded);
     }
-    Err(format!(
-        "the app needs {} from {}. Build the plugins with scripts/build-plugins.sh",
-        missing.join(", "),
+    report(&format!(
+        "Build the plugins in {} with scripts/build-plugins.sh",
         folder.display()
-    ))
+    ));
+    Err(format!("Missing required plugins: {}", missing.join(", ")))
 }
 
 /// The preferences in the file at `path`. Until the app has a settings screen (#16), it
@@ -995,10 +998,10 @@ fn report_unopened(dialogs: &mut Dialogs, started: &Started, folder: &Path) {
             format!("Damaged workspace moved to {}", to.display())
         }
         Some(Unopened::LeftAlone(_)) => {
-            format!("Couldn't open {}. Changes won't save.", folder.display())
+            format!("Changes won't save. Couldn't open {}", folder.display())
         }
         Some(Unopened::Held) => {
-            format!("Open elsewhere: {}. Changes won't save.", folder.display())
+            format!("Changes won't save. Open elsewhere: {}", folder.display())
         }
     };
     dialogs::message(dialogs, &text);

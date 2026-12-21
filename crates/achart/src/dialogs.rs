@@ -33,17 +33,28 @@ struct FailedLaunch {
     theme: Theme,
 }
 
-pub(crate) fn show_failure(mut dialogs: Dialogs, reason: &str) -> Result<(), DesktopError> {
-    let failure = format!("Couldn't start AChart: {reason}");
-    // A folder full of broken plugins can fill the queue before the fatal error arrives.
-    if dialogs.message(bounded(&failure)).is_err() {
-        dialogs = Dialogs::new();
-        message(&mut dialogs, &failure);
+/// Leave space for a workspace warning, a repair report and an overflow count.
+pub(crate) fn startup_reports(dialogs: &mut Dialogs, reports: &[String]) {
+    const LIMIT: usize = Dialogs::MAX_QUEUED - 3;
+    for text in reports.iter().take(LIMIT) {
+        message(dialogs, text);
     }
+    if reports.len() > LIMIT {
+        message(
+            dialogs,
+            &format!("Other startup problems: {}", reports.len() - LIMIT),
+        );
+    }
+}
+
+pub(crate) fn show_failure(reports: &[String], reason: &str) -> Result<(), DesktopError> {
+    let mut dialogs = Dialogs::new();
+    message(&mut dialogs, &format!("Couldn't start AChart: {reason}"));
+    startup_reports(&mut dialogs, reports);
     let temp = env::temp_dir();
     let host = new_host(&temp, &temp)?;
     let theme = Theme::new(SYSTEM_MODE_AT_START);
-    let options = window_options(theme.clone())?;
+    let options = window_options(theme.clone());
     run(host, FailedLaunch { dialogs, theme }, options)
 }
 

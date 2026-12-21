@@ -39,7 +39,7 @@ use crate::workspace::{self, Location, Started, Unopened};
 
 #[test]
 fn the_windows_open_with_the_apps_title_step_and_icon() {
-    let options = window_options(achart_draw::theme::Theme::default()).unwrap();
+    let options = window_options(achart_draw::theme::Theme::default());
     assert_eq!(options.title, app::TITLE);
     assert_eq!(options.step_every, crate::STEP_EVERY);
     assert!(options.icon.is_some(), "the brand mark");
@@ -98,7 +98,7 @@ fn claim_workspace(
     workspace: Option<PathBuf>,
     recent: &Recent,
 ) -> Result<super::Claimed, String> {
-    super::claim_workspace(data, workspace, recent, &mut Dialogs::new())
+    super::claim_workspace(data, workspace, recent, &mut Vec::new())
 }
 
 /// The folders of `recent`, newest first.
@@ -1210,14 +1210,13 @@ fn the_plugins_load_unless_a_required_one_is_missing() {
         &folder,
         &installs,
         &table,
-        &mut Dialogs::new(),
+        &mut Vec::new(),
     )
     .unwrap_err();
-    assert!(
-        error.starts_with("the app needs chart.candles, shell.default from "),
-        "{error}"
+    assert_eq!(
+        error,
+        "Missing required plugins: chart.candles, shell.default"
     );
-    assert!(error.ends_with("scripts/build-plugins.sh"), "{error}");
 
     fs::write(folder.join("chart.candles.wasm"), candles_wasm()).unwrap();
     fs::write(folder.join("shell.default.wasm"), shell_wasm()).unwrap();
@@ -1226,7 +1225,7 @@ fn the_plugins_load_unless_a_required_one_is_missing() {
         &folder,
         &installs,
         &table,
-        &mut Dialogs::new(),
+        &mut Vec::new(),
     )
     .unwrap();
     assert_eq!(loaded.ids, [CANDLES, SHELL_DEFAULT, SAMPLE_SOURCE]);
