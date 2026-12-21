@@ -216,13 +216,8 @@ impl AChart {
             Change::Set(value) => value.clone(),
             Change::Reset => spec.default_value(),
         };
-        let after = if field == OVERLAYS_SETTING {
-            let Some(list) = appearance::overlay_edit(edit.field, &value, &values) else {
-                return;
-            };
-            list
-        } else {
-            value
+        let Some(after) = appearance::stored_value(edit.field, value, &values) else {
+            return;
         };
         if before == after {
             return;

@@ -80,7 +80,8 @@ impl PrefUndo {
 }
 
 /// Writes `value` for `field` in [`crate::SETTINGS`], resetting it out of `preferences.toml` when
-/// it matches the field's default so `preferences.toml` stays clean.
+/// it matches the field's default. Migrating a legacy theme writes all three appearance
+/// fields together, including defaults, so the file never holds a partial migration.
 pub(crate) fn write_app_setting(
     preferences: &mut Preferences,
     field: &str,

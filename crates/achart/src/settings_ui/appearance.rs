@@ -28,14 +28,28 @@ const OVERLAYS: [StaticField; 3] = [
         .with_help("Preset for higher contrast and larger text"),
 ];
 
-const APPEARANCE: [StaticField; 2] = {
+const CUSTOM_THEME: &str = "custom-theme";
+
+const APPEARANCE: [StaticField; 3] = {
     let [theme, _, mode] = crate::APPEARANCE_FIELDS;
-    [theme, mode.with_help("Light or dark, or follow the system")]
+    [
+        theme,
+        StaticField::text(CUSTOM_THEME, "Custom theme", "").with_help("Theme file name"),
+        mode.with_help("Light or dark, or follow the system"),
+    ]
 };
+
+const STACK: [StaticField; 4] = [
+    OVERLAYS[0],
+    OVERLAYS[1],
+    OVERLAYS[2],
+    StaticField::text(OVERLAYS_SETTING, "Overlay order", "")
+        .with_help("File names separated by spaces, lowest first"),
+];
 
 const PICKERS: StaticSettingsSchema = StaticSettingsSchema::new(&[
     StaticGroup::inputs("Appearance", &APPEARANCE),
-    StaticGroup::inputs("Overlays", &OVERLAYS),
+    StaticGroup::inputs("Overlays", &STACK),
     crate::shell::GROUP,
 ]);
 
@@ -43,6 +57,7 @@ const PICKERS: StaticSettingsSchema = StaticSettingsSchema::new(&[
 pub(crate) fn app_fields(preferences: &Preferences) -> (SettingsSchema, Settings) {
     let saved = preferences.app(&crate::SETTINGS.to_schema());
     let appearance = current(&saved);
+    let custom = !THEMES.iter().any(|(name, _)| *name == appearance.theme);
     let mut schema = PICKERS.to_schema();
     if let Some(theme) = schema
         .groups
@@ -57,24 +72,35 @@ pub(crate) fn app_fields(preferences: &Preferences) -> (SettingsSchema, Settings
                 label: label.into(),
             })
             .collect();
-        if !options
-            .iter()
-            .any(|option| option.value == appearance.theme)
-        {
+        if custom {
             options.push(Choice {
                 value: appearance.theme.clone(),
                 label: "Custom".into(),
             });
         }
-        let names = options.iter().map(|option| option.label.clone());
-        theme.help = names.clone().collect::<Vec<_>>().join(", ");
-        theme.keywords.extend(names);
+        theme
+            .keywords
+            .extend(options.iter().map(|option| option.label.clone()));
         theme.kind = FieldKind::Choice {
             default: DEFAULT_THEME.into(),
             options,
         };
     }
-    let mut values = appearance.write(saved);
+    // Keep spaces while the user types the next overlay name. Only a legacy
+    // theme needs its implicit mode and overlays expanded into separate fields.
+    let values = if saved.str(THEME_SETTING).ok() == Some(appearance.theme.as_str()) {
+        saved
+    } else {
+        appearance.write(saved)
+    };
+    let mut values = values.with(
+        CUSTOM_THEME,
+        if custom {
+            appearance.theme.as_str()
+        } else {
+            ""
+        },
+    );
     for overlay in OVERLAYS {
         let enabled = appearance.overlays.iter().any(|name| name == overlay.name);
         values = values.with(overlay.name, enabled);
@@ -91,13 +117,19 @@ pub(crate) fn current(saved: &Settings) -> Appearance {
     appearance
 }
 
-/// Translate one switch to a single edit of the complete list, including any custom overlays.
-pub(crate) fn overlay_edit(field: &str, value: &Setting, saved: &Settings) -> Option<Setting> {
+/// Translate display controls to a single edit of the underlying preference.
+pub(crate) fn stored_value(field: &str, value: Setting, saved: &Settings) -> Option<Setting> {
+    if field == CUSTOM_THEME && matches!(&value, Setting::Str(name) if name.is_empty()) {
+        return Some(Setting::Str(DEFAULT_THEME.into()));
+    }
+    if !is_switch(field) {
+        return Some(value);
+    }
     let Setting::Bool(enabled) = value else {
         return None;
     };
     let mut names = current(saved).overlays;
-    if *enabled {
+    if enabled {
         if names.len() >= MAX_OVERLAYS || names.iter().any(|name| name == field) {
             return None;
         }
@@ -108,8 +140,14 @@ pub(crate) fn overlay_edit(field: &str, value: &Setting, saved: &Settings) -> Op
     Some(Setting::Str(names.join(" ")))
 }
 
+fn is_switch(field: &str) -> bool {
+    OVERLAYS.iter().any(|overlay| overlay.name == field)
+}
+
 pub(crate) fn stored_field(field: &str) -> &str {
-    if OVERLAYS.iter().any(|overlay| overlay.name == field) {
+    if field == CUSTOM_THEME {
+        THEME_SETTING
+    } else if is_switch(field) {
         OVERLAYS_SETTING
     } else {
         field
