@@ -118,6 +118,19 @@ pub(crate) fn shell_wasm() -> Vec<u8> {
     achart_host_wasmtime::build_plugin!("achart-plugin-shell-default").unwrap()
 }
 
+/// The watchlist panel's wasm build.
+pub(crate) fn watchlist_wasm() -> Vec<u8> {
+    achart_host_wasmtime::build_plugin!("achart-plugin-panel-watchlist").unwrap()
+}
+
+/// Loads the watchlist panel into `host` with the grants the app gives it.
+pub(crate) fn load_watchlist(host: &mut Host) {
+    let table = crate::bundled::table();
+    let row = table.iter().find(|row| row.id == crate::bundled::WATCHLIST);
+    host.load_plugin(&watchlist_wasm(), &row.unwrap().grants)
+        .unwrap();
+}
+
 /// Candles with their plugin's default settings.
 pub(crate) fn bars() -> Bars {
     let schema = read_settings_schema(&candles_wasm()).unwrap().unwrap();

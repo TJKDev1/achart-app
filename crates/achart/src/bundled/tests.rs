@@ -6,11 +6,12 @@ use achart_host::manifest::Permission;
 use achart_host::{read_manifest, read_settings_schema};
 
 use super::{
-    Bundled, CANDLES, KRAKEN_HOSTS, KRAKEN_SOURCE, LINE, SAMPLE_SOURCE, SHELL_DEFAULT,
+    Bundled, CANDLES, KRAKEN_HOSTS, KRAKEN_SOURCE, LINE, SAMPLE_SOURCE, SHELL_DEFAULT, WATCHLIST,
     folder_beside, granted, load, modules, series_title, table, themes_beside,
 };
 use crate::test_support::{
     candles_wasm, empty_folder, empty_host, kraken_wasm, line_wasm, sample_wasm, shell_wasm,
+    watchlist_wasm,
 };
 
 #[test]
@@ -195,6 +196,26 @@ fn the_kraken_source_gets_exactly_what_it_asks_for() {
         [KRAKEN_SOURCE, SAMPLE_SOURCE],
         "{:?}",
         loaded.problems
+    );
+}
+
+#[test]
+fn the_watchlist_gets_only_the_topics_it_shares_with_the_app() {
+    let watchlist = table()
+        .into_iter()
+        .find(|plugin| plugin.id == WATCHLIST)
+        .unwrap();
+    assert!(!watchlist.required, "the app starts without it");
+    let manifest = read_manifest(&watchlist_wasm()).unwrap();
+    assert_eq!(manifest.id, WATCHLIST);
+    assert_eq!(manifest.permissions, watchlist.grants);
+    assert_eq!(
+        watchlist.grants,
+        [Permission::Bus {
+            publish: vec!["symbol.1".into(), "watchlist.edit.1".into()],
+            subscribe: vec!["watchlist.active.1".into()],
+        }],
+        "no network and no store"
     );
 }
 

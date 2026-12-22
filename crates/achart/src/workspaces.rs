@@ -662,6 +662,7 @@ impl AChart {
             )?;
         crate::report_unopened(&mut self.dialogs, &started, folder);
         self.windows = windows;
+        self.watchlist.forget();
         // The old windows' keys may come back for the new ones.
         self.trust.forget_windows();
         self.notices = crate::start_notices(&started);

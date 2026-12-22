@@ -581,12 +581,14 @@ fn each_chord_parses_and_the_workspace_commands_come_unbound() {
             app::PIN,
             app::PALETTE,
             app::PALETTE_COMMANDS,
+            app::SHOW_WATCHLIST,
         ]
     );
     assert_eq!(
         commands.commands.len(),
-        16,
-        "eight without a chord: three workspace commands and five palette scopes"
+        19,
+        "ten without a chord: three workspace commands, five palette scopes and the watchlist's \
+         add and remove"
     );
 }
 

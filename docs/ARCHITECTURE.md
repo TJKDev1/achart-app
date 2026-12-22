@@ -17,9 +17,9 @@ The host is small on purpose. It finds the data folder, loads the bundled plugin
 workspace, opens a window and saves. Everything a user sees inside the window is meant to come
 from plugins written against the engine's public plugin API, the same API anyone can use
 (VISION §3). Today that is two sources, `src.sample` and `src.kraken`, two series,
-`chart.candles` and `chart.line`, and `shell.default`, which lays out every window with the
-Workstation layout. The engine's `ChartView` lays each chart out and draws the series the graph
-places on it.
+`chart.candles` and `chart.line`, `shell.default`, which lays out every window with the
+Workstation layout, and the panel `panel.watchlist` (§19). The engine's `ChartView` lays each
+chart out and draws the series the graph places on it.
 
 Code goes in the engine when a second app on the engine would otherwise write it again; code
 that decides how AChart looks or which markets it trades on stays here (engine ADR 0023). When
@@ -39,7 +39,7 @@ The app uses only the engine's public API, through these crates:
 | `achart-draw` | Draw commands, theme tokens and input events |
 | `achart-view` | The chart layout a window shows and saves (engine ADR 0058) |
 | `achart-sdk` | Used by plugins only, to export a node, series or shell to the host |
-| `achart-ui` | Used by `shell.default` and host screens (settings and trust-mark setup) for widgets built on theme tokens |
+| `achart-ui` | Used by `shell.default`, `panel.watchlist` and host screens (settings and trust-mark setup) for widgets built on theme tokens |
 | `achart-market-series` | Used by `chart.candles` only, for the engine's candles |
 | `achart-host-wasmtime` | Used by tests only, to build a plugin for wasm32 and run it |
 | `achart-series` | Used by tests only, to build the problem of a series whose outputs don't fit |
@@ -169,6 +169,7 @@ app lists the missing plugins and stops. The log points to `scripts/build-plugin
 | `chart.candles` | none | yes |
 | `chart.line` | none | no |
 | `shell.default` | none | yes |
+| `panel.watchlist` | `bus`: publishes on `symbol.1` and `watchlist.edit.1`, subscribes to `watchlist.active.1` | no |
 
 A series plugin loads with `Host::load_series_plugin`, as a kind of series rather than of node.
 It gets no permissions whatever its row says, since the host refuses every call a series makes
@@ -282,7 +283,8 @@ missing or unreadable on startup, setup opens again, replacing the file when con
   user had is lost or runs unseen.
 - **A new workspace.** With no `workspace.json`, the app adds a node of `src.sample` with the
   settings from `preferences.toml`, which also gives the workspace its copy of your defaults for
-  `src.sample`, and opens one window with a chart of every bar, whose symbol is `SAMPLE`.
+  `src.sample`, and opens one window with a chart of every bar, whose symbol is `SAMPLE`, and
+  the watchlist beside it (§19).
 - **A damaged workspace.** If `workspace.json` isn't text, isn't valid workspace JSON, or its graph
   doesn't load, what happens depends on where it is:
   - A named workspace, in the data folder's `workspaces`, holds nothing else, so its whole folder
@@ -417,6 +419,7 @@ one is over its budget:
 | `chart.line` | 68,000 | Single-value line series |
 | `src.kraken` | 152,000 | Catalog, JSON reader and SDK network calls |
 | `shell.default` | 198,000 | `achart-ui` widget library for the Workstation layout |
+| `panel.watchlist` | 162,000 | `achart-ui` widget library and float formatting for prices |
 
 Every plugin carries the engine's core, ABI and SDK, so the budget catches size creeping in while
 it's still easy to take out. A change that grows a plugin for a good reason raises its budget in
@@ -1007,3 +1010,32 @@ Linux; and the commit message check on a pull request's commits. The schema lint
 (`scripts/check-schemas.sh`, exceptions in `plugins/schema-lint.toml`) also runs as a test over
 the bundled plugins, so `cargo test` catches a bad schema before CI does. `lefthook install` runs
 the same checks as git hooks. Mutation tests and the slowest checks run locally.
+
+## 19. The watchlist
+
+`panel.watchlist` lists symbols in the shell's right dock, each with its last price and its change
+over a day, or a dash without a price ([ADR 0006](adr/0006-watchlist-list-and-prices.md)).
+`watchlist.rs` keeps the list and the sources, and `app/watchlist.rs` has the commands and the
+panel's messages.
+
+**The list** belongs to the workspace: a settings layer of the graph under the app's own key holds
+each symbol's plugin, catalog entry and source node. An add or a remove is one undo step with the
+Undo toast. A new workspace lists `SAMPLE`; a saved one opens as it was, with or without the
+panel. If the panel's plugin is missing, the workspace opens without it and the list stays.
+
+**Prices.** While a window shows the panel, `watchlist::fit` runs one source node for each symbol,
+in hourly bars where the source has them, and wires it to a port of each open panel. When the last
+panel closes, the sources stop in the same undo step. Nothing is fetched for a symbol the user
+only searched for. The app runs `fit` again when a step finds the graph and the list apart, as
+after the shell closed the panel or a plugin loaded.
+
+**In the panel.** A click or an arrow key opens the symbol on the active chart and the charts
+linked to it, in the chart's own timeframe where the source has it. Add symbol opens the source
+picker (§12), whose next entry joins the list. Remove is in a row's menu, and Delete removes the
+marked row.
+
+| Command | Chord | Does |
+|---|---|---|
+| `watchlist` | Ctrl+Shift+L (⇧⌘L) | Shows or hides the panel in the window |
+| `watchlist.add` | none | Opens the picker to add a symbol |
+| `watchlist.remove` | none | Removes the active chart's symbol |

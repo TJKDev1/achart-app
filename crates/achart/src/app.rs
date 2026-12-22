@@ -2,6 +2,7 @@
 
 mod palette;
 mod settings;
+mod watchlist;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -38,6 +39,7 @@ use crate::trust::{Removal, RemovalOutcome, Trust};
 use crate::workspace;
 
 pub(crate) use palette::AppPalette;
+pub(crate) use watchlist::WatchlistLinks;
 
 /// The title of every AChart window.
 pub(crate) const TITLE: &str = "AChart";
@@ -93,6 +95,8 @@ pub(crate) struct AChart {
     pub(crate) latest_input: Option<(WindowKey, LogicalSize<u32>)>,
     /// The most recent app setting edit, which Undo walks outside the workspace graph.
     pub(crate) pref_undo: Option<PrefUndo>,
+    /// What the watchlist panel and the app tell each other.
+    pub(crate) watchlist: WatchlistLinks,
     /// The notice each window shows: a series problem, or one of the app's own.
     pub(crate) notices: Notices,
     /// The toast after an undo or a redo.
@@ -173,10 +177,16 @@ pub(crate) const PALETTE_SYMBOLS: &str = "palette.symbols";
 pub(crate) const PALETTE_SETTINGS: &str = "palette.settings";
 /// The app's command that opens the command palette on the workspaces.
 pub(crate) const PALETTE_WORKSPACES: &str = "palette.workspaces";
+/// The app's command that shows and hides the watchlist.
+pub(crate) const SHOW_WATCHLIST: &str = "watchlist";
+/// The app's command that opens the source picker to add a symbol to the watchlist.
+pub(crate) const WATCHLIST_ADD: &str = "watchlist.add";
+/// The app's command that takes the active chart's symbol off the watchlist.
+pub(crate) const WATCHLIST_REMOVE: &str = "watchlist.remove";
 
 /// The app's commands that turn something on or off, whose state the app sets with
 /// [`AChart::sync_toggles`] so menus and the palette can mark them (engine ADR 0078).
-const TOGGLES: &[&str] = &[PIN];
+const TOGGLES: &[&str] = &[PIN, SHOW_WATCHLIST];
 
 /// The app's commands, each with the chord it comes bound to, if any, which the user can change
 /// in `preferences.toml`. Each chord holds the primary modifier: Command on macOS, as its apps'
@@ -209,6 +219,9 @@ pub(crate) fn commands() -> Commands {
         (PALETTE_SYMBOLS, "Find symbol", None),
         (PALETTE_SETTINGS, "Find setting", None),
         (PALETTE_WORKSPACES, "Find workspace", None),
+        (SHOW_WATCHLIST, "Watchlist", Some("primary+shift+l")),
+        (WATCHLIST_ADD, "Add to watchlist", None),
+        (WATCHLIST_REMOVE, "Remove from watchlist", None),
     ];
     Commands {
         commands: bound
@@ -303,6 +316,7 @@ impl AChart {
             palette: AppPalette::new(),
             latest_input: None,
             pref_undo: None,
+            watchlist: WatchlistLinks::new(&host),
             notices,
             toasts: Toasts::default(),
             recent,
@@ -370,6 +384,7 @@ impl AChart {
     /// The palette's preview is taken back first, since most of them edit; keyboard Inspect
     /// doesn't.
     pub(crate) fn handle_shell_effects(&mut self, host: &mut Host) -> bool {
+        let settled = self.settle_watchlist(host);
         let effects = self.windows.take_shell_effects();
         let inspects = |effect: &ShellEffect| {
             matches!(
@@ -383,7 +398,7 @@ impl AChart {
         if !effects.iter().all(inspects) {
             self.before_outside_edit(host);
         }
-        let mut redraw = false;
+        let mut redraw = settled;
         for effect in effects {
             redraw |= self.apply_shell_effect(host, effect);
         }
@@ -596,6 +611,9 @@ impl AChart {
             DUPLICATE_WORKSPACE => self.duplicate_with_free_name(host),
             NEW_WORKSPACE => self.new_with_free_name(host),
             PREVIOUS_WORKSPACE => self.switch_to_previous(host),
+            SHOW_WATCHLIST => self.toggle_watchlist(host, window),
+            WATCHLIST_ADD => self.pick_for_watchlist(host),
+            WATCHLIST_REMOVE => self.unlist_active(host, window),
             _ => match palette_command(command) {
                 Some(palette) => self.open_palette(host, window, palette.scope, None),
                 // The picker takes its window's keys, so `pin` reaches it there.
@@ -777,11 +795,13 @@ impl AChart {
         if host.command_state(None, PIN) != pinned {
             host.set_app_command_state(PIN, pinned);
         }
+        self.sync_watchlist_toggle(host);
     }
 
     /// Closes the source picker, if it's open, and stops the catalogs it started.
     pub(crate) fn close_picker(&mut self, host: &mut Host) {
         let lookup = self.linked.take();
+        self.watchlist.adding = false;
         if self.picker.take().is_some() || lookup.is_some() {
             host.close_catalogs();
             self.sync_toggles(host);
@@ -791,7 +811,7 @@ impl AChart {
     /// Closes `window`. The graph's window goes with it, with its charts and the sources and
     /// series they own, so the sources stop; one undo would open it again.
     fn close(&mut self, host: &mut Host, window: WindowKey) {
-        self.windows.close(host, window);
+        crate::watchlist::close_window(host, &mut self.windows, window);
         self.notices.close(window);
         self.toasts.close(window);
     }
@@ -941,6 +961,7 @@ impl AChart {
         match picker.input(host, input, surface) {
             Response::Redraw(redraw) => return redraw,
             Response::Close => self.close_picker(host),
+            Response::Open(entry) if self.watchlist.adding => self.add_picked(host, &entry),
             Response::Open(entry) => {
                 self.open_picked(host, &entry);
             }
@@ -1054,6 +1075,8 @@ impl MultiWindowApp for AChart {
             picker.step(host, now);
         }
         self.step_palette(host, now);
+        self.settle_watchlist(host);
+        self.name_active_symbol(host);
         self.sync_toggles(host);
         self.notices.step(now, host.graph(), host.series());
         self.toasts.step(now, host.graph().revision());
@@ -1235,7 +1258,7 @@ impl MultiWindowApp for AChart {
 
     fn delivered(&mut self, host: &mut Host) -> Result<bool, DesktopError> {
         self.failures.delivered();
-        let changed = self.receive(host);
+        let changed = self.receive(host) | self.hear_watchlist(host);
         let shell_changed = self.windows.follow_shell(host);
         let picked = self.picker.as_mut().is_some_and(Picker::take_changed);
         let noticed = self.notices.take_changed();

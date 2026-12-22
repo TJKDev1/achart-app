@@ -40,14 +40,14 @@ use achart_chart::{ChartView, DRAW_BUDGET_NANOS};
 use achart_desktop::{
     Appearance, BundledThemes, DesktopError, Dialogs, FileStorage, Host, Keymap, PLUGINS_FOLDER,
     PluginFolder, Preferences, THEME_FILE, ThemeFiles, ThemeProblem, WORKSPACE_FILE, WindowIcon,
-    WindowOptions, Windows, appearance_fields, monotonic_clock, run_windows,
+    WindowKey, WindowOptions, Windows, appearance_fields, monotonic_clock, run_windows,
 };
 use achart_draw::theme::{Mode, Theme};
 use achart_host::manifest::valid_id;
 use achart_host::settings_schema::{StaticField, StaticGroup, StaticSettingsSchema, ToSchema};
 
-use crate::app::{AChart, AppPalette, Failures, Saver, TITLE, build_theme};
-use crate::bundled::{Bundled, CANDLES, DEFAULT_THEME};
+use crate::app::{AChart, AppPalette, Failures, Saver, TITLE, WatchlistLinks, build_theme};
+use crate::bundled::{Bundled, CANDLES, DEFAULT_THEME, WATCHLIST};
 use crate::charts::Bars;
 use crate::data_folder::{System, data_folder};
 use crate::in_use::{Access, InUse, Unclaimed};
@@ -79,6 +79,7 @@ mod toast;
 mod trust;
 mod trust_mark;
 mod unsaved;
+mod watchlist;
 mod workspace;
 mod workspaces;
 
@@ -146,9 +147,7 @@ fn prepare(reports: &mut Vec<String>) -> Result<Launch, Box<dyn Error>> {
     let claimed = claim_workspace(&data, workspace, &recent, reports)?;
     let (mut opening, in_use) = claimed.opening(&data.join(workspaces::FOLDER));
     let (stores, unsaved) = stores_before_open(&data, &opening.folder, opening.access);
-    let mut host = new_host(&data, &stores)?;
-    // Hand the preferences over before any node or shell reads them.
-    host.set_preferences(open_preferences(&data.join("preferences.toml")));
+    let mut host = host_with_preferences(&data, &stores)?;
     let table = bundled::table();
     let installs = installed::folder_in(&data);
     let exe = env::current_exe()?;
@@ -187,6 +186,7 @@ fn prepare(reports: &mut Vec<String>) -> Result<Launch, Box<dyn Error>> {
         palette: AppPalette::new(),
         latest_input: None,
         pref_undo: None,
+        watchlist: WatchlistLinks::new(&host),
         toasts: Toasts::default(),
         recent,
         folder: opening.folder.clone(),
@@ -384,6 +384,13 @@ fn new_host(data: &Path, stores: &Path) -> Result<Host, DesktopError> {
     )
 }
 
+/// [`new_host`] with the user's preferences, handed over before any node or shell reads them.
+fn host_with_preferences(data: &Path, stores: &Path) -> Result<Host, DesktopError> {
+    let mut host = new_host(data, stores)?;
+    host.set_preferences(open_preferences(&data.join("preferences.toml")));
+    Ok(host)
+}
+
 /// The workspace folder whose theme file the app reads: `folder`, unless the app left the
 /// workspace there alone, so the run isn't that workspace.
 fn theme_folder<'a>(started: &Started, folder: &'a Path) -> Option<&'a Path> {
@@ -477,7 +484,8 @@ fn open_windows(
         .restore(host.graph(), &started.windows, |_, _, _| ChartView::new())
         .map_err(|error| error.to_string())?;
     let as_saved = if windows.keys().is_empty() {
-        charts::open_window(host, &mut windows, bars, sample)?;
+        let window = charts::open_window(host, &mut windows, bars, sample)?;
+        open_watchlist(host, &mut windows, window);
         false
     } else {
         let placed = charts::place_missing_bars(host, &mut windows, bars, sample)?;
@@ -487,13 +495,28 @@ fn open_windows(
     // them in the repair drops the saved undo steps that touched them.
     let all: Vec<_> = host.graph().charts().map(|(chart, _)| chart).collect();
     let named = charts::name_charts(host, &all)?;
-    let as_saved = as_saved && named == 0;
+    let loose = watchlist::is_loose(host);
+    if loose {
+        watchlist::settle(host, &mut windows);
+    }
+    let as_saved = as_saved && named == 0 && !loose;
     let repaired = workspace::end_repair(host, &started.relaid);
     if let Some(message) = workspace::dropped_message(repaired) {
         report(&message);
         dialogs::message(dialogs, &message);
     }
     Ok((windows, as_saved))
+}
+
+/// Opens the watchlist in a new workspace's first `window`, if its plugin loaded. The app starts
+/// without it otherwise.
+fn open_watchlist(host: &mut Host, windows: &mut Windows, window: WindowKey) {
+    if host.manifest(WATCHLIST).is_none() {
+        return;
+    }
+    if let Err(error) = watchlist::show(host, windows, window) {
+        report(&format!("couldn't open the watchlist: {error}"));
+    }
 }
 
 /// The brand mark in white on a teal tile, which `scripts/rasterise-icon.py` draws in each size

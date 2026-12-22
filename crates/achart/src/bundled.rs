@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use achart_desktop::{Host, THEMES_FOLDER};
 use achart_host::manifest::{Permission, Role};
 use achart_host::settings_schema::SettingsSchema;
+use achart_host::topics::{SymbolChange, TopicMessage as _};
 use achart_host::{read_manifest, read_settings_schema};
 
 /// The id of the sample source, which a new workspace charts until the picker (#1) exists.
@@ -40,6 +41,12 @@ pub(crate) const LINE: &str = "chart.line";
 pub(crate) const DEFAULT_THEME: &str = "achart";
 /// The id of the bundled shell plugin that provides the Workstation layout.
 pub(crate) const SHELL_DEFAULT: &str = "shell.default";
+/// The id of the watchlist panel, which lists symbols with their prices.
+pub(crate) const WATCHLIST: &str = "panel.watchlist";
+/// The topic the watchlist asks the app to add or remove a symbol on.
+pub(crate) const WATCHLIST_EDIT_TOPIC: &str = "watchlist.edit.1";
+/// The topic the app names the active chart's symbol on, for the watchlist to mark its row.
+pub(crate) const WATCHLIST_ACTIVE_TOPIC: &str = "watchlist.active.1";
 
 /// What a notice calls a series of kind `kind`: the name of a bundled series, or "Series".
 /// Plugins name themselves once manifests carry a name for people (TJKDev1/achartengine#444).
@@ -94,6 +101,14 @@ pub(crate) fn table() -> Vec<Bundled> {
             id: SHELL_DEFAULT,
             grants: Vec::new(),
             required: true,
+        },
+        Bundled {
+            id: WATCHLIST,
+            grants: vec![Permission::Bus {
+                publish: vec![SymbolChange::TOPIC.into(), WATCHLIST_EDIT_TOPIC.into()],
+                subscribe: vec![WATCHLIST_ACTIVE_TOPIC.into()],
+            }],
+            required: false,
         },
     ]
 }

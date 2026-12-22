@@ -775,6 +775,39 @@ fn panel_messages_open_select_and_close() {
 }
 
 #[test]
+fn a_panel_that_opens_shows_a_hidden_dock() {
+    let lengths = Lengths::base();
+    let mut shell: Workstation<Recorder> = Workstation::default();
+    let with_panel = two_chart_view();
+    assert_eq!(with_panel.panels.len(), 1);
+    let without = WindowView {
+        panels: Vec::new(),
+        ..with_panel.clone()
+    };
+    let mut shows_after = |view: &WindowView| {
+        shell.view(view, &lengths, &FixedMeasure).unwrap();
+        let shown = shell.state.show_panels;
+        shell.state.show_panels = false;
+        shown
+    };
+    let _hidden = shows_after(&with_panel);
+    assert!(!shows_after(&with_panel), "the same panel stays hidden");
+    assert!(
+        !shows_after(&without),
+        "a panel that closes changes nothing"
+    );
+    assert!(shows_after(&with_panel), "one that opens shows the dock");
+
+    let mut restored: Workstation<Recorder> = Workstation::default();
+    restored.state.show_panels = false;
+    restored.view(&with_panel, &lengths, &FixedMeasure).unwrap();
+    assert!(
+        !restored.state.show_panels,
+        "a window that opens with its panel keeps the saved choice"
+    );
+}
+
+#[test]
 fn shell_commands_dispatch_actions_and_reject_unknown() {
     let lengths = Lengths::base();
     let mut shell: Workstation<Recorder> = Workstation::default();

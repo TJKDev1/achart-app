@@ -389,6 +389,17 @@ impl<A: Actions> Workstation<A> {
         }
     }
 
+    /// Shows the dock when `view` has more panels than the window had before, such as one the app
+    /// opened with a command, so a dock hidden earlier doesn't hide it. A window seen for the
+    /// first time keeps the saved choice.
+    fn show_opened_panel(&mut self, view: &WindowView) {
+        let opened = self
+            .windows
+            .get(&view.window)
+            .is_some_and(|chrome| view.panels.len() > chrome.view.panels.len());
+        self.state.show_panels |= opened;
+    }
+
     fn select_panel(&mut self, window: WindowId, index: usize) {
         if let Some(panel) = self
             .windows
@@ -748,6 +759,7 @@ impl<A: Actions> Shell for Workstation<A> {
         lengths: &Lengths,
         measure: &dyn Measure,
     ) -> Result<ShellViewed, String> {
+        self.show_opened_panel(view);
         let env = Env { lengths, measure };
         let tools = self.tools();
         let labels: Vec<&str> = tools.iter().map(|tool| tool.label.as_str()).collect();

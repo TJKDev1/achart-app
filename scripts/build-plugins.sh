@@ -42,6 +42,9 @@ budget_for() {
     # library for the Workstation top bar, toolbar rail and dock headers, plus the SDK's shell
     # exports.
     shell.default) echo 198000 ;;
+    # About 10% above its 147,015 bytes when the budget was set. It carries `achart-ui` and Rust's
+    # float formatting for the prices.
+    panel.watchlist) echo 162000 ;;
     *) echo "$default_budget" ;;
   esac
 }
