@@ -1342,6 +1342,20 @@ impl MultiWindowApp for AChart {
         Ok(())
     }
 
+    /// Saves the workspace when the app ends with windows open, as Quit in the macOS app menu
+    /// does without closing them first. The process may end when this returns, so a failed save
+    /// is reported here.
+    fn exiting(
+        &mut self,
+        host: &mut Host,
+        _failure: Option<&DesktopError>,
+    ) -> Result<(), DesktopError> {
+        if let Err(error) = self.save_leaving(host) {
+            report(&error);
+        }
+        Ok(())
+    }
+
     fn focused(&mut self, host: &mut Host, window: WindowKey, focused: bool) -> bool {
         self.windows.set_focused(host, window, focused)
     }
