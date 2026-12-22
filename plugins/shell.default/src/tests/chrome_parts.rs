@@ -13,7 +13,7 @@ use achart_sdk::shell::{
     ZoneLabel,
 };
 use achart_sdk::view::{ChangeDirection, ChangeSince, Readout as ViewReadout, ReadoutChange};
-use achart_ui::{Button, ButtonIcon, ButtonKind, Choices, Icon, Widget};
+use achart_ui::{Button, ButtonIcon, ButtonKind, Icon, Widget};
 
 use super::details::{custom_lengths, installed_command, rect};
 use super::{
@@ -301,13 +301,15 @@ fn chart_types_are_the_apps_shown_chart_type_commands() {
     );
 }
 
-/// The chart-type segments in `widget`'s tree.
-fn chart_type_choices<'w>(
+/// The chart-type buttons in `widget`'s tree, in order.
+fn chart_type_buttons<'w>(
     widget: &'w Widget<'static, Message>,
-) -> Option<&'w Choices<'static, Message>> {
+) -> Vec<&'w Button<'static, Message>> {
     match widget {
-        Widget::Segmented(choices) if choices.label == "Chart type" => Some(choices),
-        Widget::Stack(stack) => stack.children.iter().find_map(chart_type_choices),
+        Widget::Button(button) if matches!(button.on_press, Some(Message::SetChartType(_))) => {
+            vec![button]
+        }
+        Widget::Stack(stack) => stack.children.iter().flat_map(chart_type_buttons).collect(),
         Widget::Text(_)
         | Widget::KeyHint(_)
         | Widget::Icon(_)
@@ -324,7 +326,7 @@ fn chart_type_choices<'w>(
         | Widget::Scroll(_)
         | Widget::Grid(_)
         | Widget::Fill
-        | Widget::Divider => None,
+        | Widget::Divider => Vec::new(),
     }
 }
 
@@ -343,25 +345,43 @@ fn the_chart_type_control_marks_the_current_type_and_switches_it() {
     let top = typed_bar(vec![
         chart_type("chart.candles", "Candles", Some(false)),
         chart_type("chart.line", "Line", Some(true)),
+        chart_type("chart.area", "Area", Some(false)),
     ]);
-    let choices = chart_type_choices(&top).expect("chart-type segments");
-    assert_eq!(choices.options, ["Candles", "Line"]);
-    assert_eq!(choices.selected, 1, "the current type is chosen");
+    let shown: Vec<_> = chart_type_buttons(&top)
+        .into_iter()
+        .map(|button| {
+            (
+                button.label.as_ref(),
+                button.icon,
+                button.kind,
+                button.on_press.clone(),
+            )
+        })
+        .collect();
+    let set = |kind: &str| Some(Message::SetChartType(kind.into()));
+    assert_eq!(
+        shown,
+        [
+            (
+                "Candles",
+                ButtonIcon::Only(Icon::CANDLES),
+                ButtonKind::Off,
+                set("chart.candles"),
+            ),
+            (
+                "Line",
+                ButtonIcon::Only(Icon::LINE),
+                ButtonKind::On,
+                set("chart.line"),
+            ),
+            ("Area", ButtonIcon::None, ButtonKind::Off, set("chart.area"),),
+        ],
+        "each its icon, or its label without one, and only the current type on"
+    );
     assert_eq!(
         dividers(&top),
         2,
         "the symbol | the timeframes | the chart type"
-    );
-    let select = choices.on_select.as_ref().expect("enabled");
-    let picked: Vec<Message> = (0..3).map(|index| select.message(index)).collect();
-    assert_eq!(
-        picked,
-        [
-            Message::SetChartType("chart.candles".into()),
-            Message::SetChartType("chart.line".into()),
-            Message::SetChartType("chart.line".into()),
-        ],
-        "an index past the types reads as the last"
     );
 
     let unmarked = typed_bar(vec![
@@ -369,12 +389,12 @@ fn the_chart_type_control_marks_the_current_type_and_switches_it() {
         chart_type("chart.line", "Line", None),
     ]);
     assert!(
-        chart_type_choices(&unmarked).is_none(),
+        chart_type_buttons(&unmarked).is_empty(),
         "hidden while the host marks no type, as with its series plugin missing"
     );
     let one = typed_bar(vec![chart_type("chart.candles", "Candles", Some(true))]);
     assert!(
-        chart_type_choices(&one).is_none(),
+        chart_type_buttons(&one).is_empty(),
         "one chart type leaves nothing to switch to"
     );
 }
@@ -389,7 +409,7 @@ fn the_chart_type_shows_only_while_one_chart_shows() {
     let two = super::two_chart_view();
     let all = top_bar_tree(&two, &LayoutState::default(), &bar(&installed, &metrics));
     assert!(
-        chart_type_choices(&all).is_none(),
+        chart_type_buttons(&all).is_empty(),
         "in All the shell's active chart may not be the one the app marks"
     );
     let isolated = LayoutState {
@@ -398,7 +418,7 @@ fn the_chart_type_shows_only_while_one_chart_shows() {
     };
     let tab = top_bar_tree(&two, &isolated, &bar(&installed, &metrics));
     assert!(
-        chart_type_choices(&tab).is_some(),
+        !chart_type_buttons(&tab).is_empty(),
         "a tab isolating one chart shows its type"
     );
 }
@@ -891,6 +911,7 @@ fn toggle_tools_hides_without_a_tool_plugin_and_shows_with_one() {
         tools: vec![ToolPlugin {
             plugin: "tool.line".into(),
             name: "Line".into(),
+            icon: None,
         }],
         ..Installed::default()
     };

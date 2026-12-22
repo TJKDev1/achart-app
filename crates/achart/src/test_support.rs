@@ -178,6 +178,7 @@ pub(crate) fn second_catalog_wasm() -> Vec<u8> {
     const SECOND: StaticManifest = StaticManifest {
         id: SECOND_CATALOG_ID,
         name: None,
+        icon: None,
         version: "1.0.0",
         roles: &[Role::Compute],
         permissions: &[],
@@ -216,6 +217,7 @@ pub(crate) fn net_catalog_wasm() -> Vec<u8> {
     const NET: StaticManifest = StaticManifest {
         id: NET_CATALOG_ID,
         name: None,
+        icon: None,
         version: "1.0.0",
         roles: &[Role::Compute],
         permissions: &[StaticPermission::Net(&["api.example.com"])],
@@ -236,6 +238,7 @@ pub(crate) fn broken_catalog_wasm() -> Vec<u8> {
     const BROKEN: StaticManifest = StaticManifest {
         id: BROKEN_CATALOG_ID,
         name: None,
+        icon: None,
         version: "1.0.0",
         roles: &[Role::Compute],
         permissions: &[],
@@ -275,6 +278,7 @@ pub(crate) fn feed_wasm() -> Vec<u8> {
     const FEED: StaticManifest = StaticManifest {
         id: FEED_ID,
         name: None,
+        icon: None,
         version: "1.0.0",
         roles: &[Role::Compute],
         permissions: &[
@@ -317,6 +321,7 @@ pub(crate) fn tool_feed_wasm() -> Vec<u8> {
     const TOOL: StaticManifest = StaticManifest {
         id: FEED_ID,
         name: None,
+        icon: None,
         version: "1.0.0",
         roles: &[Role::Tool],
         permissions: &[],
@@ -333,6 +338,7 @@ pub(crate) fn feed_v2_wasm() -> Vec<u8> {
     const FEED: StaticManifest = StaticManifest {
         id: FEED_ID,
         name: None,
+        icon: None,
         version: "2.0.0",
         roles: &[Role::Compute],
         permissions: &[
@@ -359,6 +365,7 @@ pub(crate) fn provider_wasm() -> Vec<u8> {
     const PROVIDER: StaticManifest = StaticManifest {
         id: PROVIDER_ID,
         name: None,
+        icon: None,
         version: "1.0.0",
         roles: &[Role::Compute],
         permissions: &[],
@@ -381,6 +388,7 @@ pub(crate) fn user_wasm() -> Vec<u8> {
     const USER: StaticManifest = StaticManifest {
         id: "test.user",
         name: None,
+        icon: None,
         version: "1.0.0",
         roles: &[Role::Compute],
         permissions: &[],
