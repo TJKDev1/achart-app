@@ -1,8 +1,8 @@
 use achart_chart::{ChartView, Problem, SeriesProblem};
 use achart_core::{
-    Change, ChartId, Column, ColumnSpec, ColumnType, ColumnValues, Context, Dataset, Graph, Input,
-    Node, NodeDescription, NodeError, NodeId, Owner, Placement, Schema, SchemaMismatch, Settings,
-    Timestamp,
+    AxisId, Change, ChartId, Column, ColumnSpec, ColumnType, ColumnValues, Context, Dataset, Graph,
+    Input, Node, NodeDescription, NodeError, NodeId, Owner, PaneId, Placement, Schema,
+    SchemaMismatch, Series, Settings, Timestamp,
 };
 use achart_desktop::{
     EntryError, Host, LogicalSize, NewChart, Preferences, Variant, WindowKey, Windows,
@@ -15,7 +15,7 @@ use achart_host::manifest::Permission;
 use achart_host::read_settings_schema;
 use achart_series::Unfit;
 
-use achart_view::{AxisSide, Chart, LinkGroup};
+use achart_view::{AxisMargins, AxisSide, Chart, LinkGroup};
 
 use super::{
     Bars, NotOpened, Picked, bars_port, candles_of, name_charts, open, open_window,
@@ -481,21 +481,19 @@ fn charts_without_series_get_candles_in_one_step() {
 }
 
 #[test]
-fn a_new_workspaces_chart_shows_volume_in_the_bottom_fifth_on_a_hidden_axis() {
+fn a_new_workspaces_chart_shows_volume_at_the_foot_of_the_price_on_a_hidden_axis() {
     let mut setup = setup_with_volume("charts-volume");
     let layout = setup.windows.window(setup.key).unwrap().layout().unwrap();
     let panes = &layout.chart(setup.chart).unwrap().panes;
-    let [price, foot] = panes.panes() else {
-        panic!("a price pane and a volume pane: {panes:?}");
+    let [pane] = panes.panes() else {
+        panic!("the price's pane alone: {panes:?}");
     };
-    let share = foot.height / (price.height + foot.height);
-    assert!((share - 0.2).abs() < 1e-9, "a fifth of the chart: {share}");
-    assert_eq!(foot.axes[0].side, AxisSide::Hidden, "no labels");
-    assert_eq!(
-        price.axes[0].side,
-        AxisSide::Right,
-        "the price keeps its labels"
-    );
+    let [price, foot] = pane.axes[..] else {
+        panic!("the price's axis, then volume's: {pane:?}");
+    };
+    assert_eq!(price.side, AxisSide::Right, "the price keeps its labels");
+    assert_eq!(price.margins, AxisMargins::default(), "and the whole pane");
+    assert_eq!(foot.side, AxisSide::Hidden, "volume has no labels");
 
     let (_, volume) = volume_of(setup.host.graph(), setup.chart).unwrap();
     assert_eq!(volume.kind, VOLUME);
@@ -506,12 +504,19 @@ fn a_new_workspaces_chart_shows_volume_in_the_bottom_fifth_on_a_hidden_axis() {
         volume.placements,
         [Placement {
             chart: setup.chart,
-            pane: foot.id,
-            axis: foot.axes[0].id,
+            pane: pane.id,
+            axis: foot.id,
         }]
     );
     let (_, candles) = candles_of(setup.host.graph(), setup.chart).unwrap();
-    assert_eq!(candles.placements[0].pane, price.id, "above it");
+    assert_eq!(candles.placements[0].axis, price.id, "on the price's axis");
+    let kinds: Vec<&str> = setup
+        .host
+        .graph()
+        .series_in_order()
+        .map(|(_, series)| series.kind.as_str())
+        .collect();
+    assert_eq!(kinds, [CANDLES, VOLUME], "the readout is the candles'");
 
     setup.host.graph_mut().wake(setup.sample);
     setup.host.step(Timestamp(60_000_000_000)).unwrap();
@@ -525,6 +530,10 @@ fn a_new_workspaces_chart_shows_volume_in_the_bottom_fifth_on_a_hidden_axis() {
         bars.iter().all(|bar| bar.y >= top - 0.5),
         "all in the bottom fifth: {bars:?}"
     );
+    assert!(
+        bars.iter().any(|bar| bar.y < top + 30.0),
+        "and the tallest near its top: {bars:?}"
+    );
 }
 
 #[test]
@@ -535,7 +544,7 @@ fn without_the_volume_plugin_a_new_workspaces_chart_has_the_price_pane_alone() {
     assert_eq!(
         layout.chart(setup.chart).unwrap(),
         &workspace::new_chart(),
-        "no empty pane"
+        "no axis for volume"
     );
 }
 
@@ -550,6 +559,27 @@ fn volume_follows_the_candles_to_the_source_of_an_entry_in_one_step() {
     undo(&mut setup.host, &mut setup.windows);
     assert_eq!(setup.candles_on(), Some(setup.sample));
     assert_eq!(setup.volume_on(), Some(setup.sample));
+}
+
+#[test]
+fn volume_saved_in_a_pane_of_its_own_stays_there_when_an_entry_opens() {
+    let mut setup = setup_with_volume("charts-volume-own-pane");
+    let (id, volume) = volume_of(setup.host.graph(), setup.chart).unwrap();
+    let own_pane = Placement {
+        chart: setup.chart,
+        pane: PaneId(7),
+        axis: AxisId(8),
+    };
+    let volume = Series {
+        placements: vec![own_pane],
+        ..volume.clone()
+    };
+    setup.host.graph_mut().set_series(id, volume).unwrap();
+
+    setup.open(&setup.picked(entry("SYM000"), None)).unwrap();
+    let (_, volume) = volume_of(setup.host.graph(), setup.chart).unwrap();
+    assert_eq!(volume.placements, [own_pane]);
+    assert_eq!(setup.volume_on(), setup.shown());
 }
 
 #[test]

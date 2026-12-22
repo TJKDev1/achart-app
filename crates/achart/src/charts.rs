@@ -7,8 +7,8 @@
 //! source the chart owns, or the sample source's if it owns none. Opening an entry gives the
 //! chart such a source, or loads the entry in the one it has, and points its candles at it.
 //!
-//! A new workspace's chart also gets a series of the bundled `chart.volume`, in a short pane under
-//! the price, which reads the same bars as the candles.
+//! A new workspace's chart also gets a series of the bundled `chart.volume` at the foot of the
+//! price's pane, on a hidden axis of its own, which reads the same bars as the candles.
 
 use std::collections::BTreeMap;
 
@@ -23,7 +23,7 @@ use achart_desktop::{
 use achart_host::SettingsCodec as _;
 use achart_host::catalog::{Entry, EntryKind};
 use achart_host::settings_schema::SettingsSchema;
-use achart_view::{AxisSide, Chart, PaneLayout, YAxis};
+use achart_view::{AxisMargins, AxisSide, Chart, YAxis};
 
 use crate::bundled::{CANDLES, SAMPLE_SOURCE, SAMPLE_SYMBOL, VOLUME};
 use crate::{preferences, workspace};
@@ -269,24 +269,33 @@ fn read_from(
         .map_err(|error| error.to_string())
 }
 
-/// The volume pane's height as a share of the panes above it, which makes it a fifth of the
-/// chart.
-const VOLUME_HEIGHT: f64 = 0.25;
+/// Keeps volume in the lowest fifth of the price's pane.
+const VOLUME_MARGINS: AxisMargins = AxisMargins {
+    top: 0.8,
+    bottom: 0.0,
+};
 
-/// Adds a pane for volume at the foot of `panes`, on an axis without labels, and returns the
-/// pane and the axis.
+/// Adds an axis for volume at the foot of the price's pane, without labels, and returns the pane
+/// and the axis.
 ///
-/// The bars belong in the foot of the price pane, on an axis of their own. The engine's axes
-/// have no margins yet, so there they would cover the candles.
-fn add_volume_pane(panes: &mut PaneLayout) -> Result<(PaneId, AxisId), String> {
-    let above: f64 = panes.panes().iter().map(|pane| pane.height).sum();
-    let (pane, id) = panes
-        .add_pane(usize::MAX, above * VOLUME_HEIGHT)
+/// It goes after the pane's other axes, since the first is the price's ([`main_pane`]).
+fn add_volume_axis(chart: &mut Chart) -> Result<(PaneId, AxisId), String> {
+    let (pane, _) = main_pane(chart).ok_or("the chart has no pane")?;
+    let id = chart
+        .panes
+        .add_axis(pane, AxisSide::Hidden)
         .map_err(|error| error.to_string())?;
-    let axis = panes.axis(id).copied().ok_or("the new pane has no axis")?;
-    let side = AxisSide::Hidden;
-    panes
-        .set_axis(YAxis { side, ..axis })
+    let axis = chart
+        .panes
+        .axis(id)
+        .copied()
+        .ok_or("the new axis is gone")?;
+    chart
+        .panes
+        .set_axis(YAxis {
+            margins: VOLUME_MARGINS,
+            ..axis
+        })
         .map_err(|error| error.to_string())?;
     Ok((pane, id))
 }
@@ -306,7 +315,7 @@ pub(crate) fn open_window(
 ) -> Result<WindowKey, String> {
     let mut chart = workspace::new_chart();
     let volume = match &bars.volume {
-        Some(start) => Some((start, add_volume_pane(&mut chart.panes)?)),
+        Some(start) => Some((start, add_volume_axis(&mut chart)?)),
         None => None,
     };
     let new = NewChart {
@@ -323,6 +332,8 @@ pub(crate) fn open_window(
         .and_then(|(key, chart)| {
             let graph = host.graph_mut();
             show_bars(graph, bars, chart, &layout, sample)?;
+            // After the candles, because the corner readout and the first legend row are those
+            // of the pane's first series.
             if let Some((start, (pane, axis))) = volume {
                 let placement = Placement { chart, pane, axis };
                 add_series(graph, VOLUME, start, bars_port(graph, sample), placement)?;

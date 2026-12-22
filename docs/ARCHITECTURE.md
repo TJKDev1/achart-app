@@ -466,17 +466,19 @@ one yet.
 
 **Volume.** A new workspace's chart also gets a series of `chart.volume`, which draws the `volume`
 column of the same bars, coloured by direction with `color.volume-up` and `color.volume-down`. It
-sits in a pane of its own under the price, a fifth of the chart high, on an axis without labels,
-with a legend row such as "Vol 360", in the undo step that adds the chart. The design has it in the
-foot of the price pane, which waits for y-axes with margins (engine #838): without them the bars
-would cover the candles.
+sits in the lowest fifth of the price's pane, on an axis of its own without labels whose margins
+leave the rest free (engine #838), with a legend row such as "Vol 360" under the candles', in the
+undo step that adds the chart. The candles come first in the graph, because the corner readout and
+the first legend row are those of the pane's first series. The bars therefore draw over the
+candles, and show them through their 28% opacity. A chart saved with volume in a pane of its own
+keeps that pane.
 
 `charts::show_bars` points a chart's volume at the candles' source, but never adds volume, so a
 workspace saved before volume existed opens as it was, and a removed series stays away until an
 undo. A chart that the shell splits off or opens in a new window has no volume, because the engine
-gives it a single pane and the app can't change the panes of an open chart (engine #839). If the
-plugin isn't loaded, a new workspace's chart has the price pane alone, and a saved chart with
-volume opens with that pane empty. A source without a `volume` column shows no bars, and
+gives it a single axis and the app can't change the panes of an open chart (engine #839). If the
+plugin isn't loaded, a new workspace's chart has no axis for volume, and a saved chart with volume
+opens without the bars. A source without a `volume` column shows no bars, and
 `notice.rs` drops the problem the engine reports for it.
 
 **Drawing.** Each window draws through `Windows::draw_window`, which calls `Host::before_frame`
