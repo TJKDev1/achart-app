@@ -1,7 +1,7 @@
 //! The watchlist as the workspace keeps it: a settings layer of the graph, which the engine
 //! saves and undoes without reading it.
 //!
-//! Only [`read`] and [`write`] touch the layer, so an engine API for the app's own undoable state
+//! Only [`read()`] and [`write()`] touch the layer, so an engine API for the app's own undoable state
 //! (TJKDev1/achartengine#867) can take its place here.
 //!
 //! The layer is a map of settings. The symbol at place `n` has the fields of
