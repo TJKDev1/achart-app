@@ -375,6 +375,7 @@ fn row(folder: &Path, name: &str) -> Workspace {
         name: name.into(),
         current: false,
         charts: None,
+        saved: None,
     }
 }
 

@@ -483,7 +483,8 @@ volume opens with that pane empty. A source without a `volume` column shows no b
 to start, bind and feed every shown series, asks the running shell for the window's items (or
 draws the plain-window host bar when no shell runs or the escape hatch is open), draws each chart
 and docked panel, and overlays host marks. A chart draws a series again only when its frame, rows
-or settings changed.
+or settings changed. Behind the series the engine draws a grid line at each axis tick, in both
+directions, from `color.grid` and `dash.grid`; the app has no setting for it yet.
 
 **Shell.** `shell.default` implements the Workstation layout (DESIGN-SYSTEM §2). The top bar's
 left groups, with an upright divider between each two, are the symbol, which opens a source,
@@ -517,7 +518,8 @@ the last two in `color.warning`), and the View's time zone as its city and a sho
 as `New York UTC−5`. The app keeps its toasts and notices above the status bar. Over a single chart the shell draws a
 top-left price readout and moves the chart's legend below it through the Charts item; split views
 have no readout, since `WindowView` gives no per-pane rectangles. The readout writes the symbol,
-the source's name and the timeframe, then the price and its change and change in percent in
+the source's name and the timeframe, then the price, which is the close of candles (engine ADR
+0065), and its change and change in percent in
 `color.up-text`, `color.down-text` or `color.text-muted` as it rose, fell or stayed. The bars
 are sized from `size.control`, the height `achart-ui` draws its controls at, and icons from
 `size.icon`. Restore on a chart whose plugin is gone opens the plugin manager, since the app has

@@ -80,6 +80,7 @@ pub(super) fn workspace_rows<'a>(
             name,
             current: false,
             charts: None,
+            saved: None,
         })
     };
     let mut rows: Vec<Workspace> = workspaces::named(named_in)

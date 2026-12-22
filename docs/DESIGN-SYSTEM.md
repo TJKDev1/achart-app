@@ -165,6 +165,9 @@ behind the price and follows Red up. Print uses its text ink instead, at 20% for
 direction. How wide a candle body is, 0.7 of the bar spacing by default, is a setting of the candle
 series, not a theme token, because it decides where the series puts the bodies.
 
+`color.grid` stays faint, near 1.1:1 against the background in most themes, so the lines don't
+compete with the candles. Print's dots cover a quarter of each line and take a stronger colour.
+
 `color.border` meets 3:1 against the surface it sits on, where `color.divider` only separates
 areas and may be fainter.
 
