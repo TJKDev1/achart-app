@@ -1,7 +1,7 @@
 use achart_chart::ChartView;
 use achart_core::{
     Change, ChartId, ColumnSpec, ColumnType, Context, Graph, Input, Node, NodeDescription,
-    NodeError, NodeId, Owner, Placement, Schema, Settings, Timestamp,
+    NodeError, NodeId, Owner, Placement, Schema, Series, Settings, Timestamp,
 };
 use achart_desktop::{
     AddToChart, EntryError, Host, LogicalSize, NewChart, PaneChoice, Variant, WindowKey, Windows,
@@ -15,7 +15,7 @@ use achart_host::manifest::Permission;
 use achart_view::{Chart, LinkGroup};
 
 use super::{
-    Bars, NotOpened, Picked, bars_port, candles_of, name_charts, open, open_window,
+    Bars, NotOpened, Picked, bars_port, candles_of, feed_readers, name_charts, open, open_window,
     place_missing_bars, show_bars, source_of, your_defaults,
 };
 use crate::bundled::{CANDLES, KRAKEN_HOSTS, KRAKEN_SOURCE, LINE, MOVING_AVERAGE, SAMPLE_SYMBOL};
@@ -117,15 +117,19 @@ impl Setup {
 
     /// The window's draw list, after the series on its charts got ready, as the app draws it.
     fn draw(&mut self) -> Vec<Command> {
-        self.host.before_frame(&self.windows.shown_charts(self.key));
-        let (graph, series) = self.host.draw_parts();
-        let commands = self
-            .windows
-            .draw(graph, series, self.key, LogicalSize::new(800, 600))
-            .unwrap();
-        let problems = series.take_problems();
+        let commands = self.draw_with_problems();
+        let problems = self.host.series_mut().take_problems();
         assert!(problems.is_empty(), "{problems:?}");
         commands
+    }
+
+    /// [`draw`](Self::draw), whatever problems the series have.
+    fn draw_with_problems(&mut self) -> Vec<Command> {
+        self.host.before_frame(&self.windows.shown_charts(self.key));
+        let (graph, series) = self.host.draw_parts();
+        self.windows
+            .draw(graph, series, self.key, LogicalSize::new(800, 600))
+            .unwrap()
     }
 }
 
@@ -221,13 +225,13 @@ fn an_entry_gives_a_chart_with_no_source_one_and_one_undo_takes_it_back() {
     assert_eq!(setup.windows.keys(), [setup.key], "the window stays");
 }
 
-/// Adds a moving average of `source` to the setup's chart, and returns its node.
-fn add_average(setup: &mut Setup, source: &str) -> NodeId {
+/// Adds a moving average of `source` to `chart`, and returns its node.
+fn add_average(setup: &mut Setup, chart: ChartId, source: &str) -> NodeId {
     let defaults = your_defaults(&setup.host, MOVING_AVERAGE);
     let add = AddToChart {
         plugin: MOVING_AVERAGE,
         inputs: &Settings::new().with("source", source),
-        chart: setup.chart,
+        chart,
         pane: PaneChoice::Price,
         series: LINE,
         your_defaults: defaults.as_your_defaults(),
@@ -248,7 +252,8 @@ fn a_charts_averages_follow_its_candles_to_a_new_source() {
     let mut setup = setup("charts-averages");
     setup.host.load_plugin(&moving_average_wasm(), &[]).unwrap();
     setup.host.load_series_plugin(&line_wasm()).unwrap();
-    let average = add_average(&mut setup, "close");
+    let chart = setup.chart;
+    let average = add_average(&mut setup, chart, "close");
     // A second chart, whose average stays on the sample.
     let other = open_window(
         &mut setup.host,
@@ -256,15 +261,13 @@ fn a_charts_averages_follow_its_candles_to_a_new_source() {
         &setup.bars,
         setup.sample,
     );
-    let first = setup.chart;
-    setup.chart = setup
+    let other = setup
         .windows
         .window(other.unwrap())
         .unwrap()
         .focus()
         .unwrap();
-    let elsewhere = add_average(&mut setup, "close");
-    setup.chart = first;
+    let elsewhere = add_average(&mut setup, other, "close");
 
     let picked = setup.picked(entry("SYM042"), None);
     setup.open(&picked).unwrap();
@@ -283,16 +286,64 @@ fn a_charts_averages_follow_its_candles_to_a_new_source() {
     assert_eq!(feeding(graph, average), Some(setup.sample), "in one step");
 }
 
+/// How many lines of more than one point `commands`, or those they clip, hold.
+fn drawn_lines(commands: &[Command]) -> usize {
+    let mut lines = 0;
+    for command in commands {
+        if let Command::Clip { commands, .. } = command {
+            lines += drawn_lines(commands);
+        } else if let Command::Polyline { points, .. } = command {
+            lines += usize::from(points.len() > 1);
+        }
+    }
+    lines
+}
+
 #[test]
-fn an_average_the_new_source_cant_feed_reads_nothing() {
+fn an_average_the_new_source_cant_feed_shows_nothing_until_one_can() {
     let mut setup = setup("charts-averages-unfed");
     setup.host.load_plugin(&moving_average_wasm(), &[]).unwrap();
     setup.host.load_series_plugin(&line_wasm()).unwrap();
-    let average = add_average(&mut setup, "volume");
+    let chart = setup.chart;
+    let now = Timestamp(1_000_000_000_000_000);
+    setup.host.step(now).unwrap();
+    let before = drawn_lines(&setup.draw_with_problems());
+    let average = add_average(&mut setup, chart, "volume");
+    setup.host.step(now).unwrap();
+    assert_eq!(
+        drawn_lines(&setup.draw_with_problems()),
+        before + 1,
+        "the average"
+    );
+
+    // The test catalog's rows have a close and no volume.
     let picked = setup.picked(entry("SYM042"), None);
     setup.open(&picked).unwrap();
+    setup.host.step(now).unwrap();
     assert_eq!(setup.candles_on(), setup.shown(), "the symbol still opens");
     assert_eq!(feeding(setup.host.graph(), average), None);
+    assert_eq!(
+        drawn_lines(&setup.draw_with_problems()),
+        before,
+        "no old symbol's values"
+    );
+
+    // Its candles draw a source with volume again, as when the user switches back.
+    let sample = setup.sample.output(0);
+    let (id, candles) = candles_of(setup.host.graph(), chart).unwrap();
+    let candles = Series {
+        inputs: vec![sample],
+        ..candles.clone()
+    };
+    setup.host.graph_mut().set_series(id, candles).unwrap();
+    feed_readers(&mut setup.host, chart, None);
+    setup.host.step(now).unwrap();
+    assert_eq!(feeding(setup.host.graph(), average), Some(setup.sample));
+    assert_eq!(
+        drawn_lines(&setup.draw_with_problems()),
+        before + 1,
+        "it draws again"
+    );
 }
 
 #[test]

@@ -27,8 +27,9 @@ use achart_host::{SettingsForm, View};
 use achart_ui::{Response, Ui, Widget};
 
 use self::catalog::{
-    changed_entries, chart_reset_plan, chart_subjects, default_target, display_name,
-    named_stack_labels, non_default_settings, plugin_schema, subject_title, why_entries,
+    bars_schema, changed_entries, chart_reset_plan, chart_subjects, default_target, display_name,
+    input_schema, named_stack_labels, non_default_settings, plugin_schema, subject_title,
+    why_entries,
 };
 use self::layout::{
     Layout, area_of, clipped_frame, contains, frame_commands, inset, local_input, to_cursor,
@@ -150,8 +151,8 @@ pub(crate) struct SettingsUi {
     page: Page,
     /// Live search query typed in the sidebar.
     query: String,
-    /// A file name or overlay list being typed, before Enter or Done.
-    file_draft: Option<(EditTarget, String)>,
+    /// The text being typed in a field that commits on Enter or Done, such as a file name.
+    draft: Option<(EditTarget, String)>,
     /// Whether a chart subject shows "Why this value?" instead of its form.
     why: bool,
     /// Setting target whose inline colour picker is open, if any.
@@ -200,7 +201,7 @@ impl SettingsUi {
             },
             page,
             query: String::new(),
-            file_draft: None,
+            draft: None,
             why: false,
             colour_pick: None,
             screen: SettingsScreen::new(),
@@ -550,7 +551,12 @@ impl SettingsUi {
             Page::Plugin(id) => {
                 let schema = plugin_schema(host, id)?;
                 let changed = non_default_settings(schema, &preferences.plugin(id, schema));
-                let form = SettingsForm::new_for(schema, &changed, None, Some(id));
+                let form = SettingsForm::new_for(
+                    schema,
+                    &changed,
+                    bars_schema(host, self.chart),
+                    Some(id),
+                );
                 let title = display_name(host, id);
                 let context = FormContext {
                     form: &form,
@@ -569,7 +575,8 @@ impl SettingsUi {
                 let labels = named_stack_labels(host, &stack);
                 let target_index = stack.iter().position(|entry| entry == target).unwrap_or(0);
                 let active = stack.get(target_index)?;
-                let form = host.settings_form(*subject, active, *view, None).ok()?;
+                let input = input_schema(host, *subject);
+                let form = host.settings_form(*subject, active, *view, input).ok()?;
                 let title = subject_title(host, *subject);
                 let context = FormContext {
                     form: &form,
@@ -652,9 +659,9 @@ impl SettingsUi {
     ) {
         for message in messages {
             outcome.redraw = true;
-            self.file_draft = None;
+            self.draft = None;
             match message {
-                ChromeMessage::DraftFile { target, text } => self.file_draft = Some((target, text)),
+                ChromeMessage::Draft { target, text } => self.draft = Some((target, text)),
                 ChromeMessage::Search(query) => {
                     self.query = query;
                     self.colour_pick = None;
@@ -783,14 +790,14 @@ impl SettingsUi {
         height: f32,
     ) -> Widget<'static, ChromeMessage> {
         match pane {
-            Pane::App => views::app_tree(preferences, height, self.file_draft.as_ref()),
+            Pane::App => views::app_tree(preferences, height, self.draft.as_ref()),
             Pane::Colour(target) => {
                 let (label, default_colour) = colour_field_info(host, target);
                 colour_picker_tree(&label, &default_colour, height)
             }
             Pane::Search => {
                 let results = search_fields(host, preferences, self.chart, &self.query);
-                search_tree(&results, height, self.file_draft.as_ref())
+                search_tree(&results, height, self.draft.as_ref())
             }
             Pane::Changed | Pane::Form => {
                 let groups = changed_entries(host, preferences, self.chart);

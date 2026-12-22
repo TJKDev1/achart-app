@@ -1,4 +1,5 @@
 use achart_host_wasmtime::testing::{compare, plugin_node, read_settings_schema};
+use achart_indicators::{Ema, Sma};
 use achart_sdk::core::{
     Change, Column, ColumnMeta, ColumnType, ColumnValues, Context, Dataset, Input, Node, Precision,
     Rng, Timestamp, Validity,
@@ -9,7 +10,7 @@ use achart_sdk::{Settings, SettingsCodec as _};
 use crate::average::Average;
 use crate::{SETTINGS, TYPES, moving_average};
 
-/// Fuel for each request, far more than a few rows take.
+/// Fuel for each request: the desktop host's `FUEL_PER_REQUEST`.
 const FUEL: u64 = 100_000_000;
 
 fn settings(kind: &str, length: i64) -> Settings {
@@ -197,4 +198,140 @@ fn settings_out_of_range_are_refused() {
     ] {
         assert!(moving_average(&bad).is_err(), "{bad:?}");
     }
+}
+
+/// 10,000 rows of `close`, the most the sample source makes, from `from` on.
+fn long(from: i32) -> Dataset {
+    let close: Vec<f64> = (from..from + 10_000)
+        .map(|row| f64::from(row % 97))
+        .collect();
+    rows("close", 1, &close)
+}
+
+/// What the engine's own average gives for `input` in one pass, in a column named `ma`.
+fn in_one_pass(kind: &str, length: u32, input: &Dataset) -> Dataset {
+    let mut node: Box<dyn Node> = if kind == "sma" {
+        Box::new(Sma::new("close", length).unwrap())
+    } else {
+        Box::new(Ema::new("close", length).unwrap())
+    };
+    let mut rng = Rng::new(0);
+    let mut context = Context::new(Timestamp(0), &mut rng, true);
+    let input = Input {
+        dataset: input,
+        changes: &[Change::Reset(input.clone())],
+    };
+    let outputs = node.update(&mut context, &[input]).unwrap();
+    let [Change::Reset(output)] = &outputs[0][..] else {
+        panic!("a reset: {outputs:?}");
+    };
+    let mut columns = output.columns().to_vec();
+    columns[1].name = "ma".into();
+    Dataset::new(columns, Some("time")).unwrap()
+}
+
+#[test]
+fn long_averages_of_many_bars_stay_within_the_hosts_fuel() {
+    let wasm = achart_host_wasmtime::build_plugin!().unwrap();
+    for (kind, length) in [
+        ("ema", 10_000),
+        ("sma", 200),
+        ("sma", 5_000),
+        ("sma", 10_000),
+    ] {
+        // The reset, then an update for each piece the average asks for.
+        let mut steps = vec![vec![Vec::new()]; 60];
+        steps[0] = vec![vec![Change::Reset(long(0))]];
+        let settings = settings(kind, i64::from(length));
+        let plugin = plugin_node(&wasm, &settings.encode().unwrap(), FUEL).unwrap();
+        let native = moving_average(&settings).unwrap();
+        let outputs = compare(Box::new(native), plugin, &steps).unwrap_or_else(|error| {
+            // The rest of the message is the outputs, 10,000 rows of them.
+            let start: String = error.chars().take(300).collect();
+            panic!("{kind} {length}: {start}")
+        });
+        assert!(
+            outputs == [Some(in_one_pass(kind, length, &long(0)))],
+            "{kind} {length} gives the values of one pass"
+        );
+    }
+}
+
+/// Updates `average` with `changes` and then until it stops asking, applying what it sends to
+/// `output`. Returns how many updates it took.
+fn settle(
+    average: &mut Average,
+    input: &Dataset,
+    changes: &[Change],
+    output: &mut Dataset,
+) -> usize {
+    let mut changes = changes;
+    for updates in 1..=100 {
+        let starting_over = matches!(changes, [Change::Reset(_)]);
+        let mut rng = Rng::new(0);
+        let mut context = Context::new(Timestamp(0), &mut rng, starting_over);
+        let input = Input {
+            dataset: input,
+            changes,
+        };
+        let sent = average.update(&mut context, &[input]).unwrap().remove(0);
+        if updates > 1 {
+            assert!(
+                !sent
+                    .iter()
+                    .any(|change| matches!(change, Change::Append(_))),
+                "the rows of a later piece are history"
+            );
+        }
+        for change in &sent {
+            change.apply(output).unwrap();
+        }
+        if !context.wants_update_again() {
+            return updates;
+        }
+        changes = &[];
+    }
+    panic!("the average never finished");
+}
+
+#[test]
+fn a_change_between_two_pieces_reaches_the_average() {
+    let mut average = moving_average(&settings("sma", 1_000)).unwrap();
+    let mut input = long(0);
+    // One piece of the reset, and not the rest.
+    let first = update(&mut average, &input, Change::Reset(input.clone()));
+    let [Change::Reset(rows_sent)] = &first[..] else {
+        panic!("the first piece resets: {first:?}");
+    };
+    let mut output = rows_sent.clone();
+    assert!(output.row_count() < 9_001, "a piece");
+    // An early row changes and a bar arrives before the next piece.
+    let changes = [
+        Change::Revise {
+            rows: 10..11,
+            with: rows("close", 11, &[500.0]),
+        },
+        Change::Append(rows("close", 10_001, &[7.0])),
+    ];
+    for change in &changes {
+        change.apply(&mut input).unwrap();
+    }
+    assert!(settle(&mut average, &input, &changes, &mut output) > 1);
+    assert!(output == in_one_pass("sma", 1_000, &input), "every row");
+
+    // Whole again, a new bar is a live append.
+    let bar = Change::Append(rows("close", 10_002, &[9.0]));
+    bar.apply(&mut input).unwrap();
+    let sent = update(&mut average, &input, bar);
+    assert!(matches!(&sent[..], [Change::Append(row)] if row.row_count() == 1));
+
+    // A late correction of an early row recomputes in pieces too.
+    sent[0].apply(&mut output).unwrap();
+    let late = [Change::Revise {
+        rows: 0..1,
+        with: rows("close", 1, &[-40.0]),
+    }];
+    late[0].apply(&mut input).unwrap();
+    assert!(settle(&mut average, &input, &late, &mut output) > 1);
+    assert!(output == in_one_pass("sma", 1_000, &input), "corrected");
 }

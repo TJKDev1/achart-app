@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 
-use achart_core::{ChartId, NodeId, Owner, Setting, Settings};
+use achart_core::{ChartId, NodeId, Owner, Schema, Setting, Settings};
 use achart_desktop::{Host, LayerTarget, Preferences, PresetId, Subject, TargetScope, Variant};
 use achart_host::settings_schema::{
     Field, FieldKind, Preset, SettingsSchema, ToSchema, same_setting,
@@ -15,6 +15,7 @@ use achart_host::{LayerValues, Resolved, SettingsCodec as _};
 
 use super::EditTarget;
 use crate::bundled::MOVING_AVERAGE;
+use crate::charts::bars_of;
 
 /// A chart series or node that declares a settings schema.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -155,6 +156,33 @@ fn average_title(host: &Host, node: NodeId) -> Option<String> {
     let kind = plugin_schema(host, MOVING_AVERAGE)?.field("type")?;
     let kind = format_setting(kind, settings.get("type")?);
     Some(format!("{kind} {}", settings.int("length").ok()?))
+}
+
+/// The schema of what `subject` reads first, whose columns a column setting can name. A node
+/// nothing feeds gets the bars of its chart, which feed it once its column is one of theirs.
+pub(crate) fn input_schema(host: &Host, subject: Subject) -> Option<&Schema> {
+    let graph = host.graph();
+    let output = match subject {
+        Subject::Node(node) => {
+            let wires = graph.connections(node);
+            let feeding = wires.iter().find(|wire| wire.to == node.input(0));
+            feeding.map(|wire| wire.from).or_else(|| {
+                graph.inputs(node)?.first()?;
+                match graph.owner(node)? {
+                    Owner::Chart(chart) => bars_of(graph, chart),
+                    Owner::Window(_) => None,
+                }
+            })
+        }
+        Subject::Series(series) => graph.series(series)?.inputs.first().copied(),
+    };
+    graph.output_schema(output?)
+}
+
+/// The schema of the bars `chart` draws, whose columns your defaults for a plugin can name.
+pub(crate) fn bars_schema(host: &Host, chart: Option<ChartId>) -> Option<&Schema> {
+    let graph = host.graph();
+    graph.output_schema(bars_of(graph, chart?)?)
 }
 
 /// Converts a plugin id without a manifest display name into a readable sentence-case name.

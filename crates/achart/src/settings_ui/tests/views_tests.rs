@@ -32,6 +32,7 @@ fn hit(name: &str, kind: FieldKind, value: Setting) -> SearchHit {
         field: field(name, name, kind),
         value,
         value_text: "val".into(),
+        columns: Vec::new(),
         edit_target: EditTarget::App { field: name.into() },
         destination: Destination::App,
     }
@@ -227,13 +228,47 @@ fn search_tree_builds_live_controls_for_every_field_kind() {
     assert_eq!(tf.text.as_ref(), "hi");
     assert_eq!(
         tf.on_change.as_ref().unwrap().message("next".into()),
-        ChromeMessage::EditSearch {
+        ChromeMessage::Draft {
             target: EditTarget::App {
                 field: "txt".into(),
             },
-            value: Setting::Str("next".into()),
-        }
+            text: "next".into(),
+        },
+        "typing changes nothing until Enter or Done"
     );
+    assert!(tf.on_submit.is_none(), "nothing to commit yet");
+}
+
+#[test]
+fn a_column_field_offers_the_columns_it_can_name() {
+    let kind = FieldKind::Column {
+        default: "close".into(),
+        types: Vec::new(),
+    };
+    let results = |value: &str| SearchResults {
+        hits: vec![SearchHit {
+            columns: vec!["open".into(), "close".into()],
+            ..hit("source", kind.clone(), Setting::Str(value.into()))
+        }],
+        nearest: None,
+    };
+    for (value, selected) in [("open", 0), ("close", 1), ("clo", 2)] {
+        let tree = search_tree(&results(value), 400.0, None);
+        let Widget::Dropdown(choices) = control_of(&unwrap_column(&tree)[0]) else {
+            panic!("expected a dropdown");
+        };
+        assert_eq!(choices.options, ["open", "close"]);
+        assert_eq!(choices.selected, selected, "{value}");
+        assert_eq!(
+            choices.on_select.as_ref().unwrap().message(1),
+            ChromeMessage::EditSearch {
+                target: EditTarget::App {
+                    field: "source".into(),
+                },
+                value: Setting::Str("close".into()),
+            }
+        );
+    }
 }
 
 fn check_file_control(rows: &[Widget<'_, ChromeMessage>]) {
@@ -250,7 +285,7 @@ fn check_file_control(rows: &[Widget<'_, ChromeMessage>]) {
     let text = "dark-ocean".to_owned();
     assert_eq!(
         input.on_change.as_ref().unwrap().message(text.clone()),
-        ChromeMessage::DraftFile {
+        ChromeMessage::Draft {
             target: target.clone(),
             text: text.clone()
         }

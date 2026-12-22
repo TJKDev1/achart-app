@@ -11,8 +11,8 @@ use std::collections::BTreeMap;
 
 use achart_chart::ChartView;
 use achart_core::{
-    AxisId, ChartId, ColumnType, Graph, InputPort, NodeId, OutputPort, Owner, PaneId, Placement,
-    Schema, Series, SeriesId, Walked,
+    AxisId, ChartId, ColumnType, Graph, NodeId, OutputPort, Owner, PaneId, Placement, Schema,
+    Series, SeriesId, Walked,
 };
 use achart_desktop::{
     EntryError, Host, NewChart, OpenEntry, Preferences, SavedDefaults, WindowKey, Windows,
@@ -155,8 +155,7 @@ pub(crate) fn bars_port(graph: &Graph, source: NodeId) -> OutputPort {
 const BARS: [&str; 4] = ["open", "high", "low", "close"];
 
 /// Points the candles of the graph's chart `chart`, laid out as `layout`, at the bars of
-/// `source` ([`bars_port`]), or places them on its main pane if it has none. The chart's nodes
-/// that read the candles' bars, such as a moving average, follow them.
+/// `source` ([`bars_port`]), or places them on its main pane if it has none.
 ///
 /// # Errors
 ///
@@ -173,18 +172,13 @@ pub(crate) fn show_bars(
         if series.inputs == [input] {
             return Ok(());
         }
-        let before = series.inputs.first().copied();
         let series = Series {
             inputs: vec![input],
             ..series.clone()
         };
-        graph
+        return graph
             .set_series(id, series)
-            .map_err(|error| error.to_string())?;
-        if let Some(before) = before {
-            move_readers(graph, chart, before, input);
-        }
-        return Ok(());
+            .map_err(|error| error.to_string());
     }
     let (pane, axis) = main_pane(layout).ok_or("the chart has no pane")?;
     let series = Series {
@@ -201,24 +195,47 @@ pub(crate) fn show_bars(
         .map_err(|error| error.to_string())
 }
 
-/// Feeds each node `chart` owns that reads `before` from `after` instead. A node that `after`
-/// can't feed, such as an average of a column it lacks, is left without an input, as the engine
-/// leaves one when it replaces a source. It keeps its last values, and the report says so.
-fn move_readers(graph: &mut Graph, chart: ChartId, before: OutputPort, after: OutputPort) {
-    let readers: Vec<InputPort> = graph
-        .connections(before.node)
-        .into_iter()
-        .filter(|wire| {
-            wire.from == before && graph.owner(wire.to.node) == Some(Owner::Chart(chart))
-        })
-        .map(|wire| wire.to)
-        .collect();
-    for reader in readers {
-        let _before = graph.disconnect(reader);
-        if let Err(error) = graph.connect(after, reader) {
-            crate::report(&format!(
-                "a node of {chart} can't read its new source: {error}"
-            ));
+/// The output the candles of the graph's chart `chart` draw, if it has them.
+pub(crate) fn bars_of(graph: &Graph, chart: ChartId) -> Option<OutputPort> {
+    candles_of(graph, chart)?.1.inputs.first().copied()
+}
+
+/// Feeds the bars the candles of `chart` draw to each input of its nodes that nothing feeds, or
+/// that `moved_from` feeds, the bars they drew before. A moving average follows its chart to
+/// another source this way, and reads again once its column is one the source has.
+///
+/// A node the bars can't feed, such as an average of a column they lack, is left without an input
+/// and started over, so it shows nothing rather than another symbol's values. The caller holds
+/// the edit's undo group open.
+pub(crate) fn feed_readers(host: &mut Host, chart: ChartId, moved_from: Option<OutputPort>) {
+    let graph = host.graph();
+    let Some(bars) = bars_of(graph, chart) else {
+        return;
+    };
+    let mut unfed = Vec::new();
+    for node in graph.owned_by(Owner::Chart(chart)) {
+        let wires = graph.connections(node);
+        for index in 0..graph.inputs(node).map_or(0, <[_]>::len) {
+            let input = node.input(index);
+            let feeding = wires.iter().find(|wire| wire.to == input);
+            let from = feeding.map(|wire| wire.from);
+            if from.is_none() || (from == moved_from && from != Some(bars)) {
+                unfed.push(input);
+            }
+        }
+    }
+    for input in unfed {
+        let _before = host.graph_mut().disconnect(input);
+        let Err(error) = host.graph_mut().connect(bars, input) else {
+            continue;
+        };
+        if host.graph().output(input.node.output(0)).is_none() {
+            continue;
+        }
+        crate::report(&format!("a node of {chart} can't read its bars: {error}"));
+        let cleared = host.with_factory(|graph, factory| graph.restart(input.node, factory));
+        if let Err(error) = cleared {
+            crate::report(&format!("couldn't clear its old values: {error}"));
         }
     }
 }
@@ -522,6 +539,7 @@ fn load(host: &mut Host, windows: &Windows, bars: &Bars, picked: &Picked) -> Res
         .filter(|_| host.graph().chart(chart).is_some())
         .ok_or(NotOpened::NoChart)?;
     let yours = your_defaults(host, &picked.plugin);
+    let before = bars_of(host.graph(), chart);
     let opened = host
         .open_entry(&OpenEntry {
             plugin: &picked.plugin,
@@ -535,6 +553,7 @@ fn load(host: &mut Host, windows: &Windows, bars: &Bars, picked: &Picked) -> Res
         })
         .map_err(NotOpened::Entry)?;
     show_bars(host.graph_mut(), bars, chart, layout, opened.node).map_err(NotOpened::Graph)?;
+    feed_readers(host, chart, before);
     name_charts(host, &[chart]).map_err(NotOpened::Graph)?;
     Ok(())
 }

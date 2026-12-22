@@ -13,7 +13,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use achart_core::{ChartId, SeriesId, Settings, Timestamp};
+use achart_core::{ChartId, Settings, Timestamp};
 use achart_desktop::{
     ChartWindow, CommandRun, History, Host, Keymap, LogicalSize, NoIntents, PaletteAction,
     PaletteAdd, PaletteAddError, PaletteAdded, PaletteContext, PaletteEffect, PaletteKeys,
@@ -27,6 +27,7 @@ use achart_draw::input::{
 use achart_draw::text::Measure;
 use achart_draw::theme::Theme;
 use achart_draw::{Command, Rect};
+use achart_host::palette::PanePlace;
 use achart_palette::{
     CatalogEntry, ChartNodeSnapshot, ChartSnapshot, KeyEdit, KeyFeedback, Workspace,
 };
@@ -35,7 +36,7 @@ use super::{AChart, commands};
 use crate::bundled::{self, Bundled, LINE, MOVING_AVERAGE};
 use crate::installed;
 use crate::picker::Picker;
-use crate::{preferences, report, shell};
+use crate::{charts, preferences, report, shell};
 
 /// The file of an installed plugin's module in its folder, as `docs/ARCHITECTURE.md` §4 lays the
 /// data folder out.
@@ -286,14 +287,6 @@ fn run_plan_command(
     _: Option<&Settings>,
 ) -> Result<(), String> {
     Err(format!("{command} can't run in a plan"))
-}
-
-/// Gives `added`, new lines on `chart`, their colours, reporting a failure: they still draw, in
-/// the line's own colour.
-fn style_series(host: &mut Host, chart: ChartId, added: &[SeriesId]) {
-    if let Err(error) = series_style::style(host, chart, added) {
-        report(&format!("couldn't colour the added series: {error}"));
-    }
 }
 
 /// Whether `input`, which the palette left to the window, can edit there: a key going down or
@@ -702,28 +695,7 @@ impl AChart {
             place,
         }) = effect
         {
-            // Enter can commit a value the preview doesn't show yet. Showing it first keeps the
-            // add and its colours in the preview's undo group.
-            if self.palette.layer.is_previewing() {
-                let preview = PaletteEffect::UpdatePreview {
-                    plugin: plugin.clone(),
-                    inputs: inputs.clone(),
-                    place: *place,
-                };
-                let _shown = self.apply_styled_add(host, &preview);
-            }
-            let name = host
-                .manifest(plugin)
-                .map_or(plugin.as_str(), |manifest| manifest.display_name());
-            let label = format!("Add {name}");
-            if self.palette.layer.is_previewing() {
-                self.apply_styled_add(host, effect)?
-            } else {
-                host.graph_mut().begin_group_with_label(label);
-                let added = self.apply_styled_add(host, effect);
-                host.graph_mut().end_group();
-                added?
-            }
+            self.commit_add(host, effect, (plugin, inputs, *place))?
         } else {
             self.apply_styled_add(host, effect)?
         };
@@ -737,8 +709,45 @@ impl AChart {
         })
     }
 
+    /// Adds the node of `effect`, an Add of `plugin` with `inputs` at `place`, with its lines'
+    /// colours, as one undo step.
+    fn commit_add(
+        &mut self,
+        host: &mut Host,
+        effect: &PaletteEffect,
+        (plugin, inputs, place): (&str, &Settings, PanePlace),
+    ) -> Option<Result<PaletteAdded, PaletteAddError>> {
+        if self.palette.layer.is_previewing() {
+            // Enter can commit a value the preview doesn't show yet. Showing it first puts it,
+            // and its lines' colours, in the preview's undo group.
+            let preview = PaletteEffect::UpdatePreview {
+                plugin: plugin.to_owned(),
+                inputs: inputs.clone(),
+                place,
+            };
+            let _shown = self.apply_styled_add(host, &preview);
+        }
+        // Not the same check again: a preview the engine refused closed its group.
+        if self.palette.layer.is_previewing() {
+            return self.apply_styled_add(host, effect);
+        }
+        let name = host
+            .manifest(plugin)
+            .map_or(plugin, |manifest| manifest.display_name());
+        let label = format!("Add {name}");
+        host.graph_mut().begin_group_with_label(label);
+        let added = self.apply_styled_add(host, effect);
+        host.graph_mut().end_group();
+        added
+    }
+
     /// Applies `effect` if it's an Add's, and gives the lines it added their colours
-    /// ([`series_style`]). The caller holds the undo group open if `effect` closes its own.
+    /// ([`series_style`]).
+    ///
+    /// A preview leaves its undo group open, so the colours land in it. An add with no preview
+    /// closes its own, so the caller opens one around this call, or the colours would be a step
+    /// of their own. An add that commits a preview needs none: its lines got their colours when
+    /// the preview showed them, and nothing is left to set.
     fn apply_styled_add(
         &mut self,
         host: &mut Host,
@@ -749,7 +758,7 @@ impl AChart {
             .layer
             .apply_add(&mut self.windows, host, effect, &ADD_SERIES)?;
         if let Ok(PaletteAdded::Previewed(added) | PaletteAdded::Added(added)) = &applied {
-            style_series(host, added.placement.chart, &added.series);
+            series_style::style(host, added.placement.chart, &added.series);
         }
         Some(applied)
     }
@@ -762,15 +771,15 @@ impl AChart {
         window: WindowKey,
         effect: &PaletteEffect,
     ) -> Option<bool> {
+        let PaletteEffect::RunPlan { undo_title, .. } = effect else {
+            return None;
+        };
         let app = commands();
         let mut run = run_plan_command;
         let mut plan = PalettePlan {
             add: ADD_SERIES,
             app: &app,
             run_app_command: &mut run,
-        };
-        let PaletteEffect::RunPlan { undo_title, .. } = effect else {
-            return None;
         };
         // The plan takes an open preview back, which this group would otherwise land in.
         self.before_outside_edit(host);
@@ -784,7 +793,9 @@ impl AChart {
         if let (Some(chart), Some(before), Some(Ok(_))) = (chart, before, &ran) {
             let mut added = series_style::series_on(host, chart);
             added.retain(|id| !before.contains(id));
-            style_series(host, chart, &added);
+            series_style::style(host, chart, &added);
+            // A Set step can name a column that the node's source lacks.
+            charts::feed_readers(host, chart, None);
         }
         host.graph_mut().end_group();
         // A failed plan's take-back gives back the app edits that aren't the windows'; the app
@@ -865,6 +876,6 @@ impl AChart {
 }
 
 mod rows;
-mod series_style;
+pub(crate) mod series_style;
 #[cfg(test)]
 mod tests;

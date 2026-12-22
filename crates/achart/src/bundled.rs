@@ -38,7 +38,7 @@ pub(crate) const KRAKEN_HOSTS: [&str; 2] = ["api.kraken.com", "ws.kraken.com"];
 pub(crate) const CANDLES: &str = "chart.candles";
 /// The id of the line, a series of one column of a source.
 pub(crate) const LINE: &str = "chart.line";
-/// The id of the moving average, the first compute plugin the palette adds to a chart.
+/// The id of the moving average, an indicator the palette adds to a chart.
 pub(crate) const MOVING_AVERAGE: &str = "ind.ma";
 /// The bundled theme the app starts with and maps `default` to when preferences omit or reset
 /// the theme (DESIGN-SYSTEM §2).

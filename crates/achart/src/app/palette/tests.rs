@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 
 use achart_chart::ChartView;
-use achart_core::{ChartId, SeriesId, Setting, Settings, Timestamp};
+use achart_core::{ChartId, NodeId, SeriesId, Setting, Settings, Timestamp};
 use achart_desktop::{
     CommandRef, Cursor, Host, LayerTarget, LogicalSize, MultiWindowApp, NewChart, Owner,
     PaletteAction, PaletteEffect, PlanSources, RowId, Scope, ShellEffect, Subject, TargetScope,
@@ -23,7 +23,8 @@ use super::{MODULE_FILE, Origins, run_plan_command, take_back_preview};
 use crate::app::tests::{app, press, primary_key};
 use crate::app::{AChart, AUTOSAVE_EVERY, PALETTE_ADD, PLUGINS, commands};
 use crate::bundled::MOVING_AVERAGE;
-use crate::settings_ui::catalog::subject_title;
+use crate::settings_ui::catalog::{input_schema, subject_title};
+use crate::settings_ui::{Action, Change, EditTarget};
 use crate::test_support::{
     PROVIDER_ID, SEARCH_ID, empty_folder, line_wasm, moving_average_wasm, named_key_press,
     provider_wasm, redo, search_wasm, shell_wasm, undo,
@@ -1055,8 +1056,8 @@ fn a_colour_the_user_set_for_every_line_stays() {
         variant: Variant::All,
     };
     add(&mut app, &mut host, window, "ema 20");
-    let red = Some(Setting::from("{color.series-1}"));
-    host.set_layer_value(&every_line, "color", red).unwrap();
+    let chosen = Some(Setting::from("{color.series-1}"));
+    host.set_layer_value(&every_line, "color", chosen).unwrap();
     add(&mut app, &mut host, window, "ema 50");
     assert_eq!(
         line_styles(&app, &host, window)[1],
@@ -1085,14 +1086,14 @@ fn a_plans_averages_take_their_colours_in_the_plans_step() {
         .into_iter()
         .map(|[_, color, _]| color)
         .collect();
-    assert_eq!(colours, ["{color.series-2}", "{color.line}"]);
+    assert_eq!(colours, ["{color.line}", "{color.series-2}"]);
     assert_eq!(host.graph().undo_label(), Some("Add two"));
     undo(&mut host, &mut app.windows);
     assert!(lines(&app, &host, window).is_empty(), "one step");
 }
 
 #[test]
-fn an_average_draws_again_after_its_length_and_type_change() {
+fn an_average_draws_and_is_renamed_after_its_length_and_type_change() {
     let folder = empty_folder("palette-average-settings");
     let (mut app, mut host, window) = app_with_average(&folder);
     add(&mut app, &mut host, window, "ema 20");
@@ -1184,4 +1185,118 @@ fn the_add_rows_are_the_indicators_not_the_sources() {
         .map(|plugin| (plugin.plugin_id.as_str(), plugin.name.as_str()))
         .collect();
     assert_eq!(rows, [(MOVING_AVERAGE, "Moving average")]);
+}
+
+/// Opens Settings in `window` and makes one edit there, as its controls do.
+fn edit(app: &mut AChart, host: &mut Host, window: WindowKey, target: EditTarget, value: &str) {
+    let change = Change::Set(Setting::from(value));
+    app.apply_settings_actions(host, window, vec![Action::Edit { target, change }]);
+}
+
+/// Steps `host` until no node asks for more, and returns how many rows `node` gives, if any.
+fn rows_of(host: &mut Host, node: NodeId) -> Option<usize> {
+    for _ in 0..10 {
+        host.step(Timestamp(1_000_000_000_000_000)).unwrap();
+    }
+    Some(host.graph().output(node.output(0))?.row_count())
+}
+
+#[test]
+fn an_average_reads_again_once_its_source_is_a_column_again() {
+    let folder = empty_folder("palette-average-source");
+    let (mut app, mut host, window) = app_with_average(&folder);
+    // With the defaults, so an edit of them reaches it.
+    let saved = crate::charts::your_defaults(&host, MOVING_AVERAGE);
+    let to_chart = achart_desktop::AddToChart {
+        plugin: MOVING_AVERAGE,
+        inputs: &Settings::new(),
+        chart: chart_of(&app, window),
+        pane: achart_desktop::PaneChoice::Price,
+        series: bundled::LINE,
+        your_defaults: saved.as_your_defaults(),
+    };
+    let node = app.windows.add_to_chart(&mut host, &to_chart).unwrap().node;
+    let rows = rows_of(&mut host, node);
+    assert!(rows.is_some_and(|rows| rows > 0));
+    let field = || "source".to_owned();
+    let defaults = EditTarget::Plugin {
+        plugin: MOVING_AVERAGE.into(),
+        field: field(),
+    };
+    let own = EditTarget::Layer {
+        target: LayerTarget {
+            plugin: MOVING_AVERAGE.into(),
+            scope: TargetScope::Node(node),
+            variant: Variant::All,
+        },
+        field: field(),
+    };
+    for target in [defaults, own] {
+        edit(&mut app, &mut host, window, target.clone(), "clo");
+        assert_eq!(rows_of(&mut host, node), None, "no such column: {target:?}");
+        let schema = input_schema(&host, Subject::Node(node)).unwrap();
+        assert!(
+            schema.columns.iter().any(|column| column.name == "high"),
+            "the form still offers the chart's columns"
+        );
+        edit(&mut app, &mut host, window, target.clone(), "close");
+        assert_eq!(rows_of(&mut host, node), rows, "it reads again: {target:?}");
+        assert!(press(&mut app, &mut host, window, &primary_key("z", false)));
+        assert_eq!(rows_of(&mut host, node), None, "one step back: {target:?}");
+        assert!(press(&mut app, &mut host, window, &primary_key("z", true)));
+        assert_eq!(rows_of(&mut host, node), rows, "and again: {target:?}");
+    }
+}
+
+#[test]
+fn a_chart_reset_keeps_each_averages_line_and_colour() {
+    let folder = empty_folder("palette-average-reset");
+    let (mut app, mut host, window) = app_with_average(&folder);
+    for query in ["ema 20", "ema 50", "ema 100"] {
+        add(&mut app, &mut host, window, query);
+    }
+    let styles = line_styles(&app, &host, window);
+    let reset = Action::ResetChart(chart_of(&app, window));
+    app.apply_settings_actions(&mut host, window, vec![reset]);
+    assert_eq!(line_styles(&app, &host, window), styles);
+    assert_eq!(host.graph().undo_label(), Some("Chart reset"));
+    let node = host
+        .graph()
+        .series(lines(&app, &host, window)[1])
+        .unwrap()
+        .inputs[0]
+        .node;
+    assert_eq!(
+        subject_title(&host, Subject::Node(node)),
+        "EMA 20",
+        "a typed length goes back to the default"
+    );
+    undo(&mut host, &mut app.windows);
+    assert_eq!(
+        subject_title(&host, Subject::Node(node)),
+        "EMA 50",
+        "one step"
+    );
+    assert_eq!(line_styles(&app, &host, window), styles);
+}
+
+#[test]
+fn a_reset_of_a_lines_column_keeps_the_one_it_can_draw() {
+    let folder = empty_folder("palette-average-column");
+    let (mut app, mut host, window) = app_with_average(&folder);
+    add(&mut app, &mut host, window, "ema 20");
+    let line = lines(&app, &host, window)[0];
+    let target = EditTarget::Layer {
+        target: LayerTarget {
+            plugin: bundled::LINE.into(),
+            scope: TargetScope::Series(line),
+            variant: Variant::All,
+        },
+        field: "column".into(),
+    };
+    let change = Change::Reset;
+    let reset = Action::Edit { target, change };
+    app.apply_settings_actions(&mut host, window, vec![reset]);
+    let expected = styled("{color.line}", "{dash.series-1}");
+    assert_eq!(line_styles(&app, &host, window), [expected]);
 }
