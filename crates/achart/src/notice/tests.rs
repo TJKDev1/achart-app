@@ -20,7 +20,7 @@ fn problem(series: SeriesId, kind: Problem) -> SeriesProblem {
 fn shown(notices: &Notices, window: WindowKey) -> Option<String> {
     let theme = Theme::new(Mode::Dark);
     notices
-        .draw(window, &theme, LogicalSize::new(800, 600))
+        .draw(window, &theme, LogicalSize::new(800, 600), 0.0)
         .into_iter()
         .find_map(|command| {
             let Command::Text { content, .. } = command else {
@@ -350,7 +350,7 @@ fn the_notice_sits_centred_above_the_windows_foot_around_its_label() {
         &[problem(SeriesId(4), Problem::Draw("x".into()))],
     );
     let theme = Theme::new(Mode::Dark);
-    let commands = notices.draw(window, &theme, LogicalSize::new(800, 600));
+    let commands = notices.draw(window, &theme, LogicalSize::new(800, 600), 0.0);
     let [
         Command::FillRects { rects, .. },
         Command::Polyline { points, .. },
@@ -457,4 +457,19 @@ fn take_down_takes_only_the_notice_until_taken_down() {
         None,
         "a closed window drops it"
     );
+}
+
+#[test]
+fn a_notice_rises_above_a_status_bar() {
+    let mut notices = Notices::default();
+    let window = WindowKey(1);
+    notices.show_until_taken_down(window, "Installing");
+    let theme = Theme::new(Mode::Dark);
+    let commands = notices.draw(window, &theme, LogicalSize::new(800, 600), 21.0);
+    let Some(Command::FillRects { rects, .. }) = commands.first() else {
+        panic!("a surface first: {commands:?}");
+    };
+    let bottom = rects[0].y + rects[0].height;
+    let want = 600.0 - theme.length(LengthToken::LargeSpace) - 21.0;
+    assert!((bottom - want).abs() < 0.01, "{bottom} for {want}");
 }

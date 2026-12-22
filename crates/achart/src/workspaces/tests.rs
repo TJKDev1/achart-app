@@ -2,16 +2,17 @@ use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use achart_desktop::{Host, THEME_FILE, WORKSPACE_FILE};
+use achart_desktop::{BundledThemes, Host, THEME_FILE, WORKSPACE_FILE};
 use achart_host::manifest::Permission;
 
 use achart_chart::ChartView;
 use achart_desktop::NewChart;
+use achart_draw::theme::{ColorToken, Theme};
 
 use super::{DEFAULT, MAX_NAME_BYTES, NameError, check_name, free_name, named};
 use crate::app::tests::{press, primary_key, started_app};
 use crate::app::{AChart, DUPLICATE_WORKSPACE, NEW_WORKSPACE, PREVIOUS_WORKSPACE, Saver};
-use crate::bundled::SAMPLE_SYMBOL;
+use crate::bundled::{DEFAULT_THEME, SAMPLE_SYMBOL};
 use crate::in_use::InUse;
 use crate::test_support::{
     CATALOG_ID, candles_wasm, catalog_wasm, empty_folder, empty_host, run_catalog, store_at,
@@ -544,6 +545,31 @@ fn a_workspace_that_cant_be_saved_is_still_duplicated() {
     assert_eq!(symbol(&app, &host), "BTC");
     app.open_folder(&mut host, &rescue).unwrap();
     assert_eq!(symbol(&app, &host), "ETH", "the copy has the work");
+}
+
+#[test]
+fn the_bundled_theme_stays_when_the_workspace_changes() {
+    let root = empty_folder("ws-bundled-theme");
+    let (mut app, mut host) = app_in(&root);
+    let themes = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/themes");
+    app.theme_files.bundled = Some(BundledThemes::with_default(&themes, DEFAULT_THEME));
+    app.appearance = app.theme_files.default_appearance();
+    app.rebuild_theme();
+    assert_eq!(app.appearance.theme, DEFAULT_THEME);
+    let background = app.theme.color(ColorToken::Background);
+    let base = Theme::new(app.system_mode).color(ColorToken::Background);
+    assert_ne!(
+        background, base,
+        "the bundled theme differs from the engine's base"
+    );
+
+    app.duplicate(&mut host, "copy").unwrap();
+    assert_eq!(app.theme.color(ColorToken::Background), background);
+
+    let default = root.join("workspaces").join(DEFAULT);
+    app.open_folder(&mut host, &default).unwrap();
+    assert_eq!(app.theme.color(ColorToken::Background), background);
+    assert!(app.theme_problems.is_empty(), "the theme was found");
 }
 
 #[test]
