@@ -137,7 +137,7 @@ fn grouped(value: f64, decimals: Option<u8>) -> String {
             (whole, Some(fraction))
         });
     let mut out = String::new();
-    if value < 0.0 && text.bytes().any(|byte| (b'1'..=b'9').contains(&byte)) {
+    if value.is_sign_negative() && text.bytes().any(|byte| (b'1'..=b'9').contains(&byte)) {
         out.push('\u{2212}');
     }
     for (index, digit) in whole.chars().enumerate() {

@@ -126,6 +126,8 @@ fn a_price_groups_its_thousands() {
     assert_eq!(grouped(-1_500.25, Some(2)), "\u{2212}1,500.25");
     assert_eq!(grouped(-0.001, Some(2)), "0.00", "no minus on a zero shown");
     assert_eq!(grouped(0.5, None), "0.5");
+    assert_eq!(grouped(0.0, Some(2)), "0.00");
+    assert_eq!(grouped(-0.0, None), "0");
 }
 
 #[test]

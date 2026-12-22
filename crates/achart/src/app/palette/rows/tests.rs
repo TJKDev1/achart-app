@@ -10,9 +10,9 @@ use achart_desktop::{
 use achart_draw::input::{NamedKey, TextEvent};
 use achart_host::catalog::{Entry, EntryKind};
 use achart_host::settings_schema::ToSchema;
-use achart_palette::{CatalogEntry, RowKind, SymbolSearch, Workspace};
+use achart_palette::{CatalogEntry, RowKind, RowValue, SymbolSearch, Workspace};
 
-use super::{node_layer, workspace_rows};
+use super::{node_layer, setting_edit, workspace_rows};
 use crate::app::tests::{app, press, primary_key};
 use crate::app::{
     AChart, OPEN, PALETTE_PIN, PALETTE_SETTINGS, PALETTE_SYMBOLS, PALETTE_WORKSPACES, commands,
@@ -330,6 +330,10 @@ fn a_setting_of_a_node_that_went_changes_nothing() {
         value: Setting::Bool(false),
     };
     let before = host.graph().revision();
+    assert_eq!(
+        setting_edit(&host, &action),
+        Err("couldn't set live: the chart no longer has it".into())
+    );
     assert!(!run(&mut app, &mut host, window, action));
     assert_eq!(host.graph().revision(), before);
 }
@@ -410,6 +414,33 @@ fn workspaces_are_the_named_ones_then_the_recent_ones_elsewhere() {
         workspace_rows(&folder.join("none"), [Path::new("/")]).is_empty(),
         "a folder with no name of its own isn't one"
     );
+}
+
+#[test]
+fn a_workspace_row_counts_its_saved_charts_or_says_nothing() {
+    let (mut app, mut host, window) = app_with_catalog("palette-workspace-charts");
+    // A second window makes two charts; the workspace open now is saved with both as `pair`.
+    crate::app::palette::tests::open_other(&mut app, &mut host);
+    let pair = app.workspaces().join("pair");
+    host.save_workspace(&pair, &app.windows.saved()).unwrap();
+    make_workspace(&app.workspaces().join("unread"));
+    fs::write(
+        app.workspaces().join("unread").join(WORKSPACE_FILE),
+        "not a workspace",
+    )
+    .unwrap();
+    assert!(app.run_command(&mut host, window, PALETTE_WORKSPACES));
+    type_in(&mut app, &mut host, window, "pair");
+    let end = |app: &AChart, name: &str| {
+        let rows = app.palette.layer.palette().rows();
+        let row = rows.iter().find(|row| row.title == name);
+        row.unwrap_or_else(|| panic!("no {name} row")).value.clone()
+    };
+    assert_eq!(end(&app, "pair"), Some(RowValue::Text("2 charts".into())));
+    assert!(app.run_command(&mut host, window, crate::app::PALETTE_COMMANDS));
+    assert!(app.run_command(&mut host, window, PALETTE_WORKSPACES));
+    type_in(&mut app, &mut host, window, "unread");
+    assert_eq!(end(&app, "unread"), None, "no count that would be wrong");
 }
 
 #[test]
@@ -776,6 +807,39 @@ fn symbol_tabs_are_the_pickers_and_a_pin_saves_where_it_keeps_them() {
 }
 
 #[test]
+fn symbols_open_on_the_source_the_chart_shows() {
+    let (mut app, mut host, window) = two_catalogs("palette-chart-source");
+    let next = named_key_press(NamedKey::Tab);
+    press(&mut app, &mut host, window, &next);
+    press(&mut app, &mut host, window, &next);
+    type_in(&mut app, &mut host, window, "sym005");
+    step(&mut app, &mut host, 1, 3);
+    press(
+        &mut app,
+        &mut host,
+        window,
+        &named_key_press(NamedKey::Enter),
+    );
+    assert_eq!(chart_symbol(&app, &host, window), "SYM005");
+
+    assert!(app.run_command(&mut host, window, PALETTE_SYMBOLS));
+    assert_eq!(
+        tabs(&app),
+        [
+            tab(CATALOG_ID, false, false),
+            tab(SECOND_CATALOG_ID, false, true)
+        ],
+        "the chart's source, not the first tab's"
+    );
+    type_in(&mut app, &mut host, window, "sym006");
+    assert!(asks(&app, SECOND_CATALOG_ID, "sym006"));
+    assert!(
+        !asks(&app, CATALOG_ID, "sym006"),
+        "the first tab's source isn't the chart's, nor pinned"
+    );
+}
+
+#[test]
 fn a_pin_that_cant_be_saved_leaves_the_tabs() {
     let (mut app, mut host, window) = two_catalogs("palette-pin-unsaved");
     let before = tabs(&app);
@@ -991,6 +1055,12 @@ fn the_symbols_listed_take_the_quotes_of_open_charts() {
     assert_eq!(app.palette.inputs.symbols.len(), 1);
     assert_eq!(app.palette.inputs.quotes.len(), 1, "the sample chart's");
     assert_eq!(app.palette.inputs.quotes[0].entry_id, "sample");
+    let inputs = &app.palette.inputs;
+    assert_eq!(
+        inputs.query_sources().quotes,
+        inputs.quotes.as_slice(),
+        "the rows are built with them"
+    );
     app.palette.inputs.clear_symbols();
     assert!(app.palette.inputs.symbols.is_empty());
     assert!(app.palette.inputs.quotes.is_empty());
@@ -1102,6 +1172,10 @@ fn a_series_that_went_changes_nothing() {
         field: "anything".into(),
         value: Setting::Bool(true),
     };
+    assert_eq!(
+        setting_edit(&host, &action),
+        Err("couldn't set anything: the chart no longer has it".into())
+    );
     assert!(!run(&mut app, &mut host, window, action));
     assert_eq!(host.graph().revision(), before);
 }
