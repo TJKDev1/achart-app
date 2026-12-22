@@ -13,13 +13,13 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use achart_core::{ChartId, Settings, Timestamp};
+use achart_core::{ChartId, SeriesId, Settings, Timestamp};
 use achart_desktop::{
     ChartWindow, CommandRun, History, Host, Keymap, LogicalSize, NoIntents, PaletteAction,
-    PaletteAdd, PaletteAdded, PaletteContext, PaletteEffect, PaletteKeys, PaletteLayer,
-    PaletteLayerResponse, PalettePlan, PaletteProviders, PaletteRow, PaletteSources, PlanSources,
-    Platform, PrimaryModifier, ProvidersContext, ProvidersTick, QueryContext, ReservedAction,
-    Scope, Sensitivity, Sources, WindowKey, Windows, run_palette_command,
+    PaletteAdd, PaletteAddError, PaletteAdded, PaletteContext, PaletteEffect, PaletteKeys,
+    PaletteLayer, PaletteLayerResponse, PalettePlan, PaletteProviders, PaletteRow, PaletteSources,
+    PlanSources, Platform, PrimaryModifier, ProvidersContext, ProvidersTick, QueryContext,
+    ReservedAction, Scope, Sensitivity, Sources, WindowKey, Windows, run_palette_command,
 };
 use achart_draw::input::{
     Input, KeyEvent, KeyState, PointerAction, PointerEvent, TextEvent, TouchEvent, TouchPhase,
@@ -32,7 +32,7 @@ use achart_palette::{
 };
 
 use super::{AChart, commands};
-use crate::bundled::{self, Bundled, LINE};
+use crate::bundled::{self, Bundled, LINE, MOVING_AVERAGE};
 use crate::installed;
 use crate::picker::Picker;
 use crate::{preferences, report, shell};
@@ -43,6 +43,10 @@ const MODULE_FILE: &str = "plugin.wasm";
 
 /// The series an added node's columns are drawn with: a line.
 const ADD_SERIES: PaletteAdd<'static> = PaletteAdd { series: LINE };
+
+/// What else traders type for the moving average. `SMA` isn't here: `sma 50` would add an
+/// exponential average, the default type, since an alias can't choose a setting's value.
+const MOVING_AVERAGE_ALIASES: [&str; 2] = ["MA", "EMA"];
 
 /// The palette and what its rows are built from.
 #[derive(Debug)]
@@ -220,8 +224,14 @@ fn palette_sources(host: &Host, keymap: &Keymap, origins: &Origins) -> PaletteSo
     for plugin in &mut sources.series_plugins {
         (plugin.bundled, plugin.installed_at) = origins.of(&plugin.plugin_id);
     }
+    sources
+        .add_plugins
+        .retain(|plugin| !bundled::SOURCES.contains(&plugin.plugin_id.as_str()));
     for plugin in &mut sources.add_plugins {
         (plugin.bundled, plugin.installed_at) = origins.of(&plugin.plugin_id);
+        if plugin.plugin_id == MOVING_AVERAGE {
+            plugin.aliases = MOVING_AVERAGE_ALIASES.map(str::to_owned).to_vec();
+        }
     }
     sources
 }
@@ -276,6 +286,14 @@ fn run_plan_command(
     _: Option<&Settings>,
 ) -> Result<(), String> {
     Err(format!("{command} can't run in a plan"))
+}
+
+/// Gives `added`, new lines on `chart`, their colours, reporting a failure: they still draw, in
+/// the line's own colour.
+fn style_series(host: &mut Host, chart: ChartId, added: &[SeriesId]) {
+    if let Err(error) = series_style::style(host, chart, added) {
+        report(&format!("couldn't colour the added series: {error}"));
+    }
 }
 
 /// Whether `input`, which the palette left to the window, can edit there: a key going down or
@@ -678,10 +696,37 @@ impl AChart {
         window: WindowKey,
         effect: &PaletteEffect,
     ) -> Option<bool> {
-        let added = self
-            .palette
-            .layer
-            .apply_add(&mut self.windows, host, effect, &ADD_SERIES)?;
+        let added = if let PaletteEffect::Activate(PaletteAction::AddPlugin {
+            plugin,
+            inputs,
+            place,
+        }) = effect
+        {
+            // Enter can commit a value the preview doesn't show yet. Showing it first keeps the
+            // add and its colours in the preview's undo group.
+            if self.palette.layer.is_previewing() {
+                let preview = PaletteEffect::UpdatePreview {
+                    plugin: plugin.clone(),
+                    inputs: inputs.clone(),
+                    place: *place,
+                };
+                let _shown = self.apply_styled_add(host, &preview);
+            }
+            let name = host
+                .manifest(plugin)
+                .map_or(plugin.as_str(), |manifest| manifest.display_name());
+            let label = format!("Add {name}");
+            if self.palette.layer.is_previewing() {
+                self.apply_styled_add(host, effect)?
+            } else {
+                host.graph_mut().begin_group_with_label(label);
+                let added = self.apply_styled_add(host, effect);
+                host.graph_mut().end_group();
+                added?
+            }
+        } else {
+            self.apply_styled_add(host, effect)?
+        };
         Some(match added {
             Ok(PaletteAdded::Added(_)) => self.show_undo_toast(host, window),
             Ok(PaletteAdded::Previewed(_) | PaletteAdded::Abandoned) => true,
@@ -690,6 +735,23 @@ impl AChart {
                 true
             }
         })
+    }
+
+    /// Applies `effect` if it's an Add's, and gives the lines it added their colours
+    /// ([`series_style`]). The caller holds the undo group open if `effect` closes its own.
+    fn apply_styled_add(
+        &mut self,
+        host: &mut Host,
+        effect: &PaletteEffect,
+    ) -> Option<Result<PaletteAdded, PaletteAddError>> {
+        let applied = self
+            .palette
+            .layer
+            .apply_add(&mut self.windows, host, effect, &ADD_SERIES)?;
+        if let Ok(PaletteAdded::Previewed(added) | PaletteAdded::Added(added)) = &applied {
+            style_series(host, added.placement.chart, &added.series);
+        }
+        Some(applied)
     }
 
     /// Runs `effect` if it's a plan, as one undo step whose Undo toast shows in `window`.
@@ -707,13 +769,27 @@ impl AChart {
             app: &app,
             run_app_command: &mut run,
         };
+        let PaletteEffect::RunPlan { undo_title, .. } = effect else {
+            return None;
+        };
+        // The plan takes an open preview back, which this group would otherwise land in.
+        self.before_outside_edit(host);
+        let chart = self.windows.window(window).and_then(ChartWindow::focus);
+        let before = chart.map(|chart| series_style::series_on(host, chart));
+        host.graph_mut().begin_group_with_label(undo_title.as_str());
         let ran = self
             .palette
             .layer
-            .apply_plan(&mut self.windows, host, effect, &mut plan)?;
+            .apply_plan(&mut self.windows, host, effect, &mut plan);
+        if let (Some(chart), Some(before), Some(Ok(_))) = (chart, before, &ran) {
+            let mut added = series_style::series_on(host, chart);
+            added.retain(|id| !before.contains(id));
+            style_series(host, chart, &added);
+        }
+        host.graph_mut().end_group();
         // A failed plan's take-back gives back the app edits that aren't the windows'; the app
         // makes none of its own, so there's nothing more to apply.
-        Some(match ran {
+        Some(match ran? {
             Ok(_) => self.show_undo_toast(host, window),
             Err(error) => {
                 report(&format!("the plan didn't run: {error}"));
@@ -789,5 +865,6 @@ impl AChart {
 }
 
 mod rows;
+mod series_style;
 #[cfg(test)]
 mod tests;

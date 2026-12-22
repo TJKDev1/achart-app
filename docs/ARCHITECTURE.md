@@ -17,8 +17,8 @@ The host is small on purpose. It finds the data folder, loads the bundled plugin
 workspace, opens a window and saves. Everything a user sees inside the window is meant to come
 from plugins written against the engine's public plugin API, the same API anyone can use
 (VISION §3). Today that is two sources, `src.sample` and `src.kraken`, two series,
-`chart.candles` and `chart.line`, and `shell.default`, which lays out every window with the
-Workstation layout. The engine's `ChartView` lays each chart out and draws the series the graph
+`chart.candles` and `chart.line`, one indicator, `ind.ma`, and `shell.default`, which lays out
+every window with the Workstation layout. The engine's `ChartView` lays each chart out and draws the series the graph
 places on it.
 
 Code goes in the engine when a second app on the engine would otherwise write it again; code
@@ -41,6 +41,7 @@ The app uses only the engine's public API, through these crates:
 | `achart-sdk` | Used by plugins only, to export a node, series or shell to the host |
 | `achart-ui` | Used by `shell.default` and host screens (settings and trust-mark setup) for widgets built on theme tokens |
 | `achart-market-series` | Used by `chart.candles` only, for the engine's candles |
+| `achart-indicators` | Used by `ind.ma` only, for the engine's simple and exponential averages |
 | `achart-host-wasmtime` | Used by tests only, to build a plugin for wasm32 and run it |
 | `achart-series` | Used by tests only, to build the problem of a series whose outputs don't fit |
 
@@ -168,6 +169,7 @@ app lists the missing plugins and stops. The log points to `scripts/build-plugin
 | `src.kraken` | `net` to `api.kraken.com` and `ws.kraken.com`; `storage`, for its catalog's copy of the pair list | no |
 | `chart.candles` | none | yes |
 | `chart.line` | none | no |
+| `ind.ma` | none | no |
 | `shell.default` | none | yes |
 
 A series plugin loads with `Host::load_series_plugin`, as a kind of series rather than of node.
@@ -394,9 +396,9 @@ tries again. The same failure at every step is reported once, until a step succe
 
 Each first-party plugin is a crate in `plugins/<id>/`, where `<id>` is the plugin's id, such as
 `src.sample`. It is a `cdylib` and depends on `achart-sdk`. A series the engine already draws
-natively also depends on the engine crate that has it, such as `achart-market-series`. It is
-licensed MIT OR Apache-2.0, so authors can copy it into a plugin under any licence
-([ADR 0001](adr/0001-plugin-crates-are-permissive.md)).
+natively also depends on the engine crate that has it, such as `achart-market-series`, and an
+indicator on `achart-indicators`. It is licensed MIT OR Apache-2.0, so authors can copy it into a
+plugin under any licence ([ADR 0001](adr/0001-plugin-crates-are-permissive.md)).
 
 `scripts/build-plugins.sh` builds every plugin crate for `wasm32-unknown-unknown` with the
 workspace's `plugin` profile, then copies each module beside both the debug and the release
@@ -448,9 +450,16 @@ if it owns none: the source's first output with a time key and `f64` columns `op
 `low` and `close`, or its first output if none has them. It starts with the plugin's defaults under
 its section of `preferences.toml` and records the schema version with those settings.
 `charts::open_window` opens a window of such a chart as one undo step; opening an entry points
-the candles at the entry's source in the entry's undo step (§12). `chart.line` is bundled for
-the series that draw one value, such as another symbol compared on a chart, and nothing places
-one yet.
+the candles at the entry's source in the entry's undo step (§12). The chart's nodes that read the
+candles' bars, such as a moving average, move to the new source with them, and one the new source
+can't feed is left without an input. `chart.line` draws the columns of a plugin the user adds
+(§17).
+
+**Moving averages.** `ind.ma` is one compute plugin with a type (SMA or EMA), a length and a
+source column, which wraps the engine's `Sma` and `Ema` in `average.rs` alone. Its values are in
+the column `ma` for either type, so its line keeps working when the type changes. A new chart has
+none. The legend labels a line with its column, as in `ma 95,414.3`, since the engine has no way
+to label it with the type and the length.
 
 **Drawing.** Each window draws through `Windows::draw_window`, which calls `Host::before_frame`
 to start, bind and feed every shown series, asks the running shell for the window's items (or
@@ -844,8 +853,9 @@ by the focused chart plus every node owned by it or feeding its series) and All 
 loaded plugin with a settings schema). `ShellEffect::OpenSettings` opens Quick mode for one object
 at `View::Primary` with an "All settings" switch to Full mode.
 
-Every page shows human-readable plugin names and scope labels. A preset scope shows the built-in
-preset's label or the user file's name without its extension. App settings read only `SETTINGS`,
+Every page shows human-readable plugin names and scope labels. A moving average on a chart goes by
+its type and length, such as `EMA 20`, and its line as `EMA 20 line`. A preset scope shows the
+built-in preset's label or the user file's name without its extension. App settings read only `SETTINGS`,
 so internal `[app]` keys in `preferences.toml` such as `picker.pinned` never appear in Settings,
 Search or Changed. Changed enumerates every set layer across a chart's stack, including
 overridden values, so no non-default setting is hidden.
@@ -921,7 +931,8 @@ The box's look is the engine's: a search head, rows of icon, title, end and chev
 match" and the kind groups, and a footer naming what Enter does, fitted to its rows.
 
 **Rows.** `PaletteSources::commands` builds the rows from the app's commands and the loaded
-plugins', with their chords, and the loaded compute plugins as Add rows. The host doesn't know
+plugins', with their chords, and the loaded compute plugins as Add rows, less the bundled sources,
+which a chart opens with a symbol. The host doesn't know
 which plugins are bundled or when each was installed, so the app marks them: a plugin of the
 bundled table (§5) is bundled and sorts first, and one the user installed was installed when its
 folder was made, or else when its `plugin.wasm` last changed (§6). One whose times can't be read
@@ -958,8 +969,10 @@ key would run them, a plugin's on the bus and the shell's in the shell. An Add r
 `PaletteLayer::apply_add`. A contained plugin's form previews its node in an undo group the host
 leaves open, and replaces the node as the values change. Add closes the group, so the add is one
 undo step, which the Undo toast names. Each `f64` column of the node's outputs is drawn by
-`chart.line`. An Ask plan runs through `PaletteLayer::apply_plan` as one undo step with the
-palette's label, and its Command steps through the app's callback. None of the app's commands is
+`chart.line`, in the series colour that the fewest others on the chart use, with that colour's
+dash (`app/palette/series_style.rs`). Both become the line's own values in the add's undo step,
+unless the user set another colour or line style for every line. An Ask plan runs through
+`PaletteLayer::apply_plan` as one undo step with the palette's label, and its Command steps through the app's callback. None of the app's commands is
 plannable, since none makes an undoable edit a plan could hold, so the checks refuse such a step.
 
 **Edits from outside.** The layer takes its preview back before any edit that doesn't come from

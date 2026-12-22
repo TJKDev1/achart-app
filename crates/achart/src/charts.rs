@@ -11,8 +11,8 @@ use std::collections::BTreeMap;
 
 use achart_chart::ChartView;
 use achart_core::{
-    AxisId, ChartId, ColumnType, Graph, NodeId, OutputPort, Owner, PaneId, Placement, Schema,
-    Series, SeriesId, Walked,
+    AxisId, ChartId, ColumnType, Graph, InputPort, NodeId, OutputPort, Owner, PaneId, Placement,
+    Schema, Series, SeriesId, Walked,
 };
 use achart_desktop::{
     EntryError, Host, NewChart, OpenEntry, Preferences, SavedDefaults, WindowKey, Windows,
@@ -155,7 +155,8 @@ pub(crate) fn bars_port(graph: &Graph, source: NodeId) -> OutputPort {
 const BARS: [&str; 4] = ["open", "high", "low", "close"];
 
 /// Points the candles of the graph's chart `chart`, laid out as `layout`, at the bars of
-/// `source` ([`bars_port`]), or places them on its main pane if it has none.
+/// `source` ([`bars_port`]), or places them on its main pane if it has none. The chart's nodes
+/// that read the candles' bars, such as a moving average, follow them.
 ///
 /// # Errors
 ///
@@ -172,13 +173,18 @@ pub(crate) fn show_bars(
         if series.inputs == [input] {
             return Ok(());
         }
+        let before = series.inputs.first().copied();
         let series = Series {
             inputs: vec![input],
             ..series.clone()
         };
-        return graph
+        graph
             .set_series(id, series)
-            .map_err(|error| error.to_string());
+            .map_err(|error| error.to_string())?;
+        if let Some(before) = before {
+            move_readers(graph, chart, before, input);
+        }
+        return Ok(());
     }
     let (pane, axis) = main_pane(layout).ok_or("the chart has no pane")?;
     let series = Series {
@@ -193,6 +199,28 @@ pub(crate) fn show_bars(
         .add_series(series)
         .map(|_| ())
         .map_err(|error| error.to_string())
+}
+
+/// Feeds each node `chart` owns that reads `before` from `after` instead. A node that `after`
+/// can't feed, such as an average of a column it lacks, is left without an input, as the engine
+/// leaves one when it replaces a source. It keeps its last values, and the report says so.
+fn move_readers(graph: &mut Graph, chart: ChartId, before: OutputPort, after: OutputPort) {
+    let readers: Vec<InputPort> = graph
+        .connections(before.node)
+        .into_iter()
+        .filter(|wire| {
+            wire.from == before && graph.owner(wire.to.node) == Some(Owner::Chart(chart))
+        })
+        .map(|wire| wire.to)
+        .collect();
+    for reader in readers {
+        let _before = graph.disconnect(reader);
+        if let Err(error) = graph.connect(after, reader) {
+            crate::report(&format!(
+                "a node of {chart} can't read its new source: {error}"
+            ));
+        }
+    }
 }
 
 /// Opens a window of a new chart of `sample`'s bars, showing [`SAMPLE_SYMBOL`], as one undo

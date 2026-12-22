@@ -6,11 +6,12 @@ use achart_host::manifest::Permission;
 use achart_host::{read_manifest, read_settings_schema};
 
 use super::{
-    Bundled, CANDLES, KRAKEN_HOSTS, KRAKEN_SOURCE, LINE, SAMPLE_SOURCE, SHELL_DEFAULT,
-    folder_beside, granted, load, modules, series_title, table, themes_beside,
+    Bundled, CANDLES, KRAKEN_HOSTS, KRAKEN_SOURCE, LINE, MOVING_AVERAGE, SAMPLE_SOURCE,
+    SHELL_DEFAULT, folder_beside, granted, load, modules, series_title, table, themes_beside,
 };
 use crate::test_support::{
-    candles_wasm, empty_folder, empty_host, kraken_wasm, line_wasm, sample_wasm, shell_wasm,
+    candles_wasm, empty_folder, empty_host, kraken_wasm, line_wasm, moving_average_wasm,
+    sample_wasm, shell_wasm,
 };
 
 #[test]
@@ -244,6 +245,26 @@ fn the_series_load_as_series_with_their_settings_and_no_grants() {
         );
     }
     assert_eq!(loaded.series_schema(SAMPLE_SOURCE), None, "a source isn't");
+}
+
+#[test]
+fn the_moving_average_loads_as_a_node_with_no_grants() {
+    let average = table()
+        .into_iter()
+        .find(|plugin| plugin.id == MOVING_AVERAGE)
+        .unwrap();
+    assert!(!average.required, "the app starts without it");
+    assert!(average.grants.is_empty(), "it needs no permissions");
+    let folder = empty_folder("moving-average");
+    fs::write(folder.join("ind.ma.wasm"), moving_average_wasm()).unwrap();
+    let mut host = empty_host(&folder);
+    let loaded = load(&mut host, &folder, &table());
+    assert_eq!(loaded.ids, [MOVING_AVERAGE], "{:?}", loaded.problems);
+    assert!(loaded.series.is_empty(), "a compute plugin, not a series");
+    assert_eq!(
+        host.manifest(MOVING_AVERAGE).unwrap().display_name(),
+        "Moving average"
+    );
 }
 
 #[test]

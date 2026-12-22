@@ -136,6 +136,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "achart-indicators"
+version = "0.0.0"
+source = "git+https://github.com/TJKDev1/achartengine?rev=7eb30bdf57aff6905e813b8242f8c3eba5702f0f#7eb30bdf57aff6905e813b8242f8c3eba5702f0f"
+dependencies = [
+ "achart-core",
+]
+
+[[package]]
 name = "achart-json"
 version = "0.0.0"
 source = "git+https://github.com/TJKDev1/achartengine?rev=7eb30bdf57aff6905e813b8242f8c3eba5702f0f#7eb30bdf57aff6905e813b8242f8c3eba5702f0f"
@@ -176,6 +184,15 @@ name = "achart-plugin-chart-line"
 version = "0.0.0"
 dependencies = [
  "achart-host-wasmtime",
+ "achart-sdk",
+]
+
+[[package]]
+name = "achart-plugin-ind-ma"
+version = "0.0.0"
+dependencies = [
+ "achart-host-wasmtime",
+ "achart-indicators",
  "achart-sdk",
 ]
 

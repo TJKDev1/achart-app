@@ -3,7 +3,9 @@ use achart_core::{
     Change, ChartId, ColumnSpec, ColumnType, Context, Graph, Input, Node, NodeDescription,
     NodeError, NodeId, Owner, Placement, Schema, Settings, Timestamp,
 };
-use achart_desktop::{EntryError, Host, LogicalSize, NewChart, Variant, WindowKey, Windows};
+use achart_desktop::{
+    AddToChart, EntryError, Host, LogicalSize, NewChart, PaneChoice, Variant, WindowKey, Windows,
+};
 use achart_draw::theme::ColorToken;
 use achart_draw::{Command, Paint};
 use achart_host::SettingsCodec as _;
@@ -16,9 +18,10 @@ use super::{
     Bars, NotOpened, Picked, bars_port, candles_of, name_charts, open, open_window,
     place_missing_bars, show_bars, source_of, your_defaults,
 };
-use crate::bundled::{CANDLES, KRAKEN_HOSTS, KRAKEN_SOURCE, SAMPLE_SYMBOL};
+use crate::bundled::{CANDLES, KRAKEN_HOSTS, KRAKEN_SOURCE, LINE, MOVING_AVERAGE, SAMPLE_SYMBOL};
 use crate::test_support::{
-    CATALOG_ID, bars, empty_folder, hand_empty_preferences, host_with_catalog, kraken_wasm, undo,
+    CATALOG_ID, bars, empty_folder, hand_empty_preferences, host_with_catalog, kraken_wasm,
+    line_wasm, moving_average_wasm, undo,
 };
 use crate::workspace;
 
@@ -216,6 +219,80 @@ fn an_entry_gives_a_chart_with_no_source_one_and_one_undo_takes_it_back() {
     assert_eq!(setup.candles_on(), Some(setup.sample), "the sample's again");
     assert_eq!(setup.symbol(), "SAMPLE", "and the symbol");
     assert_eq!(setup.windows.keys(), [setup.key], "the window stays");
+}
+
+/// Adds a moving average of `source` to the setup's chart, and returns its node.
+fn add_average(setup: &mut Setup, source: &str) -> NodeId {
+    let defaults = your_defaults(&setup.host, MOVING_AVERAGE);
+    let add = AddToChart {
+        plugin: MOVING_AVERAGE,
+        inputs: &Settings::new().with("source", source),
+        chart: setup.chart,
+        pane: PaneChoice::Price,
+        series: LINE,
+        your_defaults: defaults.as_your_defaults(),
+    };
+    let added = setup.windows.add_to_chart(&mut setup.host, &add);
+    added.unwrap().node
+}
+
+/// The node `reader` reads, if any.
+fn feeding(graph: &Graph, reader: NodeId) -> Option<NodeId> {
+    let wires = graph.connections(reader);
+    let mut into = wires.iter().filter(|wire| wire.to.node == reader);
+    into.next().map(|wire| wire.from.node)
+}
+
+#[test]
+fn a_charts_averages_follow_its_candles_to_a_new_source() {
+    let mut setup = setup("charts-averages");
+    setup.host.load_plugin(&moving_average_wasm(), &[]).unwrap();
+    setup.host.load_series_plugin(&line_wasm()).unwrap();
+    let average = add_average(&mut setup, "close");
+    // A second chart, whose average stays on the sample.
+    let other = open_window(
+        &mut setup.host,
+        &mut setup.windows,
+        &setup.bars,
+        setup.sample,
+    );
+    let first = setup.chart;
+    setup.chart = setup
+        .windows
+        .window(other.unwrap())
+        .unwrap()
+        .focus()
+        .unwrap();
+    let elsewhere = add_average(&mut setup, "close");
+    setup.chart = first;
+
+    let picked = setup.picked(entry("SYM042"), None);
+    setup.open(&picked).unwrap();
+    let source = setup.shown();
+    assert!(source.is_some());
+    let graph = setup.host.graph();
+    assert_eq!(
+        feeding(graph, average),
+        source,
+        "it averages the new symbol"
+    );
+    assert_eq!(feeding(graph, elsewhere), Some(setup.sample));
+
+    undo(&mut setup.host, &mut setup.windows);
+    let graph = setup.host.graph();
+    assert_eq!(feeding(graph, average), Some(setup.sample), "in one step");
+}
+
+#[test]
+fn an_average_the_new_source_cant_feed_reads_nothing() {
+    let mut setup = setup("charts-averages-unfed");
+    setup.host.load_plugin(&moving_average_wasm(), &[]).unwrap();
+    setup.host.load_series_plugin(&line_wasm()).unwrap();
+    let average = add_average(&mut setup, "volume");
+    let picked = setup.picked(entry("SYM042"), None);
+    setup.open(&picked).unwrap();
+    assert_eq!(setup.candles_on(), setup.shown(), "the symbol still opens");
+    assert_eq!(feeding(setup.host.graph(), average), None);
 }
 
 #[test]

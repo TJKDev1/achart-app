@@ -2,16 +2,18 @@ use std::fs;
 use std::path::Path;
 
 use achart_chart::ChartView;
-use achart_core::{Settings, Timestamp};
+use achart_core::{ChartId, SeriesId, Setting, Settings, Timestamp};
 use achart_desktop::{
-    CommandRef, Cursor, Host, LogicalSize, MultiWindowApp, NewChart, Owner, PaletteAction,
-    PaletteEffect, PlanSources, RowId, Scope, ShellEffect, WindowKey,
+    CommandRef, Cursor, Host, LayerTarget, LogicalSize, MultiWindowApp, NewChart, Owner,
+    PaletteAction, PaletteEffect, PlanSources, RowId, Scope, ShellEffect, Subject, TargetScope,
+    Variant, WindowKey,
 };
 use achart_draw::input::{
     Button, Input, Key, KeyEvent, KeyState, Modifiers, NamedKey, PointerAction, PointerEvent,
     TextEvent,
 };
 use achart_draw::{Command, Point};
+use achart_host::SettingsCodec as _;
 use achart_host::palette::{PanePlace, PlanStep};
 use achart_host::topics::{SYMBOL, SymbolChange, TopicMessage as _};
 use achart_palette::{CATALOG_WAIT_TIMEOUT_NANOS, check_plan};
@@ -20,9 +22,11 @@ use achart_view::{Chart, LinkGroup};
 use super::{MODULE_FILE, Origins, run_plan_command, take_back_preview};
 use crate::app::tests::{app, press, primary_key};
 use crate::app::{AChart, AUTOSAVE_EVERY, PALETTE_ADD, PLUGINS, commands};
+use crate::bundled::MOVING_AVERAGE;
+use crate::settings_ui::catalog::subject_title;
 use crate::test_support::{
-    PROVIDER_ID, SEARCH_ID, empty_folder, line_wasm, named_key_press, provider_wasm, search_wasm,
-    shell_wasm, undo,
+    PROVIDER_ID, SEARCH_ID, empty_folder, line_wasm, moving_average_wasm, named_key_press,
+    provider_wasm, redo, search_wasm, shell_wasm, undo,
 };
 use crate::{bundled, workspace};
 
@@ -928,4 +932,256 @@ fn a_time_counts_nanoseconds_since_1970_if_it_is_after_it() {
     assert_eq!(super::nanos_since_epoch(later), Some(5_000_000_000));
     let before = UNIX_EPOCH - Duration::from_secs(1);
     assert_eq!(super::nanos_since_epoch(before), None, "before 1970");
+}
+
+/// The app with the moving average and the line, as the bundled plugins load.
+fn app_with_average(folder: &Path) -> (AChart, Host, WindowKey) {
+    let (mut app, mut host) = app(folder);
+    host.load_plugin(&moving_average_wasm(), &[]).unwrap();
+    host.load_series_plugin(&line_wasm()).unwrap();
+    app.rebuild_keymap(&mut host);
+    let window = app.windows.keys()[0];
+    (app, host, window)
+}
+
+/// Types `query` in the palette's Add scope in `window` and presses Enter.
+fn add(app: &mut AChart, host: &mut Host, window: WindowKey, query: &str) {
+    assert!(app.run_command(host, window, PALETTE_ADD));
+    app.text(host, window, TextEvent::Commit(query.into()))
+        .unwrap();
+    press(app, host, window, &named_key_press(NamedKey::Enter));
+}
+
+fn chart_of(app: &AChart, window: WindowKey) -> ChartId {
+    app.windows.window(window).unwrap().focus().unwrap()
+}
+
+/// The lines on `window`'s chart, in order.
+fn lines(app: &AChart, host: &Host, window: WindowKey) -> Vec<SeriesId> {
+    let mut lines = super::series_style::series_on(host, chart_of(app, window));
+    lines.retain(|&id| host.graph().series(id).unwrap().kind == bundled::LINE);
+    lines
+}
+
+/// The column, the colour and the dash of each line on `window`'s chart, in order.
+fn line_styles(app: &AChart, host: &Host, window: WindowKey) -> Vec<[String; 3]> {
+    lines(app, host, window)
+        .into_iter()
+        .map(|id| {
+            let settings = Settings::decode(&host.graph().series(id).unwrap().settings).unwrap();
+            ["column", "color", "line_style"].map(|field| settings.str(field).unwrap().to_owned())
+        })
+        .collect()
+}
+
+fn styled(color: &str, dash: &str) -> [String; 3] {
+    ["ma", color, dash].map(str::to_owned)
+}
+
+#[test]
+fn each_average_takes_the_next_series_colour_in_its_adds_undo_step() {
+    let folder = empty_folder("palette-average");
+    let (mut app, mut host, window) = app_with_average(&folder);
+    let expected = [
+        styled("{color.line}", "{dash.series-1}"),
+        styled("{color.series-2}", "{dash.series-2}"),
+        styled("{color.series-3}", "{dash.series-3}"),
+    ];
+
+    add(&mut app, &mut host, window, "ema 20");
+    assert_eq!(line_styles(&app, &host, window), expected[..1]);
+    add(&mut app, &mut host, window, "ma sma 50");
+    assert_eq!(line_styles(&app, &host, window), expected[..2]);
+    assert_eq!(host.graph().undo_label(), Some("Add Moving average"));
+    assert!(draws_text(
+        &mut app,
+        &mut host,
+        window,
+        "Add Moving average"
+    ));
+
+    // With no inputs named, Enter opens the form, whose preview has the colour already.
+    add(&mut app, &mut host, window, "moving average");
+    assert!(app.palette.layer.is_previewing());
+    assert_eq!(line_styles(&app, &host, window), expected);
+    press(
+        &mut app,
+        &mut host,
+        window,
+        &named_key_press(NamedKey::Escape),
+    );
+    app.close_palette(&mut host);
+    assert_eq!(
+        line_styles(&app, &host, window),
+        expected[..2],
+        "the preview goes with its colour"
+    );
+
+    undo(&mut host, &mut app.windows);
+    assert_eq!(line_styles(&app, &host, window), expected[..1], "one step");
+    redo(&mut host, &mut app.windows);
+    assert_eq!(line_styles(&app, &host, window), expected[..2]);
+}
+
+#[test]
+fn an_add_whose_values_the_preview_doesnt_show_is_one_step_with_its_colour() {
+    let folder = empty_folder("palette-average-late");
+    let (mut app, mut host, window) = app_with_average(&folder);
+    add(&mut app, &mut host, window, "ema 20");
+    add(&mut app, &mut host, window, "moving average");
+    assert!(app.palette.layer.is_previewing());
+    let late = PaletteEffect::Activate(PaletteAction::AddPlugin {
+        plugin: MOVING_AVERAGE.into(),
+        inputs: Settings::new().with("length", 50_i64),
+        place: PanePlace::Price,
+    });
+    assert!(app.apply_palette_effects(&mut host, window, vec![late]));
+    assert!(!app.palette.layer.is_previewing());
+    assert_eq!(
+        line_styles(&app, &host, window)[1..],
+        [styled("{color.series-2}", "{dash.series-2}")]
+    );
+    undo(&mut host, &mut app.windows);
+    assert_eq!(lines(&app, &host, window).len(), 1, "one step");
+}
+
+#[test]
+fn a_colour_the_user_set_for_every_line_stays() {
+    let folder = empty_folder("palette-average-own-colour");
+    let (mut app, mut host, window) = app_with_average(&folder);
+    let every_line = LayerTarget {
+        plugin: bundled::LINE.into(),
+        scope: TargetScope::Workspace,
+        variant: Variant::All,
+    };
+    add(&mut app, &mut host, window, "ema 20");
+    let red = Some(Setting::from("{color.series-1}"));
+    host.set_layer_value(&every_line, "color", red).unwrap();
+    add(&mut app, &mut host, window, "ema 50");
+    assert_eq!(
+        line_styles(&app, &host, window)[1],
+        styled("{color.series-1}", "{dash.series-2}"),
+        "only the dash follows, which the user didn't set"
+    );
+}
+
+#[test]
+fn a_plans_averages_take_their_colours_in_the_plans_step() {
+    let folder = empty_folder("palette-average-plan");
+    let (mut app, mut host, window) = app_with_average(&folder);
+    assert!(app.run_command(&mut host, window, PALETTE_ADD));
+    let step = |length: i64| PlanStep::Add {
+        plugin: MOVING_AVERAGE.into(),
+        inputs: Settings::new().with("length", length),
+        place: PanePlace::Price,
+    };
+    let checked = check_plan(&[step(20), step(50)], &app.palette.plans.environment());
+    let run = PaletteEffect::RunPlan {
+        steps: checked.steps,
+        undo_title: "Add two".into(),
+    };
+    assert!(app.apply_palette_effects(&mut host, window, vec![run]));
+    let colours: Vec<String> = line_styles(&app, &host, window)
+        .into_iter()
+        .map(|[_, color, _]| color)
+        .collect();
+    assert_eq!(colours, ["{color.series-2}", "{color.line}"]);
+    assert_eq!(host.graph().undo_label(), Some("Add two"));
+    undo(&mut host, &mut app.windows);
+    assert!(lines(&app, &host, window).is_empty(), "one step");
+}
+
+#[test]
+fn an_average_draws_again_after_its_length_and_type_change() {
+    let folder = empty_folder("palette-average-settings");
+    let (mut app, mut host, window) = app_with_average(&folder);
+    add(&mut app, &mut host, window, "ema 20");
+    let line = lines(&app, &host, window)[0];
+    let node = host.graph().series(line).unwrap().inputs[0].node;
+    let own = LayerTarget {
+        plugin: MOVING_AVERAGE.into(),
+        scope: TargetScope::Node(node),
+        variant: Variant::All,
+    };
+    let titles = |host: &Host| {
+        [Subject::Node(node), Subject::Series(line)].map(|subject| subject_title(host, subject))
+    };
+    assert_eq!(titles(&host), ["EMA 20", "EMA 20 line"]);
+    for (field, value, title) in [
+        ("length", Setting::from(50_i64), "EMA 50"),
+        ("type", Setting::from("sma"), "SMA 50"),
+    ] {
+        host.set_layer_value(&own, field, Some(value.clone()))
+            .unwrap();
+        let resolved = host.resolve_settings(Subject::Node(node)).unwrap();
+        assert_eq!(resolved.settings.get(field), Some(&value));
+        assert_eq!(titles(&host), [title.to_owned(), format!("{title} line")]);
+        app.before_step(&mut host, Timestamp(1_000_000_000_000_000))
+            .unwrap();
+        host.step(Timestamp(1_000_000_000_000_000)).unwrap();
+        app.draw(&mut host, window, SIZE).unwrap();
+        let problems = host.series_mut().take_problems();
+        assert!(problems.is_empty(), "{field}: {problems:?}");
+    }
+    let average = host.graph().output(node.output(0)).unwrap();
+    assert!(average.row_count() > 0, "it has values");
+}
+
+#[test]
+fn a_workspace_with_averages_opens_again_with_and_without_the_plugin() {
+    let folder = empty_folder("palette-average-reopen");
+    let (mut app, mut host, window) = app_with_average(&folder);
+    add(&mut app, &mut host, window, "ema 20");
+    add(&mut app, &mut host, window, "ema 50");
+    let before = line_styles(&app, &host, window);
+    host.save_workspace(&folder, &app.windows.saved()).unwrap();
+    for with_plugin in [true, false] {
+        let mut again = crate::test_support::host_with_sample(&folder);
+        again.load_series_plugin(&line_wasm()).unwrap();
+        if with_plugin {
+            again.load_plugin(&moving_average_wasm(), &[]).unwrap();
+        }
+        let started = workspace::open(
+            &mut again,
+            &folder,
+            crate::in_use::Access::Free,
+            workspace::Location::Named,
+        )
+        .unwrap();
+        let (windows, _) = crate::open_windows(
+            &mut again,
+            &started,
+            &crate::test_support::bars(),
+            &mut achart_desktop::Dialogs::new(),
+        )
+        .unwrap();
+        app.windows = windows;
+        let window = app.windows.keys()[0];
+        assert!(
+            crate::charts::candles_of(again.graph(), chart_of(&app, window)).is_some(),
+            "the chart opens (plugin loaded: {with_plugin})"
+        );
+        assert_eq!(
+            line_styles(&app, &again, window),
+            before,
+            "with its averages' lines (plugin loaded: {with_plugin})"
+        );
+        again.save_workspace(&folder, &app.windows.saved()).unwrap();
+    }
+}
+
+#[test]
+fn the_add_rows_are_the_indicators_not_the_sources() {
+    let folder = empty_folder("palette-average-rows");
+    let (mut app, mut host, window) = app_with_average(&folder);
+    assert!(app.run_command(&mut host, window, PALETTE_ADD));
+    let rows: Vec<_> = app
+        .palette
+        .inputs
+        .commands
+        .add_plugins
+        .iter()
+        .map(|plugin| (plugin.plugin_id.as_str(), plugin.name.as_str()))
+        .collect();
+    assert_eq!(rows, [(MOVING_AVERAGE, "Moving average")]);
 }
