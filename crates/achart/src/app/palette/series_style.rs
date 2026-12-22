@@ -73,27 +73,53 @@ fn added_lines(host: &Host, chart: ChartId) -> Vec<SeriesId> {
     lines
 }
 
-/// Points each added line on `chart` whose column its node doesn't give, as after a reset of the
-/// column the add set, at the first one the node gives.
-pub(crate) fn keep_columns(host: &mut Host, chart: ChartId) {
-    for id in added_lines(host, chart) {
-        let graph = host.graph();
-        let output = graph.series(id).and_then(|line| line.inputs.first());
-        let schema = output.and_then(|&output| graph.output_schema(output));
-        let columns: Vec<String> = schema
-            .into_iter()
-            .flat_map(|schema| &schema.columns)
-            .filter(|column| column.column_type == ColumnType::F64)
-            .map(|column| column.name.clone())
-            .collect();
-        let reads = setting_of(host, id, "column");
-        if let Some(first) = columns.first()
-            && reads.is_none_or(|column| !columns.contains(&column))
-            && let Err(error) = set(host, id, "column", first.clone())
+/// An added line and the column it draws.
+#[derive(Debug)]
+pub(crate) struct LineColumn {
+    line: SeriesId,
+    column: String,
+}
+
+/// The column each added line on `chart` draws, to record before an edit that may take it.
+pub(crate) fn columns_on(host: &Host, chart: ChartId) -> Vec<LineColumn> {
+    added_lines(host, chart)
+        .into_iter()
+        .filter_map(|line| {
+            let column = setting_of(host, line, "column")?;
+            Some(LineColumn { line, column })
+        })
+        .collect()
+}
+
+/// Points each of `lines` whose column its node doesn't give, as after a reset of the column the
+/// add set, at the one it drew before, or at the node's first if that is gone too.
+pub(crate) fn keep_columns(host: &mut Host, lines: &[LineColumn]) {
+    for LineColumn { line, column } in lines {
+        let given = columns_given(host, *line);
+        let reads = setting_of(host, *line, "column");
+        if reads.is_some_and(|reads| given.contains(&reads)) {
+            continue;
+        }
+        let kept = given.iter().find(|given| *given == column);
+        if let Some(column) = kept.or_else(|| given.first())
+            && let Err(error) = set(host, *line, "column", column.clone())
         {
-            report(&format!("couldn't keep the column of {id}: {error}"));
+            report(&format!("couldn't keep the column of {line}: {error}"));
         }
     }
+}
+
+/// The columns a line can draw of what the node of `line` gives.
+fn columns_given(host: &Host, line: SeriesId) -> Vec<String> {
+    let graph = host.graph();
+    let output = graph.series(line).and_then(|line| line.inputs.first());
+    let schema = output.and_then(|&output| graph.output_schema(output));
+    schema
+        .into_iter()
+        .flat_map(|schema| &schema.columns)
+        .filter(|column| column.column_type == ColumnType::F64)
+        .map(|column| column.name.clone())
+        .collect()
 }
 
 /// Gives the added lines on `chart` their colours again, after a reset took them.

@@ -151,7 +151,8 @@ pub(crate) struct SettingsUi {
     page: Page,
     /// Live search query typed in the sidebar.
     query: String,
-    /// The text being typed in a field that commits on Enter or Done, such as a file name.
+    /// The text being typed in a field that commits on Enter, Done or losing the focus, such as a
+    /// file name. Escape drops it.
     draft: Option<(EditTarget, String)>,
     /// Whether a chart subject shows "Why this value?" instead of its form.
     why: bool,
@@ -219,6 +220,22 @@ impl SettingsUi {
     #[must_use]
     pub(crate) fn page(&self) -> &Page {
         &self.page
+    }
+
+    /// The columns the open form offers for `field`.
+    #[cfg(test)]
+    pub(crate) fn form_columns(&mut self, host: &Host, field: &str) -> Vec<String> {
+        let preferences = crate::preferences::of(host);
+        let columns = self.with_form_context(host, preferences, |_, context| {
+            let mut entries = context
+                .form
+                .sections
+                .iter()
+                .flat_map(|section| &section.entries);
+            let entry = entries.find(|entry| entry.field.name == field);
+            entry.map(|entry| entry.columns.iter().map(|&name| name.to_owned()).collect())
+        });
+        columns.flatten().unwrap_or_default()
     }
 
     /// Whether the screen is in single-pane Quick mode (derived from `View::Primary`).
@@ -353,6 +370,39 @@ impl SettingsUi {
         size: LogicalSize<u32>,
     ) -> Outcome {
         self.layout = Layout::compute(env.theme, size, self.is_quick());
+        if is_escape(input) && self.draft.take().is_some() {
+            return Outcome::consumed(true);
+        }
+        let (draft, field) = (self.draft.clone(), self.pane_ui.focus());
+        let mut outcome = self.route_input(env, input);
+        let left = self.focus != Focus::Pane
+            || self.pane_ui.focus() != field
+            || outcome.actions.contains(&Action::Close);
+        // An input that sent the text or typed more of it changed the draft.
+        if left && draft.is_some() && self.draft == draft {
+            let committed = self.commit_draft(env.preferences);
+            outcome.actions.splice(0..0, committed);
+            outcome.redraw = true;
+        }
+        outcome
+    }
+
+    /// Takes the draft of a field that lost the focus, and returns its edit unless it holds the
+    /// text already saved.
+    fn commit_draft(&mut self, preferences: &Preferences) -> Option<Action> {
+        let (target, text) = self.draft.take()?;
+        // Sending Custom theme its own empty text would reset a bundled theme.
+        if let EditTarget::App { field } = &target
+            && let Some(Setting::Str(saved)) = appearance::app_fields(preferences).1.get(field)
+            && saved == text.trim()
+        {
+            return None;
+        }
+        let change = Change::Set(Setting::Str(text));
+        Some(Action::Edit { target, change })
+    }
+
+    fn route_input(&mut self, env: SettingsEnv<'_>, input: &Input) -> Outcome {
         if is_escape(input) && self.colour_pick.is_some() {
             self.colour_pick = None;
             return Outcome::consumed(true);
@@ -705,7 +755,7 @@ impl SettingsUi {
         }
     }
 
-    fn open_destination(&mut self, host: &Host, destination: Destination) {
+    pub(crate) fn open_destination(&mut self, host: &Host, destination: Destination) {
         match destination {
             Destination::App => self.switch_page(Page::App),
             Destination::Plugin(plugin) => self.switch_page(Page::Plugin(plugin)),

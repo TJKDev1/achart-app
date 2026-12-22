@@ -460,15 +460,17 @@ column, which wraps the engine's `Sma` and `Ema` in `average.rs` alone. Its valu
 legend labels a line with its column, as in `ma 95,414.3`, until the engine can label it with the
 type and the length (engine #848). A simple average sums each window afresh, so 200 bars over 10,000
 rows would run out of the host's fuel for one request. `average.rs` hands a long history over in
-pieces and asks for another update until it's done (`Context::update_again`).
+pieces and asks for another update until it's done (`Context::update_again`). While a long average
+recomputes its history, its newest values are missing for a few steps.
 
 **Reconnecting.** The engine drops the wire into a node whose column its source doesn't have, and
 nothing in it wires the node again. `charts::feed_readers` does: it feeds the bars a chart's candles
-draw to each input of the chart's nodes that nothing feeds. When the chart opens another source, it
-also moves the inputs that read the bars before. It runs when an entry opens and after each settings
-edit, Reset chart and plan, in the same undo step. A node the bars can't feed, such as an average of
-a volume the source lacks, starts over and shows nothing until a source or a setting fits it again.
-A line that reads a column its node doesn't give, as after a reset, goes back to the first it does.
+draw to the first input of each of the chart's nodes if nothing feeds it. When the chart opens
+another source, it also moves the inputs that read the bars before. It runs when an entry opens and
+after each settings edit, Reset chart and plan, in the same undo step. A node the bars can't feed,
+such as an average of a volume the source lacks, starts over and shows nothing until a source or a
+setting fits it again. A line that reads a column its node doesn't give, as after a reset, goes back
+to the one it drew, or to the node's first.
 
 **Drawing.** Each window draws through `Windows::draw_window`, which calls `Host::before_frame`
 to start, bind and feed every shown series, asks the running shell for the window's items (or
@@ -906,8 +908,9 @@ built-in preset's label or the user file's name without its extension. App setti
 `SETTINGS`, so internal `[app]` keys in `preferences.toml` such as `picker.pinned` never appear in
 Settings, Search or Changed. A column setting offers the columns of what its node or series reads,
 on a page of your defaults those of the chart's bars; with no chart it is a text field. A text field
-commits on Enter or Done, so a part-typed name never reaches a node. Changed enumerates every set
-layer across a chart's stack, including overridden values, so no non-default setting is hidden.
+commits on Enter, Done or losing the focus, and Escape drops what was typed, so a part-typed name
+never reaches a node. Changed enumerates every set layer across a chart's stack, including
+overridden values, so no non-default setting is hidden.
 
 The App page and Search share controls. `settings_ui::appearance` turns the engine's text
 preferences into a dropdown for the seven bundled themes and switches for Clear signal, Red up

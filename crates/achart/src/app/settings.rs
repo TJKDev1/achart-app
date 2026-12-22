@@ -1,6 +1,8 @@
 //! Settings screen wiring in [`AChart`]: opening Quick and Full modes, routing input and IME
 //! text, applying live preference and graph-layer edits, and walking preference undo/redo.
 
+use std::convert::Infallible;
+
 use achart_core::{ChartId, Setting, Settings};
 use achart_desktop::{
     ChartWindow, Host, LayerTarget, LogicalSize, MODE_SETTING, OVERLAYS_SETTING, Owner,
@@ -375,13 +377,15 @@ impl AChart {
         }
         let mut any = false;
         host.graph_mut().begin_group_with_label("Chart reset");
-        for target in &plan.targets {
-            match host.set_settings_layer(target, &Settings::new()) {
-                Ok(()) => any = true,
-                Err(error) => report(&format!("couldn't reset {target}: {error}")),
+        let Ok(()) = edit_and_feed(host, |host| {
+            for target in &plan.targets {
+                match host.set_settings_layer(target, &Settings::new()) {
+                    Ok(()) => any = true,
+                    Err(error) => report(&format!("couldn't reset {target}: {error}")),
+                }
             }
-        }
-        reconnect(host);
+            Ok::<(), Infallible>(())
+        });
         series_style::restyle(host, chart);
         host.graph_mut().end_group();
         if any {
@@ -396,25 +400,24 @@ impl AChart {
     }
 }
 
-/// Feeds every chart's nodes that an edit of settings left without an input, and points its lines
-/// at columns they can draw. An edit of a default can reach any chart.
-fn reconnect(host: &mut Host) {
-    let charts: Vec<ChartId> = host.graph().charts().map(|(chart, _)| chart).collect();
-    for chart in charts {
-        charts::feed_readers(host, chart, None);
-        series_style::keep_columns(host, chart);
-    }
-}
-
-/// Makes `edit` and [`reconnect`]s what it left without data, as one undo step.
+/// Makes `edit` as one undo step, then feeds every chart's nodes that it left without an input
+/// and points their lines at the columns they drew. An edit of a default can reach any chart.
 fn edit_and_feed<E>(
     host: &mut Host,
     edit: impl FnOnce(&mut Host) -> Result<(), E>,
 ) -> Result<(), E> {
+    let charts: Vec<ChartId> = host.graph().charts().map(|(chart, _)| chart).collect();
+    let lines: Vec<_> = charts
+        .iter()
+        .flat_map(|&chart| series_style::columns_on(host, chart))
+        .collect();
     host.graph_mut().begin_group();
     let made = edit(host);
     if made.is_ok() {
-        reconnect(host);
+        for chart in charts {
+            charts::feed_readers(host, chart, None);
+        }
+        series_style::keep_columns(host, &lines);
     }
     host.graph_mut().end_group();
     made

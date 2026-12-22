@@ -2,7 +2,10 @@ use std::fs;
 use std::path::Path;
 
 use achart_chart::ChartView;
-use achart_core::{ChartId, NodeId, SeriesId, Setting, Settings, Timestamp};
+use achart_core::{
+    ChartId, ColumnSpec, ColumnType, Context, Node, NodeDescription, NodeError, NodeId, Schema,
+    Series, SeriesId, Setting, Settings, Timestamp,
+};
 use achart_desktop::{
     CommandRef, Cursor, Host, LayerTarget, LogicalSize, MultiWindowApp, NewChart, Owner,
     PaletteAction, PaletteEffect, PlanSources, RowId, Scope, ShellEffect, Subject, TargetScope,
@@ -24,7 +27,8 @@ use crate::app::tests::{app, press, primary_key};
 use crate::app::{AChart, AUTOSAVE_EVERY, PALETTE_ADD, PLUGINS, commands};
 use crate::bundled::MOVING_AVERAGE;
 use crate::settings_ui::catalog::{input_schema, subject_title};
-use crate::settings_ui::{Action, Change, EditTarget};
+use crate::settings_ui::search::{Destination, search_fields};
+use crate::settings_ui::{Action, Change, EditTarget, SettingsUi};
 use crate::test_support::{
     PROVIDER_ID, SEARCH_ID, empty_folder, line_wasm, moving_average_wasm, named_key_press,
     provider_wasm, redo, search_wasm, shell_wasm, undo,
@@ -1300,4 +1304,108 @@ fn a_reset_of_a_lines_column_keeps_the_one_it_can_draw() {
     app.apply_settings_actions(&mut host, window, vec![reset]);
     let expected = styled("{color.line}", "{dash.series-1}");
     assert_eq!(line_styles(&app, &host, window), [expected]);
+}
+
+/// A node with two values a row, as bands have, which sends none.
+#[derive(Debug)]
+struct Bands;
+
+impl Node for Bands {
+    fn inputs(&self) -> Vec<Schema> {
+        vec![columns(&["close"])]
+    }
+
+    fn outputs(&self) -> Vec<Schema> {
+        vec![columns(&["upper", "lower"])]
+    }
+
+    fn update(
+        &mut self,
+        _: &mut Context<'_>,
+        _: &[achart_core::Input<'_>],
+    ) -> Result<Vec<Vec<achart_core::Change>>, NodeError> {
+        Ok(vec![Vec::new()])
+    }
+}
+
+/// A schema keyed by `time` with `f64` columns named `names`.
+fn columns(names: &[&str]) -> Schema {
+    let values = names
+        .iter()
+        .map(|&name| ColumnSpec::new(name, ColumnType::F64));
+    Schema {
+        columns: std::iter::once(ColumnSpec::new("time", ColumnType::Timestamp))
+            .chain(values)
+            .collect(),
+        key: Some(ColumnType::Timestamp),
+        tags: Vec::new(),
+    }
+}
+
+#[test]
+fn a_chart_reset_keeps_the_column_of_each_line_of_a_node_with_two() {
+    let folder = empty_folder("palette-bands-reset");
+    let (mut app, mut host, window) = app_with_average(&folder);
+    // An average's line is one to copy.
+    add(&mut app, &mut host, window, "ema 20");
+    let average = lines(&app, &host, window)[0];
+    let line = host.graph().series(average).unwrap().clone();
+    let chart = chart_of(&app, window);
+    let bars = crate::charts::bars_of(host.graph(), chart).unwrap();
+    let description = NodeDescription {
+        kind: "test.bands".into(),
+        settings: Vec::new(),
+        settings_version: 1,
+    };
+    let graph = host.graph_mut();
+    let owner = achart_core::Owner::Chart(chart);
+    let bands = graph
+        .add_owned(Box::new(Bands), description, owner)
+        .unwrap();
+    graph.connect(bars, bands.input(0)).unwrap();
+    for column in ["upper", "lower"] {
+        let settings = Settings::decode(&line.settings).unwrap();
+        let band = Series {
+            settings: settings.with("column", column).encode().unwrap(),
+            inputs: vec![bands.output(0)],
+            ..line.clone()
+        };
+        host.graph_mut().add_series(band).unwrap();
+    }
+    app.apply_settings_actions(&mut host, window, vec![Action::ResetChart(chart)]);
+    let drawn: Vec<String> = line_styles(&app, &host, window)
+        .into_iter()
+        .map(|[column, ..]| column)
+        .collect();
+    assert_eq!(drawn, ["ma", "upper", "lower"]);
+}
+
+#[test]
+fn source_offers_the_bars_columns_in_search_and_on_both_pages() {
+    let folder = empty_folder("palette-average-columns");
+    let (mut app, mut host, window) = app_with_average(&folder);
+    add(&mut app, &mut host, window, "ema 20");
+    let bars = ["open", "high", "low", "close", "volume"];
+    let chart = chart_of(&app, window);
+    let preferences = crate::preferences::of(&host);
+    let results = search_fields(&host, preferences, Some(chart), "source");
+    let columns_of = |page: &str| {
+        let hit = results.hits.iter().find(|hit| hit.page_name == page);
+        hit.unwrap().columns.clone()
+    };
+    assert_eq!(columns_of("EMA 20 (This chart)"), bars);
+    assert_eq!(columns_of("Moving average"), bars, "your defaults");
+    assert_eq!(columns_of("EMA 20 line (This chart)"), ["ma"]);
+
+    let line = lines(&app, &host, window)[0];
+    let node = host.graph().series(line).unwrap().inputs[0].node;
+    let pages = [
+        Destination::Subject(Subject::Node(node)),
+        Destination::Plugin(MOVING_AVERAGE.into()),
+    ];
+    for page in pages {
+        let mut screen = SettingsUi::open_full(window, Some(chart));
+        screen.open_destination(&host, page.clone());
+        assert_eq!(screen.form_columns(&host, "source"), bars, "{page:?}");
+    }
 }

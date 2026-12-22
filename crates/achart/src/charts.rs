@@ -210,8 +210,8 @@ pub(crate) fn bars_of(graph: &Graph, chart: ChartId) -> Option<OutputPort> {
     candles_of(graph, chart)?.1.inputs.first().copied()
 }
 
-/// Feeds the bars the candles of `chart` draw to each input of its nodes that nothing feeds, or
-/// that `moved_from` feeds, the bars they drew before. A moving average follows its chart to
+/// Feeds the bars the candles of `chart` draw to the first input of each of its nodes if nothing
+/// feeds it, and to each input that `moved_from` feeds, the bars they drew before. A moving average follows its chart to
 /// another source this way, and reads again once its column is one the source has.
 ///
 /// A node the bars can't feed, such as an average of a column they lack, is left without an input
@@ -229,7 +229,9 @@ pub(crate) fn feed_readers(host: &mut Host, chart: ChartId, moved_from: Option<O
             let input = node.input(index);
             let feeding = wires.iter().find(|wire| wire.to == input);
             let from = feeding.map(|wire| wire.from);
-            if from.is_none() || (from == moved_from && from != Some(bars)) {
+            // Another input may be meant to stay open, so only the first is filled.
+            let unwired = from.is_none() && index == 0;
+            if unwired || (from.is_some() && from == moved_from && from != Some(bars)) {
                 unfed.push(input);
             }
         }

@@ -482,7 +482,7 @@ fn column_search_control(key: Key, hit: &SearchHit) -> Widget<'static, ChromeMes
     })
 }
 
-/// A text field that commits on Enter or Done, so a partial name never reaches the theme, a
+/// A text field that commits on Enter, Done or losing the focus, so a partial name never reaches the theme, a
 /// plugin or the Undo history.
 fn draft_control(
     key: Key,
