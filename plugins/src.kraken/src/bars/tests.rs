@@ -1,7 +1,7 @@
-use achart_sdk::core::{Change, ColumnValues, Dataset, Timestamp};
+use achart_sdk::core::{Change, ColumnValues, Dataset, Precision, Timestamp};
 
-use super::Bars;
-use crate::kraken::Bar;
+use super::{Bars, volume_decimals};
+use crate::kraken::{Bar, Decimals, Ohlc};
 
 fn bar(time: i64, close: f64) -> Bar {
     Bar {
@@ -175,4 +175,110 @@ fn replacing_the_bars_resets_and_starting_over_resends_them() {
     bars.merge(&[bar(120, 12.0)]);
     let changes = bars.take_changes(true).unwrap();
     assert_eq!(kinds(&changes), ["reset"], "starting over beats an append");
+}
+
+/// Bars of `volumes`, one per second.
+fn traded(volumes: &[f64]) -> Vec<Bar> {
+    (0..)
+        .zip(volumes)
+        .map(|(time, &volume)| Bar {
+            volume,
+            ..bar(time, 1.0)
+        })
+        .collect()
+}
+
+#[test]
+fn volumes_show_four_digits_of_the_median_trade() {
+    let cases: [(&str, &[f64], u8, Option<u8>); 8] = [
+        ("millions", &[3_500_000.25], 8, Some(0)),
+        ("exactly a thousand", &[1_000.0], 8, Some(0)),
+        ("just under", &[999.5], 8, Some(1)),
+        ("a few", &[2.5], 8, Some(3)),
+        ("never more than Kraken writes", &[0.05], 5, Some(5)),
+        (
+            "one large bar doesn't hide the rest",
+            &[150.0, 90_000.0, 200.0],
+            8,
+            Some(1),
+        ),
+        (
+            "bars without trades don't count",
+            &[0.0, 0.0, 0.0, 5_000.0],
+            8,
+            Some(0),
+        ),
+        ("nothing traded", &[0.0], 8, None),
+    ];
+    for (case, volumes, written, expected) in cases {
+        assert_eq!(
+            volume_decimals(&traded(volumes), written),
+            expected,
+            "{case}"
+        );
+    }
+}
+
+/// The precision of the close and the volume in the reset `changes` hold.
+fn declared(changes: &[Change]) -> (Precision, Precision) {
+    let [Change::Reset(rows)] = changes else {
+        panic!("one reset, not {:?}", kinds(changes));
+    };
+    let precision = |name| rows.column(name).unwrap().meta.precision;
+    for name in ["open", "high", "low"] {
+        assert_eq!(precision(name), precision("close"), "{name}");
+    }
+    (precision("close"), precision("volume"))
+}
+
+fn ohlc(price: u8, volumes: &[f64]) -> Ohlc {
+    Ohlc {
+        bars: traded(volumes),
+        decimals: Some(Decimals { price, volume: 8 }),
+    }
+}
+
+#[test]
+fn a_change_of_decimals_resets_the_chart_and_the_same_ones_dont() {
+    use Precision::{Auto, Decimals};
+    let mut bars = Bars::default();
+    let mut chart = Chart::default();
+    // The feed can send a bar before the history comes.
+    bars.merge(&[bar(10, 1.0)]);
+    let changes = bars.take_changes(false).unwrap();
+    assert_eq!(declared(&changes), (Auto, Auto), "nothing known yet");
+    chart.apply(&changes);
+
+    bars.set_decimals(&ohlc(1, &[0.0]));
+    let changes = bars.take_changes(false).unwrap();
+    assert_eq!(declared(&changes), (Decimals(1), Auto), "no trade yet");
+    chart.apply(&changes);
+
+    bars.set_decimals(&ohlc(1, &[150.0]));
+    let changes = bars.take_changes(false).unwrap();
+    assert_eq!(declared(&changes), (Decimals(1), Decimals(1)));
+    chart.apply(&changes);
+
+    bars.set_decimals(&ohlc(1, &[0.5]));
+    bars.set_decimals(&Ohlc {
+        bars: Vec::new(),
+        decimals: None,
+    });
+    bars.merge(&[bar(10, 1.5), bar(20, 2.0)]);
+    let changes = bars.take_changes(false).unwrap();
+    assert_eq!(
+        kinds(&changes),
+        ["update_last", "append"],
+        "a later history keeps the volume's decimals, and one without bars keeps both"
+    );
+    chart.apply(&changes);
+    assert_eq!(chart.closes(), [(10, 1.5), (20, 2.0)]);
+
+    bars.set_decimals(&ohlc(2, &[0.5]));
+    let changes = bars.take_changes(false).unwrap();
+    assert_eq!(
+        declared(&changes),
+        (Decimals(2), Decimals(1)),
+        "Kraken changed the pair's decimals"
+    );
 }

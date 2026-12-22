@@ -91,6 +91,16 @@ impl Json {
             Self::Null | Self::Bool(_) | Self::Array(_) | Self::Object(_) => None,
         }
     }
+
+    /// How many decimals a decimal string is written with, trailing zeros included: 1 for
+    /// `"47942.0"`. A number has none to tell, since JSON writers drop its trailing zeros.
+    pub(crate) fn written_decimals(&self) -> Option<u8> {
+        let fraction = self
+            .as_str()?
+            .split_once('.')
+            .map_or("", |(_, after)| after);
+        u8::try_from(fraction.len()).ok()
+    }
 }
 
 /// Where a document stops being JSON, and why.
