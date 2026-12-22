@@ -1,6 +1,6 @@
 //! `ind.ma`: a moving average of one column, such as the close.
 //!
-//! The maths is the engine's: [`average`] wraps its simple and exponential averages in one node,
+//! The maths is the engine's: `average` wraps its simple and exponential averages in one node,
 //! so the user switches between them with a setting. The node draws nothing itself. The app shows
 //! its output with a line series, which holds the colour and the line style.
 //!
