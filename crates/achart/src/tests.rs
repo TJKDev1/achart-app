@@ -581,11 +581,12 @@ fn each_chord_parses_and_the_workspace_commands_come_unbound() {
             app::PIN,
             app::PALETTE,
             app::PALETTE_COMMANDS,
+            app::PALETTE_PIN,
         ]
     );
     assert_eq!(
         commands.commands.len(),
-        17,
+        18,
         "nine without a chord: three workspace commands, five palette scopes and the dark mode \
          switch"
     );

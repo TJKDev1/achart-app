@@ -10,51 +10,82 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use achart_core::{ChartId, NodeId, Timestamp};
+use achart_core::{ChartId, NodeId, SeriesId, Setting, Timestamp};
 use achart_desktop::{
     ChartWindow, Host, LayerTarget, PaletteAction, PaletteSources, Scope, SettingTarget, Subject,
     TargetScope, Variant, WindowKey,
 };
 use achart_host::{SettingsForm, View};
-use achart_palette::{CatalogEntry, Workspace, catalog_queries};
+use achart_palette::{
+    CatalogEntry, SymbolSearch, SymbolSource, Workspace, catalog_queries, split_words,
+};
 
-use super::{AChart, Origins};
+use super::intents::timeframe_token;
+use super::quotes::quotes_for;
+use super::{AChart, Origins, RowInputs};
 use crate::charts::source_of;
 use crate::picker::{self, Picker};
 use crate::recent::same_folder;
-use crate::settings_ui::catalog::chart_subjects;
+use crate::settings_ui::catalog::{chart_subjects, display_name};
 use crate::settings_ui::{Action as SettingsAction, Change, EditTarget, SubjectOpen};
 use crate::{in_use, preferences, report, workspaces};
 
-/// Adds to `sources` the app's settings and those of each node on the chart `chart`, each
-/// with its value now. A node whose form doesn't build, such as one of a newer version, adds
-/// nothing.
+/// Adds to `sources` the app's settings, your defaults for each loaded plugin with settings,
+/// as the settings screen's All charts lists them, and the settings of each series and node on
+/// the chart `chart`, each with its value now. A series or node whose form doesn't build, such
+/// as one of a newer version, adds nothing.
 pub(super) fn add_settings(sources: &mut PaletteSources, host: &Host, chart: Option<ChartId>) {
-    let (schema, values) = crate::settings_ui::appearance::app_fields(preferences::of(host));
+    let preferences = preferences::of(host);
+    let (schema, values) = crate::settings_ui::appearance::app_fields(preferences);
     sources.add_settings(
         &SettingsForm::new(&schema, &values, None),
         &SettingTarget::App,
     );
+    for (plugin, schema) in host.settings_schemas() {
+        let values = preferences.plugin(plugin, schema);
+        sources.add_settings(
+            &SettingsForm::new_for(schema, &values, None, Some(plugin)),
+            &SettingTarget::Defaults {
+                plugin_id: plugin.to_owned(),
+                plugin_name: display_name(host, plugin),
+            },
+        );
+    }
     let Some(chart) = chart else {
         return;
     };
-    // A series' own settings have no row: a row sets an app setting or a node's.
     for subject in chart_subjects(host, chart) {
-        let Subject::Node(node) = subject.subject else {
-            continue;
+        let (layer, target) = match subject.subject {
+            Subject::Node(node) => (
+                node_layer(&subject.plugin, node),
+                SettingTarget::Node {
+                    node,
+                    node_name: subject.name,
+                    plugin_id: subject.plugin,
+                },
+            ),
+            Subject::Series(series) => (
+                series_layer(&subject.plugin, series),
+                SettingTarget::Series {
+                    series,
+                    series_name: subject.name,
+                    plugin_id: subject.plugin,
+                },
+            ),
         };
-        let layer = node_layer(&subject.plugin, node);
         let Ok(form) = host.settings_form(subject.subject, &layer, View::Full, None) else {
             continue;
         };
-        sources.add_settings(
-            &form,
-            &SettingTarget::Node {
-                node,
-                node_name: subject.name,
-                plugin_id: subject.plugin,
-            },
-        );
+        sources.add_settings(&form, &target);
+    }
+}
+
+/// The series `series`'s own settings layer, of its plugin `plugin`, which a palette row sets.
+fn series_layer(plugin: &str, series: SeriesId) -> LayerTarget {
+    LayerTarget {
+        plugin: plugin.to_owned(),
+        scope: TargetScope::Series(series),
+        variant: Variant::All,
     }
 }
 
@@ -79,7 +110,7 @@ pub(super) fn workspace_rows<'a>(
             folder: folder.to_str()?.to_owned(),
             name,
             current: false,
-            charts: None,
+            charts: chart_count(folder),
             saved: None,
         })
     };
@@ -99,6 +130,14 @@ pub(super) fn workspace_rows<'a>(
         }
     }
     rows
+}
+
+/// How many charts the workspace saved in `folder` has, or `None` if its file doesn't read. The
+/// row then shows no count, and picking it reports why it doesn't open.
+fn chart_count(folder: &Path) -> Option<usize> {
+    Host::workspace_summary(folder)
+        .ok()
+        .map(|summary| summary.charts)
 }
 
 /// What a step of the palette's catalogs did.
@@ -133,17 +172,169 @@ fn symbol_rows(catalogs: &Picker, host: &Host, origins: &Origins) -> Vec<Catalog
         .collect()
 }
 
+/// What the setting row's `action` edits and the value it sets, as the settings screen edits
+/// it: an app setting, your defaults for a plugin, or a node's or a series' own layer. `None`
+/// for any other action.
+///
+/// # Errors
+///
+/// Why the row can't set it: the chart no longer has the node or series.
+fn setting_edit<'a>(
+    host: &Host,
+    action: &'a PaletteAction,
+) -> Result<Option<(EditTarget, &'a Setting)>, String> {
+    let graph = host.graph();
+    let gone = |field: &str| format!("couldn't set {field}: the chart no longer has it");
+    let layer = |target, field: &String| EditTarget::Layer {
+        target,
+        field: field.clone(),
+    };
+    let edit = match action {
+        PaletteAction::SetAppSetting { field, value } => (
+            EditTarget::App {
+                field: field.clone(),
+            },
+            value,
+        ),
+        PaletteAction::SetDefaultSetting {
+            plugin,
+            field,
+            value,
+        } => (
+            EditTarget::Plugin {
+                plugin: plugin.clone(),
+                field: field.clone(),
+            },
+            value,
+        ),
+        PaletteAction::SetNodeSetting { node, field, value } => {
+            let plugin = graph.description(*node).map(|node| node.kind.as_str());
+            let target = node_layer(plugin.ok_or_else(|| gone(field))?, *node);
+            (layer(target, field), value)
+        }
+        PaletteAction::SetSeriesSetting {
+            series,
+            field,
+            value,
+        } => {
+            let plugin = graph.series(*series).map(|series| series.kind.as_str());
+            let target = series_layer(plugin.ok_or_else(|| gone(field))?, *series);
+            (layer(target, field), value)
+        }
+        PaletteAction::RunAppCommand { .. }
+        | PaletteAction::RunPluginCommand { .. }
+        | PaletteAction::OpenCommandForm { .. }
+        | PaletteAction::OpenCatalogEntry { .. }
+        | PaletteAction::OpenSymbol { .. }
+        | PaletteAction::AddPlugin { .. }
+        | PaletteAction::OpenAddForm { .. }
+        | PaletteAction::OpenSettingInForm { .. }
+        | PaletteAction::OpenWorkspace { .. }
+        | PaletteAction::UseScope { .. }
+        | PaletteAction::SearchAllSources
+        | PaletteAction::SearchProviderOnce { .. }
+        | PaletteAction::RetryProvider { .. }
+        | PaletteAction::SubmitAsk { .. }
+        | PaletteAction::ReviewPlugin { .. }
+        | PaletteAction::NoOp => return Ok(None),
+    };
+    Ok(Some(edit))
+}
+
+/// The first word of `query` when the rest names a timeframe (`btc 4h`, `btc 4 hours`).
+fn symbol_before_timeframe(query: &str) -> Option<String> {
+    let words = split_words(query);
+    let (first, rest) = words.split_first()?;
+    timeframe_token(rest).map(|_| first.clone())
+}
+
+/// The plugin of the source the chart `chart` shows, if it has one.
+fn chart_source(host: &Host, chart: ChartId) -> Option<String> {
+    source_of(host.graph(), chart)
+        .and_then(|node| host.graph().description(node))
+        .map(|node| node.kind.clone())
+}
+
+impl RowInputs {
+    /// Takes `rows` as the symbols the catalogs listed, with the quotes of those an open chart
+    /// shows. The quotes read the graph alone, so they ask nothing of any catalog or source.
+    fn set_symbols(&mut self, host: &Host, rows: Vec<CatalogEntry>) {
+        self.quotes = quotes_for(host.graph(), &rows);
+        self.symbols = rows;
+    }
+
+    /// Forgets the symbols the catalogs listed and their quotes.
+    fn clear_symbols(&mut self) {
+        self.symbols.clear();
+        self.quotes.clear();
+    }
+}
+
 impl AChart {
-    /// The workspaces the palette lists: those a row can switch to, so neither the one open
-    /// now nor one another run has open, as `previous-workspace` skips them.
+    /// The workspaces the palette lists: the one open now, marked Current, and those a row
+    /// can switch to, so not one another run has open, as `previous-workspace` skips them.
+    /// Read once each time the box opens.
     pub(super) fn palette_workspaces(&self) -> Vec<Workspace> {
         let recent: Vec<PathBuf> = self.recent.existing().map(Path::to_path_buf).collect();
         let mut rows = workspace_rows(&self.workspaces(), recent.iter().map(PathBuf::as_path));
-        rows.retain(|row| {
-            let folder = Path::new(&row.folder);
-            !same_folder(folder, &self.folder) && in_use::is_free(&self.data, folder)
-        });
+        for row in &mut rows {
+            row.current = same_folder(Path::new(&row.folder), &self.folder);
+        }
+        rows.retain(|row| row.current || in_use::is_free(&self.data, Path::new(&row.folder)));
         rows
+    }
+
+    /// The sources of the symbols' tabs, in the source picker's order with its pins, each
+    /// marked current if the palette's symbols open on it: the source the chart in `window`
+    /// shows, or the first, as the picker opens. Starts no catalog.
+    pub(super) fn palette_symbol_tabs(
+        &mut self,
+        host: &Host,
+        window: WindowKey,
+    ) -> Vec<SymbolSource> {
+        let Some(chart) = self.windows.window(window).and_then(ChartWindow::focus) else {
+            return Vec::new();
+        };
+        let current = chart_source(host, chart);
+        let catalogs = self
+            .palette
+            .inputs
+            .catalogs
+            .get_or_insert_with(|| Picker::catalogs_only(host, window, chart));
+        let opening = catalogs
+            .opening_sources(current.as_deref())
+            .into_iter()
+            .next();
+        catalogs
+            .source_tabs()
+            .map(|(plugin, pinned)| SymbolSource {
+                plugin_id: plugin.to_owned(),
+                name: host
+                    .manifest(plugin)
+                    .map_or_else(|| plugin.to_owned(), |m| m.display_name().to_owned()),
+                pinned,
+                current: opening.as_deref() == Some(plugin),
+            })
+            .collect()
+    }
+
+    /// Pins or unpins the source `plugin` for the palette in `window`, saved where the source
+    /// picker keeps its pins, and shows the tabs in their new order.
+    pub(super) fn toggle_palette_pin(&mut self, host: &mut Host, window: WindowKey, plugin: &str) {
+        if let Err(error) = preferences::of_mut(host)
+            .and_then(|preferences| picker::toggle_pin_in(preferences, plugin))
+        {
+            report(&format!("couldn't save the pinned sources: {error}"));
+            return;
+        }
+        if let Some(catalogs) = &mut self.palette.inputs.catalogs {
+            catalogs.reload_pins(preferences::of(host));
+        }
+        self.palette.inputs.symbol_tabs = self.palette_symbol_tabs(host, window);
+        let inputs = &self.palette.inputs;
+        let palette = self.palette.layer.palette_mut();
+        inputs.query(inputs.now, |rows| palette.refresh(rows));
+        self.palette.redraw = true;
     }
 
     /// Sends the palette's `query` in `scope`, from `window`, to the catalogs that may read it
@@ -162,18 +353,31 @@ impl AChart {
             return;
         };
         let origins = self.origins();
-        let current = source_of(host.graph(), chart)
-            .and_then(|node| host.graph().description(node))
-            .map(|node| node.kind.clone());
+        let current = chart_source(host, chart);
+        // The tab the palette shows, which a scope's chord or a refresh may have reset.
+        let search = self.palette.layer.palette().symbol_search().clone();
         let catalogs = self
             .palette
             .inputs
             .catalogs
             .get_or_insert_with(|| Picker::catalogs_only(host, window, chart));
-        let candidates = match scope {
-            Some(Scope::Symbols) => catalogs.opening_sources(current.as_deref()),
-            _ => picker::sources(host),
+        let candidates = match (scope, search) {
+            (Some(Scope::Symbols), SymbolSearch::CurrentAndPinned) => {
+                catalogs.opening_sources(current.as_deref())
+            }
+            (Some(Scope::Symbols), SymbolSearch::Source(plugin)) => picker::sources(host)
+                .into_iter()
+                .filter(|source| *source == plugin)
+                .collect(),
+            (Some(Scope::Symbols), SymbolSearch::AllSources) | (_, _) => picker::sources(host),
         };
+        // A symbol with a timeframe, `btc 4h` or `gold daily`, asks for the symbol: the palette
+        // reads the timeframe itself.
+        let symbol = match scope {
+            Some(Scope::Symbols) => symbol_before_timeframe(query),
+            _ => None,
+        };
+        let query = symbol.as_deref().unwrap_or(query);
         let manifests: Vec<_> = candidates
             .iter()
             .filter_map(|plugin| Some((plugin.as_str(), host.manifest(plugin)?)))
@@ -197,7 +401,8 @@ impl AChart {
             .layer
             .palette_mut()
             .set_pending_catalogs(pending);
-        self.palette.inputs.symbols = symbol_rows(catalogs, host, &origins);
+        let rows = symbol_rows(catalogs, host, &origins);
+        self.palette.inputs.set_symbols(host, rows);
     }
 
     /// Drops every request the palette's catalogs were to send and the symbols they listed,
@@ -206,7 +411,7 @@ impl AChart {
         if let Some(catalogs) = &mut self.palette.inputs.catalogs {
             catalogs.stop_asking();
         }
-        self.palette.inputs.symbols.clear();
+        self.palette.inputs.clear_symbols();
         self.palette
             .layer
             .palette_mut()
@@ -241,7 +446,8 @@ impl AChart {
             return Stepped::default();
         }
         let after = catalogs.loading();
-        self.palette.inputs.symbols = symbol_rows(catalogs, host, &origins);
+        let rows = symbol_rows(catalogs, host, &origins);
+        self.palette.inputs.set_symbols(host, rows);
         let answered = before
             .into_iter()
             .filter(|plugin| !after.contains(plugin))
@@ -257,7 +463,7 @@ impl AChart {
         if self.palette.inputs.catalogs.take().is_some() {
             host.close_catalogs();
         }
-        self.palette.inputs.symbols.clear();
+        self.palette.inputs.clear_symbols();
     }
 
     /// Carries out `action` if it's a symbol's, a setting's or a workspace's row, picked in
@@ -274,6 +480,12 @@ impl AChart {
                 entry_id,
                 timeframe,
             } => Some(self.open_palette_entry(host, plugin, entry_id, *timeframe)),
+            // The workspace open now is where the user already is.
+            PaletteAction::OpenWorkspace { folder }
+                if same_folder(Path::new(folder), &self.folder) =>
+            {
+                Some(false)
+            }
             PaletteAction::OpenWorkspace { folder } => {
                 if let Err(error) = self.open_folder(host, Path::new(folder)) {
                     report(&format!("couldn't switch to {folder}: {error}"));
@@ -282,6 +494,8 @@ impl AChart {
             }
             PaletteAction::SetAppSetting { .. }
             | PaletteAction::SetNodeSetting { .. }
+            | PaletteAction::SetSeriesSetting { .. }
+            | PaletteAction::SetDefaultSetting { .. }
             | PaletteAction::OpenSettingInForm { .. } => {
                 Some(self.run_setting_action(host, window, action))
             }
@@ -291,8 +505,6 @@ impl AChart {
             | PaletteAction::OpenSymbol { .. }
             | PaletteAction::AddPlugin { .. }
             | PaletteAction::OpenAddForm { .. }
-            | PaletteAction::SetSeriesSetting { .. }
-            | PaletteAction::SetDefaultSetting { .. }
             | PaletteAction::UseScope { .. }
             | PaletteAction::SearchAllSources
             | PaletteAction::SearchProviderOnce { .. }
@@ -311,48 +523,16 @@ impl AChart {
         window: WindowKey,
         action: &PaletteAction,
     ) -> bool {
-        let (target, value) = match action {
-            PaletteAction::SetAppSetting { field, value } => (
-                EditTarget::App {
-                    field: field.clone(),
-                },
-                value,
-            ),
-            PaletteAction::SetNodeSetting { node, field, value } => {
-                let Some(plugin) = host
-                    .graph()
-                    .description(*node)
-                    .map(|node| node.kind.clone())
-                else {
-                    report(&format!("couldn't set {field}: the chart no longer has it"));
-                    return false;
-                };
-                let target = EditTarget::Layer {
-                    target: node_layer(&plugin, *node),
-                    field: field.clone(),
-                };
-                (target, value)
+        if let PaletteAction::OpenSettingInForm { target, .. } = action {
+            return self.open_setting(host, window, target);
+        }
+        let (target, value) = match setting_edit(host, action) {
+            Ok(Some(edit)) => edit,
+            Ok(None) => return false,
+            Err(problem) => {
+                report(&problem);
+                return false;
             }
-            PaletteAction::OpenSettingInForm { target, .. } => {
-                return self.open_setting(host, window, target);
-            }
-            PaletteAction::RunAppCommand { .. }
-            | PaletteAction::RunPluginCommand { .. }
-            | PaletteAction::OpenCommandForm { .. }
-            | PaletteAction::OpenCatalogEntry { .. }
-            | PaletteAction::OpenSymbol { .. }
-            | PaletteAction::AddPlugin { .. }
-            | PaletteAction::OpenAddForm { .. }
-            | PaletteAction::OpenWorkspace { .. }
-            | PaletteAction::SetSeriesSetting { .. }
-            | PaletteAction::SetDefaultSetting { .. }
-            | PaletteAction::UseScope { .. }
-            | PaletteAction::SearchAllSources
-            | PaletteAction::SearchProviderOnce { .. }
-            | PaletteAction::RetryProvider { .. }
-            | PaletteAction::SubmitAsk { .. }
-            | PaletteAction::ReviewPlugin { .. }
-            | PaletteAction::NoOp => return false,
         };
         let edit = SettingsAction::Edit {
             target,
@@ -377,8 +557,20 @@ impl AChart {
                 };
                 self.open_settings_node(host, open)
             }
-            // The app adds no series or defaults settings to the palette, so no row opens one.
-            SettingTarget::Series { .. } | SettingTarget::Defaults { .. } => false,
+            SettingTarget::Series {
+                series, plugin_id, ..
+            } => {
+                let open = SubjectOpen {
+                    window,
+                    subject: Subject::Series(*series),
+                    target: series_layer(plugin_id, *series),
+                    view: View::Full,
+                };
+                self.open_settings_node(host, open)
+            }
+            SettingTarget::Defaults { plugin_id, .. } => {
+                self.open_settings_plugin(host, window, plugin_id)
+            }
         }
     }
 

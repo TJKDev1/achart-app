@@ -178,6 +178,10 @@ pub(crate) const PALETTE_SETTINGS: &str = "palette.settings";
 /// The app's command that opens the command palette on the workspaces.
 pub(crate) const PALETTE_WORKSPACES: &str = "palette.workspaces";
 
+/// The app's command that pins or unpins the source whose tab the palette's symbols show. The
+/// palette takes its chord in its own window; anywhere else it does nothing.
+pub(crate) const PALETTE_PIN: &str = achart_desktop::PIN_COMMAND;
+
 /// The app's command that switches between the light and the dark mode, on while dark.
 pub(crate) const DARK_MODE: &str = "dark-mode";
 
@@ -199,6 +203,8 @@ pub(crate) fn commands() -> Commands {
     // unbound: Primary+O stays the picker's, which steps an entry's timeframes and reviews a
     // source's grants; Primary+, opens the settings screen; and the mock's Primary+Alt+O for the
     // workspaces holds Alt, which no app chord holds, since it's AltGr on many keyboards.
+    // The mock pins a source tab with Primary+P, which the picker's `pin` holds, so the
+    // palette's pin takes Primary+D, a browser's bookmark key.
     let bound = [
         (PLUGINS, "Plugins", Some("primary+shift+x")),
         (OPEN, "Open", Some("primary+o")),
@@ -216,6 +222,7 @@ pub(crate) fn commands() -> Commands {
         (PALETTE_SYMBOLS, "Find symbol", None),
         (PALETTE_SETTINGS, "Find setting", None),
         (PALETTE_WORKSPACES, "Find workspace", None),
+        (PALETTE_PIN, "Pin palette tab", Some("primary+d")),
         (DARK_MODE, "Dark mode", None),
     ];
     Commands {

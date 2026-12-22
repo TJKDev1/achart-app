@@ -174,6 +174,12 @@ impl SettingsUi {
         Self::new(window, chart, Page::App)
     }
 
+    /// Opens Full Settings in `window` on your defaults for `plugin`, its All charts page.
+    #[must_use]
+    pub(crate) fn open_plugin(window: WindowKey, chart: Option<ChartId>, plugin: &str) -> Self {
+        Self::new(window, chart, Page::Plugin(plugin.to_owned()))
+    }
+
     /// Opens Settings for `open.subject` at `open.target` in `open.view` (`View::Primary` opens in
     /// Quick mode; `View::Full` opens in Full mode).
     #[must_use]
