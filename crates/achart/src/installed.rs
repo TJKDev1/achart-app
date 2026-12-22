@@ -8,6 +8,7 @@
 use std::path::Path;
 
 use achart_desktop::{Host, PluginFolder};
+use achart_host::manifest::{Manifest, Role};
 
 use crate::bundled::{Bundled, Loaded};
 
@@ -96,13 +97,25 @@ fn load_one(
             ),
         );
     }
-    match host.load_plugin(plugin.file.wasm(), &approval.approved) {
+    let wasm = plugin.file.wasm();
+    let result = if is_tool(plugin.file.manifest()) {
+        host.load_tool_plugin(wasm)
+    } else {
+        host.load_plugin(wasm, &approval.approved)
+    };
+    match result {
         Ok(id) => loaded.ids.push(id),
         Err(error) => loaded.problem(
             format!("Couldn't load {}", entry.id),
             format!("skipped the installed {}: {error}", entry.id),
         ),
     }
+}
+
+/// Whether `manifest` is a drawing tool's, which the host loads as a kind of drawing rather
+/// than of node and gives no permissions (engine ADR 0048).
+pub(crate) fn is_tool(manifest: &Manifest) -> bool {
+    manifest.roles.contains(&Role::Tool)
 }
 
 /// What the user approved for `plugin`, in the form [`Host::load_plugin`] takes. Nothing if

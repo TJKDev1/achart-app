@@ -18,8 +18,8 @@ use achart_draw::input::{
 use achart_draw::theme::{LengthToken, Mode, Theme};
 
 use super::{
-    AChart, AUTOSAVE_EVERY, DARK_MODE, Failures, OPEN, PIN, PLUGINS, REDO, Saver, TOOL_USE_COMMAND,
-    UNDO, installed_commands,
+    AChart, AUTOSAVE_EVERY, DARK_MODE, Failures, OPEN, PIN, PLUGINS, POINTER, REDO, Saver,
+    TOOL_USE_COMMAND, UNDO, installed_commands,
 };
 use crate::picker::{PICKER_STATE, PINNED};
 use crate::test_support::{
@@ -50,7 +50,7 @@ fn sample(host: &Host) -> NodeId {
 }
 
 /// Opens another window of a chart with no series.
-fn open_other(app: &mut AChart, host: &mut Host) -> WindowKey {
+pub(super) fn open_other(app: &mut AChart, host: &mut Host) -> WindowKey {
     let new = NewChart {
         view: ChartView::new(),
         chart: workspace::new_chart(),
@@ -414,7 +414,7 @@ fn primary_shift_x_runs_the_plugins_command() {
     );
 }
 
-fn has_text(commands: &[Command], needle: &str) -> bool {
+pub(super) fn has_text(commands: &[Command], needle: &str) -> bool {
     commands.iter().any(|command| {
         if let Command::Text { content, .. } = command {
             content.contains(needle)
@@ -1741,7 +1741,7 @@ fn the_pins_never_reach_the_settings_pages() {
 }
 
 /// The app with `shell.default` loaded, started and wired with reserved chords.
-fn app_with_shell(folder: &Path) -> (AChart, Host) {
+pub(super) fn app_with_shell(folder: &Path) -> (AChart, Host) {
     let (mut app, mut host) = app(folder);
     host.load_plugin(&crate::test_support::shell_wasm(), &[])
         .unwrap();
@@ -2528,16 +2528,20 @@ fn a_tool_command_makes_its_tool_plugin_the_active_tool() {
     host.load_tool_plugin(&crate::test_support::tool_feed_wasm())
         .unwrap();
     let id = format!("{TOOL_USE_COMMAND}{FEED_ID}");
-    let listed: Vec<String> = installed_commands(&host)
+    let commands = installed_commands(&host);
+    let listed: Vec<&str> = commands
         .commands
-        .into_iter()
-        .map(|command| command.id)
-        .filter(|command| command.starts_with(TOOL_USE_COMMAND))
+        .iter()
+        .map(|command| command.id.as_str())
+        .filter(|command| command.starts_with("tool."))
         .collect();
-    assert_eq!(
-        listed,
-        std::slice::from_ref(&id),
-        "one command per tool plugin"
+    assert_eq!(listed, [POINTER, &id], "one per tool plugin, and none");
+    assert!(
+        commands
+            .keybindings
+            .iter()
+            .all(|binding| binding.command != id),
+        "a tool the app doesn't bundle comes unbound"
     );
     app.rebuild_keymap(&mut host);
     let window = app.windows.keys()[0];
@@ -2549,6 +2553,8 @@ fn a_tool_command_makes_its_tool_plugin_the_active_tool() {
         "a tool that isn't loaded stays unpicked"
     );
     assert_eq!(host.active_tool(), Some(FEED_ID));
+    assert!(app.run_command(&mut host, window, POINTER), "draws again");
+    assert_eq!(host.active_tool(), None, "the pointer drops the tool");
 }
 
 #[test]

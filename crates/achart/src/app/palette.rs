@@ -31,7 +31,7 @@ use achart_palette::{
     CatalogEntry, ChartNodeSnapshot, ChartSnapshot, KeyEdit, KeyFeedback, Workspace,
 };
 
-use super::{AChart, commands};
+use super::{AChart, installed_commands};
 use crate::bundled::{self, Bundled, LINE};
 use crate::installed;
 use crate::picker::Picker;
@@ -213,7 +213,8 @@ fn nanos_since_epoch(time: SystemTime) -> Option<i64> {
 /// The palette's rows from the commands of the app and of the plugins loaded in `host`, each
 /// marked bundled or with when it was installed, as `origins` says.
 fn palette_sources(host: &Host, keymap: &Keymap, origins: &Origins) -> PaletteSources {
-    let mut sources = PaletteSources::commands(host, &commands(), keymap, Platform::current());
+    let mut sources =
+        PaletteSources::commands(host, &installed_commands(host), keymap, Platform::current());
     for command in &mut sources.plugin_commands {
         (command.bundled, command.installed_at) = origins.of(&command.plugin_id);
     }
@@ -370,8 +371,8 @@ impl AChart {
     }
 
     /// Keys owns conflict, save and Undo feedback. Publish the new bindings before the next key.
-    fn rebind(&mut self, host: &mut Host, window: WindowKey, edit: &KeyEdit) {
-        let app = commands();
+    pub(super) fn rebind(&mut self, host: &mut Host, window: WindowKey, edit: &KeyEdit) {
+        let app = installed_commands(host);
         let keys = PaletteKeys {
             app: &app,
             plugins: &host.bus().commands(),
@@ -413,7 +414,7 @@ impl AChart {
         }
         self.palette.taken_at = now;
         self.palette.inputs.chart = chart_snapshot(host, &self.windows, window);
-        self.palette.plans = PlanSources::gather(host, &commands(), chart);
+        self.palette.plans = PlanSources::gather(host, &installed_commands(host), chart);
     }
 
     /// Closes the palette if it's open, taking back its preview. A trust screen opening
@@ -700,7 +701,7 @@ impl AChart {
         window: WindowKey,
         effect: &PaletteEffect,
     ) -> Option<bool> {
-        let app = commands();
+        let app = installed_commands(host);
         let mut run = run_plan_command;
         let mut plan = PalettePlan {
             add: ADD_SERIES,

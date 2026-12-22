@@ -17,8 +17,8 @@ The host is small on purpose. It finds the data folder, loads the bundled plugin
 workspace, opens a window and saves. Everything a user sees inside the window is meant to come
 from plugins written against the engine's public plugin API, the same API anyone can use
 (VISION §3). Today that is two sources, `src.sample` and `src.kraken`, two series,
-`chart.candles` and `chart.line`, and `shell.default`, which lays out every window with the
-Workstation layout. The engine's `ChartView` lays each chart out and draws the series the graph
+`chart.candles` and `chart.line`, a drawing tool, `tool.trendline`, and `shell.default`, which
+lays out every window with the Workstation layout. The engine's `ChartView` lays each chart out and draws the series the graph
 places on it.
 
 Code goes in the engine when a second app on the engine would otherwise write it again; code
@@ -174,11 +174,16 @@ app lists the missing plugins and stops. The log points to `scripts/build-plugin
 | `chart.candles` | none | yes |
 | `chart.line` | none | no |
 | `shell.default` | none | yes |
+| `tool.trendline` | none | no |
 
 A series plugin loads with `Host::load_series_plugin`, as a kind of series rather than of node.
 It gets no permissions whatever its row says, since the host refuses every call a series makes
 (engine ADR 0065). The host keeps the settings schemas of node plugins only, so the load keeps
 each series plugin's, which a new series of it starts from.
+
+A tool plugin loads with `Host::load_tool_plugin`, as a kind of drawing, and gets no permissions
+either (engine ADR 0048). The host doesn't keep its manifest, so the load does, for the plugin
+manager's Built in row.
 
 Plugins the user installs go through the permission prompt instead, and live elsewhere (§6).
 
@@ -208,7 +213,11 @@ can be clicked. If the user approves, the plugin is installed and, unless a plug
 already runs, starts loading. Dropping a `.wasm` file on a window would install it as the argument
 does, but the engine doesn't pass dropped files on yet.
 
-Its module compiles on a worker thread with `Host::begin_load` (engine #519), so the windows keep
+An installed drawing tool loads with `Host::load_tool_plugin`, at the start and on install, which
+compiles it on the event loop, so its install says Installed or Install failed with no Installing
+before it.
+
+Any other module compiles on a worker thread with `Host::begin_load` (engine #519), so the windows keep
 drawing, and the window the prompt was in shows the notice Installing until the engine passes the
 result to `AChart::plugin_loaded`. Then the notice says Installed, and the plugin's commands join
 the keymap and its catalog gets a tab in an open picker, starting if it's the current tab, or it
@@ -422,6 +431,7 @@ one is over its budget:
 | `chart.line` | 68,000 | Single-value line series |
 | `src.kraken` | 152,000 | Catalog, JSON reader and SDK network calls |
 | `shell.default` | 198,000 | `achart-ui` widget library for the Workstation layout |
+| `tool.trendline` | 38,000 | The engine's trend line; no node or settings |
 
 Every plugin carries the engine's core, ABI and SDK, so the budget catches size creeping in while
 it's still easy to take out. A change that grows a plugin for a good reason raises its budget in
@@ -484,9 +494,12 @@ theme's lengths and the host's text measurer. Menus open below the bar anywhere 
 (`Ui::set_popover_bounds`), and the bar's `achart-ui` area reaches `width.focus` past its
 controls so a focus ring isn't cut off.
 
-The left rail lists Installed's tool plugins, the active tool shown as on, and hides while there
-are none; a tool runs the app's `tool.use.<plugin>` command, which makes it the active tool,
-and is greyed while the app doesn't offer one. While no
+The left rail is one icon wide: a pointer button, then Installed's tool plugins by their
+manifests' icons, or by name where `Icon::from_name` has none. The active tool shows as on, or
+the pointer while no tool is active, and a tooltip beside the rail names the button under the
+pointer with its shortcut. A tool runs the app's `tool.use.<plugin>` command and is greyed while
+the app doesn't offer one; the pointer is the Set active tool call with no tool. The rail hides
+while there are no tools. While no
 tool plugin is installed, the shell hides its "Toggle tools" command with the Command
 availability call. The right dock hides while no panel is open. The status bar along the
 window's foot, under a window with a chart, names the active chart's source, how its connection
@@ -502,16 +515,26 @@ are sized from `size.control`, the height `achart-ui` draws its controls at, and
 no restore flow yet.
 
 **Chart types, tools and the mode.** The app lists the host's chart-type commands
-(`Host::chart_type_commands`, `chart.type.<kind>`) and one `tool.use.<plugin>` command per
-loaded tool plugin, titled with its name, with its own in the keymap and the shell's Installed. A
+(`Host::chart_type_commands`, `chart.type.<kind>`), one `tool.use.<plugin>` command per loaded
+tool plugin, titled with its name, and with them `tool.pointer`, with its own in the keymap, the
+palette and the shell's Installed (`installed_commands`). A
 chart-type command run from a key, a menu or the palette acts on the focused chart. Each step the
 app tells the host which chart the user works in (`Host::show_chart_type`) when that chart
 changes or its type is no longer the one marked, as after the shell set the type of its active
 chart, so the marks follow the focused chart. A tool command makes its plugin the active tool
-(`Host::set_active_tool`). The app's `dark-mode` command switches the mode setting to light or
+(`Host::set_active_tool`), and the pointer makes none active. Primary+Shift+L picks the trend
+line and Primary+Shift+V the pointer, unless the user changes them. The app's `dark-mode` command switches the mode setting to light or
 dark, opposite to the theme's mode, or back to `system` when that is the system's mode, as a live
 edit with a "Light mode" or "Dark mode" toast and Undo; the app reports it on while the theme is
 dark.
+
+**Drawings.** The engine draws with the active tool, for one drawing, on whichever window, chart
+and pane the press lands on, and selects, moves, reshapes and removes drawings (engine ADR 0038).
+Each is one step of the workspace's undo history, and drawings are saved in the graph with the
+charts. Delete or Backspace removes the selected drawing of the focused chart, and the app shows
+"Drawing removed" with Undo (`app/tools.rs`). The palette, Settings and other screens over the
+chart take their keys first, so typing there removes nothing. A drawing whose tool isn't loaded
+isn't drawn, and the workspace keeps it for when the tool is back.
 
 **Sources' connections.** `src.sample` reports Connected from its first update. `src.kraken`
 reports Connecting until its first connection succeeds or ends, Connected while a

@@ -6,7 +6,7 @@ use achart_host::manifest::Permission;
 use super::{approved, folder_in, load};
 use crate::bundled;
 use crate::test_support::{
-    FEED_ID, empty_folder, empty_host, feed_v2_wasm, feed_wasm, sample_wasm,
+    FEED_ID, empty_folder, empty_host, feed_v2_wasm, feed_wasm, sample_wasm, tool_feed_wasm,
 };
 
 /// Installs `wasm` in `installs` as if the user approved what the prompt starts with.
@@ -32,6 +32,17 @@ fn installed_plugins_load_on_start_with_their_stored_grants() {
         Permission::Net(vec!["api.example.com".into()]),
         "with what the user approved"
     );
+}
+
+#[test]
+fn an_installed_tool_loads_on_start_as_a_tool() {
+    let folder = empty_folder("installed-tool");
+    let installs = folder_in(&folder);
+    install(&installs, tool_feed_wasm());
+    let mut host = empty_host(&folder.join("workspace"));
+    let loaded = load(&mut host, &installs, &bundled::table());
+    assert_eq!(loaded.ids, [FEED_ID], "{:?}", loaded.problems);
+    host.set_active_tool(Some(FEED_ID)).unwrap();
 }
 
 #[test]

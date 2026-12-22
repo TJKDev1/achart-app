@@ -2,6 +2,7 @@
 
 mod palette;
 mod settings;
+mod tools;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -38,6 +39,7 @@ use crate::shell;
 use crate::toast::{Pointed, Toasts, Walk, toast_height};
 use crate::trust::{Removal, RemovalOutcome, Trust};
 use crate::workspace;
+use tools::{POINTER, TOOL_USE_COMMAND};
 
 pub(crate) use palette::AppPalette;
 
@@ -243,20 +245,13 @@ pub(crate) fn commands() -> Commands {
     }
 }
 
-/// The prefix of the app's command that makes a tool plugin the active tool, which the
-/// plugin's id follows, as in `tool.use.tool.trend-line`.
-pub(crate) const TOOL_USE_COMMAND: &str = "tool.use.";
-
 /// The app's [`commands`], a toggle for each chart type `host` has loaded
-/// (`Host::chart_type_commands`), and one command for each tool plugin it has loaded that makes
-/// it the active tool, titled with its name, which the keymap and the shell's Installed list.
+/// (`Host::chart_type_commands`), and the drawing tools' ([`tools::add_commands`]), which the
+/// keymap, the palette and the shell's Installed list.
 pub(crate) fn installed_commands(host: &Host) -> Commands {
     let mut app = commands();
     app.commands.extend(host.chart_type_commands());
-    let tools = host.installed(&app, &Keymap::default(), &[]).tools;
-    app.commands.extend(tools.into_iter().map(|tool| {
-        achart_host::Command::new(format!("{TOOL_USE_COMMAND}{}", tool.plugin), tool.name)
-    }));
+    tools::add_commands(&mut app, host);
     app
 }
 
@@ -634,12 +629,9 @@ impl AChart {
             PREVIOUS_WORKSPACE => self.switch_to_previous(host),
             DARK_MODE => self.toggle_mode(host, window),
             _ if command.starts_with(CHART_TYPE_COMMAND) => self.run_chart_type(host, command),
+            POINTER => tools::use_tool(host, None),
             _ if let Some(tool) = command.strip_prefix(TOOL_USE_COMMAND) => {
-                if let Err(error) = host.set_active_tool(Some(tool)) {
-                    report(&format!("couldn't pick the tool: {error}"));
-                    return false;
-                }
-                true
+                tools::use_tool(host, Some(tool))
             }
             _ => match palette_command(command) {
                 Some(palette) => self.open_palette(host, window, palette.scope, None),
@@ -935,6 +927,9 @@ impl AChart {
             }
             self.restarted(host, window, &plugin, &regranted);
         }
+        if let Some(loaded) = self.trust.take_tool_loaded() {
+            self.install_shown(host, window, loaded);
+        }
         if let Some(removal) = self.trust.take_removed() {
             self.plugin_removed(host, window, removal);
         }
@@ -999,6 +994,20 @@ impl AChart {
             self.notices.show_passing(window, label);
         }
         true
+    }
+
+    /// Shows in `window` how the install of a drawing tool ended, which loads at once, and lists
+    /// a tool that `loaded` in the keymap and the shell's rail.
+    fn install_shown(&mut self, host: &mut Host, window: WindowKey, loaded: bool) {
+        if loaded {
+            self.rebuild_keymap(host);
+        }
+        let label = if loaded {
+            "Installed"
+        } else {
+            "Install failed"
+        };
+        self.notices.show_passing(window, label);
     }
 
     /// Shows in `window` that new grants restarted `plugin`'s nodes, as `regranted` says, with
@@ -1252,7 +1261,9 @@ impl MultiWindowApp for AChart {
         // Reserved chords, the shell and charts see the event first; a bound keymap command runs
         // only when none of them used the key.
         self.latest_input = Some((window, size));
+        let drawings = tools::drawing_count(host);
         let routed = self.windows.input(host, window, input, size)?;
+        self.offer_drawing_back(host, window, input, drawings);
         let shell_redraw = self.handle_shell_effects(host);
         let key_redraw = match input {
             Input::Key(key) if !routed.used => self.run_key_command(host, window, key),

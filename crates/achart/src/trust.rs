@@ -9,20 +9,20 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use achart_desktop::{
-    Approval, BundledRow, BundledState, ConfirmLevel, Cursor, Decision, Host, InstallError,
-    InstalledPlugin, LogicalSize, ManagerRequest, PermissionPrompt, PluginFile, PluginFolder,
-    PluginLoaded, PluginManager, Regranted, TextArea, UnloadError, WindowKey,
+    Approval, BundledRow, BundledState, ConfirmLevel, Cursor, Decision, DesktopError, Host,
+    InstallError, InstalledPlugin, LogicalSize, ManagerRequest, PermissionPrompt, PluginFile,
+    PluginFolder, PluginLoaded, PluginManager, Regranted, TextArea, UnloadError, WindowKey,
 };
 use achart_draw::Command;
 use achart_draw::input::{Input, TextEvent};
 use achart_draw::text::Measure;
 use achart_draw::theme::Theme;
-use achart_host::manifest::Permission;
+use achart_host::manifest::{Manifest, Permission};
 
-use crate::bundled::{Bundled, CANDLES, LINE, SHELL_DEFAULT, granted};
-use crate::installed::is_bundled;
+use crate::bundled::{Bundled, CANDLES, LINE, SHELL_DEFAULT, TRENDLINE, granted};
+use crate::installed::{is_bundled, is_tool};
 use crate::report;
-use crate::settings_ui::catalog::display_name;
+use crate::settings_ui::catalog::{display_name, humanize_id};
 use crate::trust_mark;
 use crate::trust_mark::setup::{SetupOutcome, TrustMarkSetup};
 
@@ -32,6 +32,8 @@ pub(crate) struct Trust {
     installs: PluginFolder,
     /// The bundled plugins, whose ids an install can't take.
     bundled: Vec<Bundled>,
+    /// The manifests of the bundled tools that loaded, which the host doesn't keep.
+    bundled_tools: Vec<Manifest>,
     pub(crate) shown: Option<Shown>,
     /// The plugin whose load the last approved install or review began, until
     /// [`take_began`](Self::take_began) asks.
@@ -48,6 +50,9 @@ pub(crate) struct Trust {
     regranted: Option<(String, Regranted)>,
     /// The plugin the user removed, until [`take_removed`](Self::take_removed) asks.
     removed: Option<Removal>,
+    /// Whether the drawing tool the user last installed loaded, until
+    /// [`take_tool_loaded`](Self::take_tool_loaded) asks.
+    tool_loaded: Option<bool>,
     manager_message: Option<&'static str>,
 }
 
@@ -119,14 +124,23 @@ impl Trust {
         Self {
             installs,
             bundled: table,
+            bundled_tools: Vec::new(),
             shown: None,
             began: None,
             installing: BTreeMap::new(),
             cancelled: None,
             regranted: None,
             removed: None,
+            tool_loaded: None,
             manager_message: None,
         }
+    }
+
+    /// Lists the bundled tools with the manifests `tools` in the plugin manager.
+    #[must_use]
+    pub(crate) fn with_bundled_tools(mut self, tools: Vec<Manifest>) -> Self {
+        self.bundled_tools = tools;
+        self
     }
 
     /// Opens first-start trust mark setup, saving to `mark_path` on confirmation and then opening
@@ -180,7 +194,7 @@ impl Trust {
     pub(crate) fn open_manager(&mut self, host: &Host) -> Result<(), InstallError> {
         let listed = self.installs.list()?;
         let manager = PluginManager::new(&listed)
-            .with_bundled(bundled_rows(host, &self.bundled))
+            .with_bundled(bundled_rows(host, &self.bundled, &self.bundled_tools))
             .with_trust_mark(host.trust_mark().cloned());
         self.shown = Some(Shown::Manager(Box::new(manager)));
         Ok(())
@@ -438,7 +452,37 @@ impl Trust {
             ));
             return;
         }
+        if is_tool(manifest) {
+            self.load_tool(host, &manifest.id, file.wasm());
+            return;
+        }
         self.begin(host, &manifest.id, file.wasm(), &approval.approved);
+    }
+
+    /// Loads the installed drawing tool `id` in `wasm`. The host compiles a tool on the event
+    /// loop only, so the windows wait for it. A tool that already runs keeps its old module
+    /// until the next start. A load of an earlier file of the same id that still compiles stops.
+    fn load_tool(&mut self, host: &mut Host, id: &str, wasm: &[u8]) {
+        let _was_compiling = host.cancel_load(id);
+        self.cancelled = self.installing.remove(id).flatten();
+        match host.load_tool_plugin(wasm) {
+            Ok(id) => {
+                report(&format!("installed {id}"));
+                self.tool_loaded = Some(true);
+            }
+            Err(DesktopError::AlreadyLoaded(id)) => {
+                report(&format!("installed {id}; it runs from the next start"));
+            }
+            Err(error) => {
+                report(&format!("installed {id}, but it didn't load: {error}"));
+                self.tool_loaded = Some(false);
+            }
+        }
+    }
+
+    /// Whether the drawing tool installed since the last call loaded, or `None` if none was.
+    pub(crate) fn take_tool_loaded(&mut self) -> Option<bool> {
+        self.tool_loaded.take()
     }
 
     /// Starts loading the plugin `id` in `wasm` with `approved` on a worker, so the windows
@@ -612,19 +656,25 @@ fn apply_grants(host: &mut Host, id: &str, approval: &Approval) -> Regranted {
 
 /// The manager's Built in rows: each plugin of the bundled `table` that loaded, with its
 /// manifest's version and the permissions it runs with, which are those its manifest asks for
-/// that the table grants. A bundled module that didn't load isn't listed.
-fn bundled_rows(host: &Host, table: &[Bundled]) -> Vec<BundledRow> {
+/// that the table grants. `tools` are the manifests of the bundled tools that loaded. A bundled
+/// module that didn't load isn't listed.
+fn bundled_rows(host: &Host, table: &[Bundled], tools: &[Manifest]) -> Vec<BundledRow> {
     table
         .iter()
         .filter_map(|bundled| {
-            let manifest = host.manifest(bundled.id)?;
+            let tool = tools.iter().find(|tool| tool.id == bundled.id);
+            let manifest = host.manifest(bundled.id).or(tool)?;
             Some(BundledRow {
                 id: bundled.id.into(),
                 version: manifest.version.clone(),
-                name: display_name(host, bundled.id),
+                name: tool.map_or_else(
+                    || display_name(host, bundled.id),
+                    |tool| tool.name.clone().unwrap_or_else(|| humanize_id(&tool.id)),
+                ),
                 kind: match bundled.id {
                     CANDLES | LINE => "Series",
                     SHELL_DEFAULT => "Shell",
+                    TRENDLINE => "Tool",
                     _ => "Data",
                 }
                 .into(),

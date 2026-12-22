@@ -19,7 +19,7 @@ use achart_view::{Chart, LinkGroup};
 
 use super::{MODULE_FILE, Origins, run_plan_command, take_back_preview};
 use crate::app::tests::{app, press, primary_key};
-use crate::app::{AChart, AUTOSAVE_EVERY, PALETTE_ADD, PLUGINS, commands};
+use crate::app::{AChart, AUTOSAVE_EVERY, PALETTE_ADD, PLUGINS, installed_commands};
 use crate::test_support::{
     PROVIDER_ID, SEARCH_ID, empty_folder, line_wasm, named_key_press, provider_wasm, search_wasm,
     shell_wasm, undo,
@@ -613,7 +613,7 @@ fn each_step_ticks_the_providers_with_the_chart_and_its_plans() {
     let chart = app.windows.window(window).unwrap().focus();
     assert_eq!(
         app.palette.plans,
-        PlanSources::gather(&host, &commands(), chart),
+        PlanSources::gather(&host, &installed_commands(&host), chart),
         "the plans see the node the chart just got"
     );
     let snapshot = app.palette.inputs.chart.as_ref().unwrap();

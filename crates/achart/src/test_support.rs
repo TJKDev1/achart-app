@@ -113,6 +113,11 @@ pub(crate) fn line_wasm() -> Vec<u8> {
     achart_host_wasmtime::build_plugin!("achart-plugin-chart-line").unwrap()
 }
 
+/// The trend line's wasm build.
+pub(crate) fn trendline_wasm() -> Vec<u8> {
+    achart_host_wasmtime::build_plugin!("achart-plugin-tool-trendline").unwrap()
+}
+
 /// The default shell's wasm build.
 pub(crate) fn shell_wasm() -> Vec<u8> {
     achart_host_wasmtime::build_plugin!("achart-plugin-shell-default").unwrap()
@@ -313,19 +318,34 @@ pub(crate) fn commanded_feed_wasm() -> Vec<u8> {
 
 /// The feed as a drawing tool, which isn't a graph node, so the host won't begin loading it.
 pub(crate) fn tool_feed_wasm() -> Vec<u8> {
-    const TOOL: StaticManifest = StaticManifest {
-        id: FEED_ID,
-        name: None,
-        icon: None,
-        version: "1.0.0",
-        roles: &[Role::Tool],
-        permissions: &[],
-    };
+    const TOOL: StaticManifest = feed_with_role(&[Role::Tool]);
     const LEN: usize = TOOL.encoded_len();
     with_sections(
         &sample_wasm(),
         &[(manifest::SECTION, TOOL.encode::<LEN>().unwrap().to_vec())],
     )
+}
+
+/// The feed as a series, which isn't a graph node either, and which an install can't load.
+pub(crate) fn series_feed_wasm() -> Vec<u8> {
+    const SERIES: StaticManifest = feed_with_role(&[Role::Series]);
+    const LEN: usize = SERIES.encoded_len();
+    with_sections(
+        &sample_wasm(),
+        &[(manifest::SECTION, SERIES.encode::<LEN>().unwrap().to_vec())],
+    )
+}
+
+/// The feed's manifest with `roles` and no permissions.
+const fn feed_with_role(roles: &'static [Role]) -> StaticManifest {
+    StaticManifest {
+        id: FEED_ID,
+        name: None,
+        icon: None,
+        version: "1.0.0",
+        roles,
+        permissions: &[],
+    }
 }
 
 /// The feed's next version, which also asks to notify.

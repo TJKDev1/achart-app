@@ -6,11 +6,12 @@ use achart_host::manifest::Permission;
 use achart_host::{read_manifest, read_settings_schema};
 
 use super::{
-    Bundled, CANDLES, KRAKEN_HOSTS, KRAKEN_SOURCE, LINE, SAMPLE_SOURCE, SHELL_DEFAULT,
+    Bundled, CANDLES, KRAKEN_HOSTS, KRAKEN_SOURCE, LINE, SAMPLE_SOURCE, SHELL_DEFAULT, TRENDLINE,
     folder_beside, granted, load, modules, series_title, table, themes_beside,
 };
 use crate::test_support::{
     candles_wasm, empty_folder, empty_host, kraken_wasm, line_wasm, sample_wasm, shell_wasm,
+    trendline_wasm,
 };
 
 #[test]
@@ -244,6 +245,23 @@ fn the_series_load_as_series_with_their_settings_and_no_grants() {
         );
     }
     assert_eq!(loaded.series_schema(SAMPLE_SOURCE), None, "a source isn't");
+}
+
+#[test]
+fn the_trend_line_loads_as_a_tool_the_app_can_do_without() {
+    let folder = empty_folder("bundled-tool");
+    fs::write(folder.join("tool.trendline.wasm"), trendline_wasm()).unwrap();
+    let mut host = empty_host(&folder);
+    let table = table();
+    let loaded = load(&mut host, &folder, &table);
+    assert_eq!(loaded.ids, [TRENDLINE], "{:?}", loaded.problems);
+    let [manifest] = &loaded.tools[..] else {
+        panic!("one tool: {:?}", loaded.tools);
+    };
+    assert_eq!(manifest.display_name(), "Trend line");
+    assert!(manifest.permissions.is_empty());
+    host.set_active_tool(Some(TRENDLINE)).unwrap();
+    assert!(!loaded.missing(&table).contains(&TRENDLINE));
 }
 
 #[test]

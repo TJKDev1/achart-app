@@ -1104,12 +1104,24 @@ fn open_trust_runs_setup_when_trust_mark_is_missing_or_corrupt() {
     let installs = installed::folder_in(&folder);
     let mut host = empty_host(&folder);
 
-    let missing = open_trust(&mut host, &folder, installs.clone(), bundled::table(), None);
+    let missing = open_trust(
+        &mut host,
+        &folder,
+        installs.clone(),
+        (bundled::table(), Vec::new()),
+        None,
+    );
     assert!(missing.is_open(), "missing trust-mark.toml opens setup");
     assert!(host.trust_mark().is_none(), "host has no mark yet");
 
     fs::write(trust_mark::path_in(&folder), "not valid toml").unwrap();
-    let corrupt = open_trust(&mut host, &folder, installs, bundled::table(), None);
+    let corrupt = open_trust(
+        &mut host,
+        &folder,
+        installs,
+        (bundled::table(), Vec::new()),
+        None,
+    );
     assert!(corrupt.is_open(), "unreadable trust-mark.toml opens setup");
     assert!(host.trust_mark().is_none(), "corrupt mark isn't loaded");
 }
@@ -1123,7 +1135,13 @@ fn open_trust_loads_saved_mark_and_handles_install_argument() {
     trust_mark::save(&trust_mark::path_in(&folder), &mark).unwrap();
 
     let open = |host: &mut Host, install: Option<&Path>| {
-        open_trust(host, &folder, installs.clone(), bundled::table(), install)
+        open_trust(
+            host,
+            &folder,
+            installs.clone(),
+            (bundled::table(), Vec::new()),
+            install,
+        )
     };
     assert!(
         !open(&mut host, None).is_open(),
