@@ -35,7 +35,7 @@ pub(crate) const KRAKEN_HOSTS: [&str; 2] = ["api.kraken.com", "ws.kraken.com"];
 pub(crate) const CANDLES: &str = "chart.candles";
 /// The id of the line, a series of one column of a source.
 pub(crate) const LINE: &str = "chart.line";
-/// The id of the volume bars a new chart shows under its price.
+/// The id of the volume bars a new workspace's chart shows under its price.
 pub(crate) const VOLUME: &str = "chart.volume";
 /// The bundled theme the app starts with and maps `default` to when preferences omit or reset
 /// the theme (DESIGN-SYSTEM §2).

@@ -3,7 +3,8 @@
 //!
 //! Each bar runs from 0 to its volume, in the theme's volume tokens by whether the bar closed at
 //! or above its open. The series reads one input with `open`, `close` and `volume` columns keyed
-//! by time, and a missing volume draws nothing. The app puts one under the price of a new chart.
+//! by time, and a missing volume draws nothing. The app puts one under the price of a new
+//! workspace's chart.
 
 use achart_sdk::Settings;
 use achart_sdk::core::Dataset;
@@ -27,7 +28,7 @@ impl Volume {
         ],
     )]);
 
-    /// The histogram's settings for these `settings`.
+    /// Adds the histogram settings the user can't change to `settings`.
     fn histogram(settings: &Settings) -> Settings {
         settings
             .clone()

@@ -382,7 +382,8 @@ fn check_series(
     }
 }
 
-/// Checks that the bars of `chart.volume` are the `up` and `down` roles of the candles, muted.
+/// Checks that the bars of `chart.volume` are the `up` and `down` roles of the candles, muted,
+/// and differ from each other, which Print's one ink doesn't ensure.
 fn check_volume(
     target: &str,
     (up, down): (ColorToken, ColorToken),
@@ -403,6 +404,12 @@ fn check_volume(
                 format!("`{}` must be a muted `{}`", token.name(), role.name()),
             ));
         }
+    }
+    if theme.color(ColorToken::VolumeUp) == theme.color(ColorToken::VolumeDown) {
+        violations.push(Violation::new(
+            target,
+            "`color.volume-up` and `color.volume-down` must differ",
+        ));
     }
 }
 

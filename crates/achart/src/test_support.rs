@@ -129,12 +129,13 @@ pub(crate) fn bars() -> Bars {
     Bars::new(&schema, &Preferences::empty("unused")).unwrap()
 }
 
-/// The [`bars`] with volume in new windows, as when the volume plugin is loaded.
+/// The [`bars`] with volume on a new workspace's chart, as when the volume plugin is loaded.
 pub(crate) fn bars_with_volume() -> Bars {
     let schema = read_settings_schema(&volume_wasm()).unwrap().unwrap();
-    bars()
-        .with_volume(&schema, &Preferences::empty("unused"))
-        .unwrap()
+    let mut bars = bars();
+    bars.add_volume(&schema, &Preferences::empty("unused"))
+        .unwrap();
+    bars
 }
 
 /// A host whose plugins keep their stores in `workspace`, with the sample source and the

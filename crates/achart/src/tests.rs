@@ -1294,7 +1294,7 @@ fn check_failure_window(error: &str) {
 }
 
 #[test]
-fn new_windows_show_volume_when_its_plugin_is_loaded() {
+fn a_new_workspaces_chart_gets_volume_when_its_plugin_is_loaded() {
     let folder = empty_folder("load-bars");
     let plugins = folder.join("plugins");
     fs::create_dir_all(&plugins).unwrap();

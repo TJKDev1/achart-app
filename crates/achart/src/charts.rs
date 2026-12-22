@@ -7,8 +7,8 @@
 //! source the chart owns, or the sample source's if it owns none. Opening an entry gives the
 //! chart such a source, or loads the entry in the one it has, and points its candles at it.
 //!
-//! The chart of a window the app opens also gets a series of the bundled `chart.volume`, in a
-//! short pane under the price, which reads the same bars as the candles.
+//! A new workspace's chart also gets a series of the bundled `chart.volume`, in a short pane under
+//! the price, which reads the same bars as the candles.
 
 use std::collections::BTreeMap;
 
@@ -28,16 +28,37 @@ use achart_view::{AxisSide, Chart, PaneLayout, YAxis};
 use crate::bundled::{CANDLES, SAMPLE_SOURCE, SAMPLE_SYMBOL, VOLUME};
 use crate::{preferences, workspace};
 
-/// How every chart draws its source's bars: a series of [`CANDLES`] that starts with these
-/// settings, and in a new window one of [`VOLUME`] too.
+/// How the charts draw their source's bars: every chart with a series of [`CANDLES`], and a new
+/// workspace's chart with one of [`VOLUME`] too.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Bars {
-    /// The settings a new series starts with, encoded as the graph keeps them.
-    pub(crate) settings: Vec<u8>,
-    settings_version: u32,
-    /// The settings and their schema version a new series of [`VOLUME`] starts with, or `None`
-    /// if the plugin isn't loaded, when new charts show no volume.
-    volume: Option<(Vec<u8>, u32)>,
+    pub(crate) candles: StartingSettings,
+    /// `None` if the volume plugin isn't loaded, when a new workspace's chart shows no volume.
+    volume: Option<StartingSettings>,
+}
+
+/// The settings a new series starts with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StartingSettings {
+    /// The settings, encoded as the graph keeps them.
+    pub(crate) encoded: Vec<u8>,
+    /// The version of the schema they fit.
+    version: u32,
+}
+
+impl StartingSettings {
+    /// The defaults in `schema`, the schema of the plugin `kind`, with the plugin's section of
+    /// `preferences` applied.
+    fn new(kind: &str, schema: &SettingsSchema, preferences: &Preferences) -> Result<Self, String> {
+        let encoded = preferences
+            .plugin(kind, schema)
+            .encode()
+            .map_err(|error| error.to_string())?;
+        Ok(Self {
+            encoded,
+            version: schema.version,
+        })
+    }
 }
 
 impl Bars {
@@ -49,42 +70,25 @@ impl Bars {
     /// If the settings don't encode.
     pub(crate) fn new(schema: &SettingsSchema, preferences: &Preferences) -> Result<Self, String> {
         Ok(Self {
-            settings: starting_settings(CANDLES, schema, preferences)?,
-            settings_version: schema.version,
+            candles: StartingSettings::new(CANDLES, schema, preferences)?,
             volume: None,
         })
     }
 
-    /// These bars, with volume in new windows that starts with the settings in `schema`, the
-    /// volume plugin's, as its section of `preferences` sets them.
+    /// Adds volume to a new workspace's chart. Its settings are the defaults in the volume
+    /// plugin's `schema`, with the plugin's section of `preferences` applied.
     ///
     /// # Errors
     ///
-    /// If the settings don't encode.
-    pub(crate) fn with_volume(
-        self,
+    /// If the settings don't encode. The candles stay as they were.
+    pub(crate) fn add_volume(
+        &mut self,
         schema: &SettingsSchema,
         preferences: &Preferences,
-    ) -> Result<Self, String> {
-        let settings = starting_settings(VOLUME, schema, preferences)?;
-        Ok(Self {
-            volume: Some((settings, schema.version)),
-            ..self
-        })
+    ) -> Result<(), String> {
+        self.volume = Some(StartingSettings::new(VOLUME, schema, preferences)?);
+        Ok(())
     }
-}
-
-/// The settings a new series of `kind` starts with, encoded: those in `schema`, as the plugin's
-/// section of `preferences` sets them.
-fn starting_settings(
-    kind: &str,
-    schema: &SettingsSchema,
-    preferences: &Preferences,
-) -> Result<Vec<u8>, String> {
-    preferences
-        .plugin(kind, schema)
-        .encode()
-        .map_err(|error| error.to_string())
 }
 
 /// The source the graph's chart `chart` owns: its first node with no inputs.
@@ -222,13 +226,26 @@ pub(crate) fn show_bars(
         return read_from(graph, id, candles, input);
     }
     let (pane, axis) = main_pane(layout).ok_or("the chart has no pane")?;
+    let placement = Placement { chart, pane, axis };
+    add_series(graph, CANDLES, &bars.candles, input, placement)
+}
+
+/// Adds a series of `kind` that reads `input` and starts with the settings in `start`, at
+/// `placement` and owned by the chart there.
+fn add_series(
+    graph: &mut Graph,
+    kind: &str,
+    start: &StartingSettings,
+    input: OutputPort,
+    placement: Placement,
+) -> Result<(), String> {
     let series = Series {
-        kind: CANDLES.into(),
-        settings: bars.settings.clone(),
-        settings_version: Some(bars.settings_version),
+        kind: kind.into(),
+        settings: start.encoded.clone(),
+        settings_version: Some(start.version),
         inputs: vec![input],
-        owner: Some(Owner::Chart(chart)),
-        placements: vec![Placement { chart, pane, axis }],
+        owner: Some(Owner::Chart(placement.chart)),
+        placements: vec![placement],
     };
     graph
         .add_series(series)
@@ -306,18 +323,9 @@ pub(crate) fn open_window(
         .and_then(|(key, chart)| {
             let graph = host.graph_mut();
             show_bars(graph, bars, chart, &layout, sample)?;
-            if let Some(((settings, version), (pane, axis))) = volume {
-                let series = Series {
-                    kind: VOLUME.into(),
-                    settings: settings.clone(),
-                    settings_version: Some(*version),
-                    inputs: vec![bars_port(graph, sample)],
-                    owner: Some(Owner::Chart(chart)),
-                    placements: vec![Placement { chart, pane, axis }],
-                };
-                graph
-                    .add_series(series)
-                    .map_err(|error| error.to_string())?;
+            if let Some((start, (pane, axis))) = volume {
+                let placement = Placement { chart, pane, axis };
+                add_series(graph, VOLUME, start, bars_port(graph, sample), placement)?;
             }
             Ok(key)
         });

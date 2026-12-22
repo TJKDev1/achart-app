@@ -249,8 +249,8 @@ fn remove_untouched(data: &Path, folder: &Path) -> io::Result<()> {
 }
 
 /// Loads the plugins beside `exe` and in `installs` into `host` ([`load_plugins`]), starts its
-/// clock for the draw budget, and returns the candles' bars with the settings in the host's
-/// preferences.
+/// clock for the draw budget, and returns the bars with the settings in the host's preferences,
+/// with volume if its plugin loaded.
 ///
 /// # Errors
 ///
@@ -267,8 +267,11 @@ fn load_bars(
         .series_schema(CANDLES)
         .ok_or_else(|| format!("{CANDLES} has no settings schema"))?;
     let mut bars = Bars::new(candles, preferences::of(host))?;
-    if let Some(volume) = loaded.series_schema(VOLUME) {
-        bars = bars.with_volume(volume, preferences::of(host))?;
+    // The app starts without volume, so a problem with it is only reported.
+    if let Some(volume) = loaded.series_schema(VOLUME)
+        && let Err(error) = bars.add_volume(volume, preferences::of(host))
+    {
+        report(&format!("couldn't add volume to new workspaces: {error}"));
     }
     // The host reports a series whose Draw takes over 2 ms in 60 frames running.
     host.series_mut()

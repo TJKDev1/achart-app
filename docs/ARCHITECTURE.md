@@ -42,7 +42,7 @@ The app uses only the engine's public API, through these crates:
 | `achart-ui` | Used by `shell.default` and host screens (settings and trust-mark setup) for widgets built on theme tokens |
 | `achart-market-series` | Used by `chart.candles` only, for the engine's candles |
 | `achart-host-wasmtime` | Used by tests only, to build a plugin for wasm32 and run it |
-| `achart-series` | Used by tests only, to build the problem of a series whose outputs don't fit |
+| `achart-series` | Why a series' outputs don't fit, which the notices read (§11) |
 
 `Cargo.toml` pins every engine crate to one commit of the engine's `main`. Moving to a newer
 engine is a pull request that changes the pin. The README explains how to build against a local
@@ -426,10 +426,11 @@ the same commit and says why.
 
 `scripts/wasm-clippy.sh` runs clippy on the plugins and the test plugins for wasm32, because the
 SDK's exports exist only there. A plugin's tests run its native node and also build it for wasm32
-and run that through the engine's test harness, so the module the app loads is tested too. The
-series plugins' code is the engine's, which the engine's own `plugins/candles` and
-`plugins/line` test against the native series; the app's tests check their ids and settings,
-and that a chart draws candles through `chart.candles`.
+and run that through the engine's test harness, so the module the app loads is tested too. The code
+of `chart.candles` and `chart.line` is the engine's, which the engine's own `plugins/candles` and
+`plugins/line` test against the native series; the app's tests check their ids and settings, and
+that a chart draws candles through `chart.candles`. `chart.volume` wraps the engine's histogram
+with settings and a legend of its own, so its tests also check what it binds and draws.
 
 To add a first-party plugin:
 
@@ -454,21 +455,20 @@ the candles at the entry's source in the entry's undo step (§12). `chart.line` 
 the series that draw one value, such as another symbol compared on a chart, and nothing places
 one yet.
 
-**Volume.** The window the app opens for a new workspace also gets a series of `chart.volume`,
-which draws the `volume` column of the same bars, coloured by direction with `color.volume-up`
-and `color.volume-down`. It sits in a pane of its own under the price, a fifth of the chart high,
-on an axis without labels, with a legend row such as "Vol 360", in the undo step that adds the
-chart. The design has it in the foot of
-the price pane, which waits for y-axes with margins in the engine: without them the bars would
-cover the candles.
+**Volume.** A new workspace's chart also gets a series of `chart.volume`, which draws the `volume`
+column of the same bars, coloured by direction with `color.volume-up` and `color.volume-down`. It
+sits in a pane of its own under the price, a fifth of the chart high, on an axis without labels,
+with a legend row such as "Vol 360", in the undo step that adds the chart. The design has it in the
+foot of the price pane, which waits for y-axes with margins (engine #838): without them the bars
+would cover the candles.
 
-`charts::show_bars` keeps volume on the candles' source, and leaves it out of a chart that has
-none. So a workspace saved before volume existed opens as it was, and a removed series stays away
-until an undo. A chart that the shell splits off or opens in a new window has no volume, because
-the engine gives it a single pane and the app can't change the panes of an open chart. If the
-plugin isn't loaded, new windows have the price pane alone, and a saved chart with volume opens
-with that pane empty. A source without a `volume` column shows no bars, and `notice.rs` drops the
-problem the engine reports for it.
+`charts::show_bars` points a chart's volume at the candles' source, but never adds volume, so a
+workspace saved before volume existed opens as it was, and a removed series stays away until an
+undo. A chart that the shell splits off or opens in a new window has no volume, because the engine
+gives it a single pane and the app can't change the panes of an open chart (engine #839). If the
+plugin isn't loaded, a new workspace's chart has the price pane alone, and a saved chart with
+volume opens with that pane empty. A source without a `volume` column shows no bars, and
+`notice.rs` drops the problem the engine reports for it.
 
 **Drawing.** Each window draws through `Windows::draw_window`, which calls `Host::before_frame`
 to start, bind and feed every shown series, asks the running shell for the window's items (or

@@ -1,14 +1,19 @@
-use achart_chart::{ChartView, Problem};
+use achart_chart::{ChartView, Problem, SeriesProblem};
 use achart_core::{
-    Change, ChartId, ColumnSpec, ColumnType, Context, Graph, Input, Node, NodeDescription,
-    NodeError, NodeId, Owner, Placement, Schema, Settings, Timestamp,
+    Change, ChartId, Column, ColumnSpec, ColumnType, ColumnValues, Context, Dataset, Graph, Input,
+    Node, NodeDescription, NodeError, NodeId, Owner, Placement, Schema, SchemaMismatch, Settings,
+    Timestamp,
 };
-use achart_desktop::{EntryError, Host, LogicalSize, NewChart, Variant, WindowKey, Windows};
+use achart_desktop::{
+    EntryError, Host, LogicalSize, NewChart, Preferences, Variant, WindowKey, Windows,
+};
 use achart_draw::theme::ColorToken;
 use achart_draw::{Command, Paint, Rect};
 use achart_host::SettingsCodec as _;
 use achart_host::catalog::{Entry, EntryKind, TimeUnit, Timeframe};
 use achart_host::manifest::Permission;
+use achart_host::read_settings_schema;
+use achart_series::Unfit;
 
 use achart_view::{AxisSide, Chart, LinkGroup};
 
@@ -201,7 +206,7 @@ fn a_new_window_draws_the_samples_bars_as_candles_through_the_plugin() {
         }],
         "on the main pane"
     );
-    assert_eq!(series.settings, setup.bars.settings);
+    assert_eq!(series.settings, setup.bars.candles.encoded);
     assert!(!draws_candles(&setup.draw()), "no bars yet");
 
     setup.host.graph_mut().wake(setup.sample);
@@ -476,7 +481,7 @@ fn charts_without_series_get_candles_in_one_step() {
 }
 
 #[test]
-fn a_new_window_shows_the_samples_volume_in_the_bottom_fifth_on_a_hidden_axis() {
+fn a_new_workspaces_chart_shows_volume_in_the_bottom_fifth_on_a_hidden_axis() {
     let mut setup = setup_with_volume("charts-volume");
     let layout = setup.windows.window(setup.key).unwrap().layout().unwrap();
     let panes = &layout.chart(setup.chart).unwrap().panes;
@@ -486,7 +491,11 @@ fn a_new_window_shows_the_samples_volume_in_the_bottom_fifth_on_a_hidden_axis() 
     let share = foot.height / (price.height + foot.height);
     assert!((share - 0.2).abs() < 1e-9, "a fifth of the chart: {share}");
     assert_eq!(foot.axes[0].side, AxisSide::Hidden, "no labels");
-    assert_eq!(price.axes[0].side, AxisSide::Right, "the price keeps its");
+    assert_eq!(
+        price.axes[0].side,
+        AxisSide::Right,
+        "the price keeps its labels"
+    );
 
     let (_, volume) = volume_of(setup.host.graph(), setup.chart).unwrap();
     assert_eq!(volume.kind, VOLUME);
@@ -519,7 +528,7 @@ fn a_new_window_shows_the_samples_volume_in_the_bottom_fifth_on_a_hidden_axis() 
 }
 
 #[test]
-fn without_the_volume_plugin_a_new_window_has_the_price_pane_alone() {
+fn without_the_volume_plugin_a_new_workspaces_chart_has_the_price_pane_alone() {
     let setup = setup("charts-no-volume");
     assert_eq!(setup.volume_on(), None);
     let layout = setup.windows.window(setup.key).unwrap().layout().unwrap();
@@ -557,47 +566,114 @@ fn removed_volume_stays_away_until_an_undo_brings_it_back() {
     assert_eq!(setup.volume_on(), Some(setup.sample));
 }
 
+/// A source of two bars without volume.
+#[derive(Debug)]
+struct Prices(Dataset);
+
+impl Prices {
+    fn new() -> Self {
+        let times = vec![Timestamp(0), Timestamp(60_000_000_000)];
+        let mut columns = vec![Column::new("time", ColumnValues::Timestamp(times))];
+        for (name, prices) in [
+            ("open", [10.0, 12.0]),
+            ("high", [13.0, 14.0]),
+            ("low", [9.0, 8.0]),
+            ("close", [12.0, 9.0]),
+        ] {
+            columns.push(Column::new(name, ColumnValues::F64(prices.to_vec())));
+        }
+        Self(Dataset::new(columns, Some("time")).unwrap())
+    }
+}
+
+impl Node for Prices {
+    fn inputs(&self) -> Vec<Schema> {
+        Vec::new()
+    }
+
+    fn outputs(&self) -> Vec<Schema> {
+        vec![self.0.schema()]
+    }
+
+    fn update(
+        &mut self,
+        _: &mut Context<'_>,
+        _: &[Input<'_>],
+    ) -> Result<Vec<Vec<Change>>, NodeError> {
+        Ok(vec![vec![Change::Reset(self.0.clone())]])
+    }
+}
+
 #[test]
-fn candles_draw_over_a_source_without_volume_and_when_the_volume_plugin_is_gone() {
-    use ColumnType::{F64, Timestamp as Time};
-    let prices = [("open", F64), ("high", F64), ("low", F64), ("close", F64)];
-    let mut setup = setup_with_volume("charts-volume-missing");
-    let node = Outputs(vec![schema(Some(Time), &prices)]);
-    let node = setup.host.graph_mut().add_node(
-        Box::new(node),
-        NodeDescription {
-            kind: "test.prices".into(),
-            settings: Vec::new(),
-            settings_version: 1,
-        },
-    );
-    let layout = setup.windows.window(setup.key).unwrap().layout().unwrap();
-    let layout = layout.chart(setup.chart).unwrap().clone();
+fn a_source_without_volume_draws_its_candles_and_no_volume_bars() {
+    let mut setup = setup_with_volume("charts-source-without-volume");
+    let description = NodeDescription {
+        kind: "test.prices".into(),
+        settings: Vec::new(),
+        settings_version: 1,
+    };
     let graph = setup.host.graph_mut();
-    show_bars(graph, &setup.bars, setup.chart, &layout, node).unwrap();
+    let node = graph.add_node(Box::new(Prices::new()), description);
+    let layout = setup.windows.window(setup.key).unwrap().layout().unwrap();
+    let layout = layout.chart(setup.chart).unwrap();
+    show_bars(graph, &setup.bars, setup.chart, layout, node).unwrap();
+    graph.wake(node);
+    setup.host.step(Timestamp(60_000_000_000)).unwrap();
+
     setup.host.before_frame(&[setup.chart]);
+    let problems = setup.host.series_mut().take_problems();
     let (volume, _) = volume_of(setup.host.graph(), setup.chart).unwrap();
-    let (candles, _) = candles_of(setup.host.graph(), setup.chart).unwrap();
+    let missing = Problem::Unfit(Unfit::Input {
+        input: 0,
+        mismatch: SchemaMismatch::MissingColumn {
+            column: "volume".into(),
+        },
+    });
+    assert_eq!(
+        problems,
+        [SeriesProblem {
+            series: volume,
+            kind: missing,
+        }],
+        "the one problem the notices leave out"
+    );
+    let commands = setup.draw();
+    assert!(draws_candles(&commands));
+    assert!(volume_bars(&commands).is_empty());
+}
+
+#[test]
+fn a_chart_saved_with_volume_draws_its_candles_without_the_volume_plugin() {
+    let folder = empty_folder("charts-volume-unloaded");
+    let mut setup = setup_on(host_with_catalog(&folder), &folder, bars_with_volume());
+    setup.host.graph_mut().wake(setup.sample);
+    setup.host.step(Timestamp(60_000_000_000)).unwrap();
+    setup.host.before_frame(&[setup.chart]);
     let problems = setup.host.series_mut().take_problems();
     assert_eq!(problems.len(), 1, "{problems:?}");
-    assert_eq!(problems[0].series, volume);
-    assert!(
-        matches!(problems[0].kind, Problem::Unfit(_)),
-        "which the notices leave out: {problems:?}"
-    );
-    assert!(setup.host.series().bound(candles).is_some());
-
-    let folder = empty_folder("charts-volume-unloaded");
-    let mut unloaded = setup_on(host_with_catalog(&folder), &folder, bars_with_volume());
-    unloaded.host.graph_mut().wake(unloaded.sample);
-    unloaded.host.step(Timestamp(60_000_000_000)).unwrap();
-    unloaded.host.before_frame(&[unloaded.chart]);
-    let problems = unloaded.host.series_mut().take_problems();
-    assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(matches!(problems[0].kind, Problem::UnknownKind(_)));
-    let commands = unloaded.draw();
-    assert!(draws_candles(&commands), "the chart still draws");
+    let commands = setup.draw();
+    assert!(draws_candles(&commands));
     assert!(volume_bars(&commands).is_empty());
+}
+
+#[test]
+fn volume_starts_with_the_settings_in_the_preferences() {
+    let folder = empty_folder("charts-volume-preferences");
+    let mut host = host_with_catalog(&folder);
+    host.load_series_plugin(&volume_wasm()).unwrap();
+    let schema = read_settings_schema(&volume_wasm()).unwrap().unwrap();
+    let mut preferences = Preferences::empty(folder.join("preferences.toml"));
+    let narrow = schema.defaults().with("bar_fraction", 0.4);
+    preferences
+        .set_plugin(VOLUME, &schema, narrow.clone())
+        .unwrap();
+    let mut bars = bars();
+    bars.add_volume(&schema, &preferences).unwrap();
+
+    let setup = setup_on(host, &folder, bars);
+    let (_, volume) = volume_of(setup.host.graph(), setup.chart).unwrap();
+    assert_eq!(Settings::decode(&volume.settings).unwrap(), narrow);
 }
 
 /// Sets `minutes` in your defaults for the catalog test plugin, and a rule for `SYM007`.

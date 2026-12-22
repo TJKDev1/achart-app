@@ -259,6 +259,23 @@ fn volume_must_be_the_candles_colours_muted() {
 }
 
 #[test]
+fn prints_two_volume_inks_must_differ() {
+    let differ = |down: &str| {
+        let text = format!(
+            "color.volume-up = \"alpha({{color.text}}, 0.2)\"\ncolor.volume-down = \"{down}\"\n"
+        );
+        let theme = theme_from_toml(&text, Mode::Light);
+        let mut violations = Vec::new();
+        check_resolved_theme("print", "print", &[], &theme, &mut violations);
+        !violations
+            .iter()
+            .any(|one| one.message.contains("`color.volume-down` must differ"))
+    };
+    assert!(!differ("alpha({color.text}, 0.2)"), "the same ink");
+    assert!(differ("alpha({color.text}, 0.45)"));
+}
+
+#[test]
 fn stone_and_print_require_hollow_up_bodies() {
     let theme = theme_from_toml("", Mode::Light);
     for name in ["stone", "print"] {

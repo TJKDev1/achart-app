@@ -11,10 +11,11 @@
 use std::collections::BTreeMap;
 
 use achart_chart::{Problem, SeriesInstances, SeriesProblem};
-use achart_core::{Graph, SeriesId, Timestamp};
+use achart_core::{Graph, SchemaMismatch, SeriesId, Timestamp};
 use achart_desktop::{LogicalSize, WindowKey};
 use achart_draw::theme::{ColorToken, FontToken, LengthToken, Theme, WeightToken};
 use achart_draw::{Command, Dash, Length, Paint, Point, Rect, Stroke};
+use achart_series::Unfit;
 
 use crate::bundled::{VOLUME, series_title};
 use crate::picker::NOTICE_FOR;
@@ -70,8 +71,7 @@ fn windows_of(graph: &Graph, id: SeriesId) -> Vec<WindowKey> {
 impl Notices {
     /// Reports each of `problems` in full, and shows each one's label in the windows that show
     /// its series on `graph`, or in `drawn`, the window whose draw found it, if the series is
-    /// gone. A window shows the last problem it got. Volume bars whose source has no volume are
-    /// no problem.
+    /// gone. A window shows the last problem it got.
     pub(crate) fn add(&mut self, graph: &Graph, drawn: WindowKey, problems: &[SeriesProblem]) {
         for problem in problems {
             let kind = graph
@@ -79,7 +79,7 @@ impl Notices {
                 .map(|series| series.kind.as_str());
             // A source without volume is an ordinary source, so its chart shows no bars and says
             // nothing.
-            if kind == Some(VOLUME) && matches!(problem.kind, Problem::Unfit(_)) {
+            if kind == Some(VOLUME) && lacks_volume(&problem.kind) {
                 continue;
             }
             report(&format!(
@@ -249,6 +249,17 @@ impl Notices {
             },
         ]
     }
+}
+
+/// Whether `problem` is that the series' source has no `volume` column.
+fn lacks_volume(problem: &Problem) -> bool {
+    matches!(
+        problem,
+        Problem::Unfit(Unfit::Input {
+            mismatch: SchemaMismatch::MissingColumn { column },
+            ..
+        }) if column == "volume"
+    )
 }
 
 /// Whether `problem` lasts until the series binds again: until its kind, settings or outputs
