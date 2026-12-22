@@ -6,7 +6,8 @@
 //!   `{"error":[],"result":{"BTC/USD":[[time,"open","high","low","close","vwap","volume",count],
 //!   ...],"last":time}}`, prices as strings and the time in seconds. It holds the newest 720
 //!   bars of the interval at most, the last of them still forming; `since` only drops the
-//!   older ones.
+//!   older ones. Every price is written with all of the pair's decimals (`"47942.0"`), and
+//!   so is every volume (`"167.44154039"`), so the answer also says how many each has.
 //! - REST `AssetPairs`: `{"error":[],"result":{"XXBTZUSD":{"wsname":"XBT/USD",...},...}}`.
 //! - WebSocket v2, `wss://ws.kraken.com/v2`, channel `ohlc`: a subscribe acknowledgement, then
 //!   `{"channel":"ohlc","type":"snapshot"|"update","data":[{"symbol":"BTC/USD","open":1.5,...,
@@ -145,6 +146,23 @@ pub(crate) struct Bar {
     pub(crate) volume: f64,
 }
 
+/// How many decimals Kraken writes a pair's numbers with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Decimals {
+    /// Of a price: `AssetPairs`' `pair_decimals`.
+    pub(crate) price: u8,
+    /// Of a volume: `AssetPairs`' `lot_decimals`.
+    pub(crate) volume: u8,
+}
+
+/// What an OHLC answer holds.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Ohlc {
+    pub(crate) bars: Vec<Bar>,
+    /// `None` if the answer has no bars, or writes its numbers other than as strings.
+    pub(crate) decimals: Option<Decimals>,
+}
+
 /// Why Kraken's answer gave no bars.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Refusal {
@@ -234,15 +252,15 @@ fn rest_result(status: u16, body: &[u8]) -> Result<Json, Refusal> {
         .ok_or_else(|| Refusal::Transient("Kraken's answer has no result".into()))
 }
 
-/// The bars of an OHLC answer, in Kraken's order, which is oldest first. [`Bars`] puts each in
-/// its place whatever the order.
+/// The bars of an OHLC answer, in Kraken's order, which is oldest first, and their decimals.
+/// [`Bars`] puts each bar in its place whatever the order.
 ///
 /// [`Bars`]: crate::bars::Bars
 ///
 /// # Errors
 ///
 /// What [`Refusal`] Kraken's errors or a malformed answer give.
-pub(crate) fn parse_ohlc(status: u16, body: &[u8]) -> Result<Vec<Bar>, Refusal> {
+pub(crate) fn parse_ohlc(status: u16, body: &[u8]) -> Result<Ohlc, Refusal> {
     let result = rest_result(status, body)?;
     let malformed = || Refusal::Transient("Kraken's OHLC answer is malformed".into());
     // The result holds the pair's bars under its name, and `last`.
@@ -253,10 +271,34 @@ pub(crate) fn parse_ohlc(status: u16, body: &[u8]) -> Result<Vec<Bar>, Refusal> 
         .find_map(|(name, value)| (name != "last").then_some(value))
         .and_then(Json::items)
         .ok_or_else(malformed)?;
-    rows.iter()
+    let bars = rows
+        .iter()
         .map(|row| rest_bar(row).ok_or_else(malformed))
-        .collect()
+        .collect::<Result<_, _>>()?;
+    Ok(Ohlc {
+        bars,
+        decimals: written_decimals(rows),
+    })
 }
+
+/// The most decimals any close and any volume in `rows` is written with. Kraken pads all four
+/// prices of a bar alike, so the close speaks for the others. It pads every bar alike too, and
+/// taking the most keeps every digit if it ever stops.
+fn written_decimals(rows: &[Json]) -> Option<Decimals> {
+    let most = |column: usize| {
+        rows.iter()
+            .filter_map(|row| row.items()?.get(column)?.written_decimals())
+            .max()
+    };
+    Some(Decimals {
+        price: most(CLOSE)?,
+        volume: most(VOLUME)?,
+    })
+}
+
+/// Where a REST bar has its close and its volume, as [`rest_bar`] reads them.
+const CLOSE: usize = 4;
+const VOLUME: usize = 6;
 
 /// `[time, open, high, low, close, vwap, volume, count]`, the time in seconds and the prices as
 /// decimal strings.
