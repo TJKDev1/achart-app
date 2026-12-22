@@ -149,7 +149,7 @@ fn prepare(reports: &mut Vec<String>) -> Result<Launch, Box<dyn Error>> {
     let mut host = host_with_preferences(&data, &stores)?;
     let installs = installed::folder_in(&data);
     let exe = env::current_exe()?;
-    let (bars, shipped) = load_bars(&mut host, &exe, &installs, reports)?;
+    let (bars, shipped) = load_plugins_and_bars(&mut host, &exe, &installs, reports)?;
     let mut dialogs = Dialogs::new();
     let (started, mut windows, as_saved) = start(&mut host, &mut opening, &bars, &mut dialogs)?;
     dialogs::startup_reports(&mut dialogs, reports);
@@ -246,8 +246,13 @@ fn remove_untouched(data: &Path, folder: &Path) -> io::Result<()> {
     }
 }
 
-/// The bundled plugins' table, and the manifests of the bundled tools that loaded.
-type Shipped = (Vec<Bundled>, Vec<Manifest>);
+/// The plugins the app ships, for the plugin manager.
+struct Shipped {
+    /// Every bundled plugin, loaded or not.
+    table: Vec<Bundled>,
+    /// The manifests of the bundled tools that loaded, which the host doesn't keep.
+    tools: Vec<Manifest>,
+}
 
 /// Loads the plugins beside `exe` and in `installs` into `host` ([`load_plugins`]), starts its
 /// clock for the draw budget, and returns the bars with the settings in the host's preferences,
@@ -256,7 +261,7 @@ type Shipped = (Vec<Bundled>, Vec<Manifest>);
 /// # Errors
 ///
 /// If a plugin the app needs didn't load, or the candles have no settings schema.
-fn load_bars(
+fn load_plugins_and_bars(
     host: &mut Host,
     exe: &Path,
     installs: &PluginFolder,
@@ -283,7 +288,11 @@ fn load_bars(
     // The host reports a series whose Draw takes over 2 ms in 60 frames running.
     host.series_mut()
         .set_clock(monotonic_clock(), DRAW_BUDGET_NANOS);
-    Ok((bars, (table, loaded.tools)))
+    let shipped = Shipped {
+        table,
+        tools: loaded.tools,
+    };
+    Ok((bars, shipped))
 }
 
 /// Loads the saved trust mark into `host` and creates the trust state, opening first-start setup
@@ -292,7 +301,7 @@ fn open_trust(
     host: &mut Host,
     data: &Path,
     installs: PluginFolder,
-    (table, tools): Shipped,
+    shipped: Shipped,
     install: Option<&Path>,
 ) -> Trust {
     let mark_path = trust_mark::path_in(data);
@@ -300,7 +309,7 @@ fn open_trust(
         report(&error);
         None
     });
-    let mut trust = Trust::new(installs, table).with_bundled_tools(tools);
+    let mut trust = Trust::new(installs, shipped.table).with_bundled_tools(shipped.tools);
     let Some(mark) = loaded else {
         trust.open_setup(mark_path, install.map(Path::to_path_buf));
         return trust;

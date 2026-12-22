@@ -340,6 +340,33 @@ pub(crate) fn tool_feed_wasm() -> Vec<u8> {
     )
 }
 
+/// The id of [`long_id_tool_wasm`]: 64 bytes, as long as a plugin's id may be.
+pub(crate) const LONG_TOOL_ID: &str =
+    "test.a-drawing-tool-whose-id-is-as-long-as-the-engine-lets-it-be";
+
+/// A drawing tool with the longest id a plugin may have.
+pub(crate) fn long_id_tool_wasm() -> Vec<u8> {
+    const TOOL: StaticManifest = StaticManifest {
+        id: LONG_TOOL_ID,
+        ..feed_with_role(&[Role::Tool])
+    };
+    const LEN: usize = TOOL.encoded_len();
+    with_sections(
+        &sample_wasm(),
+        &[(manifest::SECTION, TOOL.encode::<LEN>().unwrap().to_vec())],
+    )
+}
+
+/// The feed as both a drawing tool and a node.
+pub(crate) fn tool_and_node_feed_wasm() -> Vec<u8> {
+    const BOTH: StaticManifest = feed_with_role(&[Role::Tool, Role::Compute]);
+    const LEN: usize = BOTH.encoded_len();
+    with_sections(
+        &sample_wasm(),
+        &[(manifest::SECTION, BOTH.encode::<LEN>().unwrap().to_vec())],
+    )
+}
+
 /// The feed as a series, which isn't a graph node either, and which an install can't load.
 pub(crate) fn series_feed_wasm() -> Vec<u8> {
     const SERIES: StaticManifest = feed_with_role(&[Role::Series]);

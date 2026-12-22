@@ -19,10 +19,11 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use achart_desktop::{Host, THEMES_FOLDER};
-use achart_host::manifest::{Manifest, Permission, Role};
+use achart_desktop::{Host, Keymap, THEMES_FOLDER};
+use achart_host::manifest::{Manifest, Permission, Role, valid_id};
 use achart_host::settings_schema::SettingsSchema;
-use achart_host::{read_manifest, read_settings_schema};
+use achart_host::shell::ToolPlugin;
+use achart_host::{Commands, read_manifest, read_settings_schema};
 
 /// The id of the sample source, which a new workspace charts until the picker (#1) exists.
 pub(crate) const SAMPLE_SOURCE: &str = "src.sample";
@@ -112,6 +113,47 @@ pub(crate) fn table() -> Vec<Bundled> {
             required: false,
         },
     ]
+}
+
+/// The prefix of the app's command that makes a tool plugin the active tool, which the plugin's
+/// id follows, as in `tool.use.tool.trendline`.
+const TOOL_USE_COMMAND: &str = "tool.use.";
+
+/// The id of the app's command that makes the tool plugin `plugin` the active tool, or `None` if
+/// `plugin` is so long that no command can be named after it: a shell refuses a list of commands
+/// that holds an invalid id.
+pub(crate) fn tool_command(plugin: &str) -> Option<String> {
+    Some(format!("{TOOL_USE_COMMAND}{plugin}")).filter(|id| valid_id(id))
+}
+
+/// The tool plugin that the app's command `command` makes the active tool, if it's such a command.
+pub(crate) fn tool_of_command(command: &str) -> Option<&str> {
+    command.strip_prefix(TOOL_USE_COMMAND)
+}
+
+/// Whether `manifest` is a drawing tool's, which the host loads as a kind of drawing rather
+/// than of node and gives no permissions (engine ADR 0048).
+pub(crate) fn is_tool(manifest: &Manifest) -> bool {
+    manifest.roles.contains(&Role::Tool)
+}
+
+/// Why the app can't run the tool plugin of `manifest`, or `None` if it can or it isn't a tool.
+pub(crate) fn tool_problem(manifest: &Manifest) -> Option<&'static str> {
+    if !is_tool(manifest) {
+        None
+    } else if manifest.roles.len() > 1 {
+        Some("a drawing tool can't have another role")
+    } else if tool_command(&manifest.id).is_none() {
+        Some("its id is too long for a drawing tool")
+    } else {
+        None
+    }
+}
+
+/// The tool plugins loaded in `host`, which doesn't keep their manifests.
+pub(crate) fn loaded_tools(host: &Host) -> Vec<ToolPlugin> {
+    host.installed(&Commands::default(), &Keymap::default(), &[])
+        .tools
 }
 
 /// The folder beside the executable at `exe` that holds the bundled plugins.
@@ -274,7 +316,7 @@ fn load_one(host: &mut Host, path: &Path, table: &[Bundled]) -> Result<LoadedPlu
             .map_err(|error| error.to_string())?;
         return Ok(LoadedPlugin::Series(id, schema));
     }
-    if manifest.roles.contains(&Role::Tool) {
+    if is_tool(&manifest) {
         host.load_tool_plugin(&wasm)
             .map_err(|error| error.to_string())?;
         return Ok(LoadedPlugin::Tool(manifest));

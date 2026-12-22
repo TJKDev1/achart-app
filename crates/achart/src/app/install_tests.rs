@@ -107,7 +107,7 @@ fn an_installed_tool_joins_the_keymap_and_says_installed() {
     let folder = empty_folder("app-install-tool");
     let (mut app, mut host) = app(&folder);
     let window = app.windows.keys()[0];
-    let command = format!("{}{FEED_ID}", super::TOOL_USE_COMMAND);
+    let command = crate::bundled::tool_command(FEED_ID).unwrap();
     let key = achart_desktop::chord_from_text("primary+j").unwrap();
     let mut keys = host.preferences().unwrap().keys().clone();
     keys.set(

@@ -1,17 +1,21 @@
 use achart_core::{ChartId, Timestamp};
-use achart_desktop::{Host, LogicalSize, MultiWindowApp, WindowKey, chord_from_text};
-use achart_draw::Point;
+use achart_desktop::{
+    CommandRef, Host, LogicalSize, MultiWindowApp, Owner, WindowKey, chord_from_text,
+};
 use achart_draw::input::{
     Button, Input, Key, KeyEvent, KeyState, Modifiers, NamedKey, PointerAction, PointerEvent,
     TextEvent,
 };
+use achart_draw::{Command, Point};
+use achart_host::shell::KeyboardTarget;
 
-use super::{POINTER, TOOL_USE_COMMAND, drawing_count};
-use crate::app::tests::{app, app_with_shell, has_text, open_other};
-use crate::app::{AChart, PALETTE, REDO, UNDO, installed_commands};
-use crate::bundled::TRENDLINE;
+use super::{POINTER, drawing_count};
+use crate::app::tests::{app, app_with_shell, has_text, open_other, primary_key};
+use crate::app::{AChart, NEW_WORKSPACE, PALETTE, PLUGINS, REDO, UNDO, installed_commands};
+use crate::bundled::{TRENDLINE, tool_command};
 use crate::test_support::{
-    bars_with_volume, empty_folder, named_key_press, trendline_wasm, volume_wasm,
+    LONG_TOOL_ID, bars_with_volume, empty_folder, long_id_tool_wasm, named_key_press,
+    trendline_wasm, volume_wasm,
 };
 use crate::{charts, workspace};
 
@@ -62,7 +66,7 @@ fn use_trendline(app: &mut AChart, host: &mut Host, window: WindowKey) {
 }
 
 fn trendline_command() -> String {
-    format!("{TOOL_USE_COMMAND}{TRENDLINE}")
+    tool_command(TRENDLINE).unwrap()
 }
 
 /// Draws a line from [`FROM`] to [`TO`], which stays selected.
@@ -193,26 +197,40 @@ fn backspace_in_a_text_field_leaves_the_selected_line() {
     assert_eq!(drawing_count(&host), 1);
 }
 
+/// The title and the shortcut of each of the open palette's rows for the tools.
+fn tool_rows(app: &AChart) -> Vec<(String, Option<String>)> {
+    app.palette
+        .inputs
+        .commands
+        .app_commands
+        .iter()
+        .filter(|row| row.command.id.starts_with("tool."))
+        .map(|row| (row.command.title.clone(), row.shortcut.clone()))
+        .collect()
+}
+
+/// The app's command `command`, as the keymap names it.
+fn app_command(command: String) -> CommandRef {
+    CommandRef {
+        owner: Owner::App,
+        command,
+    }
+}
+
 #[test]
-fn the_palette_lists_the_tools_and_a_rebind_keeps_them() {
+fn the_palette_lists_the_tools_with_their_shortcuts() {
     let (mut app, mut host, window) = drawing_app("tool-palette");
     assert!(app.run_command(&mut host, window, PALETTE));
-    let rows = |app: &AChart| -> Vec<(String, Option<String>)> {
-        app.palette
-            .inputs
-            .commands
-            .app_commands
-            .iter()
-            .filter(|row| row.command.id.starts_with("tool."))
-            .map(|row| (row.command.title.clone(), row.shortcut.clone()))
-            .collect()
-    };
-    let listed = rows(&app);
-    let titles: Vec<&str> = listed.iter().map(|(title, _)| title.as_str()).collect();
+    let rows = tool_rows(&app);
+    let titles: Vec<&str> = rows.iter().map(|(title, _)| title.as_str()).collect();
     assert_eq!(titles, ["Pointer", "Trend line"]);
-    assert!(listed.iter().all(|(_, shortcut)| shortcut.is_some()));
+    assert!(rows.iter().all(|(_, shortcut)| shortcut.is_some()));
+}
 
-    // Another run's edit of the keys makes a rebind of the row publish them again.
+#[test]
+fn changing_a_key_in_the_palette_keeps_the_tools_and_their_keys() {
+    let (mut app, mut host, window) = drawing_app("tool-rebind");
+    assert!(app.run_command(&mut host, window, PALETTE));
     app.text(&mut host, window, TextEvent::Commit("Trend line".into()))
         .unwrap();
     send(
@@ -221,12 +239,10 @@ fn the_palette_lists_the_tools_and_a_rebind_keeps_them() {
         window,
         &named_key_press(NamedKey::ArrowRight),
     );
+    // Another run's edit of the keys makes this one publish the commands again.
     let mut other = achart_desktop::Preferences::open(host.preferences().unwrap().path()).unwrap();
     let mut keys = other.keys().clone();
-    let trendline = achart_desktop::CommandRef {
-        owner: achart_desktop::Owner::App,
-        command: trendline_command(),
-    };
+    let trendline = app_command(trendline_command());
     keys.set(
         chord_from_text("primary+j").unwrap(),
         Some(trendline.clone()),
@@ -243,43 +259,142 @@ fn the_palette_lists_the_tools_and_a_rebind_keeps_them() {
     for chord in ["primary+j", super::TRENDLINE_CHORD] {
         assert!(bound.contains(&chord_from_text(chord).unwrap()), "{chord}");
     }
-    assert_eq!(rows(&app).len(), 2, "still listed");
+    assert_eq!(tool_rows(&app).len(), 2, "still listed");
 }
 
 #[test]
-fn the_tools_come_bound_and_only_once_a_tool_is_loaded() {
-    let (_, mut host) = app(&empty_folder("tool-bindings"));
-    let tool_keys = |host: &Host| -> Vec<(String, bool)> {
+fn a_command_the_user_binds_to_a_tools_key_takes_it() {
+    let (mut app, mut host, window) = drawing_app("tool-key-taken");
+    let Input::Key(key) = primary_key("t", true) else {
+        panic!("a key");
+    };
+    let trendline = app_command(trendline_command());
+    assert_eq!(app.keymap.command_for(&key), Some(&trendline));
+
+    let plugins = app_command(PLUGINS.into());
+    let mut keys = host.preferences().unwrap().keys().clone();
+    let chord = chord_from_text(super::TRENDLINE_CHORD).unwrap();
+    keys.set(chord, Some(plugins.clone()));
+    host.preferences_mut().unwrap().set_keys(keys).unwrap();
+    app.rebuild_keymap(&mut host);
+    assert_eq!(app.keymap.command_for(&key), Some(&plugins));
+    assert!(app.run_command(&mut host, window, PALETTE));
+    assert_eq!(
+        tool_rows(&app)[1],
+        ("Trend line".to_owned(), None),
+        "the tool is still there, without a key"
+    );
+}
+
+#[test]
+fn the_tools_commands_come_with_the_first_tool() {
+    let (_, mut host) = app(&empty_folder("tool-commands"));
+    let tool_commands = |host: &Host| -> Vec<String> {
         installed_commands(host)
-            .keybindings
+            .commands
             .into_iter()
-            .filter(|binding| binding.command.starts_with("tool."))
-            .map(|binding| (binding.command, binding.chord.primary))
+            .map(|command| command.id)
+            .filter(|id| id.starts_with("tool."))
             .collect()
     };
-    assert!(tool_keys(&host).is_empty());
-    assert!(
-        !installed_commands(&host)
-            .commands
-            .iter()
-            .any(|command| command.id == POINTER),
-        "nothing to point away from"
-    );
+    assert!(tool_commands(&host).is_empty(), "nor a pointer alone");
     host.load_tool_plugin(&trendline_wasm()).unwrap();
     assert_eq!(
-        tool_keys(&host),
-        [(POINTER.to_owned(), true), (trendline_command(), true)]
+        tool_commands(&host),
+        [POINTER.to_owned(), trendline_command()]
     );
-    let commands = installed_commands(&host);
-    for (index, binding) in commands.keybindings.iter().enumerate() {
-        assert!(
-            commands.keybindings[..index]
-                .iter()
-                .all(|other| other.chord != binding.chord),
-            "{} takes another command's chord",
-            binding.command
-        );
+}
+
+#[test]
+fn the_tools_default_keys_are_free_and_hold_the_primary_modifier() {
+    let (_, mut host) = app(&empty_folder("tool-bindings"));
+    host.load_tool_plugin(&trendline_wasm()).unwrap();
+    let keys = installed_commands(&host).keybindings;
+    for command in [POINTER.to_owned(), trendline_command()] {
+        let binding = keys
+            .iter()
+            .find(|binding| binding.command == command)
+            .unwrap();
+        assert!(binding.chord.primary, "{command}");
+        let same = keys.iter().filter(|other| other.chord == binding.chord);
+        assert_eq!(same.count(), 1, "{command} shares its key");
     }
+}
+
+#[test]
+fn a_tool_with_the_longest_id_leaves_the_shell_running() {
+    let (mut app, mut host, window) = drawing_app("tool-long-id");
+    host.load_tool_plugin(&long_id_tool_wasm()).unwrap();
+    app.rebuild_keymap(&mut host);
+    app.draw(&mut host, window, SIZE).unwrap();
+    assert!(host.shell_failure().is_none());
+    assert!(
+        installed_commands(&host)
+            .commands
+            .iter()
+            .all(|command| !command.id.contains(LONG_TOOL_ID))
+    );
+}
+
+#[test]
+fn escape_drops_the_tool_while_the_shell_has_the_keyboard() {
+    let (mut app, mut host, window) = drawing_app("tool-escape");
+    app.windows
+        .set_keyboard_target(&mut host, window, KeyboardTarget::Shell)
+        .unwrap();
+    use_trendline(&mut app, &mut host, window);
+    send(&mut app, &mut host, window, &named_key_press(NamedKey::Tab));
+    assert_eq!(host.active_tool(), Some(TRENDLINE), "another key keeps it");
+    let escape = named_key_press(NamedKey::Escape);
+    assert!(app.input(&mut host, window, &escape, SIZE).unwrap());
+    assert_eq!(host.active_tool(), None);
+    assert!(
+        !app.input(&mut host, window, &escape, SIZE).unwrap(),
+        "with no tool there is nothing to draw again"
+    );
+}
+
+/// Engine #885: a drawing belongs to its chart, not to the symbol the chart showed.
+#[test]
+fn a_line_stays_on_its_chart_when_the_symbol_changes() {
+    let (mut app, mut host, window) = drawing_app("tool-symbol");
+    draw_line(&mut app, &mut host, window);
+    let before = states(&host);
+    let chart = app.windows.window(window).unwrap().focus().unwrap();
+    app.windows
+        .set_symbol(&mut host, window, chart, "ETH")
+        .unwrap();
+    assert_eq!(states(&host), before);
+    assert_eq!(
+        slanted_lines(&app.draw(&mut host, window, SIZE).unwrap()),
+        1
+    );
+}
+
+#[test]
+fn a_workspace_switch_drops_a_half_placed_line_and_keeps_the_tool() {
+    let (mut app, mut host, window) = drawing_app("tool-switch");
+    use_trendline(&mut app, &mut host, window);
+    // A click places one end; the line then follows the pointer until the next press.
+    drag(&mut app, &mut host, window, [FROM, FROM]);
+    assert!(app.run_command(&mut host, window, NEW_WORKSPACE));
+    let window = app.windows.keys()[0];
+    host.step(Timestamp(180_000_000_000)).unwrap();
+    app.draw(&mut host, window, SIZE).unwrap();
+    let moved = PointerEvent {
+        action: PointerAction::Moved,
+        point: TO,
+        modifiers: Modifiers::NONE,
+    };
+    send(&mut app, &mut host, window, &Input::Pointer(moved));
+    assert_eq!(
+        slanted_lines(&app.draw(&mut host, window, SIZE).unwrap()),
+        0
+    );
+    assert_eq!(drawing_count(&host), 0);
+    assert_eq!(host.active_tool(), Some(TRENDLINE));
+    drag(&mut app, &mut host, window, [FROM, TO]);
+    assert_eq!(drawing_count(&host), 1, "it draws in the new workspace");
 }
 
 #[test]
@@ -387,7 +502,8 @@ fn a_workspace_keeps_its_lines_with_and_without_the_plugin() {
     assert_eq!(kinds(&host), [TRENDLINE]);
     let window = without.windows.keys()[0];
     host.step(Timestamp(0)).unwrap();
-    without.draw(&mut host, window, SIZE).unwrap();
+    let drawn = without.draw(&mut host, window, SIZE).unwrap();
+    assert_eq!(slanted_lines(&drawn), 0);
     without.save_workspace_now(&mut host);
     drop((without, host));
 
@@ -396,9 +512,32 @@ fn a_workspace_keeps_its_lines_with_and_without_the_plugin() {
     host.load_tool_plugin(&trendline_wasm()).unwrap();
     host.step(Timestamp(0)).unwrap();
     let window = with.windows.keys()[0];
-    with.draw(&mut host, window, SIZE).unwrap();
+    let drawn = with.draw(&mut host, window, SIZE).unwrap();
+    assert_eq!(slanted_lines(&drawn), 1, "back with its tool");
     undo(&mut with, &mut host, window);
     assert_eq!(drawing_count(&host), 0, "the saved step still undoes");
+}
+
+/// How many long lines in `commands` are neither level nor upright, as only trend lines are: the
+/// grid, the candles and the dividers all run along an axis, and icons are small.
+fn slanted_lines(commands: &[Command]) -> usize {
+    const LONG: f32 = 50.0;
+    commands
+        .iter()
+        .map(|command| match command {
+            Command::Segments { segments, .. } => segments
+                .iter()
+                .filter(|[from, to]| (from.x - to.x).abs() > LONG && (from.y - to.y).abs() > LONG)
+                .count(),
+            Command::Clip { commands, .. } => slanted_lines(commands),
+            Command::FillRects { .. }
+            | Command::Shadow { .. }
+            | Command::FillTriangles { .. }
+            | Command::Polyline { .. }
+            | Command::StrokeRects { .. }
+            | Command::Text { .. } => 0,
+        })
+        .sum()
 }
 
 fn kinds(host: &Host) -> Vec<String> {

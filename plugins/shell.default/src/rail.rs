@@ -70,7 +70,7 @@ pub(crate) fn tools(installed: &Installed) -> Vec<Tool> {
         .collect()
 }
 
-/// The labels the rail must be wide enough for: those of the `tools` it shows by name.
+/// The names the rail writes, which decide its width: those of the `tools` without an icon.
 pub(crate) fn written_labels(tools: &[Tool]) -> Vec<&str> {
     tools
         .iter()
@@ -80,8 +80,12 @@ pub(crate) fn written_labels(tools: &[Tool]) -> Vec<&str> {
 }
 
 /// Builds the rail: the pointer, then one button per tool, in a column. A tool the app offers no
-/// command for is greyed.
-pub(crate) fn rail_tree(tools: &[Tool]) -> Widget<'static, Message> {
+/// command for is greyed, and a name too long for the rail is cut.
+pub(crate) fn rail_tree(
+    tools: &[Tool],
+    metrics: &Metrics,
+    measure: &dyn Measure,
+) -> Widget<'static, Message> {
     let pointer = Widget::Button(Button {
         key: KEY_POINTER,
         label: Cow::Borrowed(POINTER_LABEL),
@@ -92,7 +96,10 @@ pub(crate) fn rail_tree(tools: &[Tool]) -> Widget<'static, Message> {
     let buttons = tools.iter().map(|tool| {
         Widget::Button(Button {
             key: Key::named(&format!("tool:{}", tool.plugin)),
-            label: Cow::Owned(tool.label.clone()),
+            label: Cow::Owned(match tool.icon {
+                Some(_) => tool.label.clone(),
+                None => cut(&tool.label, metrics, measure),
+            }),
             icon: tool.icon.map_or(ButtonIcon::None, ButtonIcon::Only),
             kind: kind(tool.active),
             on_press: tool.command.clone().map(Message::Run),
@@ -106,30 +113,58 @@ pub(crate) fn rail_tree(tools: &[Tool]) -> Widget<'static, Message> {
     })
 }
 
-/// Which button's tooltip shows after `input` on the rail in `strip`, if `shown` did before: the
-/// one under a moving pointer, and none once it presses or leaves. `buttons` counts the
-/// pointer's button too.
+/// `name` as the rail writes it: whole if it fits, or else its start and an ellipsis.
+fn cut(name: &str, metrics: &Metrics, measure: &dyn Measure) -> String {
+    let fits = |text: &str| text_width(text, metrics.text_md, measure) <= metrics.rail_label_w;
+    if fits(name) {
+        return name.to_owned();
+    }
+    let mut start = name.to_owned();
+    while start.pop().is_some() {
+        let written = format!("{}\u{2026}", start.trim_end());
+        if fits(&written) {
+            return written;
+        }
+    }
+    String::new()
+}
+
+/// Which of the buttons for `tools` in `strip` shows its tooltip after `input`, given the one
+/// that `shown` says did before. Moving onto a button shows its tooltip; a press, or moving off
+/// the buttons, hides it.
 pub(crate) fn tip_after(
     input: &Input,
     shown: Option<usize>,
     strip: Strip,
     metrics: &Metrics,
-    buttons: usize,
+    tools: &[Tool],
 ) -> Option<usize> {
     let Input::Pointer(pointer) = input else {
         return shown;
     };
     match pointer.action {
         PointerAction::Moved => {
-            (0..buttons).find(|&index| contains(button_row(strip, metrics, index), pointer.point))
+            // The pointer's button comes before the tools'.
+            (0..=tools.len())
+                .find(|&index| contains(button_row(strip, metrics, index), pointer.point))
         }
         PointerAction::Pressed(_) | PointerAction::Left => None,
         PointerAction::Released(_) => shown,
     }
 }
 
-/// The tooltip of the rail's button `index`, right of the rail in `strip`: its name and the
-/// shortcut, if it has one. It takes no pointer, so the chart under it still does.
+/// What the tooltip of the rail's button `index` says: its name, and its shortcut if it has one.
+fn tip_words(index: usize, installed: &Installed) -> Option<(String, Option<String>)> {
+    let Some(tool) = index.checked_sub(1) else {
+        let command = app_command(installed, POINTER_COMMAND);
+        return Some((POINTER_LABEL.to_owned(), shortcut(command)));
+    };
+    let tool = tools(installed).into_iter().nth(tool)?;
+    Some((tool.label, tool.shortcut))
+}
+
+/// The tooltip of the rail's button `index`, drawn right of the rail in `strip`. It takes no
+/// pointer events, so they still reach the chart under it.
 pub(crate) fn tip_item(
     index: usize,
     installed: &Installed,
@@ -137,24 +172,18 @@ pub(crate) fn tip_item(
     metrics: &Metrics,
     measure: &dyn Measure,
 ) -> Option<Item> {
-    let (label, shortcut) = if index == 0 {
-        let command = app_command(installed, POINTER_COMMAND);
-        (POINTER_LABEL.to_owned(), shortcut(command))
-    } else {
-        let tool = tools(installed).into_iter().nth(index - 1)?;
-        (tool.label, tool.shortcut)
-    };
+    let (label, shortcut) = tip_words(index, installed)?;
     let width_of = |text: &str| text_width(text, metrics.text_sm, measure);
     let button = button_row(strip, metrics, index);
     let height = metrics.line_sm + 2.0 * metrics.space_sm;
     let shortcut_x = metrics.space_md + width_of(&label) + metrics.space_md;
-    let content_end = shortcut.as_deref().map_or(shortcut_x, |text| {
+    let width = shortcut.as_deref().map_or(shortcut_x, |text| {
         shortcut_x + width_of(text) + metrics.space_md
     });
     let bounds = Rect {
         x: strip.rect.x + strip.rect.width + metrics.space_sm,
         y: button.y + (button.height - height) / 2.0,
-        width: content_end,
+        width,
         height,
     };
     let baseline = bounds.y + metrics.space_sm + metrics.line_sm * BASELINE_RATIO;
@@ -190,9 +219,9 @@ pub(crate) fn tip_item(
     })
 }
 
-/// The rail's row that holds button `index`, in the window: `achart-ui` stacks buttons one control
-/// high with `space.small` between them, a focus ring's reach inside its area. An icon's button is
-/// the square at the row's left, which fills the row unless a tool shows its name.
+/// Where button `index` of the rail in `strip` is, in the window. The rows are as `achart-ui` lays
+/// them out: one control high, `space.small` apart, and inset by a focus ring's reach. An icon's
+/// button is only the square at the left of its row, which is wider when a tool shows its name.
 fn button_row(strip: Strip, metrics: &Metrics, index: usize) -> Rect {
     Rect {
         x: strip.origin.x + metrics.ring,

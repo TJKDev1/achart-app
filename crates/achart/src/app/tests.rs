@@ -18,8 +18,8 @@ use achart_draw::input::{
 use achart_draw::theme::{LengthToken, Mode, Theme};
 
 use super::{
-    AChart, AUTOSAVE_EVERY, DARK_MODE, Failures, OPEN, PIN, PLUGINS, POINTER, REDO, Saver,
-    TOOL_USE_COMMAND, UNDO, installed_commands,
+    AChart, AUTOSAVE_EVERY, DARK_MODE, Failures, OPEN, PIN, PLUGINS, POINTER, REDO, Saver, UNDO,
+    installed_commands,
 };
 use crate::picker::{PICKER_STATE, PINNED};
 use crate::test_support::{
@@ -2553,7 +2553,7 @@ fn a_tool_command_makes_its_tool_plugin_the_active_tool() {
     let (mut app, mut host) = app(&folder);
     host.load_tool_plugin(&crate::test_support::tool_feed_wasm())
         .unwrap();
-    let id = format!("{TOOL_USE_COMMAND}{FEED_ID}");
+    let id = bundled::tool_command(FEED_ID).unwrap();
     let commands = installed_commands(&host);
     let listed: Vec<&str> = commands
         .commands

@@ -8,9 +8,11 @@ use achart_host::{read_manifest, read_settings_schema};
 use super::{
     Bundled, CANDLES, KRAKEN_HOSTS, KRAKEN_SOURCE, LINE, SAMPLE_SOURCE, SHELL_DEFAULT, TRENDLINE,
     VOLUME, folder_beside, granted, load, modules, series_title, table, themes_beside,
+    tool_command, tool_of_command, tool_problem,
 };
 use crate::test_support::{
-    candles_wasm, empty_folder, empty_host, kraken_wasm, line_wasm, sample_wasm, shell_wasm,
+    LONG_TOOL_ID, candles_wasm, empty_folder, empty_host, kraken_wasm, line_wasm,
+    long_id_tool_wasm, sample_wasm, shell_wasm, tool_and_node_feed_wasm, tool_feed_wasm,
     trendline_wasm, volume_wasm,
 };
 
@@ -273,6 +275,30 @@ fn the_trend_line_loads_as_a_tool_the_app_can_do_without() {
     assert!(manifest.permissions.is_empty());
     host.set_active_tool(Some(TRENDLINE)).unwrap();
     assert!(!loaded.missing(&table).contains(&TRENDLINE));
+}
+
+#[test]
+fn a_tool_command_names_its_tool_as_long_as_the_id_fits() {
+    let longest = "a".repeat(55);
+    let command = tool_command(&longest).unwrap();
+    assert_eq!(command, format!("tool.use.{longest}"));
+    assert_eq!(tool_of_command(&command), Some(longest.as_str()));
+    assert_eq!(tool_command(&"a".repeat(56)), None);
+    assert_eq!(tool_of_command("tool.pointer"), None);
+}
+
+#[test]
+fn a_tool_with_a_long_id_or_another_role_has_a_problem() {
+    let problem = |wasm: Vec<u8>| tool_problem(&read_manifest(&wasm).unwrap());
+    assert_eq!(LONG_TOOL_ID.len(), 64);
+    assert_eq!(problem(tool_feed_wasm()), None);
+    assert_eq!(problem(sample_wasm()), None, "not a tool");
+    assert!(problem(long_id_tool_wasm()).unwrap().contains("too long"));
+    assert!(
+        problem(tool_and_node_feed_wasm())
+            .unwrap()
+            .contains("another role")
+    );
 }
 
 #[test]

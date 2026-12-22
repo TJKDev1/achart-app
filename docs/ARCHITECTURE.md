@@ -215,25 +215,27 @@ can be clicked. If the user approves, the plugin is installed and, unless a plug
 already runs, starts loading. Dropping a `.wasm` file on a window would install it as the argument
 does, but the engine doesn't pass dropped files on yet.
 
-An installed drawing tool loads with `Host::load_tool_plugin`, at the start and on install, which
-compiles it on the event loop, so its install says Installed or Install failed with no Installing
-before it.
+A drawing tool loads with `Host::load_tool_plugin`, which compiles it on the event loop. The
+windows wait for it, and then show Installed or Install failed, never Installing. The app refuses
+a tool that also has another role, and one whose id is over 55 bytes, since `tool.use.<id>` would
+be too long for a command's id (`bundled::tool_problem`): the install says why and stores
+nothing, and the start skips one that is already installed.
 
-Any other module compiles on a worker thread with `Host::begin_load` (engine #519), so the windows keep
-drawing, and the window the prompt was in shows the notice Installing until the engine passes the
-result to `AChart::plugin_loaded`. Then the notice says Installed, and the plugin's commands join
-the keymap and its catalog gets a tab in an open picker, starting if it's the current tab, or it
-says Install failed and the report holds the compile error. The plugin stays installed either way,
-so the manager lists it. Installing stays until no install the window shows still compiles: when
-one of two ends, its result shows over Installing, which comes back after it. Plugins with
+Any other module compiles on a worker thread with `Host::begin_load` (engine #519), so the windows
+keep drawing, and the window the prompt was in shows the notice Installing until the engine passes
+the result to `AChart::plugin_loaded`. Then the notice says Installed, and the plugin's commands
+join the keymap and its catalog gets a tab in an open picker, starting if it's the current tab, or
+it says Install failed and the report holds the compile error. The plugin stays installed either
+way, so the manager lists it. Installing stays until no install the window shows still compiles:
+when one of two ends, its result shows over Installing, which comes back after it. Plugins with
 different ids compile side by side. Approving the same plugin again while it compiles starts its
-load again with the new file and answers. A review in the manager while the plugin compiles
-starts its load again with the new answers (`Host::cancel_load`, then `begin_load`), and a
-removal cancels the load. Closing the window doesn't stop the load, since the plugin is installed
-already and the next start would load it anyway; only the notice goes with the window. A switch to
-another workspace mid-compile drops the window the install shows in, whose key a new window may
-take, so the install still ends and is recorded but shows no notice. The bundled plugins and those
-installed before still load synchronously on start (§5).
+load again with the new file and answers. A review in the manager while the plugin compiles starts
+its load again with the new answers (`Host::cancel_load`, then `begin_load`), and a removal cancels
+the load. Closing the window doesn't stop the load, since the plugin is installed already and the
+next start would load it anyway; only the notice goes with the window. A switch to another workspace
+mid-compile drops the window the install shows in, whose key a new window may take, so the install
+still ends and is recorded but shows no notice. The bundled plugins and those installed before still
+load synchronously on start (§5).
 
 The `plugins` command, bound to Ctrl+Shift+X (⇧⌘X on macOS), opens the engine's `PluginManager`. The
 app's commands go into the engine's `Keymap` with the plugins' commands, so the user can rebind the
@@ -517,47 +519,54 @@ theme's lengths and the host's text measurer. Menus open below the bar anywhere 
 (`Ui::set_popover_bounds`), and the bar's `achart-ui` area reaches `width.focus` past its
 controls so a focus ring isn't cut off.
 
-The left rail is one icon wide: a pointer button, then Installed's tool plugins by their
-manifests' icons, or by name where `Icon::from_name` has none. The active tool shows as on, or
-the pointer while no tool is active, and a tooltip beside the rail names the button under the
-pointer with its shortcut. A tool runs the app's `tool.use.<plugin>` command and is greyed while
-the app doesn't offer one; the pointer is the Set active tool call with no tool. The rail hides
-while there are no tools. While no
-tool plugin is installed, the shell hides its "Toggle tools" command with the Command
-availability call. The right dock hides while no panel is open. The status bar along the
-window's foot, under a window with a chart, names the active chart's source, how its connection
-stands as the source last reported it (Connected, Connecting, Reconnecting, Offline or Failed,
-the last two in `color.warning`), and the View's time zone as its city and a short offset, such
-as `New York UTC−5`. The app keeps its toasts and notices above the status bar. Over a single chart the shell draws a
-top-left price readout and moves the chart's legend below it through the Charts item; split views
-have no readout, since `WindowView` gives no per-pane rectangles. The readout writes the symbol,
-the source's name and the timeframe, then the price and its change and change in percent in
-`color.up-text`, `color.down-text` or `color.text-muted` as it rose, fell or stayed. The bars
-are sized from `size.control`, the height `achart-ui` draws its controls at, and icons from
-`size.icon`. Restore on a chart whose plugin is gone opens the plugin manager, since the app has
-no restore flow yet.
+The left rail holds a pointer button, then a button for each tool plugin in Installed. A button
+shows its icon. A tool whose icon `Icon::from_name` doesn't have shows its name instead, cut to 5
+em. One button shows as on: the active tool's, or the pointer's while no tool is active. A tooltip
+beside the rail gives the whole name and the shortcut of the button under the mouse. A tool's button
+runs the app's `tool.use.<plugin>` command, and is greyed when there is no such command; the
+pointer's makes the Set active tool call with no tool. The rail doesn't scroll, so in a very short
+window the tools past its foot can be picked only from the palette or by a key. The rail hides while
+no tool plugin is loaded. While no tool plugin is installed, the shell hides its "Toggle tools"
+command with the Command availability call. The right dock hides while no panel is open. The status
+bar along the window's foot, under a window with a chart, names the active chart's source, how its
+connection stands as the source last reported it (Connected, Connecting, Reconnecting, Offline or
+Failed, the last two in `color.warning`), and the View's time zone as its city and a short offset,
+such as `New York UTC−5`. The app keeps its toasts and notices above the status bar. Over a single
+chart the shell draws a top-left price readout and moves the chart's legend below it through the
+Charts item; split views have no readout, since `WindowView` gives no per-pane rectangles. The
+readout writes the symbol, the source's name and the timeframe, then the price and its change and
+change in percent in `color.up-text`, `color.down-text` or `color.text-muted` as it rose, fell or
+stayed. The bars are sized from `size.control`, the height `achart-ui` draws its controls at, and
+icons from `size.icon`. Restore on a chart whose plugin is gone opens the plugin manager, since the
+app has no restore flow yet.
 
 **Chart types, tools and the mode.** The app lists the host's chart-type commands
-(`Host::chart_type_commands`, `chart.type.<kind>`), one `tool.use.<plugin>` command per loaded
-tool plugin, titled with its name, and with them `tool.pointer`, with its own in the keymap, the
-palette and the shell's Installed (`installed_commands`). A
-chart-type command run from a key, a menu or the palette acts on the focused chart. Each step the
-app tells the host which chart the user works in (`Host::show_chart_type`) when that chart
-changes or its type is no longer the one marked, as after the shell set the type of its active
-chart, so the marks follow the focused chart. A tool command makes its plugin the active tool
-(`Host::set_active_tool`), and the pointer makes none active. Primary+Shift+L picks the trend
-line and Primary+Shift+V the pointer, unless the user changes them. The app's `dark-mode` command switches the mode setting to light or
-dark, opposite to the theme's mode, or back to `system` when that is the system's mode, as a live
-edit with a "Light mode" or "Dark mode" toast and Undo; the app reports it on while the theme is
-dark.
+(`Host::chart_type_commands`, `chart.type.<kind>`) and, for each loaded tool plugin, a
+`tool.use.<plugin>` command titled with the plugin's name. While a tool is loaded it also lists
+`tool.pointer`. `installed_commands` adds these to the app's own commands, and the keymap, the
+palette and the shell's Installed all take that list. A chart-type command run from a key, a menu or
+the palette acts on the focused chart. Each step the app tells the host which chart the user works
+in (`Host::show_chart_type`) when that chart changes or its type is no longer the one marked, as
+after the shell set the type of its active chart, so the marks follow the focused chart. A tool
+command makes its plugin the active tool (`Host::set_active_tool`), and the pointer makes none
+active. Primary+Shift+T picks the trend line and Primary+Shift+V the pointer, unless the user
+changes them. The app's `dark-mode` command switches the mode setting to light or dark, opposite to
+the theme's mode, or back to `system` when that is the system's mode, as a live edit with a "Light
+mode" or "Dark mode" toast and Undo; the app reports it on while the theme is dark.
 
-**Drawings.** The engine draws with the active tool, for one drawing, on whichever window, chart
-and pane the press lands on, and selects, moves, reshapes and removes drawings (engine ADR 0038).
-Each is one step of the workspace's undo history, and drawings are saved in the graph with the
-charts. Delete or Backspace removes the selected drawing of the focused chart, and the app shows
-"Drawing removed" with Undo (`app/tools.rs`). The palette, Settings and other screens over the
-chart take their keys first, so typing there removes nothing. A drawing whose tool isn't loaded
-isn't drawn, and the workspace keeps it for when the tool is back.
+**Drawings.** The user picks a tool, then presses on any chart. The engine draws one drawing there,
+in the pane under the press, and drops the tool. With no tool active it selects, moves, reshapes and
+removes drawings (engine ADR 0038). Each of these is one step of the workspace's undo history, and
+the workspace saves the drawings with the charts. Delete or Backspace removes the selected drawing
+of the focused chart, and the app shows "Drawing removed" with Undo (`app/tools.rs`). The palette,
+Settings and other screens over the chart take their keys first, so typing there removes nothing.
+Escape drops the tool: the engine does it while a chart has the keyboard, and the app when nothing
+else used the key.
+
+A switch to another workspace drops a half-placed drawing and keeps the picked tool. A drawing whose
+tool isn't loaded isn't drawn, and the workspace keeps it for when the tool is back. Drawings belong
+to the chart, whatever it shows, so they stay when its symbol changes, at prices that may mean
+nothing for the new one (engine #885).
 
 **Sources' connections.** `src.sample` reports Connected from its first update. `src.kraken`
 reports Connecting until its first connection succeeds or ends, Connected while a

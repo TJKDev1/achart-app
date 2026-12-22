@@ -4,9 +4,9 @@
 //! Workstation frames the chart area with collapsible chrome strips built on `achart-ui`: a top
 //! bar with the symbol, chart tabs, timeframes, the chart type, Indicators and link at the left
 //! and Search, Layout, the light or dark switch and Settings at the right; a left rail that holds
-//! the drawing tools and stays hidden until a tool plugin is installed; a right panel dock, the
-//! watchlist's slot, that collapses completely when a window has no panels so the chart keeps the
-//! space; and a status bar with the source, its connection and the time zone. Over a single
+//! a pointer and the drawing tools, and hides while no tool plugin is loaded; a right panel dock,
+//! the watchlist's slot, that collapses completely when a window has no panels so the chart keeps
+//! the space; and a status bar with the source, its connection and the time zone. Over a single
 //! chart, a pointer-transparent top-left price readout draws with theme tokens;
 //! secondary-clicking a chart opens a surface-2 context menu.
 //!
@@ -145,7 +145,7 @@ struct WindowChrome {
     top_popover: Option<Rect>,
     /// Open chart context menu in this window, if any.
     context_menu: Option<ContextMenu>,
-    /// The rail button whose tooltip shows, counting the pointer's as 0.
+    /// The rail button whose tooltip shows, as `rail` numbers them.
     rail_tip: Option<usize>,
     /// Which chrome strip last held the pointer, so moving out clears its hover state.
     pointer_zone: Option<Zone>,
@@ -609,16 +609,14 @@ impl<A: Actions> Workstation<A> {
         let tools = self.tools();
         let Some((tree, strip)) = self.windows.get(&window).and_then(|chrome| {
             let strip = chrome.geometry.rail?;
-            Some((rail_tree(&tools), strip))
+            Some((rail_tree(&tools, &chrome.metrics, env.measure), strip))
         }) else {
             return ignored();
         };
         let Some(chrome) = self.windows.get_mut(&window) else {
             return ignored();
         };
-        // The pointer's own button comes before the tools'.
-        let buttons = tools.len() + 1;
-        let tip = tip_after(input, chrome.rail_tip, strip, &chrome.metrics, buttons);
+        let tip = tip_after(input, chrome.rail_tip, strip, &chrome.metrics, &tools);
         let tip_changed = std::mem::replace(&mut chrome.rail_tip, tip) != tip;
         let response = drive(&mut chrome.rail_ui, &tree, strip, input, env);
         for message in response.messages {
@@ -742,7 +740,7 @@ impl<A: Actions> Workstation<A> {
             measure: env.measure,
         };
         let top_tree = self.top_tree(view, fit);
-        let tool_tree = rail_tree(&self.tools());
+        let tool_tree = rail_tree(&self.tools(), &metrics, env.measure);
         let dock_tree = self
             .state
             .active_panel_in(view)

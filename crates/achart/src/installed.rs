@@ -8,9 +8,8 @@
 use std::path::Path;
 
 use achart_desktop::{Host, PluginFolder};
-use achart_host::manifest::{Manifest, Role};
 
-use crate::bundled::{Bundled, Loaded};
+use crate::bundled::{Bundled, Loaded, is_tool, tool_problem};
 
 /// The folder in the data folder that holds the installed plugins.
 pub(crate) const FOLDER: &str = "plugins";
@@ -66,13 +65,15 @@ fn load_one(
             return;
         }
     };
-    if is_bundled(&entry.id, table) {
+    let refused = if is_bundled(&entry.id, table) {
+        Some(("Already bundled", "the app bundles a plugin with that id"))
+    } else {
+        tool_problem(plugin.file.manifest()).map(|problem| ("Can't run", problem))
+    };
+    if let Some((summary, problem)) = refused {
         loaded.problem(
-            format!("Already bundled: {}", entry.id),
-            format!(
-                "skipped the installed {}: the app bundles a plugin with that id",
-                entry.id
-            ),
+            format!("{summary}: {}", entry.id),
+            format!("skipped the installed {}: {problem}", entry.id),
         );
         return;
     }
@@ -110,12 +111,6 @@ fn load_one(
             format!("skipped the installed {}: {error}", entry.id),
         ),
     }
-}
-
-/// Whether `manifest` is a drawing tool's, which the host loads as a kind of drawing rather
-/// than of node and gives no permissions (engine ADR 0048).
-pub(crate) fn is_tool(manifest: &Manifest) -> bool {
-    manifest.roles.contains(&Role::Tool)
 }
 
 /// What the user approved for `plugin`, in the form [`Host::load_plugin`] takes. Nothing if

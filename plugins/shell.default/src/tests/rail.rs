@@ -15,7 +15,7 @@ use super::{
 };
 use crate::Workstation;
 use crate::chrome::{CommandRef, Message, OVERLAY_STEP};
-use crate::layout::{contains, text_width};
+use crate::layout::{Metrics, contains, text_width};
 use crate::rail::{Tool, rail_tree, tip_item, tools, written_labels};
 
 /// An app command, a panel's command and two tool plugins: Trend line with a command, and an
@@ -58,8 +58,12 @@ pub(super) fn with_tools() -> Installed {
     }
 }
 
+fn metrics() -> Metrics {
+    Metrics::of(&Lengths::base(), &FixedMeasure, &[])
+}
+
 fn buttons(tools: &[Tool]) -> Vec<Button<'static, Message>> {
-    let Widget::Stack(rail) = rail_tree(tools) else {
+    let Widget::Stack(rail) = rail_tree(tools, &metrics(), &FixedMeasure) else {
         panic!("expected rail column");
     };
     assert_eq!(rail.axis, Axis::Column);
@@ -160,6 +164,35 @@ fn a_tool_whose_icon_the_set_lacks_shows_its_name() {
         ["tool.fib"],
         "a tool with an icon doesn't widen the rail"
     );
+}
+
+#[test]
+fn a_long_name_is_cut_and_the_rail_still_shows_in_a_narrow_window() {
+    let mut installed = with_tools();
+    let name = "Pitchfork-with-every-line";
+    installed.tools[1].name = name.into();
+    let metrics = metrics();
+    let written = buttons(&tools(&installed))[2].label.to_string();
+    let start = written.strip_suffix('\u{2026}').expect("an ellipsis");
+    assert!(name.starts_with(start) && !start.is_empty(), "{written}");
+    let width = |text: &str| text_width(text, metrics.text_md, &FixedMeasure);
+    assert!(width(&written) <= metrics.rail_label_w);
+    let one_more: String = name.chars().take(start.chars().count() + 1).collect();
+    assert!(
+        width(&format!("{one_more}\u{2026}")) > metrics.rail_label_w,
+        "no more is cut than must be: {written}"
+    );
+
+    let long = Metrics::of(&Lengths::base(), &FixedMeasure, &[name]);
+    let widest = metrics.rail_label_w + 2.0 * metrics.space_md;
+    assert!(near(long.rail_w - metrics.rail_w, widest - metrics.control));
+
+    let mut shell: Workstation<Recorder> = Workstation::default();
+    shell.installed(installed).unwrap();
+    view(&mut shell);
+    let pitchfork = rail_button(&shell, 2);
+    point_at(&mut shell, PointerAction::Moved, pitchfork);
+    assert_eq!(tip(&mut shell).unwrap().0, [name], "whole in the tooltip");
 }
 
 #[test]
@@ -302,7 +335,6 @@ fn a_tooltip_goes_on_a_press_and_when_the_pointer_leaves() {
 
 #[test]
 fn input_other_than_the_pointers_leaves_the_tooltip() {
-    use crate::layout::Metrics;
     use crate::rail::tip_after;
     use achart_sdk::draw::input::{Key, KeyEvent, KeyState, Modifiers, NamedKey};
     let shell = viewed_shell();
@@ -314,12 +346,14 @@ fn input_other_than_the_pointers_leaves_the_tooltip() {
         .geometry
         .rail
         .unwrap();
-    let metrics = Metrics::of(&Lengths::base(), &FixedMeasure, &[]);
     let key = Input::Key(KeyEvent {
         key: Key::Named(NamedKey::Shift),
         unmodified: Key::Named(NamedKey::Shift),
         state: KeyState::Pressed,
         modifiers: Modifiers::NONE,
     });
-    assert_eq!(tip_after(&key, Some(1), rail, &metrics, 3), Some(1));
+    assert_eq!(
+        tip_after(&key, Some(1), rail, &metrics(), &tools(&with_tools())),
+        Some(1)
+    );
 }

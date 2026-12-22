@@ -6,7 +6,8 @@ use achart_host::manifest::Permission;
 use super::{approved, folder_in, load};
 use crate::bundled;
 use crate::test_support::{
-    FEED_ID, empty_folder, empty_host, feed_v2_wasm, feed_wasm, sample_wasm, tool_feed_wasm,
+    FEED_ID, empty_folder, empty_host, feed_v2_wasm, feed_wasm, long_id_tool_wasm, sample_wasm,
+    tool_and_node_feed_wasm, tool_feed_wasm,
 };
 
 /// Installs `wasm` in `installs` as if the user approved what the prompt starts with.
@@ -43,6 +44,27 @@ fn an_installed_tool_loads_on_start_as_a_tool() {
     let loaded = load(&mut host, &installs, &bundled::table());
     assert_eq!(loaded.ids, [FEED_ID], "{:?}", loaded.problems);
     host.set_active_tool(Some(FEED_ID)).unwrap();
+}
+
+#[test]
+fn an_installed_tool_the_app_cant_run_is_skipped_with_the_reason() {
+    for (test, wasm, reason) in [
+        ("long-id", long_id_tool_wasm(), "too long"),
+        ("two-roles", tool_and_node_feed_wasm(), "another role"),
+    ] {
+        let folder = empty_folder(&format!("installed-tool-{test}"));
+        let installs = folder_in(&folder);
+        install(&installs, wasm);
+        let mut host = empty_host(&folder.join("workspace"));
+        let loaded = load(&mut host, &installs, &bundled::table());
+        assert!(loaded.ids.is_empty(), "{test}");
+        assert!(bundled::loaded_tools(&host).is_empty(), "{test}");
+        assert!(host.manifest(FEED_ID).is_none(), "{test}: nor as a node");
+        let [problem] = &loaded.problems[..] else {
+            panic!("{test}: one problem: {:?}", loaded.problems);
+        };
+        assert!(problem.detail.contains(reason), "{}", problem.detail);
+    }
 }
 
 #[test]
