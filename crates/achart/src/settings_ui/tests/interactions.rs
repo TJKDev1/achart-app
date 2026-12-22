@@ -12,7 +12,9 @@ use super::super::catalog::{default_target, stack_labels};
 use super::super::layout::Layout;
 use super::super::search::Destination;
 use super::super::views::ChromeMessage;
-use super::super::{Action, Change, EditTarget, Page, SettingsUi, SubjectOpen, colour_field_info};
+use super::super::{
+    Action, Change, EditTarget, Page, SettingsEnv, SettingsUi, SubjectOpen, colour_field_info,
+};
 use super::{
     Fixture, SIZE, click, drawn_text, escape, key_press, primary, redo_key, release, send, undo_key,
 };
@@ -177,6 +179,30 @@ fn outside_padding_and_header_pointer_events_route_accurately() {
     );
 }
 
+/// Types into the focused Shell field of Search, which applies only once Enter is pressed.
+fn check_text_applies_on_enter(ui: &mut SettingsUi, env: SettingsEnv<'_>) {
+    let edited = ui.text(env, &TextEvent::Commit("x".into()));
+    assert!(edited.redraw);
+    assert!(edited.actions.is_empty(), "typing applies nothing");
+    let enter = key_press(
+        Key::Named(NamedKey::Enter),
+        Key::Named(NamedKey::Enter),
+        Modifiers::default(),
+    );
+    let committed = ui.input(env, &enter, SIZE).actions;
+    let [
+        Action::Edit {
+            target: EditTarget::App { field },
+            change: Change::Set(Setting::Str(shell)),
+        },
+    ] = &committed[..]
+    else {
+        panic!("Enter applies the text once: {committed:?}");
+    };
+    assert_eq!(field, "shell");
+    assert!(shell.contains('x'), "with what was typed: {shell}");
+}
+
 #[test]
 fn sidebar_search_pane_and_form_route_ime_and_keys() {
     let fx = Fixture::new("settings-pointer-ime");
@@ -223,26 +249,7 @@ fn sidebar_search_pane_and_form_route_ime_and_keys() {
         ui.text_area().is_some(),
         "search hit control reports IME text_area"
     );
-    let edited = ui.text(env, &TextEvent::Commit("x".into()));
-    assert!(edited.redraw);
-    assert!(edited.actions.is_empty(), "typing applies nothing");
-    let enter = key_press(
-        Key::Named(NamedKey::Enter),
-        Key::Named(NamedKey::Enter),
-        Modifiers::default(),
-    );
-    let committed = ui.input(env, &enter, SIZE).actions;
-    let [
-        Action::Edit {
-            target: EditTarget::App { field },
-            change: Change::Set(Setting::Str(shell)),
-        },
-    ] = &committed[..]
-    else {
-        panic!("Enter applies the text once: {committed:?}");
-    };
-    assert_eq!(field, "shell");
-    assert!(shell.contains('x'), "with what was typed: {shell}");
+    check_text_applies_on_enter(&mut ui, env);
 
     // Shift+Tab from the App page background reaches Shell, the last control.
     send(&mut ui, &fx.host, vec![ChromeMessage::ClearSearch]);
