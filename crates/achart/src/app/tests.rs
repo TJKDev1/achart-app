@@ -238,6 +238,32 @@ fn closing_another_window_closes_it_without_saving() {
 }
 
 #[test]
+fn quitting_with_windows_open_saves_the_workspace() {
+    let folder = empty_folder("quit-saves");
+    let (mut app, mut host) = app(&folder);
+    let window = app.windows.keys()[0];
+    pan(&mut app, &mut host, window);
+    let panned = app.windows.saved();
+    app.exiting(&mut host, None).unwrap();
+    let saved = host_with_sample(&folder)
+        .open_workspace(&folder)
+        .unwrap()
+        .windows;
+    assert_eq!(saved, panned);
+}
+
+#[test]
+fn a_failed_save_at_quit_leaves_the_app_free_to_end() {
+    let folder = empty_folder("quit-fails");
+    let (mut app, mut host) = app(&folder);
+    let blocked = folder.join("blocked");
+    fs::write(&blocked, b"").unwrap();
+    app.saver = Some(Saver::unsaved(blocked.clone()));
+    app.exiting(&mut host, None).unwrap();
+    assert!(blocked.is_file(), "the file in the way is untouched");
+}
+
+#[test]
 fn an_app_without_a_saver_never_saves() {
     let folder = empty_folder("no-saver");
     let (mut app, mut host) = app(&folder);
