@@ -9,9 +9,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use achart_desktop::{
-    Approval, BundledRow, Cursor, Decision, Host, InstallError, InstalledPlugin, LogicalSize,
-    ManagerRequest, PermissionPrompt, PluginFile, PluginFolder, PluginLoaded, PluginManager,
-    Regranted, TextArea, WindowKey, describe,
+    Approval, BundledRow, BundledState, ConfirmLevel, Cursor, Decision, Host, InstallError,
+    InstalledPlugin, LogicalSize, ManagerRequest, PermissionPrompt, PluginFile, PluginFolder,
+    PluginLoaded, PluginManager, Regranted, TextArea, UnloadError, WindowKey,
 };
 use achart_draw::Command;
 use achart_draw::input::{Input, TextEvent};
@@ -19,9 +19,10 @@ use achart_draw::text::Measure;
 use achart_draw::theme::Theme;
 use achart_host::manifest::Permission;
 
-use crate::bundled::{Bundled, granted};
+use crate::bundled::{Bundled, CANDLES, LINE, SHELL_DEFAULT, granted};
 use crate::installed::is_bundled;
 use crate::report;
+use crate::settings_ui::catalog::display_name;
 use crate::trust_mark;
 use crate::trust_mark::setup::{SetupOutcome, TrustMarkSetup};
 
@@ -46,7 +47,27 @@ pub(crate) struct Trust {
     /// [`take_regranted`](Self::take_regranted) asks.
     regranted: Option<(String, Regranted)>,
     /// The plugin the user removed, until [`take_removed`](Self::take_removed) asks.
-    removed: Option<String>,
+    removed: Option<Removal>,
+    manager_message: Option<&'static str>,
+}
+
+/// What happened to a plugin after its files were deleted.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Removal {
+    pub(crate) id: String,
+    pub(crate) outcome: RemovalOutcome,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum RemovalOutcome {
+    Stopped,
+    /// The display name for the chart notice and Undo toast.
+    LeftChart(String),
+    /// The host refused to unload the plugin.
+    StillRunning {
+        name: String,
+        reason: UnloadError,
+    },
 }
 
 /// A trust screen.
@@ -72,7 +93,7 @@ pub(crate) enum Shown {
         prompt: PermissionPrompt,
         from: Origin,
     },
-    Manager(PluginManager),
+    Manager(Box<PluginManager>),
 }
 
 /// How an install's load ended, which [`Trust::install_ended`] returns.
@@ -104,6 +125,7 @@ impl Trust {
             cancelled: None,
             regranted: None,
             removed: None,
+            manager_message: None,
         }
     }
 
@@ -160,7 +182,7 @@ impl Trust {
         let manager = PluginManager::new(&listed)
             .with_bundled(bundled_rows(host, &self.bundled))
             .with_trust_mark(host.trust_mark().cloned());
-        self.shown = Some(Shown::Manager(manager));
+        self.shown = Some(Shown::Manager(Box::new(manager)));
         Ok(())
     }
 
@@ -394,7 +416,7 @@ impl Trust {
 
     /// The plugin the user removed since the last call, so the app can drop what it kept for
     /// it, such as its pin.
-    pub(crate) fn take_removed(&mut self) -> Option<String> {
+    pub(crate) fn take_removed(&mut self) -> Option<Removal> {
         self.removed.take()
     }
 
@@ -409,7 +431,7 @@ impl Trust {
             return;
         }
         if host.manifest(&manifest.id).is_some() {
-            // The host can't unload a plugin, so the old version runs until the next start.
+            // Unloading the old version would remove its nodes from the workspace.
             report(&format!(
                 "installed {} {}; it runs from the next start",
                 manifest.id, manifest.version
@@ -467,15 +489,44 @@ impl Trust {
         Some((id.clone(), apply_grants(host, id, approval)))
     }
 
+    /// The manager closes first because trust screens cover message dialogs.
+    pub(crate) fn take_manager_message(&mut self) -> Option<&'static str> {
+        self.manager_message.take()
+    }
+
     /// Carries out what the user asked the manager for.
     pub(crate) fn request(&mut self, host: &mut Host, request: ManagerRequest) {
         match request {
             ManagerRequest::Close => self.shown = None,
+            // Closing also discards the manager's pending Undo. Nothing changed on disk (#74).
+            ManagerRequest::RemoveBundled(_)
+            | ManagerRequest::RestoreBundled(_)
+            | ManagerRequest::RestoreDefaults => {
+                self.shown = None;
+                self.manager_message = Some("Built-in plugins are read-only. No plugins changed.");
+            }
+            ManagerRequest::Install => {
+                self.shown = None;
+                self.manager_message = Some(
+                    "Quit AChart, then run achart --install plugin.wasm in a terminal. \
+                     Replace plugin.wasm with your plugin’s path.",
+                );
+            }
             ManagerRequest::Review(id) => match self.installs.plugin(&id) {
                 Ok(Some(plugin)) => self.open_review(host, plugin, Origin::Manager),
                 Ok(None) => self.reopen_manager(host),
                 Err(error) => report(&format!("can't review {id}: {error}")),
             },
+            // An update can bundle an id the user already installed. Startup skipped that
+            // copy, so neither the running plugin nor its dependents belong to this install.
+            ManagerRequest::Remove(id) | ManagerRequest::RemoveAnyway(id)
+                if is_bundled(&id, &self.bundled) =>
+            {
+                match self.installs.remove_anyway(&id) {
+                    Ok(()) => self.reopen_manager(host),
+                    Err(error) => report(&format!("couldn't remove {id}: {error}")),
+                }
+            }
             ManagerRequest::Remove(id) => match self.installs.remove(&id, host.bus()) {
                 Ok(_rerouted) => self.removed(host, &id),
                 Err(InstallError::Needed(dependents)) => {
@@ -493,18 +544,39 @@ impl Trust {
     }
 
     fn removed(&mut self, host: &mut Host, id: &str) {
-        // An install still compiling stops here, since its files are gone.
-        if host.cancel_load(id) {
-            self.cancelled = self.installing.remove(id).flatten();
+        let name = host
+            .manifest(id)
+            .map_or(id, |manifest| manifest.display_name())
+            .to_owned();
+        let outcome = match host.unload_plugin(id) {
+            Ok(unloaded) => {
+                // Unloading also cancels a pending install.
+                if let Some(window) = self.installing.remove(id).flatten() {
+                    self.cancelled = Some(window);
+                }
+                if unloaded.nodes.is_empty() && unloaded.series.is_empty() {
+                    RemovalOutcome::Stopped
+                } else {
+                    RemovalOutcome::LeftChart(name)
+                }
+            }
+            Err(UnloadError::NotLoaded(_)) => RemovalOutcome::Stopped,
+            Err(reason) => RemovalOutcome::StillRunning { name, reason },
+        };
+        // A trust screen covers the chart notice and blocks its Undo button.
+        match &outcome {
+            RemovalOutcome::Stopped => self.reopen_manager(host),
+            RemovalOutcome::LeftChart(_) | RemovalOutcome::StillRunning { .. } => self.shown = None,
         }
-        if host.manifest(id).is_some() {
-            // The host can't unload a plugin that runs, so it runs until the app quits.
-            report(&format!("removed {id}; it stops at the next start"));
+        if let RemovalOutcome::StillRunning { reason, .. } = &outcome {
+            report(&format!("removed {id}; it runs until quit: {reason}"));
         } else {
             report(&format!("removed {id}"));
         }
-        self.removed = Some(id.to_owned());
-        self.reopen_manager(host);
+        self.removed = Some(Removal {
+            id: id.to_owned(),
+            outcome,
+        });
     }
 
     fn reopen_manager(&mut self, host: &Host) {
@@ -549,10 +621,18 @@ fn bundled_rows(host: &Host, table: &[Bundled]) -> Vec<BundledRow> {
             Some(BundledRow {
                 id: bundled.id.into(),
                 version: manifest.version.clone(),
-                granted: granted(&manifest.permissions, &bundled.grants)
-                    .iter()
-                    .map(describe)
-                    .collect(),
+                name: display_name(host, bundled.id),
+                kind: match bundled.id {
+                    CANDLES | LINE => "Series",
+                    SHELL_DEFAULT => "Shell",
+                    _ => "Data",
+                }
+                .into(),
+                granted: granted(&manifest.permissions, &bundled.grants),
+                state: BundledState::Loaded,
+                usage: "Read-only".into(),
+                effects: vec!["Removal unavailable".into()],
+                confirm: ConfirmLevel::Ask,
                 required: bundled.required,
             })
         })

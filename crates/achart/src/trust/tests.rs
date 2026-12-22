@@ -17,7 +17,7 @@ use crate::installed::{self, approved};
 use crate::test_support::{
     CATALOG_ID, FEED_ID, PROVIDER_ID, broken_feed_wasm, catalog_wasm, empty_folder, feed_wasm,
     finish_loads, host_with_sample, kraken_wasm, named_key_press, provider_wasm, sample_wasm,
-    tool_feed_wasm, user_wasm,
+    shell_wasm, tool_feed_wasm, user_wasm,
 };
 use crate::trust_mark;
 
@@ -51,6 +51,10 @@ fn stored(folder: &Path) -> Option<Vec<Permission>> {
 /// Finishes the load of the install `trust` began, as the event loop does, and says whether
 /// the plugin loaded.
 fn load(host: &mut Host, trust: &mut Trust) -> bool {
+    assert!(
+        trust.installing.keys().any(|id| host.is_compiling(id)),
+        "no install started a load"
+    );
     let loaded = finish_loads(host, 1);
     trust
         .install_ended(host, &loaded[0])
@@ -127,12 +131,23 @@ fn a_refused_permission_stays_refused_on_the_next_install() {
 #[test]
 fn a_bundled_plugin_cant_be_installed() {
     let folder = empty_folder("bundled-id");
-    let (host, mut trust, _) = setup(&folder);
+    let (mut host, mut trust, _) = setup(&folder);
     let file = folder.join("sample.wasm");
     fs::write(&file, sample_wasm()).unwrap();
     let error = trust.start_install(&host, &file).unwrap_err();
     assert!(error.contains("bundles"), "says why: {error}");
     assert!(!trust.is_open(), "no prompt");
+
+    // An older app may have installed this id before it was bundled.
+    let id = bundled::SAMPLE_SOURCE;
+    let copy = installs(&folder).folder().join(id);
+    fs::create_dir_all(&copy).unwrap();
+    fs::copy(file, copy.join("plugin.wasm")).unwrap();
+    trust.open_manager(&host).unwrap();
+    trust.request(&mut host, ManagerRequest::Remove(id.into()));
+    assert!(!copy.exists(), "the skipped install is gone");
+    assert!(host.manifest(id).is_some(), "the bundled source stays");
+    assert_eq!(trust.take_removed(), None, "it keeps its pin");
 }
 
 #[test]
@@ -154,6 +169,7 @@ fn the_manager_lists_the_bundled_plugins_that_loaded() {
         Permission::Storage,
     ];
     host.load_plugin(&kraken_wasm(), &grants).unwrap();
+    host.load_plugin(&shell_wasm(), &[]).unwrap();
     trust.open_manager(&host).unwrap();
     let Some(Shown::Manager(manager)) = &trust.shown else {
         panic!("the manager is open");
@@ -161,23 +177,46 @@ fn the_manager_lists_the_bundled_plugins_that_loaded() {
     let rows: Vec<_> = manager
         .bundled()
         .iter()
-        .map(|row| (row.id.as_str(), row.required, row.granted.len()))
+        .map(|row| {
+            (
+                row.id.as_str(),
+                row.kind.as_str(),
+                row.required,
+                row.granted.len(),
+            )
+        })
         .collect();
     assert_eq!(
         rows,
         [
-            (bundled::SAMPLE_SOURCE, true, 0),
-            (bundled::KRAKEN_SOURCE, false, 2),
-            (bundled::CANDLES, true, 0),
+            (bundled::SAMPLE_SOURCE, "Data", true, 0),
+            (bundled::KRAKEN_SOURCE, "Data", false, 2),
+            (bundled::CANDLES, "Series", true, 0),
+            (bundled::SHELL_DEFAULT, "Shell", true, 0),
         ],
-        "the loaded ones in the table's order, with what they run with; line and the shell \
-         didn't load here"
+        "loaded plugins in table order, with their grants; line was not loaded"
     );
     assert!(
         manager.bundled().iter().all(|row| !row.version.is_empty()),
         "each with its version"
     );
     assert!(manager.rows().is_empty(), "nothing installed");
+    trust.request(&mut host, ManagerRequest::RestoreDefaults);
+    assert!(!trust.is_open());
+    assert_eq!(
+        trust.take_manager_message(),
+        Some("Built-in plugins are read-only. No plugins changed.")
+    );
+    assert_eq!(
+        trust.take_manager_message(),
+        None,
+        "only show the message once"
+    );
+    trust.open_manager(&host).unwrap();
+    trust.request(&mut host, ManagerRequest::Install);
+    assert!(!trust.is_open());
+    let message = trust.take_manager_message().unwrap();
+    assert!(message.contains("achart --install plugin.wasm"));
 }
 
 #[test]
@@ -293,7 +332,7 @@ fn removing_in_the_manager_deletes_the_install() {
     };
     assert!(manager.rows().is_empty(), "and lists nothing");
     assert_eq!(
-        trust.take_removed().as_deref(),
+        trust.take_removed().map(|removed| removed.id).as_deref(),
         Some(FEED_ID),
         "the app hears of it"
     );
@@ -339,6 +378,11 @@ fn removing_a_plugin_others_need_asks_first_then_removes_it_anyway() {
         installs(&folder).plugin(PROVIDER_ID).unwrap().is_none(),
         "removed"
     );
+    assert!(
+        host.manifest(PROVIDER_ID).is_some(),
+        "still needed until quit"
+    );
+    assert!(!trust.is_open(), "the notice is visible");
 }
 
 #[test]
@@ -403,10 +447,10 @@ fn trust_screens_draw_and_handle_input_while_open() {
     let drawn = trust.draw(&theme, size, host.measurer());
     assert!(has_text(&drawn, ""), "the manager draws text");
     assert!(
-        !trust.input(&mut host, &escape, &theme, size),
-        "Escape does nothing on the manager's list"
+        trust.input(&mut host, &escape, &theme, size),
+        "Escape closes the manager and redraws"
     );
-    assert!(trust.is_open(), "the manager stays open");
+    assert!(!trust.is_open(), "the manager closed");
 }
 
 #[test]
@@ -583,7 +627,7 @@ fn a_switch_of_workspace_forgets_the_window_of_an_install() {
     let (mut host, mut trust, file) = setup(&folder);
     approve_install(&mut host, &mut trust, &file);
     let window = WindowKey(4);
-    trust.take_began(window);
+    assert_eq!(trust.take_began(window), Some(window));
     trust.forget_windows();
     assert!(!trust.installs_in(window));
     let loaded = finish_loads(&mut host, 1);
@@ -684,11 +728,14 @@ fn removing_a_plugin_while_it_compiles_cancels_its_load() {
         "the window hears of it"
     );
     assert_eq!(trust.take_cancelled(), None, "once");
-    assert_eq!(trust.take_removed().as_deref(), Some(FEED_ID));
+    assert_eq!(
+        trust.take_removed().map(|removed| removed.id).as_deref(),
+        Some(FEED_ID)
+    );
 }
 
 #[test]
-fn removing_a_plugin_that_runs_cancels_nothing() {
+fn removing_a_running_plugin_unloads_it() {
     let folder = empty_folder("remove-running");
     let (mut host, mut trust, file) = setup(&folder);
     approve_install(&mut host, &mut trust, &file);
@@ -697,8 +744,5 @@ fn removing_a_plugin_that_runs_cancels_nothing() {
     trust.open_manager(&host).unwrap();
     trust.request(&mut host, ManagerRequest::Remove(FEED_ID.into()));
     assert_eq!(trust.take_cancelled(), None);
-    assert!(
-        host.manifest(FEED_ID).is_some(),
-        "it runs until the app quits"
-    );
+    assert!(host.manifest(FEED_ID).is_none(), "unloaded at once");
 }

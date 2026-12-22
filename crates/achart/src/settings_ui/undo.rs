@@ -2,8 +2,10 @@
 //! (`docs/SETTINGS.md` §6, §12).
 
 use achart_core::Setting;
-use achart_desktop::{Preferences, PreferencesError};
-use achart_host::settings_schema::{ToSchema, same_setting};
+use achart_desktop::{
+    MODE_SETTING, OVERLAYS_SETTING, Preferences, PreferencesError, THEME_SETTING,
+};
+use achart_host::settings_schema::{StaticSettingsSchema, ToSchema, same_setting};
 
 use crate::toast::Walk;
 
@@ -78,12 +80,24 @@ impl PrefUndo {
 }
 
 /// Writes `value` for `field` in [`crate::SETTINGS`], resetting it out of `preferences.toml` when
-/// it matches the field's default so `preferences.toml` stays clean.
+/// it matches the field's default. Migrating a legacy theme writes all three appearance
+/// fields together, including defaults, so the file never holds a partial migration.
 pub(crate) fn write_app_setting(
     preferences: &mut Preferences,
     field: &str,
     value: &Setting,
 ) -> Result<(), PreferencesError> {
+    // Old theme names encoded the mode and sometimes an overlay. Split them in one
+    // write so a new theme keeps that mode and an explicit System choice takes effect.
+    if matches!(field, THEME_SETTING | MODE_SETTING | OVERLAYS_SETTING) {
+        let appearance = StaticSettingsSchema::new(&[crate::APPEARANCE_GROUP]).to_schema();
+        let saved = preferences.app(&appearance);
+        let current = super::appearance::current(&saved);
+        if saved.str(THEME_SETTING).ok() != Some(current.theme.as_str()) {
+            return preferences
+                .set_app(&appearance, current.write(saved).with(field, value.clone()));
+        }
+    }
     let schema = crate::SETTINGS.to_schema();
     if schema
         .field(field)

@@ -38,7 +38,7 @@ use std::time::Duration;
 
 use achart_chart::{ChartView, DRAW_BUDGET_NANOS};
 use achart_desktop::{
-    Appearance, BundledThemes, DesktopError, FileStorage, Host, Keymap, PLUGINS_FOLDER,
+    Appearance, BundledThemes, DesktopError, Dialogs, FileStorage, Host, Keymap, PLUGINS_FOLDER,
     PluginFolder, Preferences, THEME_FILE, ThemeFiles, ThemeProblem, WORKSPACE_FILE, WindowIcon,
     WindowOptions, Windows, appearance_fields, monotonic_clock, run_windows,
 };
@@ -62,6 +62,7 @@ mod app;
 mod bundled;
 mod charts;
 mod data_folder;
+mod dialogs;
 mod in_use;
 mod installed;
 mod notice;
@@ -93,7 +94,14 @@ const STEP_EVERY: Duration = Duration::from_millis(250);
 /// The app's own settings shown in its settings pages: appearance (defaulting to AChart's bundled
 /// theme) and shell. Split into constants because `StaticGroup::inputs` borrows its fields. The
 /// picker keeps its pins apart, in `picker::PICKER_STATE`.
-const APPEARANCE_FIELDS: [StaticField; 3] = appearance_fields(DEFAULT_THEME);
+const APPEARANCE_FIELDS: [StaticField; 3] = {
+    let [theme, overlays, mode] = appearance_fields(DEFAULT_THEME);
+    [
+        theme.with_aliases(&["colour scheme", "color scheme"]),
+        overlays.with_keywords(&["preset"]),
+        mode.with_keywords(&["light", "dark", "system", "colour scheme", "color scheme"]),
+    ]
+};
 const APPEARANCE_GROUP: StaticGroup = StaticGroup::inputs("Appearance", &APPEARANCE_FIELDS);
 pub(crate) const SETTINGS: StaticSettingsSchema =
     StaticSettingsSchema::new(&[APPEARANCE_GROUP, shell::GROUP]);
@@ -101,11 +109,41 @@ pub(crate) const SETTINGS: StaticSettingsSchema =
 const SYSTEM_MODE_AT_START: Mode = Mode::Dark;
 
 fn main() -> Result<(), Box<dyn Error>> {
+    let mut reports = Vec::new();
+    let mut launch = match prepare(&mut reports) {
+        Ok(launch) => launch,
+        Err(error) => {
+            let window = dialogs::failure_window(&reports, &error.to_string());
+            if let Err(display) =
+                window.and_then(|(host, app, options)| achart_desktop::run(host, app, options))
+            {
+                report(&display.to_string());
+            }
+            return Err(error);
+        }
+    };
+    launch.app.start_shell(&mut launch.host);
+    let options = window_options(launch.app.theme.clone());
+    let ran = run_windows(launch.host, launch.app, options);
+    clean_up(launch.unsaved, &launch.opening, &launch.data);
+    Ok(ran?)
+}
+
+struct Launch {
+    host: Host,
+    app: AChart,
+    unsaved: Option<Unsaved>,
+    opening: Opening,
+    data: PathBuf,
+}
+
+// After run_windows starts, the desktop event loop can't be started a second time.
+fn prepare(reports: &mut Vec<String>) -> Result<Launch, Box<dyn Error>> {
     let Args { install, workspace } = args(env::args_os().skip(1))?;
     let data = data_folder(System::current(), |name| env::var_os(name))
         .ok_or("can't find the data folder: the variable that names it is unset")?;
     let mut recent = open_recent(data.join(RECENT_FILE));
-    let claimed = claim_workspace(&data, workspace, &recent)?;
+    let claimed = claim_workspace(&data, workspace, &recent, reports)?;
     let (mut opening, in_use) = claimed.opening(&data.join(workspaces::FOLDER));
     let (stores, unsaved) = stores_before_open(&data, &opening.folder, opening.access);
     let mut host = new_host(&data, &stores)?;
@@ -114,8 +152,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     let table = bundled::table();
     let installs = installed::folder_in(&data);
     let exe = env::current_exe()?;
-    let bars = load_bars(&mut host, &exe, &installs, &table)?;
-    let (started, mut windows, as_saved) = start(&mut host, &mut opening, &bars)?;
+    let bars = load_bars(&mut host, &exe, &installs, &table, reports)?;
+    let mut dialogs = Dialogs::new();
+    let (started, mut windows, as_saved) = start(&mut host, &mut opening, &bars, &mut dialogs)?;
+    dialogs::startup_reports(&mut dialogs, reports);
     windows.set_reserved_chords(shell::reserved_chords());
     let opened_theme = open_theme(
         preferences::of(&host),
@@ -123,12 +163,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         theme_folder(&started, &opening.folder),
         &mut windows,
     );
-    let notices = start_notices(&started, &windows);
+    let notices = start_notices(&started);
     let saver = saver_for(started, as_saved, &opening, &mut host, &windows);
     add_recent(&mut recent, saver.as_ref());
-    let trust = open_trust(&mut host, &data, installs, table, install.as_deref());
-    let mut app = AChart {
+    let app = AChart {
         bars,
+        dialogs,
         notices,
         saver,
         windows,
@@ -139,9 +179,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         theme_problems: opened_theme.problems,
         close_save_failed: false,
         failures: Failures::default(),
-        trust,
+        trust: open_trust(&mut host, &data, installs, table, install.as_deref()),
         keymap: Keymap::default(),
         picker: None,
+        linked: None,
         settings: None,
         palette: AppPalette::new(),
         latest_input: None,
@@ -152,11 +193,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         in_use,
         data: data.clone(),
     };
-    app.start_shell(&mut host);
-    let options = window_options(app.theme.clone())?;
-    let ran = run_windows(host, app, options);
-    clean_up(unsaved, &opening, &data);
-    Ok(ran?)
+    Ok(Launch {
+        host,
+        app,
+        unsaved,
+        opening,
+        data,
+    })
 }
 
 /// What a run leaves once its windows have closed: deletes its `unsaved` stores, and the
@@ -217,8 +260,9 @@ fn load_bars(
     exe: &Path,
     installs: &PluginFolder,
     table: &[Bundled],
+    reports: &mut Vec<String>,
 ) -> Result<Bars, Box<dyn Error>> {
-    let loaded = load_plugins(host, &bundled::folder_beside(exe), installs, table)?;
+    let loaded = load_plugins(host, &bundled::folder_beside(exe), installs, table, reports)?;
     let candles = loaded
         .series_schema(CANDLES)
         .ok_or_else(|| format!("{CANDLES} has no settings schema"))?;
@@ -258,17 +302,15 @@ fn open_trust(
 }
 
 /// The options the app's windows open with, drawn with `theme` until it changes.
-///
-/// # Errors
-///
-/// If the window icon can't be made.
-fn window_options(theme: Theme) -> Result<WindowOptions, DesktopError> {
-    Ok(WindowOptions {
+fn window_options(theme: Theme) -> WindowOptions {
+    WindowOptions {
         title: TITLE.into(),
         step_every: STEP_EVERY,
         theme,
-        icon: Some(window_icon()?),
-    })
+        icon: window_icon()
+            .inspect_err(|error| report(&error.to_string()))
+            .ok(),
+    }
 }
 
 /// The saver of the workspace `started` in `opening`'s folder, `None` if the app saves nothing this run.
@@ -398,6 +440,7 @@ fn start(
     host: &mut Host,
     opening: &mut Opening,
     bars: &Bars,
+    dialogs: &mut Dialogs,
 ) -> Result<(Started, Windows, bool), Box<dyn Error>> {
     let (access, location) = (opening.access, opening.location);
     let mut started = workspace::open(host, &opening.folder, access, location)?;
@@ -405,10 +448,8 @@ fn start(
     if let Some(set_aside) = opening.set_aside.take() {
         started.unopened = Some(set_aside);
     }
-    if let Some(message) = unopened_message(&started, &opening.folder) {
-        report(&message);
-    }
-    let (windows, as_saved) = open_windows(host, &started, bars)?;
+    report_unopened(dialogs, &started, &opening.folder);
+    let (windows, as_saved) = open_windows(host, &started, bars, dialogs)?;
     Ok((started, windows, as_saved))
 }
 
@@ -428,6 +469,7 @@ fn open_windows(
     host: &mut Host,
     started: &Started,
     bars: &Bars,
+    dialogs: &mut Dialogs,
 ) -> Result<(Windows, bool), String> {
     let mut windows = Windows::new(host.bus());
     let sample = started.source;
@@ -446,7 +488,11 @@ fn open_windows(
     let all: Vec<_> = host.graph().charts().map(|(chart, _)| chart).collect();
     let named = charts::name_charts(host, &all)?;
     let as_saved = as_saved && named == 0;
-    workspace::end_repair(host, &started.relaid);
+    let repaired = workspace::end_repair(host, &started.relaid);
+    if let Some(message) = workspace::dropped_message(repaired) {
+        report(&message);
+        dialogs::message(dialogs, &message);
+    }
     Ok((windows, as_saved))
 }
 
@@ -629,10 +675,11 @@ fn claim_workspace(
     data: &Path,
     workspace: Option<PathBuf>,
     recent: &Recent,
+    reports: &mut Vec<String>,
 ) -> Result<Claimed, String> {
     match workspace {
         Some(given) => claim_given(data, &given),
-        None => claim_first_free(data, recent),
+        None => claim_first_free(data, recent, reports),
     }
 }
 
@@ -679,7 +726,11 @@ fn claim_given(data: &Path, given: &Path) -> Result<Claimed, String> {
 /// # Errors
 ///
 /// If a folder can't be made, or other runs have a thousand default workspaces open.
-fn claim_first_free(data: &Path, recent: &Recent) -> Result<Claimed, String> {
+fn claim_first_free(
+    data: &Path,
+    recent: &Recent,
+    reports: &mut Vec<String>,
+) -> Result<Claimed, String> {
     let workspaces = data.join(workspaces::FOLDER);
     for folder in recent.existing() {
         let taken = InUse::take(data, folder);
@@ -692,7 +743,10 @@ fn claim_first_free(data: &Path, recent: &Recent) -> Result<Claimed, String> {
                 let claimed = Claimed::new(folder.to_path_buf(), taken, Pick::Chosen);
                 return Ok(claimed.with_set_aside(set_aside));
             }
-            Err(message) => report(&message),
+            Err(message) => {
+                report(&message);
+                reports.push(format!("Skipped workspace: {}", folder.display()));
+            }
         }
     }
     let defaults = workspaces::numbered(workspaces::DEFAULT).map(|name| workspaces.join(name));
@@ -707,6 +761,7 @@ fn claim_first_free(data: &Path, recent: &Recent) -> Result<Claimed, String> {
             Ok(set_aside) => set_aside,
             Err(message) => {
                 report(&message);
+                reports.push(format!("Skipped workspace: {}", folder.display()));
                 continue;
             }
         };
@@ -876,21 +931,23 @@ fn load_plugins(
     folder: &Path,
     installs: &PluginFolder,
     table: &[Bundled],
+    reports: &mut Vec<String>,
 ) -> Result<bundled::Loaded, String> {
     let loaded = bundled::load(host, folder, table);
     let installed = installed::load(host, installs, table);
     for problem in loaded.problems.iter().chain(&installed.problems) {
-        report(problem);
+        report(&problem.detail);
+        reports.push(problem.summary.clone());
     }
     let missing = loaded.missing(table);
     if missing.is_empty() {
         return Ok(loaded);
     }
-    Err(format!(
-        "the app needs {} from {}. Build the plugins with scripts/build-plugins.sh",
-        missing.join(", "),
+    report(&format!(
+        "Build the plugins in {} with scripts/build-plugins.sh",
         folder.display()
-    ))
+    ));
+    Err(format!("missing required plugins: {}", missing.join(", ")))
 }
 
 /// The preferences in the file at `path`. Until the app has a settings screen (#16), it
@@ -937,18 +994,30 @@ fn unopened_message(started: &Started, folder: &Path) -> Option<String> {
     }
 }
 
-/// The notices if `started` has a workspace file that didn't open, in a few words: a passing one
-/// in the first of `windows` if the app set it aside, and a standing one in every window if the
-/// app saves nothing this run.
-fn start_notices(started: &Started, windows: &Windows) -> Notices {
+fn report_unopened(dialogs: &mut Dialogs, started: &Started, folder: &Path) {
+    if let Some(message) = unopened_message(started, folder) {
+        report(&message);
+    }
+    let text = match &started.unopened {
+        None => return,
+        Some(Unopened::SetAside { to, .. }) => {
+            format!("Damaged workspace moved to {}", to.display())
+        }
+        Some(Unopened::LeftAlone(_)) => {
+            format!("Changes won't save. Couldn't open {}", folder.display())
+        }
+        Some(Unopened::Held) => {
+            format!("Changes won't save. Open elsewhere: {}", folder.display())
+        }
+    };
+    dialogs::message(dialogs, &text);
+}
+
+/// Keep the warning visible after OK while the app saves nothing.
+fn start_notices(started: &Started) -> Notices {
     let mut notices = Notices::default();
     match &started.unopened {
-        None => {}
-        Some(Unopened::SetAside { .. }) => {
-            if let Some(&window) = windows.keys().first() {
-                notices.show_passing(window, "Damaged workspace set aside");
-            }
-        }
+        None | Some(Unopened::SetAside { .. }) => {}
         Some(Unopened::LeftAlone(_)) => notices.show_standing("Workspace not opened, not saving"),
         Some(Unopened::Held) => notices.show_standing("Open elsewhere, not saving"),
     }

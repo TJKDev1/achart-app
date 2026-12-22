@@ -15,7 +15,6 @@ use achart_desktop::{
     ChartWindow, Host, LayerTarget, PaletteAction, PaletteSources, Scope, SettingTarget, Subject,
     TargetScope, Variant, WindowKey,
 };
-use achart_host::settings_schema::ToSchema;
 use achart_host::{SettingsForm, View};
 use achart_palette::{
     CatalogEntry, SymbolSearch, SymbolSource, Workspace, catalog_queries, split_words,
@@ -24,7 +23,7 @@ use achart_palette::{
 use super::intents::timeframe_token;
 use super::quotes::quotes_for;
 use super::{AChart, Origins, RowInputs};
-use crate::charts::{self, source_of};
+use crate::charts::source_of;
 use crate::picker::{self, Picker};
 use crate::recent::same_folder;
 use crate::settings_ui::catalog::{chart_subjects, display_name};
@@ -36,9 +35,8 @@ use crate::{in_use, preferences, report, workspaces};
 /// the chart `chart`, each with its value now. A series or node whose form doesn't build, such
 /// as one of a newer version, adds nothing.
 pub(super) fn add_settings(sources: &mut PaletteSources, host: &Host, chart: Option<ChartId>) {
-    let schema = crate::SETTINGS.to_schema();
     let preferences = preferences::of(host);
-    let values = preferences.app(&schema);
+    let (schema, values) = crate::settings_ui::appearance::app_fields(preferences);
     sources.add_settings(
         &SettingsForm::new(&schema, &values, None),
         &SettingTarget::App,
@@ -108,13 +106,11 @@ pub(super) fn workspace_rows<'a>(
     recent: impl IntoIterator<Item = &'a Path>,
 ) -> Vec<Workspace> {
     let row = |folder: &Path, name: String| {
-        // The engine has no way to read a workspace's charts without opening it, so a row
-        // counts none; the app marks the open one Current.
         Some(Workspace {
             folder: folder.to_str()?.to_owned(),
             name,
             current: false,
-            charts: 0,
+            charts: chart_count(folder),
         })
     };
     let mut rows: Vec<Workspace> = workspaces::named(named_in)
@@ -133,6 +129,14 @@ pub(super) fn workspace_rows<'a>(
         }
     }
     rows
+}
+
+/// How many charts the workspace saved in `folder` has, or `None` if its file doesn't read. The
+/// row then shows no count, and picking it reports why it doesn't open.
+fn chart_count(folder: &Path) -> Option<usize> {
+    Host::workspace_summary(folder)
+        .ok()
+        .map(|summary| summary.charts)
 }
 
 /// What a step of the palette's catalogs did.
@@ -167,57 +171,54 @@ fn symbol_rows(catalogs: &Picker, host: &Host, origins: &Origins) -> Vec<Catalog
         .collect()
 }
 
-/// Reports that a row couldn't set `field`, since the chart no longer has what it belongs to.
-fn gone<T>(field: &str) -> Option<T> {
-    report(&format!("couldn't set {field}: the chart no longer has it"));
-    None
-}
-
 /// What the setting row's `action` edits and the value it sets, as the settings screen edits
 /// it: an app setting, your defaults for a plugin, or a node's or a series' own layer. `None`
-/// for any other action, or for a node or series the chart no longer has, which is reported.
-fn setting_edit<'a>(host: &Host, action: &'a PaletteAction) -> Option<(EditTarget, &'a Setting)> {
+/// for any other action.
+///
+/// # Errors
+///
+/// Why the row can't set it: the chart no longer has the node or series.
+fn setting_edit<'a>(
+    host: &Host,
+    action: &'a PaletteAction,
+) -> Result<Option<(EditTarget, &'a Setting)>, String> {
+    let graph = host.graph();
+    let gone = |field: &str| format!("couldn't set {field}: the chart no longer has it");
     let layer = |target, field: &String| EditTarget::Layer {
         target,
         field: field.clone(),
     };
-    match action {
-        PaletteAction::SetAppSetting { field, value } => Some((
+    let edit = match action {
+        PaletteAction::SetAppSetting { field, value } => (
             EditTarget::App {
                 field: field.clone(),
             },
             value,
-        )),
+        ),
         PaletteAction::SetDefaultSetting {
             plugin,
             field,
             value,
-        } => Some((
+        } => (
             EditTarget::Plugin {
                 plugin: plugin.clone(),
                 field: field.clone(),
             },
             value,
-        )),
+        ),
         PaletteAction::SetNodeSetting { node, field, value } => {
-            let plugin = host
-                .graph()
-                .description(*node)
-                .map(|node| node.kind.as_str());
-            let target = node_layer(plugin.or_else(|| gone(field))?, *node);
-            Some((layer(target, field), value))
+            let plugin = graph.description(*node).map(|node| node.kind.as_str());
+            let target = node_layer(plugin.ok_or_else(|| gone(field))?, *node);
+            (layer(target, field), value)
         }
         PaletteAction::SetSeriesSetting {
             series,
             field,
             value,
         } => {
-            let plugin = host
-                .graph()
-                .series(*series)
-                .map(|series| series.kind.as_str());
-            let target = series_layer(plugin.or_else(|| gone(field))?, *series);
-            Some((layer(target, field), value))
+            let plugin = graph.series(*series).map(|series| series.kind.as_str());
+            let target = series_layer(plugin.ok_or_else(|| gone(field))?, *series);
+            (layer(target, field), value)
         }
         PaletteAction::RunAppCommand { .. }
         | PaletteAction::RunPluginCommand { .. }
@@ -228,13 +229,15 @@ fn setting_edit<'a>(host: &Host, action: &'a PaletteAction) -> Option<(EditTarge
         | PaletteAction::OpenAddForm { .. }
         | PaletteAction::OpenSettingInForm { .. }
         | PaletteAction::OpenWorkspace { .. }
+        | PaletteAction::UseScope { .. }
         | PaletteAction::SearchAllSources
         | PaletteAction::SearchProviderOnce { .. }
         | PaletteAction::RetryProvider { .. }
         | PaletteAction::SubmitAsk { .. }
         | PaletteAction::ReviewPlugin { .. }
-        | PaletteAction::NoOp => None,
-    }
+        | PaletteAction::NoOp => return Ok(None),
+    };
+    Ok(Some(edit))
 }
 
 /// The first word of `query` when the rest names a timeframe (`btc 4h`, `btc 4 hours`).
@@ -483,13 +486,10 @@ impl AChart {
                 Some(false)
             }
             PaletteAction::OpenWorkspace { folder } => {
-                Some(match self.open_folder(host, Path::new(folder)) {
-                    Ok(()) => true,
-                    Err(error) => {
-                        report(&format!("couldn't switch to {folder}: {error}"));
-                        false
-                    }
-                })
+                if let Err(error) = self.open_folder(host, Path::new(folder)) {
+                    report(&format!("couldn't switch to {folder}: {error}"));
+                }
+                Some(true)
             }
             PaletteAction::SetAppSetting { .. }
             | PaletteAction::SetNodeSetting { .. }
@@ -504,6 +504,7 @@ impl AChart {
             | PaletteAction::OpenSymbol { .. }
             | PaletteAction::AddPlugin { .. }
             | PaletteAction::OpenAddForm { .. }
+            | PaletteAction::UseScope { .. }
             | PaletteAction::SearchAllSources
             | PaletteAction::SearchProviderOnce { .. }
             | PaletteAction::RetryProvider { .. }
@@ -524,8 +525,13 @@ impl AChart {
         if let PaletteAction::OpenSettingInForm { target, .. } = action {
             return self.open_setting(host, window, target);
         }
-        let Some((target, value)) = setting_edit(host, action) else {
-            return false;
+        let (target, value) = match setting_edit(host, action) {
+            Ok(Some(edit)) => edit,
+            Ok(None) => return false,
+            Err(problem) => {
+                report(&problem);
+                return false;
+            }
         };
         let edit = SettingsAction::Edit {
             target,
@@ -586,13 +592,7 @@ impl AChart {
             report(&format!("{plugin} no longer lists {entry_id}"));
             return false;
         };
-        match charts::open(host, &mut self.windows, &self.bars, &picked) {
-            Ok(()) => true,
-            Err(error) => {
-                report(&format!("couldn't open {entry_id} from {plugin}: {error}"));
-                false
-            }
-        }
+        self.open_picked(host, &picked)
     }
 }
 

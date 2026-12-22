@@ -52,6 +52,7 @@ use crate::preferences;
 use crate::report;
 
 pub(crate) mod draw;
+pub(crate) mod linked;
 
 /// The versions of `source.catalog` the picker reads.
 const RANGE: &str = "^0.1";
@@ -532,6 +533,29 @@ impl Picker {
                 tab.problem = Some(Failure::new("Didn't start"));
             }
         }
+    }
+
+    /// A catalog may answer only its newest request. Requeue outstanding pages
+    /// before the linked charts use the catalogs, in case the picker stays open.
+    pub(crate) fn pause(&mut self) {
+        for tab in &mut self.tabs {
+            let Some(asking) = tab.asking.take() else {
+                continue;
+            };
+            let page = if asking.request.after.is_some() {
+                Wanted::More
+            } else {
+                Wanted::First(asking.request.query)
+            };
+            tab.wanted.get_or_insert(page);
+        }
+        self.notice("Loading");
+    }
+
+    /// Resume browsing after the user interrupts a linked symbol search.
+    pub(crate) fn resume(&mut self) {
+        self.notice = None;
+        self.changed = true;
     }
 
     /// Sends the requests the tabs want, steps the catalogs at `now`, takes their answers, and

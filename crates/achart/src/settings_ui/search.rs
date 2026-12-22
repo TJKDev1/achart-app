@@ -5,7 +5,8 @@ use std::collections::BTreeSet;
 
 use achart_core::{ChartId, Setting, Settings};
 use achart_desktop::{Host, Preferences, Subject};
-use achart_host::settings_schema::{Field, SettingsSchema, ToSchema};
+use achart_host::settings_schema::{Field, SettingsSchema};
+use achart_palette::{AliasContext, MatchCandidate, MatchScore, match_candidate};
 
 use super::EditTarget;
 use super::catalog::{
@@ -41,7 +42,7 @@ pub(crate) struct SearchResults {
     pub(crate) nearest: Option<String>,
 }
 
-/// Searches fields across App, `chart`'s subjects and loaded plugins by label, help and group.
+/// Searches fields across App, `chart`'s subjects and loaded plugins by their public terms.
 ///
 /// When no field matches, suggests the closest known term within `max(3, len / 2)` edits.
 #[must_use]
@@ -55,10 +56,8 @@ pub(crate) fn search_fields(
     if needle.is_empty() {
         return SearchResults::default();
     }
-    let mut collector = SearchCollector::new(&needle);
-
-    let app_schema = crate::SETTINGS.to_schema();
-    let app_values = preferences.app(&app_schema);
+    let (app_schema, app_values) = super::appearance::app_fields(preferences);
+    let mut collector = SearchCollector::new(&needle, &app_schema, host);
     collector.scan(
         &ScanPage {
             schema: &app_schema,
@@ -137,15 +136,30 @@ struct ScanPage<'a> {
 /// Accumulates search matches and candidate labels across multiple schemas.
 struct SearchCollector<'a> {
     needle: &'a str,
-    hits: Vec<SearchHit>,
+    aliases: AliasContext,
+    ranked: Vec<(MatchScore, SearchHit)>,
+    context: Vec<SearchHit>,
     terms: BTreeSet<String>,
 }
 
 impl<'a> SearchCollector<'a> {
-    fn new(needle: &'a str) -> Self {
+    fn new(needle: &'a str, app: &SettingsSchema, host: &Host) -> Self {
+        // Register labels before scoring so an alias can't outrank a label on a later page.
+        // Chart subjects reuse the loaded plugins' schemas.
+        let mut aliases = AliasContext::new();
+        let plugins = host.settings_schemas().map(|(_, schema)| schema);
+        for schema in std::iter::once(app).chain(plugins) {
+            for group in &schema.groups {
+                for field in &group.fields {
+                    aliases.register_entry_name(&field.label);
+                }
+            }
+        }
         Self {
             needle,
-            hits: Vec::new(),
+            aliases,
+            ranked: Vec::new(),
+            context: Vec::new(),
             terms: BTreeSet::new(),
         }
     }
@@ -157,37 +171,56 @@ impl<'a> SearchCollector<'a> {
             let group_matches = group.label.to_ascii_lowercase().contains(self.needle);
             for field in &group.fields {
                 self.terms.insert(field.label.clone());
-                let matched = page_matches
-                    || group_matches
-                    || field.label.to_ascii_lowercase().contains(self.needle)
-                    || field.help.to_ascii_lowercase().contains(self.needle);
-                if matched {
-                    let value = value_or_default(field, page.values);
-                    let value_text = format_setting(field, &value);
-                    self.hits.push(SearchHit {
-                        page_name: page.page_name.to_owned(),
-                        group_label: group.label.clone(),
-                        field: field.clone(),
-                        value,
-                        value_text,
-                        edit_target: make_target(field),
-                        destination: page.destination.clone(),
-                    });
+                let candidate = MatchCandidate {
+                    title: &field.label,
+                    // Field names are storage keys, not search terms.
+                    id: "",
+                    aliases: &field.aliases,
+                    keywords: &field.keywords,
+                    is_app: matches!(page.destination, Destination::App),
+                    sensitive: false,
+                };
+                let score = match_candidate(self.needle, &candidate, &self.aliases);
+                if score.is_none()
+                    && !page_matches
+                    && !group_matches
+                    && !field.help.to_ascii_lowercase().contains(self.needle)
+                {
+                    continue;
+                }
+                let value = value_or_default(field, page.values);
+                let hit = SearchHit {
+                    page_name: page.page_name.to_owned(),
+                    group_label: group.label.clone(),
+                    field: field.clone(),
+                    value_text: format_setting(field, &value),
+                    value,
+                    edit_target: make_target(field),
+                    destination: page.destination.clone(),
+                };
+                if let Some(score) = score {
+                    self.ranked.push((score, hit));
+                } else {
+                    self.context.push(hit);
                 }
             }
         }
     }
 
-    fn finish(self) -> SearchResults {
-        let nearest = self
-            .hits
+    fn finish(mut self) -> SearchResults {
+        // Keep page and schema order on ties and for page, group and help matches.
+        self.ranked.sort_by_key(|(score, _)| *score);
+        let hits: Vec<_> = self
+            .ranked
+            .into_iter()
+            .map(|(_, hit)| hit)
+            .chain(self.context)
+            .collect();
+        let nearest = hits
             .is_empty()
             .then(|| nearest_term(self.needle, &self.terms))
             .flatten();
-        SearchResults {
-            hits: self.hits,
-            nearest,
-        }
+        SearchResults { hits, nearest }
     }
 }
 

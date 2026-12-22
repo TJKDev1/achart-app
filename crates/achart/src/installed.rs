@@ -33,53 +33,76 @@ pub(crate) fn load(host: &mut Host, installs: &PluginFolder, table: &[Bundled]) 
     let listed = match installs.list() {
         Ok(listed) => listed,
         Err(error) => {
-            loaded.problems.push(format!(
-                "couldn't list the installed plugins in {}: {error}",
-                installs.folder().display()
-            ));
+            loaded.problem(
+                "Couldn't list installed plugins".into(),
+                format!(
+                    "couldn't list the installed plugins in {}: {error}",
+                    installs.folder().display()
+                ),
+            );
             return loaded;
         }
     };
     for entry in listed {
-        let plugin = match entry.plugin {
-            Ok(plugin) => plugin,
-            Err(error) => {
-                loaded
-                    .problems
-                    .push(format!("skipped the installed {}: {error}", entry.id));
-                continue;
-            }
-        };
-        if is_bundled(&entry.id, table) {
-            loaded.problems.push(format!(
+        load_one(host, entry, table, &mut loaded);
+    }
+    loaded
+}
+
+fn load_one(
+    host: &mut Host,
+    entry: achart_desktop::Listed,
+    table: &[Bundled],
+    loaded: &mut Loaded,
+) {
+    let plugin = match entry.plugin {
+        Ok(plugin) => plugin,
+        Err(error) => {
+            loaded.problem(
+                format!("Couldn't load {}", entry.id),
+                format!("skipped the installed {}: {error}", entry.id),
+            );
+            return;
+        }
+    };
+    if is_bundled(&entry.id, table) {
+        loaded.problem(
+            format!("Already bundled: {}", entry.id),
+            format!(
                 "skipped the installed {}: the app bundles a plugin with that id",
                 entry.id
-            ));
-            continue;
-        }
-        let Some(approval) = &plugin.approval else {
-            loaded.problems.push(format!(
+            ),
+        );
+        return;
+    }
+    let Some(approval) = &plugin.approval else {
+        loaded.problem(
+            format!("Review permissions: {}", entry.id),
+            format!(
                 "didn't load the installed {}: you haven't decided what it may do. Review it \
                  in the plugin manager",
                 entry.id
-            ));
-            continue;
-        };
-        if !plugin.newly_asked().is_empty() {
-            loaded.problems.push(format!(
+            ),
+        );
+        return;
+    };
+    if !plugin.newly_asked().is_empty() {
+        loaded.problem(
+            format!("New permissions requested: {}", entry.id),
+            format!(
                 "the installed {} asks for more than you approved; it runs with your earlier \
                  answers until you review it in the plugin manager",
                 entry.id
-            ));
-        }
-        match host.load_plugin(plugin.file.wasm(), &approval.approved) {
-            Ok(id) => loaded.ids.push(id),
-            Err(error) => loaded
-                .problems
-                .push(format!("skipped the installed {}: {error}", entry.id)),
-        }
+            ),
+        );
     }
-    loaded
+    match host.load_plugin(plugin.file.wasm(), &approval.approved) {
+        Ok(id) => loaded.ids.push(id),
+        Err(error) => loaded.problem(
+            format!("Couldn't load {}", entry.id),
+            format!("skipped the installed {}: {error}", entry.id),
+        ),
+    }
 }
 
 /// What the user approved for `plugin`, in the form [`Host::load_plugin`] takes. Nothing if

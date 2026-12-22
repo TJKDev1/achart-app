@@ -9,14 +9,14 @@ use std::path::PathBuf;
 use achart_chart::ChartView;
 use achart_core::{ChartId, Timestamp, Walked};
 use achart_desktop::{
-    Appearance, ChartWindow, CommandRun, Cursor, DesktopError, Host, Keymap, LogicalSize,
+    Appearance, ChartWindow, CommandRun, Cursor, DesktopError, Dialogs, Host, Keymap, LogicalSize,
     ModeSetting, MultiWindowApp, Owner, PluginLoaded, PreferencesUndoError, Regranted,
     ReservedAction, SavedWindow, ShellChoice, ShellEffect, Subject, TextArea, ThemeFiles,
     ThemeOptions, ThemeProblem, ThemeStack, WindowFrame, WindowKey, Windows, WorkspaceError,
     chord_from_text, palette_command,
 };
 use achart_draw::Command;
-use achart_draw::input::{Input, KeyEvent, TextEvent};
+use achart_draw::input::{Input, KeyEvent, KeyState, PointerAction, TextEvent, TouchPhase};
 use achart_draw::theme::{LengthToken, Mode, Theme};
 use achart_host::settings_schema::ToSchema;
 use achart_host::{CommandFlags, Commands, Keybinding};
@@ -25,6 +25,7 @@ use crate::charts::{self, Bars, Picked};
 use crate::in_use::InUse;
 use crate::notice::Notices;
 use crate::picker::draw::{self, Surface};
+use crate::picker::linked::Lookup;
 use crate::picker::{self, Picker, Response};
 use crate::preferences;
 use crate::recent::Recent;
@@ -33,7 +34,7 @@ use crate::settings_ui::undo::PrefUndo;
 use crate::settings_ui::{SettingsEnv, SettingsUi, SubjectOpen};
 use crate::shell;
 use crate::toast::{Pointed, Toasts, Walk, toast_height};
-use crate::trust::Trust;
+use crate::trust::{Removal, RemovalOutcome, Trust};
 use crate::workspace;
 
 pub(crate) use palette::AppPalette;
@@ -50,6 +51,7 @@ pub(crate) const AUTOSAVE_EVERY: i64 = 5 * 60 * 1_000_000_000;
 pub(crate) struct AChart {
     /// How a chart draws its source's bars.
     pub(crate) bars: Bars,
+    pub(crate) dialogs: Dialogs,
     pub(crate) windows: Windows,
     /// The theme, overlays and mode the user picked, which [`theme`](Self::theme) is built from.
     pub(crate) appearance: Appearance,
@@ -79,6 +81,8 @@ pub(crate) struct AChart {
     pub(crate) keymap: Keymap,
     /// The source picker, while it's open.
     pub(crate) picker: Option<Picker>,
+    /// An entry waiting for the other sources in its link group.
+    pub(crate) linked: Option<Lookup>,
     /// The settings screen, while it's open (`docs/SETTINGS.md`, #16).
     pub(crate) settings: Option<SettingsUi>,
     /// The command palette, on the host's layer (engine ADR 0075).
@@ -278,14 +282,17 @@ impl AChart {
             location: workspace::Location::of(&data.join(crate::workspaces::FOLDER), folder),
             pick,
         };
-        let (started, windows, as_saved) = crate::start(&mut host, &mut opening, &bars).unwrap();
+        let mut dialogs = Dialogs::new();
+        let (started, windows, as_saved) =
+            crate::start(&mut host, &mut opening, &bars, &mut dialogs).unwrap();
         let theme_folder = started.saves().then_some(folder);
-        let notices = crate::start_notices(&started, &windows);
+        let notices = crate::start_notices(&started);
         let saver = crate::saver_for(started, as_saved, &opening, &mut host, &windows);
         let mut recent = crate::open_recent(data.join(crate::recent::RECENT_FILE));
         crate::add_recent(&mut recent, saver.as_ref());
         let app = Self {
             bars,
+            dialogs,
             windows,
             appearance: Appearance::default(),
             theme_files: ThemeFiles::beside(preferences::of(&host).path(), theme_folder),
@@ -298,6 +305,7 @@ impl AChart {
             trust: Trust::new(crate::installed::folder_in(data), crate::bundled::table()),
             keymap: Keymap::default(),
             picker: None,
+            linked: None,
             settings: None,
             palette: AppPalette::new(),
             latest_input: None,
@@ -462,8 +470,11 @@ impl AChart {
                 }
                 false
             }
-            // Panic has no chord until live trading exists; the host handles Shells itself.
-            ReservedAction::Panic | ReservedAction::Shells => false,
+            // Panic has no chord until live trading exists; the host handles Shells and focus.
+            ReservedAction::Panic
+            | ReservedAction::Shells
+            | ReservedAction::FocusNext
+            | ReservedAction::FocusPrevious => false,
         }
     }
 
@@ -726,9 +737,18 @@ impl AChart {
         }
     }
 
+    /// The palette closes before the catalogs answer. The picker has its own status line.
+    fn loading_in(&self, window: WindowKey) -> bool {
+        self.picker.is_none()
+            && self
+                .linked
+                .as_ref()
+                .is_some_and(|lookup| lookup.picked.window == window)
+    }
+
     /// How far above the foot of `window` its toast goes: clear of its notice, if it shows one.
     fn toast_above(&self, window: WindowKey) -> f32 {
-        if self.notices.shows(window) {
+        if self.loading_in(window) || self.notices.shows(window) {
             toast_height(&self.theme) + self.theme.length(LengthToken::SmallSpace)
         } else {
             0.0
@@ -768,7 +788,8 @@ impl AChart {
 
     /// Closes the source picker, if it's open, and stops the catalogs it started.
     pub(crate) fn close_picker(&mut self, host: &mut Host) {
-        if self.picker.take().is_some() {
+        let lookup = self.linked.take();
+        if self.picker.take().is_some() || lookup.is_some() {
             host.close_catalogs();
             self.sync_toggles(host);
         }
@@ -795,6 +816,9 @@ impl AChart {
         size: LogicalSize<u32>,
     ) -> bool {
         let redraw = self.trust.input(host, input, &self.theme, size);
+        if let Some(message) = self.trust.take_manager_message() {
+            crate::dialogs::message(&mut self.dialogs, message);
+        }
         if let Some(shown) = self.trust.take_began(window) {
             self.notices.show_until_taken_down(shown, "Installing");
         }
@@ -810,17 +834,41 @@ impl AChart {
             }
             self.restarted(host, window, &plugin, &regranted);
         }
-        if let Some(plugin) = self.trust.take_removed() {
-            if let Err(error) = preferences::of_mut(host)
-                .and_then(|preferences| picker::unpin(preferences, &plugin))
-            {
-                report(&format!("couldn't unpin {plugin}: {error}"));
-            }
+        if let Some(removal) = self.trust.take_removed() {
+            self.plugin_removed(host, window, removal);
+        }
+        redraw
+    }
+
+    fn plugin_removed(&mut self, host: &mut Host, window: WindowKey, removal: Removal) {
+        let Removal { id, outcome } = removal;
+        if let Err(error) =
+            preferences::of_mut(host).and_then(|preferences| picker::unpin(preferences, &id))
+        {
+            report(&format!("couldn't unpin {id}: {error}"));
+        }
+        if let RemovalOutcome::StillRunning { name, reason } = outcome {
             if let Some(picker) = &mut self.picker {
                 picker.reload_pins(preferences::of(host));
             }
+            let message = if matches!(reason, achart_desktop::UnloadError::Needed(_)) {
+                "needed until quit"
+            } else {
+                "active until quit"
+            };
+            self.notices
+                .show_passing(window, &format!("{name} {message}"));
+            return;
         }
-        redraw
+        self.rebuild_keymap(host);
+        // A picker behind the manager may still list entries from the closed catalog.
+        self.close_picker(host);
+        if let RemovalOutcome::LeftChart(name) = outcome {
+            self.toasts
+                .edited(window, format!("{name} removed"), host.graph().revision());
+            self.notices
+                .show_passing(window, &format!("{name} removed from chart"));
+        }
     }
 
     /// Ends the install whose load `loaded` reports, if an install began it, and says whether
@@ -888,10 +936,21 @@ impl AChart {
             theme: &self.theme,
             size,
         };
+        let browsing = match input {
+            Input::Key(key) => key.state != KeyState::Released,
+            Input::Pointer(event) => matches!(event.action, PointerAction::Pressed(_)),
+            Input::Wheel(_) => true,
+            Input::Touch(event) => event.phase == TouchPhase::Started,
+        };
+        if browsing && self.linked.take().is_some() {
+            picker.resume();
+        }
         match picker.input(host, input, surface) {
             Response::Redraw(redraw) => return redraw,
             Response::Close => self.close_picker(host),
-            Response::Open(entry) => self.open_picked(host, &entry),
+            Response::Open(entry) => {
+                self.open_picked(host, &entry);
+            }
             Response::Review(plugin) => {
                 // A trust screen sits above the palette and closes it. The picker stays open
                 // under the prompt, and shows again when it closes.
@@ -907,20 +966,83 @@ impl AChart {
         true
     }
 
-    /// Opens `picked` on its chart and closes the picker, or shows why it didn't open.
-    fn open_picked(&mut self, host: &mut Host, picked: &Picked) {
-        match charts::open(host, &mut self.windows, &self.bars, picked) {
-            Ok(()) => self.close_picker(host),
-            Err(error) => {
-                report(&format!(
-                    "couldn't open {} from {}: {error}",
-                    picked.entry.id, picked.plugin
-                ));
+    /// Returns true if the selection opened or a lookup started. Wait for other sources
+    /// before editing so another action can't join the symbol's undo step.
+    fn open_picked(&mut self, host: &mut Host, picked: &Picked) -> bool {
+        let revision = host.graph().revision();
+        match Lookup::new(host, &self.windows, picked) {
+            Ok(Some(lookup)) => {
                 if let Some(picker) = &mut self.picker {
-                    picker.notice(error.label());
+                    picker.pause();
                 }
+                self.linked = Some(lookup);
+                true
             }
+            Ok(None) => {
+                let opened = charts::open(
+                    host,
+                    &mut self.windows,
+                    &self.bars,
+                    picked,
+                    &BTreeMap::new(),
+                );
+                self.finish_pick(host, picked, revision, opened)
+            }
+            Err(error) => self.finish_pick(host, picked, revision, Err(error)),
         }
+    }
+
+    /// Poll the other catalogs without keeping an undo group open between frames.
+    fn step_linked(&mut self, host: &mut Host, now: Timestamp) {
+        let Some(mut lookup) = self.linked.take() else {
+            return;
+        };
+        let revision = host.graph().revision();
+        let result = match lookup.ready(host, now) {
+            Ok(false) => {
+                self.linked = Some(lookup);
+                return;
+            }
+            Ok(true) => charts::open(
+                host,
+                &mut self.windows,
+                &self.bars,
+                &lookup.picked,
+                &lookup.matches,
+            ),
+            Err(error) => Err(error),
+        };
+        if self.picker.is_none() {
+            host.close_catalogs();
+        }
+        self.finish_pick(host, &lookup.picked, revision, result);
+    }
+
+    /// Show the error where the selection came from, or close the picker and offer Undo.
+    fn finish_pick(
+        &mut self,
+        host: &mut Host,
+        picked: &Picked,
+        revision: u64,
+        result: Result<(), charts::NotOpened>,
+    ) -> bool {
+        if let Err(error) = result {
+            report(&format!(
+                "couldn't open {} from {}: {error}",
+                picked.entry.id, picked.plugin
+            ));
+            if let Some(picker) = &mut self.picker {
+                picker.notice(error.label());
+            } else if self.windows.window(picked.window).is_some() {
+                self.notices.show_passing(picked.window, error.label());
+            }
+            return false;
+        }
+        self.close_picker(host);
+        if host.graph().revision() != revision {
+            self.show_undo_toast(host, picked.window);
+        }
+        true
     }
 }
 
@@ -933,7 +1055,9 @@ impl MultiWindowApp for AChart {
         for source in charts::sources(host.graph()) {
             host.graph_mut().wake(source);
         }
-        if let Some(picker) = &mut self.picker {
+        if self.linked.is_some() {
+            self.step_linked(host, now);
+        } else if let Some(picker) = &mut self.picker {
             picker.step(host, now);
         }
         self.step_palette(host, now);
@@ -1001,6 +1125,12 @@ impl MultiWindowApp for AChart {
             // only the window it's drawn in reaches it, where its controls are.
             return Ok(self.trust_in(window) && self.trust_input(host, window, input, size));
         }
+        if self.dialogs.is_open() {
+            return Ok(self
+                .dialogs
+                .input(input, &self.theme, size, host.measurer())
+                .redraw);
+        }
         if let Some(redraw) = self.route_to_palette(host, window, input) {
             return Ok(redraw);
         }
@@ -1041,6 +1171,9 @@ impl MultiWindowApp for AChart {
         if self.trust.is_open() {
             return Ok(self.trust_in(window) && self.trust.text(host, &event, &self.theme));
         }
+        if self.dialogs.is_open() {
+            return Ok(false);
+        }
         if let Some(redraw) = self.route_text_to_palette(host, window, &event) {
             return Ok(redraw);
         }
@@ -1064,6 +1197,9 @@ impl MultiWindowApp for AChart {
                 Cursor::Arrow
             };
         }
+        if self.dialogs.is_open() {
+            return Cursor::Arrow;
+        }
         if self.palette.layer.window() == Some(window) {
             return self.palette.layer.cursor();
         }
@@ -1085,6 +1221,9 @@ impl MultiWindowApp for AChart {
                 None
             };
         }
+        if self.dialogs.is_open() {
+            return None;
+        }
         if self.palette.layer.window() == Some(window) {
             return self.palette.layer.text_area();
         }
@@ -1103,7 +1242,6 @@ impl MultiWindowApp for AChart {
 
     fn delivered(&mut self, host: &mut Host) -> Result<bool, DesktopError> {
         self.failures.delivered();
-        // Linked charts take a symbol only; loading it in their own sources is #27.
         let changed = self.receive(host);
         let shell_changed = self.windows.follow_shell(host);
         let picked = self.picker.as_mut().is_some_and(Picker::take_changed);
@@ -1122,7 +1260,11 @@ impl MultiWindowApp for AChart {
         let mut commands = self.windows.draw_window(host, window, size, &self.theme)?;
         let problems = host.series_mut().take_problems();
         self.notices.add(host.graph(), window, &problems);
-        commands.extend(self.notices.draw(window, &self.theme, size));
+        if self.loading_in(window) {
+            commands.extend(Notices::draw_label("Loading", &self.theme, size));
+        } else {
+            commands.extend(self.notices.draw(window, &self.theme, size));
+        }
         let above = self.toast_above(window);
         let surface = Surface {
             theme: &self.theme,
@@ -1145,8 +1287,12 @@ impl MultiWindowApp for AChart {
         }
         // Toast renders above settings so Undo stays visible and clickable (docs/SETTINGS.md §10).
         commands.extend(self.toasts.draw(window, surface, above));
-        // The palette is on the host's layer, under the trust screens only.
         commands.extend(self.draw_palette(host, window, size));
+        commands.extend(
+            self.dialogs
+                .draw(&self.theme, size, host.measurer())
+                .commands,
+        );
         if self.trust_window() == Some(window) {
             commands.extend(self.trust.draw(&self.theme, size, host.measurer()));
         }

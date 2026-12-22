@@ -101,7 +101,7 @@ fn workspace(name: &str, current: bool) -> Workspace {
         folder: format!("/w/{name}"),
         name: name.into(),
         current,
-        charts: 0,
+        charts: Some(0),
     }
 }
 
@@ -262,6 +262,10 @@ fn a_switch_turns_on_and_off_in_any_order() {
     );
     assert!(fixture.none("disable mode"), "Mode isn't a switch");
     assert!(fixture.none("turn up live bars"));
+    assert!(
+        fixture.none("turn mode dark") && fixture.none("turn dark mode"),
+        "turn takes on or off, not a choice"
+    );
 }
 
 #[test]
@@ -420,6 +424,7 @@ fn a_symbol_opens_at_a_timeframe_its_entry_offers() {
     assert!(fixture.none("btc 4 h 2"));
     assert!(fixture.none("btc four hours"), "a count in digits");
     assert!(fixture.none("btc 4 fortnights"));
+    assert!(fixture.none("btc +4 hours"), "a count has no sign");
     assert!(fixture.none("eth 4h"), "no such symbol");
     assert!(fixture.none("btc"), "the symbol's own row reads that");
 }
@@ -508,6 +513,25 @@ fn small_helpers_read_as_they_say() {
     }
     assert!(!is_pane_word("21"));
     assert!(is_switch("ON") && is_switch("off") && !is_switch("up"));
+}
+
+#[test]
+fn a_timeframe_counts_from_one_in_digits_alone() {
+    for (text, timeframe) in [
+        ("1m", Some("1m")),
+        ("4 hours", Some("4h")),
+        ("0h", None),
+        ("0 hours", None),
+        ("+4 hours", None),
+        ("four hours", None),
+        ("h", None),
+    ] {
+        assert_eq!(
+            timeframe_token(&split_words(text)).as_deref(),
+            timeframe,
+            "{text}"
+        );
+    }
 }
 
 #[test]

@@ -152,8 +152,9 @@ impl Recorded {
                 scope,
                 anchored: anchor.is_some(),
             },
-            // Workstation never emits `OpenSettings`, `Install` or `SetChartType` yet.
+            // Workstation never emits these calls.
             ShellCall::OpenSettings { .. }
+            | ShellCall::SetActiveTool(_)
             | ShellCall::Install
             | ShellCall::SetChartType { .. } => {
                 return None;
@@ -313,6 +314,7 @@ fn collect_text_commands(commands: &[Command], out: &mut Vec<(String, Length, We
             } => out.push((content.clone(), *size, *weight)),
             Command::Clip { commands, .. } => collect_text_commands(commands, out),
             Command::FillRects { .. }
+            | Command::Shadow { .. }
             | Command::FillTriangles { .. }
             | Command::Segments { .. }
             | Command::Polyline { .. }
