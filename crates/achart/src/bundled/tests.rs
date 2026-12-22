@@ -7,11 +7,11 @@ use achart_host::{read_manifest, read_settings_schema};
 
 use super::{
     Bundled, CANDLES, KRAKEN_HOSTS, KRAKEN_SOURCE, LINE, SAMPLE_SOURCE, SHELL_DEFAULT, TRENDLINE,
-    folder_beside, granted, load, modules, series_title, table, themes_beside,
+    VOLUME, folder_beside, granted, load, modules, series_title, table, themes_beside,
 };
 use crate::test_support::{
     candles_wasm, empty_folder, empty_host, kraken_wasm, line_wasm, sample_wasm, shell_wasm,
-    trendline_wasm,
+    trendline_wasm, volume_wasm,
 };
 
 #[test]
@@ -213,14 +213,25 @@ fn the_series_load_as_series_with_their_settings_and_no_grants() {
         .unwrap();
     assert!(!line.required, "the app starts without it");
     assert!(line.grants.is_empty());
+    let volume = table()
+        .into_iter()
+        .find(|plugin| plugin.id == VOLUME)
+        .unwrap();
+    assert!(!volume.required, "the app starts without it");
+    assert!(volume.grants.is_empty());
 
     let folder = empty_folder("series");
     fs::write(folder.join("chart.candles.wasm"), candles_wasm()).unwrap();
     fs::write(folder.join("chart.line.wasm"), line_wasm()).unwrap();
+    fs::write(folder.join("chart.volume.wasm"), volume_wasm()).unwrap();
     let mut host = empty_host(&folder);
     let loaded = load(&mut host, &folder, &table());
-    assert_eq!(loaded.ids, [CANDLES, LINE], "{:?}", loaded.problems);
-    for (id, wasm) in [(CANDLES, candles_wasm()), (LINE, line_wasm())] {
+    assert_eq!(loaded.ids, [CANDLES, LINE, VOLUME], "{:?}", loaded.problems);
+    for (id, wasm) in [
+        (CANDLES, candles_wasm()),
+        (LINE, line_wasm()),
+        (VOLUME, volume_wasm()),
+    ] {
         assert_eq!(
             loaded.series_schema(id),
             read_settings_schema(&wasm).unwrap().as_ref(),
@@ -268,6 +279,7 @@ fn the_trend_line_loads_as_a_tool_the_app_can_do_without() {
 fn each_bundled_series_has_a_title_and_any_other_is_a_series() {
     assert_eq!(series_title(CANDLES), "Candles");
     assert_eq!(series_title(LINE), "Line");
-    assert_eq!(series_title("chart.volume"), "Series");
+    assert_eq!(series_title(VOLUME), "Volume");
+    assert_eq!(series_title("chart.other"), "Series");
     assert_eq!(series_title(""), "Series", "a series that's gone");
 }

@@ -11,12 +11,13 @@
 use std::collections::BTreeMap;
 
 use achart_chart::{Problem, SeriesInstances, SeriesProblem};
-use achart_core::{Graph, SeriesId, Timestamp};
+use achart_core::{Graph, SchemaMismatch, SeriesId, Timestamp};
 use achart_desktop::{LogicalSize, WindowKey};
 use achart_draw::theme::{ColorToken, FontToken, LengthToken, Theme, WeightToken};
 use achart_draw::{Command, Dash, Length, Paint, Point, Rect, Stroke};
+use achart_series::Unfit;
 
-use crate::bundled::series_title;
+use crate::bundled::{VOLUME, series_title};
 use crate::picker::NOTICE_FOR;
 use crate::picker::draw::CHAR_WIDTH;
 use crate::report;
@@ -76,6 +77,11 @@ impl Notices {
             let kind = graph
                 .series(problem.series)
                 .map(|series| series.kind.as_str());
+            // A source without volume is an ordinary source, so its chart shows no bars and says
+            // nothing.
+            if kind == Some(VOLUME) && lacks_volume(&problem.kind) {
+                continue;
+            }
             report(&format!(
                 "{} ({}): {}",
                 kind.unwrap_or("a removed series"),
@@ -251,6 +257,17 @@ impl Notices {
             },
         ]
     }
+}
+
+/// Whether `problem` is that the series' source has no `volume` column.
+fn lacks_volume(problem: &Problem) -> bool {
+    matches!(
+        problem,
+        Problem::Unfit(Unfit::Input {
+            mismatch: SchemaMismatch::MissingColumn { column },
+            ..
+        }) if column == "volume"
+    )
 }
 
 /// Whether `problem` lasts until the series binds again: until its kind, settings or outputs

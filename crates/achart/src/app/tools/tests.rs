@@ -10,7 +10,10 @@ use super::{POINTER, TOOL_USE_COMMAND, drawing_count};
 use crate::app::tests::{app, app_with_shell, has_text, open_other};
 use crate::app::{AChart, PALETTE, REDO, UNDO, installed_commands};
 use crate::bundled::TRENDLINE;
-use crate::test_support::{empty_folder, named_key_press, trendline_wasm};
+use crate::test_support::{
+    bars_with_volume, empty_folder, named_key_press, trendline_wasm, volume_wasm,
+};
+use crate::{charts, workspace};
 
 const SIZE: LogicalSize<u32> = LogicalSize::new(1200, 800);
 /// The ends of the line [`draw_line`] drags on the chart.
@@ -315,6 +318,36 @@ fn a_line_goes_on_the_chart_it_was_drawn_on() {
         .map(|(_, drawing)| drawing.placement.chart)
         .collect();
     assert_eq!(left, [on[0]], "Delete acts on the focused chart alone");
+}
+
+#[test]
+fn a_line_drawn_in_the_volume_pane_stays_in_it() {
+    let (mut app, mut host, _) = drawing_app("tool-panes");
+    host.load_series_plugin(&volume_wasm()).unwrap();
+    let sample = workspace::sample_node(&host).unwrap();
+    let window =
+        charts::open_window(&mut host, &mut app.windows, &bars_with_volume(), sample).unwrap();
+    host.step(Timestamp(180_000_000_000)).unwrap();
+    app.draw(&mut host, window, SIZE).unwrap();
+
+    use_trendline(&mut app, &mut host, window);
+    drag(&mut app, &mut host, window, [FROM, TO]);
+    use_trendline(&mut app, &mut host, window);
+    // The volume pane is the bottom fifth of the plot, above the time axis and the status bar.
+    let foot = Point::new(FROM.x, 680.0);
+    drag(&mut app, &mut host, window, [foot, Point::new(TO.x, 700.0)]);
+
+    let panes: Vec<_> = host
+        .graph()
+        .drawings()
+        .map(|(_, drawing)| drawing.placement.pane)
+        .collect();
+    assert_eq!(panes.len(), 2);
+    let chart = app.windows.window(window).unwrap().focus().unwrap();
+    let (volume, _) = charts::volume_of(host.graph(), chart).unwrap();
+    let volume_pane = host.graph().series(volume).unwrap().placements[0].pane;
+    assert_ne!(panes[0], volume_pane, "the first is on the price");
+    assert_eq!(panes[1], volume_pane);
 }
 
 #[test]

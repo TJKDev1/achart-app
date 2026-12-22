@@ -319,7 +319,7 @@ pub(crate) fn check_resolved_theme(
     }
 }
 
-/// Checks the defaults that `chart.candles` and `chart.line` draw after overlays change the roles.
+/// Checks the defaults that `chart.candles`, `chart.line` and `chart.volume` draw after overlays change the roles.
 fn check_series(
     target: &str,
     theme_name: &str,
@@ -358,6 +358,8 @@ fn check_series(
         }
     }
 
+    check_volume(target, (up, down), theme, violations);
+
     let (thin, line) = if overlays.contains(&PROJECTOR) {
         (1.5_f32, 3.0_f32)
     } else {
@@ -377,6 +379,37 @@ fn check_series(
     }
     if !theme.dash(DashToken::Series1.into()).is_solid() {
         violations.push(Violation::new(target, "`dash.series-1` must be solid"));
+    }
+}
+
+/// Checks that the bars of `chart.volume` are the `up` and `down` roles of the candles, muted,
+/// and differ from each other, which Print's one ink doesn't ensure.
+fn check_volume(
+    target: &str,
+    (up, down): (ColorToken, ColorToken),
+    theme: &Theme,
+    violations: &mut Vec<Violation>,
+) {
+    for (token, role) in [(ColorToken::VolumeUp, up), (ColorToken::VolumeDown, down)] {
+        let color = theme.color(token);
+        let role_color = theme.color(role);
+        let muted = color.a != 0 && color.a < role_color.a;
+        let opaque = Color {
+            a: role_color.a,
+            ..color
+        };
+        if !muted || opaque != role_color {
+            violations.push(Violation::new(
+                target,
+                format!("`{}` must be a muted `{}`", token.name(), role.name()),
+            ));
+        }
+    }
+    if theme.color(ColorToken::VolumeUp) == theme.color(ColorToken::VolumeDown) {
+        violations.push(Violation::new(
+            target,
+            "`color.volume-up` and `color.volume-down` must differ",
+        ));
     }
 }
 

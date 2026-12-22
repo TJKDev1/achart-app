@@ -233,6 +233,49 @@ fn series_checks_reject_detached_colours_and_changed_strokes() {
 }
 
 #[test]
+fn volume_must_be_the_candles_colours_muted() {
+    let violations_with = |up: &str| {
+        let text = format!(
+            "color.volume-up = \"{up}\"\ncolor.volume-down = \"alpha({{color.down}}, 0.3)\"\n"
+        );
+        let theme = theme_from_toml(&text, Mode::Dark);
+        let mut violations = Vec::new();
+        check_resolved_theme("graphite (dark)", "graphite", &[], &theme, &mut violations);
+        violations
+    };
+    let bad = [
+        ("opaque", "{color.up}"),
+        ("invisible", "alpha({color.up}, 0)"),
+        ("the other direction", "alpha({color.down}, 0.3)"),
+    ];
+    for (case, up) in bad {
+        assert_has(&violations_with(up), case, "`color.volume-up` must be");
+    }
+    let muted = violations_with("alpha({color.up}, 0.3)");
+    assert!(
+        !muted.iter().any(|one| one.to_string().contains("volume")),
+        "{muted:?}"
+    );
+}
+
+#[test]
+fn prints_two_volume_inks_must_differ() {
+    let differ = |down: &str| {
+        let text = format!(
+            "color.volume-up = \"alpha({{color.text}}, 0.2)\"\ncolor.volume-down = \"{down}\"\n"
+        );
+        let theme = theme_from_toml(&text, Mode::Light);
+        let mut violations = Vec::new();
+        check_resolved_theme("print", "print", &[], &theme, &mut violations);
+        !violations
+            .iter()
+            .any(|one| one.message.contains("`color.volume-down` must differ"))
+    };
+    assert!(!differ("alpha({color.text}, 0.2)"), "the same ink");
+    assert!(differ("alpha({color.text}, 0.45)"));
+}
+
+#[test]
 fn stone_and_print_require_hollow_up_bodies() {
     let theme = theme_from_toml("", Mode::Light);
     for name in ["stone", "print"] {

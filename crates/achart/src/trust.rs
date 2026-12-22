@@ -19,7 +19,7 @@ use achart_draw::text::Measure;
 use achart_draw::theme::Theme;
 use achart_host::manifest::{Manifest, Permission};
 
-use crate::bundled::{Bundled, CANDLES, LINE, SHELL_DEFAULT, TRENDLINE, granted};
+use crate::bundled::{Bundled, CANDLES, LINE, SHELL_DEFAULT, TRENDLINE, VOLUME, granted};
 use crate::installed::{is_bundled, is_tool};
 use crate::report;
 use crate::settings_ui::catalog::{display_name, humanize_id};
@@ -672,7 +672,7 @@ fn bundled_rows(host: &Host, table: &[Bundled], tools: &[Manifest]) -> Vec<Bundl
                     |tool| tool.name.clone().unwrap_or_else(|| humanize_id(&tool.id)),
                 ),
                 kind: match bundled.id {
-                    CANDLES | LINE => "Series",
+                    CANDLES | LINE | VOLUME => "Series",
                     SHELL_DEFAULT => "Shell",
                     TRENDLINE => "Tool",
                     _ => "Data",

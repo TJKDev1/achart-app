@@ -47,7 +47,7 @@ use achart_host::manifest::{Manifest, valid_id};
 use achart_host::settings_schema::{StaticField, StaticGroup, StaticSettingsSchema, ToSchema};
 
 use crate::app::{AChart, AppPalette, Failures, Saver, TITLE, build_theme};
-use crate::bundled::{Bundled, CANDLES, DEFAULT_THEME};
+use crate::bundled::{Bundled, CANDLES, DEFAULT_THEME, VOLUME};
 use crate::charts::Bars;
 use crate::data_folder::{System, data_folder};
 use crate::in_use::{Access, InUse, Unclaimed};
@@ -250,8 +250,8 @@ fn remove_untouched(data: &Path, folder: &Path) -> io::Result<()> {
 type Shipped = (Vec<Bundled>, Vec<Manifest>);
 
 /// Loads the plugins beside `exe` and in `installs` into `host` ([`load_plugins`]), starts its
-/// clock for the draw budget, and returns the candles' bars with the settings in the host's
-/// preferences, and what the app ships.
+/// clock for the draw budget, and returns the bars with the settings in the host's preferences,
+/// with volume if its plugin loaded, and what the app ships.
 ///
 /// # Errors
 ///
@@ -273,7 +273,13 @@ fn load_bars(
     let candles = loaded
         .series_schema(CANDLES)
         .ok_or_else(|| format!("{CANDLES} has no settings schema"))?;
-    let bars = Bars::new(candles, preferences::of(host))?;
+    let mut bars = Bars::new(candles, preferences::of(host))?;
+    // The app starts without volume, so a problem with it is only reported.
+    if let Some(volume) = loaded.series_schema(VOLUME)
+        && let Err(error) = bars.add_volume(volume, preferences::of(host))
+    {
+        report(&format!("couldn't add volume to new workspaces: {error}"));
+    }
     // The host reports a series whose Draw takes over 2 ms in 60 frames running.
     host.series_mut()
         .set_clock(monotonic_clock(), DRAW_BUDGET_NANOS);
