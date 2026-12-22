@@ -124,8 +124,9 @@ impl AppIntents<'_> {
         }
     }
 
-    /// An overlay on or off, `red up on`: the app's Overlays with the overlay `name` names
-    /// added last or taken out. One already as asked parses to nothing.
+    /// An overlay on or off, such as the user's own `quiet grid on`: the app's Overlay order
+    /// with the overlay `name` names added last or taken out. One already as asked parses to
+    /// nothing. The bundled overlays are switches of their own, which [`Self::setting`] reads.
     fn overlay(&self, name: &[String], value: &str) -> Option<IntentRow> {
         let on = match value.to_lowercase().as_str() {
             "on" => true,

@@ -1029,8 +1029,9 @@ checks again. They are tried in order, and the first that reads wins:
 - a setting to a value: `mode dark`, `turn off live bars`, `enable live bars`, and `make it
   dark` for the one setting with that choice; an app setting or a node's. A phrase two settings
   could take reads as nothing;
-- an overlay on or off, `red up on`: the app's Overlays with that theme file added last or taken
-  out. An overlay is a theme file that names no `base` (DESIGN-SYSTEM §1);
+- an overlay on or off, `red up on`: a bundled overlay's switch (§16), or for a file the user
+  added, the Overlay order with that file added last or taken out. An overlay is a theme file
+  that names no `base` (DESIGN-SYSTEM §1);
 - an Add with its verb, `add rsi 21`, `plot a rsi new pane` or `put rsi on the chart`;
 - a symbol at a timeframe its entry offers, `btc 4h` or `gold daily`, from the symbols listed;
 - a workspace by name, `open workspace swing` or `switch to swing workspace`, not the open one,

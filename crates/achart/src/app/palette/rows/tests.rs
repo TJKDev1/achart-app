@@ -1259,3 +1259,34 @@ fn the_overlays_are_the_theme_files_that_build_on_none() {
     };
     assert_eq!(super::super::overlays(&files), ["red-up"]);
 }
+
+#[test]
+fn a_phrase_turns_on_a_bundled_overlay_and_the_users_own() {
+    let (mut app, mut host, window) = app_with_catalog("palette-overlay-phrases");
+    let themes = app.theme_files.themes.clone();
+    fs::create_dir_all(&themes).unwrap();
+    fs::write(themes.join("quiet-grid.toml"), "width.grid = 1\n").unwrap();
+    for (phrase, overlays) in [
+        ("red up on", "red-up"),
+        ("quiet grid on", "red-up quiet-grid"),
+        ("red up off", "quiet-grid"),
+        ("turn off quiet grid", ""),
+    ] {
+        assert!(app.run_command(&mut host, window, crate::app::PALETTE));
+        type_in(&mut app, &mut host, window, phrase);
+        let best = app.palette.layer.palette().rows().first().unwrap();
+        assert_eq!(best.kind, RowKind::Intent, "{phrase}");
+        press(
+            &mut app,
+            &mut host,
+            window,
+            &named_key_press(NamedKey::Enter),
+        );
+        let values = preferences::of(&host).app(&crate::SETTINGS.to_schema());
+        assert_eq!(
+            values.str(achart_desktop::OVERLAYS_SETTING),
+            Ok(overlays),
+            "{phrase}"
+        );
+    }
+}
