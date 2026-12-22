@@ -44,9 +44,9 @@ pub(crate) struct Bars {
     /// Whether the bars were replaced whole since then, or the decimals changed.
     replaced: bool,
     /// What the price columns declare: Auto until a history says.
-    price: Precision,
+    price_precision: Precision,
     /// What the volume column declares: Auto until a history has a trade.
-    volume: Precision,
+    volume_precision: Precision,
 }
 
 impl Bars {
@@ -105,14 +105,14 @@ impl Bars {
             return;
         };
         let price = Precision::Decimals(written.price);
-        let volume = match self.volume {
+        let volume = match self.volume_precision {
             Precision::Auto => volume_decimals(&ohlc.bars, written.volume)
                 .map_or(Precision::Auto, Precision::Decimals),
             known @ (Precision::Decimals(_) | Precision::Step(_)) => known,
         };
-        if (price, volume) != (self.price, self.volume) {
-            self.price = price;
-            self.volume = volume;
+        if (price, volume) != (self.price_precision, self.volume_precision) {
+            self.price_precision = price;
+            self.volume_precision = volume;
             self.replaced = true;
         }
     }
@@ -174,11 +174,11 @@ impl Bars {
                 "time",
                 ColumnValues::Timestamp(bars.iter().map(|bar| bar.time).collect()),
             ),
-            column("open", self.price, |bar| bar.open),
-            column("high", self.price, |bar| bar.high),
-            column("low", self.price, |bar| bar.low),
-            column("close", self.price, |bar| bar.close),
-            column("volume", self.volume, |bar| bar.volume),
+            column("open", self.price_precision, |bar| bar.open),
+            column("high", self.price_precision, |bar| bar.high),
+            column("low", self.price_precision, |bar| bar.low),
+            column("close", self.price_precision, |bar| bar.close),
+            column("volume", self.volume_precision, |bar| bar.volume),
         ];
         Dataset::new(columns, Some("time")).map_err(|problem| NodeError {
             message: format!("the bars aren't a dataset: {problem}"),
@@ -186,9 +186,9 @@ impl Bars {
     }
 }
 
-/// The decimals that show the median traded volume of `bars` with four significant digits, and
-/// at most `written`: none for thousands of DOGE, one for 167.4 BTC. Kraken writes volumes with
-/// 5 or 8 decimals, too long to read in a legend. `None` if nothing traded.
+/// The decimals that show the median volume of the `bars` that traded with four significant
+/// digits, and at most `written`: none for thousands of DOGE, one for 167.4 BTC. Kraken writes
+/// volumes with 5 or 8 decimals, too long to read in a legend. `None` if no bar traded.
 fn volume_decimals(bars: &[Bar], written: u8) -> Option<u8> {
     let mut traded: Vec<f64> = bars
         .iter()

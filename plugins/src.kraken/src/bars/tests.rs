@@ -189,13 +189,13 @@ fn traded(volumes: &[f64]) -> Vec<Bar> {
 }
 
 #[test]
-fn volumes_show_four_digits_of_the_median_trade() {
+fn volumes_show_four_digits_of_the_median_bar() {
     let cases: [(&str, &[f64], u8, Option<u8>); 8] = [
         ("millions", &[3_500_000.25], 8, Some(0)),
         ("exactly a thousand", &[1_000.0], 8, Some(0)),
         ("just under", &[999.5], 8, Some(1)),
         ("a few", &[2.5], 8, Some(3)),
-        ("never more than Kraken writes", &[0.05], 5, Some(5)),
+        ("never more than Kraken writes", &[0.005], 5, Some(5)),
         (
             "one large bar doesn't hide the rest",
             &[150.0, 90_000.0, 200.0],

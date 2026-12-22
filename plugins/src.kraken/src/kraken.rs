@@ -7,7 +7,7 @@
 //!   ...],"last":time}}`, prices as strings and the time in seconds. It holds the newest 720
 //!   bars of the interval at most, the last of them still forming; `since` only drops the
 //!   older ones. Every price is written with all of the pair's decimals (`"47942.0"`), and
-//!   every volume with all of its lot's, so the answer also says how many each has.
+//!   so is every volume (`"167.44154039"`), so the answer also says how many each has.
 //! - REST `AssetPairs`: `{"error":[],"result":{"XXBTZUSD":{"wsname":"XBT/USD",...},...}}`.
 //! - WebSocket v2, `wss://ws.kraken.com/v2`, channel `ohlc`: a subscribe acknowledgement, then
 //!   `{"channel":"ohlc","type":"snapshot"|"update","data":[{"symbol":"BTC/USD","open":1.5,...,
@@ -281,8 +281,9 @@ pub(crate) fn parse_ohlc(status: u16, body: &[u8]) -> Result<Ohlc, Refusal> {
     })
 }
 
-/// The most decimals any close and any volume in `rows` is written with. Kraken pads them all
-/// alike, and taking the most keeps every digit if it ever stops.
+/// The most decimals any close and any volume in `rows` is written with. Kraken pads all four
+/// prices of a bar alike, so the close speaks for the others. It pads every bar alike too, and
+/// taking the most keeps every digit if it ever stops.
 fn written_decimals(rows: &[Json]) -> Option<Decimals> {
     let most = |column: usize| {
         rows.iter()

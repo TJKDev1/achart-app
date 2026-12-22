@@ -122,7 +122,7 @@ impl fmt::Display for JsonError {
 ///
 /// Rust's parser rounds correctly, so the result is the `f64` closest to the decimal. That keeps
 /// 15 significant digits exactly: a decimal of up to 15 digits prints back the same. Kraken's
-/// prices carry at most 10 decimals and its volumes 8, so a bar of up to 15 digits, such as
+/// prices carry at most 11 decimals and its volumes 8, so a bar of up to 15 digits, such as
 /// `167.44154039`, survives whole. Longer values lose only digits past the 15th to 17th.
 pub(crate) fn decimal(text: &str) -> Option<f64> {
     if !is_json_number(text.as_bytes()) {
