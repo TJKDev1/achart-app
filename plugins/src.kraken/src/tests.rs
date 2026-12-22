@@ -14,6 +14,7 @@ use achart_sdk::host::{ErrorKind, HostError};
 use achart_sdk::settings_schema::{FieldKind, ToSchema};
 use achart_sdk::{Settings, SettingsCodec};
 
+use crate::backoff::MAX_START_WAIT;
 use crate::bars::bars_schema;
 use crate::catalog::{CACHE_FOR, decode_cache};
 use crate::kraken::{INTERVALS, Interval};
@@ -64,6 +65,9 @@ struct Run {
     node: NodeId,
     link: NodeLink,
     now: i64,
+    /// Whether the node took its first step, [`MAX_START_WAIT`] before the start, so its first
+    /// connection may open at the start.
+    started: bool,
 }
 
 impl Run {
@@ -84,6 +88,7 @@ impl Run {
             node,
             link,
             now: START,
+            started: false,
         }
     }
 
@@ -95,6 +100,12 @@ impl Run {
 
     /// [`step_at`](Self::step_at) to the millisecond.
     fn step_ms(&mut self, millis: i64, wake: bool) -> Result<(), String> {
+        if !self.started {
+            self.started = true;
+            self.graph
+                .step(Timestamp(START - MAX_START_WAIT))
+                .map_err(|errors| format!("{errors:?}"))?;
+        }
         self.now = START + millis * 1_000_000;
         if wake || self.link.has_results() {
             self.graph.wake(self.node);
@@ -226,6 +237,20 @@ fn live_run() -> Run {
     run.text(0, SUBSCRIBED);
     run.settle(0);
     run
+}
+
+#[test]
+fn it_asks_for_the_history_at_once_and_connects_within_two_seconds() {
+    let host = TestHost::default();
+    host.net.borrow_mut().respond(HISTORY_URL, ok(OHLC));
+    let mut run = Run::new(host, &defaults());
+    // Past the first step the runner takes early, so the wait is this test's.
+    run.started = true;
+    run.settle(0);
+    assert_eq!(run.requests(), [HISTORY_URL], "the chart needn't wait");
+    assert_eq!(run.socket_count(), 0, "this seed's wait isn't 0");
+    run.settle(2);
+    assert_eq!(run.socket_count(), 1);
 }
 
 #[test]
@@ -365,6 +390,7 @@ fn an_unknown_pair_fails_the_node_with_krakens_reason() {
     let url = "https://api.kraken.com/0/public/OHLC?pair=NOPE%2FUSD&interval=60";
     host.net.borrow_mut().respond(url, ok(UNKNOWN_PAIR));
     let mut run = Run::new(host, &defaults().with("pair", "nope/usd"));
+    run.started = true;
     run.step_at(0, true).unwrap();
     let error = run.step_at(0, false).unwrap_err();
     assert!(error.contains("EQuery:Unknown asset pair"), "{error}");
@@ -636,21 +662,24 @@ fn reconnect(run: &mut Run, from_ms: i64) -> i64 {
 
 #[test]
 fn history_requests_are_a_second_apart() {
-    let mut run = live_run();
-    // The feed breaks at once, so the reconnect comes within a second of the first request.
-    let at = reconnect(&mut run, 0);
-    assert!(at < 1_000, "the first wait is under a second here: {at} ms");
-    assert_eq!(
-        run.requests().len(),
-        1,
-        "not within a second of the last request"
-    );
+    let host = TestHost::default();
+    let down = || {
+        Err(HostError {
+            kind: ErrorKind::Failed,
+            message: "no network".into(),
+        })
+    };
+    host.net.borrow_mut().respond(HISTORY_URL, down());
+    let mut run = Run::new(host, &defaults());
+    run.started = true;
+    run.settle(0);
+    run.host.net.borrow_mut().respond(HISTORY_URL, down());
+    // The first wait after a failure is a second less up to a quarter, so for this seed it ends
+    // before the second does.
+    run.step_ms(999, true).unwrap();
+    assert_eq!(run.requests().len(), 1, "not within a second of the first");
     run.step_ms(1_000, true).unwrap();
-    assert_eq!(
-        run.requests().len(),
-        2,
-        "the gap fill a second after the first"
-    );
+    assert_eq!(run.requests().len(), 2, "but a second after it");
 }
 
 #[test]
@@ -1039,6 +1068,7 @@ fn an_unknown_pair_reports_an_error() {
     let url = "https://api.kraken.com/0/public/OHLC?pair=NOPE%2FUSD&interval=60";
     host.net.borrow_mut().respond(url, ok(UNKNOWN_PAIR));
     let mut run = Run::new(host, &defaults().with("pair", "nope/usd"));
+    run.started = true;
     run.step_at(0, true).unwrap();
     let _failed = run.step_at(0, false).unwrap_err();
     assert_eq!(run.link.connection(), Some(ConnectionState::Error));

@@ -2,7 +2,7 @@ use std::cell::RefCell;
 
 use achart_sdk::draw::theme::{ColorToken, LengthToken, Lengths};
 
-use super::{Columns, Text, change_color};
+use super::{Columns, Text, change_color, price_color};
 use crate::quote::{Quote, Trend};
 use crate::tests::HalfEm;
 
@@ -11,6 +11,7 @@ fn quote(price: &str, change: &str) -> Quote {
         price: price.into(),
         change: change.into(),
         trend: Trend::Up,
+        due: None,
     }
 }
 
@@ -80,11 +81,24 @@ fn a_change_takes_the_colour_of_its_way_and_its_ground() {
             ColorToken::SelectedRowText,
         ),
     ] {
-        assert_eq!(change_color(trend, false), plain, "{trend:?}");
+        assert_eq!(change_color(trend, false, false), plain, "{trend:?}");
         assert_eq!(
-            change_color(trend, true),
+            change_color(trend, true, false),
             marked,
             "{trend:?} on the marked row"
         );
     }
+    assert_eq!(
+        change_color(Trend::Up, false, true),
+        ColorToken::TextMuted,
+        "an old price's change tells no way"
+    );
+    assert_eq!(
+        change_color(Trend::Down, true, true),
+        ColorToken::SelectedRowText
+    );
+    assert_eq!(price_color(true, false), ColorToken::Text);
+    assert_eq!(price_color(false, false), ColorToken::TextMuted);
+    assert_eq!(price_color(true, true), ColorToken::SelectedRowText);
+    assert_eq!(price_color(false, true), ColorToken::SelectedRowText);
 }

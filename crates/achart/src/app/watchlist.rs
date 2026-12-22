@@ -1,7 +1,7 @@
 //! The watchlist panel in the app's windows: its commands, what the user does in it, and the
 //! row it marks (ADR 0006). The list and its sources are [`crate::watchlist`]'s.
 
-use achart_core::{ChartId, Graph, Walked};
+use achart_core::{ChartId, Graph, Timestamp, Walked};
 use achart_desktop::{ChartWindow, Host, WindowKey};
 use achart_host::topics::{SymbolChange, TopicMessage as _};
 use achart_host::{Listener, catalog::EntryKind};
@@ -17,6 +17,14 @@ use crate::watchlist::{self, Listed};
 const ADD: &str = "add";
 /// What the panel's message that asks to remove a symbol starts with.
 const REMOVE: &str = "remove ";
+/// The least time between two wakes of the sources: a little under the event loop's timer
+/// ([`crate::STEP_EVERY`]), so a tick that comes early still wakes them.
+///
+/// Prices reach the panel over feedback edges, for which the loop steps again at once, with
+/// `before_step`. Without this every price would wake every source.
+const WAKE_EVERY: i64 = 200_000_000;
+/// How often the panels look at the time, to mute a price that stopped coming.
+const LOOK_EVERY: i64 = 60_000_000_000;
 
 /// What the watchlist panel and the app tell each other.
 #[derive(Debug)]
@@ -32,6 +40,10 @@ pub(crate) struct WatchlistLinks {
     told: Option<(u64, String)>,
     /// The graph's revision when the list and its sources last matched.
     settled: Option<u64>,
+    /// When the sources were last woken.
+    woken: Option<Timestamp>,
+    /// When the panels were last woken to look at the time.
+    looked: Option<Timestamp>,
 }
 
 impl WatchlistLinks {
@@ -42,6 +54,8 @@ impl WatchlistLinks {
             adding: false,
             told: None,
             settled: None,
+            woken: None,
+            looked: None,
         }
     }
 
@@ -52,7 +66,32 @@ impl WatchlistLinks {
     }
 }
 
+/// Whether `every` has passed at `now` since `last`, which then becomes `now`.
+fn is_due(last: &mut Option<Timestamp>, now: Timestamp, every: i64) -> bool {
+    let due = last.is_none_or(|last| now.0.saturating_sub(last.0) >= every);
+    if due {
+        *last = Some(now);
+    }
+    due
+}
+
 impl AChart {
+    /// Wakes every source if a tick of the timer is due at `now`, so each decides whether it has
+    /// something to do, such as a bar to add or a reconnect whose wait is over. Wakes the
+    /// watchlists every minute, since a price that stops coming doesn't.
+    pub(super) fn wake_sources(&mut self, host: &mut Host, now: Timestamp) {
+        if is_due(&mut self.watchlist.woken, now, WAKE_EVERY) {
+            for source in charts::sources(host.graph()) {
+                host.graph_mut().wake(source);
+            }
+        }
+        if is_due(&mut self.watchlist.looked, now, LOOK_EVERY) {
+            for panel in watchlist::panels(host.graph()) {
+                host.graph_mut().wake(panel);
+            }
+        }
+    }
+
     /// Shows the watchlist in `window`, or hides it, and says whether the windows draw again.
     pub(super) fn toggle_watchlist(&mut self, host: &mut Host, window: WindowKey) -> bool {
         self.before_outside_edit(host);
@@ -180,7 +219,7 @@ impl AChart {
             return false;
         };
         let mut redraw = false;
-        // Only the last of several clicks counts, so holding an arrow key opens one chart.
+        // Only the last of several clicks between two deliveries counts.
         if let Some(symbol) = clicked.last() {
             self.open_listed(host, window, symbol);
             redraw = true;
@@ -204,7 +243,7 @@ impl AChart {
         // The panel marked the row at the click, so it hears the active symbol again even if
         // the chart keeps its own.
         self.watchlist.told = None;
-        let list = watchlist::listed(host.graph());
+        let list = watchlist::symbols(host.graph());
         let Some(one) = list.iter().find(|one| one.symbol() == symbol) else {
             return;
         };
@@ -217,7 +256,7 @@ impl AChart {
         self.before_outside_edit(host);
         if one.is_sample() {
             let at = (window, chart);
-            match watchlist::open_sample(host, &mut self.windows, &self.bars, at) {
+            match charts::open_sample(host, &mut self.windows, &self.bars, at) {
                 Ok(()) => {
                     self.show_undo_toast(host, window);
                 }
@@ -251,18 +290,30 @@ impl AChart {
     ///
     /// The shell opens and closes a panel as a step of its own, without the sources. The app
     /// takes that step back and makes its own, so one undo walks both. Anything else gets a step
-    /// after it.
+    /// after it, which a walk carries on through ([`walk_through`](super::walk_through)).
+    ///
+    /// Right after an undo it waits for the next edit, since a step of its own would leave
+    /// nothing to redo, unless a source runs that no row shows.
     pub(super) fn settle_watchlist(&mut self, host: &mut Host) -> bool {
         let revision = host.graph().revision();
         if self.watchlist.settled == Some(revision) || self.palette.layer.is_previewing() {
             return false;
         }
-        let loose = watchlist::is_loose(host);
-        if loose && !self.remake_panel_step(host) {
+        let waits = host.graph().can_redo() && !watchlist::fetches_unseen(host);
+        let needed = !waits && watchlist::needs_fit(host);
+        if needed && !self.remake_panel_step(host) {
             watchlist::settle(host, &mut self.windows);
         }
         self.watchlist.settled = Some(host.graph().revision());
-        loose
+        needed
+    }
+
+    /// Tries the sources that don't run once more, after a plugin loaded or got other grants,
+    /// and stops those that came back with it for symbols no longer listed.
+    pub(super) fn refit_watchlist(&mut self, host: &mut Host) {
+        self.before_outside_edit(host);
+        watchlist::settle(host, &mut self.windows);
+        self.watchlist.settled = Some(host.graph().revision());
     }
 
     /// Makes the last step again with the watchlist's sources in it, if that step opened or
@@ -285,18 +336,20 @@ impl AChart {
         let same_windows = self.windows.keys() == keys;
         let remade = match (opened, closed) {
             (Some(window), None) if same_windows => {
-                watchlist::show(host, &mut self.windows, window)
+                watchlist::show(host, &mut self.windows, window).is_ok()
             }
             (None, Some(window)) if same_windows => {
-                watchlist::hide(host, &mut self.windows, window)
+                watchlist::hide(host, &mut self.windows, window).is_ok()
             }
-            (None, None) if watchlist::panels(host.graph()).len() < panels => Ok(()),
-            _ => Err("the step did more than open or close a watchlist".into()),
+            // The same windows show a watchlist as before, but one had a second: leave that
+            // one closed.
+            (None, None) => watchlist::panels(host.graph()).len() < panels,
+            _ => false,
         };
-        remade.is_ok() || {
+        if !remade {
             self.walk_quietly(host, Walk::Redo);
-            false
         }
+        remade
     }
 
     /// Walks the history one step without a toast, and says whether there was one.

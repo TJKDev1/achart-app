@@ -685,7 +685,7 @@ impl AChart {
             return true;
         }
         let before = self.windows.keys();
-        let walked = match walk_once(host, walk) {
+        let walked = match walk_through(host, walk) {
             Ok(walked) => walked,
             Err(error) => {
                 report(&format!("couldn't {}: {error}", walk.verb()));
@@ -698,7 +698,7 @@ impl AChart {
         };
         self.lay_out(host, &app_edits);
         if self.windows.keys().is_empty() {
-            match walk_once(host, walk.back()) {
+            match walk_through(host, walk.back()) {
                 Ok(Walked::Step { app_edits, .. }) => self.lay_out(host, &app_edits),
                 Ok(_) => report("couldn't open the last window again: no step to walk back"),
                 Err(error) => report(&format!("couldn't open the last window again: {error}")),
@@ -953,6 +953,8 @@ impl AChart {
             if let Some(picker) = &mut self.picker {
                 picker.regranted(&plugin, &regranted.catalog);
             }
+            // A source that couldn't start without the grant may start now.
+            self.refit_watchlist(host);
             self.restarted(host, window, &plugin, &regranted);
         }
         if let Some(removal) = self.trust.take_removed() {
@@ -984,6 +986,8 @@ impl AChart {
         self.rebuild_keymap(host);
         // A picker behind the manager may still list entries from the closed catalog.
         self.close_picker(host);
+        // Before the toast, which goes once another step follows its own.
+        self.settle_watchlist(host);
         if let RemovalOutcome::LeftChart(name) = outcome {
             self.toasts
                 .edited(window, format!("{name} removed"), host.graph().revision());
@@ -1024,7 +1028,13 @@ impl AChart {
     /// Shows in `window` that new grants restarted `plugin`'s nodes, as `regranted` says, with
     /// the Undo toast for the step that restarted them, and a notice if some didn't start and
     /// left the chart. Nothing shows if the plugin had no nodes, since no step was made.
-    fn restarted(&mut self, host: &Host, window: WindowKey, plugin: &str, regranted: &Regranted) {
+    fn restarted(
+        &mut self,
+        host: &mut Host,
+        window: WindowKey,
+        plugin: &str,
+        regranted: &Regranted,
+    ) {
         if regranted.restarted.is_empty() && regranted.removed.is_empty() {
             return;
         }
@@ -1172,11 +1182,7 @@ impl MultiWindowApp for AChart {
     fn before_step(&mut self, host: &mut Host, now: Timestamp) -> Result<(), DesktopError> {
         // The app keeps no journal yet, so it drops each step's to keep memory flat.
         drop(host.take_journal());
-        // Every source, the sample and those entries opened, decides at each step whether it
-        // has something to do, such as a bar to add or a reconnect whose wait is over.
-        for source in charts::sources(host.graph()) {
-            host.graph_mut().wake(source);
-        }
+        self.wake_sources(host, now);
         if self.linked.is_some() {
             self.step_linked(host, now);
         } else if let Some(picker) = &mut self.picker {
@@ -1216,6 +1222,9 @@ impl MultiWindowApp for AChart {
         host: &mut Host,
         loaded: PluginLoaded,
     ) -> Result<bool, DesktopError> {
+        // Before the next step, so a source that came back for a symbol no longer listed fetches
+        // nothing.
+        self.refit_watchlist(host);
         Ok(self.install_finished(host, &loaded))
     }
 
@@ -1528,6 +1537,50 @@ fn walk_once(host: &mut Host, walk: Walk) -> Result<Walked, PreferencesUndoError
         Walk::Undo => host.undo_with_preferences(),
         Walk::Redo => host.redo_with_preferences(),
     }
+}
+
+/// Walks one step as [`walk_once`] does, and carries on through the steps that only fit the
+/// watchlist to the step before them ([`watchlist::SETTLED`](crate::watchlist::SETTLED)): an undo
+/// takes back both, and a redo makes both again. Stopping between them would show a graph the app
+/// mends at once, with a new step to undo, so no undo would get any further.
+///
+/// If it fails partway it walks back to where it started.
+fn walk_through(host: &mut Host, walk: Walk) -> Result<Walked, PreferencesUndoError> {
+    let mends = |label: Option<&str>| label == Some(crate::watchlist::SETTLED);
+    let mut all_edits = Vec::new();
+    let mut steps = 0;
+    let mut last = None;
+    loop {
+        let mending = mends(host.graph().undo_label());
+        let walked = match walk_once(host, walk) {
+            Ok(walked) => walked,
+            Err(error) => {
+                // The steps walked so far only mended the watchlist, so no window needs laying
+                // out again.
+                for _ in 0..steps {
+                    let _mended = walk_once(host, walk.back())?;
+                }
+                return Err(error);
+            }
+        };
+        let Walked::Step { app_edits, label } = walked else {
+            break;
+        };
+        steps += 1;
+        all_edits.extend(app_edits);
+        last = Some(label);
+        let carries_on = match walk {
+            Walk::Undo => mending,
+            Walk::Redo => mends(host.graph().redo_label()),
+        };
+        if !carries_on {
+            break;
+        }
+    }
+    Ok(last.map_or(Walked::Nothing, |label| Walked::Step {
+        app_edits: all_edits,
+        label,
+    }))
 }
 
 /// Saves the workspace, and knows whether the graph, the windows or any running shell's state

@@ -5,24 +5,27 @@
 //! gets its rows in its settings, and one input port for each row with a source. It draws them,
 //! and tells the app what the user did:
 //!
-//! - a click on a row publishes its symbol on `symbol.1` with no link group, which the app opens
-//!   on the active chart and the charts linked to it;
-//! - "Add symbol" and "Remove" publish on [`EDIT_TOPIC`].
+//! - a click on a row, or Enter on the marked one, publishes its symbol on `symbol.1` with no link
+//!   group, which the app opens on the active chart and the charts linked to it;
+//! - "Add symbol" and "Remove" publish on `watchlist.edit.1`.
 //!
-//! The app publishes the active chart's symbol on [`ACTIVE_TOPIC`], and the panel marks its row.
+//! The app publishes the active chart's symbol on `watchlist.active.1`, and the panel marks its
+//! row. The arrow keys move the mark without opening anything.
 //! The panel reads no network and no store, and its look comes from theme tokens alone.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
 
-use achart_sdk::core::{Change, ColumnSpec, ColumnType, Context, Input, Node, NodeError, Schema};
-use achart_sdk::draw::Point;
+use achart_sdk::core::{
+    Change, ColumnSpec, ColumnType, Context, Input, Node, NodeError, Schema, Timestamp,
+};
 use achart_sdk::draw::input::{
     Button as MouseButton, Input as InputEvent, Key as KeyName, KeyState, NamedKey, PointerAction,
 };
 use achart_sdk::draw::semantic;
 use achart_sdk::draw::text::Measure;
 use achart_sdk::draw::theme::{LengthToken, Lengths};
+use achart_sdk::draw::{Point, Rect};
 use achart_sdk::host::bus::{self, Subscription, SymbolChange};
 use achart_sdk::panel::{self, Cursor, Handled, Popover, TextArea, View, Viewed};
 use achart_sdk::{Panel, Permission, Settings};
@@ -31,7 +34,7 @@ use achart_ui::{
     Roles, Rows, Stack, Ui, Widget,
 };
 
-use crate::columns::{Columns, Measured, Text, find_list};
+use crate::columns::{Columns, Measured, Shown, Text, find};
 use crate::quote::{Quote, quote_of};
 
 mod columns;
@@ -69,7 +72,7 @@ struct Row {
 /// What the widgets send.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Message {
-    /// Show the symbol of the row at this index on the active chart.
+    /// The user clicked the row at this index, or moved to it with the keyboard.
     Select(usize),
     Remove(String),
     Add,
@@ -83,10 +86,21 @@ struct Watchlist {
     quotes: Vec<Option<Quote>>,
     /// The active chart's symbol, whose row is marked.
     active: Option<String>,
+    /// The symbol the user moved the mark to with the keyboard, until they open one or the
+    /// active chart shows another.
+    mark: Option<String>,
     /// The app's messages naming it. `None` in a native test, which has no host to ask.
     active_feed: Option<Subscription>,
-    /// The symbol whose row the user last secondary-clicked, which the menu acts on.
+    /// The symbol the open menu acts on, or `None` while none is open.
     menu_symbol: Option<String>,
+    /// Where the menu is.
+    menu: Option<Rect>,
+    /// The time of the last update, which tells an old price.
+    now: Timestamp,
+    /// How many rows the last View had room for. An input lays the same tree out.
+    rows_shown: usize,
+    /// The last View, to lay out again after an input.
+    last_view: Option<View>,
     /// Where the list and its rows were at the last View, for the menu's row.
     list: Option<semantic::Node>,
     /// Whether the user's last input was a key, so the focus ring shows. After a click the marked
@@ -128,13 +142,24 @@ impl Watchlist {
             quotes: vec![None; ports(&rows)],
             rows,
             active: None,
+            mark: None,
             active_feed,
             menu_symbol: None,
+            menu: None,
+            now: Timestamp(0),
+            rows_shown: 0,
+            last_view: None,
             list: None,
             keyboard: false,
             measured: RefCell::default(),
             ui,
         }
+    }
+
+    /// The marked row: where the keyboard is, or else the active chart's symbol.
+    fn marked(&self) -> Option<usize> {
+        let marked = self.mark.as_ref().or(self.active.as_ref())?;
+        self.rows.iter().position(|row| row.symbol == *marked)
     }
 
     fn quote(&self, row: &Row) -> Option<&Quote> {
@@ -161,17 +186,13 @@ impl Watchlist {
         )
     }
 
-    /// The rows above the button that adds one. `shown` is how many rows fit at once.
-    fn tree<'a>(&self, symbols: &'a Symbols<'a>, shown: usize) -> Widget<'a, Message> {
-        let selected = self
-            .rows
-            .iter()
-            .position(|row| Some(&row.symbol) == self.active.as_ref());
+    /// The rows above the button that adds one.
+    fn tree<'a>(&self, symbols: &'a Symbols<'a>) -> Widget<'a, Message> {
         let list = Widget::List(List {
             key: LIST,
             rows: symbols,
-            selected,
-            shown: shown.min(self.rows.len()),
+            selected: self.marked(),
+            shown: self.rows_shown.min(self.rows.len()),
             label: Cow::Borrowed("Watchlist"),
             on_select: Some(Handler::new(Message::Select)),
         });
@@ -200,29 +221,58 @@ impl Watchlist {
     }
 
     /// Notes what `event` says before the widgets take it: whether the user is on the keyboard,
-    /// and which row a secondary click opens the menu of.
-    fn note(&mut self, event: &panel::Event) {
-        let panel::Event::Input(input) = event else {
-            return;
-        };
-        match input {
-            InputEvent::Key(_) => self.keyboard = true,
-            InputEvent::Pointer(pointer) => {
-                if let PointerAction::Pressed(button) = pointer.action {
-                    self.keyboard = false;
-                    if button == MouseButton::Secondary {
-                        self.menu_symbol = self.symbol_at(pointer.point);
-                    }
-                }
+    /// and which row a secondary click opens the menu of. Returns whether the event ends here: a
+    /// secondary press on the open menu, which the widgets would take for one on the row beneath.
+    fn note(&mut self, event: &panel::Event) -> bool {
+        let press = match event {
+            panel::Event::Input(InputEvent::Key(_)) => {
+                self.keyboard = true;
+                return false;
             }
-            InputEvent::Wheel(_) | InputEvent::Touch(_) => {}
+            panel::Event::Input(InputEvent::Pointer(pointer)) => pointer,
+            panel::Event::Input(InputEvent::Wheel(_) | InputEvent::Touch(_))
+            | panel::Event::Text(_) => return false,
+        };
+        let PointerAction::Pressed(button) = press.action else {
+            return false;
+        };
+        self.keyboard = false;
+        if button != MouseButton::Secondary {
+            return false;
         }
+        if self.menu.is_some_and(|menu| within(menu, press.point)) {
+            return true;
+        }
+        self.menu_symbol = self.symbol_at(press.point);
+        false
+    }
+
+    /// Lays the panel out again to see whether the menu is open after an input, and where, and
+    /// forgets its symbol once it closed.
+    fn follow_menu(&mut self, lengths: &Lengths, measure: &dyn Measure) -> Result<(), String> {
+        if self.menu_symbol.is_some()
+            && let Some(view) = self.last_view
+        {
+            // A press focuses the panel, though the host says so only with the next View.
+            let _drawn = self.view(
+                &View {
+                    focused: true,
+                    ..view
+                },
+                lengths,
+                measure,
+            )?;
+            if self.menu.is_none() {
+                self.menu_symbol = None;
+            }
+        }
+        Ok(())
     }
 
     /// The symbol of the row the last View drew at `point`.
     fn symbol_at(&self, point: Point) -> Option<String> {
-        let list = self.list.as_ref().filter(|list| holds(list, point))?;
-        let id = list.children.iter().find(|row| holds(row, point))?.id;
+        let list = self.list.as_ref().filter(|list| within(list.rect, point))?;
+        let id = list.children.iter().find(|row| within(row.rect, point))?.id;
         self.row_with(id).map(|row| row.symbol.clone())
     }
 
@@ -231,25 +281,20 @@ impl Watchlist {
         self.rows.iter().find(|row| Key::named(&row.symbol).0 == id)
     }
 
-    /// Applies what the widgets sent, and says what the event did.
-    fn handled(&mut self, response: Response<Message>) -> Handled {
+    /// Applies what the widgets sent for `event`, and says what it did.
+    fn handled(&mut self, response: Response<Message>, event: &panel::Event) -> Handled {
+        let by_key = matches!(event, panel::Event::Input(InputEvent::Key(_)));
         let mut redraw = response.redraw;
         for message in response.messages {
             match message {
                 Message::Select(index) => {
-                    let Some(row) = self.rows.get(index) else {
-                        continue;
-                    };
-                    // Marked at once. The app names the active symbol again if it couldn't open
-                    // this one.
-                    self.active = Some(row.symbol.clone());
+                    let symbol = self.rows.get(index).map(|row| row.symbol.clone());
+                    if by_key {
+                        self.mark = symbol;
+                    } else if let Some(symbol) = symbol {
+                        self.open(symbol);
+                    }
                     redraw = true;
-                    // Natively there's no host, so the message goes nowhere.
-                    let _published = bus::publish_message(&SymbolChange {
-                        source: ID.into(),
-                        group: None,
-                        symbol: row.symbol.clone(),
-                    });
                 }
                 Message::Remove(symbol) => ask_to_edit(&format!("{REMOVE}{symbol}")),
                 Message::Add => ask_to_edit(ADD),
@@ -263,23 +308,47 @@ impl Watchlist {
         }
     }
 
-    /// The row Delete or Backspace removes: the marked one, while the list has the keyboard.
-    fn removed_by(&self, event: &InputEvent) -> Option<Message> {
-        let InputEvent::Key(key) = event else {
-            return None;
+    /// Asks the app to show `symbol` on the active chart.
+    fn open(&mut self, symbol: String) {
+        // Natively there's no host, so the message goes nowhere.
+        let _published = bus::publish_message(&SymbolChange {
+            source: ID.into(),
+            group: None,
+            symbol: symbol.clone(),
+        });
+        // Marked at once. The app names the active symbol again if it couldn't open this one.
+        self.mark = None;
+        self.active = Some(symbol);
+    }
+
+    /// Acts on Enter, Delete or Backspace on the marked row, while the list has the keyboard and
+    /// no menu is open. Returns whether it did.
+    fn act_on_marked(&mut self, event: &panel::Event) -> bool {
+        let panel::Event::Input(InputEvent::Key(key)) = event else {
+            return false;
         };
+        if key.state != KeyState::Pressed || self.menu.is_some() || self.ui.focus() != Some(LIST) {
+            return false;
+        }
+        let Some(symbol) = self
+            .marked()
+            .and_then(|index| self.rows.get(index))
+            .map(|row| row.symbol.clone())
+        else {
+            return false;
+        };
+        if key.key == KeyName::Named(NamedKey::Enter) {
+            self.open(symbol);
+            return true;
+        }
         let deletes = matches!(
             key.key,
             KeyName::Named(NamedKey::Delete | NamedKey::Backspace)
         );
-        if !deletes || key.state != KeyState::Pressed || self.ui.focus() != Some(LIST) {
-            return None;
+        if deletes {
+            ask_to_edit(&format!("{REMOVE}{symbol}"));
         }
-        let row = self
-            .rows
-            .iter()
-            .find(|row| Some(&row.symbol) == self.active.as_ref())?;
-        Some(Message::Remove(row.symbol.clone()))
+        deletes
     }
 }
 
@@ -289,8 +358,7 @@ fn ask_to_edit(edit: &str) {
     let _published = bus::publish(EDIT_TOPIC, edit.as_bytes());
 }
 
-fn holds(node: &semantic::Node, point: Point) -> bool {
-    let rect = node.rect;
+fn within(rect: Rect, point: Point) -> bool {
     (rect.x..rect.x + rect.width).contains(&point.x)
         && (rect.y..rect.y + rect.height).contains(&point.y)
 }
@@ -362,13 +430,16 @@ impl Node for Watchlist {
 
     fn update(
         &mut self,
-        _: &mut Context<'_>,
+        context: &mut Context<'_>,
         inputs: &[Input<'_>],
     ) -> Result<Vec<Vec<Change>>, NodeError> {
+        self.now = context.now();
         if let Some(feed) = &mut self.active_feed {
             while let Some(message) = feed.next_message() {
-                if let Ok(symbol) = message {
-                    self.active = String::from_utf8(symbol).ok();
+                let symbol = message.ok().and_then(|text| String::from_utf8(text).ok());
+                if symbol != self.active {
+                    self.active = symbol;
+                    self.mark = None;
                 }
             }
         }
@@ -401,20 +472,28 @@ impl Panel for Watchlist {
             measured: &self.measured,
         };
         let mut ui = std::mem::take(&mut self.ui);
+        self.rows_shown = rows_that_fit(view.height, lengths);
+        self.last_view = Some(*view);
         let (columns, symbols) = self.lay_out(area, text);
-        let tree = self.tree(&symbols, rows_that_fit(view.height, lengths));
+        let tree = self.tree(&symbols);
         let mut frame = ui.view(&tree, area, lengths, measure);
         if let Some(tree) = &frame.semantic {
-            let quote = |id| self.quote(self.row_with(id)?);
+            let shown = |id| {
+                let quote = self.quote(self.row_with(id)?)?;
+                let old = quote.is_old(self.now);
+                Some(Shown { quote, old })
+            };
             frame
                 .commands
-                .extend(columns::draw(tree, columns, text, quote));
+                .extend(columns::draw(tree, columns, text, shown));
         }
         drop(tree);
         drop(symbols);
         self.measured.get_mut().end();
         self.ui = ui;
-        self.list = frame.semantic.as_ref().and_then(find_list).cloned();
+        let list = |tree| find(tree, semantic::Role::List);
+        self.list = frame.semantic.as_ref().and_then(list).cloned();
+        self.menu = frame.popover.as_ref().map(|popover| popover.rect);
         Ok(Viewed {
             commands: frame.commands,
             title: "Watchlist".into(),
@@ -435,46 +514,38 @@ impl Panel for Watchlist {
         lengths: &Lengths,
         measure: &dyn Measure,
     ) -> Result<Handled, String> {
-        self.note(event);
-        let mut ui = std::mem::take(&mut self.ui);
-        // The input lays the tree out again, so it needs the same rows as the last View.
-        let shown = self
-            .list
-            .as_ref()
-            .map_or(0, |list| shown_rows(list, lengths));
-        let symbols = Symbols {
-            rows: &self.rows,
-            shown: Vec::new(),
-        };
-        let tree = self.tree(&symbols, shown);
-        let mut response = match event {
-            panel::Event::Input(input) => ui.input(&tree, input, lengths, measure),
-            panel::Event::Text(text) => ui.text(&tree, text, lengths, measure),
-        };
-        drop(tree);
-        self.ui = ui;
-        if let panel::Event::Input(input) = event
-            && !response.used
-            && let Some(remove) = self.removed_by(input)
-        {
-            response.used = true;
-            response.messages.push(remove);
+        if self.note(event) {
+            return Ok(Handled {
+                used: true,
+                ..Handled::default()
+            });
         }
-        Ok(self.handled(response))
+        let mut handled = if self.act_on_marked(event) {
+            Handled {
+                used: true,
+                redraw: true,
+                ..Handled::default()
+            }
+        } else {
+            let mut ui = std::mem::take(&mut self.ui);
+            let symbols = Symbols {
+                rows: &self.rows,
+                shown: Vec::new(),
+            };
+            let tree = self.tree(&symbols);
+            let response = match event {
+                panel::Event::Input(input) => ui.input(&tree, input, lengths, measure),
+                panel::Event::Text(text) => ui.text(&tree, text, lengths, measure),
+            };
+            drop(tree);
+            self.ui = ui;
+            self.handled(response, event)
+        };
+        let menu = self.menu;
+        self.follow_menu(lengths, measure)?;
+        handled.redraw |= self.menu != menu;
+        Ok(handled)
     }
-}
-
-/// How many whole rows the list the last View drew shows at once.
-fn shown_rows(list: &semantic::Node, lengths: &Lengths) -> usize {
-    let row = lengths.length(LengthToken::ControlHeight).max(1.0);
-    let mut shown = 0;
-    let mut bottom = row;
-    // Half a row of slack, so rounding can't lose the last one.
-    while bottom <= list.rect.height + row / 2.0 {
-        bottom += row;
-        shown += 1;
-    }
-    shown
 }
 
 /// Builds the watchlist from the rows the app gives it. With none it shows only its button, as

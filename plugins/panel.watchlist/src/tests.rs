@@ -17,8 +17,7 @@ use achart_sdk::panel::{Event as PanelEvent, Handled, View, Viewed};
 use achart_sdk::{Panel, Settings, SettingsCodec as _};
 
 use super::{
-    ACTIVE_TOPIC, EDIT_TOPIC, ID, Message, ROWS, Row, Watchlist, ports, read_rows, rows_that_fit,
-    watchlist,
+    ACTIVE_TOPIC, EDIT_TOPIC, ID, ROWS, Row, Watchlist, ports, read_rows, rows_that_fit, watchlist,
 };
 
 /// Fuel for each request and message, far more than any of them takes.
@@ -291,32 +290,90 @@ fn a_secondary_click_offers_to_remove_the_row_under_it() {
 }
 
 #[test]
-fn delete_removes_the_marked_row_only_while_the_list_has_the_keyboard() {
-    let mut panel = native("+A\n+B", &[bars(&[1.0]), bars(&[2.0])]);
+fn a_secondary_click_on_the_open_menu_keeps_the_row_it_is_for() {
+    let mut panel = native("+A\n+B\n-C\n-D", &[bars(&[1.0]), bars(&[2.0])]);
     let _first = view(&mut panel, &VIEW);
-    let event = |name, state| {
-        let PanelEvent::Input(input) = key(name, state) else {
-            panic!("a key is an input");
-        };
-        input
+    let press = |panel: &mut Watchlist, point| {
+        // Without a View between the events, as a quick user gives the host no time for one.
+        let event = pointer(PointerAction::Pressed(Button::Secondary), point);
+        panel.input(&event, &Lengths::base(), &HalfEm).unwrap()
     };
-    panel.active = Some("B".into());
-    let delete = event(NamedKey::Delete, KeyState::Pressed);
-    assert_eq!(panel.removed_by(&delete), None, "the list isn't focused");
+    press(&mut panel, on_row(1));
+    let menu = panel.menu.expect("the menu is open");
+    let item = Point::new(menu.x + menu.width / 2.0, menu.y + menu.height - 1.0);
+    assert_eq!(
+        panel.symbol_at(item).as_deref(),
+        Some("C"),
+        "over the next row"
+    );
+    assert!(press(&mut panel, item).used);
+    assert_eq!(panel.menu_symbol.as_deref(), Some("B"));
+    assert_eq!(panel.menu, Some(menu), "and it stays where it was");
+
+    let elsewhere = Point::new(200.0, on_row(3).y);
+    press(&mut panel, elsewhere);
+    assert_eq!((panel.menu, panel.menu_symbol.as_deref()), (None, None));
+    press(&mut panel, elsewhere);
+    assert_eq!(
+        panel.menu_symbol.as_deref(),
+        Some("D"),
+        "then another row's"
+    );
+    assert!(panel.menu.is_some());
+    send(&mut panel, &key(NamedKey::Escape, KeyState::Pressed));
+    assert_eq!((panel.menu, panel.menu_symbol.as_deref()), (None, None));
+}
+
+#[test]
+fn the_arrows_move_the_mark_and_enter_opens_it() {
+    let mut panel = native("+A\n+B\n-C", &[bars(&[1.0]), bars(&[2.0])]);
+    let _first = view(&mut panel, &VIEW);
+    let down = key(NamedKey::ArrowDown, KeyState::Repeated);
+    let enter = key(NamedKey::Enter, KeyState::Pressed);
+    assert!(!send(&mut panel, &enter).used, "the list isn't focused");
     click(&mut panel, Button::Primary, on_row(0));
-    let remove = Some(Message::Remove("A".into()));
-    assert_eq!(panel.removed_by(&delete), remove);
-    let backspace = event(NamedKey::Backspace, KeyState::Pressed);
-    assert_eq!(panel.removed_by(&backspace), remove);
-    for (case, other) in [
-        ("a held key", event(NamedKey::Delete, KeyState::Repeated)),
-        ("another key", event(NamedKey::Enter, KeyState::Pressed)),
-    ] {
-        assert_eq!(panel.removed_by(&other), None, "{case}");
-    }
+    send(&mut panel, &down);
+    send(&mut panel, &down);
+    assert_eq!(panel.marked(), Some(2));
+    assert_eq!(
+        panel.active.as_deref(),
+        Some("A"),
+        "nothing opened on the way"
+    );
+    let viewed = view(&mut panel, &VIEW);
+    let marked = fills(&viewed.commands, ColorToken::SelectedRow);
+    assert!((marked[0].y..marked[0].y + marked[0].height).contains(&on_row(2).y));
+    assert!(send(&mut panel, &enter).used);
+    assert_eq!(panel.active.as_deref(), Some("C"));
+    assert_eq!(panel.mark, None);
+
+    send(&mut panel, &key(NamedKey::ArrowUp, KeyState::Pressed));
+    assert_eq!(panel.marked(), Some(1));
+    click(&mut panel, Button::Primary, on_row(0));
+    assert_eq!(panel.marked(), Some(0), "a click takes the mark along");
+}
+
+#[test]
+fn an_old_price_is_muted_and_the_changes_say_how_far_back_they_look() {
+    let mut panel = native("+A\n+B", &[bars(&[1.0, 2.0]), bars(&[4.0, 3.0])]);
+    let mut drawn = |now, width| {
+        let feeds = [bars(&[1.0, 2.0]), bars(&[4.0, 3.0])];
+        update(&mut panel, now, &feeds);
+        texts(&view(&mut panel, &View { width, ..VIEW }).commands)
+    };
+    let has = |drawn: &[(String, Paint)], text: &str, color: ColorToken| {
+        drawn.contains(&(text.to_owned(), color.into()))
+    };
+    let live = drawn(3 * DAY, 320.0);
+    assert!(has(&live, "2", ColorToken::Text), "{live:?}");
+    assert!(has(&live, "24h", ColorToken::TextMuted), "{live:?}");
+    let old = drawn(4 * DAY, 320.0);
+    assert!(has(&old, "2", ColorToken::TextMuted), "{old:?}");
+    assert!(has(&old, "+100.00%", ColorToken::TextMuted), "{old:?}");
+    let narrow = drawn(3 * DAY, 80.0);
     assert!(
-        send(&mut panel, &key(NamedKey::Delete, KeyState::Pressed)).used,
-        "so the app's keymap doesn't see it"
+        !narrow.iter().any(|(text, _)| text == "24h"),
+        "no change column to explain: {narrow:?}"
     );
 }
 
@@ -337,7 +394,7 @@ fn the_focus_ring_shows_for_the_keyboard_and_not_after_a_click() {
     click(&mut panel, Button::Primary, on_row(0));
     assert_eq!(rings(&view(&mut panel, &VIEW)), 0, "after a click");
     send(&mut panel, &key(NamedKey::ArrowDown, KeyState::Pressed));
-    assert_eq!(panel.active.as_deref(), Some("B"), "the arrow moved on");
+    assert_eq!(panel.marked(), Some(1), "the arrow moved on");
     assert_eq!(rings(&view(&mut panel, &VIEW)), 1, "after a key");
 }
 
@@ -461,10 +518,9 @@ fn the_wasm_panel_tells_the_app_what_the_user_did() {
         .panel
         .input(pointer(PointerAction::Pressed(Button::Primary), on_row(0)))
         .unwrap();
-    panel
-        .panel
-        .input(key(NamedKey::Delete, KeyState::Pressed))
-        .unwrap();
+    for name in [NamedKey::ArrowDown, NamedKey::Enter, NamedKey::Delete] {
+        panel.panel.input(key(name, KeyState::Pressed)).unwrap();
+    }
     let _unreached = host.bus.deliver();
     let clicked: Vec<SymbolChange> = symbols
         .take()
@@ -476,9 +532,13 @@ fn the_wasm_panel_tells_the_app_what_the_user_did() {
         group: None,
         symbol: symbol.into(),
     };
-    assert_eq!(clicked, [change("ETH/USD"), change("BTC/USD")]);
+    assert_eq!(
+        clicked,
+        [change("ETH/USD"), change("BTC/USD"), change("ETH/USD")],
+        "two clicks, then Enter on the row the arrow marked"
+    );
     let asked: Vec<Vec<u8>> = edits.take().into_iter().map(|edit| edit.message).collect();
-    assert_eq!(asked, [b"add".to_vec(), b"remove BTC/USD".to_vec()]);
+    assert_eq!(asked, [b"add".to_vec(), b"remove ETH/USD".to_vec()]);
 }
 
 #[test]

@@ -1,6 +1,6 @@
 use achart_sdk::core::{Rng, Timestamp};
 
-use super::{AFTER_CLOSE, Backoff, FIRST_WAIT, MAX_WAIT, wait};
+use super::{AFTER_CLOSE, Backoff, FIRST_WAIT, MAX_START_WAIT, MAX_WAIT, wait};
 
 const SECOND: i64 = 1_000_000_000;
 
@@ -27,6 +27,27 @@ fn a_failure_holds_tries_back_until_its_wait_passes() {
     assert!(backoff.ready(at));
     backoff.succeeded();
     assert_eq!(backoff, Backoff::default(), "a success starts over");
+}
+
+#[test]
+fn sources_started_together_spread_their_first_connections() {
+    let waits: Vec<i64> = (0..20)
+        .map(|seed| {
+            let mut backoff = Backoff::default();
+            backoff.starts(Timestamp(SECOND), &mut Rng::new(seed));
+            backoff.retry_at().unwrap().0 - SECOND
+        })
+        .collect();
+    assert!(waits.iter().all(|wait| (0..=MAX_START_WAIT).contains(wait)));
+    let early = waits.iter().filter(|&&wait| wait < SECOND).count();
+    assert!((4..=16).contains(&early), "in both halves: {waits:?}");
+    let mut backoff = Backoff::default();
+    backoff.starts(Timestamp(0), &mut Rng::new(1));
+    backoff.failed(Timestamp(0), &mut Rng::new(1), 0);
+    assert!(
+        backoff.retry_at().unwrap().0 <= FIRST_WAIT,
+        "the wait at the start isn't a failure"
+    );
 }
 
 #[test]

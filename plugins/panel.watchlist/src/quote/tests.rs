@@ -27,11 +27,17 @@ fn quote(price: &str, change: &str, trend: Trend) -> Quote {
         price: price.into(),
         change: change.into(),
         trend,
+        due: None,
     }
 }
 
+/// The quote of `bars` without when its next bar is late, which has a test of its own.
+fn undated(bars: &Dataset) -> Option<Quote> {
+    quote_of(bars).map(|quote| Quote { due: None, ..quote })
+}
+
 #[test]
-fn a_change_is_from_the_last_close_at_least_a_day_before() {
+fn a_change_is_from_a_bar_one_to_two_days_before() {
     let two = Precision::Decimals(2);
     for (case, closes, expected) in [
         (
@@ -45,17 +51,22 @@ fn a_change_is_from_the_last_close_at_least_a_day_before() {
             quote("150.00", "\u{2212}25.00%", Trend::Down),
         ),
         (
-            "after a weekend, Friday's close",
-            vec![(0, 100.0), (72, 101.0)],
+            "a bar a moment under two days before still counts",
+            vec![(1, 100.0), (48, 101.0)],
             quote("101.00", "+1.00%", Trend::Up),
         ),
         (
-            "bars that don't reach a day back give a price alone",
+            "one two days before, as after a weekend, is too old",
+            vec![(0, 100.0), (48, 101.0)],
+            quote("101.00", "\u{2013}", Trend::Flat),
+        ),
+        (
+            "bars that don't reach a day back have no change",
             vec![(1, 100.0), (24, 110.0)],
-            quote("110.00", "", Trend::Flat),
+            quote("110.00", "\u{2013}", Trend::Flat),
         ),
     ] {
-        assert_eq!(quote_of(&bars(&closes, two)), Some(expected), "{case}");
+        assert_eq!(undated(&bars(&closes, two)), Some(expected), "{case}");
     }
 }
 
@@ -63,7 +74,7 @@ fn a_change_is_from_the_last_close_at_least_a_day_before() {
 fn a_close_that_isnt_a_number_is_passed_over() {
     let closes = [(0, 100.0), (1, f64::NAN), (25, 120.0), (26, f64::INFINITY)];
     assert_eq!(
-        quote_of(&bars(&closes, Precision::Decimals(0))),
+        undated(&bars(&closes, Precision::Decimals(0))),
         Some(quote("120", "+20.00%", Trend::Up)),
         "the last finite close, from the last finite one a day before it"
     );
@@ -103,7 +114,7 @@ fn a_change_names_its_way_unless_it_rounds_to_nothing() {
         (100.004, 100.0, "0.00%", Trend::Flat),
         (99.996, 100.0, "0.00%", Trend::Flat),
         (100.006, 100.0, "+0.01%", Trend::Up),
-        (5.0, 0.0, "", Trend::Flat),
+        (5.0, 0.0, "\u{2013}", Trend::Flat),
     ] {
         assert_eq!(
             change(price, reference),
@@ -139,4 +150,27 @@ fn a_price_groups_its_thousands() {
     ] {
         assert_eq!(grouped(price, decimals), text, "{price}");
     }
+}
+
+#[test]
+fn a_price_is_old_once_a_whole_interval_passed_without_a_bar() {
+    let due = |hours: &[i64]| {
+        let closes: Vec<_> = hours.iter().map(|&hour| (hour, 1.0)).collect();
+        quote_of(&bars(&closes, Precision::Auto)).unwrap().due
+    };
+    let minute = HOUR / 60;
+    let late = |hours: i64| Some(Timestamp(hours * HOUR + minute));
+    assert_eq!(due(&[0, 1, 2]), late(4), "hourly bars");
+    assert_eq!(due(&[0, 24]), late(72), "daily bars");
+    assert_eq!(due(&[0, 1, 9]), late(11), "a gap isn't the interval");
+    assert_eq!(due(&[3]), None, "one bar tells no interval");
+    // Only the latest ten count: an old burst doesn't.
+    let mut hours = vec![0, 1];
+    hours.extend((1..=10).map(|bar| bar * 4));
+    assert_eq!(due(&hours), late(48));
+
+    let quote = quote_of(&bars(&[(0, 1.0), (1, 1.0)], Precision::Auto)).unwrap();
+    let due = quote.due.unwrap();
+    assert!(!quote.is_old(due));
+    assert!(quote.is_old(Timestamp(due.0 + 1)));
 }

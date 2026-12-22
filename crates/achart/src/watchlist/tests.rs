@@ -2,23 +2,24 @@ use std::path::Path;
 
 use achart_core::{Edge, LayerScope, NodeId, Settings, SettingsLayer, Walked};
 use achart_desktop::{Dialogs, Host, WindowKey, Windows};
+use achart_host::SettingsCodec as _;
 use achart_host::catalog::{Entry, EntryKind, TimeUnit, Timeframe};
-use achart_host::{MAX_LAYER_BYTES, SettingsCodec as _};
 
+use super::saved::{LAYER, VERSION};
 use super::{
-    LAYER, Listed, MAX_SYMBOLS, NotAdded, ROWS, add, close_window, fits_a_layer, from_hex, hide,
-    is_loose, listed, open_sample, panel_in, panels, remove, settle, show, to_hex, wires,
+    MAX_SYMBOLS, NotAdded, ROWS, add, close_window, fetches_unseen, hide, needs_fit, panel_in,
+    panels, remove, settle, show, symbols, wires,
 };
 use crate::bundled::{SAMPLE_SOURCE, SAMPLE_SYMBOL};
-use crate::charts::{self, source_of};
+use crate::charts;
 use crate::in_use::Access;
 use crate::test_support::{
-    CATALOG_ID, bars, empty_folder, hand_empty_preferences, host_with_catalog, host_with_sample,
-    load_watchlist, redo, undo,
+    CATALOG_ID, bars, catalog_wasm, empty_folder, hand_empty_preferences, host_with_catalog,
+    host_with_sample, load_watchlist, redo, undo,
 };
 use crate::workspace::{self, Location, sample_node};
 
-fn timeframe(count: u32, unit: TimeUnit) -> Timeframe {
+pub(crate) fn timeframe(count: u32, unit: TimeUnit) -> Timeframe {
     Timeframe {
         count,
         unit,
@@ -84,7 +85,7 @@ impl Setup {
     }
 
     fn symbols(&self) -> Vec<String> {
-        listed(self.host.graph())
+        symbols(self.host.graph())
             .iter()
             .map(|one| one.symbol().to_owned())
             .collect()
@@ -105,7 +106,7 @@ impl Setup {
             wires.iter().all(|wire| wire.edge == Edge::Feedback),
             "no source holds up the others"
         );
-        assert!(!is_loose(&self.host), "the graph matches the list");
+        assert!(!needs_fit(&self.host), "the graph matches the list");
         (
             settings.str(ROWS).unwrap().to_owned(),
             wires.iter().map(|wire| wire.from.node).collect(),
@@ -119,75 +120,6 @@ fn nodes_of(host: &Host, kind: &str) -> Vec<NodeId> {
         .filter(|(_, description)| description.kind == kind)
         .map(|(node, _)| node)
         .collect()
-}
-
-#[test]
-fn a_symbol_reads_back_from_its_text() {
-    let mut one = Listed::new("src.kraken", &entry("BTC/USD")).unwrap();
-    assert_eq!(Listed::decode(&one.encode().unwrap()), Some(one.clone()));
-    one.feed = Some(NodeId::from_index(12));
-    let text = one.encode().unwrap();
-    assert!(text.starts_with("12\tsrc.kraken\t"), "{text}");
-    assert_eq!(Listed::decode(&text), Some(one));
-    for damaged in [
-        "",
-        "-",
-        "-\tsrc.kraken",
-        "-\tsrc.kraken\tzz",
-        "-\tsrc.kraken\t00",
-    ] {
-        assert_eq!(Listed::decode(damaged), None, "{damaged:?}");
-    }
-}
-
-#[test]
-fn hex_reads_back_and_refuses_anything_else() {
-    assert_eq!(to_hex(&[0, 10, 255]), "000aff");
-    assert_eq!(from_hex("000aff"), Some(vec![0, 10, 255]));
-    assert_eq!(from_hex(""), Some(Vec::new()));
-    for damaged in ["0", "0g", "0\u{e9}"] {
-        assert_eq!(from_hex(damaged), None, "{damaged:?}");
-    }
-}
-
-#[test]
-fn prices_come_in_hours_or_days_or_the_first_timeframe_offered() {
-    let frames = |frames: Vec<Timeframe>| {
-        let entry = Entry {
-            timeframes: frames,
-            ..entry("A")
-        };
-        Listed::new(CATALOG_ID, &entry).unwrap().timeframe()
-    };
-    let (minute, four) = (
-        timeframe(1, TimeUnit::Minutes),
-        timeframe(4, TimeUnit::Hours),
-    );
-    let (hour, day) = (timeframe(1, TimeUnit::Hours), timeframe(1, TimeUnit::Days));
-    let all = vec![minute.clone(), day.clone(), four.clone(), hour];
-    assert_eq!(frames(all), Some(3), "one hour");
-    assert_eq!(
-        frames(vec![minute.clone(), four.clone(), day]),
-        Some(2),
-        "a day"
-    );
-    assert_eq!(frames(vec![minute, four]), None, "the first");
-}
-
-#[test]
-fn an_entry_that_cant_be_a_row_is_no_symbol() {
-    let of = |kind| Listed::new(CATALOG_ID, &Entry { kind, ..entry("A") });
-    assert_eq!(of(EntryKind::File), None);
-    assert_eq!(of(EntryKind::Metric), None);
-    assert_eq!(
-        of(EntryKind::Symbol("A\n+B".into())),
-        None,
-        "it would be two rows"
-    );
-    assert!(
-        of(EntryKind::Symbol("A B".into())).is_some(),
-        "a space is fine"
-    );
 }
 
 #[test]
@@ -264,7 +196,7 @@ fn an_add_that_cant_be_made_changes_nothing() {
     let mut setup = setup("watchlist-refused");
     setup.add("SYM001").unwrap();
     let revision = setup.host.graph().revision();
-    assert_eq!(setup.add("SYM001"), Err(NotAdded::Listed));
+    assert_eq!(setup.add("SYM001"), Err(NotAdded::AlreadyListed));
     assert_eq!(
         add(
             &mut setup.host,
@@ -272,7 +204,7 @@ fn an_add_that_cant_be_made_changes_nothing() {
             "another",
             &entry("SYM001")
         ),
-        Err(NotAdded::Listed),
+        Err(NotAdded::AlreadyListed),
         "from another source too, since a row is named by its symbol"
     );
     let file = Entry {
@@ -299,35 +231,10 @@ fn a_full_list_takes_no_more() {
     assert_eq!(setup.symbols().len(), MAX_SYMBOLS);
     assert_eq!(
         setup.symbols().last().map(String::as_str),
-        Some("SYM049"),
+        Some("SYM019"),
         "in order"
     );
     assert_eq!(setup.add("SYM100"), Err(NotAdded::Full));
-}
-
-#[test]
-fn a_list_too_large_for_the_graphs_layer_is_full() {
-    assert!(
-        fits_a_layer(MAX_LAYER_BYTES),
-        "the largest the engine reads"
-    );
-    assert!(!fits_a_layer(MAX_LAYER_BYTES + 1), "one byte more");
-    let mut setup = setup("watchlist-large");
-    hide(&mut setup.host, &mut setup.windows, setup.window).unwrap();
-    let mut refused = None;
-    for index in 0..MAX_SYMBOLS {
-        let wide = Entry {
-            detail: "x".repeat(900),
-            ..entry(&format!("SYM{index:03}"))
-        };
-        if let Err(error) = add(&mut setup.host, &mut setup.windows, CATALOG_ID, &wide) {
-            refused = Some((index, error));
-            break;
-        }
-    }
-    let (count, error) = refused.expect("50 entries of 1 KiB don't fit");
-    assert_eq!(error, NotAdded::Full);
-    assert_eq!(setup.symbols().len(), count + 1, "those before it stay");
 }
 
 #[test]
@@ -338,7 +245,7 @@ fn sources_run_only_while_a_watchlist_is_open() {
     hide(&mut setup.host, &mut setup.windows, window).unwrap();
     assert!(setup.sources().is_empty(), "nothing fetches");
     assert!(panels(setup.host.graph()).is_empty());
-    assert!(!is_loose(&setup.host));
+    assert!(!needs_fit(&setup.host));
     setup.add("SYM002").unwrap();
     assert!(
         setup.sources().is_empty(),
@@ -447,11 +354,7 @@ fn a_symbol_whose_plugin_is_gone_keeps_its_row_and_the_others_their_prices() {
     );
 
     // The engine puts the source back once its plugin loads.
-    after
-        .host
-        .load_plugin(&crate::test_support::catalog_wasm(), &[])
-        .unwrap();
-    assert!(is_loose(&after.host), "its row could have a price again");
+    after.host.load_plugin(&catalog_wasm(), &[]).unwrap();
     settle(&mut after.host, &mut after.windows);
     assert_eq!(after.sources(), sources, "the same source");
     assert_eq!(after.panel(after.window).0, "+SAMPLE\n+SYM001");
@@ -481,70 +384,112 @@ fn a_workspace_whose_watchlist_plugin_is_gone_opens_and_fetches_nothing() {
     assert!(after.sources().is_empty(), "and a failed show starts none");
 }
 
-#[test]
-fn a_damaged_list_reads_as_what_it_still_holds() {
-    let mut setup = setup("watchlist-damaged");
-    let good = Listed::new(CATALOG_ID, &entry("SYM001"))
-        .unwrap()
-        .encode()
-        .unwrap();
-    let mut read = |values: Vec<u8>| {
-        let layer = SettingsLayer {
-            scope: LayerScope::Workspace,
-            version: 1,
-            values,
-        };
-        setup
-            .host
-            .graph_mut()
-            .set_layer(LAYER.to_vec(), layer)
-            .unwrap();
-        setup.symbols()
-    };
-    assert!(read(b"not settings".to_vec()).is_empty());
-    let values = Settings::new()
-        .with("000", 7_i64)
-        .with("001", "junk")
-        .with("002", good.as_str())
-        .with("003", good.as_str());
-    assert_eq!(read(values.encode().unwrap()), ["SYM001"], "once");
+/// Saves `setup` in `folder` and opens it again on `host`.
+fn reopened(setup: Setup, folder: &Path, host: Host) -> Setup {
+    let mut setup = setup;
+    let saved = setup.windows.saved();
+    setup.host.save_workspace(folder, &saved).unwrap();
+    drop(setup);
+    open(host, folder)
+}
+
+/// A host in `folder` without the catalog test plugin.
+fn host_without_catalog(folder: &Path) -> Host {
+    let mut host = host_with_sample(folder);
+    load_watchlist(&mut host);
+    host
 }
 
 #[test]
-fn the_samples_row_puts_the_chart_back_on_the_sample() {
-    let mut setup = setup("watchlist-sample");
-    let window = setup.window;
-    let chart = setup.windows.shown_charts(window)[0];
-    let picked = charts::Picked {
-        plugin: CATALOG_ID.into(),
-        entry: entry("SYM001"),
-        timeframe: Some(1),
-        window,
-        chart,
+fn a_symbol_removed_while_its_plugin_is_gone_never_fetches_again() {
+    let folder = empty_folder("watchlist-privacy");
+    let mut host = host_with_catalog(&folder);
+    load_watchlist(&mut host);
+    let mut before = open(host, &folder);
+    before.add("SYM001").unwrap();
+    before.add("SYM002").unwrap();
+    let kept = before.sources()[1];
+    let mut after = reopened(before, &folder, host_without_catalog(&folder));
+    assert_eq!(
+        remove(&mut after.host, &mut after.windows, "SYM001"),
+        Ok(true)
+    );
+    // Its node is still in the file, so another start mustn't bring it back either.
+    let mut again = reopened(after, &folder, host_without_catalog(&folder));
+    again.host.load_plugin(&catalog_wasm(), &[]).unwrap();
+    assert!(fetches_unseen(&again.host), "the engine started it");
+    settle(&mut again.host, &mut again.windows);
+    assert!(!fetches_unseen(&again.host));
+    assert_eq!(again.sources(), [kept], "only the listed symbol's runs");
+    assert_eq!(again.panel(again.window).0, "+SAMPLE\n+SYM002");
+    let revision = again.host.graph().revision();
+    settle(&mut again.host, &mut again.windows);
+    assert_eq!(again.host.graph().revision(), revision, "all forgotten");
+}
+
+#[test]
+fn a_watchlist_closed_while_a_plugin_is_gone_stays_quiet_when_it_returns() {
+    let folder = empty_folder("watchlist-closed-gone");
+    let mut host = host_with_catalog(&folder);
+    load_watchlist(&mut host);
+    let mut before = open(host, &folder);
+    before.add("SYM001").unwrap();
+    let mut after = reopened(before, &folder, host_without_catalog(&folder));
+    let window = after.window;
+    hide(&mut after.host, &mut after.windows, window).unwrap();
+    after.host.load_plugin(&catalog_wasm(), &[]).unwrap();
+    assert!(fetches_unseen(&after.host));
+    settle(&mut after.host, &mut after.windows);
+    assert!(after.sources().is_empty());
+    show(&mut after.host, &mut after.windows, window).unwrap();
+    assert_eq!(after.panel(window).0, "+SAMPLE\n+SYM001", "and shows again");
+    assert_eq!(after.sources().len(), 1);
+}
+
+/// Sets the field `name` of the list's layer, as another app might.
+fn damage(setup: &mut Setup, version: u32, name: &str, value: i64) {
+    let layer = setup.host.graph().layer(LAYER).unwrap();
+    let values = Settings::decode(&layer.values).unwrap().with(name, value);
+    let layer = SettingsLayer {
+        scope: LayerScope::Workspace,
+        version,
+        values: values.encode().unwrap(),
     };
-    let none = std::collections::BTreeMap::new();
-    charts::open(&mut setup.host, &mut setup.windows, &bars(), &picked, &none).unwrap();
-    assert!(source_of(setup.host.graph(), chart).is_some());
-    open_sample(
-        &mut setup.host,
-        &mut setup.windows,
-        &bars(),
-        (window, chart),
-    )
-    .unwrap();
-    let graph = setup.host.graph();
-    let state = graph.chart(chart).unwrap();
+    let graph = setup.host.graph_mut();
+    graph.set_layer(LAYER.to_vec(), layer).unwrap();
+}
+
+#[test]
+fn a_symbol_that_doesnt_read_stops_and_stays_saved() {
+    let mut setup = setup("watchlist-unread");
+    setup.add("SYM001").unwrap();
+    setup.add("SYM002").unwrap();
+    damage(&mut setup, VERSION, "001.symbol", 7);
+    assert!(fetches_unseen(&setup.host), "no row shows its price");
+    settle(&mut setup.host, &mut setup.windows);
+    assert_eq!(setup.panel(setup.window).0, "+SAMPLE\n+SYM002");
+    assert_eq!(setup.sources().len(), 1);
+    setup.add("SYM003").unwrap();
+    let layer = setup.host.graph().layer(LAYER).unwrap();
+    let values = Settings::decode(&layer.values).unwrap();
+    assert_eq!(values.int("001.symbol"), Ok(7), "written back as it was");
+    assert_eq!(values.str("001.id"), Ok("SYM001"));
+}
+
+#[test]
+fn a_newer_apps_list_is_never_written_over() {
+    let mut setup = setup("watchlist-newer");
+    damage(&mut setup, VERSION + 1, "columns", 3);
+    let kept = setup.host.graph().layer(LAYER).cloned();
+    let window = setup.window;
+    assert_eq!(setup.add("SYM001"), Err(NotAdded::Unreadable));
     assert_eq!(
-        (state.symbol.as_str(), state.timeframe.as_str()),
-        (SAMPLE_SYMBOL, "")
+        remove(&mut setup.host, &mut setup.windows, SAMPLE_SYMBOL),
+        Err(NotAdded::Unreadable)
     );
-    let (_, candles) = charts::candles_of(graph, chart).unwrap();
-    assert_eq!(Some(candles.inputs[0].node), sample_node(&setup.host));
-    assert!(setup.sources().is_empty(), "the chart's source stopped");
-    setup.undo();
-    assert_eq!(
-        setup.host.graph().chart(chart).unwrap().symbol,
-        "SYM001",
-        "one step"
-    );
+    settle(&mut setup.host, &mut setup.windows);
+    hide(&mut setup.host, &mut setup.windows, window).unwrap();
+    show(&mut setup.host, &mut setup.windows, window).unwrap();
+    assert_eq!(setup.host.graph().layer(LAYER), kept.as_ref());
+    assert!(!needs_fit(&setup.host), "nothing to mend over and over");
 }

@@ -12,8 +12,9 @@ outputs the engine's bar schema: `time`, `open`, `high`, `low`, `close` and `vol
 `time`, when each bar opens. The volume is in the base currency.
 
 On its first update it asks the REST [OHLC endpoint](https://docs.kraken.com/api/docs/rest-api/get-ohlc-data)
-for the pair's history and opens the [WebSocket v2](https://docs.kraken.com/api/docs/websocket-v2/ohlc)
-feed. It subscribes to the pair's `ohlc` channel without a snapshot, since the history already
+for the pair's history, and at a random moment within two seconds it opens the
+[WebSocket v2](https://docs.kraken.com/api/docs/websocket-v2/ohlc) feed, so that many nodes started
+together don't connect at once. It subscribes to the pair's `ohlc` channel without a snapshot, since the history already
 holds those bars. Each trade updates the forming bar, which reaches the chart as an update of
 its last row, and the first trade of a new interval appends the next bar. The feed sends nothing
 for an interval without trades, where the history has a flat bar at the last close with no
@@ -82,7 +83,8 @@ than one a second. The catalog makes one request a day at most, unless its store
 Kraken's [WebSocket guide](https://docs.kraken.com/api/docs/guides/spot-ws-intro) allows about
 150 connection attempts per IP address in 10 minutes and bans an address that goes over for
 10 minutes. The backoff above makes at most 20 attempts in the first 10 minutes of an outage.
-Each chart's node holds its own connection, so many charts open at once multiply both counts.
+Each node holds its own connection, one for each chart and each watchlist symbol, so they multiply
+both counts.
 
 ## Terms of use
 

@@ -1,9 +1,10 @@
 use std::path::Path;
 
-use achart_core::{ChartId, Timestamp};
+use achart_core::{ChartId, HostEdit, Timestamp};
 use achart_desktop::{Host, LogicalSize, MultiWindowApp as _, WindowKey};
 use achart_draw::Point;
 use achart_draw::input::{Input, Modifiers, NamedKey, PointerAction, PointerEvent};
+use achart_host::manifest::Permission;
 use achart_host::topics::{SymbolChange, TopicMessage as _};
 use achart_view::LinkGroup;
 
@@ -12,11 +13,12 @@ use crate::app::{AChart, SHOW_WATCHLIST, WATCHLIST_ADD, WATCHLIST_REMOVE};
 use crate::bundled::{SAMPLE_SYMBOL, WATCHLIST, WATCHLIST_ACTIVE_TOPIC, WATCHLIST_EDIT_TOPIC};
 use crate::picker::draw::Surface;
 use crate::test_support::{
-    CATALOG_ID, catalog_wasm, empty_folder, find_text_origin, load_watchlist, named_key_press,
-    run_catalog,
+    CATALOG_ID, catalog_wasm, empty_folder, find_text_origin, finish_loads, load_watchlist,
+    named_key_press, run_catalog,
 };
+use crate::toast::Walk;
 use crate::watchlist::tests::entry;
-use crate::watchlist::{self, is_loose, listed, panel_in, panels};
+use crate::watchlist::{self, needs_fit, panel_in, panels};
 
 const SIZE: LogicalSize<u32> = LogicalSize::new(1000, 700);
 
@@ -81,7 +83,7 @@ fn list(app: &mut AChart, host: &mut Host, symbol: &str) {
 }
 
 fn symbols(host: &Host) -> Vec<String> {
-    listed(host.graph())
+    watchlist::symbols(host.graph())
         .iter()
         .map(|one| one.symbol().to_owned())
         .collect()
@@ -135,7 +137,10 @@ fn without_the_plugin_the_command_says_so() {
     let window = app.windows.keys()[0];
     assert!(app.run_command(&mut host, window, SHOW_WATCHLIST));
     assert!(app.notices.shows(window));
-    assert!(listed(host.graph()).is_empty(), "nothing changed");
+    assert!(
+        watchlist::symbols(host.graph()).is_empty(),
+        "nothing changed"
+    );
 }
 
 #[test]
@@ -278,13 +283,13 @@ fn a_panel_the_shell_closes_or_opens_takes_its_sources_along_in_one_step() {
     app.settle_watchlist(&mut host);
     let panel = panel_in(&host, &app.windows, window).unwrap();
     app.windows.close_panel(&mut host, window, panel).unwrap();
-    assert!(is_loose(&host), "the shell knows nothing of the sources");
+    assert!(needs_fit(&host), "the shell knows nothing of the sources");
     assert!(app.settle_watchlist(&mut host), "draws again");
     assert_eq!(sources(&host), 0);
     press(&mut app, &mut host, window, &primary_key("z", false));
     assert!(panel_in(&host, &app.windows, window).is_some());
     assert_eq!(sources(&host), 1, "one undo brings both back");
-    assert!(!is_loose(&host));
+    assert!(!needs_fit(&host));
 
     app.run_command(&mut host, window, SHOW_WATCHLIST);
     app.windows
@@ -292,7 +297,7 @@ fn a_panel_the_shell_closes_or_opens_takes_its_sources_along_in_one_step() {
         .unwrap();
     app.settle_watchlist(&mut host);
     assert_eq!(sources(&host), 1, "opened by the shell");
-    assert!(!is_loose(&host));
+    assert!(!needs_fit(&host));
     press(&mut app, &mut host, window, &primary_key("z", false));
     assert!(panels(host.graph()).is_empty(), "one undo closes it");
     assert_eq!(sources(&host), 0);
@@ -364,4 +369,121 @@ fn the_panel_hears_the_active_symbol_when_it_changes() {
     assert_eq!(step(&mut app, &mut host, 5), ["SYM001"], "after a switch");
     app.run_command(&mut host, window, SHOW_WATCHLIST);
     assert!(step(&mut app, &mut host, 6).is_empty(), "no panel to tell");
+}
+
+/// Presses the undo shortcut in `window`, or the redo one.
+fn walk(app: &mut AChart, host: &mut Host, window: WindowKey, walk: Walk) {
+    press(app, host, window, &primary_key("z", walk == Walk::Redo));
+    // Every input and every step settles the watchlist.
+    point_at(app, host, window);
+    app.before_step(host, Timestamp(i64::MAX / 2)).unwrap();
+}
+
+#[test]
+fn undo_reaches_past_a_removed_source_and_redo_comes_back() {
+    let folder = empty_folder("watchlist-unload");
+    let (mut app, mut host, window) = watching(&folder);
+    list(&mut app, &mut host, "SYM001");
+    list(&mut app, &mut host, "SYM002");
+    app.settle_watchlist(&mut host);
+    let listed = [SAMPLE_SYMBOL, "SYM001", "SYM002"];
+
+    host.unload_plugin(CATALOG_ID).unwrap();
+    assert!(needs_fit(&host), "the rows lost their sources");
+    point_at(&mut app, &mut host, window);
+    assert!(!needs_fit(&host), "the next input mends it");
+    assert_eq!(host.graph().undo_label(), Some(watchlist::SETTLED));
+
+    walk(&mut app, &mut host, window, Walk::Undo);
+    assert_eq!(symbols(&host), listed);
+    assert_eq!(
+        host.graph().undo_label(),
+        Some("SYM002 added"),
+        "the removal went back with its mending step"
+    );
+    walk(&mut app, &mut host, window, Walk::Undo);
+    assert_eq!(symbols(&host), listed[..2], "and then the step before it");
+    walk(&mut app, &mut host, window, Walk::Redo);
+    assert_eq!(symbols(&host), listed);
+    walk(&mut app, &mut host, window, Walk::Redo);
+    assert_eq!(host.graph().undo_label(), Some(watchlist::SETTLED));
+    assert!(!needs_fit(&host), "redone with the step that mended it");
+    for _ in 0..4 {
+        walk(&mut app, &mut host, window, Walk::Undo);
+    }
+    assert!(
+        panels(host.graph()).is_empty(),
+        "back to before it was shown"
+    );
+}
+
+#[test]
+fn a_source_installed_again_brings_its_rows_back() {
+    let folder = empty_folder("watchlist-reinstall");
+    let (mut app, mut host, window) = watching(&folder);
+    list(&mut app, &mut host, "SYM001");
+    host.unload_plugin(CATALOG_ID).unwrap();
+    app.settle_watchlist(&mut host);
+    assert_eq!(sources(&host), 0);
+    host.begin_load(catalog_wasm(), Vec::new()).unwrap();
+    for loaded in finish_loads(&mut host, 1) {
+        app.plugin_loaded(&mut host, loaded).unwrap();
+    }
+    assert_eq!(sources(&host), 1);
+    assert!(!needs_fit(&host));
+    walk(&mut app, &mut host, window, Walk::Undo);
+    walk(&mut app, &mut host, window, Walk::Undo);
+    assert_eq!(symbols(&host), [SAMPLE_SYMBOL], "older steps stay in reach");
+}
+
+#[test]
+fn a_source_that_never_starts_is_tried_once_for_each_load() {
+    let folder = empty_folder("watchlist-fragile");
+    let (mut app, mut host, _) = watching(&folder);
+    host.unload_plugin(CATALOG_ID).unwrap();
+    host.load_plugin(&catalog_wasm(), &[Permission::Storage])
+        .unwrap();
+    let mut fragile = entry("FRAGILE");
+    fragile.timeframes.clear();
+    watchlist::add(&mut host, &mut app.windows, CATALOG_ID, &fragile).unwrap();
+    app.refit_watchlist(&mut host);
+    let revision = host.graph().revision();
+    for step in 0..3 {
+        app.before_step(&mut host, Timestamp(step)).unwrap();
+        assert!(!app.settle_watchlist(&mut host));
+    }
+    assert_eq!(host.graph().revision(), revision, "no step tries it again");
+}
+
+#[test]
+fn steps_that_bring_prices_wake_no_source() {
+    let folder = empty_folder("watchlist-wake");
+    let (mut app, mut host, _) = watching(&folder);
+    let sample = crate::workspace::sample_node(&host).unwrap();
+    let panel = panels(host.graph())[0];
+    let mut woken = |at: i64| {
+        app.before_step(&mut host, Timestamp(at * 1_000_000))
+            .unwrap();
+        host.step(Timestamp(at * 1_000_000)).unwrap();
+        let journal = host.take_journal();
+        let wakes = journal.steps.iter().flat_map(|step| &step.edits);
+        let nodes: Vec<_> = wakes
+            .filter_map(|edit| {
+                let HostEdit::Wake { node } = edit else {
+                    return None;
+                };
+                Some(*node)
+            })
+            .collect();
+        (nodes.contains(&sample), nodes.contains(&panel))
+    };
+    // The second takes in the active symbol the first told the panel.
+    let _settled = (woken(0), woken(1));
+    assert_eq!(woken(10), (false, false), "a price came");
+    assert!(!woken(199).0);
+    assert_eq!(woken(200), (true, false), "a tick of the timer");
+    assert!(!woken(399).0);
+    assert!(woken(400).0);
+    assert!(!woken(59_999).1);
+    assert!(woken(60_000).1, "the panel looks at the time each minute");
 }

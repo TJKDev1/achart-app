@@ -1,6 +1,7 @@
 //! The source's node: a pair's bars from Kraken's REST history and its WebSocket.
 //!
-//! On its first update the node asks the REST API for the pair's history and opens the
+//! On its first update the node asks the REST API for the pair's history, and within two seconds,
+//! at a random moment so that many nodes started together don't connect at once, it opens the
 //! WebSocket. Once the socket opens, it subscribes to the pair's `ohlc` channel without a
 //! snapshot, since the history covers that. From then on each message updates the bar that is
 //! forming, as an update of the last row, and a bar of a new interval is appended once its
@@ -58,6 +59,8 @@ pub(crate) struct KrakenSource {
     history: History,
     socket: Option<Socket>,
     socket_backoff: Backoff,
+    /// Whether the node has updated, which starts the wait for its first connection.
+    started: bool,
     /// When the current subscription was taken, until it has held for [`HELD`].
     subscribed_at: Option<Timestamp>,
     /// The newest bar's time when the feed last stopped or the node last missed bars, while the
@@ -114,6 +117,7 @@ impl KrakenSource {
             },
             socket: None,
             socket_backoff: Backoff::default(),
+            started: false,
             subscribed_at: None,
             resume_from: None,
             feed_newest: None,
@@ -432,6 +436,10 @@ impl Node for KrakenSource {
         _: &[Input<'_>],
     ) -> Result<Vec<Vec<Change>>, NodeError> {
         let now = context.now();
+        if !self.started {
+            self.started = true;
+            self.socket_backoff.starts(now, context.rng());
+        }
         if self.fatal.is_none() {
             self.read_history(now, context.rng());
             let from = self.read_socket();

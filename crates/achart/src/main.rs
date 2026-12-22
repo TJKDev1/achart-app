@@ -500,11 +500,12 @@ fn open_windows(
     // them in the repair drops the saved undo steps that touched them.
     let all: Vec<_> = host.graph().charts().map(|(chart, _)| chart).collect();
     let named = charts::name_charts(host, &all)?;
-    let loose = watchlist::is_loose(host);
-    if loose {
-        watchlist::settle(host, &mut windows);
+    if !watchlist::is_readable(host.graph()) {
+        report("left the watchlist as it is: it is damaged or from a newer AChart");
     }
-    let as_saved = as_saved && named == 0 && !loose;
+    let revision = host.graph().revision();
+    watchlist::settle(host, &mut windows);
+    let as_saved = as_saved && named == 0 && host.graph().revision() == revision;
     let repaired = workspace::end_repair(host, &started.relaid);
     if let Some(message) = workspace::dropped_message(repaired) {
         report(&message);

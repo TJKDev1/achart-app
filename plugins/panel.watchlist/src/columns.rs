@@ -12,10 +12,10 @@ use achart_sdk::draw::text::{Measure, Run};
 use achart_sdk::draw::theme::{ColorToken, FontToken, LengthToken, Lengths, WeightToken};
 use achart_sdk::draw::{Command, Font, Length, Paint, Point, Rect, Weight};
 
-use crate::quote::{Quote, Trend};
+use crate::quote::{NONE, Quote, Trend};
 
-/// What a row without a price shows in its place.
-const NO_PRICE: &str = "\u{2013}";
+/// The caption under the change column: how far back a change looks.
+const DAY: &str = "24h";
 /// What a symbol too long for its row ends with.
 const ELLIPSIS: char = '\u{2026}';
 
@@ -63,7 +63,7 @@ impl Columns {
 }
 
 fn price_of(quote: Option<&Quote>) -> &str {
-    quote.map_or(NO_PRICE, |quote| quote.price.as_str())
+    quote.map_or(NONE, |quote| quote.price.as_str())
 }
 
 /// The texts measured so far. In a plugin each measure is a call to the host, and a View has
@@ -179,41 +179,70 @@ impl Text<'_> {
     }
 }
 
-/// Draws the price and change of each row the list in `tree` shows, clipped to the list.
-/// `quote` gives a row's by the id the list gave its semantic node.
+/// What a row shows beside its symbol.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Shown<'q> {
+    pub(crate) quote: &'q Quote,
+    /// Whether the price stopped coming, so it's muted.
+    pub(crate) old: bool,
+}
+
+/// Draws the price and change of each row the list in `tree` shows, clipped to the list, and
+/// under the changes how far back they look. `shown` gives a row's by the id the list gave its
+/// semantic node.
 pub(crate) fn draw<'q>(
     tree: &Node,
     columns: Columns,
     text: Text<'_>,
-    quote: impl Fn(u64) -> Option<&'q Quote>,
-) -> Option<Command> {
-    let list = find_list(tree)?;
+    shown: impl Fn(u64) -> Option<Shown<'q>>,
+) -> Vec<Command> {
+    let Some(list) = find(tree, Role::List) else {
+        return Vec::new();
+    };
     let mut commands = Vec::new();
+    let end = list.rect.x + list.rect.width - text.pad();
     for row in &list.children {
-        let quote = quote(row.id);
-        let mut right = row.rect.x + row.rect.width - text.pad();
+        let shown = shown(row.id);
+        let selected = row.states.selected;
+        let mut right = end;
         if let Some(width) = columns.change {
-            if let Some(quote) = quote.filter(|quote| !quote.change.is_empty()) {
-                let color = change_color(quote.trend, row.states.selected);
+            if let Some(Shown { quote, old }) = shown {
+                let color = change_color(quote.trend, selected, old);
                 commands.push(text.ending(&quote.change, right, row.rect, color));
             }
             right -= width + text.pad();
         }
-        let color = match (row.states.selected, quote) {
-            (true, _) => ColorToken::SelectedRowText,
-            (false, Some(_)) => ColorToken::Text,
-            (false, None) => ColorToken::TextMuted,
-        };
-        commands.push(text.ending(price_of(quote), right, row.rect, color));
+        let color = price_color(shown.is_some_and(|shown| !shown.old), selected);
+        commands.push(text.ending(
+            price_of(shown.map(|shown| shown.quote)),
+            right,
+            row.rect,
+            color,
+        ));
     }
-    Some(Command::Clip {
+    let rows = Command::Clip {
         offset: Point::new(0.0, 0.0),
         rect: list.rect,
         commands,
-    })
+    };
+    let caption = find(tree, Role::Button)
+        .filter(|_| columns.change.is_some())
+        .map(|button| text.ending(DAY, end, button.rect, ColorToken::TextMuted));
+    std::iter::once(rows).chain(caption).collect()
 }
 
-const fn change_color(trend: Trend, selected: bool) -> ColorToken {
+/// A price's colour. On the marked row there is one text colour that reads on every theme's
+/// fill, so an old price there loses only the colour of its change.
+const fn price_color(current: bool, selected: bool) -> ColorToken {
+    match (selected, current) {
+        (true, _) => ColorToken::SelectedRowText,
+        (false, true) => ColorToken::Text,
+        (false, false) => ColorToken::TextMuted,
+    }
+}
+
+const fn change_color(trend: Trend, selected: bool, old: bool) -> ColorToken {
+    let trend = if old { Trend::Flat } else { trend };
     match (trend, selected) {
         (Trend::Up, false) => ColorToken::UpText,
         (Trend::Up, true) => ColorToken::SelectedRowUp,
@@ -224,12 +253,12 @@ const fn change_color(trend: Trend, selected: bool) -> ColorToken {
     }
 }
 
-/// The list's node in `tree`.
-pub(crate) fn find_list(tree: &Node) -> Option<&Node> {
-    if tree.role == Role::List {
+/// The first node of `role` in `tree`.
+pub(crate) fn find(tree: &Node, role: Role) -> Option<&Node> {
+    if tree.role == role {
         return Some(tree);
     }
-    tree.children.iter().find_map(find_list)
+    tree.children.iter().find_map(|child| find(child, role))
 }
 
 #[cfg(test)]

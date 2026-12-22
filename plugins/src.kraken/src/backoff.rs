@@ -28,6 +28,10 @@ pub(crate) const AFTER_THROTTLE: i64 = 5 * SECOND;
 /// 10 minutes that Cloudflare bans an IP for.
 pub(crate) const HELD: i64 = 60 * SECOND;
 
+/// The longest a new source waits before its first connection. Many can start in one step, as
+/// when a workspace opens or the watchlist shows, and this spreads their connections out.
+pub(crate) const MAX_START_WAIT: i64 = 2 * SECOND;
+
 /// Failures in a row, and when to try again.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Backoff {
@@ -36,6 +40,12 @@ pub(crate) struct Backoff {
 }
 
 impl Backoff {
+    /// Waits a random share of [`MAX_START_WAIT`] from `now` before the first try.
+    pub(crate) fn starts(&mut self, now: Timestamp, rng: &mut Rng) {
+        let wait = i64::try_from(rng.next_u64() % (MAX_START_WAIT.unsigned_abs() + 1)).unwrap_or(0);
+        self.retry_at = Some(Timestamp(now.0.saturating_add(wait)));
+    }
+
     /// Whether a try may start at `now`.
     pub(crate) fn ready(&self, now: Timestamp) -> bool {
         self.retry_at.is_none_or(|at| now >= at)

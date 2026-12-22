@@ -20,7 +20,7 @@ use achart_desktop::{
 use achart_host::SettingsCodec as _;
 use achart_host::catalog::{Entry, EntryKind};
 use achart_host::settings_schema::SettingsSchema;
-use achart_view::Chart;
+use achart_view::{Chart, LinkGroup};
 
 use crate::bundled::{CANDLES, SAMPLE_SOURCE, SAMPLE_SYMBOL};
 use crate::{preferences, workspace};
@@ -279,7 +279,7 @@ pub(crate) fn place_missing_bars(
 
 /// Takes back the undo group the graph has open, and the windows with it. A failure to is
 /// reported, and the edits stay.
-fn abandon(host: &mut Host, windows: &mut Windows) {
+pub(crate) fn abandon(host: &mut Host, windows: &mut Windows) {
     match host.with_factory(|graph, factory| graph.abandon_group(factory)) {
         Ok(walked) => {
             let app_edits = if let Walked::Step { app_edits, .. } = walked {
@@ -389,22 +389,34 @@ pub(crate) fn followers(
         .window(picked.window)
         .and_then(|window| window.layout()?.chart(picked.chart))
         .ok_or(NotOpened::NoChart)?;
-    let Some(group) = chart.link else {
-        return Ok(targets);
+    for (key, id) in linked_to(windows, picked.chart, chart.link) {
+        let plugin = follower_plugin(graph, id, &picked.plugin)?;
+        targets.push((key, id, plugin));
+    }
+    Ok(targets)
+}
+
+/// The charts of the link group `link` in every window, but for `chart` itself.
+fn linked_to(
+    windows: &Windows,
+    chart: ChartId,
+    link: Option<LinkGroup>,
+) -> Vec<(WindowKey, ChartId)> {
+    let Some(group) = link else {
+        return Vec::new();
     };
+    let mut linked = Vec::new();
     for key in windows.keys() {
         let Some(layout) = windows.window(key).and_then(|window| window.layout()) else {
             continue;
         };
-        for id in layout.charts_in(group) {
-            if id == picked.chart {
-                continue;
-            }
-            let plugin = follower_plugin(graph, id, &picked.plugin)?;
-            targets.push((key, id, plugin));
-        }
+        let others = layout
+            .charts_in(group)
+            .into_iter()
+            .filter(|&id| id != chart);
+        linked.extend(others.map(|id| (key, id)));
     }
-    Ok(targets)
+    linked
 }
 
 /// The shared sample is a placeholder with no catalog. Only a borrowed sample
@@ -483,6 +495,61 @@ pub(crate) fn open(
     }
     host.graph_mut().end_group();
     Ok(())
+}
+
+/// Shows the workspace's sample source on `chart` of `window` and on the charts linked to it, as
+/// one undo step. [`open`] can't, since the sample source has no catalog and so no entry.
+///
+/// # Errors
+///
+/// If a chart closed or the graph refuses. The charts stay as they were.
+pub(crate) fn open_sample(
+    host: &mut Host,
+    windows: &mut Windows,
+    bars: &Bars,
+    (window, chart): (WindowKey, ChartId),
+) -> Result<(), String> {
+    host.graph_mut().begin_group_with_label("Symbol changed");
+    let opened = show_sample(host, windows, bars, (window, chart));
+    if opened.is_ok() {
+        host.graph_mut().end_group();
+    } else {
+        abandon(host, windows);
+    }
+    opened
+}
+
+/// Makes the edits of [`open_sample`] in the group it has open.
+fn show_sample(
+    host: &mut Host,
+    windows: &mut Windows,
+    bars: &Bars,
+    (window, chart): (WindowKey, ChartId),
+) -> Result<(), String> {
+    let sample = workspace::sample_node(host).ok_or("the workspace has no sample source")?;
+    let layout_of = |windows: &Windows, key, chart| {
+        windows
+            .window(key)
+            .and_then(|window| window.layout()?.chart(chart).cloned())
+            .ok_or("the chart closed")
+    };
+    let link = layout_of(windows, window, chart)?.link;
+    let mut targets = linked_to(windows, chart, link);
+    targets.push((window, chart));
+    for (key, chart) in targets {
+        let layout = layout_of(windows, key, chart)?;
+        let owned = source_of(host.graph(), chart);
+        show_bars(host.graph_mut(), bars, chart, &layout, sample)?;
+        if let Some(owned) = owned {
+            host.graph_mut().remove(owned);
+        }
+        host.set_chart_timeframe(chart, String::new())
+            .map_err(|error| error.to_string())?;
+    }
+    windows
+        .set_symbol(host, window, chart, SAMPLE_SYMBOL)
+        .map(drop)
+        .map_err(|error| error.to_string())
 }
 
 /// Loads one chart without publishing a change to the group.

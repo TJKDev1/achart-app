@@ -379,7 +379,7 @@ showing every bar. The pan and zoom and the window's theme layer don't come back
 Before each step the app:
 
 - drops the step's journal, since nothing reads it yet;
-- wakes every source, each node with no inputs: the sample source, which adds a bar for each
+- if 200 ms passed since it last did, wakes every source, each node with no inputs: the sample source, which adds a bar for each
   interval that started since the last one, and the sources entries opened (§12), such as one
   whose wait to reconnect is over;
 - while the source picker is open, sends it the query or page it waits for, steps the catalogs
@@ -1054,22 +1054,24 @@ the same checks as git hooks. Mutation tests and the slowest checks run locally.
 
 `panel.watchlist` lists symbols in the shell's right dock, each with its last price and its change
 over a day, or a dash without a price ([ADR 0006](adr/0006-watchlist-list-and-prices.md)).
-`watchlist.rs` keeps the list and the sources, and `app/watchlist.rs` has the commands and the
-panel's messages.
+`watchlist.rs` edits the list and runs the sources, `watchlist/saved.rs` keeps it in the workspace,
+and `app/watchlist.rs` has the commands and the panel's messages.
 
 **The list** belongs to the workspace: a settings layer of the graph under the app's own key holds
-each symbol's plugin, catalog entry and source node. An add or a remove is one undo step with the
+up to 20 symbols, each with its plugin, catalog entry and source node. An add or a remove is one undo step with the
 Undo toast. A new workspace lists `SAMPLE`; a saved one opens as it was, with or without the
 panel. If the panel's plugin is missing, the workspace opens without it and the list stays.
 
 **Prices.** While a window shows the panel, `watchlist::fit` runs one source node for each symbol,
 in hourly bars where the source has them, and wires it to a port of each open panel. When the last
 panel closes, the sources stop in the same undo step. Nothing is fetched for a symbol the user
-only searched for. The app runs `fit` again when a step finds the graph and the list apart, as
-after the shell closed the panel or a plugin loaded.
+only searched for. When a step finds the graph and the list apart, as after a source plugin was
+removed, the app runs `fit` in a step of its own, which undo and redo carry on through. When a
+plugin loads it tries the sources that don't run once more, and stops any that came back for a
+symbol no longer listed.
 
-**In the panel.** A click or an arrow key opens the symbol on the active chart and the charts
-linked to it, in the chart's own timeframe where the source has it. Add symbol opens the source
+**In the panel.** A click opens the symbol on the active chart and the charts linked to it, in the
+chart's own timeframe where the source has it. The arrow keys move the mark and Enter opens it. Add symbol opens the source
 picker (§12), whose next entry joins the list. Remove is in a row's menu, and Delete removes the
 marked row.
 
