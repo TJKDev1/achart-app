@@ -122,8 +122,8 @@ fn a_missing_folder_leaves_the_required_plugins_missing() {
     assert_eq!(loaded.problems.len(), 1, "the folder couldn't be listed");
     assert_eq!(
         loaded.missing(&table),
-        [SAMPLE_SOURCE, CANDLES, SHELL_DEFAULT],
-        "the sample, candles and default shell are missing"
+        [CANDLES, SHELL_DEFAULT],
+        "the candles and the default shell are missing"
     );
 }
 
@@ -155,12 +155,12 @@ fn granted_keeps_only_what_both_hold_whole() {
 }
 
 #[test]
-fn the_sample_source_is_required_and_granted_nothing() {
+fn the_sample_source_isnt_required_and_is_granted_nothing() {
     let sample = table()
         .into_iter()
         .find(|plugin| plugin.id == SAMPLE_SOURCE)
         .unwrap();
-    assert!(sample.required, "the app can't start without it");
+    assert!(!sample.required, "the app starts without it");
     assert!(sample.grants.is_empty(), "it needs no permissions");
 }
 

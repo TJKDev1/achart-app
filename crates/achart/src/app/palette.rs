@@ -31,10 +31,11 @@ use achart_palette::{
     CatalogEntry, ChartNodeSnapshot, ChartSnapshot, KeyEdit, KeyFeedback, Workspace,
 };
 
-use super::{AChart, commands};
+use super::{AChart, commands, installed_commands};
 use crate::bundled::{self, Bundled, LINE};
 use crate::installed;
 use crate::picker::Picker;
+use crate::removal::restore_commands;
 use crate::{preferences, report, shell};
 
 /// The file of an installed plugin's module in its folder, as `docs/ARCHITECTURE.md` §4 lays the
@@ -213,7 +214,9 @@ fn nanos_since_epoch(time: SystemTime) -> Option<i64> {
 /// The palette's rows from the commands of the app and of the plugins loaded in `host`, each
 /// marked bundled or with when it was installed, as `origins` says.
 fn palette_sources(host: &Host, keymap: &Keymap, origins: &Origins) -> PaletteSources {
-    let mut sources = PaletteSources::commands(host, &commands(), keymap, Platform::current());
+    let mut app = commands();
+    app.commands.extend(restore_commands(host));
+    let mut sources = PaletteSources::commands(host, &app, keymap, Platform::current());
     for command in &mut sources.plugin_commands {
         (command.bundled, command.installed_at) = origins.of(&command.plugin_id);
     }
@@ -370,8 +373,8 @@ impl AChart {
     }
 
     /// Keys owns conflict, save and Undo feedback. Publish the new bindings before the next key.
-    fn rebind(&mut self, host: &mut Host, window: WindowKey, edit: &KeyEdit) {
-        let app = commands();
+    pub(super) fn rebind(&mut self, host: &mut Host, window: WindowKey, edit: &KeyEdit) {
+        let app = installed_commands(host);
         let keys = PaletteKeys {
             app: &app,
             plugins: &host.bus().commands(),

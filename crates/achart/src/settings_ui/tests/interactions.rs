@@ -499,7 +499,11 @@ fn node_settings_open_closes_picker_routes_text_and_respects_trust_precedence() 
             .unwrap()
     );
     assert_eq!(fx.app.cursor(fx.window), achart_desktop::Cursor::Arrow);
-    assert_eq!(fx.app.text_area(&fx.host, fx.window), None);
+    assert_eq!(
+        fx.app.text_area(&fx.host, fx.window),
+        fx.app.trust.text_area(),
+        "the manager's, not the settings'"
+    );
 }
 
 #[test]

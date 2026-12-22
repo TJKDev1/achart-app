@@ -123,6 +123,24 @@ pub(crate) fn shell_wasm() -> Vec<u8> {
     achart_host_wasmtime::build_plugin!("achart-plugin-shell-default").unwrap()
 }
 
+/// A `plugins` folder in `folder` with the module of every bundled plugin, as the build puts one
+/// beside the binary.
+pub(crate) fn bundled_folder(folder: &Path) -> PathBuf {
+    let modules = folder.join("bundled");
+    fs::create_dir_all(&modules).unwrap();
+    for (id, wasm) in [
+        ("src.sample", sample_wasm()),
+        ("src.kraken", kraken_wasm()),
+        ("chart.candles", candles_wasm()),
+        ("chart.line", line_wasm()),
+        ("chart.volume", volume_wasm()),
+        ("shell.default", shell_wasm()),
+    ] {
+        fs::write(modules.join(format!("{id}.wasm")), wasm).unwrap();
+    }
+    modules
+}
+
 /// Candles with their plugin's default settings.
 pub(crate) fn bars() -> Bars {
     let schema = read_settings_schema(&candles_wasm()).unwrap().unwrap();

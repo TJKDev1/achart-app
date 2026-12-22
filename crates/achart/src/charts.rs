@@ -33,7 +33,7 @@ use crate::{preferences, workspace};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Bars {
     pub(crate) candles: StartingSettings,
-    /// `None` if the volume plugin isn't loaded, when a new workspace's chart shows no volume.
+    /// `None` if the volume plugin didn't load at the start, when a new workspace's chart shows no volume.
     volume: Option<StartingSettings>,
 }
 
@@ -97,6 +97,34 @@ pub(crate) fn source_of(graph: &Graph, chart: ChartId) -> Option<NodeId> {
         .owned_by(Owner::Chart(chart))
         .into_iter()
         .find(|&node| graph.inputs(node).is_some_and(<[_]>::is_empty))
+}
+
+/// Removes each source of the plugin `kind` that a chart owns and nothing reads, and returns how
+/// many. The user opened something else on the chart while the plugin was removed, which would
+/// have replaced its source.
+pub(crate) fn drop_replaced_sources(graph: &mut Graph, kind: &str) -> usize {
+    let replaced: Vec<NodeId> = graph
+        .descriptions()
+        .filter(|(_, description)| description.kind == kind)
+        .map(|(node, _)| node)
+        .filter(|&node| {
+            let read = graph
+                .series_in_order()
+                .any(|(_, series)| series.inputs.iter().any(|port| port.node == node));
+            graph.inputs(node).is_some_and(<[_]>::is_empty)
+                && matches!(graph.owner(node), Some(Owner::Chart(_)))
+                && !read
+                && graph.connections(node).is_empty()
+        })
+        .collect();
+    if !replaced.is_empty() {
+        graph.begin_group_with_label("Source replaced");
+        for &node in &replaced {
+            let _removed = graph.remove(node);
+        }
+        graph.end_group();
+    }
+    replaced.len()
 }
 
 /// Every source of the graph: each node with no inputs, in order of id.
@@ -292,7 +320,8 @@ fn add_volume_pane(panes: &mut PaneLayout) -> Result<(PaneId, AxisId), String> {
 }
 
 /// Opens a window of a new chart of `sample`'s bars, showing [`SAMPLE_SYMBOL`], as one undo
-/// step, and returns its key. The
+/// step, and returns its key. Without a sample the chart is empty, with no symbol, until the
+/// user opens something on it. The
 /// first window of a new workspace opens in the start's repair, so no undo closes it.
 ///
 /// # Errors
@@ -302,17 +331,21 @@ pub(crate) fn open_window(
     host: &mut Host,
     windows: &mut Windows,
     bars: &Bars,
-    sample: NodeId,
+    sample: impl Into<Option<NodeId>>,
 ) -> Result<WindowKey, String> {
+    let sample = sample.into();
     let mut chart = workspace::new_chart();
+    // Without a source, or with volume removed, its pane would stay empty.
     let volume = match &bars.volume {
-        Some(start) => Some((start, add_volume_pane(&mut chart.panes)?)),
-        None => None,
+        Some(start) if sample.is_some() && host.manifest(VOLUME).is_some() => {
+            Some((start, add_volume_pane(&mut chart.panes)?))
+        }
+        Some(_) | None => None,
     };
     let new = NewChart {
         view: ChartView::new(),
         chart,
-        symbol: SAMPLE_SYMBOL.into(),
+        symbol: sample.map_or_else(String::new, |_| SAMPLE_SYMBOL.into()),
         timeframe: String::new(),
     };
     let layout = new.chart.clone();
@@ -321,6 +354,9 @@ pub(crate) fn open_window(
         .open(host, new)
         .map_err(|error| error.to_string())
         .and_then(|(key, chart)| {
+            let Some(sample) = sample else {
+                return Ok(key);
+            };
             let graph = host.graph_mut();
             show_bars(graph, bars, chart, &layout, sample)?;
             if let Some((start, (pane, axis))) = volume {
@@ -338,8 +374,8 @@ pub(crate) fn open_window(
 }
 
 /// Gives each chart the windows show that has no series the candles of the source it owns, or
-/// of `sample`, as one undo step, and returns how many it gave. A workspace saved before the
-/// charts drew series has none.
+/// of `sample`, as one undo step, and returns how many it gave. A chart with neither stays
+/// empty. A workspace saved before the charts drew series has none.
 ///
 /// At the start the app makes it in the repair [`workspace::open`] starts, outside the undo
 /// history, so a first undo after opening such a workspace keeps the candles.
@@ -351,8 +387,9 @@ pub(crate) fn place_missing_bars(
     host: &mut Host,
     windows: &mut Windows,
     bars: &Bars,
-    sample: NodeId,
+    sample: impl Into<Option<NodeId>>,
 ) -> Result<usize, String> {
+    let sample = sample.into();
     let mut without = Vec::new();
     for key in windows.keys() {
         let Some(layout) = windows.window(key).and_then(|window| window.layout()) else {
@@ -372,15 +409,19 @@ pub(crate) fn place_missing_bars(
     }
     // A group with no edits leaves no step.
     host.graph_mut().begin_group();
+    let mut given = 0;
     for (chart, layout) in &without {
-        let source = source_of(host.graph(), *chart).unwrap_or(sample);
+        let Some(source) = source_of(host.graph(), *chart).or(sample) else {
+            continue;
+        };
+        given += 1;
         if let Err(error) = show_bars(host.graph_mut(), bars, *chart, layout, source) {
             abandon(host, windows);
             return Err(error);
         }
     }
     host.graph_mut().end_group();
-    Ok(without.len())
+    Ok(given)
 }
 
 /// Takes back the undo group the graph has open, and the windows with it. A failure to is

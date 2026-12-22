@@ -1,6 +1,7 @@
 //! What AChart does in its windows while it runs.
 
 mod palette;
+mod removal;
 mod settings;
 
 use std::collections::BTreeMap;
@@ -31,6 +32,7 @@ use crate::picker::linked::Lookup;
 use crate::picker::{self, Picker, Response};
 use crate::preferences;
 use crate::recent::Recent;
+use crate::removal::{MARK_COMMAND, RESTORE_COMMAND, is_removal, mark_command, restore_commands};
 use crate::report;
 use crate::settings_ui::undo::PrefUndo;
 use crate::settings_ui::{SettingsEnv, SettingsUi, SubjectOpen};
@@ -250,6 +252,8 @@ pub(crate) const TOOL_USE_COMMAND: &str = "tool.use.";
 /// The app's [`commands`], a toggle for each chart type `host` has loaded
 /// (`Host::chart_type_commands`), and one command for each tool plugin it has loaded that makes
 /// it the active tool, titled with its name, which the keymap and the shell's Installed list.
+/// With a bundled plugin removed, also the command that restores it, and the status bar's mark
+/// if it is required ([`removal`](crate::removal)).
 pub(crate) fn installed_commands(host: &Host) -> Commands {
     let mut app = commands();
     app.commands.extend(host.chart_type_commands());
@@ -257,6 +261,8 @@ pub(crate) fn installed_commands(host: &Host) -> Commands {
     app.commands.extend(tools.into_iter().map(|tool| {
         achart_host::Command::new(format!("{TOOL_USE_COMMAND}{}", tool.plugin), tool.name)
     }));
+    app.commands.extend(restore_commands(host));
+    app.commands.extend(mark_command(host, &bundled::table()));
     app
 }
 
@@ -296,12 +302,44 @@ impl AChart {
         data: &std::path::Path,
         pick: crate::Pick,
     ) -> (Self, Host) {
-        std::fs::create_dir_all(folder).unwrap();
-        let in_use = crate::in_use::claim(data, folder).unwrap();
         let mut host = crate::test_support::host_with_sample(folder);
         host.set_preferences(achart_desktop::Preferences::empty(
             data.join("preferences.toml"),
         ));
+        Self::on_host_for_test(host, folder, data, pick)
+    }
+
+    /// As [`started_for_test`](Self::started_for_test), with every bundled plugin but those in
+    /// `without`, which the user removed.
+    #[cfg(test)]
+    pub(crate) fn started_without_for_test(
+        folder: &std::path::Path,
+        data: &std::path::Path,
+        without: &[&str],
+    ) -> (Self, Host) {
+        let mut host = crate::test_support::empty_host(folder);
+        let mut saved = achart_desktop::Preferences::empty(data.join("preferences.toml"));
+        std::fs::create_dir_all(data).unwrap();
+        for id in without {
+            crate::removal::write(&mut saved, id, true).unwrap();
+        }
+        host.set_preferences(saved);
+        let modules = crate::test_support::bundled_folder(folder);
+        let loaded = crate::removal::load(&mut host, &modules, &bundled::table());
+        assert!(loaded.problems.is_empty(), "{:?}", loaded.problems);
+        Self::on_host_for_test(host, folder, data, crate::Pick::Chosen)
+    }
+
+    /// Builds the app on `host`, which has its plugins and preferences.
+    #[cfg(test)]
+    fn on_host_for_test(
+        mut host: Host,
+        folder: &std::path::Path,
+        data: &std::path::Path,
+        pick: crate::Pick,
+    ) -> (Self, Host) {
+        std::fs::create_dir_all(folder).unwrap();
+        let in_use = crate::in_use::claim(data, folder).unwrap();
         let bars = crate::test_support::bars();
         let mut opening = crate::Opening {
             set_aside: None,
@@ -445,8 +483,13 @@ impl AChart {
             ShellEffect::RunCommand {
                 window, command, ..
             } => self.run_command(host, window, &command),
-            // The app has no restore flow yet, so Restore on a chart missing a plugin opens the
-            // plugin manager, where the user can install it again.
+            ShellEffect::RestorePlugin { window, plugin }
+                if crate::installed::is_bundled(&plugin, self.trust.bundled()) =>
+            {
+                self.restore_bundled(host, window, &[plugin]);
+                true
+            }
+            // Any other plugin a chart misses is one to install, which the manager starts.
             ShellEffect::PluginManager | ShellEffect::RestorePlugin { .. } => self
                 .trust_window()
                 .is_some_and(|window| self.run_command(host, window, PLUGINS)),
@@ -624,7 +667,7 @@ impl AChart {
         command: &str,
     ) -> bool {
         match command {
-            PLUGINS => self.open_trust_manager(host),
+            PLUGINS | MARK_COMMAND => self.open_trust_manager(host),
             OPEN => self.open_picker(host),
             SETTINGS_CMD => self.open_settings_full(host, window),
             UNDO => self.walk(host, window, Walk::Undo),
@@ -639,6 +682,10 @@ impl AChart {
                     report(&format!("couldn't pick the tool: {error}"));
                     return false;
                 }
+                true
+            }
+            _ if let Some(plugin) = command.strip_prefix(RESTORE_COMMAND) => {
+                self.restore_bundled(host, window, &[plugin.to_owned()]);
                 true
             }
             _ => match palette_command(command) {
@@ -937,6 +984,9 @@ impl AChart {
         }
         if let Some(removal) = self.trust.take_removed() {
             self.plugin_removed(host, window, removal);
+        }
+        if let Some(request) = self.trust.take_bundled_request() {
+            self.change_bundled(host, window, request);
         }
         redraw
     }
@@ -1271,7 +1321,11 @@ impl MultiWindowApp for AChart {
     ) -> Result<bool, DesktopError> {
         // Trust screens sit above settings and take all input first (docs/SETTINGS.md §1).
         if self.trust.is_open() {
-            return Ok(self.trust_in(window) && self.trust.text(host, &event, &self.theme));
+            let redraw = self.trust_in(window) && self.trust.text(host, &event, &self.theme);
+            if let Some(request) = self.trust.take_bundled_request() {
+                self.change_bundled(host, window, request);
+            }
+            return Ok(redraw);
         }
         if self.dialogs.is_open() {
             return Ok(false);
@@ -1360,7 +1414,8 @@ impl MultiWindowApp for AChart {
         size: LogicalSize<u32>,
     ) -> Result<Vec<Command>, DesktopError> {
         let mut commands = self.windows.draw_window(host, window, size, &self.theme)?;
-        let problems = host.series_mut().take_problems();
+        let mut problems = host.series_mut().take_problems();
+        problems.retain(|problem| !is_removal(host, problem));
         self.notices.add(host.graph(), window, &problems);
         let foot = self.status_bar_height(host, window);
         if self.loading_in(window) {

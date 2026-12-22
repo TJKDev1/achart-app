@@ -1,0 +1,178 @@
+//! Removing and restoring the bundled plugins while the app runs (#74): what the plugin
+//! manager, a chart's Restore and the restore commands ask for.
+
+use achart_desktop::{Host, ManagerRequest, ShellChoice, UnloadError, WindowKey};
+use achart_host::settings_schema::ToSchema;
+
+use super::AChart;
+use crate::bundled::SAMPLE_SOURCE;
+use crate::installed::is_bundled;
+use crate::removal::rows::Usage;
+use crate::settings_ui::catalog::display_name;
+use crate::{charts, preferences, removal, report, shell, workspace};
+
+impl AChart {
+    /// Carries out what the user asked the plugin manager, open in `window`, to do with the
+    /// bundled plugins.
+    pub(super) fn change_bundled(
+        &mut self,
+        host: &mut Host,
+        window: WindowKey,
+        request: ManagerRequest,
+    ) {
+        match request {
+            ManagerRequest::RemoveBundled(id) => self.remove_bundled(host, window, &id),
+            ManagerRequest::RestoreBundled(id) => {
+                self.restore_bundled(host, window, &[id]);
+            }
+            ManagerRequest::RestoreDefaults => {
+                let removed = removal::read(preferences::of(host));
+                self.restore_bundled(host, window, &removed);
+            }
+            ManagerRequest::Review(_)
+            | ManagerRequest::Remove(_)
+            | ManagerRequest::RemoveAnyway(_)
+            | ManagerRequest::Install
+            | ManagerRequest::Close => {}
+        }
+    }
+
+    /// Removes the bundled plugin `id`: it goes on the list the next start leaves out, then off
+    /// the host, which keeps its nodes and series for a restore. A shell stops first, so the
+    /// windows draw as plain windows. If the list can't be saved, nothing changes.
+    fn remove_bundled(&mut self, host: &mut Host, window: WindowKey, id: &str) {
+        if !is_bundled(id, self.trust.bundled()) {
+            return;
+        }
+        let name = display_name(host, id);
+        let used = Usage::of(host, id).is_used();
+        if let Err(error) =
+            preferences::of_mut(host).and_then(|preferences| removal::write(preferences, id, true))
+        {
+            report(&format!("couldn't remove {id}: {error}"));
+            self.close_manager_with(window, &format!("Couldn't remove {name}"));
+            return;
+        }
+        // The picker may list entries of the plugin's catalog, which closes.
+        self.close_picker(host);
+        if host.shell() == Some(id) {
+            host.stop_shell();
+        }
+        match host.unload_plugin_keeping(id) {
+            Ok(_) | Err(UnloadError::NotLoaded(_)) => {
+                report(&format!("removed {id}"));
+                self.rebuild_keymap(host);
+                self.trust.refresh_bundled(host, (!used).then_some(id));
+            }
+            Err(reason) => {
+                report(&format!("removed {id}; it runs until quit: {reason}"));
+                let until = if matches!(reason, UnloadError::Needed(_)) {
+                    "needed"
+                } else {
+                    "active"
+                };
+                self.close_manager_with(window, &format!("{name} {until} until quit"));
+            }
+        }
+    }
+
+    /// Restores each bundled plugin of `ids`: loads it, which builds the nodes the host kept of it
+    /// again, and takes it off the list of removed ones. The configured shell starts again if
+    /// it came back. Says in `window` which one couldn't be, or while the manager isn't open,
+    /// that it's back.
+    pub(super) fn restore_bundled(&mut self, host: &mut Host, window: WindowKey, ids: &[String]) {
+        let mut last = Ok(String::new());
+        for id in ids {
+            if !is_bundled(id, self.trust.bundled()) {
+                continue;
+            }
+            match self.restore_one(host, id) {
+                Ok(()) => {
+                    report(&format!("restored {id}"));
+                    if last.is_ok() {
+                        last = Ok(format!("{} restored", display_name(host, id)));
+                    }
+                }
+                Err(error) => {
+                    report(&format!("couldn't restore {id}: {error}"));
+                    let name = host.removed_plugins().get(id.as_str()).cloned();
+                    let name = name.unwrap_or_else(|| display_name(host, id));
+                    last = Err(format!("Couldn't restore {name}"));
+                }
+            }
+        }
+        // Its catalog may have a tab now, and the picker behind the manager lists the old ones.
+        self.close_picker(host);
+        self.rebuild_keymap(host);
+        self.start_restored_shell(host, ids);
+        match last {
+            Err(message) => self.close_manager_with(window, &message),
+            Ok(message) if !self.trust.is_open() && !message.is_empty() => {
+                self.notices.show_passing(window, &message);
+            }
+            Ok(_) => self.trust.refresh_bundled(host, None),
+        }
+    }
+
+    /// Loads the bundled plugin `id` if it isn't loaded and takes it off the list of removed
+    /// ones.
+    ///
+    /// # Errors
+    ///
+    /// If it doesn't load, which leaves it removed, or the list can't be saved, which removes it
+    /// again at the next start.
+    fn restore_one(&mut self, host: &mut Host, id: &str) -> Result<(), String> {
+        if host.manifest(id).is_none() {
+            // The app has the settings schemas from the start, for the removed plugins too.
+            let _schema =
+                removal::load_by_id(host, self.trust.modules(), self.trust.bundled(), id)?;
+            let _replaced = charts::drop_replaced_sources(host.graph_mut(), id);
+            if id == SAMPLE_SOURCE {
+                self.give_charts_sample(host)?;
+            }
+        }
+        preferences::of_mut(host)
+            .and_then(|preferences| removal::write(preferences, id, false))
+            .map_err(|error| error.to_string())
+    }
+
+    /// Gives a workspace that started without the sample source its node, and the charts that
+    /// have had no source since their candles, as the start does, in one undo step.
+    fn give_charts_sample(&mut self, host: &mut Host) -> Result<(), String> {
+        if workspace::sample_node(host).is_some() {
+            return Ok(());
+        }
+        host.graph_mut().begin_group_with_label("Sample restored");
+        let given = workspace::add_sample(host)
+            .map_err(|error| error.to_string())
+            .and_then(|sample| {
+                charts::place_missing_bars(host, &mut self.windows, &self.bars, Some(sample))?;
+                let all: Vec<_> = host.graph().charts().map(|(chart, _)| chart).collect();
+                charts::name_charts(host, &all)
+            });
+        host.graph_mut().end_group();
+        given.map(|_| ())
+    }
+
+    /// Starts the configured shell again if it's among the restored plugins `ids` and no shell
+    /// runs. One the user switched away from stays off.
+    fn start_restored_shell(&mut self, host: &mut Host, ids: &[String]) {
+        let choice =
+            ShellChoice::from_settings(&preferences::of(host).app(&crate::SETTINGS.to_schema()));
+        let came_back = ids
+            .iter()
+            .any(|id| choice == ShellChoice::Plugin(id.clone()) && host.manifest(id).is_some());
+        if came_back && host.shell().is_none() {
+            shell::start(host, &self.theme, &self.keymap);
+        }
+    }
+
+    /// Closes the plugin manager, which would cover it, and says `message` in `window`.
+    fn close_manager_with(&mut self, window: WindowKey, message: &str) {
+        self.trust.close_manager();
+        self.notices.show_passing(window, message);
+    }
+}
+
+#[cfg(test)]
+mod tests;

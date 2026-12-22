@@ -50,6 +50,9 @@ pub(crate) const CHART_TYPE_PREFIX: &str = "chart.type.";
 pub(crate) const TOOL_USE_PREFIX: &str = "tool.use.";
 /// The app's command that switches between light and dark, on while dark.
 pub(crate) const DARK_MODE_COMMAND: &str = "dark-mode";
+/// The app's command that opens the plugin manager, listed only while a plugin the app needs is
+/// removed, and titled with what is.
+pub(crate) const REMOVED_COMMAND: &str = "plugins.removed";
 /// The app's command that opens the command palette on every scope.
 pub(crate) const PALETTE_COMMAND: &str = "palette";
 /// The app's command that opens the command palette on Add.

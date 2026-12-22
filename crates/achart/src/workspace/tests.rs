@@ -29,11 +29,7 @@ fn the_first_run_starts_a_workspace_with_the_sample_source() {
     let mut host = host_with_sample(&folder);
     hand_empty_preferences(&mut host, &folder);
     let started = open(&mut host, &folder, Access::Free, Location::Named).unwrap();
-    assert_eq!(
-        sample_node(&host),
-        Some(started.source),
-        "the chart's source"
-    );
+    assert_eq!(sample_node(&host), started.source, "the chart's source");
     assert_eq!(host.graph().descriptions().count(), 1, "one node");
     assert!(!started.as_saved, "nothing was saved yet");
     assert!(started.unopened.is_none(), "nothing was damaged");
@@ -204,11 +200,7 @@ fn a_saved_workspace_without_the_sample_gets_one() {
     let mut host = host_with_sample(&folder);
     hand_empty_preferences(&mut host, &folder);
     let started = open(&mut host, &folder, Access::Free, Location::Named).unwrap();
-    assert_eq!(
-        sample_node(&host),
-        Some(started.source),
-        "a sample was added"
-    );
+    assert_eq!(sample_node(&host), started.source, "a sample was added");
     assert!(!started.as_saved, "the added node isn't saved yet");
 }
 
@@ -287,7 +279,7 @@ fn a_workspace_from_a_newer_app_is_left_as_it_was() {
         started.unopened
     );
     assert!(!started.saves(), "the app saves nothing this run");
-    assert_eq!(sample_node(&host), Some(started.source), "a new workspace");
+    assert_eq!(sample_node(&host), started.source, "a new workspace");
     assert!(!started.as_saved, "the new workspace isn't saved");
 
     // The new workspace runs, and a plugin keeps its store in the unsaved stores.
@@ -532,11 +524,7 @@ fn a_graph_edited_before_the_open_still_starts_without_a_repair() {
     assert!(host.graph_mut().add_window(WindowId(1)));
     hand_empty_preferences(&mut host, &folder);
     let started = open(&mut host, &folder, Access::Free, Location::Named).unwrap();
-    assert_eq!(
-        sample_node(&host),
-        Some(started.source),
-        "the sample was added"
-    );
+    assert_eq!(sample_node(&host), started.source, "the sample was added");
     let repaired = end_repair(&mut host, &started.relaid);
     assert_eq!(repaired, Repaired::default(), "no repair was open");
     assert!(host.graph().can_undo(), "the add is an ordinary step");

@@ -61,7 +61,8 @@ pub(crate) struct Bundled {
     /// The permissions the app grants it. A permission its manifest asks for that isn't here
     /// is left out, so a module that was swapped for one asking for more gets no more.
     pub(crate) grants: Vec<Permission>,
-    /// Whether the app can't start without it.
+    /// Whether the app can't start without its module, and removing it asks the user to type its
+    /// name (VISION §3).
     pub(crate) required: bool,
 }
 
@@ -71,7 +72,7 @@ pub(crate) fn table() -> Vec<Bundled> {
         Bundled {
             id: SAMPLE_SOURCE,
             grants: Vec::new(),
-            required: true,
+            required: false,
         },
         Bundled {
             id: KRAKEN_SOURCE,
@@ -81,7 +82,7 @@ pub(crate) fn table() -> Vec<Bundled> {
             ],
             required: false,
         },
-        // The app can't draw a chart without its candles (VISION §3).
+        // Without its candles a chart draws no bars.
         Bundled {
             id: CANDLES,
             grants: Vec::new(),
@@ -97,7 +98,7 @@ pub(crate) fn table() -> Vec<Bundled> {
             grants: Vec::new(),
             required: false,
         },
-        // The app needs its default shell so the default shell setting always resolves (VISION §3).
+        // Without its default shell a window has only the host's bar.
         Bundled {
             id: SHELL_DEFAULT,
             grants: Vec::new(),
@@ -159,7 +160,8 @@ impl Loaded {
 
 /// Loads each module in `folder` whose plugin is in `table` into `host`, with the permissions
 /// [`granted`] gives it. A module that can't be read or loaded, or isn't in the table, is
-/// skipped, and the problem is noted, so one bad file doesn't stop the app.
+/// skipped, and the problem is noted, so one bad file doesn't stop the app. One `host` says the
+/// user removed is left out ([`removal::load`](crate::removal::load)).
 pub(crate) fn load(host: &mut Host, folder: &Path, table: &[Bundled]) -> Loaded {
     let mut loaded = Loaded::default();
     let modules = match modules(folder) {
@@ -176,6 +178,9 @@ pub(crate) fn load(host: &mut Host, folder: &Path, table: &[Bundled]) -> Loaded 
         }
     };
     for path in modules {
+        if is_removed(host, &path) {
+            continue;
+        }
         match load_one(host, &path, table) {
             Ok((id, series)) => {
                 if let Some(schema) = series {
@@ -227,9 +232,18 @@ pub(crate) fn modules(folder: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(modules)
 }
 
+/// Whether the module at `path` is of a plugin `host` unloaded for the user.
+fn is_removed(host: &Host, path: &Path) -> bool {
+    !host.removed_plugins().is_empty()
+        && fs::read(path)
+            .ok()
+            .and_then(|wasm| read_manifest(&wasm).ok())
+            .is_some_and(|manifest| host.removed_plugins().contains_key(&manifest.id))
+}
+
 /// Loads the module at `path` if `table` lists its plugin, and returns the plugin's id, with its
 /// settings schema if it's a series plugin.
-fn load_one(
+pub(crate) fn load_one(
     host: &mut Host,
     path: &Path,
     table: &[Bundled],

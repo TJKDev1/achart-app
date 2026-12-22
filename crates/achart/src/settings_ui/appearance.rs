@@ -50,6 +50,7 @@ const STACK: [StaticField; 4] = [
 const PICKERS: StaticSettingsSchema = StaticSettingsSchema::new(&[
     StaticGroup::inputs("Appearance", &APPEARANCE),
     StaticGroup::inputs("Overlays", &STACK),
+    crate::removal::GROUP,
     crate::shell::GROUP,
 ]);
 

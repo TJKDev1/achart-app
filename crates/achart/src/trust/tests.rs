@@ -8,7 +8,7 @@ use achart_desktop::{
 };
 use achart_draw::input::{NamedKey, TextEvent};
 use achart_draw::theme::{Mode, Theme};
-use achart_draw::{Color, Command, Paint};
+use achart_draw::{Color, Command, Paint, Rect};
 use achart_host::manifest::Permission;
 
 use super::{Ended, Origin, Shown, Trust};
@@ -161,7 +161,7 @@ fn a_file_that_isnt_a_plugin_cant_be_installed() {
 }
 
 #[test]
-fn the_manager_lists_the_bundled_plugins_that_loaded() {
+fn the_manager_lists_the_bundled_plugins_that_loaded_and_asks_the_app_to_change_them() {
     let folder = empty_folder("manager-bundled");
     let (mut host, mut trust, _) = setup(&folder);
     let grants = [
@@ -190,11 +190,11 @@ fn the_manager_lists_the_bundled_plugins_that_loaded() {
     assert_eq!(
         rows,
         [
-            (bundled::SAMPLE_SOURCE, "Data", true, 0),
+            (bundled::SAMPLE_SOURCE, "Data", false, 0),
             (bundled::KRAKEN_SOURCE, "Data", false, 2),
             (bundled::CANDLES, "Series", true, 0),
             (bundled::VOLUME, "Series", false, 0),
-            (bundled::SHELL_DEFAULT, "Shell", true, 0),
+            (bundled::SHELL_DEFAULT, "Layout", true, 0),
         ],
         "loaded plugins in table order, with their grants; line was not loaded"
     );
@@ -204,17 +204,12 @@ fn the_manager_lists_the_bundled_plugins_that_loaded() {
     );
     assert!(manager.rows().is_empty(), "nothing installed");
     trust.request(&mut host, ManagerRequest::RestoreDefaults);
-    assert!(!trust.is_open());
+    assert!(trust.is_open(), "the manager stays open");
     assert_eq!(
-        trust.take_manager_message(),
-        Some("Built-in plugins are read-only. No plugins changed.")
+        trust.take_bundled_request(),
+        Some(ManagerRequest::RestoreDefaults)
     );
-    assert_eq!(
-        trust.take_manager_message(),
-        None,
-        "only show the message once"
-    );
-    trust.open_manager(&host).unwrap();
+    assert_eq!(trust.take_bundled_request(), None, "once");
     trust.request(&mut host, ManagerRequest::Install);
     assert!(!trust.is_open());
     let message = trust.take_manager_message().unwrap();
@@ -747,4 +742,25 @@ fn removing_a_running_plugin_unloads_it() {
     trust.request(&mut host, ManagerRequest::Remove(FEED_ID.into()));
     assert_eq!(trust.take_cancelled(), None);
     assert!(host.manifest(FEED_ID).is_none(), "unloaded at once");
+}
+
+#[test]
+fn the_manager_takes_typed_text_at_the_middle_of_its_window() {
+    let folder = empty_folder("manager-text-area");
+    let (host, mut trust, _) = setup(&folder);
+    assert_eq!(trust.text_area(), None);
+    trust.open_manager(&host).unwrap();
+    let theme = Theme::new(Mode::Dark);
+    let size = LogicalSize::new(800, 600);
+    let _drawn = trust.draw(&theme, size, host.measurer());
+    let area = trust.text_area().unwrap();
+    let middle = Rect {
+        x: 400.0,
+        y: 300.0,
+        width: 0.0,
+        height: 0.0,
+    };
+    assert_eq!((area.field, area.caret), (middle, middle));
+    trust.close_manager();
+    assert!(!trust.is_open());
 }

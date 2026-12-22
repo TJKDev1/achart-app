@@ -36,10 +36,12 @@ use achart_sdk::commands::{
     Chord, Command as DeclaredCommand, Commands, Key as ChordKey, Keybinding,
 };
 use achart_sdk::core::{ChartId, WindowId};
-use achart_sdk::draw::input::{Button, Input, Modifiers, PointerAction, PointerEvent, TextEvent};
+use achart_sdk::draw::input::{
+    Button, Input, Modifiers, PointerAction, PointerEvent, TextEvent, TouchPhase,
+};
 use achart_sdk::draw::text::Measure;
 use achart_sdk::draw::theme::Lengths;
-use achart_sdk::draw::{Point, Rect};
+use achart_sdk::draw::{Command, Point, Rect};
 use achart_sdk::host::HostError;
 use achart_sdk::host::command::Availability;
 use achart_sdk::palette::Scope;
@@ -52,14 +54,14 @@ use achart_sdk::view::{Direction, Place};
 use achart_ui::Ui;
 
 use chrome::{
-    CHROME_STEP, CommandRef, Fit, Message, PALETTE_COMMAND, Tab, Tool, TopBar, dock_header_tree,
-    has_app_command, rail_tree, tools, top_bar_tree,
+    CHROME_STEP, CommandRef, Fit, Message, PALETTE_COMMAND, REMOVED_COMMAND, Tab, Tool, TopBar,
+    dock_header_tree, has_app_command, rail_tree, tools, top_bar_tree,
 };
 use context::{ContextAction, ContextMenu, MenuView};
 use layout::{Geometry, Metrics, Wanted, contains, to_window_rect};
 use readout::readout_item;
 use state::LayoutState;
-use status::status_commands;
+use status::{Mark, removed_mark, status_commands};
 use surface::{
     Env, StripEdge, SurfaceCollector, drive, from_ui, ignored, map_cursor, popover_item,
     redraw_used, view_strip, with_redraw,
@@ -140,6 +142,8 @@ struct WindowChrome {
     dock_ui: Ui,
     /// Bounds of an open top-bar menu popover in window pixels, if any.
     top_popover: Option<Rect>,
+    /// The status bar's mark while a plugin the app needs is removed.
+    mark: Option<Mark>,
     /// Open chart context menu in this window, if any.
     context_menu: Option<ContextMenu>,
     /// Which chrome strip last held the pointer, so moving out clears its hover state.
@@ -155,6 +159,7 @@ enum Zone {
     TopBar,
     Rail,
     DockHeader,
+    Mark,
     ContextMenu,
 }
 
@@ -251,6 +256,7 @@ impl<A> Workstation<A> {
                 rail_ui: Ui::new(),
                 dock_ui: Ui::new(),
                 top_popover: None,
+                mark: None,
                 context_menu: None,
                 pointer_zone: None,
                 release_keyboard_on_act: false,
@@ -286,6 +292,13 @@ impl<A> Workstation<A> {
             .is_some_and(|dock| contains(dock.header.rect, point))
         {
             return Some(Zone::DockHeader);
+        }
+        if chrome
+            .mark
+            .as_ref()
+            .is_some_and(|mark| contains(mark.rect, point))
+        {
+            return Some(Zone::Mark);
         }
         None
     }
@@ -625,6 +638,19 @@ impl<A: Actions> Workstation<A> {
         from_ui(response.used, response.redraw, map_cursor(response.cursor))
     }
 
+    /// Opens the plugin manager when `input` presses the status bar's mark.
+    fn handle_mark_input(&mut self, window: WindowId, input: &Input) -> Handled {
+        let pressed = match input {
+            Input::Pointer(pointer) => pointer.action == PointerAction::Pressed(Button::Primary),
+            Input::Touch(touch) => touch.phase == TouchPhase::Started,
+            Input::Key(_) | Input::Wheel(_) => false,
+        };
+        if pressed {
+            self.run_command(window, &CommandRef::app(REMOVED_COMMAND));
+        }
+        from_ui(pressed, false, achart_sdk::panel::Cursor::Hand)
+    }
+
     /// Routes pointer events to the active chrome strip and sends a synthetic `Left` to any strip
     /// the pointer just exited so hover highlights clear cleanly.
     fn route_pointer(
@@ -666,6 +692,8 @@ impl<A: Actions> Workstation<A> {
             Zone::TopBar => self.handle_top_bar_input(window, &leave, env).redraw,
             Zone::Rail => self.handle_rail_input(window, &leave, env).redraw,
             Zone::DockHeader => self.handle_dock_header_input(window, &leave, env).redraw,
+            // The mark looks the same under the pointer.
+            Zone::Mark => false,
             Zone::ContextMenu => self
                 .windows
                 .get_mut(&window)
@@ -686,6 +714,7 @@ impl<A: Actions> Workstation<A> {
             Some(Zone::TopBar) => self.handle_top_bar_input(window, event, env),
             Some(Zone::Rail) => self.handle_rail_input(window, event, env),
             Some(Zone::DockHeader) => self.handle_dock_header_input(window, event, env),
+            Some(Zone::Mark) => self.handle_mark_input(window, event),
             Some(Zone::ContextMenu) | None => ignored(),
         }
     }
@@ -698,6 +727,25 @@ impl<A: Actions> Workstation<A> {
         }
         self.give_keyboard_to_shell(window);
         redraw_used(achart_sdk::panel::Cursor::Arrow)
+    }
+
+    /// The status bar of `view`, if `geometry` has room for one: its area and drawing, and its
+    /// mark.
+    fn status_bar(
+        &self,
+        view: &WindowView,
+        geometry: Geometry,
+        metrics: &Metrics,
+        env: Env<'_>,
+    ) -> (Option<(Rect, Vec<Command>)>, Option<Mark>) {
+        let Some(rect) = geometry.status else {
+            return (None, None);
+        };
+        let mark = removed_mark(rect, &self.installed, &view.zone, metrics, env.measure);
+        let ends = (&view.zone, mark.as_ref());
+        let chart = self.state.active_chart(view);
+        let commands = status_commands(rect, chart, ends, metrics, env.measure);
+        (Some((rect, commands)), mark)
     }
 
     fn build_chrome_surface(
@@ -719,12 +767,9 @@ impl<A: Actions> Workstation<A> {
             .active_panel_in(view)
             .map(|panel| dock_header_tree(view, panel));
         let focused = view.keyboard == KeyboardTarget::Shell;
-        let status = geometry.status.map(|rect| {
-            let chart = self.state.active_chart(view);
-            let commands = status_commands(rect, chart, &view.zone, &metrics, env.measure);
-            (rect, commands)
-        });
+        let (status, mark) = self.status_bar(view, geometry, &metrics, env);
         let chrome = self.refresh_chrome(view, geometry, metrics);
+        chrome.mark = mark;
         // Menus open below the bar, anywhere in the window, not over their own buttons.
         chrome
             .top_ui

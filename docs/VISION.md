@@ -108,8 +108,13 @@ Users can uninstall first-party plugins, with warnings, where practical (decided
 
 - Indicators, drawing tools, panels and exchanges can be removed freely.
 - A plugin that others depend on, such as `script.chartscript`, shows what will break before it goes.
-- The shell and the default chart series can only be replaced, because the app needs one of each.
-- "Restore defaults" in the host reinstalls the bundled set.
+- The shell and the default chart series are **required**, but can be removed too, once the user
+  types their name under a warning of what stops working. Without the shell a window has only the
+  host's bar, and without the series a chart draws no bars. A mark in the status bar stays while
+  a required plugin is removed.
+- Restore brings back one plugin, with the work that used it, and "Restore defaults" the bundled
+  set. The setting Confirm removals says which other removals ask first: Always, By risk or
+  Required only.
 
 ### What the host keeps
 

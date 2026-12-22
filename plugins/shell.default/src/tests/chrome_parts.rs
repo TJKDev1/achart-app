@@ -4,10 +4,14 @@
 
 use achart_sdk::Shell;
 use achart_sdk::core::{ChartId, WindowId};
+use achart_sdk::draw::input::{
+    Button as PointerButton, Input, PointerAction, TouchEvent, TouchPhase,
+};
 use achart_sdk::draw::theme::{ColorToken, LengthToken, Lengths};
 use achart_sdk::draw::{Command, Paint, Point, Rect};
 use achart_sdk::host::command::Availability;
 use achart_sdk::host::source::ConnectionState;
+use achart_sdk::panel::{Cursor, Event};
 use achart_sdk::shell::{
     ChartSource, Installed, InstalledCommand, Item, KeyboardTarget, ToolPlugin, WindowChart,
     ZoneLabel,
@@ -17,8 +21,8 @@ use achart_ui::{Button, ButtonIcon, ButtonKind, Icon, Widget};
 
 use super::details::{custom_lengths, installed_command, rect};
 use super::{
-    FixedMeasure, RAIL, Recorded, Recorder, click, near, sample_chart, sample_view,
-    single_chart_view,
+    FixedMeasure, RAIL, Recorded, Recorder, click, near, pointer_event, sample_chart, sample_view,
+    send, single_chart_view,
 };
 use crate::chrome::{
     ADD_COMMAND, ChartType, CommandRef, Compact, DARK_MODE_COMMAND, Fit, Message, PALETTE_COMMAND,
@@ -28,7 +32,7 @@ use crate::layout::{Geometry, Metrics, Wanted, text_width};
 use crate::readout::{change_color, readout_item};
 use crate::state::LayoutState;
 use crate::status::{
-    connection_color, connection_label, short_offset, status_commands, zone_label,
+    connection_color, connection_label, removed_mark, short_offset, status_commands, zone_label,
 };
 use crate::{TOGGLE_TOOLS_COMMAND, Workstation, window_bounds};
 
@@ -763,7 +767,7 @@ fn the_status_bar_writes_the_source_its_state_and_the_zone() {
     let commands = status_commands(
         bar,
         Some(&chart),
-        &ZoneLabel::utc(),
+        (&ZoneLabel::utc(), None),
         &metrics,
         &FixedMeasure,
     );
@@ -809,7 +813,7 @@ fn the_status_bar_leaves_out_what_it_doesnt_know() {
     let found = texts(&status_commands(
         bar,
         Some(&chart),
-        &ZoneLabel::utc(),
+        (&ZoneLabel::utc(), None),
         &metrics,
         &FixedMeasure,
     ));
@@ -818,7 +822,7 @@ fn the_status_bar_leaves_out_what_it_doesnt_know() {
     let found = texts(&status_commands(
         bar,
         None,
-        &ZoneLabel::utc(),
+        (&ZoneLabel::utc(), None),
         &metrics,
         &FixedMeasure,
     ));
@@ -929,5 +933,116 @@ fn toggle_tools_hides_without_a_tool_plugin_and_shows_with_one() {
         refused.actions.availability.len(),
         2,
         "a refused report is tried again with the next Installed"
+    );
+}
+
+/// Installed with the app's mark, titled "Candles removed".
+fn with_mark() -> Installed {
+    with_commands(vec![InstalledCommand {
+        title: "Candles removed".into(),
+        ..installed_command(None, "plugins.removed", None)
+    }])
+}
+
+#[test]
+fn the_removed_mark_sits_before_the_zone_in_danger() {
+    let metrics = metrics();
+    let bar = rect(10.0, 500.0, 400.0, 21.0);
+    let zone = ZoneLabel::utc();
+    assert_eq!(
+        removed_mark(bar, &Installed::default(), &zone, &metrics, &FixedMeasure),
+        None,
+        "nothing required is removed"
+    );
+    let mark = removed_mark(bar, &with_mark(), &zone, &metrics, &FixedMeasure).unwrap();
+    let small = |chars: f32| chars * 11.0 * 0.55;
+    // The triangle as high as a line, `space.small` and the words.
+    let width = 11.0 + 4.0 + small(15.0);
+    let x = 410.0 - 8.0 - small(3.0) - 8.0 - width;
+    assert!(near(mark.rect.x, x) && near(mark.rect.width, width));
+    assert!(near(mark.rect.y, 500.0) && near(mark.rect.height, 21.0));
+
+    let commands = status_commands(bar, None, (&zone, Some(&mark)), &metrics, &FixedMeasure);
+    let found = texts(&commands);
+    assert_eq!(found[0].0, "Candles removed");
+    assert!(near(found[0].1.x, x + 11.0 + 4.0));
+    assert!(near(found[0].1.y, 500.0 + 2.0 + 4.0 + 11.0 * 0.8));
+    assert_eq!(found[0].2, Paint::Token(ColorToken::Danger));
+    assert_eq!(found[1].0, "UTC");
+    let Some(Command::Clip { commands, .. }) = commands.last() else {
+        panic!("the texts in a clip");
+    };
+    // Drawn on a 16 by 16 grid in a square as high as the line, under the divider and a space.
+    let at = |(gx, gy): (f32, f32)| Point::new(x + gx / 16.0 * 11.0, 506.0 + gy / 16.0 * 11.0);
+    let triangle = [(8.0, 2.5), (14.0, 13.5), (2.0, 13.5), (8.0, 2.5)];
+    let bar = [(8.0, 6.5), (8.0, 10.5)];
+    for (command, expected) in commands.iter().zip([&triangle[..], &bar[..]]) {
+        let Command::Polyline { points, stroke } = command else {
+            panic!("two lines first: {command:?}");
+        };
+        assert_eq!(stroke.color, Paint::Token(ColorToken::Danger));
+        assert_eq!(points.len(), expected.len());
+        for (point, &grid) in points.iter().zip(expected) {
+            let wanted = at(grid);
+            assert!(
+                near(point.x, wanted.x) && near(point.y, wanted.y),
+                "{point:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn pressing_the_removed_mark_runs_the_apps_command() {
+    let lengths = lengths();
+    let mut shell: Workstation<Recorder> = Workstation::default();
+    shell.installed(with_mark()).unwrap();
+    let view = single_chart_view(None);
+    shell.view(&view, &lengths, &FixedMeasure).unwrap();
+    let rect = shell.windows[&WindowId(0)].mark.clone().unwrap().rect;
+    let inside = Point::new(rect.x + 1.0, rect.y + 1.0);
+    let moved = send(
+        &mut shell,
+        pointer_event(PointerAction::Moved, inside),
+        &lengths,
+    );
+    assert_eq!(moved.cursor, Cursor::Hand);
+    assert!(!moved.used, "a move does nothing");
+    let released = PointerAction::Released(PointerButton::Primary);
+    send(&mut shell, pointer_event(released, inside), &lengths);
+    let beside = Point::new(rect.x - 1.0, rect.y + 1.0);
+    let pressed = PointerAction::Pressed(PointerButton::Primary);
+    send(&mut shell, pointer_event(pressed, beside), &lengths);
+    assert!(shell.actions.calls.is_empty(), "{:?}", shell.actions.calls);
+
+    let handled = send(&mut shell, pointer_event(pressed, inside), &lengths);
+    assert!(handled.used);
+    let run = Recorded::RunCommand {
+        window: WindowId(0),
+        plugin: None,
+        id: "plugins.removed".into(),
+        node: None,
+    };
+    assert_eq!(shell.actions.calls.len(), 1);
+    for phase in [TouchPhase::Started, TouchPhase::Ended] {
+        let touch = Event::Input(Input::Touch(TouchEvent {
+            finger: 1,
+            phase,
+            point: inside,
+        }));
+        send(&mut shell, touch, &lengths);
+    }
+    assert_eq!(
+        shell.actions.calls,
+        [run.clone(), run],
+        "one more, as it lands"
+    );
+
+    shell.installed(Installed::default()).unwrap();
+    shell.view(&view, &lengths, &FixedMeasure).unwrap();
+    assert_eq!(
+        shell.windows[&WindowId(0)].mark,
+        None,
+        "gone once it's back"
     );
 }

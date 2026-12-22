@@ -69,6 +69,7 @@ mod notice;
 mod picker;
 mod preferences;
 mod recent;
+mod removal;
 mod settings_ui;
 mod shell;
 #[cfg(test)]
@@ -104,7 +105,7 @@ const APPEARANCE_FIELDS: [StaticField; 3] = {
 };
 const APPEARANCE_GROUP: StaticGroup = StaticGroup::inputs("Appearance", &APPEARANCE_FIELDS);
 pub(crate) const SETTINGS: StaticSettingsSchema =
-    StaticSettingsSchema::new(&[APPEARANCE_GROUP, shell::GROUP]);
+    StaticSettingsSchema::new(&[APPEARANCE_GROUP, removal::GROUP, shell::GROUP]);
 /// The system's mode until a window reports it, and for good where the system never does (X11).
 const SYSTEM_MODE_AT_START: Mode = Mode::Dark;
 
@@ -147,10 +148,9 @@ fn prepare(reports: &mut Vec<String>) -> Result<Launch, Box<dyn Error>> {
     let (mut opening, in_use) = claimed.opening(&data.join(workspaces::FOLDER));
     let (stores, unsaved) = stores_before_open(&data, &opening.folder, opening.access);
     let mut host = host_with_preferences(&data, &stores)?;
-    let table = bundled::table();
     let installs = installed::folder_in(&data);
     let exe = env::current_exe()?;
-    let bars = load_bars(&mut host, &exe, &installs, &table, reports)?;
+    let bars = load_bars(&mut host, &exe, &installs, &bundled::table(), reports)?;
     let mut dialogs = Dialogs::new();
     let (started, mut windows, as_saved) = start(&mut host, &mut opening, &bars, &mut dialogs)?;
     dialogs::startup_reports(&mut dialogs, reports);
@@ -164,6 +164,7 @@ fn prepare(reports: &mut Vec<String>) -> Result<Launch, Box<dyn Error>> {
     let notices = start_notices(&started);
     let saver = saver_for(started, as_saved, &opening, &mut host, &windows);
     add_recent(&mut recent, saver.as_ref());
+    let trust = Trust::new(installs, bundled::table()).with_modules(bundled::folder_beside(&exe));
     let app = AChart {
         bars,
         dialogs,
@@ -177,7 +178,7 @@ fn prepare(reports: &mut Vec<String>) -> Result<Launch, Box<dyn Error>> {
         theme_problems: opened_theme.problems,
         close_save_failed: false,
         failures: Failures::default(),
-        trust: open_trust(&mut host, &data, installs, table, install.as_deref()),
+        trust: open_trust(&mut host, &data, trust, install.as_deref()),
         keymap: Keymap::default(),
         picker: None,
         linked: None,
@@ -278,21 +279,15 @@ fn load_bars(
     Ok(bars)
 }
 
-/// Loads the saved trust mark into `host` and creates the trust state, opening first-start setup
-/// when no valid trust mark exists yet (deferring any `--install` until setup confirms).
-fn open_trust(
-    host: &mut Host,
-    data: &Path,
-    installs: PluginFolder,
-    table: Vec<Bundled>,
-    install: Option<&Path>,
-) -> Trust {
+/// Loads the saved trust mark into `host` and returns `trust` with the screen to start on:
+/// first-start setup when no valid trust mark exists yet (deferring any `--install` until setup
+/// confirms), or the prompt for `install`.
+fn open_trust(host: &mut Host, data: &Path, mut trust: Trust, install: Option<&Path>) -> Trust {
     let mark_path = trust_mark::path_in(data);
     let loaded = trust_mark::load(&mark_path).unwrap_or_else(|error| {
         report(&error);
         None
     });
-    let mut trust = Trust::new(installs, table);
     let Some(mark) = loaded else {
         trust.open_setup(mark_path, install.map(Path::to_path_buf));
         return trust;
@@ -466,8 +461,9 @@ fn start(
 }
 
 /// The windows of the workspace `started`, or one window with a new chart if it saved none,
-/// each chart drawing its source's bars with `bars`. Returns them, and whether the graph is
-/// still the one `workspace.json` holds: charts saved before they drew series get candles.
+/// each chart drawing its source's bars with `bars`, or nothing if it has no source and the user
+/// removed the sample. Returns them, and whether the graph is still the one `workspace.json`
+/// holds: charts saved before they drew series get candles.
 ///
 /// The new window and the candles go in the repair [`workspace::open`] started, which this ends
 /// ([`workspace::end_repair`]), so an undo can't take them back: the user's first undo takes
@@ -932,8 +928,9 @@ fn add_recent(recent: &mut Recent, saver: Option<&Saver>) {
     }
 }
 
-/// Loads the bundled plugins of `table` in `folder`, then the plugins the user installed in
-/// `installs`, reports each plugin it skipped, and returns what the bundled load did.
+/// Loads the bundled plugins of `table` in `folder` that the user didn't remove, then the plugins
+/// they installed in `installs`, reports each plugin it skipped, and returns what the bundled
+/// load did.
 ///
 /// # Errors
 ///
@@ -945,7 +942,7 @@ fn load_plugins(
     table: &[Bundled],
     reports: &mut Vec<String>,
 ) -> Result<bundled::Loaded, String> {
-    let loaded = bundled::load(host, folder, table);
+    let loaded = removal::load(host, folder, table);
     let installed = installed::load(host, installs, table);
     for problem in loaded.problems.iter().chain(&installed.problems) {
         report(&problem.detail);
