@@ -32,7 +32,8 @@ use crate::layout::{Geometry, Metrics, Wanted, text_width};
 use crate::readout::{change_color, readout_item};
 use crate::state::LayoutState;
 use crate::status::{
-    connection_color, connection_label, removed_mark, short_offset, status_commands, zone_label,
+    RightEnd, connection_color, connection_label, removed_mark, short_offset, status_commands,
+    zone_label,
 };
 use crate::{TOGGLE_TOOLS_COMMAND, Workstation, window_bounds};
 
@@ -767,7 +768,10 @@ fn the_status_bar_writes_the_source_its_state_and_the_zone() {
     let commands = status_commands(
         bar,
         Some(&chart),
-        (&ZoneLabel::utc(), None),
+        RightEnd {
+            mark: None,
+            zone: &ZoneLabel::utc(),
+        },
         &metrics,
         &FixedMeasure,
     );
@@ -813,7 +817,10 @@ fn the_status_bar_leaves_out_what_it_doesnt_know() {
     let found = texts(&status_commands(
         bar,
         Some(&chart),
-        (&ZoneLabel::utc(), None),
+        RightEnd {
+            mark: None,
+            zone: &ZoneLabel::utc(),
+        },
         &metrics,
         &FixedMeasure,
     ));
@@ -822,7 +829,10 @@ fn the_status_bar_leaves_out_what_it_doesnt_know() {
     let found = texts(&status_commands(
         bar,
         None,
-        (&ZoneLabel::utc(), None),
+        RightEnd {
+            mark: None,
+            zone: &ZoneLabel::utc(),
+        },
         &metrics,
         &FixedMeasure,
     ));
@@ -962,7 +972,16 @@ fn the_removed_mark_sits_before_the_zone_in_danger() {
     assert!(near(mark.rect.x, x) && near(mark.rect.width, width));
     assert!(near(mark.rect.y, 500.0) && near(mark.rect.height, 21.0));
 
-    let commands = status_commands(bar, None, (&zone, Some(&mark)), &metrics, &FixedMeasure);
+    let commands = status_commands(
+        bar,
+        None,
+        RightEnd {
+            mark: Some(&mark),
+            zone: &zone,
+        },
+        &metrics,
+        &FixedMeasure,
+    );
     let found = texts(&commands);
     assert_eq!(found[0].0, "Candles removed");
     assert!(near(found[0].1.x, x + 11.0 + 4.0));

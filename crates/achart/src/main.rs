@@ -484,12 +484,13 @@ fn open_windows(
     windows
         .restore(host.graph(), &started.windows, |_, _, _| ChartView::new())
         .map_err(|error| error.to_string())?;
+    let replaced = removal::sources::drop_all_replaced(host);
     let as_saved = if windows.keys().is_empty() {
         charts::open_window(host, &mut windows, bars, sample)?;
         false
     } else {
         let placed = charts::place_missing_bars(host, &mut windows, bars, sample)?;
-        started.as_saved && placed == 0
+        started.as_saved && placed == 0 && replaced == 0
     };
     // A workspace saved before charts took their source's symbol has charts with none. Naming
     // them in the repair drops the saved undo steps that touched them.

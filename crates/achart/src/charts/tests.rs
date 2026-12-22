@@ -18,10 +18,10 @@ use achart_series::Unfit;
 use achart_view::{AxisSide, Chart, LinkGroup};
 
 use super::{
-    Bars, NotOpened, Picked, bars_port, candles_of, drop_replaced_sources, name_charts, open,
-    open_window, place_missing_bars, show_bars, source_of, volume_of, your_defaults,
+    Bars, NotOpened, Picked, bars_port, candles_of, name_charts, open, open_window,
+    place_missing_bars, show_bars, source_of, volume_of, your_defaults,
 };
-use crate::bundled::{CANDLES, KRAKEN_HOSTS, KRAKEN_SOURCE, SAMPLE_SYMBOL, VOLUME};
+use crate::bundled::{CANDLES, KRAKEN_HOSTS, KRAKEN_SOURCE, SAMPLE_SOURCE, SAMPLE_SYMBOL, VOLUME};
 use crate::test_support::{
     CATALOG_ID, bars, bars_with_volume, empty_folder, hand_empty_preferences, host_with_catalog,
     kraken_wasm, undo, volume_wasm,
@@ -293,15 +293,9 @@ fn a_chart_with_no_symbol_takes_its_sources() {
     show_bars(graph, &setup.bars, split, &layout, node).unwrap();
     show_bars(graph, &setup.bars, sampled, &layout, setup.sample).unwrap();
     let picked = crate::test_support::SECOND_CATALOG_ID;
-    assert_eq!(
-        super::follower_plugin(graph, split, picked).unwrap(),
-        CATALOG_ID
-    );
-    assert_eq!(
-        super::follower_plugin(graph, sampled, picked).unwrap(),
-        picked
-    );
-    assert_eq!(super::follower_plugin(graph, bare, picked).unwrap(), picked);
+    assert_eq!(super::follower_plugin(graph, split, picked), CATALOG_ID);
+    assert_eq!(super::follower_plugin(graph, sampled, picked), picked);
+    assert_eq!(super::follower_plugin(graph, bare, picked), picked);
     let symbol = |setup: &Setup, chart| setup.host.graph().chart(chart).unwrap().symbol.clone();
 
     assert_eq!(
@@ -977,37 +971,6 @@ fn the_candles_read_the_first_output_of_bars() {
 }
 
 #[test]
-fn a_restored_source_the_chart_no_longer_draws_goes() {
-    let mut setup = setup("replaced-source");
-    setup.open(&setup.picked(entry("SYM001"), Some(0))).unwrap();
-    let first = setup.shown().unwrap();
-    assert_eq!(
-        drop_replaced_sources(setup.host.graph_mut(), CATALOG_ID),
-        0,
-        "the candles draw it"
-    );
-    let kept = setup.host.unload_plugin_keeping(CATALOG_ID).unwrap();
-    assert_eq!(kept.nodes, [first]);
-    let chart = setup.chart;
-    let layout = setup.windows.window(setup.key).unwrap().layout().unwrap();
-    let layout = layout.chart(chart).unwrap().clone();
-    let sample = setup.sample;
-    show_bars(setup.host.graph_mut(), &setup.bars, chart, &layout, sample).unwrap();
-    setup
-        .host
-        .load_plugin(&crate::test_support::catalog_wasm(), &[])
-        .unwrap();
-    assert!(setup.host.graph().description(first).is_some(), "it's back");
-    assert_eq!(
-        drop_replaced_sources(setup.host.graph_mut(), "test.other"),
-        0
-    );
-    assert_eq!(drop_replaced_sources(setup.host.graph_mut(), CATALOG_ID), 1);
-    assert!(setup.host.graph().description(first).is_none());
-    assert_eq!(setup.candles_on(), Some(sample));
-}
-
-#[test]
 fn a_chart_with_no_source_and_no_sample_opens_empty() {
     let mut setup = setup("no-sample");
     let (host, windows, bars) = (&mut setup.host, &mut setup.windows, &setup.bars);
@@ -1035,57 +998,23 @@ fn volume_gets_no_pane_once_removed_or_without_a_source() {
     assert_eq!(panes(windows, removed), 1, "nothing would fill it");
 }
 
-/// A node that reads one output of closes and gives none, as an alert would.
-#[derive(Debug)]
-struct Reader;
-
-impl Node for Reader {
-    fn inputs(&self) -> Vec<Schema> {
-        vec![schema(None, &[])]
-    }
-
-    fn outputs(&self) -> Vec<Schema> {
-        Vec::new()
-    }
-
-    fn update(
-        &mut self,
-        _: &mut Context<'_>,
-        _: &[Input<'_>],
-    ) -> Result<Vec<Vec<Change>>, NodeError> {
-        Ok(Vec::new())
-    }
-}
-
 #[test]
-fn only_a_charts_own_unread_sources_are_dropped() {
-    let mut setup = setup("replaced-kept");
+fn a_linked_chart_whose_source_was_removed_follows_the_pick() {
+    let mut setup = setup("charts-linked-removed");
+    let (key, chart) = open_linked(&mut setup);
+    let (_, sampled) = open_linked(&mut setup);
+    let layout = workspace::new_chart();
     let graph = setup.host.graph_mut();
-    let description = || NodeDescription {
-        kind: "test.kind".into(),
-        settings: Vec::new(),
-        settings_version: 1,
+    show_bars(graph, &setup.bars, sampled, &layout, setup.sample).unwrap();
+    setup.host.unload_plugin_keeping(SAMPLE_SOURCE).unwrap();
+    let picked = Picked {
+        window: key,
+        chart,
+        ..setup.picked(entry("SYM042"), None)
     };
-    let output = || Outputs(vec![schema(None, &[("close", ColumnType::F64)])]);
-    let owner = Owner::Chart(setup.chart);
-    let shared = graph.add_node(Box::new(output()), description());
-    let feeds = graph
-        .add_owned(Box::new(output()), description(), owner)
-        .unwrap();
-    let reader = graph
-        .add_owned(Box::new(Reader), description(), owner)
-        .unwrap();
-    graph.connect(feeds.output(0), reader.input(0)).unwrap();
-    let unread_reader = graph
-        .add_owned(Box::new(Reader), description(), owner)
-        .unwrap();
-    assert_eq!(drop_replaced_sources(graph, "test.kind"), 0);
-    for node in [shared, feeds, reader, unread_reader] {
-        assert!(graph.description(node).is_some(), "{node} stays");
-    }
-    let unread = graph
-        .add_owned(Box::new(output()), description(), owner)
-        .unwrap();
-    assert_eq!(drop_replaced_sources(graph, "test.kind"), 1);
-    assert!(graph.description(unread).is_none());
+    let lookup = crate::picker::linked::Lookup::new(&setup.host, &setup.windows, &picked);
+    assert!(lookup.unwrap().is_none(), "no other catalog to ask");
+    setup.open(&picked).unwrap();
+    let source = source_of(setup.host.graph(), sampled).unwrap();
+    assert_eq!(setup.settings(source).str("symbol").unwrap(), "SYM042");
 }

@@ -12,14 +12,16 @@ use std::time::{Duration, SystemTime};
 use achart_chart::ChartView;
 use achart_core::{Settings, Timestamp, Walked};
 use achart_desktop::{
-    FileStorage, Host, PLUGINS_FOLDER, PluginLoaded, Preferences, Windows, YourDefaults,
+    FileStorage, Host, PLUGINS_FOLDER, PluginLoaded, Preferences, WindowKey, Windows, YourDefaults,
 };
 use achart_host::SettingsCodec;
 use achart_host::manifest::{self, Permission, Role, StaticManifest, StaticPermission};
 use achart_host::read_settings_schema;
 use achart_host_wasmtime::WasmtimeRuntime;
 
+use crate::app::AChart;
 use crate::charts::Bars;
+use crate::trust::Trust;
 use crate::workspace::stores_before_open;
 
 /// How old a test's folder must be before a later run deletes it. A test run, mutation runs
@@ -140,6 +142,25 @@ pub(crate) fn bundled_folder(folder: &Path) -> PathBuf {
         fs::write(modules.join(format!("{id}.wasm")), wasm).unwrap();
     }
     modules
+}
+
+/// The app on a new workspace in `folder`, whose chart draws the sample's candles, with every
+/// bundled plugin loaded, its modules to restore them from, and the shell running. Returns its
+/// window too.
+pub(crate) fn full_app(folder: &Path) -> (AChart, Host, WindowKey) {
+    app_without(folder, &[])
+}
+
+/// The [`full_app`] on the workspace in `folder`, started without the plugins `without`, which
+/// the user removed.
+pub(crate) fn app_without(folder: &Path, without: &[&str]) -> (AChart, Host, WindowKey) {
+    let data = folder.join("data");
+    let (mut app, mut host) = AChart::started_without_for_test(folder, &data, without);
+    let installs = crate::installed::folder_in(folder);
+    app.trust = Trust::new(installs, crate::bundled::table()).with_modules(bundled_folder(folder));
+    app.start_shell(&mut host);
+    let window = app.windows.keys()[0];
+    (app, host, window)
 }
 
 /// Candles with their plugin's default settings.

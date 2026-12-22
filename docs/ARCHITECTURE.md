@@ -183,34 +183,42 @@ each series plugin's, which a new series of it starts from.
 
 Plugins the user installs go through the permission prompt instead, and live elsewhere (§6).
 
-**Removing and restoring (#74).** The plugin manager removes any bundled plugin. `removal.rs`
-holds the list, the app setting `plugins.removed`: ids between spaces, in a schema of its own that
-no settings page shows. `removal/rows.rs` builds the manager's rows from the table, the
-manifest's roles and what the graph uses, so a new bundled plugin needs only its table row. The
-table's `required` makes the manager ask for the plugin's name, and the setting `confirm-removals`
-decides whether another removal asks: always, by risk (the default), which is when something uses
-the plugin, or never.
+**Removing and restoring (#74).** The plugin manager can remove any bundled plugin. The removed
+ids are the app setting `plugins.removed` (`removal.rs`), which no settings page shows. The
+manager's rows come from the table, the manifest's roles and what the graph uses
+(`removal/rows.rs`), so a new bundled plugin needs only its table row. To remove a `required` plugin
+the user types its name. For any other, the setting `confirm-removals` says when the manager asks:
+always, by risk (the default, only if something uses the plugin) or never.
 
-`app/removal.rs` carries a removal out without a restart. It saves the list, stops the plugin if
-it's the running shell, and calls `Host::unload_plugin_keeping`, which keeps the plugin's nodes
-and series in the workspace, unbuilt and undrawn. A restore loads the module again, which builds
-them back, and starts the configured shell if it returned. Neither is an undo step; Undo in the
-manager's toast is a restore. If another plugin needs the removed one, it runs until quit. The
-loads run on the main thread, and the app has no module cache yet (engine ADR 0071), so a restore
-stalls the windows while the module compiles.
+Neither a removal nor a restore needs a restart (`app/removal.rs`):
 
-At the start `removal::load` loads each removed plugin and unloads it at once, before the
-workspace opens, so none of its code runs. The host learns its name that way, for the charts that
-lack it, and the app the series' settings schemas. So a required plugin's module has to be there
-even while the plugin is removed. Without the sample source, a new workspace's chart is empty until
-the user opens something on it, and restoring the sample gives such charts its bars. With
-volume removed, or no source, a new chart gets no volume pane.
+- **Removing** saves the list, stops the plugin if it's the running shell, and calls
+  `Host::unload_plugin_keeping`, which keeps the plugin's nodes and series in the workspace. If
+  another plugin needs it, it runs until quit.
+- **Restoring** loads the module, which builds the nodes again, and starts the configured shell
+  if it came back. The load runs on the main thread, and the app has no module cache yet (#133),
+  so the windows stall while the module compiles.
 
-While plugins are removed the user gets back through Restore on a chart that can't draw, the
-command `plugins.restore.<id>` in the palette, the manager's own shortcut or the host bar's Plugins
-button. The last three work with no shell. While a required one is removed, the app also lists the
-command `plugins.removed`, titled such as "Candles removed", which `shell.default` shows as a
-mark in the status bar and which opens the manager.
+Neither is an undo step, and Undo in the manager's toast is a restore. A restore can add steps of
+its own, though. Restoring Sample in a workspace that started without it adds its node, and candles
+for the charts that had no source, as "Sample restored". A source the user no longer wants is
+removed (`removal/sources.rs`), since it would keep its feed unseen: one whose chart or window
+closed while the plugin was removed, unless another chart draws it and takes it over, and one its
+chart replaced with another source. Opening a workspace removes the replaced ones too, in the
+repair (§7), because the plugin may have been restored in another workspace.
+
+At the start `removal::load` loads each removed plugin and unloads it before the workspace opens,
+so the host knows its name and the app the settings schemas of its series. A removed plugin gets no
+node, catalog, shell or host call. Loading a series plugin does bind it once, with its default
+settings, to learn whether it's a chart type. A required plugin's module has to be there even while
+the plugin is removed. Without the sample source, a new workspace's chart stays empty until the user
+opens something on it. A new chart gets no volume pane without a source or with volume removed.
+
+The user can restore a plugin from a chart that can't draw without it, from the palette
+(`plugins.restore.<id>`), or in the manager, which its shortcut and the host bar's Plugins button
+open even with no shell. While a required plugin is removed the app also lists the command
+`plugins.removed`, titled such as "Candles removed". `shell.default` shows it as a mark in the status
+bar that opens the manager.
 
 ## 6. Installed plugins and the trust screens
 

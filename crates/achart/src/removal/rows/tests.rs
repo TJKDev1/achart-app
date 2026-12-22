@@ -9,15 +9,13 @@ use achart_host::manifest::{Manifest, Role};
 use achart_host::settings_schema::ToSchema;
 
 use super::{Subject, Usage, bundled_rows, confirm, count, effects, kind, name_of};
-use crate::app::AChart;
 use crate::app::tests::app;
 use crate::bundled::{self, CANDLES, KRAKEN_SOURCE, LINE, SAMPLE_SOURCE, SHELL_DEFAULT};
 use crate::charts::{candles_of, open_window};
 use crate::preferences;
-use crate::removal::{CONFIRM, write};
+use crate::removal::{CONFIRM, add_removed};
 use crate::test_support::{
-    PROVIDER_ID, bundled_folder, empty_folder, empty_host, kraken_wasm, line_wasm, provider_wasm,
-    shell_wasm, user_wasm,
+    PROVIDER_ID, bundled_folder, empty_folder, empty_host, full_app, provider_wasm, user_wasm,
 };
 use crate::workspace;
 
@@ -153,20 +151,6 @@ fn a_kind_comes_from_the_role_and_then_the_id() {
     assert_eq!(name_of(&feed), "Big feed", "never an id");
 }
 
-/// The app with every bundled plugin loaded and one chart of the sample.
-fn full_app(folder: &Path) -> (AChart, Host) {
-    let (mut app, mut host) = app(folder);
-    let kraken = bundled::table()
-        .into_iter()
-        .find(|plugin| plugin.id == KRAKEN_SOURCE)
-        .unwrap();
-    host.load_plugin(&kraken_wasm(), &kraken.grants).unwrap();
-    host.load_series_plugin(&line_wasm()).unwrap();
-    host.load_plugin(&shell_wasm(), &[]).unwrap();
-    app.start_shell(&mut host);
-    (app, host)
-}
-
 fn rows(host: &Host, folder: &Path) -> Vec<BundledRow> {
     bundled_rows(host, folder, &bundled::table(), None)
 }
@@ -178,7 +162,7 @@ fn row<'a>(rows: &'a [BundledRow], id: &str) -> &'a BundledRow {
 #[test]
 fn each_row_says_how_the_workspace_uses_its_plugin() {
     let folder = empty_folder("rows-usage");
-    let (mut app, mut host) = full_app(&folder);
+    let (mut app, mut host, _) = full_app(&folder);
     let sample = workspace::sample_node(&host).unwrap();
     open_window(&mut host, &mut app.windows, &app.bars, sample).unwrap();
     let listed = rows(&host, &folder);
@@ -202,7 +186,11 @@ fn each_row_says_how_the_workspace_uses_its_plugin() {
             "Candles, Series, 2 charts, Bars leave all 2 charts",
             ConfirmLevel::TypeName,
         ),
-        ("Line, Series, Not used, Not used", ConfirmLevel::None),
+        (
+            "Line, Series, Not used, New indicators draw nothing",
+            ConfirmLevel::None,
+        ),
+        ("Volume, Series, Not used, Not used", ConfirmLevel::None),
         (
             "Workstation, Layout, All windows, Top bar, tabs and panels go",
             ConfirmLevel::TypeName,
@@ -226,7 +214,7 @@ fn each_row_says_how_the_workspace_uses_its_plugin() {
 #[test]
 fn a_chart_is_only_emptied_if_nothing_else_draws() {
     let folder = empty_folder("rows-emptied");
-    let (app, mut host) = full_app(&folder);
+    let (app, mut host, _) = full_app(&folder);
     let window = app.windows.keys()[0];
     let chart = app.windows.window(window).unwrap().focus().unwrap();
     let (_, candles) = candles_of(host.graph(), chart).unwrap();
@@ -252,8 +240,8 @@ fn a_chart_is_only_emptied_if_nothing_else_draws() {
 fn a_removed_plugin_keeps_its_row_and_says_if_it_wasnt_used() {
     let folder = empty_folder("rows-removed");
     let modules = bundled_folder(&folder);
-    let (_app, mut host) = full_app(&folder);
-    write(preferences::of_mut(&mut host).unwrap(), LINE, true).unwrap();
+    let (_app, mut host, _) = full_app(&folder);
+    add_removed(preferences::of_mut(&mut host).unwrap(), LINE).unwrap();
     let running = rows(&host, &modules);
     assert_eq!(
         row(&running, LINE).state,

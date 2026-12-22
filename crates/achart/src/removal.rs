@@ -1,7 +1,7 @@
 //! Removing and restoring the plugins the app bundles (#74, VISION §3).
 //!
 //! The ids of the plugins the user removed are an app setting no settings page shows,
-//! [`REMOVED`], and [`load`] leaves them out at the start. While the app runs,
+//! [`REMOVED_SETTING`], and [`load`] leaves them out at the start. While the app runs,
 //! [`AChart`](crate::app::AChart) unloads and loads them with the host, which keeps what the
 //! workspace holds of a removed plugin. Everything here goes by a plugin's row in the bundled
 //! table and its manifest's roles, so a new bundled plugin needs no code of its own.
@@ -21,15 +21,16 @@ use crate::bundled::{self, Bundled, Loaded, load_one, modules};
 use crate::installed::is_bundled;
 
 pub(crate) mod rows;
+pub(crate) mod sources;
 
 /// The app setting that holds the removed bundled plugins: their ids, between spaces.
-pub(crate) const REMOVED: &str = "plugins.removed";
-/// The schema of [`REMOVED`]. The app doesn't pass it to the settings pages: the plugin manager
+pub(crate) const REMOVED_SETTING: &str = "plugins.removed";
+/// The schema of [`REMOVED_SETTING`]. The app doesn't pass it to the settings pages: the plugin manager
 /// changes it, and users never see ids (SETTINGS.md §1).
 pub(crate) const REMOVAL_STATE: StaticSettingsSchema =
     StaticSettingsSchema::new(&[StaticGroup::inputs(
         "Removed plugins",
-        &[StaticField::text(REMOVED, "Removed plugins", "")],
+        &[StaticField::text(REMOVED_SETTING, "Removed plugins", "")],
     )]);
 
 /// The app setting that says which removals the plugin manager confirms.
@@ -60,17 +61,21 @@ pub(crate) const GROUP: StaticGroup = StaticGroup::inputs("Plugins", &CONFIRM_FI
 /// The app's command that opens the plugin manager from the status bar's mark, listed only while
 /// a required plugin is removed. Its title is the mark's text, such as "Candles removed".
 /// `shell.default` looks for this id.
-pub(crate) const MARK_COMMAND: &str = "plugins.removed";
+pub(crate) const REMOVED_COMMAND: &str = "plugins.removed";
 /// The prefix of the app's command that restores a removed plugin, which the plugin's id
 /// follows, as in `plugins.restore.chart.candles`.
 pub(crate) const RESTORE_COMMAND: &str = "plugins.restore.";
 
 /// The ids in `preferences` of the plugins the user removed, each once. One this version of the
 /// app doesn't bundle stays in the list, for a version that does.
-pub(crate) fn read(preferences: &Preferences) -> Vec<String> {
+pub(crate) fn removed_ids(preferences: &Preferences) -> Vec<String> {
     let settings = preferences.app(&REMOVAL_STATE.to_schema());
     let mut removed: Vec<String> = Vec::new();
-    for id in settings.str(REMOVED).unwrap_or_default().split_whitespace() {
+    for id in settings
+        .str(REMOVED_SETTING)
+        .unwrap_or_default()
+        .split_whitespace()
+    {
         if !removed.iter().any(|known| known == id) {
             removed.push(id.to_owned());
         }
@@ -78,37 +83,52 @@ pub(crate) fn read(preferences: &Preferences) -> Vec<String> {
     removed
 }
 
-/// Saves in `preferences` whether the user `removed` the bundled plugin `id`.
+/// Adds the bundled plugin `id` to the removed ones in `preferences`.
 ///
 /// # Errors
 ///
 /// If the preferences file can't be written. The list stays as it was.
-pub(crate) fn write(
+pub(crate) fn add_removed(preferences: &mut Preferences, id: &str) -> Result<(), PreferencesError> {
+    let mut ids = removed_ids(preferences);
+    ids.retain(|other| other != id);
+    ids.push(id.to_owned());
+    save_removed(preferences, &ids)
+}
+
+/// Takes the plugin `id` out of the removed ones in `preferences`.
+///
+/// # Errors
+///
+/// As [`add_removed`].
+pub(crate) fn drop_removed(
     preferences: &mut Preferences,
     id: &str,
-    removed: bool,
 ) -> Result<(), PreferencesError> {
-    let mut ids = read(preferences);
+    let mut ids = removed_ids(preferences);
     ids.retain(|other| other != id);
-    if removed {
-        ids.push(id.to_owned());
-    }
+    save_removed(preferences, &ids)
+}
+
+/// Saves `ids` as the removed plugins, or takes the setting out if there are none.
+fn save_removed(preferences: &mut Preferences, ids: &[String]) -> Result<(), PreferencesError> {
     if ids.is_empty() {
-        return preferences.reset_app_value(REMOVED);
+        return preferences.reset_app_value(REMOVED_SETTING);
     }
-    preferences.set_app_value(&REMOVAL_STATE.to_schema(), REMOVED, ids.join(" "))
+    let schema = REMOVAL_STATE.to_schema();
+    preferences.set_app_value(&schema, REMOVED_SETTING, ids.join(" "))
 }
 
 /// Loads the bundled plugins of `table` in `folder` into `host`, as [`bundled::load`] does, but
 /// for those the user removed.
 ///
-/// Each removed one is loaded first and unloaded at once, before the workspace opens, so none of
-/// its code runs. That tells the host its name, which a chart without it shows beside Restore,
+/// Each removed one is loaded first and unloaded at once, before the workspace opens. It gets no
+/// node, catalog, shell or host call; loading a series plugin binds it once with its default
+/// settings, to learn whether it's a chart type. That tells the host its name, which a chart without it shows beside Restore,
 /// and gives the app the candles' settings schema, which a chart's series needs even while the
 /// candles are removed. [`Loaded`] counts it as loaded: a required plugin whose module is
 /// missing or broken stops the app whether or not the user removed it.
 pub(crate) fn load(host: &mut Host, folder: &Path, table: &[Bundled]) -> Loaded {
-    let removed = host.preferences().map(read).unwrap_or_default();
+    let removed = host.preferences().map(removed_ids).unwrap_or_default();
     let mut left_out = Loaded::default();
     for id in removed.iter().filter(|id| is_bundled(id, table)) {
         let schema = load_by_id(host, folder, table, id).and_then(|schema| {
@@ -184,7 +204,7 @@ pub(crate) fn restore_commands(host: &Host) -> impl Iterator<Item = Command> {
         .map(|(id, name)| Command::new(format!("{RESTORE_COMMAND}{id}"), format!("Restore {name}")))
 }
 
-/// The app's [`MARK_COMMAND`] while a required plugin of `table` is removed, or `None`.
+/// The app's [`REMOVED_COMMAND`] while a required plugin of `table` is removed, or `None`.
 pub(crate) fn mark_command(host: &Host, table: &[Bundled]) -> Option<Command> {
     let required: Vec<&str> = removed(host)
         .filter(|(id, _)| {
@@ -199,7 +219,7 @@ pub(crate) fn mark_command(host: &Host, table: &[Bundled]) -> Option<Command> {
         [name] => name.to_owned(),
         _ => required.len().to_string(),
     };
-    Some(Command::new(MARK_COMMAND, format!("{what} removed")))
+    Some(Command::new(REMOVED_COMMAND, format!("{what} removed")))
 }
 
 #[cfg(test)]

@@ -61,7 +61,7 @@ use context::{ContextAction, ContextMenu, MenuView};
 use layout::{Geometry, Metrics, Wanted, contains, to_window_rect};
 use readout::readout_item;
 use state::LayoutState;
-use status::{Mark, removed_mark, status_commands};
+use status::{Mark, RightEnd, removed_mark, status_commands};
 use surface::{
     Env, StripEdge, SurfaceCollector, drive, from_ui, ignored, map_cursor, popover_item,
     redraw_used, view_strip, with_redraw,
@@ -742,9 +742,12 @@ impl<A: Actions> Workstation<A> {
             return (None, None);
         };
         let mark = removed_mark(rect, &self.installed, &view.zone, metrics, env.measure);
-        let ends = (&view.zone, mark.as_ref());
+        let end = RightEnd {
+            mark: mark.as_ref(),
+            zone: &view.zone,
+        };
         let chart = self.state.active_chart(view);
-        let commands = status_commands(rect, chart, ends, metrics, env.measure);
+        let commands = status_commands(rect, chart, end, metrics, env.measure);
         (Some((rect, commands)), mark)
     }
 

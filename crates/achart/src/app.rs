@@ -32,7 +32,9 @@ use crate::picker::linked::Lookup;
 use crate::picker::{self, Picker, Response};
 use crate::preferences;
 use crate::recent::Recent;
-use crate::removal::{MARK_COMMAND, RESTORE_COMMAND, is_removal, mark_command, restore_commands};
+use crate::removal::{
+    REMOVED_COMMAND, RESTORE_COMMAND, is_removal, mark_command, restore_commands,
+};
 use crate::report;
 use crate::settings_ui::undo::PrefUndo;
 use crate::settings_ui::{SettingsEnv, SettingsUi, SubjectOpen};
@@ -321,12 +323,13 @@ impl AChart {
         let mut saved = achart_desktop::Preferences::empty(data.join("preferences.toml"));
         std::fs::create_dir_all(data).unwrap();
         for id in without {
-            crate::removal::write(&mut saved, id, true).unwrap();
+            crate::removal::add_removed(&mut saved, id).unwrap();
         }
         host.set_preferences(saved);
         let modules = crate::test_support::bundled_folder(folder);
         let loaded = crate::removal::load(&mut host, &modules, &bundled::table());
         assert!(loaded.problems.is_empty(), "{:?}", loaded.problems);
+        assert_eq!(loaded.ids.len(), bundled::table().len(), "every one");
         Self::on_host_for_test(host, folder, data, crate::Pick::Chosen)
     }
 
@@ -667,7 +670,7 @@ impl AChart {
         command: &str,
     ) -> bool {
         match command {
-            PLUGINS | MARK_COMMAND => self.open_trust_manager(host),
+            PLUGINS | REMOVED_COMMAND => self.open_trust_manager(host),
             OPEN => self.open_picker(host),
             SETTINGS_CMD => self.open_settings_full(host, window),
             UNDO => self.walk(host, window, Walk::Undo),
@@ -928,7 +931,7 @@ impl AChart {
             Some(Ok(changed)) => changed,
             Some(Err(error)) => {
                 report(&format!("couldn't change the chart type: {error}"));
-                false
+                self.notice_removed_series(host, chart)
             }
             None => false,
         }

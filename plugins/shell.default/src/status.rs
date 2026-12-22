@@ -43,6 +43,13 @@ pub(crate) struct Mark {
     pub(crate) rect: Rect,
 }
 
+/// What the status bar shows at its right end, in order.
+#[derive(Clone, Copy)]
+pub(crate) struct RightEnd<'a> {
+    pub(crate) mark: Option<&'a Mark>,
+    pub(crate) zone: &'a ZoneLabel,
+}
+
 /// The mark in the status bar `rect` if `installed` holds the app's [`REMOVED_COMMAND`], which
 /// the app lists only while something is removed: at the right, before the time zone `zone`.
 pub(crate) fn removed_mark(
@@ -96,15 +103,16 @@ fn mark_commands(mark: &Mark, baseline: f32, metrics: &Metrics) -> [Command; 3] 
 }
 
 /// Draws the status bar in `rect` (DESIGN-SYSTEM §2): on `color.surface-1` under a divider,
-/// the source of `chart` and how its connection stands at the left and `mark` and the time zone
-/// at the right, in `size.text-sm`.
+/// the source of `chart` and how its connection stands at the left and `end` at the right, in
+/// `size.text-sm`.
 pub(crate) fn status_commands(
     rect: Rect,
     chart: Option<&WindowChart>,
-    (zone, mark): (&ZoneLabel, Option<&Mark>),
+    end: RightEnd<'_>,
     metrics: &Metrics,
     measure: &dyn Measure,
 ) -> Vec<Command> {
+    let RightEnd { mark, zone } = end;
     let y = rect.y + metrics.border / 2.0;
     let mut texts = Vec::new();
     let baseline = rect.y + metrics.border + metrics.space_sm + metrics.line_sm * BASELINE_RATIO;

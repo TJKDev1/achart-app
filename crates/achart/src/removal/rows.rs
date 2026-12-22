@@ -9,8 +9,8 @@ use achart_desktop::{BundledRow, BundledState, ConfirmLevel, Host, Preferences};
 use achart_host::manifest::{Manifest, Role};
 use achart_host::settings_schema::ToSchema;
 
-use super::{CONFIRM, module_of, read};
-use crate::bundled::{Bundled, granted};
+use super::{CONFIRM, module_of, removed_ids};
+use crate::bundled::{Bundled, LINE, granted};
 use crate::picker;
 use crate::settings_ui::catalog::humanize_id;
 
@@ -211,6 +211,10 @@ fn effects(subject: Subject<'_>) -> Vec<String> {
     if usage.windows > 0 {
         lines.push(format!("{name} leaves {}", count(usage.windows, "window")));
     }
+    // The palette draws an added indicator's columns with this series.
+    if manifest.id == LINE {
+        lines.push("New indicators draw nothing".into());
+    }
     if searched {
         lines.push(format!("{name} leaves search"));
     }
@@ -276,7 +280,7 @@ pub(crate) fn bundled_rows(
     unused: Option<&str>,
 ) -> Vec<BundledRow> {
     let preferences = host.preferences();
-    let removed = preferences.map(read).unwrap_or_default();
+    let removed = preferences.map(removed_ids).unwrap_or_default();
     let setting = confirm_setting(preferences);
     let searched = picker::sources(host);
     let row = |bundled: &Bundled| {

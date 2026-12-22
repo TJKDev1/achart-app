@@ -7,8 +7,8 @@ use achart_desktop::{Host, Preferences};
 use achart_host::settings_schema::ToSchema;
 
 use super::{
-    MARK_COMMAND, REMOVED, is_removal, load, load_by_id, mark_command, module_of, read,
-    restore_commands, write,
+    REMOVED_COMMAND, REMOVED_SETTING, add_removed, drop_removed, is_removal, load, load_by_id,
+    mark_command, module_of, removed_ids, restore_commands,
 };
 use crate::bundled::{self, CANDLES, KRAKEN_SOURCE, LINE, SAMPLE_SOURCE, SHELL_DEFAULT};
 use crate::test_support::{bundled_folder, empty_folder, empty_host, hand_empty_preferences};
@@ -19,7 +19,7 @@ fn host_without(folder: &Path, ids: &[&str]) -> Host {
     let mut host = empty_host(folder);
     hand_empty_preferences(&mut host, folder);
     for id in ids {
-        write(preferences::of_mut(&mut host).unwrap(), id, true).unwrap();
+        add_removed(preferences::of_mut(&mut host).unwrap(), id).unwrap();
     }
     host
 }
@@ -36,20 +36,23 @@ fn the_list_of_removed_plugins_is_saved_and_keeps_unknown_ids() {
     let folder = empty_folder("removed-list");
     let path = folder.join("preferences.toml");
     let mut saved = Preferences::empty(&path);
-    assert!(read(&saved).is_empty());
+    assert!(removed_ids(&saved).is_empty());
     for id in [LINE, "ind.later", LINE] {
-        write(&mut saved, id, true).unwrap();
+        add_removed(&mut saved, id).unwrap();
     }
     let mut again = Preferences::open(&path).unwrap();
-    assert_eq!(read(&again), ["ind.later", LINE], "each once");
-    write(&mut again, LINE, false).unwrap();
-    assert_eq!(read(&again), ["ind.later"]);
-    write(&mut again, "ind.later", false).unwrap();
-    assert!(read(&again).is_empty());
+    assert_eq!(removed_ids(&again), ["ind.later", LINE], "each once");
+    drop_removed(&mut again, LINE).unwrap();
+    assert_eq!(removed_ids(&again), ["ind.later"]);
+    drop_removed(&mut again, "ind.later").unwrap();
+    assert!(removed_ids(&again).is_empty());
     let text = fs::read_to_string(&path).unwrap();
-    assert!(!text.contains(REMOVED), "an empty list isn't kept: {text}");
     assert!(
-        SETTINGS.to_schema().field(REMOVED).is_none(),
+        !text.contains(REMOVED_SETTING),
+        "an empty list isn't kept: {text}"
+    );
+    assert!(
+        SETTINGS.to_schema().field(REMOVED_SETTING).is_none(),
         "no settings page shows ids"
     );
 }
@@ -63,7 +66,7 @@ fn a_repeated_id_in_the_file_counts_once() {
         "version = 1\n\n[app]\n\"plugins.removed\" = \"chart.line  chart.line\"\n",
     )
     .unwrap();
-    assert_eq!(read(&Preferences::open(&path).unwrap()), [LINE]);
+    assert_eq!(removed_ids(&Preferences::open(&path).unwrap()), [LINE]);
 }
 
 #[test]
@@ -139,7 +142,7 @@ fn the_commands_restore_each_and_mark_only_required_ones() {
     let mark = mark_command(&host, &table).unwrap();
     assert_eq!(
         (mark.id.as_str(), mark.title.as_str()),
-        (MARK_COMMAND, "Candles removed")
+        (REMOVED_COMMAND, "Candles removed")
     );
     host.unload_plugin_keeping(SHELL_DEFAULT).unwrap();
     assert_eq!(mark_command(&host, &table).unwrap().title, "2 removed");

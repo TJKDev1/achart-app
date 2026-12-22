@@ -99,34 +99,6 @@ pub(crate) fn source_of(graph: &Graph, chart: ChartId) -> Option<NodeId> {
         .find(|&node| graph.inputs(node).is_some_and(<[_]>::is_empty))
 }
 
-/// Removes each source of the plugin `kind` that a chart owns and nothing reads, and returns how
-/// many. The user opened something else on the chart while the plugin was removed, which would
-/// have replaced its source.
-pub(crate) fn drop_replaced_sources(graph: &mut Graph, kind: &str) -> usize {
-    let replaced: Vec<NodeId> = graph
-        .descriptions()
-        .filter(|(_, description)| description.kind == kind)
-        .map(|(node, _)| node)
-        .filter(|&node| {
-            let read = graph
-                .series_in_order()
-                .any(|(_, series)| series.inputs.iter().any(|port| port.node == node));
-            graph.inputs(node).is_some_and(<[_]>::is_empty)
-                && matches!(graph.owner(node), Some(Owner::Chart(_)))
-                && !read
-                && graph.connections(node).is_empty()
-        })
-        .collect();
-    if !replaced.is_empty() {
-        graph.begin_group_with_label("Source replaced");
-        for &node in &replaced {
-            let _removed = graph.remove(node);
-        }
-        graph.end_group();
-    }
-    replaced.len()
-}
-
 /// Every source of the graph: each node with no inputs, in order of id.
 pub(crate) fn sources(graph: &Graph) -> Vec<NodeId> {
     graph
@@ -547,7 +519,7 @@ pub(crate) fn followers(
             if id == picked.chart {
                 continue;
             }
-            let plugin = follower_plugin(graph, id, &picked.plugin)?;
+            let plugin = follower_plugin(graph, id, &picked.plugin);
             targets.push((key, id, plugin));
         }
     }
@@ -555,18 +527,17 @@ pub(crate) fn followers(
 }
 
 /// The shared sample is a placeholder with no catalog. Only a borrowed sample
-/// can give way to the picked plugin; an owned source must answer for itself.
-fn follower_plugin(graph: &Graph, chart: ChartId, picked: &str) -> Result<String, NotOpened> {
+/// can give way to the picked plugin; an owned source must answer for itself. A chart
+/// whose source was removed with its plugin follows as one with no source.
+fn follower_plugin(graph: &Graph, chart: ChartId, picked: &str) -> String {
     let owned = source_of(graph, chart);
     let source = owned.or_else(|| Some(candles_of(graph, chart)?.1.inputs.first()?.node));
-    let Some(node) = source else {
-        return Ok(picked.to_owned());
-    };
-    let kind = &graph.description(node).ok_or(NotOpened::Unavailable)?.kind;
-    if owned.is_none() && kind == SAMPLE_SOURCE {
-        return Ok(picked.to_owned());
+    // A source whose plugin is removed isn't in the graph, so it can't answer.
+    let live = source.and_then(|node| graph.description(node));
+    match live {
+        Some(node) if owned.is_some() || node.kind != SAMPLE_SOURCE => node.kind.clone(),
+        Some(_) | None => picked.to_owned(),
     }
-    Ok(kind.clone())
 }
 
 /// Opens the selection and its exact matches in one undo step. Only the last edit

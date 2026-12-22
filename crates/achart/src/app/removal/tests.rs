@@ -1,50 +1,29 @@
 use std::fs;
-use std::path::Path;
 
+use achart_core::{ChartId, NodeId, Owner, Settings};
 use achart_desktop::{
     BundledState, Host, LogicalSize, ManagerRequest, MultiWindowApp, ShellChoice, ShellEffect,
-    WindowKey,
+    WindowKey, YourDefaults,
 };
 use achart_draw::input::{
     Button, Input, Modifiers, NamedKey, PointerAction, PointerEvent, TextEvent,
 };
 use achart_draw::{Command, Point};
+use achart_host::SettingsCodec as _;
 use achart_host::settings_schema::ToSchema;
 
-use crate::app::tests::{app, press, primary_key};
+use crate::app::tests::{press, primary_key};
 use crate::app::{AChart, PLUGINS, installed_commands};
 use crate::bundled::{self, CANDLES, KRAKEN_SOURCE, LINE, SAMPLE_SOURCE, SHELL_DEFAULT};
-use crate::removal::{self, MARK_COMMAND};
+use crate::removal::{self, REMOVED_COMMAND};
 use crate::test_support::{
-    CATALOG_ID, PROVIDER_ID, bundled_folder, catalog_wasm, empty_folder, kraken_wasm, line_wasm,
-    named_key_press, provider_wasm, shell_wasm, user_wasm,
+    CATALOG_ID, PROVIDER_ID, app_without, catalog_wasm, empty_folder, full_app, named_key_press,
+    provider_wasm, user_wasm,
 };
 use crate::trust::{Shown, Trust};
 use crate::{charts, preferences, workspace};
 
 const SIZE: LogicalSize<u32> = LogicalSize::new(1200, 800);
-
-/// Gives `app` the modules in a folder of its own, as `main` does.
-fn give_modules(app: &mut AChart, folder: &Path) {
-    let installs = crate::installed::folder_in(folder);
-    app.trust = Trust::new(installs, bundled::table()).with_modules(bundled_folder(folder));
-}
-
-/// The app on a new workspace with every bundled plugin and the shell running.
-fn full_app(folder: &Path) -> (AChart, Host, WindowKey) {
-    let (mut app, mut host) = app(folder);
-    give_modules(&mut app, folder);
-    let kraken = bundled::table()
-        .into_iter()
-        .find(|plugin| plugin.id == KRAKEN_SOURCE)
-        .unwrap();
-    host.load_plugin(&kraken_wasm(), &kraken.grants).unwrap();
-    host.load_series_plugin(&line_wasm()).unwrap();
-    host.load_plugin(&shell_wasm(), &[]).unwrap();
-    app.start_shell(&mut host);
-    let window = app.windows.keys()[0];
-    (app, host, window)
-}
 
 /// Every text `window` draws, with where it starts.
 fn texts(app: &mut AChart, host: &mut Host, window: WindowKey) -> Vec<(String, Point)> {
@@ -113,7 +92,7 @@ fn click_in_row(app: &mut AChart, host: &mut Host, window: WindowKey, name: &str
 }
 
 fn is_removed(host: &Host, id: &str) -> bool {
-    let listed = removal::read(preferences::of(host))
+    let listed = removal::removed_ids(preferences::of(host))
         .iter()
         .any(|removed| removed == id);
     assert_eq!(listed, host.manifest(id).is_none(), "{id}'s list and host");
@@ -232,7 +211,9 @@ fn a_required_plugin_goes_only_once_its_name_is_typed() {
     press(&mut app, &mut host, window, &enter);
     assert!(is_removed(&host, CANDLES));
     let commands = installed_commands(&host).commands;
-    let mark = commands.iter().find(|command| command.id == MARK_COMMAND);
+    let mark = commands
+        .iter()
+        .find(|command| command.id == REMOVED_COMMAND);
     assert_eq!(mark.unwrap().title, "Candles removed", "for the status bar");
 
     press(
@@ -365,12 +346,12 @@ fn restore_defaults_brings_back_every_removed_plugin() {
             .all(|row| row.state == BundledState::Removed)
     );
     let saved = preferences::of_mut(&mut host).unwrap();
-    removal::write(saved, "ind.later", true).unwrap();
+    removal::add_removed(saved, "ind.later").unwrap();
     ask(&mut app, &mut host, window, ManagerRequest::RestoreDefaults);
     for id in &ids {
         assert!(!is_removed(&host, id));
     }
-    assert_eq!(removal::read(preferences::of(&host)), ["ind.later"]);
+    assert_eq!(removal::removed_ids(preferences::of(&host)), ["ind.later"]);
     assert_eq!(host.shell(), Some(SHELL_DEFAULT));
     assert!(workspace::sample_node(&host).is_some());
     assert!(app.trust.is_open());
@@ -414,12 +395,15 @@ fn a_plugin_another_needs_runs_until_quit() {
     host.load_plugin(&provider_wasm(), &[]).unwrap();
     host.load_plugin(&user_wasm(), &[]).unwrap();
     remove(&mut app, &mut host, window, PROVIDER_ID);
-    assert_eq!(removal::read(preferences::of(&host)), [PROVIDER_ID]);
+    assert_eq!(removal::removed_ids(preferences::of(&host)), [PROVIDER_ID]);
     assert!(host.manifest(PROVIDER_ID).is_some());
     let said = "Provider needed until quit";
     assert!(draws(&mut app, &mut host, window, said));
     restore(&mut app, &mut host, window, PROVIDER_ID);
-    assert!(removal::read(preferences::of(&host)).is_empty(), "kept");
+    assert!(
+        removal::removed_ids(preferences::of(&host)).is_empty(),
+        "kept"
+    );
 }
 
 #[test]
@@ -429,23 +413,13 @@ fn only_bundled_plugins_are_removed_or_restored_here() {
     host.load_plugin(&catalog_wasm(), &[]).unwrap();
     remove(&mut app, &mut host, window, CATALOG_ID);
     assert!(host.manifest(CATALOG_ID).is_some());
-    assert!(removal::read(preferences::of(&host)).is_empty());
+    assert!(removal::removed_ids(preferences::of(&host)).is_empty());
     let missing = ShellEffect::RestorePlugin {
         window,
         plugin: "test.gone".into(),
     };
     assert!(app.apply_shell_effect(&mut host, missing));
     assert!(app.trust.is_open(), "one to install opens the manager");
-}
-
-/// Starts the app again on the workspace in `folder`, without the bundled plugins in `without`.
-fn restart_without(folder: &Path, without: &[&str]) -> (AChart, Host, WindowKey) {
-    let data = folder.join("data");
-    let (mut app, mut host) = AChart::started_without_for_test(folder, &data, without);
-    give_modules(&mut app, folder);
-    app.start_shell(&mut host);
-    let window = app.windows.keys()[0];
-    (app, host, window)
 }
 
 #[test]
@@ -459,7 +433,7 @@ fn removed_plugins_stay_out_after_a_restart_and_the_work_comes_back() {
     app.save_leaving(&mut host).unwrap();
     drop((app, host));
 
-    let (mut app, mut host, window) = restart_without(&folder, &[SAMPLE_SOURCE, CANDLES]);
+    let (mut app, mut host, window) = app_without(&folder, &[SAMPLE_SOURCE, CANDLES]);
     assert!(draws(&mut app, &mut host, window, "Candles removed"));
     restore(&mut app, &mut host, window, CANDLES);
     assert!(draws(&mut app, &mut host, window, "Sample removed"));
@@ -472,7 +446,7 @@ fn removed_plugins_stay_out_after_a_restart_and_the_work_comes_back() {
 #[test]
 fn a_new_workspace_starts_without_a_source_and_gets_the_sample_back() {
     let folder = empty_folder("start-no-source");
-    let (mut app, mut host, window) = restart_without(&folder, &[SAMPLE_SOURCE, CANDLES]);
+    let (mut app, mut host, window) = app_without(&folder, &[SAMPLE_SOURCE, CANDLES]);
     let chart = app.windows.window(window).unwrap().focus().unwrap();
     assert_eq!(host.graph().descriptions().count(), 0);
     assert!(charts::candles_of(host.graph(), chart).is_none());
@@ -487,4 +461,105 @@ fn a_new_workspace_starts_without_a_source_and_gets_the_sample_back() {
     assert!(draws(&mut app, &mut host, window, "Candles removed"));
     restore(&mut app, &mut host, window, CANDLES);
     assert!(!draws(&mut app, &mut host, window, "Nothing to draw"));
+}
+
+/// A node of Kraken's plugin that `chart` owns and draws, as an entry opened on it.
+fn draw_kraken(app: &AChart, host: &mut Host, window: WindowKey, chart: ChartId) -> NodeId {
+    let node = add_kraken(host);
+    let graph = host.graph_mut();
+    graph.set_owner(node, Some(Owner::Chart(chart))).unwrap();
+    let layout = app.windows.window(window).unwrap().layout().unwrap();
+    let layout = layout.chart(chart).unwrap();
+    charts::show_bars(graph, &app.bars, chart, layout, node).unwrap();
+    node
+}
+
+fn add_kraken(host: &mut Host) -> NodeId {
+    let (_, schema) = host
+        .settings_schemas()
+        .find(|&(id, _)| id == KRAKEN_SOURCE)
+        .unwrap();
+    let settings = schema.defaults().encode().unwrap();
+    let none = YourDefaults {
+        version: schema.version,
+        values: &Settings::new(),
+        variants: &[],
+    };
+    host.add_node(KRAKEN_SOURCE, settings, none).unwrap()
+}
+
+fn chart_in(app: &AChart, window: WindowKey) -> ChartId {
+    app.windows.window(window).unwrap().focus().unwrap()
+}
+
+fn is_live(host: &Host, node: NodeId) -> bool {
+    host.graph().description(node).is_some()
+}
+
+#[test]
+fn a_closed_charts_source_doesnt_come_back_live() {
+    let folder = empty_folder("restore-closed-chart");
+    let (mut app, mut host, window) = full_app(&folder);
+    let sample = workspace::sample_node(&host).unwrap();
+    let other = charts::open_window(&mut host, &mut app.windows, &app.bars, sample).unwrap();
+    let chart = chart_in(&app, other);
+    let kraken = draw_kraken(&app, &mut host, other, chart);
+    let shared = add_kraken(&mut host);
+    remove(&mut app, &mut host, window, KRAKEN_SOURCE);
+    app.close_requested(&mut host, other).unwrap();
+    restore(&mut app, &mut host, window, KRAKEN_SOURCE);
+    assert!(!is_live(&host, kraken), "its feed stays closed");
+    assert!(host.unbuilt_nodes().is_empty(), "and no save keeps it");
+    assert!(is_live(&host, shared), "one that never had an owner stays");
+}
+
+#[test]
+fn a_closed_charts_source_another_chart_draws_becomes_its_own() {
+    let folder = empty_folder("restore-split-chart");
+    let (mut app, mut host, window) = full_app(&folder);
+    let sample = workspace::sample_node(&host).unwrap();
+    let other = charts::open_window(&mut host, &mut app.windows, &app.bars, sample).unwrap();
+    let kraken = draw_kraken(&app, &mut host, other, chart_in(&app, other));
+    let chart = chart_in(&app, window);
+    let layout = app.windows.window(window).unwrap().layout().unwrap();
+    let layout = layout.chart(chart).unwrap();
+    charts::show_bars(host.graph_mut(), &app.bars, chart, layout, kraken).unwrap();
+    remove(&mut app, &mut host, window, KRAKEN_SOURCE);
+    app.close_requested(&mut host, other).unwrap();
+    restore(&mut app, &mut host, window, KRAKEN_SOURCE);
+    assert_eq!(charts::source_of(host.graph(), chart), Some(kraken));
+}
+
+#[test]
+fn a_source_replaced_while_removed_goes_when_its_workspace_opens_again() {
+    let folder = empty_folder("restore-elsewhere");
+    let (mut app, mut host, window) = full_app(&folder);
+    let chart = chart_in(&app, window);
+    let old = draw_kraken(&app, &mut host, window, chart);
+    remove(&mut app, &mut host, window, KRAKEN_SOURCE);
+    // An entry of another source opened on the chart: it owns a second source, which it draws.
+    let sample = workspace::add_sample(&mut host).unwrap();
+    let graph = host.graph_mut();
+    graph.set_owner(sample, Some(Owner::Chart(chart))).unwrap();
+    let layout = app.windows.window(window).unwrap().layout().unwrap();
+    let layout = layout.chart(chart).unwrap();
+    charts::show_bars(graph, &app.bars, chart, layout, sample).unwrap();
+
+    app.new_workspace(&mut host, "other").unwrap();
+    let window = app.windows.keys()[0];
+    restore(&mut app, &mut host, window, KRAKEN_SOURCE);
+    app.open_folder(&mut host, &folder).unwrap();
+    assert!(!is_live(&host, old), "the replaced source is gone");
+    let window = app.windows.keys()[0];
+    let chart = chart_in(&app, window);
+    assert_eq!(charts::source_of(host.graph(), chart), Some(sample));
+}
+
+#[test]
+fn a_new_type_for_a_chart_without_its_candles_says_why_not() {
+    let folder = empty_folder("remove-chart-type");
+    let (mut app, mut host, window) = full_app(&folder);
+    remove(&mut app, &mut host, window, CANDLES);
+    assert!(app.run_command(&mut host, window, "chart.type.chart.line"));
+    assert!(app.notices.shows(window));
 }
