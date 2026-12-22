@@ -230,8 +230,7 @@ fn store(host: &mut Host, list: &[Listed]) -> Result<(), NotAdded> {
     let values = values
         .encode()
         .map_err(|error| NotAdded::Graph(error.to_string()))?;
-    // The engine reads no larger layer.
-    if values.len() > MAX_LAYER_BYTES {
+    if !fits_a_layer(values.len()) {
         return Err(NotAdded::Full);
     }
     let layer = SettingsLayer {
@@ -242,6 +241,11 @@ fn store(host: &mut Host, list: &[Listed]) -> Result<(), NotAdded> {
     host.graph_mut()
         .set_layer(LAYER.to_vec(), layer)
         .map_err(|error| NotAdded::Graph(error.to_string()))
+}
+
+/// Whether the engine reads a layer of `bytes` bytes.
+const fn fits_a_layer(bytes: usize) -> bool {
+    bytes <= MAX_LAYER_BYTES
 }
 
 /// The open watchlist panels, in every window.

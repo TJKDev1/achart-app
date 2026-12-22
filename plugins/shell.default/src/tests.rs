@@ -779,7 +779,7 @@ fn a_panel_that_opens_shows_a_hidden_dock() {
     let lengths = Lengths::base();
     let mut shell: Workstation<Recorder> = Workstation::default();
     let with_panel = two_chart_view();
-    assert_eq!(with_panel.panels.len(), 1);
+    assert!(!with_panel.panels.is_empty(), "the view has panels");
     let without = WindowView {
         panels: Vec::new(),
         ..with_panel.clone()

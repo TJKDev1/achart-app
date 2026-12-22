@@ -2,12 +2,12 @@ use std::path::Path;
 
 use achart_core::{Edge, LayerScope, NodeId, Settings, SettingsLayer, Walked};
 use achart_desktop::{Dialogs, Host, WindowKey, Windows};
-use achart_host::SettingsCodec as _;
 use achart_host::catalog::{Entry, EntryKind, TimeUnit, Timeframe};
+use achart_host::{MAX_LAYER_BYTES, SettingsCodec as _};
 
 use super::{
-    LAYER, Listed, MAX_SYMBOLS, NotAdded, ROWS, add, close_window, from_hex, hide, is_loose,
-    listed, open_sample, panel_in, panels, remove, settle, show, to_hex, wires,
+    LAYER, Listed, MAX_SYMBOLS, NotAdded, ROWS, add, close_window, fits_a_layer, from_hex, hide,
+    is_loose, listed, open_sample, panel_in, panels, remove, settle, show, to_hex, wires,
 };
 use crate::bundled::{SAMPLE_SOURCE, SAMPLE_SYMBOL};
 use crate::charts::{self, source_of};
@@ -151,7 +151,7 @@ fn hex_reads_back_and_refuses_anything_else() {
 }
 
 #[test]
-fn prices_come_in_hours_or_days_or_the_entrys_first_timeframe() {
+fn prices_come_in_hours_or_days_or_the_first_timeframe_offered() {
     let frames = |frames: Vec<Timeframe>| {
         let entry = Entry {
             timeframes: frames,
@@ -307,6 +307,11 @@ fn a_full_list_takes_no_more() {
 
 #[test]
 fn a_list_too_large_for_the_graphs_layer_is_full() {
+    assert!(
+        fits_a_layer(MAX_LAYER_BYTES),
+        "the largest the engine reads"
+    );
+    assert!(!fits_a_layer(MAX_LAYER_BYTES + 1), "one byte more");
     let mut setup = setup("watchlist-large");
     hide(&mut setup.host, &mut setup.windows, setup.window).unwrap();
     let mut refused = None;
