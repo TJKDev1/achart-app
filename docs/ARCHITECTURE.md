@@ -374,6 +374,10 @@ sources and series they own (§11, §12), so the sources stop. It records the wi
 the same undo group, so one undo opens the window again with its charts, sources and series,
 showing every bar. The pan and zoom and the window's theme layer don't come back.
 
+**On quit.** Quit in the macOS app menu ends the app with its windows open, so
+`MultiWindowApp::exiting` saves the workspace instead. It takes back the palette's preview first,
+and reports a save that fails, since nothing can keep the app open by then.
+
 ## 9. Each step
 
 Before each step the app:
