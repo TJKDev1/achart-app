@@ -22,7 +22,7 @@ use achart_host::catalog::{Entry, EntryKind};
 use achart_host::settings_schema::SettingsSchema;
 use achart_view::Chart;
 
-use crate::bundled::{CANDLES, SAMPLE_SOURCE, SAMPLE_SYMBOL};
+use crate::bundled::{CANDLES, LINE, SAMPLE_SOURCE, SAMPLE_SYMBOL};
 use crate::{preferences, workspace};
 
 /// How every chart draws its source's bars: a series of [`CANDLES`] that starts with these
@@ -70,11 +70,21 @@ pub(crate) fn sources(graph: &Graph) -> Vec<NodeId> {
         .collect()
 }
 
-/// The candles the graph's chart `chart` owns, if it has them.
+/// The series that draws the prices of the graph's chart `chart`, which owns it: its candles, or
+/// the line it shows in their place once the user picks that chart type. A line that draws an
+/// added plugin's column, such as a moving average, isn't one.
 pub(crate) fn candles_of(graph: &Graph, chart: ChartId) -> Option<(SeriesId, &Series)> {
-    graph
-        .series_in_order()
-        .find(|(_, series)| series.kind == CANDLES && series.owner == Some(Owner::Chart(chart)))
+    let reads_a_source = |series: &Series| {
+        let inputs = series
+            .inputs
+            .first()
+            .map(|output| graph.inputs(output.node));
+        inputs.flatten().is_some_and(<[_]>::is_empty)
+    };
+    graph.series_in_order().find(|(_, series)| {
+        series.owner == Some(Owner::Chart(chart))
+            && (series.kind == CANDLES || (series.kind == LINE && reads_a_source(series)))
+    })
 }
 
 /// Gives each of `charts` that has no symbol the symbol of the source its candles draw, so the

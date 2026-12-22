@@ -286,6 +286,24 @@ fn a_charts_averages_follow_its_candles_to_a_new_source() {
     assert_eq!(feeding(graph, average), Some(setup.sample), "in one step");
 }
 
+#[test]
+fn a_line_charts_averages_follow_its_line_to_a_new_source() {
+    let mut setup = setup("charts-averages-line");
+    setup.host.load_plugin(&moving_average_wasm(), &[]).unwrap();
+    setup.host.load_series_plugin(&line_wasm()).unwrap();
+    let chart = setup.chart;
+    let average = add_average(&mut setup, chart, "close");
+    assert!(setup.host.set_chart_type(chart, LINE).unwrap());
+    let picked = setup.picked(entry("SYM042"), None);
+    setup.open(&picked).unwrap();
+    let source = setup.shown();
+    assert!(source.is_some());
+    assert_eq!(setup.candles_on(), source, "the line draws the new symbol");
+    assert_eq!(feeding(setup.host.graph(), average), source);
+    let series = setup.host.graph().series_in_order().count();
+    assert_eq!(series, 2, "the line and the average, with no candles added");
+}
+
 /// How many lines of more than one point `commands`, or those they clip, hold.
 fn drawn_lines(commands: &[Command]) -> usize {
     let mut lines = 0;
