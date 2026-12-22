@@ -5,7 +5,7 @@ use achart_chart::ChartView;
 use achart_core::{Settings, Timestamp};
 use achart_desktop::{
     CommandRef, Cursor, Host, LogicalSize, MultiWindowApp, NewChart, Owner, PaletteAction,
-    PaletteEffect, PlanSources, RowId, Scope, ShellEffect, WindowKey,
+    PaletteEffect, PlanSources, RowId, Scope, ShellEffect, WORKSPACE_FILE, WindowKey,
 };
 use achart_draw::input::{
     Button, Input, Key, KeyEvent, KeyState, Modifiers, NamedKey, PointerAction, PointerEvent,
@@ -99,6 +99,16 @@ fn released(input: &Input) -> Input {
         state: KeyState::Released,
         ..key.clone()
     })
+}
+
+#[test]
+fn quitting_takes_the_preview_back_before_it_saves() {
+    let folder = empty_folder("palette-quit");
+    let (mut app, mut host, window) = app_with_add(&folder);
+    let before = previewing(&mut app, &mut host, window);
+    app.exiting(&mut host, None).unwrap();
+    taken_back(&app, &host, before);
+    assert!(folder.join(WORKSPACE_FILE).is_file(), "saved");
 }
 
 #[test]
@@ -537,7 +547,7 @@ fn a_workspace_switch_closes_the_palette_and_its_preview() {
     assert!(app.new_with_free_name(&mut host));
     assert!(!app.palette.layer.is_open());
     assert!(!app.palette.layer.is_previewing());
-    let saved = fs::read_to_string(folder.join(achart_desktop::WORKSPACE_FILE)).unwrap();
+    let saved = fs::read_to_string(folder.join(WORKSPACE_FILE)).unwrap();
     assert!(
         !saved.contains(PROVIDER_ID),
         "the workspace it left was saved without the preview"
@@ -856,7 +866,7 @@ fn an_undo_that_closes_the_palettes_window_closes_the_palette() {
 fn an_autosave_waits_for_the_preview_to_end() {
     let folder = empty_folder("palette-autosave");
     let (mut app, mut host, window) = app_with_add(&folder);
-    let file = folder.join(achart_desktop::WORKSPACE_FILE);
+    let file = folder.join(WORKSPACE_FILE);
     let _none = fs::remove_file(&file);
     app.before_step(&mut host, Timestamp(0)).unwrap();
     previewing(&mut app, &mut host, window);
