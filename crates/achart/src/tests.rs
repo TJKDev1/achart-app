@@ -16,10 +16,10 @@ use achart_host::catalog::{Entry, EntryKind};
 use achart_view::{Beside, ChartLayout, Direction, Place, Viewport};
 
 use super::{
-    Args, ICONS, Opening, Pick, add_recent, app, args, clean_up, load_plugins, new_host,
-    open_recent, open_theme, open_trust, open_windows, release_unsaved, remove_untouched,
-    saver_for, start, start_notices, stores_before_open, theme_folder, unopened_message,
-    window_icon, window_options, workspace_folder,
+    Args, ICONS, Opening, Pick, add_recent, app, args, clean_up, host_with_preferences,
+    load_plugins, new_host, open_recent, open_theme, open_trust, open_windows, release_unsaved,
+    remove_untouched, saver_for, start, start_notices, stores_before_open, theme_folder,
+    unopened_message, window_icon, window_options, workspace_folder,
 };
 use crate::app::{AChart, Saver};
 use crate::bundled::{self, CANDLES, SAMPLE_SOURCE, SAMPLE_SYMBOL, SHELL_DEFAULT};
@@ -586,8 +586,9 @@ fn each_chord_parses_and_the_workspace_commands_come_unbound() {
     );
     assert_eq!(
         commands.commands.len(),
-        17,
-        "eight without a chord: three workspace commands and five palette scopes"
+        18,
+        "nine without a chord: three workspace commands, five palette scopes and the dark mode \
+         switch"
     );
 }
 
@@ -718,7 +719,7 @@ fn notice_in(notices: &crate::notice::Notices, window: WindowKey) -> Option<Stri
     let theme = achart_draw::theme::Theme::new(achart_draw::theme::Mode::Dark);
     let size = achart_desktop::LogicalSize::new(800, 600);
     notices
-        .draw(window, &theme, size)
+        .draw(window, &theme, size, 0.0)
         .into_iter()
         .find_map(|command| {
             let achart_draw::Command::Text { content, .. } = command else {
@@ -1235,6 +1236,13 @@ fn the_apps_host_keeps_a_plugins_store_in_the_folder_it_is_given() {
         Some("2"),
         "within the quota"
     );
+}
+
+#[test]
+fn the_apps_host_starts_with_the_preferences_in_the_data_folder() {
+    let data = empty_folder("host-preferences");
+    let host = host_with_preferences(&data, &data.join("stores")).unwrap();
+    assert_eq!(preferences::of(&host).path(), data.join("preferences.toml"));
 }
 
 #[test]

@@ -29,10 +29,12 @@ pub(crate) const READOUT_WEIGHT: u16 = 300;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Wanted {
     /// Show the left drawing-tools rail when the window is wide enough: the toggle is on and a
-    /// `tool.*` plugin offers at least one command.
+    /// tool plugin is installed.
     pub(crate) rail: bool,
     /// Show the right panel dock (requires both the toggle on and at least one open panel).
     pub(crate) dock: bool,
+    /// Show the status bar at the window's foot: the window has a chart to report on.
+    pub(crate) status: bool,
 }
 
 /// Resolved theme metrics for laying out one window's chrome.
@@ -54,6 +56,16 @@ pub(crate) struct Metrics {
     pub(crate) space_lg: f32,
     /// Resolved `width.thin` in pixels (minimum 1 px).
     pub(crate) border: f32,
+    /// Resolved `width.thin` as `achart-ui` draws an upright divider in a row: at least 0.
+    pub(crate) thin: f32,
+    /// Resolved `width.focus`: how far a focus ring reaches outside a control, which
+    /// `achart-ui` keeps inside a strip's edges.
+    pub(crate) ring: f32,
+    /// A control's height as `achart-ui` draws it: `size.control`, or a line of `size.text-md`
+    /// and `space.small` above and below when that is taller. An icon button is this square.
+    pub(crate) control: f32,
+    /// The side of an icon: `size.icon`, or a line of `size.text-md` when that isn't positive.
+    pub(crate) icon: f32,
     /// Measured single-line height at `text_md`.
     pub(crate) line_md: f32,
     /// Measured single-line height at `text_sm`.
@@ -66,6 +78,9 @@ pub(crate) struct Metrics {
     pub(crate) top_bar_h: f32,
     /// Full height of the panel dock header, including its bottom divider.
     pub(crate) dock_header_h: f32,
+    /// Full height of the status bar: a line of `size.text-sm` with `space.small` above and
+    /// below, and its top divider.
+    pub(crate) status_h: f32,
     /// Full width of the left drawing-tools rail, including its right divider: its widest label
     /// plus a button's padding, or 0 with no tools.
     pub(crate) rail_w: f32,
@@ -90,14 +105,23 @@ impl Metrics {
         let space_sm = lengths.length(LengthToken::SmallSpace).max(0.0);
         let space_md = lengths.length(LengthToken::MediumSpace).max(0.0);
         let space_lg = lengths.length(LengthToken::LargeSpace).max(0.0);
-        let border = lengths.length(LengthToken::ThinLineWidth).max(1.0);
+        let thin = lengths.length(LengthToken::ThinLineWidth).max(0.0);
+        let border = thin.max(1.0);
+        let ring = lengths.length(LengthToken::FocusWidth).max(0.0);
         let line_md = line_height(text_md, Weight::Token(WeightToken::Text), measure);
         let line_sm = line_height(text_sm, Weight::Token(WeightToken::Text), measure);
         let line_lg = line_height(text_lg, Weight::Token(WeightToken::Strong), measure);
         let line_readout = line_height(readout_size, Weight::Number(READOUT_WEIGHT), measure);
-        // `achart-ui` draws a button, segmented control or menu `size.control` tall.
-        let control_h = lengths.length(LengthToken::ControlHeight).max(1.0);
-        let bar_h = control_h + 2.0 * space_md + border;
+        // `achart-ui` draws a button, segmented control or menu `size.control` tall, or a line
+        // and its padding when that is taller.
+        let control = lengths
+            .length(LengthToken::ControlHeight)
+            .max(line_md + 2.0 * space_sm)
+            .max(1.0);
+        let icon = Some(lengths.length(LengthToken::IconSize))
+            .filter(|side| side.is_finite() && *side > 0.0)
+            .unwrap_or(line_md);
+        let bar_h = control + 2.0 * space_md + border;
         let rail_w = rail_labels
             .iter()
             .map(|label| text_width(label, text_md, measure))
@@ -114,12 +138,17 @@ impl Metrics {
             space_md,
             space_lg,
             border,
+            thin,
+            ring,
+            control,
+            icon,
             line_md,
             line_sm,
             line_lg,
             line_readout,
             top_bar_h: bar_h,
-            dock_header_h: control_h + 2.0 * space_sm + border,
+            dock_header_h: control + 2.0 * space_sm + border,
+            status_h: line_sm + 2.0 * space_sm + border,
             rail_w,
             dock_w: DOCK_EM_WIDTH * text_md,
             min_chart_w: MIN_CHART_EM_WIDTH * text_md,
@@ -137,6 +166,12 @@ pub(crate) struct Strip {
 }
 
 impl Strip {
+    /// The width `achart-ui` lays widgets out in: the strip's less `ring`, a focus ring's
+    /// reach, on each side.
+    pub(crate) fn inner_width(self, ring: f32) -> f32 {
+        (self.width - 2.0 * ring).max(0.0)
+    }
+
     /// The `achart-ui` layout area for this strip's inner widget region.
     pub(crate) const fn area(self, focused: bool) -> UiArea {
         UiArea {
@@ -162,6 +197,8 @@ pub(crate) struct Geometry {
     pub(crate) top_bar: Strip,
     pub(crate) rail: Option<Strip>,
     pub(crate) dock: Option<DockGeometry>,
+    /// The status bar along the window's foot, below the rail, the charts and the dock.
+    pub(crate) status: Option<Rect>,
     pub(crate) charts: Rect,
 }
 
@@ -170,11 +207,14 @@ impl Geometry {
     /// and the remaining chart area.
     pub(crate) fn compute(content: Rect, metrics: &Metrics, wanted: Wanted) -> Self {
         let top_bar = compute_top_bar(content, metrics);
+        let below_bar = (content.height - top_bar.rect.height).max(0.0);
+        let status = compute_status(content, below_bar, metrics, wanted.status);
+        let status_used = status.map_or(0.0, |rect| rect.height);
         let body = Rect {
             x: content.x,
             y: content.y + top_bar.rect.height,
             width: content.width.max(0.0),
-            height: (content.height - top_bar.rect.height).max(0.0),
+            height: (below_bar - status_used).max(0.0),
         };
         let rail = compute_rail(body, metrics, wanted.rail);
         let rail_used = rail.map_or(0.0, |strip| strip.rect.width);
@@ -197,13 +237,29 @@ impl Geometry {
             top_bar,
             rail,
             dock,
+            status,
             charts,
         }
     }
 }
 
+/// The status bar along the foot of `content`, when wanted and there is room for it and a
+/// strip of chart above: `below_bar` is the height under the top bar.
+fn compute_status(content: Rect, below_bar: f32, metrics: &Metrics, wanted: bool) -> Option<Rect> {
+    (wanted && below_bar >= 2.0 * metrics.status_h).then(|| Rect {
+        x: content.x,
+        y: content.y + content.height - metrics.status_h,
+        width: content.width.max(0.0),
+        height: metrics.status_h,
+    })
+}
+
+/// The top bar: one control high with `space.medium` around it. Its `achart-ui` area reaches
+/// `width.focus` further on each side, since `achart-ui` lays widgets out that far inside its
+/// area, so the controls sit `space.medium` in and a focus ring around them isn't cut off.
 fn compute_top_bar(content: Rect, metrics: &Metrics) -> Strip {
     let top_h = metrics.top_bar_h.min(content.height.max(0.0));
+    let inset = (metrics.space_md - metrics.ring).max(0.0);
     Strip {
         rect: Rect {
             x: content.x,
@@ -211,9 +267,9 @@ fn compute_top_bar(content: Rect, metrics: &Metrics) -> Strip {
             width: content.width.max(0.0),
             height: top_h,
         },
-        origin: Point::new(content.x + metrics.space_md, content.y + metrics.space_md),
-        width: (content.width - 2.0 * metrics.space_md).max(0.0),
-        height: (top_h - metrics.border - 2.0 * metrics.space_md).max(0.0),
+        origin: Point::new(content.x + inset, content.y + inset),
+        width: (content.width - 2.0 * inset).max(0.0),
+        height: (top_h - metrics.border - 2.0 * inset).max(0.0),
     }
 }
 

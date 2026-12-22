@@ -4,6 +4,7 @@ use achart_sdk::core::{
     Change, Column, ColumnMeta, ColumnSpec, ColumnType, ColumnValues, Context, Dataset, Input,
     Node, NodeError, Precision, Rng, Schema, Timestamp,
 };
+use achart_sdk::host::source::{self, ConnectionState};
 
 /// How the prices move from one bar to the next.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -36,6 +37,9 @@ pub(crate) struct SampleBars {
     live: bool,
     last_close: f64,
     bars: Bars,
+    /// Whether the node told the host it is connected. Made-up bars need no network, so it
+    /// is from the first update on.
+    reported: bool,
 }
 
 impl SampleBars {
@@ -62,7 +66,18 @@ impl SampleBars {
             live,
             last_close: on_tick(walk.start, walk.tick),
             bars: Bars::default(),
+            reported: false,
         })
+    }
+
+    /// Tells the host, once, that the source is connected, so the status bar says so. It is
+    /// a host call and sends nothing over the network.
+    fn report_connected(&mut self) {
+        if !self.reported {
+            self.reported = true;
+            // Natively there's no host, and a host that refuses it changes nothing shown.
+            let _reported = source::set_connection_state(ConnectionState::Connected);
+        }
     }
 
     /// Brings the bars up to the interval open at `now`, and says which rows are new.
@@ -163,6 +178,7 @@ impl Node for SampleBars {
         context: &mut Context<'_>,
         _: &[Input<'_>],
     ) -> Result<Vec<Vec<Change>>, NodeError> {
+        self.report_connected();
         let added = self.catch_up(context.now(), context.rng())?;
         // A node starting over must begin with a reset, even with nothing new.
         let added = if context.starting_over() {
