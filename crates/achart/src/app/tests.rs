@@ -624,11 +624,16 @@ fn check_loading_clears_the_foot(app: &mut AChart, host: &mut Host, window: Wind
         app.draw(host, window, LogicalSize::new(800, 600))
             .unwrap()
             .iter()
-            .find_map(|command| match command {
-                Command::Text {
+            .find_map(|command| {
+                if let Command::Text {
                     content, origin, ..
-                } if content == "Loading" => Some(origin.y),
-                _ => None,
+                } = command
+                    && content == "Loading"
+                {
+                    Some(origin.y)
+                } else {
+                    None
+                }
             })
             .expect("the Loading label")
     };
