@@ -157,15 +157,20 @@ fn installing_shows_until_the_last_install_in_the_window_ends() {
     let window = app.windows.keys()[0];
     install(&mut app, &mut host, &folder, window, &feed_wasm());
     install(&mut app, &mut host, &folder, window, &catalog_wasm());
-    assert!(finish(&mut app, &mut host), "one ends");
+    // Both may compile by the same step, so take both results and give the app one at a time.
+    let [first, second] = <[_; 2]>::try_from(finish_loads(&mut host, 2)).unwrap();
+    assert!(app.plugin_loaded(&mut host, first).unwrap(), "one ends");
     assert!(draws_text(&mut app, &mut host, window, "Installed"));
     app.before_step(&mut host, Timestamp(0)).unwrap();
     app.before_step(&mut host, Timestamp(NOTICE_FOR)).unwrap();
     assert!(
         draws_text(&mut app, &mut host, window, "Installing"),
-        "the other still compiles"
+        "the other hasn't ended"
     );
-    assert!(finish(&mut app, &mut host), "the other ends");
+    assert!(
+        app.plugin_loaded(&mut host, second).unwrap(),
+        "the other ends"
+    );
     app.before_step(&mut host, Timestamp(NOTICE_FOR + 1))
         .unwrap();
     app.before_step(&mut host, Timestamp(2 * NOTICE_FOR + 1))
