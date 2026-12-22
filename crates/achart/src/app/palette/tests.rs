@@ -177,6 +177,43 @@ fn a_command_row_runs_the_apps_command() {
         .get(&RowId::app_command(PLUGINS))
         .unwrap();
     assert_eq!(recorded.count, 1, "the history keeps the pick for Recent");
+    press(
+        &mut app,
+        &mut host,
+        window,
+        &named_key_press(NamedKey::Escape),
+    );
+    check_concurrent_shortcut_edit(&mut app, &mut host, window);
+}
+
+/// Another instance binds Plugins while this one has its command level open.
+fn check_concurrent_shortcut_edit(app: &mut AChart, host: &mut Host, window: WindowKey) {
+    press(app, host, window, &primary_key("p", true));
+    app.text(host, window, TextEvent::Commit("Plugins".into()))
+        .unwrap();
+    press(app, host, window, &named_key_press(NamedKey::ArrowRight));
+    assert_eq!(
+        app.palette.layer.palette().selected_row().unwrap().title,
+        "Keys"
+    );
+
+    let mut other = achart_desktop::Preferences::open(host.preferences().unwrap().path()).unwrap();
+    let mut keys = other.keys().clone();
+    let plugins = CommandRef {
+        owner: Owner::App,
+        command: PLUGINS.into(),
+    };
+    keys.set(
+        achart_desktop::chord_from_text("primary+j").unwrap(),
+        Some(plugins.clone()),
+    );
+    other.set_keys(keys).unwrap();
+    let Input::Key(event) = primary_key("j", false) else {
+        panic!("expected a key event");
+    };
+    assert!(app.keymap.command_for(&event).is_none());
+    app.rebind(host, window, &achart_palette::KeyEdit::Remove);
+    assert_eq!(app.keymap.command_for(&event), Some(&plugins));
 }
 
 #[test]

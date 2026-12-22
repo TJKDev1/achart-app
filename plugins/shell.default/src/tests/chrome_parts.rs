@@ -12,7 +12,7 @@ use achart_sdk::shell::{
     ChartSource, Installed, InstalledCommand, Item, KeyboardTarget, ToolPlugin, WindowChart,
     ZoneLabel,
 };
-use achart_sdk::view::{ChangeDirection, Readout as ViewReadout, ReadoutChange};
+use achart_sdk::view::{ChangeDirection, ChangeSince, Readout as ViewReadout, ReadoutChange};
 use achart_ui::{Button, ButtonIcon, ButtonKind, Choices, Icon, Widget};
 
 use super::details::{custom_lengths, installed_command, rect};
@@ -64,6 +64,7 @@ fn buttons<'w>(widget: &'w Widget<'static, Message>) -> Vec<&'w Button<'static, 
         Widget::Button(button) => vec![button],
         Widget::Stack(stack) => stack.children.iter().flat_map(buttons).collect(),
         Widget::Text(_)
+        | Widget::KeyHint(_)
         | Widget::Icon(_)
         | Widget::Checkbox(_)
         | Widget::TextField(_)
@@ -95,6 +96,7 @@ fn has_text(widget: &Widget<'static, Message>, content: &str) -> bool {
         Widget::Text(text) => text.content == content,
         Widget::Stack(stack) => stack.children.iter().any(|child| has_text(child, content)),
         Widget::Button(_)
+        | Widget::KeyHint(_)
         | Widget::Icon(_)
         | Widget::Checkbox(_)
         | Widget::TextField(_)
@@ -119,6 +121,7 @@ fn dividers(widget: &Widget<'static, Message>) -> usize {
         Widget::Stack(stack) => stack.children.iter().map(dividers).sum(),
         Widget::Text(_)
         | Widget::Button(_)
+        | Widget::KeyHint(_)
         | Widget::Icon(_)
         | Widget::Checkbox(_)
         | Widget::TextField(_)
@@ -306,6 +309,7 @@ fn chart_type_choices<'w>(
         Widget::Segmented(choices) if choices.label == "Chart type" => Some(choices),
         Widget::Stack(stack) => stack.children.iter().find_map(chart_type_choices),
         Widget::Text(_)
+        | Widget::KeyHint(_)
         | Widget::Icon(_)
         | Widget::Button(_)
         | Widget::Checkbox(_)
@@ -564,6 +568,7 @@ fn texts(commands: &[Command]) -> Vec<(String, Point, Paint)> {
             } => vec![(content.clone(), *origin, *color)],
             Command::Clip { commands, .. } => texts(commands),
             Command::FillRects { .. }
+            | Command::Shadow { .. }
             | Command::FillTriangles { .. }
             | Command::Segments { .. }
             | Command::Polyline { .. }
@@ -586,6 +591,7 @@ fn changed(chart: &mut WindowChart, percent: Option<&str>, direction: ChangeDire
             amount: "+1.5".into(),
             percent: percent.map(Into::into),
             direction,
+            since: ChangeSince::Day,
         }),
     });
 }

@@ -158,8 +158,8 @@ impl Recorded {
                 anchored: anchor.is_some(),
             },
             ShellCall::SetChartType { chart, kind } => Self::SetChartType(chart, kind.to_owned()),
-            // Workstation never emits `OpenSettings` or `Install` yet.
-            ShellCall::OpenSettings { .. } | ShellCall::Install => {
+            // Workstation never emits these calls.
+            ShellCall::OpenSettings { .. } | ShellCall::SetActiveTool(_) | ShellCall::Install => {
                 return None;
             }
         })
@@ -332,6 +332,7 @@ fn collect_text_commands(commands: &[Command], out: &mut Vec<(String, Length, We
             } => out.push((content.clone(), *size, *weight)),
             Command::Clip { commands, .. } => collect_text_commands(commands, out),
             Command::FillRects { .. }
+            | Command::Shadow { .. }
             | Command::FillTriangles { .. }
             | Command::Segments { .. }
             | Command::Polyline { .. }
@@ -1158,6 +1159,48 @@ fn wasm_module_builds_and_handles_lifecycle() {
         .unwrap();
     let decoded = LayoutState::decode(&plugin.save().unwrap()).unwrap();
     assert!(!decoded.show_rail, "saved state preserves toggled rail");
+}
+
+#[test]
+fn the_wasm_shell_reports_toggle_tools_to_the_host_as_tools_come_and_go() {
+    use achart_host::{
+        Bus, Grants, HostServices, Limits, Logs, PluginShell, Runtime, read_commands, read_manifest,
+    };
+    use achart_host_wasmtime::{WasmtimeRuntime, build_plugin};
+
+    let wasm = build_plugin!("achart-plugin-shell-default").unwrap();
+    let manifest = read_manifest(&wasm).unwrap();
+    let commands = read_commands(&wasm).unwrap();
+    let bus = Bus::new();
+    bus.install_commands(&manifest.id, commands.clone());
+    let runtime = WasmtimeRuntime::new().unwrap();
+    let module = runtime.load(&wasm).unwrap();
+    let services = HostServices::new(Logs::new(), Grants::new(&manifest, &[]))
+        .with_commands(&manifest.id, commands)
+        .with_command_states(bus.clone());
+    let link = services.link();
+    let limits = Limits {
+        fuel: WASM_FUEL,
+        memory_bytes: WASM_MEMORY_BYTES,
+        deadline_ticks: None,
+    };
+    let instance = runtime.instantiate(&module, limits, services).unwrap();
+    let mut plugin = PluginShell::new(instance, link, WASM_FUEL);
+    let reported = || bus.command_availability(&manifest.id, "toggle-toolbar");
+
+    plugin.start(None).unwrap();
+    assert_eq!(reported(), Availability::Enabled, "nothing reported yet");
+    plugin.installed(Installed::default()).unwrap();
+    assert_eq!(reported(), Availability::Hidden, "no tools to toggle");
+    let with_tool = Installed {
+        tools: vec![ToolPlugin {
+            plugin: "tool.trend-line".into(),
+            name: "Trend line".into(),
+        }],
+        ..Installed::default()
+    };
+    plugin.installed(with_tool).unwrap();
+    assert_eq!(reported(), Availability::Enabled, "a tool brings it back");
 }
 
 mod chrome_parts;

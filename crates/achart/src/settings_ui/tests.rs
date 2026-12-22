@@ -15,11 +15,11 @@ use achart_draw::input::{
 };
 use achart_draw::theme::{ColorToken, FontToken, LengthToken, Mode, Theme, WeightToken};
 use achart_draw::{Command, Dash, Length, Paint, Point, Rect, Stroke};
-use achart_host::settings_schema::{Choice, Field, FieldKind, Importance, ToSchema};
+use achart_host::settings_schema::{Choice, Field, FieldKind, Importance, Preset, ToSchema};
 
 use super::catalog::{
     changed_entries, chart_reset_plan, chart_subjects, default_target, display_name,
-    format_setting, humanize_id, non_default_settings, scope_label, why_entries,
+    format_setting, humanize_id, non_default_settings, preset_label, scope_label, why_entries,
 };
 use super::layout::{
     Layout, MAX_FULL_WIDTH, MAX_QUICK_WIDTH, area_of, clipped_frame, contains, frame_commands,
@@ -159,6 +159,7 @@ fn drawn_text(commands: &[Command]) -> Vec<String> {
             Command::Text { content, .. } => out.push(content.clone()),
             Command::Clip { commands, .. } => out.extend(drawn_text(commands)),
             Command::FillRects { .. }
+            | Command::Shadow { .. }
             | Command::FillTriangles { .. }
             | Command::Segments { .. }
             | Command::Polyline { .. }
@@ -219,6 +220,12 @@ fn picker_pinned_and_unknown_app_keys_never_appear_in_changed_search_or_form() {
     let theme = Theme::new(Mode::Dark);
     let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
     let text = drawn_text(&ui.draw(fx.env(&theme), SIZE));
+    for heading in ["Appearance", "Overlays"] {
+        assert!(
+            text.iter().any(|line| line == heading),
+            "App form missing {heading} heading: {text:?}"
+        );
+    }
     assert!(
         text.iter()
             .all(|line| !line.contains("picker") && !line.contains("secret")),
@@ -234,6 +241,27 @@ fn display_name_humanizes_ids_and_prefers_manifest_display_name() {
     assert_eq!(humanize_id("ind.moving_avg-fast"), "Moving avg fast");
     assert_eq!(display_name(&fx.host, SAMPLE_SOURCE), "Sample");
     assert_eq!(display_name(&fx.host, "chart.candles"), "Candles");
+    let presets =
+        [("slow", "Slow feed"), ("fast", "Fast feed"), ("plain", " ")].map(|(name, label)| {
+            Preset {
+                name: name.into(),
+                label: label.into(),
+                values: achart_core::Settings::default(),
+            }
+        });
+    assert_eq!(preset_label("fast", &presets), r#"Preset "Fast feed""#);
+    assert_eq!(preset_label("plain", &presets), r#"Preset "plain""#);
+    assert_eq!(preset_label("other", &presets), r#"Preset "other""#);
+    assert_eq!(preset_label("", &[]), "Preset");
+    let target = LayerTarget {
+        plugin: SAMPLE_SOURCE.into(),
+        scope: TargetScope::Preset(
+            fx.sample,
+            Box::new(achart_desktop::PresetId::User("Night".into())),
+        ),
+        variant: Variant::All,
+    };
+    assert_eq!(scope_label(&target, false), r#"Preset "Night""#);
 }
 
 #[test]
@@ -280,7 +308,7 @@ fn scope_labels_match_settings_doc_and_avoid_engine_jargon() {
     for (scope, variant, has_chart, expected) in cases {
         let target = LayerTarget {
             plugin: SAMPLE_SOURCE.into(),
-            scope,
+            scope: scope.clone(),
             variant: variant.clone(),
         };
         let label = scope_label(&target, has_chart);
@@ -918,6 +946,8 @@ fn input_cursor_text_area_and_palette_swatches_are_consistent() {
 
 #[test]
 fn pref_undo_tracks_revision_and_removes_default_key_from_disk() {
+    use achart_desktop::{OVERLAYS_SETTING, THEME_SETTING};
+
     let mut fx = Fixture::new("settings-pref-undo");
     let mut pref_undo = PrefUndo::new(
         PrefSnapshot {
@@ -950,4 +980,26 @@ fn pref_undo_tracks_revision_and_removes_default_key_from_disk() {
         !after_reset.contains("mode ="),
         "restoring default must drop mode from preferences.toml: {after_reset}"
     );
+
+    // The first edit of a legacy theme must keep its implicit overlay while
+    // replacing its implicit light mode with the explicit System choice.
+    let schema = crate::SETTINGS.to_schema();
+    fx.preferences_mut()
+        .set_app_value(&schema, THEME_SETTING, Setting::Str("color-blind".into()))
+        .unwrap();
+    write_app_setting(
+        fx.preferences_mut(),
+        MODE_SETTING,
+        &Setting::Str("system".into()),
+    )
+    .unwrap();
+    let saved = Preferences::open(fx.preferences().path())
+        .unwrap()
+        .app(&schema);
+    assert_eq!(
+        saved.str(THEME_SETTING).unwrap(),
+        crate::bundled::DEFAULT_THEME
+    );
+    assert_eq!(saved.str(OVERLAYS_SETTING).unwrap(), "color-blind");
+    assert_eq!(saved.str(MODE_SETTING).unwrap(), "system");
 }

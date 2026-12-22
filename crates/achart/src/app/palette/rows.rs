@@ -15,12 +15,11 @@ use achart_desktop::{
     ChartWindow, Host, LayerTarget, PaletteAction, PaletteSources, Scope, SettingTarget, Subject,
     TargetScope, Variant, WindowKey,
 };
-use achart_host::settings_schema::ToSchema;
 use achart_host::{SettingsForm, View};
 use achart_palette::{CatalogEntry, Workspace, catalog_queries};
 
 use super::{AChart, Origins};
-use crate::charts::{self, source_of};
+use crate::charts::source_of;
 use crate::picker::{self, Picker};
 use crate::recent::same_folder;
 use crate::settings_ui::catalog::chart_subjects;
@@ -31,8 +30,7 @@ use crate::{in_use, preferences, report, workspaces};
 /// with its value now. A node whose form doesn't build, such as one of a newer version, adds
 /// nothing.
 pub(super) fn add_settings(sources: &mut PaletteSources, host: &Host, chart: Option<ChartId>) {
-    let schema = crate::SETTINGS.to_schema();
-    let values = preferences::of(host).app(&schema);
+    let (schema, values) = crate::settings_ui::appearance::app_fields(preferences::of(host));
     sources.add_settings(
         &SettingsForm::new(&schema, &values, None),
         &SettingTarget::App,
@@ -77,13 +75,11 @@ pub(super) fn workspace_rows<'a>(
     recent: impl IntoIterator<Item = &'a Path>,
 ) -> Vec<Workspace> {
     let row = |folder: &Path, name: String| {
-        // The palette lists only workspaces other than the open one. It counts no charts
-        // yet, so each row says "0 charts" until the palette work fills that in.
         Some(Workspace {
             folder: folder.to_str()?.to_owned(),
             name,
             current: false,
-            charts: 0,
+            charts: None,
         })
     };
     let mut rows: Vec<Workspace> = workspaces::named(named_in)
@@ -278,13 +274,10 @@ impl AChart {
                 timeframe,
             } => Some(self.open_palette_entry(host, plugin, entry_id, *timeframe)),
             PaletteAction::OpenWorkspace { folder } => {
-                Some(match self.open_folder(host, Path::new(folder)) {
-                    Ok(()) => true,
-                    Err(error) => {
-                        report(&format!("couldn't switch to {folder}: {error}"));
-                        false
-                    }
-                })
+                if let Err(error) = self.open_folder(host, Path::new(folder)) {
+                    report(&format!("couldn't switch to {folder}: {error}"));
+                }
+                Some(true)
             }
             PaletteAction::SetAppSetting { .. }
             | PaletteAction::SetNodeSetting { .. }
@@ -299,6 +292,7 @@ impl AChart {
             | PaletteAction::OpenAddForm { .. }
             | PaletteAction::SetSeriesSetting { .. }
             | PaletteAction::SetDefaultSetting { .. }
+            | PaletteAction::UseScope { .. }
             | PaletteAction::SearchAllSources
             | PaletteAction::SearchProviderOnce { .. }
             | PaletteAction::RetryProvider { .. }
@@ -351,6 +345,7 @@ impl AChart {
             | PaletteAction::OpenWorkspace { .. }
             | PaletteAction::SetSeriesSetting { .. }
             | PaletteAction::SetDefaultSetting { .. }
+            | PaletteAction::UseScope { .. }
             | PaletteAction::SearchAllSources
             | PaletteAction::SearchProviderOnce { .. }
             | PaletteAction::RetryProvider { .. }
@@ -405,13 +400,7 @@ impl AChart {
             report(&format!("{plugin} no longer lists {entry_id}"));
             return false;
         };
-        match charts::open(host, &mut self.windows, &self.bars, &picked) {
-            Ok(()) => true,
-            Err(error) => {
-                report(&format!("couldn't open {entry_id} from {plugin}: {error}"));
-                false
-            }
-        }
+        self.open_picked(host, &picked)
     }
 }
 

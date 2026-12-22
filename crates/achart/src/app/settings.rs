@@ -13,7 +13,8 @@ use achart_host::settings_schema::ToSchema;
 use super::{AChart, REDO, UNDO};
 use crate::preferences;
 use crate::report;
-use crate::settings_ui::catalog::{chart_reset_plan, plugin_schema, value_or_default};
+use crate::settings_ui::appearance;
+use crate::settings_ui::catalog::{chart_reset_plan, plugin_schema};
 use crate::settings_ui::undo::{PrefSnapshot, PrefUndo, write_app_setting};
 use crate::settings_ui::{
     Action as SettingsAction, Change, EditTarget, SettingsEnv, SettingsUi, SubjectOpen,
@@ -213,26 +214,35 @@ impl AChart {
         edit: &FieldEdit<'_>,
         toast: Option<&str>,
     ) {
-        let schema = crate::SETTINGS.to_schema();
+        let (schema, values) = appearance::app_fields(preferences::of(host));
         let Some(spec) = schema.field(edit.field) else {
             return;
         };
-        let before = value_or_default(spec, &preferences::of(host).app(&schema));
-        let after = match &edit.change {
+        let field = appearance::stored_field(edit.field);
+        let Some(before) = values.get(field).cloned() else {
+            return;
+        };
+        let value = match &edit.change {
             Change::Set(value) => value.clone(),
             Change::Reset => spec.default_value(),
         };
-        if let Err(error) = preferences::of_mut(host)
-            .and_then(|preferences| write_app_setting(preferences, edit.field, &after))
-        {
-            report(&format!("couldn't save `{}`: {error}", edit.field));
+        let Some(after) = appearance::stored_value(edit.field, value, &values) else {
+            return;
+        };
+        if before == after {
             return;
         }
-        self.refresh_after_app_edit(host, edit.field);
+        if let Err(error) = preferences::of_mut(host)
+            .and_then(|preferences| write_app_setting(preferences, field, &after))
+        {
+            report(&format!("couldn't save `{field}`: {error}"));
+            return;
+        }
+        self.refresh_after_app_edit(host, field);
         let revision = host.graph().revision();
         self.pref_undo = Some(PrefUndo::new(
             PrefSnapshot {
-                field: edit.field.to_owned(),
+                field: field.to_owned(),
                 before,
                 after,
             },

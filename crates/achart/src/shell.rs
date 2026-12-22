@@ -1,8 +1,7 @@
 //! Shell startup, host-reserved chords and the app's shell preference group (engine ADR 0064).
 
 use achart_desktop::{
-    Host, Keymap, ReservedChords, ShellChoice, ShellContext, chord_from_text,
-    default_inspect_chord, default_shell_chord, shell_field,
+    Host, Keymap, ReservedChords, ShellChoice, ShellContext, chord_from_text, shell_field,
 };
 use achart_draw::theme::Theme;
 use achart_host::settings_schema::{StaticField, StaticGroup, ToSchema};
@@ -13,7 +12,7 @@ use crate::preferences;
 use crate::{SETTINGS, report};
 
 /// The app's shell setting field, defaulting to AChart's bundled Workstation shell.
-const SHELL_FIELDS: [StaticField; 1] = [shell_field(SHELL_DEFAULT)];
+const SHELL_FIELDS: [StaticField; 1] = [shell_field(SHELL_DEFAULT).with_keywords(&["layout"])];
 
 /// The settings group for choosing the active shell plugin.
 pub(crate) const GROUP: StaticGroup = StaticGroup::inputs("Shell", &SHELL_FIELDS);
@@ -27,10 +26,7 @@ pub(crate) fn reserved_chords() -> ReservedChords {
     ReservedChords {
         save: chord_from_text("primary+s"),
         settings: chord_from_text("primary+,"),
-        // Reserved once live trading / panic cancellation exists (engine ADR 0064).
-        panic: None,
-        shells: default_shell_chord(),
-        inspect: Some(default_inspect_chord()),
+        ..ReservedChords::default()
     }
 }
 

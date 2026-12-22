@@ -493,7 +493,8 @@ pub(crate) fn natural_width(widget: &Widget<'_, Message>, fit: Fit<'_>) -> f32 {
                 .sum();
             children + gap * float(stack.children.len().saturating_sub(1))
         }
-        Widget::Icon(_)
+        Widget::KeyHint(_)
+        | Widget::Icon(_)
         | Widget::Checkbox(_)
         | Widget::TextField(_)
         | Widget::NumberField(_)

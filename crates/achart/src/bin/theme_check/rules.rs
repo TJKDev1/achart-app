@@ -9,7 +9,7 @@ use achart_desktop::{
     Appearance, BundledThemes, ModeSetting, ThemeFiles, ThemeOptions, ThemeStack,
 };
 use achart_draw::theme::{
-    ColorToken, FontToken, LengthToken, Mode, Modes, Theme, ThemeFile, Token,
+    ColorToken, DashToken, FontToken, LengthToken, Mode, Modes, Theme, ThemeFile, Token,
 };
 use achart_draw::{Color, Font, Paint};
 
@@ -293,6 +293,7 @@ pub(crate) fn check_resolved_theme(
     }
     check_neutral_accent(target, theme, violations);
     check_forbidden_hues(target, theme, violations);
+    check_series(target, theme_name, overlays, theme, violations);
 
     let has_clear_signal = overlays.contains(&CLEAR_SIGNAL);
     if has_clear_signal {
@@ -315,6 +316,67 @@ pub(crate) fn check_resolved_theme(
                 check_standard_live_hue(target, theme, violations);
             }
         }
+    }
+}
+
+/// Checks the defaults that `chart.candles` and `chart.line` draw after overlays change the roles.
+fn check_series(
+    target: &str,
+    theme_name: &str,
+    overlays: &[&str],
+    theme: &Theme,
+    violations: &mut Vec<Violation>,
+) {
+    // Print shows direction by fill alone, even under Red up.
+    let (up, down) = if theme_name == PRINT {
+        (ColorToken::Text, ColorToken::Text)
+    } else {
+        (ColorToken::Up, ColorToken::Down)
+    };
+    for (token, role) in [
+        (ColorToken::CandleUpBody, up),
+        (ColorToken::CandleUpBorder, up),
+        (ColorToken::CandleUpWick, up),
+        (ColorToken::CandleDownBody, down),
+        (ColorToken::CandleDownBorder, down),
+        (ColorToken::CandleDownWick, down),
+        (ColorToken::Line, ColorToken::Series1),
+    ] {
+        let color = theme.color(token);
+        if token == ColorToken::CandleUpBody && matches!(theme_name, STONE | PRINT) {
+            if color.a != 0 {
+                violations.push(Violation::new(
+                    target,
+                    "`color.candle-up-body` must be hollow",
+                ));
+            }
+        } else if color != theme.color(role) {
+            violations.push(Violation::new(
+                target,
+                format!("`{}` must match `{}`", token.name(), role.name()),
+            ));
+        }
+    }
+
+    let (thin, line) = if overlays.contains(&PROJECTOR) {
+        (1.5_f32, 3.0_f32)
+    } else {
+        (1.0, 2.0)
+    };
+    for (token, expected) in [
+        (LengthToken::ThinLineWidth, thin),
+        (LengthToken::LineWidth, line),
+    ] {
+        let px = theme.length(token);
+        if px.to_bits() != expected.to_bits() {
+            violations.push(Violation::new(
+                target,
+                format!("`{}` must be {expected} px (got {px})", token.name()),
+            ));
+        }
+    }
+    if !theme.dash(DashToken::Series1.into()).is_solid() {
+        violations.push(Violation::new(target, "`dash.series-1` must be solid"));
     }
 }
 
@@ -469,7 +531,8 @@ fn check_low_light_limits(target: &str, theme: &Theme, violations: &mut Vec<Viol
 
 /// Verifies Terminal uses monospace UI text and zero corner radius.
 fn check_terminal_tokens(target: &str, theme: &Theme, violations: &mut Vec<Violation>) {
-    if theme.families(Font::Token(FontToken::Ui)) != theme.families(Font::Token(FontToken::Mono)) {
+    if theme.families(&Font::Token(FontToken::Ui)) != theme.families(&Font::Token(FontToken::Mono))
+    {
         violations.push(Violation::new(
             target,
             "Terminal must set `font.ui` to `{font.mono}`",

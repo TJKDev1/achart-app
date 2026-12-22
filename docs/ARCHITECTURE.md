@@ -71,7 +71,8 @@ copy engine code or reach into its private modules.
 6. Load `trust-mark.toml` from the data folder into `Host::set_trust_mark`, or open first-start
    trust mark setup if missing or unreadable (§6).
 7. Set the host-reserved chords (`primary+s` to save, `primary+,` to open settings, the engine's
-   default Shells chord for the plain-window escape hatch, and Shift+F10 for keyboard Inspect),
+   default Shells chord for the plain-window escape hatch, Shift+F10 for keyboard Inspect, and
+   F6 and Shift+F6 to cycle focus between the chart and panels),
    build the keymap and start the shell chosen in `preferences.toml`.
 8. Hand the host and the app to `run_windows`, which steps the graph every 250 ms and draws.
    Every window has the brand mark as its icon (§13).
@@ -97,10 +98,18 @@ one (X11). Older preference values of `default`, `light`, `dark` or `color-blind
 workspace's folder hold changes on top. A theme file the app can't read is left out and reported on
 stderr.
 
-Problems the app can carry on after, such as a damaged preferences line or a module that won't
-load, are written to stderr. The status bar shows the source, its connection state and the time
-zone, and there is no log screen yet. A problem it can't carry
-on after, such as a missing required plugin, ends the app with an error.
+The app writes diagnostics to stderr. Plugin load problems, workspaces it couldn't open or
+moved aside and history lost in a repair also go to the engine's `Dialogs`. The queue belongs
+to `AChart` and shows the same messages over every window. A trust screen draws above them and
+takes input first. Otherwise, while a message is open, only the dialog gets pointer, wheel,
+touch and key events. Text input stops and the pointer becomes an arrow. Workspace and repair
+warnings come first. After 29 plugin or skipped workspace reports, the last message counts the
+rest. The log keeps the details; there is no log screen yet. The status bar shows the source, its
+connection state and the time zone.
+
+If preparation fails before `run_windows`, for example because a required plugin is missing or
+every default workspace is taken, `FailedLaunch` opens one window with an empty host. Dismissing
+the last message closes it. The process returns the original error.
 
 ## 4. The data folder
 
@@ -152,7 +161,7 @@ no more, and a module whose id isn't in the table doesn't load at all
 The app loads the modules in byte order of their file names, so the order is the same on every
 run. A module that can't be read, has no valid manifest, isn't in the table or fails to load is
 skipped and reported, and the rest still load. If a required plugin is missing afterwards, the
-app stops and says to run `scripts/build-plugins.sh`.
+app lists the missing plugins and stops. The log points to `scripts/build-plugins.sh`.
 
 | Id | Grants | Required |
 |---|---|---|
@@ -217,15 +226,31 @@ key in `preferences.toml`. Every app command's chord holds the engine's primary 
 in `preferences.toml` (engine #474): Command on macOS, as its apps' shortcuts do, and Control
 elsewhere. A `[keys]` line for `primary+o` binds or frees the same keys on every platform; one for
 `control+o` names Control on macOS too. The manager lists the bundled plugins that loaded under
-Built in (`trust::bundled_rows`), each with its version and the permissions the bundled table gives
-it, above the plugins the user installed. Built-in rows have no actions until #73 decides what the
-user may do with them. From the manager the user reviews an installed plugin's permissions in the
-prompt or removes the plugin. A review that changes what a running plugin may do applies at once:
+Built in (`trust::bundled_rows`), above the plugins the user installed. Click a name to see the
+permissions the bundled table grants. Built-in rows say Read-only. The engine still draws Remove
+and Restore, so those requests close the manager and explain that nothing changed (#74).
+Install closes the manager and shows how to run `achart --install plugin.wasm`. The engine's
+native dialogs only pick workspace folders and share files.
+From the manager the user reviews an installed plugin's permissions in the prompt or
+removes the plugin. A review that changes what a running plugin may do applies at once:
 `Host::set_approval` restarts the plugin's nodes in one undo step and its open catalog
 (engine #364). If it had nodes, the window shows the Undo toast "<plugin> restarted" for that
 step, and the notice "<plugin> removed from chart" if some didn't start with the new grants and
-went (`AChart::restarted`). The host can't unload a plugin, so a removal or an upgrade of a running
-plugin takes effect at the next start, and the app says so.
+went (`AChart::restarted`). An upgrade of a running plugin takes effect at the next start.
+
+If an update bundled the same id, deleting the skipped install leaves the bundled plugin alone.
+Otherwise, after deleting an install, the manager calls `Host::unload_plugin`. The host cancels
+a pending load or stops the plugin and removes its nodes and series in one undo step. The app
+drops its pin, closes the picker and rebuilds the keymap. If anything left the chart, the
+manager closes to show the notice and Undo toast. Undo restores chart entries without
+reinstalling the plugin. The host keeps the restored nodes and wires in the workspace as on
+open (§7) until the plugin is installed again.
+
+If another loaded plugin needs a service only this plugin provides, the manager names the
+dependents and asks before deleting the install. Even after confirmation the host refuses to
+unload the provider. The manager closes and a notice says why it runs until quit. If the
+running shell or an open repair blocks removal, the notice says the plugin stays active until
+quit and the log gives the reason.
 
 **The trust mark (#31).** On first start, before any plugin install prompt or normal window
 interaction, the app shows a host-drawn trust mark setup screen (`trust_mark/setup.rs`) built on
@@ -243,11 +268,13 @@ missing or unreadable on startup, setup opens again, replacing the file when con
 `workspace::open` decides what the app runs:
 
 - **A saved workspace.** If `workspace.json` exists and opens, the graph is the saved one. A node
-  whose plugin isn't loaded is left out and reported. Every saved window opens again with its key,
-  its size and place on the screen (engine #334; one on a monitor that's gone moves to the primary
-  one), and its charts, each with the range the user panned and zoomed to, its panes, link group
-  and symbol (engine ADR 0066). A chart that showed every bar still does, as new bars arrive. A
-  chart saved without series, as every chart was before the app drew them, gets the candles of
+  whose plugin isn't loaded is left out and reported. The engine upgrades node and series settings
+  on open. If it creates layers for older nodes, migrates layers or rewrites cached settings,
+  the app marks the workspace unsaved so the next save keeps those changes. Every saved window
+  opens again with its key, its size and place on the screen (engine #334; one on a monitor
+  that's gone moves to the primary one), and its charts, each with the range the user panned and
+  zoomed to, its panes, link group and symbol (engine ADR 0066). A chart that showed every bar
+  still does as new bars arrive. Charts saved without series get the candles of
   §11, and a chart saved without a symbol gets its source's (`charts::name_charts`): `SAMPLE` for
   the sample source, or the symbol of a chart drawing the same source. Naming it there drops the
   saved undo steps that touched that chart. Each of the graph's charts no window shows, which an
@@ -262,12 +289,12 @@ missing or unreadable on startup, setup opens again, replacing the file when con
   - A named workspace, in the data folder's `workspaces`, holds nothing else, so its whole folder
     is renamed to `<name>.damaged`, such as `default.damaged`, or `.damaged.1`, `.damaged.2` and
     so on, never over an older one. Renaming it back restores the old workspace whole. Then the
-    app starts a new workspace there, reports where the old one went, and shows a passing
-    notice. If the rename fails, the app stops rather than overwrite a file it couldn't read.
+    app starts a new workspace there and shows the old one's new path in a dialog. If the rename
+    fails, the app leaves the file alone and either tries another folder or stops (§15).
   - Outside the data folder the app never moves or deletes anything; a `workspace.json` it can't
     open there is refused. The folder may be the user's own, and its `workspace.json` another
-    program's file. The refusal is said in the terminal, for now (#77), and the folder stays as
-    it was, whatever the reason the file didn't open: damaged, newer or another program's.
+    program's file. A dialog reports the refusal. The folder stays as it was, whatever the
+    reason the file didn't open: damaged, newer or another program's.
 - **A workspace the app leaves alone.** A file of a format version newer than this engine reads may
   come from a newer app, and saving over it would lose what the newer app keeps. The app leaves
   the folder as it is, starts a new workspace that it never saves, and shows a notice in every
@@ -313,11 +340,11 @@ as the add of a chart that now has candles. The layouts are the app's, so `works
 also drops each step with a layout app edit (`achart-desktop.layouts.1`, engine ADR 0066) that
 names a window which adopted a chart: undoing or redoing it would lay that window out without
 the chart. A dropped step takes every step beyond it, so the repair is the floor of the history.
-The app reports how many steps it dropped. `workspace::lays_out` reads the windows each app edit
-names with the engine's `layout_edit_windows` (engine #473), which gives none for a later tag
-that `Windows::walked` skips too, so such an edit never counts. A kept step of such a tag,
-such as `achart-desktop.layouts.2` from a later version, is harmless: `walked` skips it, so it
-can't lay a window out at all, and the windows only follow the graph.
+A dialog reports how many steps the repair dropped. `workspace::lays_out` reads the windows each
+app edit names with the engine's `layout_edit_windows` (engine #473), which gives none for a
+later tag that `Windows::walked` skips too, so such an edit never counts. A kept step of such a
+tag, such as `achart-desktop.layouts.2` from a later version, is harmless: `walked` skips it, so
+it can't lay a window out at all, and the windows only follow the graph.
 
 If the graph was edited before the open, it refuses the repair. The app reports that and starts
 anyway, with the fixes as ordinary steps an undo can take back.
@@ -419,7 +446,8 @@ window's layout. A chart draws the series the graph places on it (engine ADR 006
 Every chart gets one series of `chart.candles`, owned by the chart and placed on the first axis
 of its first pane, which reads the bars of the source the chart owns, or of the sample source
 if it owns none: the source's first output with a time key and `f64` columns `open`, `high`,
-`low` and `close`, or its first output if none has them. It starts with the plugin's defaults under its section of `preferences.toml`.
+`low` and `close`, or its first output if none has them. It starts with the plugin's defaults under
+its section of `preferences.toml` and records the schema version with those settings.
 `charts::open_window` opens a window of such a chart as one undo step; opening an entry points
 the candles at the entry's source in the entry's undo step (§12). `chart.line` is bundled for
 the series that draw one value, such as another symbol compared on a chart, and nothing places
@@ -589,15 +617,35 @@ picker. A click on an entry opens it, a click on a tab moves to it, a secondary 
 it, the wheel moves the highlight and a click outside closes the picker. Only the picker's window
 sends it input; the other windows work as before.
 
-**Opening an entry.** `charts::open` makes one undo step of three edits. `Host::open_entry`
-loads the entry in the chart's source, or adds a new source the chart owns if it has none, so the
-sample source stays for the other charts, and sets a symbol entry's symbol and timeframe on the
-chart. The chart's candles then read the new source's bars (§11); a source of another plugin
-in the chart's place takes them over by itself. An entry that names no symbol leaves the chart's,
-or gives a chart with none its source's (`charts::name_charts`), as a new or split chart gets. Last, `Windows::set_symbol` sets the symbol on
-the charts linked to the chart and publishes it on `symbol.1`. One undo takes all three back.
-Loading the symbol in linked charts' own sources is #27. If the entry doesn't open, the picker
-stays open and shows why in a few words for 5 seconds, and the whole error goes to stderr.
+**Opening an entry.** The picker and the palette send the picked entry to
+`AChart::open_picked`. For a symbol, `charts::followers` finds the other charts of its link
+group in every window. A chart follows with the source it owns, or the one its candles draw
+if it borrows a source after a split. A chart with no source or with only the shared sample
+takes the picked entry, as does a chart using the picked plugin.
+
+Before any edit, `picker::linked::Lookup` asks each other plugin once for the symbol, paging
+until it finds the first valid entry whose `EntryKind::Symbol` equals the whole symbol, case
+included. A title, id or partial match doesn't count. It uses the picker's requests and checks
+and keeps only one page per source. The picker pauses its requests while these run. A pick from
+the palette starts the search after the palette closes its catalogs. Browsing again, opening
+another picker or palette, or leaving the workspace cancels the search. An edit, undo or redo
+changes the graph's revision and invalidates the answers. Bars can keep arriving.
+
+The picker shows "Loading" during the search, or the chart does if the pick came from the
+palette. A missing catalog, failed search or missing match shows "Symbol unavailable". After
+ten seconds the search times out. A change to the workspace cancels the selection. In each
+case the lookup leaves the charts and history untouched.
+
+`charts::open` opens all the entries in one undo group. `Host::open_entry` loads each in the
+chart's source or adds a source the chart owns, and `show_bars` points its candles at that
+source (§11). Each follower keeps its timeframe if the entry lists it, otherwise the host
+uses the entry's default. Only after every chart loads does `Windows::set_symbol` publish the
+symbol once on `symbol.1`. The Undo toast names the step. A refused edit abandons the group.
+The picker stays open on failure and shows the reason for 5 seconds. Files and metrics open on
+the picked chart alone. An entry without a symbol keeps the chart's current symbol. If the
+chart has none, `charts::name_charts` uses `SAMPLE` for the sample source or copies the symbol
+from another chart drawing the same source, if available. Symbols published by plugins on
+the bus still go through `Windows::receive` (§17).
 
 **Drawing.** The picker is drawn as a popover over the chart: a tab for each source on a track, the
 search field with the 2 px focus ring, up to 12 entries with `color.list-rule` between them and a
@@ -638,15 +686,16 @@ Run the script again after the mark changes, and commit the new files.
 
 The `undo` command, bound to Ctrl+Z (⌘Z on macOS), takes back the workspace's last step, and
 `redo`, bound to Ctrl+Shift+Z (⇧⌘Z), makes the last step taken back again (SETTINGS.md §6). Both
-chords are `primary+z` and `primary+shift+z`, and the user can rebind them as any command. There is one history per workspace, the
-graph's (engine ADR 0045), and it is saved with the workspace, so an undo after a restart takes
-back the last step before it.
+chords are `primary+z` and `primary+shift+z`, and the user can rebind them as any command. There
+is one history per workspace, the graph's (engine ADR 0045), and it is saved with the workspace,
+so an undo after a restart takes back the last step before it.
 
 Each walk goes through `Host::undo_with_preferences` or `Host::redo_with_preferences`, which
 also walk the changes a step made to your defaults (engine #615, #661), then hand the step's app
-edits to `Windows::walked`, which lays the windows out again, before the app would apply its own. The app records no app edits of its own yet, so any `walked` hands back come from a
-later version and are skipped. A window the walk closed takes its notice and its toast with it,
-and the picker closes if its window or its chart went. With nothing to walk, nothing happens.
+edits to `Windows::walked`, which lays the windows out again, before the app would apply its
+own. The app records no app edits of its own yet, so any `walked` hands back come from a later
+version and are skipped. A window the walk closed takes its notice and its toast with it, and
+the picker closes if its window or its chart went. With nothing to walk, nothing happens.
 
 A step that would close the last window, which only a workspace saved before the start's repair
 can hold, is walked back at once, so an undo never leaves the app without a window. The app
@@ -805,10 +854,9 @@ holds none. A path to something that isn't a folder is refused, and so is a fold
 other files but no `workspace.json`, so a new workspace never mixes with the user's files; a
 workspace's `theme.toml`, unfinished `*.partial` writes and the files systems leave in any folder,
 such as `.DS_Store`, don't count. Nor does `plugins`, but only when it holds nothing but folders
-named by plugin ids, each with only a `store` or `store.partial` in it. For now the refusal is
-said in the terminal; the app's dialogs are #77. A missing folder whose parent is there becomes a
-new workspace; if the parent is missing too, the path is more likely a typo, and the app stops
-with an error.
+named by plugin ids, each with only a `store` or `store.partial` in it. A dialog reports the
+refusal. A missing folder whose parent is there becomes a new workspace; if the parent is missing
+too, the path is more likely a typo, and the app stops with an error.
 
 **The recent list.** `recent::Recent` keeps up to 10 folders, newest first, each once: two paths
 count as one folder if their components match or, where both exist, they resolve to the same one.
@@ -835,10 +883,29 @@ by the focused chart plus every node owned by it or feeding its series) and All 
 loaded plugin with a settings schema). `ShellEffect::OpenSettings` opens Quick mode for one object
 at `View::Primary` with an "All settings" switch to Full mode.
 
-Every page shows human-readable plugin names and jargon-free scope labels. App settings read only
-`SETTINGS`, so internal `[app]` keys in `preferences.toml` such as `picker.pinned` never appear in
-Settings, Search or Changed. Changed enumerates every set layer across a chart's stack, including
+Every page shows human-readable plugin names and scope labels. A preset scope shows the built-in
+preset's label or the user file's name without its extension. App settings read only `SETTINGS`,
+so internal `[app]` keys in `preferences.toml` such as `picker.pinned` never appear in Settings,
+Search or Changed. Changed enumerates every set layer across a chart's stack, including
 overridden values, so no non-default setting is hidden.
+
+The App page and Search share controls. `settings_ui::appearance` turns the engine's text
+preferences into a dropdown for the seven bundled themes and switches for Clear signal, Red up
+and Projector. Mode offers System, Light and Dark. The command palette uses the same fields.
+Changed lists each stored preference once. A saved theme outside the bundle shows as Custom.
+Custom theme accepts a file name. Clearing a custom name restores AChart. Overlay order lists
+all names, including custom files and the legacy `color-blind` overlay, lowest first.
+Enter or Done commits a changed field as one edit. Another settings action discards the draft,
+so a partial name never changes the chart. Switching an overlay on appends it to
+the stack, and switching it off or resetting it removes just that name. Undo restores the whole
+list in order, including user overlays. The first appearance edit splits a legacy theme name
+into its theme, mode and overlays in one write.
+
+Search ranks fields across pages with the palette's `match_candidate` (engine ADR 0077). It passes
+the label, aliases and keywords, leaving the field's storage key out. An alias that matches
+another field's label ranks as a keyword, below even a fuzzy label or alias match. Page, group
+and help text matches come last. Ties keep page and field order. With no hits, Search suggests
+the nearest field or group label.
 
 Each edit applies live without an Apply button: theme, overlay and mode edits rebuild the theme
 stack immediately, shell edits swap the active shell, plugin defaults go through
@@ -865,25 +932,32 @@ The command palette is the engine's (engine ADR 0075): `achart-desktop`'s `Palet
 it with `achart-palette` on the host's layer of one window. The app holds the layer as it holds
 the trust screens (`app/palette.rs`) and wires it in.
 
-**Opening.** The app's commands `palette`, bound to Ctrl+K (⌘K on macOS), and `palette.commands`,
-bound to Ctrl+Shift+P (⇧⌘P), open it on all scopes and on the commands; `palette.add` and
-`palette.ask`, `palette.symbols`, `palette.settings` and `palette.workspaces`, unbound, open it
-on Add, Ask, the symbols, the settings and the workspaces. Ctrl+O stays the source picker's
-(§12), which steps an entry's timeframes and reviews a source's grants, and Ctrl+, the settings
-screen's. The palette's mock binds the workspaces to Ctrl+Alt+O, but no app chord holds Alt,
-which is AltGr on many keyboards.
-The user can rebind each. Inside the box, the chord of the scope it shows closes it, and another
-scope's chord switches to that scope. A shell's `OpenPalette` opens it too, below the shell's
-anchor, on the scope it names.
+**Opening.** The app's commands `palette`, bound to Ctrl+K (⌘K on macOS), and
+`palette.commands`, bound to Ctrl+Shift+P (⇧⌘P), open it on all scopes and on the commands;
+`palette.add` and `palette.ask`, `palette.symbols`, `palette.settings` and `palette.workspaces`,
+unbound, open it on Add, Ask, the symbols, the settings and the workspaces. Ctrl+O stays the
+source picker's (§12), which steps an entry's timeframes and reviews a source's grants, and
+Ctrl+, the settings screen's. The palette's mock binds the workspaces to Ctrl+Alt+O, but no app
+chord holds Alt, which is AltGr on many keyboards. The user can rebind the palette commands.
+Inside the box, the chord of the scope it shows closes it, and another scope's chord switches to
+that scope. A shell's `OpenPalette` opens it too, below the shell's anchor, on the scope it
+names.
 
-**Input and drawing.** Each window event goes to the layer before anything but a trust screen. It
-takes every event in the box's window, and a press in another window closes the box and reaches
+**Keys.** The palette locks Settings because the window takes its shortcut before dispatch.
+`PaletteLayer::apply_rebind` checks edits against the window's reserved chords and the app and
+plugin commands. Keys shows conflicts, save errors and Undo. A save updates the host's
+`preferences.toml`, the dispatch keymap, the shell's Installed snapshot and the palette rows.
+If another writer changed the bindings first, the app uses those bindings and Keys asks the
+user to try again.
+
+**Input and drawing.** Trust screens and message dialogs take input before the palette. It takes
+every event in the box's window, and a press in another window closes the box and reaches
 nothing else. The box draws over the shell, the panels, the picker, Settings and the toasts, and
-under the trust screens. A trust screen closes the box when it opens, whether the plugin manager
-or the picker's Review opens it. The box closes when its window does, by a close or an undo. The query field gets the
-window's input method and the pointer shape over the box. The box's look is the engine's: a
-search head, rows of icon, title, end and chevron under "Best match" and the kind groups, and a
-footer naming what Enter does, fitted to its rows.
+under messages and trust screens. A trust screen closes the box when it opens, whether the
+plugin manager or the picker's Review opens it. The box closes when its window does, by a close
+or an undo. The query field gets the window's input method and the pointer shape over the box.
+The box's look is the engine's: a search head, rows of icon, title, end and chevron under "Best
+match" and the kind groups, and a footer naming what Enter does, fitted to its rows.
 
 **Rows.** `PaletteSources::commands` builds the rows from the app's commands and the loaded
 plugins', with their chords, and the loaded compute plugins as Add rows. The host doesn't know
@@ -916,8 +990,7 @@ opens, with the ones `app/palette/rows.rs` adds:
 - **Workspaces** are the named ones (§15), then each recent folder that is there and isn't one
   of them, named by its folder, leaving out the one open now and any another run has open, as
   `previous-workspace` does. Picking one switches to it (`AChart::open_folder`). The app
-  doesn't count a workspace's charts yet, so each row ends in "0 charts"; the engine shows the
-  folder only when two workspaces share a name.
+  leaves the chart count blank. The engine shows the folder only when two workspaces share a name.
 
 **Running a row.** A command row runs through `run_palette_command`: the app's own commands as a
 key would run them, a plugin's on the bus and the shell's in the shell. An Add row goes through

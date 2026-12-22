@@ -16,10 +16,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use achart_core::{ChartId, Settings, Timestamp};
 use achart_desktop::{
     ChartWindow, CommandRun, History, Host, Keymap, LogicalSize, NoIntents, PaletteAction,
-    PaletteAdd, PaletteAdded, PaletteContext, PaletteEffect, PaletteLayer, PaletteLayerResponse,
-    PalettePlan, PaletteProviders, PaletteRow, PaletteSources, PlanSources, Platform,
-    PrimaryModifier, ProvidersContext, ProvidersTick, QueryContext, ReservedAction, Scope,
-    Sensitivity, Sources, WindowKey, Windows, run_palette_command,
+    PaletteAdd, PaletteAdded, PaletteContext, PaletteEffect, PaletteKeys, PaletteLayer,
+    PaletteLayerResponse, PalettePlan, PaletteProviders, PaletteRow, PaletteSources, PlanSources,
+    Platform, PrimaryModifier, ProvidersContext, ProvidersTick, QueryContext, ReservedAction,
+    Scope, Sensitivity, Sources, WindowKey, Windows, run_palette_command,
 };
 use achart_draw::input::{
     Input, KeyEvent, KeyState, PointerAction, PointerEvent, TextEvent, TouchEvent, TouchPhase,
@@ -27,13 +27,15 @@ use achart_draw::input::{
 use achart_draw::text::Measure;
 use achart_draw::theme::Theme;
 use achart_draw::{Command, Rect};
-use achart_palette::{CatalogEntry, ChartNodeSnapshot, ChartSnapshot, Workspace};
+use achart_palette::{
+    CatalogEntry, ChartNodeSnapshot, ChartSnapshot, KeyEdit, KeyFeedback, Workspace,
+};
 
 use super::{AChart, commands};
 use crate::bundled::{self, Bundled, LINE};
 use crate::installed;
 use crate::picker::Picker;
-use crate::{report, shell};
+use crate::{preferences, report, shell};
 
 /// The file of an installed plugin's module in its folder, as `docs/ARCHITECTURE.md` §4 lays the
 /// data folder out.
@@ -215,6 +217,9 @@ fn palette_sources(host: &Host, keymap: &Keymap, origins: &Origins) -> PaletteSo
     for command in &mut sources.plugin_commands {
         (command.bundled, command.installed_at) = origins.of(&command.plugin_id);
     }
+    for plugin in &mut sources.series_plugins {
+        (plugin.bundled, plugin.installed_at) = origins.of(&plugin.plugin_id);
+    }
     for plugin in &mut sources.add_plugins {
         (plugin.bundled, plugin.installed_at) = origins.of(&plugin.plugin_id);
     }
@@ -333,10 +338,12 @@ impl AChart {
         self.close_picker(host);
         self.follow_catalogs(host, window);
         let origins = self.origins();
-        let chart = self.windows.window(window).and_then(ChartWindow::focus);
-        let mut sources = palette_sources(host, &self.keymap, &origins);
-        rows::add_settings(&mut sources, host, chart);
-        self.palette.inputs.commands = sources;
+        self.refresh_palette_sources(host, window, &origins);
+        // Settings is also a window reservation, so removing its binding would have no effect.
+        self.palette
+            .layer
+            .palette_mut()
+            .set_locked_commands(vec![super::SETTINGS_CMD.into()]);
         self.palette.inputs.workspaces = self.palette_workspaces();
         for (plugin, error) in self.palette.inputs.providers.open(host) {
             report(&format!("{plugin} didn't start for the palette: {error}"));
@@ -353,6 +360,47 @@ impl AChart {
             self.ask_catalogs(host, window, scope, "");
         }
         true
+    }
+
+    fn refresh_palette_sources(&mut self, host: &Host, window: WindowKey, origins: &Origins) {
+        let chart = self.windows.window(window).and_then(ChartWindow::focus);
+        let mut sources = palette_sources(host, &self.keymap, origins);
+        rows::add_settings(&mut sources, host, chart);
+        self.palette.inputs.commands = sources;
+    }
+
+    /// Keys owns conflict, save and Undo feedback. Publish the new bindings before the next key.
+    fn rebind(&mut self, host: &mut Host, window: WindowKey, edit: &KeyEdit) {
+        let app = commands();
+        let keys = PaletteKeys {
+            app: &app,
+            plugins: &host.bus().commands(),
+            reserved: &shell::reserved_chords(),
+            platform: Platform::current(),
+        };
+        let layer = &mut self.palette.layer;
+        let result = preferences::of_mut(host).and_then(|prefs| {
+            let before = prefs.keys().clone();
+            let map = layer.apply_rebind(edit, &keys, prefs)?;
+            // A concurrent edit can reload preferences without saving our change.
+            Ok(map.or_else(|| {
+                (prefs.keys() != &before).then(|| Keymap::new(&app, keys.plugins, prefs.keys()))
+            }))
+        });
+        match result {
+            Ok(Some(map)) => {
+                self.keymap = map;
+                host.shell_installed(&app, &self.keymap, shell::RESERVED_COMMANDS);
+                self.refresh_palette_sources(host, window, &self.origins());
+            }
+            Ok(None) => {}
+            Err(error) => {
+                layer
+                    .palette_mut()
+                    .key_feedback(KeyFeedback::Refused("Could not save keys".into()));
+                report(&format!("couldn't save keys: {error}"));
+            }
+        }
     }
 
     /// Takes the chart `window` focuses as the one the palette is over, for Ask and plans, if
@@ -559,6 +607,10 @@ impl AChart {
         window: WindowKey,
         effect: &PaletteEffect,
     ) -> bool {
+        if let PaletteEffect::Rebind(edit) = effect {
+            self.rebind(host, window, edit);
+            return true;
+        }
         self.catalog_effect(host, window, effect);
         if let Some(redraw) = self.provider_effect(host, effect) {
             return redraw;
@@ -586,6 +638,7 @@ impl AChart {
             }
             PaletteEffect::Close => self.close_catalogs(host),
             PaletteEffect::Activate(_)
+            | PaletteEffect::Rebind(_)
             | PaletteEffect::DisableSearchAsYouType { .. }
             | PaletteEffect::UpdatePreview { .. }
             | PaletteEffect::AbandonPreview
@@ -695,7 +748,7 @@ impl AChart {
 
     /// Shows in `window` the Undo toast for the step the palette just made, named as the
     /// history names it.
-    fn show_undo_toast(&mut self, host: &Host, window: WindowKey) -> bool {
+    pub(super) fn show_undo_toast(&mut self, host: &Host, window: WindowKey) -> bool {
         let graph = host.graph();
         if let Some(label) = graph.undo_label() {
             self.toasts.edited(window, label, graph.revision());

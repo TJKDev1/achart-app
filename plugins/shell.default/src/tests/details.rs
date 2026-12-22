@@ -84,6 +84,7 @@ fn text_origins(commands: &[Command]) -> Vec<(&str, Point)> {
                 content, origin, ..
             } => Some((content.as_str(), *origin)),
             Command::FillRects { .. }
+            | Command::Shadow { .. }
             | Command::FillTriangles { .. }
             | Command::Segments { .. }
             | Command::Polyline { .. }
@@ -99,6 +100,7 @@ fn first_segments(commands: &[Command]) -> Vec<[Point; 2]> {
         .filter_map(|cmd| match cmd {
             Command::Segments { segments, .. } => segments.first().copied(),
             Command::FillRects { .. }
+            | Command::Shadow { .. }
             | Command::FillTriangles { .. }
             | Command::Polyline { .. }
             | Command::StrokeRects { .. }

@@ -13,7 +13,7 @@ use achart_draw::Command;
 use achart_draw::Point;
 use achart_draw::input::{
     Button, Input, Key, KeyEvent, KeyState, Modifiers, NamedKey, PointerAction, PointerEvent,
-    TextEvent,
+    TextEvent, TouchEvent, TouchPhase,
 };
 use achart_draw::theme::{LengthToken, Mode, Theme};
 
@@ -23,8 +23,7 @@ use super::{
 };
 use crate::picker::{PICKER_STATE, PINNED};
 use crate::test_support::{
-    CATALOG_ID, FEED_ID, NET_CATALOG_ID, bars, catalog_wasm, feed_wasm, hand_empty_preferences,
-    net_catalog_wasm,
+    CATALOG_ID, FEED_ID, bars, catalog_wasm, feed_wasm, hand_empty_preferences,
 };
 use crate::test_support::{empty_folder, finish_loads, host_with_sample, line_wasm};
 use crate::toast::{Walk, toast_height};
@@ -582,6 +581,7 @@ fn the_picker_opens_an_entry_on_the_chart_and_closes() {
     assert!(app.input(&mut host, window, &enter, size).unwrap());
     assert!(app.picker.is_none(), "it closes");
     assert_eq!(host.open_catalogs().count(), 0, "with its catalogs");
+    assert!(draws_text(&mut app, &mut host, window, "Symbol changed"));
     assert!(!draws_text(&mut app, &mut host, window, "SYM000/USD"));
     let layout = app.windows.window(window).unwrap().layout().unwrap();
     let (chart, _) = layout.charts()[0];
@@ -598,10 +598,157 @@ fn the_picker_opens_an_entry_on_the_chart_and_closes() {
     // The picker opens again at the source the chart shows.
     app.input(&mut host, window, &Input::Key(primary_o()), size)
         .unwrap();
+    app.before_step(&mut host, minutes(2)).unwrap();
+    let (first, other) = check_linked_picker(&mut app, &mut host, window);
+
+    app.input(&mut host, window, &Input::Key(primary_o()), size)
+        .unwrap();
     let escape = key(Key::Named(NamedKey::Escape));
     assert!(app.input(&mut host, window, &escape, size).unwrap());
     assert!(app.picker.is_none());
     assert_eq!(host.open_catalogs().count(), 0);
+
+    // The palette submits the same selection without a picker to show progress.
+    assert!(app.open_picked(&mut host, &first));
+    assert!(app.loading_in(window));
+    check_loading_clears_the_foot(&mut app, &mut host, window);
+    app.before_step(&mut host, minutes(4)).unwrap();
+    assert!(!app.loading_in(window));
+    assert_eq!(host.graph().chart(other).unwrap().symbol, "SYM000");
+}
+
+/// A toast goes above the Loading label, and both rise by the status bar once the shell
+/// draws one.
+fn check_loading_clears_the_foot(app: &mut AChart, host: &mut Host, window: WindowKey) {
+    let label_y = |app: &mut AChart, host: &mut Host| {
+        app.draw(host, window, LogicalSize::new(800, 600))
+            .unwrap()
+            .iter()
+            .find_map(|command| match command {
+                Command::Text {
+                    content, origin, ..
+                } if content == "Loading" => Some(origin.y),
+                _ => None,
+            })
+            .expect("the Loading label")
+    };
+    let notice = toast_height(&app.theme) + app.theme.length(LengthToken::SmallSpace);
+    assert!(
+        (app.toast_above(host, window) - notice).abs() < 0.001,
+        "above the label"
+    );
+    let plain = label_y(app, host);
+
+    host.load_plugin(&crate::test_support::shell_wasm(), &[])
+        .unwrap();
+    app.rebuild_keymap(host);
+    crate::shell::start(host, &app.theme, &app.keymap);
+    let status = app.status_bar_height(host, window);
+    assert!(status > 0.0);
+    assert!(
+        (app.toast_above(host, window) - (status + notice)).abs() < 0.001,
+        "above the label and the status bar"
+    );
+    let raised = label_y(app, host);
+    assert!(
+        (plain - raised - status).abs() < 0.001,
+        "the label clears the status bar"
+    );
+}
+
+/// A release leaves the lookup running. Browsing cancels it, then the next pick
+/// updates both charts while keeping the follower's five-minute interval.
+fn check_linked_picker(
+    app: &mut AChart,
+    host: &mut Host,
+    window: WindowKey,
+) -> (charts::Picked, achart_core::ChartId) {
+    let size = LogicalSize::new(800, 600);
+    let enter = key(Key::Named(NamedKey::Enter));
+    let down = key(Key::Named(NamedKey::ArrowDown));
+    let chart = app.picker.as_ref().unwrap().chart;
+    let other = link_five_minute_chart(app, host, window);
+    assert!(app.picker_input(host, &enter, size));
+    let first = app.linked.as_ref().unwrap().picked.clone();
+    assert!(!app.loading_in(window), "the picker has its own status");
+    let status = app.picker.as_ref().unwrap().view().status.unwrap();
+    assert_eq!(status.label, "Loading");
+    let mut release = primary_o();
+    release.state = KeyState::Released;
+    app.picker_input(host, &Input::Key(release), size);
+    assert!(app.linked.is_some(), "a key release keeps the lookup");
+    let touch = |phase| {
+        Input::Touch(TouchEvent {
+            finger: 1,
+            phase,
+            point: Point::new(100.0, 100.0),
+        })
+    };
+    app.picker_input(host, &touch(TouchPhase::Ended), size);
+    assert!(app.linked.is_some(), "lifting a finger keeps the lookup");
+    assert!(app.picker_input(host, &touch(TouchPhase::Started), size));
+    assert!(app.linked.is_none(), "a new touch cancels the lookup");
+    assert!(app.picker_input(host, &enter, size));
+    assert!(app.linked.is_some());
+    assert!(app.picker_input(host, &down, size));
+    assert!(app.linked.is_none(), "browsing cancels the lookup");
+    assert!(app.picker.as_ref().unwrap().view().status.is_none());
+    assert_eq!(host.graph().chart(chart).unwrap().symbol, "SYM001");
+
+    assert!(app.picker_input(host, &down, size));
+    assert!(app.picker_input(host, &enter, size));
+    app.before_step(host, minutes(3)).unwrap();
+    assert!(app.picker.is_none());
+    assert_eq!(host.graph().chart(chart).unwrap().symbol, "SYM002");
+    let state = host.graph().chart(other).unwrap();
+    assert_eq!(
+        (state.symbol.as_str(), state.timeframe.as_str()),
+        ("SYM002", "5m")
+    );
+    let source = charts::source_of(host.graph(), other).unwrap();
+    assert_eq!(
+        host.graph().description(source).unwrap().kind,
+        crate::test_support::SECOND_CATALOG_ID
+    );
+    (first, other)
+}
+
+/// Give the follower its own catalog and a different timeframe before linking it.
+fn link_five_minute_chart(
+    app: &mut AChart,
+    host: &mut Host,
+    window: WindowKey,
+) -> achart_core::ChartId {
+    use crate::test_support::{SECOND_CATALOG_ID, second_catalog_wasm};
+
+    // The second catalog lists the same entries under a different plugin id.
+    host.load_plugin(&second_catalog_wasm(), &[]).unwrap();
+    let other = open_other(app, host);
+    let view = app.picker.as_ref().unwrap().view();
+    let row = view.rows.first().expect("the picker has its first page");
+    assert_eq!(row.entry.id, "SYM000");
+    let picked = charts::Picked {
+        window: other,
+        chart: app.windows.window(other).unwrap().focus().unwrap(),
+        plugin: SECOND_CATALOG_ID.into(),
+        entry: row.entry.clone(),
+        timeframe: Some(1),
+    };
+    charts::open(
+        host,
+        &mut app.windows,
+        &app.bars,
+        &picked,
+        &std::collections::BTreeMap::new(),
+    )
+    .unwrap();
+    for key in [window, other] {
+        let chart = app.windows.window(key).unwrap().focus().unwrap();
+        app.windows
+            .set_link_group(host, key, chart, Some(achart_view::LinkGroup(1)))
+            .unwrap();
+    }
+    picked.chart
 }
 
 #[test]
@@ -1164,6 +1311,7 @@ fn app_with_installed_catalog(folder: &Path) -> (AChart, Host) {
     assert!(prompt.choose(0, achart_desktop::Choice::Refuse));
     prompt.approve();
     app.trust.settle(&mut host);
+    assert!(host.is_compiling(CATALOG_ID), "the catalog started loading");
     for loaded in finish_loads(&mut host, 1) {
         assert!(
             app.install_finished(&mut host, &loaded),
@@ -1513,31 +1661,38 @@ fn a_review_of_a_plugin_with_no_nodes_shows_no_toast() {
 #[test]
 fn removing_a_plugin_in_the_manager_unpins_it() {
     let folder = empty_folder("picker-unpin-removed-app");
-    let (mut app, mut host) = app(&folder);
-    let file = folder.join("net-catalog.wasm");
-    fs::write(&file, net_catalog_wasm()).unwrap();
-    app.trust.start_install(&host, &file).unwrap();
-    let Some(Shown::Install { prompt, .. }) = &mut app.trust.shown else {
-        panic!("the install prompt is open");
-    };
-    prompt.approve();
-    app.trust.settle(&mut host);
+    let (mut app, mut host) = app_with_installed_catalog(&folder);
+    let window = app.windows.keys()[0];
+    open_then_allow_storage(&mut app, &mut host, window, "sym000");
     let schema = PICKER_STATE.to_schema();
     host.preferences_mut()
         .unwrap()
-        .set_app_value(&schema, PINNED, format!("{NET_CATALOG_ID} other"))
+        .set_app_value(&schema, PINNED, format!("{CATALOG_ID} other"))
         .unwrap();
     app.trust.open_manager(&host).unwrap();
     app.trust
-        .request(&mut host, ManagerRequest::Remove(NET_CATALOG_ID.into()));
-    let window = app.windows.keys()[0];
+        .request(&mut host, ManagerRequest::Remove(CATALOG_ID.into()));
     let moved = Input::Pointer(PointerEvent {
         action: PointerAction::Moved,
         point: Point::new(1.0, 1.0),
         modifiers: Modifiers::default(),
     });
-    app.input(&mut host, window, &moved, LogicalSize::new(800, 600))
-        .unwrap();
+    app.trust_input(&mut host, window, &moved, LogicalSize::new(800, 600));
+    assert!(!app.trust.is_open());
+    assert!(draws_text(
+        &mut app,
+        &mut host,
+        window,
+        "test.catalog removed from chart"
+    ));
+    assert!(draws_text(
+        &mut app,
+        &mut host,
+        window,
+        "test.catalog removed"
+    ));
+    assert!(press(&mut app, &mut host, window, &primary_key("z", false)));
+    assert_eq!(host.unbuilt_nodes().len(), 1);
     let saved = Preferences::open(host.preferences().unwrap().path()).unwrap();
     assert_eq!(
         saved.app(&schema).str(PINNED),
@@ -1765,7 +1920,13 @@ fn reopening_a_workspace_restores_shell_default_layout_state() {
         workspace::Location::Named,
     )
     .unwrap();
-    let (mut windows, _) = crate::open_windows(&mut reopened_host, &started, &bars()).unwrap();
+    let (mut windows, _) = crate::open_windows(
+        &mut reopened_host,
+        &started,
+        &bars(),
+        &mut achart_desktop::Dialogs::new(),
+    )
+    .unwrap();
     let theme = Theme::new(Mode::Dark);
     let keymap = Keymap::new(
         &crate::app::commands(),
@@ -2127,10 +2288,15 @@ fn shift_f10() -> Input {
 }
 
 #[test]
-fn shift_f10_is_reserved_for_inspect() {
+fn inspect_and_settings_keep_their_reserved_chords() {
+    let chords = crate::shell::reserved_chords();
     assert_eq!(
-        crate::shell::reserved_chords().inspect,
+        chords.inspect,
         Some(achart_desktop::default_inspect_chord())
+    );
+    assert_eq!(
+        chords.settings,
+        Some(achart_desktop::chord_from_text("primary+,").unwrap())
     );
 }
 
@@ -2386,12 +2552,27 @@ fn the_chart_type_mark_follows_the_focused_chart_after_another_is_marked() {
     let (mut app, mut host) = app(&folder);
     host.load_series_plugin(&line_wasm()).unwrap();
     app.rebuild_keymap(&mut host);
+    let chart = app.focused_chart();
+    assert!(chart.is_some());
+    assert!(
+        !super::chart_type_marked(&host, chart),
+        "nothing marked before the first step"
+    );
     app.sync_chart_type(&mut host);
     let candles = "chart.type.chart.candles";
     assert_eq!(host.command_state(None, candles), Some(true));
+    assert!(
+        super::chart_type_marked(&host, chart),
+        "a marked chart isn't marked again at every step"
+    );
     // As the shell's Set chart type call does for its own chart, which marks that one.
     host.show_chart_type(None);
     assert_eq!(host.command_state(None, candles), None);
+    assert!(!super::chart_type_marked(&host, chart));
+    assert!(
+        super::chart_type_marked(&host, None),
+        "no chart, nothing to mark"
+    );
     app.sync_chart_type(&mut host);
     assert_eq!(
         host.command_state(None, candles),
