@@ -729,7 +729,8 @@ fn a_shell_command_row_runs_in_the_shell() {
     app.start_shell(&mut host);
     let action = PaletteAction::RunPluginCommand {
         plugin: bundled::SHELL_DEFAULT.into(),
-        command: "toggle-toolbar".into(),
+        // `toggle-toolbar` is hidden while no tool plugin is installed.
+        command: "toggle-panels".into(),
         arguments: None,
     };
     assert!(

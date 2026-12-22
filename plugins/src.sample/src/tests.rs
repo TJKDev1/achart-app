@@ -1,4 +1,8 @@
-use achart_host_wasmtime::testing::{compare, plugin_node, read_settings_schema};
+use achart_host_wasmtime::testing::{
+    TestHost, compare, plugin_node, plugin_node_in, read_settings_schema,
+};
+use achart_sdk::core::{Graph, NodeDescription, Timestamp};
+use achart_sdk::host::source::ConnectionState;
 use achart_sdk::settings_schema::FieldKind;
 use achart_sdk::settings_schema::ToSchema;
 use achart_sdk::{Settings, SettingsCodec};
@@ -101,4 +105,25 @@ fn the_native_node_refuses_what_the_schema_would() {
     for (case, settings) in cases {
         assert!(sample_bars(&settings).is_err(), "{case} is refused");
     }
+}
+
+#[test]
+fn the_source_reports_it_is_connected_from_its_first_update() {
+    let settings = defaults().with("history", 3_i64);
+    let wasm = achart_host_wasmtime::build_plugin!().unwrap();
+    let host = TestHost::default();
+    let (node, link) = plugin_node_in(&host, &wasm, &settings.encode().unwrap(), FUEL).unwrap();
+    let mut graph = Graph::with_seed(1);
+    let node = graph.add_node(
+        node,
+        NodeDescription {
+            kind: "src.sample".into(),
+            settings: settings.encode().unwrap(),
+            settings_version: 1,
+        },
+    );
+    assert_eq!(link.connection(), None, "nothing before the first update");
+    graph.wake(node);
+    graph.step(Timestamp(0)).unwrap();
+    assert_eq!(link.connection(), Some(ConnectionState::Connected));
 }

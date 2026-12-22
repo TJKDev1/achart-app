@@ -9,6 +9,7 @@ use achart_host_wasmtime::testing::{
 use achart_sdk::core::{
     ColumnSpec, ColumnType, ColumnValues, Graph, Node, NodeDescription, NodeId, Timestamp,
 };
+use achart_sdk::host::source::ConnectionState;
 use achart_sdk::host::{ErrorKind, HostError};
 use achart_sdk::settings_schema::{FieldKind, ToSchema};
 use achart_sdk::{Settings, SettingsCodec};
@@ -990,5 +991,78 @@ fn flat_bars_follow_each_trade_in_one_update() {
             ][..]
         ),
         "each gap flat at the close before it"
+    );
+}
+
+#[test]
+fn the_node_reports_how_its_connection_stands_as_it_changes() {
+    let host = TestHost::default();
+    host.net.borrow_mut().respond(HISTORY_URL, ok(OHLC));
+    let mut run = Run::new(host, &defaults());
+    assert_eq!(
+        run.link.connection(),
+        None,
+        "no report before the first update"
+    );
+    run.settle(0);
+    assert_eq!(
+        run.link.connection(),
+        Some(ConnectionState::Connecting),
+        "the history alone isn't a connection"
+    );
+    run.report(0, |events| events.opened("").unwrap());
+    run.settle(0);
+    assert_eq!(
+        run.link.connection(),
+        Some(ConnectionState::Connecting),
+        "an open socket isn't connected until Kraken takes the subscription"
+    );
+    run.text(0, SUBSCRIBED);
+    run.settle(0);
+    assert_eq!(run.link.connection(), Some(ConnectionState::Connected));
+    run.break_feed();
+    run.settle(1);
+    assert_eq!(run.link.connection(), Some(ConnectionState::Reconnecting));
+    let millis = run.wait_for_connection(1_000);
+    run.subscribe(millis);
+    run.settle(millis / 1_000 + 1);
+    assert_eq!(
+        run.link.connection(),
+        Some(ConnectionState::Connected),
+        "connected again once the new subscription holds"
+    );
+}
+
+#[test]
+fn an_unknown_pair_reports_an_error() {
+    let host = TestHost::default();
+    let url = "https://api.kraken.com/0/public/OHLC?pair=NOPE%2FUSD&interval=60";
+    host.net.borrow_mut().respond(url, ok(UNKNOWN_PAIR));
+    let mut run = Run::new(host, &defaults().with("pair", "nope/usd"));
+    run.step_at(0, true).unwrap();
+    let _failed = run.step_at(0, false).unwrap_err();
+    assert_eq!(run.link.connection(), Some(ConnectionState::Error));
+}
+
+#[test]
+fn a_first_connection_that_fails_reports_reconnecting_while_it_waits() {
+    let host = TestHost::default();
+    host.net.borrow_mut().respond(HISTORY_URL, ok(OHLC));
+    let mut run = Run::new(host, &defaults());
+    run.settle(0);
+    assert_eq!(run.link.connection(), Some(ConnectionState::Connecting));
+    let sent = run.requests().len();
+    run.break_feed();
+    run.settle(0);
+    assert_eq!(
+        run.link.connection(),
+        Some(ConnectionState::Reconnecting),
+        "the first try ended, so it waits to try again"
+    );
+    assert_eq!(run.requests().len(), sent, "reporting sends nothing");
+    assert_eq!(
+        run.socket_count(),
+        1,
+        "no new connection within the backoff"
     );
 }

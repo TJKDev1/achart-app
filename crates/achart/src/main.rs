@@ -146,9 +146,7 @@ fn prepare(reports: &mut Vec<String>) -> Result<Launch, Box<dyn Error>> {
     let claimed = claim_workspace(&data, workspace, &recent, reports)?;
     let (mut opening, in_use) = claimed.opening(&data.join(workspaces::FOLDER));
     let (stores, unsaved) = stores_before_open(&data, &opening.folder, opening.access);
-    let mut host = new_host(&data, &stores)?;
-    // Hand the preferences over before any node or shell reads them.
-    host.set_preferences(open_preferences(&data.join("preferences.toml")));
+    let mut host = host_with_preferences(&data, &stores)?;
     let table = bundled::table();
     let installs = installed::folder_in(&data);
     let exe = env::current_exe()?;
@@ -186,6 +184,7 @@ fn prepare(reports: &mut Vec<String>) -> Result<Launch, Box<dyn Error>> {
         settings: None,
         palette: AppPalette::new(),
         latest_input: None,
+        chart_type_shown: None,
         pref_undo: None,
         toasts: Toasts::default(),
         recent,
@@ -371,6 +370,13 @@ fn release_unsaved(unsaved: Unsaved) {
     if let Err(error) = unsaved.release() {
         report(&format!("couldn't delete {}: {error}", folder.display()));
     }
+}
+
+/// [`new_host`] with the user's preferences from `data`, before any node or shell reads them.
+fn host_with_preferences(data: &Path, stores: &Path) -> Result<Host, DesktopError> {
+    let mut host = new_host(data, stores)?;
+    host.set_preferences(open_preferences(&data.join("preferences.toml")));
+    Ok(host)
 }
 
 /// A host whose nodes keep their stores in `stores` until a workspace opens or saves

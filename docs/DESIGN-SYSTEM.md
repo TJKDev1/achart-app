@@ -100,12 +100,15 @@ Four layouts ship:
 
 - **Workstation** (the default): drawing toolbar on the left, watchlist docked on the right.
   Traders coming from other charting apps find everything where they expect it. The top bar is
-  one control high with `space.medium` above and below it. At its left are the symbol, the
-  timeframes as a segmented control, Indicators and the link group; at its right are Search, the
-  Layout menu and Settings. The left rail holds only drawing tools and stays hidden until a
-  `tool.*` plugin offers one; the right dock stays hidden until a panel fills it. A control whose
-  feature doesn't exist yet is left out. In a narrow window the left side gives way first, so
-  Search, Layout and Settings always fit.
+  one control high with `space.medium` above and below it. At its left are the symbol with its
+  source muted, the timeframes as a segmented control, the chart type, Indicators and the link
+  group, with upright dividers between the groups; at its right are Search with the palette's
+  shortcut, the Layout menu, and the light or dark switch and Settings as icons. The left rail
+  holds only drawing tools, the active one shown as on, and stays hidden until a tool plugin is
+  installed; the right dock stays hidden until a panel fills it. A status bar along the foot
+  names the source, its connection and the time zone. A control whose feature doesn't exist yet
+  is left out. In a narrow window the left side gives way first, so Search, Layout and Settings
+  always fit.
 - **Focus**: the chart fills the window. Controls float on it in small islands that fade after
   2 s without pointer movement, and panels slide in only when called. An island doesn't fade
   while keyboard focus is inside it or a screen reader is running, and with reduced motion it
