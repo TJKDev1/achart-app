@@ -233,6 +233,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "achart-plugin-tool-trendline"
+version = "0.0.0"
+dependencies = [
+ "achart-host-wasmtime",
+ "achart-sdk",
+]
+
+[[package]]
 name = "achart-sdk"
 version = "0.0.0"
 source = "git+https://github.com/TJKDev1/achartengine?rev=1b2cd7c6eac33a8ffdff2bb1b5b97a4b72a2b0ce#1b2cd7c6eac33a8ffdff2bb1b5b97a4b72a2b0ce"

@@ -25,7 +25,7 @@ use crate::layout::{Geometry, Metrics, READOUT_SIZE_TOKEN, READOUT_WEIGHT, Wante
 use crate::state::{LayoutState, StateError};
 use crate::{Actions, Workstation};
 
-/// Drawing tools' labels for sizing a rail in geometry tests.
+/// The names of drawing tools without an icon, for sizing a rail in geometry tests.
 const RAIL: &[&str] = &["Line", "Channel"];
 
 /// Offsets inside the first button of a strip or menu row.
@@ -75,6 +75,7 @@ enum Recorded {
     SetTimeframe(ChartId, String),
     SetLinkGroup(ChartId, Option<LinkGroup>),
     SetChartType(ChartId, String),
+    SetActiveTool(Option<String>),
     RunCommand {
         window: WindowId,
         plugin: Option<String>,
@@ -158,8 +159,9 @@ impl Recorded {
                 anchored: anchor.is_some(),
             },
             ShellCall::SetChartType { chart, kind } => Self::SetChartType(chart, kind.to_owned()),
+            ShellCall::SetActiveTool(tool) => Self::SetActiveTool(tool.map(str::to_owned)),
             // Workstation never emits these calls.
-            ShellCall::OpenSettings { .. } | ShellCall::SetActiveTool(_) | ShellCall::Install => {
+            ShellCall::OpenSettings { .. } | ShellCall::Install => {
                 return None;
             }
         })
@@ -307,17 +309,15 @@ fn click(shell: &mut Workstation<Recorder>, point: Point, lengths: &Lengths) {
     }
 }
 
-fn first_rail_button(shell: &Workstation<Recorder>) -> Point {
-    let rail = shell
-        .windows
-        .get(&WindowId(0))
-        .expect("window 0 viewed")
-        .geometry
-        .rail
-        .expect("rail visible");
+/// The middle of the rail's button `index`, the pointer's being 0: a square at the rail's left.
+fn rail_button(shell: &Workstation<Recorder>, index: u8) -> Point {
+    let chrome = shell.windows.get(&WindowId(0)).expect("window 0 viewed");
+    let rail = chrome.geometry.rail.expect("rail visible");
+    let metrics = &chrome.metrics;
+    let row = metrics.control + metrics.space_sm;
     Point::new(
-        rail.origin.x + FIRST_BUTTON_X,
-        rail.origin.y + FIRST_BUTTON_Y,
+        rail.origin.x + metrics.ring + metrics.control / 2.0,
+        rail.origin.y + metrics.ring + f32::from(index) * row + metrics.control / 2.0,
     )
 }
 
@@ -1056,7 +1056,7 @@ fn top_bar_and_rail_clicks_act_and_leave_clears_hover() {
     );
 
     shell.actions.calls.clear();
-    let tool_pt = first_rail_button(&shell);
+    let tool_pt = rail_button(&shell, 1);
     let moved = send(
         &mut shell,
         pointer_event(PointerAction::Moved, tool_pt),
@@ -1083,7 +1083,7 @@ fn touch_tap_on_rail_runs_the_tool() {
     shell
         .view(&single_chart_view(None), &lengths, &FixedMeasure)
         .unwrap();
-    let tool_pt = first_rail_button(&shell);
+    let tool_pt = rail_button(&shell, 1);
 
     for phase in [TouchPhase::Started, TouchPhase::Ended] {
         send(
@@ -1207,4 +1207,5 @@ fn the_wasm_shell_reports_toggle_tools_to_the_host_as_tools_come_and_go() {
 
 mod chrome_parts;
 mod details;
+mod rail;
 mod top_bar;

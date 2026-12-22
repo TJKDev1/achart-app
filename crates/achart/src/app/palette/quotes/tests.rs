@@ -19,6 +19,7 @@ fn listed(plugin: &str, id: &str, kind: EntryKind) -> CatalogEntry {
             roles: vec![Role::Compute],
             permissions: Vec::new(),
             name: None,
+            icon: None,
         },
         bundled: true,
         installed_at: Timestamp(0),

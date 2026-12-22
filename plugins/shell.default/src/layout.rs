@@ -15,6 +15,8 @@ use achart_ui::Area as UiArea;
 const DOCK_EM_WIDTH: f32 = 18.0;
 const MIN_CHART_EM_WIDTH: f32 = 16.0;
 const MIN_DOCK_EM_WIDTH: f32 = 8.0;
+/// The widest name the rail writes, before it cuts it: 5 em, 65 px at 13 px `size.text-md`.
+const RAIL_LABEL_EM_WIDTH: f32 = 5.0;
 
 /// Plugin length token name for the large corner price readout (DESIGN-SYSTEM §3).
 pub(crate) const READOUT_SIZE_TOKEN: &str = "readout-size";
@@ -81,8 +83,11 @@ pub(crate) struct Metrics {
     /// Full height of the status bar: a line of `size.text-sm` with `space.small` above and
     /// below, and its top divider.
     pub(crate) status_h: f32,
-    /// Full width of the left drawing-tools rail, including its right divider: its widest label
-    /// plus a button's padding, or 0 with no tools.
+    /// The widest name the rail writes for a tool without an icon; a longer one is cut to it.
+    pub(crate) rail_label_w: f32,
+    /// Full width of the left drawing-tools rail, including its right divider: a square icon
+    /// button, or the widest name it writes and a button's padding when that is wider, with a
+    /// focus ring's reach and `space.small` on each side.
     pub(crate) rail_w: f32,
     /// Target width of the right panel dock before window clamping.
     pub(crate) dock_w: f32,
@@ -92,7 +97,7 @@ pub(crate) struct Metrics {
 
 impl Metrics {
     /// Resolves every layout metric from `lengths` and `measure`, sizing the drawing-tools rail
-    /// for `rail_labels`.
+    /// for its icons and for `rail_labels`, the names of the tools it has no icon for.
     pub(crate) fn of(lengths: &Lengths, measure: &dyn Measure, rail_labels: &[&str]) -> Self {
         let text_md = lengths.length(LengthToken::TextMd).max(1.0);
         let text_sm = lengths.length(LengthToken::TextSm).max(1.0);
@@ -122,13 +127,11 @@ impl Metrics {
             .filter(|side| side.is_finite() && *side > 0.0)
             .unwrap_or(line_md);
         let bar_h = control + 2.0 * space_md + border;
-        let rail_w = rail_labels
+        let rail_label_w = RAIL_LABEL_EM_WIDTH * text_md;
+        let rail_button = rail_labels
             .iter()
-            .map(|label| text_width(label, text_md, measure))
-            .reduce(f32::max)
-            .map_or(0.0, |widest| {
-                widest + 2.0 * space_md + 2.0 * space_sm + border
-            });
+            .map(|label| text_width(label, text_md, measure).min(rail_label_w) + 2.0 * space_md)
+            .fold(control, f32::max);
         Self {
             text_md,
             text_sm,
@@ -149,7 +152,8 @@ impl Metrics {
             top_bar_h: bar_h,
             dock_header_h: control + 2.0 * space_sm + border,
             status_h: line_sm + 2.0 * space_sm + border,
-            rail_w,
+            rail_label_w,
+            rail_w: rail_button + 2.0 * ring + 2.0 * space_sm + border,
             dock_w: DOCK_EM_WIDTH * text_md,
             min_chart_w: MIN_CHART_EM_WIDTH * text_md,
         }

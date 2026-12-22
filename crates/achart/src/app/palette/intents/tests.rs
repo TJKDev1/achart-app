@@ -67,6 +67,7 @@ fn manifest(id: &str, role: Role) -> Manifest {
         roles: vec![role],
         permissions: Vec::new(),
         name: None,
+        icon: None,
     }
 }
 

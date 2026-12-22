@@ -45,6 +45,8 @@ budget_for() {
     # library for the Workstation top bar, toolbar rail and dock headers, plus the SDK's shell
     # exports.
     shell.default) echo 198000 ;;
+    # About 10% above its 34,262 bytes when the budget was set. A tool has no node or settings.
+    tool.trendline) echo 38000 ;;
     *) echo "$default_budget" ;;
   esac
 }

@@ -4,16 +4,17 @@
 //! Workstation frames the chart area with collapsible chrome strips built on `achart-ui`: a top
 //! bar with the symbol, chart tabs, timeframes, the chart type, Indicators and link at the left
 //! and Search, Layout, the light or dark switch and Settings at the right; a left rail that holds
-//! the drawing tools and stays hidden until a tool plugin is installed; a right panel dock, the
-//! watchlist's slot, that collapses completely when a window has no panels so the chart keeps the
-//! space; and a status bar with the source, its connection and the time zone. Over a single
+//! a pointer and the drawing tools, and hides while no tool plugin is loaded; a right panel dock,
+//! the watchlist's slot, that collapses completely when a window has no panels so the chart keeps
+//! the space; and a status bar with the source, its connection and the time zone. Over a single
 //! chart, a pointer-transparent top-left price readout draws with theme tokens;
 //! secondary-clicking a chart opens a surface-2 context menu.
 //!
 //! Modules:
 //! - `state`: versioned binary layout persistence (`Save` / `Start`)
 //! - `layout`: theme-scaled metrics and responsive strip geometry
-//! - `chrome`: `achart-ui` widget trees for the top bar, the rail and the dock header
+//! - `chrome`: `achart-ui` widget trees for the top bar and the dock header
+//! - `rail`: the drawing-tools rail and its tooltips
 //! - `readout`: the corner price readout
 //! - `status`: the status bar
 //! - `context`: chart context menu state, layout, drawing and input
@@ -22,6 +23,7 @@
 mod chrome;
 mod context;
 mod layout;
+mod rail;
 mod readout;
 mod state;
 mod status;
@@ -52,11 +54,12 @@ use achart_sdk::view::{Direction, Place};
 use achart_ui::Ui;
 
 use chrome::{
-    CHROME_STEP, CommandRef, Fit, Message, PALETTE_COMMAND, Tab, Tool, TopBar, dock_header_tree,
-    has_app_command, rail_tree, tools, top_bar_tree,
+    CHROME_STEP, CommandRef, Fit, Message, PALETTE_COMMAND, Tab, TopBar, dock_header_tree,
+    has_app_command, top_bar_tree,
 };
 use context::{ContextAction, ContextMenu, MenuView};
 use layout::{Geometry, Metrics, Wanted, contains, to_window_rect};
+use rail::{Tool, rail_tree, tip_after, tip_item, tools, written_labels};
 use readout::readout_item;
 use state::LayoutState;
 use status::status_commands;
@@ -142,6 +145,8 @@ struct WindowChrome {
     top_popover: Option<Rect>,
     /// Open chart context menu in this window, if any.
     context_menu: Option<ContextMenu>,
+    /// The rail button whose tooltip shows, as `rail` numbers them.
+    rail_tip: Option<usize>,
     /// Which chrome strip last held the pointer, so moving out clears its hover state.
     pointer_zone: Option<Zone>,
     /// Set when a non-acting `FocusLost` closed an open menu/popover; the next acting event hands
@@ -252,6 +257,7 @@ impl<A> Workstation<A> {
                 dock_ui: Ui::new(),
                 top_popover: None,
                 context_menu: None,
+                rail_tip: None,
                 pointer_zone: None,
                 release_keyboard_on_act: false,
             });
@@ -259,6 +265,18 @@ impl<A> Workstation<A> {
         chrome.geometry = geometry;
         chrome.metrics = metrics;
         chrome
+    }
+
+    /// The tooltip of the rail button under the pointer in `window`, laid out as `geometry`.
+    fn rail_tip(
+        &self,
+        window: WindowId,
+        geometry: Geometry,
+        metrics: &Metrics,
+        measure: &dyn Measure,
+    ) -> Option<Item> {
+        let index = self.windows.get(&window)?.rail_tip?;
+        tip_item(index, &self.installed, geometry.rail?, metrics, measure)
     }
 
     /// Returns which chrome surface holds `point` in `window`, giving overlays priority over
@@ -306,6 +324,9 @@ impl<A: Actions> Workstation<A> {
             Message::OpenSource => self.open_source(window),
             Message::Search => self.search(window),
             Message::Run(command) => self.run_command(window, &command),
+            Message::UsePointer => {
+                drop(self.call(ShellCall::SetActiveTool(None)));
+            }
             Message::SelectTab(tab) => self.select_tab(window, tab),
             Message::SetTimeframe(timeframe) => {
                 if let Some(chart) = self.active_chart_id(window) {
@@ -588,18 +609,24 @@ impl<A: Actions> Workstation<A> {
         let tools = self.tools();
         let Some((tree, strip)) = self.windows.get(&window).and_then(|chrome| {
             let strip = chrome.geometry.rail?;
-            Some((rail_tree(&tools), strip))
+            Some((rail_tree(&tools, &chrome.metrics, env.measure), strip))
         }) else {
             return ignored();
         };
         let Some(chrome) = self.windows.get_mut(&window) else {
             return ignored();
         };
+        let tip = tip_after(input, chrome.rail_tip, strip, &chrome.metrics, &tools);
+        let tip_changed = std::mem::replace(&mut chrome.rail_tip, tip) != tip;
         let response = drive(&mut chrome.rail_ui, &tree, strip, input, env);
         for message in response.messages {
             self.apply_message(window, message);
         }
-        from_ui(response.used, response.redraw, map_cursor(response.cursor))
+        from_ui(
+            response.used,
+            response.redraw || tip_changed,
+            map_cursor(response.cursor),
+        )
     }
 
     fn handle_dock_header_input(
@@ -713,7 +740,7 @@ impl<A: Actions> Workstation<A> {
             measure: env.measure,
         };
         let top_tree = self.top_tree(view, fit);
-        let tool_tree = rail_tree(&self.tools());
+        let tool_tree = rail_tree(&self.tools(), &metrics, env.measure);
         let dock_tree = self
             .state
             .active_panel_in(view)
@@ -820,8 +847,7 @@ impl<A: Actions> Shell for Workstation<A> {
     ) -> Result<ShellViewed, String> {
         let env = Env { lengths, measure };
         let tools = self.tools();
-        let labels: Vec<&str> = tools.iter().map(|tool| tool.label.as_str()).collect();
-        let metrics = Metrics::of(lengths, measure, &labels);
+        let metrics = Metrics::of(lengths, measure, &written_labels(&tools));
         let geometry = Geometry::compute(
             view.content,
             &metrics,
@@ -862,6 +888,7 @@ impl<A: Actions> Shell for Workstation<A> {
         if let Some(popover) = popover {
             items.push(popover_item(geometry.top_bar.origin, view, popover));
         }
+        items.extend(self.rail_tip(view.window, geometry, &metrics, measure));
         if let Some(menu) = self
             .windows
             .get(&view.window)
