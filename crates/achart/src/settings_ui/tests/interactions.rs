@@ -224,7 +224,25 @@ fn sidebar_search_pane_and_form_route_ime_and_keys() {
         "search hit control reports IME text_area"
     );
     let edited = ui.text(env, &TextEvent::Commit("x".into()));
-    assert!(edited.redraw && !edited.actions.is_empty());
+    assert!(edited.redraw);
+    assert!(edited.actions.is_empty(), "typing applies nothing");
+    let enter = key_press(
+        Key::Named(NamedKey::Enter),
+        Key::Named(NamedKey::Enter),
+        Modifiers::default(),
+    );
+    let committed = ui.input(env, &enter, SIZE).actions;
+    let [
+        Action::Edit {
+            target: EditTarget::App { field },
+            change: Change::Set(Setting::Str(shell)),
+        },
+    ] = &committed[..]
+    else {
+        panic!("Enter applies the text once: {committed:?}");
+    };
+    assert_eq!(field, "shell");
+    assert!(shell.contains('x'), "with what was typed: {shell}");
 
     // Shift+Tab from the App page background reaches Shell, the last control.
     send(&mut ui, &fx.host, vec![ChromeMessage::ClearSearch]);
