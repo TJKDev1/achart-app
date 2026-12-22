@@ -30,8 +30,8 @@ use crate::settings_ui::catalog::{input_schema, subject_title};
 use crate::settings_ui::search::{Destination, search_fields};
 use crate::settings_ui::{Action, Change, EditTarget, SettingsUi};
 use crate::test_support::{
-    PROVIDER_ID, SEARCH_ID, empty_folder, line_wasm, moving_average_wasm, named_key_press,
-    provider_wasm, redo, search_wasm, shell_wasm, undo,
+    PROVIDER_ID, SEARCH_ID, bars_with_volume, empty_folder, line_wasm, moving_average_wasm,
+    named_key_press, provider_wasm, redo, search_wasm, shell_wasm, undo, volume_wasm,
 };
 use crate::{bundled, workspace};
 
@@ -1421,4 +1421,34 @@ fn source_offers_the_bars_columns_in_search_and_on_both_pages() {
         screen.open_destination(&host, page.clone());
         assert_eq!(screen.form_columns(&host, "source"), bars, "{page:?}");
     }
+}
+
+#[test]
+fn volumes_colours_dont_count_towards_an_averages() {
+    let folder = empty_folder("palette-average-volume");
+    let (mut app, mut host, _) = app_with_average(&folder);
+    host.load_series_plugin(&volume_wasm()).unwrap();
+    let sample = workspace::sample_node(&host).unwrap();
+    let bars = bars_with_volume();
+    let window = crate::charts::open_window(&mut host, &mut app.windows, &bars, sample).unwrap();
+    let (volume, _) = crate::charts::volume_of(host.graph(), chart_of(&app, window)).unwrap();
+    let own = LayerTarget {
+        plugin: bundled::VOLUME.into(),
+        scope: TargetScope::Series(volume),
+        variant: Variant::All,
+    };
+    for (field, colour) in [("up", "{color.series-1}"), ("down", "{color.series-2}")] {
+        let colour = Some(Setting::from(colour));
+        host.set_layer_value(&own, field, colour).unwrap();
+    }
+    for query in ["ema 20", "ema 50"] {
+        add(&mut app, &mut host, window, query);
+    }
+    assert_eq!(
+        line_styles(&app, &host, window),
+        [
+            styled("{color.line}", "{dash.series-1}"),
+            styled("{color.series-2}", "{dash.series-2}")
+        ]
+    );
 }

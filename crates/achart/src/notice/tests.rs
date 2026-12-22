@@ -1,7 +1,7 @@
 use achart_chart::{Problem, SeriesInstances, SeriesProblem};
 use achart_core::{
-    AxisId, ChartId, ChartState, Graph, Owner, PaneId, Placement, SchemaMismatch, Series, SeriesId,
-    Timestamp, WindowId,
+    AxisId, ChartId, ChartState, ColumnType, Graph, Owner, PaneId, Placement, SchemaMismatch,
+    Series, SeriesId, Timestamp, WindowId,
 };
 use achart_desktop::{LogicalSize, WindowKey};
 use achart_draw::Command;
@@ -9,7 +9,7 @@ use achart_draw::theme::{LengthToken, Mode, Theme};
 use achart_series::Unfit;
 
 use super::{Notices, label};
-use crate::bundled::{CANDLES, LINE};
+use crate::bundled::{CANDLES, LINE, VOLUME};
 use crate::picker::NOTICE_FOR;
 
 fn problem(series: SeriesId, kind: Problem) -> SeriesProblem {
@@ -104,6 +104,53 @@ fn a_problem_shows_in_the_window_of_its_series_named_for_it() {
         Some("Series failed"),
         "a series that's gone shows where it was drawn"
     );
+}
+
+#[test]
+fn volume_is_silent_only_about_a_missing_volume_column() {
+    let unfit_input = |mismatch| Problem::Unfit(Unfit::Input { input: 0, mismatch });
+    let missing = || {
+        unfit_input(SchemaMismatch::MissingColumn {
+            column: "volume".into(),
+        })
+    };
+    let (graph, volume) = graph_of(VOLUME);
+    let mut notices = Notices::default();
+    let failed = Problem::Draw("x".into());
+    notices.add(&graph, WindowKey(1), &[problem(volume, missing())]);
+    assert_eq!(shown(&notices, WindowKey(2)), None, "no bars, no error");
+    assert!(!notices.take_changed());
+
+    // The problems after one that doesn't count still show.
+    let both = [problem(volume, missing()), problem(volume, failed)];
+    notices.add(&graph, WindowKey(1), &both);
+    assert_eq!(
+        shown(&notices, WindowKey(2)).as_deref(),
+        Some("Volume failed")
+    );
+
+    let whole_numbers = unfit_input(SchemaMismatch::ColumnType {
+        column: "volume".into(),
+        expected: ColumnType::F64,
+        found: ColumnType::I64,
+    });
+    for (case, kind) in [
+        ("volume of the wrong type", whole_numbers),
+        ("no open", unfit()),
+    ] {
+        let mut notices = Notices::default();
+        notices.add(&graph, WindowKey(1), &[problem(volume, kind)]);
+        assert_eq!(
+            shown(&notices, WindowKey(2)).as_deref(),
+            Some("Data doesn't fit"),
+            "{case}"
+        );
+    }
+
+    let (graph, candles) = graph_of(CANDLES);
+    let mut notices = Notices::default();
+    notices.add(&graph, WindowKey(1), &[problem(candles, missing())]);
+    assert!(notices.shows(WindowKey(2)), "only volume may lack volume");
 }
 
 #[test]

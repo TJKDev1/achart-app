@@ -38,6 +38,8 @@ pub(crate) const KRAKEN_HOSTS: [&str; 2] = ["api.kraken.com", "ws.kraken.com"];
 pub(crate) const CANDLES: &str = "chart.candles";
 /// The id of the line, a series of one column of a source.
 pub(crate) const LINE: &str = "chart.line";
+/// The id of the volume bars a new workspace's chart shows under its price.
+pub(crate) const VOLUME: &str = "chart.volume";
 /// The id of the moving average, an indicator the palette adds to a chart.
 pub(crate) const MOVING_AVERAGE: &str = "ind.ma";
 /// The bundled theme the app starts with and maps `default` to when preferences omit or reset
@@ -52,6 +54,7 @@ pub(crate) fn series_title(kind: &str) -> &'static str {
     match kind {
         CANDLES => "Candles",
         LINE => "Line",
+        VOLUME => "Volume",
         _ => "Series",
     }
 }
@@ -91,6 +94,11 @@ pub(crate) fn table() -> Vec<Bundled> {
         },
         Bundled {
             id: LINE,
+            grants: Vec::new(),
+            required: false,
+        },
+        Bundled {
+            id: VOLUME,
             grants: Vec::new(),
             required: false,
         },

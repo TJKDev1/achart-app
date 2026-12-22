@@ -12,6 +12,10 @@ color.accent = "{color.text}"
 color.accent-hover = "mix({color.accent}, {color.background}, 0.15)"
 color.drawing = "{color.text-muted}"
 
+# Volume sits behind the price, so its bars are the candles' colours, muted (DESIGN-SYSTEM §3).
+color.volume-up = "alpha({color.up}, 0.28)"
+color.volume-down = "alpha({color.down}, 0.28)"
+
 # AChart's UI type scale (DESIGN-SYSTEM §3).
 size.text-xs = "11 * {knob.text-scale}"
 size.text-sm = "12 * {knob.text-scale}"

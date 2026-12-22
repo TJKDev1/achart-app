@@ -37,6 +37,8 @@ achart-draw.workspace = true
 achart-host.workspace = true
 # The chart the palette tells its Ask providers about (engine ADR 0075).
 achart-palette.workspace = true
+# What a series' outputs lack, which tells a source without volume from a broken one.
+achart-series.workspace = true
 # Widgets built on theme tokens for host-drawn screens (settings and trust-mark setup).
 achart-ui.workspace = true
 # The chart a window lays out (engine ADR 0058).
@@ -45,8 +47,6 @@ achart-view.workspace = true
 [dev-dependencies]
 # Builds the bundled plugins for wasm32, for the tests that load them into a host.
 achart-host-wasmtime = { workspace = true, features = ["testing"] }
-# What a series' outputs lack, which the notice tests build a problem of.
-achart-series.workspace = true
 
 # Embeds the icon and version info in the Windows `.exe` (build.rs, ADR 0005). Without the
 # `toml` feature, which reads settings from Cargo.toml that build.rs sets itself.

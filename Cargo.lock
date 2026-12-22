@@ -190,6 +190,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "achart-plugin-chart-volume"
+version = "0.0.0"
+dependencies = [
+ "achart-host-wasmtime",
+ "achart-sdk",
+]
+
+[[package]]
 name = "achart-plugin-ind-ma"
 version = "0.0.0"
 dependencies = [
