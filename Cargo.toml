@@ -139,6 +139,19 @@ strip = "symbols"
 inherits = "plugin"
 opt-level = 3
 
+# As in the engine: line tables keep file and line numbers in backtraces, and leaving the rest out
+# makes builds and links faster and `target/` gigabytes smaller, which `cargo mutants` and several
+# worktrees on one machine both feel. For local variables in a debugger, set
+# `CARGO_PROFILE_DEV_DEBUG=true`.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
+
+[profile.dev.build-override]
+debug = 0
+
 # Tests that run plugins spend most of their time in Cranelift compiling the plugins' debug
 # builds, and an unoptimized Cranelift is about ten times slower. Optimizing wasmtime and its
 # compiler took the engine's achart-desktop tests from 72-132 s to 12 s (its #275).
