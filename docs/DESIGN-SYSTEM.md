@@ -245,8 +245,9 @@ Red up overlay.
 | `"plugin/shell.default/readout-size"`, `"plugin/shell.default/readout-weight"` | 32 px, 300 | Swiss sets 40 px; the export setting sets it larger still |
 
 A font token lists families in order and ends with `ui`, `mono` or `serif`; the engine adds `ui`
-if it's missing. A family the app didn't register is skipped, so a theme still draws. Every price and size uses tabular
-numerals, so columns line up; that is a rule for every screen, not a token.
+if it's missing. A family that is neither registered by the app nor installed is skipped, so a
+theme still draws. Every price and size uses tabular numerals, so columns line up; that is a rule
+for every screen, not a token.
 
 ### Size, line, dash and motion
 

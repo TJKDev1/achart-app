@@ -471,7 +471,7 @@ fn taking_the_preview_back_says_whether_there_was_one() {
 }
 
 #[test]
-fn shift_f10_in_another_window_keeps_the_preview() {
+fn the_inspect_keys_in_another_window_keep_the_preview() {
     let folder = empty_folder("palette-inspect");
     let (mut app, mut host, window) = app_with_add(&folder);
     app.windows
@@ -487,8 +487,11 @@ fn shift_f10_in_another_window_keeps_the_preview() {
             ..Modifiers::NONE
         },
     });
-    press(&mut app, &mut host, other, &shift_f10);
-    assert!(app.palette.layer.is_previewing(), "Inspect edits nothing");
+    let menu = named_key_press(NamedKey::ContextMenu);
+    for inspect in [&shift_f10, &menu] {
+        press(&mut app, &mut host, other, inspect);
+        assert!(app.palette.layer.is_previewing(), "Inspect edits nothing");
+    }
     press(&mut app, &mut host, other, &named_key_press(NamedKey::F10));
     assert!(
         !app.palette.layer.is_previewing(),

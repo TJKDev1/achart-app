@@ -74,7 +74,6 @@ const KEY_SEARCH: Key = Key::named("top.search");
 const KEY_LAYOUT: Key = Key::named("top.layout");
 const KEY_SETTINGS: Key = Key::named("top.settings");
 const KEY_MODE: Key = Key::named("top.mode");
-const KEY_CHART_TYPE: Key = Key::named("top.chart-type");
 
 const KEY_DOCK_TABS: Key = Key::named("dock.tabs");
 /// Close button for the active docked panel, an icon named "Close panel".
@@ -356,7 +355,7 @@ pub(crate) fn chart_controls(
     let one_shown = view.charts.len() == 1 || state.isolated_in(view).is_some();
     let marked = types.iter().any(|chart_type| chart_type.on);
     if compact < Compact::NoChartType && types.len() > 1 && marked && one_shown {
-        controls.push(chart_type_control(&types));
+        controls.push(chart_type_control(types));
     }
     if compact < Compact::NoSourceOrIndicators && has_app_command(bar.installed, ADD_COMMAND) {
         controls.push(Widget::Button(Button {
@@ -428,31 +427,36 @@ fn search_button(installed: &Installed) -> Widget<'static, Message> {
     })
 }
 
-/// The chart types side by side, the active chart's chosen.
-fn chart_type_control(types: &[ChartType]) -> Widget<'static, Message> {
-    let options = types
-        .iter()
-        .map(|chart_type| Cow::Owned(chart_type.label.clone()))
+/// The chart types side by side, the active chart's shown as on: each its icon, or its label when
+/// the shell has no icon for it. They are toggles because a segmented control's options hold only
+/// text.
+fn chart_type_control(types: Vec<ChartType>) -> Widget<'static, Message> {
+    let toggles = types
+        .into_iter()
+        .map(|chart_type| {
+            Widget::Button(Button {
+                key: Key::named(&format!("top.chart-type:{}", chart_type.kind)),
+                label: Cow::Owned(chart_type.label),
+                icon: chart_type_icon(&chart_type.kind).map_or(ButtonIcon::None, ButtonIcon::Only),
+                kind: if chart_type.on {
+                    ButtonKind::On
+                } else {
+                    ButtonKind::Off
+                },
+                on_press: Some(Message::SetChartType(chart_type.kind)),
+            })
+        })
         .collect();
-    let selected = types
-        .iter()
-        .position(|chart_type| chart_type.on)
-        .unwrap_or_default();
-    let kinds: Vec<String> = types
-        .iter()
-        .map(|chart_type| chart_type.kind.clone())
-        .collect();
-    Widget::segmented(
-        KEY_CHART_TYPE,
-        "Chart type",
-        options,
-        selected,
-        move |index| {
-            // An index past the types (the segment's "none chosen") reads as the last.
-            let kind = kinds.get(index).or_else(|| kinds.last());
-            Message::SetChartType(kind.cloned().unwrap_or_default())
-        },
-    )
+    group(toggles)
+}
+
+/// The icon of the kind of series `kind`, if the shell has one.
+fn chart_type_icon(kind: &str) -> Option<Icon> {
+    match kind {
+        "chart.candles" => Some(Icon::CANDLES),
+        "chart.line" => Some(Icon::LINE),
+        _ => None,
+    }
 }
 
 /// How wide `achart-ui` lays `widget` out in a row: a label at `size.text-md` plus

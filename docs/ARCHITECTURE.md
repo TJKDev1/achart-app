@@ -71,7 +71,7 @@ copy engine code or reach into its private modules.
 6. Load `trust-mark.toml` from the data folder into `Host::set_trust_mark`, or open first-start
    trust mark setup if missing or unreadable (§6).
 7. Set the host-reserved chords (`primary+s` to save, `primary+,` to open settings, the engine's
-   default Shells chord for the plain-window escape hatch, Shift+F10 for keyboard Inspect, and
+   default Shells chord for the plain-window escape hatch, Shift+F10 and the Menu key for keyboard Inspect, and
    F6 and Shift+F6 to cycle focus between the chart and panels),
    build the keymap and start the shell chosen in `preferences.toml`.
 8. Hand the host and the app to `run_windows`, which steps the graph every 250 ms and draws.
@@ -97,6 +97,10 @@ one (X11). Older preference values of `default`, `light`, `dark` or `color-blind
 `achart`, keeping any saved mode or overlay. `theme.toml` beside `preferences.toml` and in the
 workspace's folder hold changes on top. A theme file the app can't read is left out and reported on
 stderr.
+
+A font family a theme names is looked up in the engine's font registry, which holds Inter, then
+among the system's installed fonts (the engine's `system-fonts` feature). The app registers no
+font of its own, so the generic `mono` and `serif` families draw in Inter.
 
 The app writes diagnostics to stderr. Plugin load problems, workspaces it couldn't open or
 moved aside and history lost in a repair also go to the engine's `Dialogs`. The queue belongs
@@ -466,9 +470,9 @@ or settings changed.
 **Shell.** `shell.default` implements the Workstation layout (DESIGN-SYSTEM §2). The top bar's
 left groups, with an upright divider between each two, are the symbol, which opens a source,
 with the source's name muted after it and chart tabs when the window has two or more charts; the
-timeframes 15m, 1h, 4h and 1D, with 1m and 5m under More; the chart type, segments of the
-chart-type commands the app lists with the marked type chosen, which switch the shell's active
-chart with the Set chart type call, and show only while one chart shows (the window has one, or
+timeframes 15m, 1h, 4h and 1D, with 1m and 5m under More; the chart type, one icon toggle for
+each chart-type command the app lists, or a label toggle for a type the shell has no icon for,
+with the marked type on, which switch the shell's active chart with the Set chart type call, and show only while one chart shows (the window has one, or
 a tab isolates one) and a type is marked, so the chart they mark is the chart they change; Indicators, with a plus, which runs the app's
 `palette.add`; and the link menu, once there is another chart to link to or the chart is
 linked. Its right group is Search, with a magnifier and the app palette's shortcut as the host
@@ -923,7 +927,7 @@ value to the value it already holds makes no step, since the graph's revision do
 shows no toast and leaves Undo with the app setting edit before it. Trust screens always sit
 above Settings and take input first.
 
-Shift+F10 asks `Windows::inspect_focused` what has the window's keyboard and prints the answer on
+Shift+F10 or the Menu key asks `Windows::inspect_focused` what has the window's keyboard and prints the answer on
 standard error, since the app has no Inspect card yet.
 
 Some SETTINGS.md items wait on later PRs and engine issues: opening Settings as Full screen or in
