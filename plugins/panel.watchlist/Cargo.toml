@@ -26,5 +26,4 @@ achart-ui.workspace = true
 
 [dev-dependencies]
 # Runs the plugin's wasm build.
-achart-host.workspace = true
 achart-host-wasmtime = { workspace = true, features = ["testing"] }
