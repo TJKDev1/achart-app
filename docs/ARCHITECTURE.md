@@ -16,8 +16,8 @@ achart-app
 The host is small on purpose. It finds the data folder, loads the bundled plugins, opens the
 workspace, opens a window and saves. Everything a user sees inside the window is meant to come
 from plugins written against the engine's public plugin API, the same API anyone can use
-(VISION §3). Today that is two sources, `src.sample` and `src.kraken`, two series,
-`chart.candles` and `chart.line`, and `shell.default`, which lays out every window with the
+(VISION §3). Today that is two sources, `src.sample` and `src.kraken`, three series,
+`chart.candles`, `chart.line` and `chart.volume`, and `shell.default`, which lays out every window with the
 Workstation layout. The engine's `ChartView` lays each chart out and draws the series the graph
 places on it.
 
@@ -42,7 +42,7 @@ The app uses only the engine's public API, through these crates:
 | `achart-ui` | Used by `shell.default` and host screens (settings and trust-mark setup) for widgets built on theme tokens |
 | `achart-market-series` | Used by `chart.candles` only, for the engine's candles |
 | `achart-host-wasmtime` | Used by tests only, to build a plugin for wasm32 and run it |
-| `achart-series` | Used by tests only, to build the problem of a series whose outputs don't fit |
+| `achart-series` | Why a series' outputs don't fit, which the notices read (§11) |
 
 `Cargo.toml` pins every engine crate to one commit of the engine's `main`. Moving to a newer
 engine is a pull request that changes the pin. The README explains how to build against a local
@@ -173,6 +173,7 @@ app lists the missing plugins and stops. The log points to `scripts/build-plugin
 | `src.kraken` | `net` to `api.kraken.com` and `ws.kraken.com`; `storage`, for its catalog's copy of the pair list | no |
 | `chart.candles` | none | yes |
 | `chart.line` | none | no |
+| `chart.volume` | none | no |
 | `shell.default` | none | yes |
 
 A series plugin loads with `Host::load_series_plugin`, as a kind of series rather than of node.
@@ -411,8 +412,8 @@ licensed MIT OR Apache-2.0, so authors can copy it into a plugin under any licen
 workspace's `plugin` profile, then copies each module beside both the debug and the release
 binary, so `cargo run` and `cargo run --release` find them. The profile inherits `release` and
 adds `opt-level = "s"`, fat LTO and `strip = "symbols"`; only the script uses it, so the native
-app and the tests build as before. `chart.candles` and `chart.line` draw every frame, and at
-`"s"` their Draw took 30 to 60 % longer against engine ADR 0070's budget, so they build with
+app and the tests build as before. The three `chart.*` series draw every frame, and at
+`"s"` the candles' Draw took 30 to 60 % longer against engine ADR 0070's budget, so they build with
 `plugin-series`, the same profile at `opt-level = 3`. The script also remaps the
 workspace, cargo home and rustup home to `/achart`, `/cargo` and `/rustup` with
 `--remap-path-prefix`, and fails if a module still holds `/Users/` or `$HOME`, so shipped modules
@@ -424,6 +425,7 @@ one is over its budget:
 | Default (`src.sample`) | 72,000 | Core, ABI and SDK baseline |
 | `chart.candles` | 70,000 | Engine market-series candle drawing |
 | `chart.line` | 68,000 | Single-value line series |
+| `chart.volume` | 65,000 | Engine histogram drawing |
 | `src.kraken` | 152,000 | Catalog, JSON reader and SDK network calls |
 | `shell.default` | 198,000 | `achart-ui` widget library for the Workstation layout |
 
@@ -433,10 +435,11 @@ the same commit and says why.
 
 `scripts/wasm-clippy.sh` runs clippy on the plugins and the test plugins for wasm32, because the
 SDK's exports exist only there. A plugin's tests run its native node and also build it for wasm32
-and run that through the engine's test harness, so the module the app loads is tested too. The
-series plugins' code is the engine's, which the engine's own `plugins/candles` and
-`plugins/line` test against the native series; the app's tests check their ids and settings,
-and that a chart draws candles through `chart.candles`.
+and run that through the engine's test harness, so the module the app loads is tested too. The code
+of `chart.candles` and `chart.line` is the engine's, which the engine's own `plugins/candles` and
+`plugins/line` test against the native series; the app's tests check their ids and settings, and
+that a chart draws candles through `chart.candles`. `chart.volume` wraps the engine's histogram
+with settings and a legend of its own, so its tests also check what it binds and draws.
 
 To add a first-party plugin:
 
@@ -460,6 +463,21 @@ its section of `preferences.toml` and records the schema version with those sett
 the candles at the entry's source in the entry's undo step (§12). `chart.line` is bundled for
 the series that draw one value, such as another symbol compared on a chart, and nothing places
 one yet.
+
+**Volume.** A new workspace's chart also gets a series of `chart.volume`, which draws the `volume`
+column of the same bars, coloured by direction with `color.volume-up` and `color.volume-down`. It
+sits in a pane of its own under the price, a fifth of the chart high, on an axis without labels,
+with a legend row such as "Vol 360", in the undo step that adds the chart. The design has it in the
+foot of the price pane, which waits for y-axes with margins (engine #838): without them the bars
+would cover the candles.
+
+`charts::show_bars` points a chart's volume at the candles' source, but never adds volume, so a
+workspace saved before volume existed opens as it was, and a removed series stays away until an
+undo. A chart that the shell splits off or opens in a new window has no volume, because the engine
+gives it a single pane and the app can't change the panes of an open chart (engine #839). If the
+plugin isn't loaded, a new workspace's chart has the price pane alone, and a saved chart with
+volume opens with that pane empty. A source without a `volume` column shows no bars, and
+`notice.rs` drops the problem the engine reports for it.
 
 **Drawing.** Each window draws through `Windows::draw_window`, which calls `Host::before_frame`
 to start, bind and feed every shown series, asks the running shell for the window's items (or

@@ -158,10 +158,12 @@ them next to `color.up`, `color.down` and `color.accent`.
 | Host-only | `color.live`, `color.paper` |
 
 The candle tokens default to `color.up` and `color.down`, so most themes set two colours and the
-candles follow. Volume bars default to `color.neutral`. Print and Stone set the candle tokens themselves, and Print sets
+candles follow. Graphite sets the volume tokens to the same two at 28% opacity, so volume stays
+behind the price and follows Red up. Print uses its text ink instead, at 20% for rising bars and
+45% for falling ones. Print and Stone set the candle tokens themselves, and Print sets
 `color.last-price-up` and `color.last-price-down` so the last-price tag shows the last bar's
-direction. How wide a candle body is, 0.7 of the bar spacing by default, is a setting of the
-candle series, not a theme token, because it decides where the series puts the bodies.
+direction. How wide a candle body is, 0.7 of the bar spacing by default, is a setting of the candle
+series, not a theme token, because it decides where the series puts the bodies.
 
 `color.border` meets 3:1 against the surface it sits on, where `color.divider` only separates
 areas and may be fainter.
@@ -381,6 +383,8 @@ alone and with the bundled overlays and presets:
 - contrast as in §4;
 - that candle bodies, borders and wicks follow the resolved up and down colours, including
   under Red up. Stone and Print keep hollow up bodies, and Print uses text ink for the rest;
+- that the volume tokens are the resolved up and down colours at a lower opacity, including under
+  Red up, or text ink in Print, and differ from each other;
 - that `color.line` follows `color.series-1` and `dash.series-1` stays solid. Candle strokes
   (`width.thin`) and lines (`width.line`) measure 1 and 2 px, or 1.5 and 3 px with Projector;
 - that no colour with OKLCH chroma above 0.04 has a hue between 250° and 340°;
