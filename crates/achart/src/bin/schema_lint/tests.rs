@@ -767,7 +767,7 @@ fn every_first_party_plugin_passes_the_schema_lint() {
     let dir = TempDir::new("bundled");
     // `--plugins-dir plugins` checks this list against `plugins/*/Cargo.toml`, so adding a new
     // plugin crate fails here on purpose until it is added below.
-    let built: [(&str, Vec<u8>); 6] = [
+    let built: [(&str, Vec<u8>); 7] = [
         (
             "src.sample",
             achart_host_wasmtime::build_plugin!("achart-plugin-src-sample").unwrap(),
@@ -787,6 +787,10 @@ fn every_first_party_plugin_passes_the_schema_lint() {
         (
             "chart.volume",
             achart_host_wasmtime::build_plugin!("achart-plugin-chart-volume").unwrap(),
+        ),
+        (
+            "ind.ma",
+            achart_host_wasmtime::build_plugin!("achart-plugin-ind-ma").unwrap(),
         ),
         (
             "shell.default",

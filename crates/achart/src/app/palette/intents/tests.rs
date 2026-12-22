@@ -102,6 +102,7 @@ fn workspace(name: &str, current: bool) -> Workspace {
         name: name.into(),
         current,
         charts: Some(0),
+        saved: None,
     }
 }
 

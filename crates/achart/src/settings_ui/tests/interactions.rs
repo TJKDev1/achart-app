@@ -12,7 +12,9 @@ use super::super::catalog::{default_target, stack_labels};
 use super::super::layout::Layout;
 use super::super::search::Destination;
 use super::super::views::ChromeMessage;
-use super::super::{Action, Change, EditTarget, Page, SettingsUi, SubjectOpen, colour_field_info};
+use super::super::{
+    Action, Change, EditTarget, Page, SettingsEnv, SettingsUi, SubjectOpen, colour_field_info,
+};
 use super::{
     Fixture, SIZE, click, drawn_text, escape, key_press, primary, redo_key, release, send, undo_key,
 };
@@ -177,6 +179,106 @@ fn outside_padding_and_header_pointer_events_route_accurately() {
     );
 }
 
+/// Settings with `shellx` typed over nothing committed yet: the focused Shell field of Search.
+fn typing_in_shell(fx: &Fixture, theme: &Theme) -> SettingsUi {
+    let env = fx.env(theme);
+    let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
+    send(
+        &mut ui,
+        &fx.host,
+        vec![ChromeMessage::Search("shell".into())],
+    );
+    drop(ui.draw(env, SIZE));
+    let body = Layout::compute(theme, SIZE, false).body;
+    let point = Point::new(body.x + 60.0, body.y + 40.0);
+    drop(ui.input(env, &click(point), SIZE));
+    drop(ui.input(env, &release(point), SIZE));
+    drop(ui.input(env, &named(NamedKey::Tab), SIZE));
+    assert!(ui.text(env, &TextEvent::Commit("x".into())).redraw);
+    assert!(ui.draft.is_some(), "typed, not applied");
+    ui
+}
+
+fn named(key: NamedKey) -> Input {
+    key_press(Key::Named(key), Key::Named(key), Modifiers::default())
+}
+
+#[test]
+fn escape_drops_typed_text_and_leaving_the_field_applies_it() {
+    let fx = Fixture::new("settings-draft-leave");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+
+    let mut ui = typing_in_shell(&fx, &theme);
+    let outcome = ui.input(env, &escape(), SIZE);
+    assert!(outcome.used && outcome.redraw && outcome.actions.is_empty());
+    assert!(ui.draft.is_none(), "dropped");
+    assert_eq!(ui.query, "shell", "the first Escape only drops the text");
+    assert!(
+        ui.input(env, &named(NamedKey::Tab), SIZE)
+            .actions
+            .is_empty()
+    );
+
+    let layout = Layout::compute(&theme, SIZE, false);
+    let side = layout.sidebar.unwrap();
+    let sidebar = click(Point::new(side.x + 20.0, side.y + 40.0));
+    let outside = click(Point::new(1.0, 1.0));
+    for (input, closes) in [
+        (named(NamedKey::Tab), false),
+        (sidebar, false),
+        (outside, true),
+    ] {
+        let mut ui = typing_in_shell(&fx, &theme);
+        let actions = ui.input(env, &input, SIZE).actions;
+        assert!(
+            matches!(&actions[0], Action::Edit {
+                target: EditTarget::App { field },
+                change: Change::Set(Setting::Str(shell)),
+            } if field == "shell" && shell.contains('x')),
+            "{actions:?}"
+        );
+        assert_eq!(actions[1..], [Action::Close][..usize::from(closes)]);
+        assert!(ui.draft.is_none(), "applied once");
+    }
+
+    // Text back to what is saved applies nothing.
+    let mut ui = typing_in_shell(&fx, &theme);
+    let target = EditTarget::App {
+        field: "custom-theme".into(),
+    };
+    ui.draft = Some((target, " ".into()));
+    assert!(
+        ui.input(env, &named(NamedKey::Tab), SIZE)
+            .actions
+            .is_empty()
+    );
+}
+
+/// Types into the focused Shell field of Search, which applies only once Enter is pressed.
+fn check_text_applies_on_enter(ui: &mut SettingsUi, env: SettingsEnv<'_>) {
+    let edited = ui.text(env, &TextEvent::Commit("x".into()));
+    assert!(edited.redraw);
+    assert!(edited.actions.is_empty(), "typing applies nothing");
+    let enter = key_press(
+        Key::Named(NamedKey::Enter),
+        Key::Named(NamedKey::Enter),
+        Modifiers::default(),
+    );
+    let committed = ui.input(env, &enter, SIZE).actions;
+    let [
+        Action::Edit {
+            target: EditTarget::App { field },
+            change: Change::Set(Setting::Str(shell)),
+        },
+    ] = &committed[..]
+    else {
+        panic!("Enter applies the text once: {committed:?}");
+    };
+    assert_eq!(field, "shell");
+    assert!(shell.contains('x'), "with what was typed: {shell}");
+}
+
 #[test]
 fn sidebar_search_pane_and_form_route_ime_and_keys() {
     let fx = Fixture::new("settings-pointer-ime");
@@ -223,8 +325,7 @@ fn sidebar_search_pane_and_form_route_ime_and_keys() {
         ui.text_area().is_some(),
         "search hit control reports IME text_area"
     );
-    let edited = ui.text(env, &TextEvent::Commit("x".into()));
-    assert!(edited.redraw && !edited.actions.is_empty());
+    check_text_applies_on_enter(&mut ui, env);
 
     // Shift+Tab from the App page background reaches Shell, the last control.
     send(&mut ui, &fx.host, vec![ChromeMessage::ClearSearch]);

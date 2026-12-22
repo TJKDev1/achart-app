@@ -119,6 +119,11 @@ pub(crate) fn volume_wasm() -> Vec<u8> {
     achart_host_wasmtime::build_plugin!("achart-plugin-chart-volume").unwrap()
 }
 
+/// The moving average's wasm build.
+pub(crate) fn moving_average_wasm() -> Vec<u8> {
+    achart_host_wasmtime::build_plugin!("achart-plugin-ind-ma").unwrap()
+}
+
 /// The default shell's wasm build.
 pub(crate) fn shell_wasm() -> Vec<u8> {
     achart_host_wasmtime::build_plugin!("achart-plugin-shell-default").unwrap()

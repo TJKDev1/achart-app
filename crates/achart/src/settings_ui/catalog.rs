@@ -6,14 +6,16 @@
 
 use std::collections::BTreeSet;
 
-use achart_core::{ChartId, Owner, Setting, Settings};
+use achart_core::{ChartId, NodeId, Owner, Schema, Setting, Settings};
 use achart_desktop::{Host, LayerTarget, Preferences, PresetId, Subject, TargetScope, Variant};
 use achart_host::settings_schema::{
     Field, FieldKind, Preset, SettingsSchema, ToSchema, same_setting,
 };
-use achart_host::{LayerValues, Resolved};
+use achart_host::{LayerValues, Resolved, SettingsCodec as _};
 
 use super::EditTarget;
+use crate::bundled::MOVING_AVERAGE;
+use crate::charts::bars_of;
 
 /// A chart series or node that declares a settings schema.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,11 +128,61 @@ pub(crate) fn display_name(host: &Host, plugin_id: &str) -> String {
     humanize_id(plugin_id)
 }
 
-/// Human-readable title for `subject`, or `"Settings"` if it is no longer in the graph.
+/// Human-readable title for `subject`, or `"Settings"` if it is no longer in the graph. A chart
+/// often has several moving averages, so each goes by its type and length, such as `EMA 20`, and
+/// the line that draws it as `EMA 20 line`.
 #[must_use]
 pub(crate) fn subject_title(host: &Host, subject: Subject) -> String {
-    subject_plugin(host, subject)
-        .map_or_else(|| "Settings".to_owned(), |id| display_name(host, &id))
+    let average = match subject {
+        Subject::Node(node) => average_title(host, node),
+        Subject::Series(series) => host
+            .graph()
+            .series(series)
+            .and_then(|series| average_title(host, series.inputs.first()?.node))
+            .map(|average| format!("{average} line")),
+    };
+    average
+        .or_else(|| subject_plugin(host, subject).map(|id| display_name(host, &id)))
+        .unwrap_or_else(|| "Settings".to_owned())
+}
+
+/// The type and the length of the moving average `node`, or `None` if it is another node.
+fn average_title(host: &Host, node: NodeId) -> Option<String> {
+    let description = host.graph().description(node)?;
+    if description.kind != MOVING_AVERAGE {
+        return None;
+    }
+    let settings = Settings::decode(&description.settings).ok()?;
+    let kind = plugin_schema(host, MOVING_AVERAGE)?.field("type")?;
+    let kind = format_setting(kind, settings.get("type")?);
+    Some(format!("{kind} {}", settings.int("length").ok()?))
+}
+
+/// The schema of what `subject` reads first, whose columns a column setting can name. A node
+/// nothing feeds gets the bars of its chart, which feed it once its column is one of theirs.
+pub(crate) fn input_schema(host: &Host, subject: Subject) -> Option<&Schema> {
+    let graph = host.graph();
+    let output = match subject {
+        Subject::Node(node) => {
+            let wires = graph.connections(node);
+            let feeding = wires.iter().find(|wire| wire.to == node.input(0));
+            feeding.map(|wire| wire.from).or_else(|| {
+                graph.inputs(node)?.first()?;
+                match graph.owner(node)? {
+                    Owner::Chart(chart) => bars_of(graph, chart),
+                    Owner::Window(_) => None,
+                }
+            })
+        }
+        Subject::Series(series) => graph.series(series)?.inputs.first().copied(),
+    };
+    graph.output_schema(output?)
+}
+
+/// The schema of the bars `chart` draws, whose columns your defaults for a plugin can name.
+pub(crate) fn bars_schema(host: &Host, chart: Option<ChartId>) -> Option<&Schema> {
+    let graph = host.graph();
+    graph.output_schema(bars_of(graph, chart?)?)
 }
 
 /// Converts a plugin id without a manifest display name into a readable sentence-case name.
@@ -252,7 +304,7 @@ pub(crate) fn chart_subjects(host: &Host, chart: ChartId) -> Vec<ChartSubject> {
             out.push(ChartSubject {
                 subject: Subject::Series(id),
                 plugin: series.kind.clone(),
-                name: display_name(host, &series.kind),
+                name: subject_title(host, Subject::Series(id)),
             });
         }
     }
@@ -263,7 +315,7 @@ pub(crate) fn chart_subjects(host: &Host, chart: ChartId) -> Vec<ChartSubject> {
             out.push(ChartSubject {
                 subject: Subject::Node(node),
                 plugin: description.kind.clone(),
-                name: display_name(host, &description.kind),
+                name: subject_title(host, Subject::Node(node)),
             });
         }
     }
@@ -272,7 +324,7 @@ pub(crate) fn chart_subjects(host: &Host, chart: ChartId) -> Vec<ChartSubject> {
 
 /// Nodes owned by `chart` plus any upstream source node feeding a series owned by `chart`
 /// (for example the shared workspace `src.sample` node on a default chart).
-fn chart_nodes(host: &Host, chart: ChartId) -> Vec<achart_core::NodeId> {
+fn chart_nodes(host: &Host, chart: ChartId) -> Vec<NodeId> {
     let mut nodes = host.graph().owned_by(Owner::Chart(chart));
     for (_, series) in host.graph().series_in_order() {
         if series.owner != Some(Owner::Chart(chart)) {

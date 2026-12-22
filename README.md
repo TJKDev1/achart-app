@@ -67,6 +67,7 @@ data, with a catalog of its spot pairs; [its README](plugins/src.kraken/README.m
 Kraken's limits and terms. `plugins/chart.candles` and `plugins/chart.line` build the engine's
 candles and line as series plugins; every chart draws its source's bars with the candles.
 `plugins/chart.volume` draws volume bars, which a new workspace's chart shows under the price.
+`plugins/ind.ma` is a moving average, which Indicators in the top bar adds to a chart.
 `plugins/shell.default` provides the Workstation layout: top bar, a drawing-tools rail that shows
 once a tool plugin is installed, right panel dock, status bar, corner price readout and chart
 context menu.

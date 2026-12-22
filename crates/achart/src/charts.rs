@@ -25,7 +25,7 @@ use achart_host::catalog::{Entry, EntryKind};
 use achart_host::settings_schema::SettingsSchema;
 use achart_view::{AxisMargins, AxisSide, Chart, YAxis};
 
-use crate::bundled::{CANDLES, SAMPLE_SOURCE, SAMPLE_SYMBOL, VOLUME};
+use crate::bundled::{CANDLES, LINE, SAMPLE_SOURCE, SAMPLE_SYMBOL, VOLUME};
 use crate::{preferences, workspace};
 
 /// How the charts draw their source's bars: every chart with a series of [`CANDLES`], and a new
@@ -108,21 +108,28 @@ pub(crate) fn sources(graph: &Graph) -> Vec<NodeId> {
         .collect()
 }
 
-/// The candles the graph's chart `chart` owns, if it has them.
+/// The series that draws the prices of the graph's chart `chart`, which owns it: its candles, or
+/// the line it shows in their place once the user picks that chart type. A line that draws an
+/// added plugin's column, such as a moving average, isn't one.
 pub(crate) fn candles_of(graph: &Graph, chart: ChartId) -> Option<(SeriesId, &Series)> {
-    series_of(graph, chart, CANDLES)
+    let reads_a_source = |series: &Series| {
+        let inputs = series
+            .inputs
+            .first()
+            .map(|output| graph.inputs(output.node));
+        inputs.flatten().is_some_and(<[_]>::is_empty)
+    };
+    graph.series_in_order().find(|(_, series)| {
+        series.owner == Some(Owner::Chart(chart))
+            && (series.kind == CANDLES || (series.kind == LINE && reads_a_source(series)))
+    })
 }
 
 /// The volume bars the graph's chart `chart` owns, if it has them.
 pub(crate) fn volume_of(graph: &Graph, chart: ChartId) -> Option<(SeriesId, &Series)> {
-    series_of(graph, chart, VOLUME)
-}
-
-/// The first series of `kind` the graph's chart `chart` owns.
-fn series_of<'a>(graph: &'a Graph, chart: ChartId, kind: &str) -> Option<(SeriesId, &'a Series)> {
     graph
         .series_in_order()
-        .find(|(_, series)| series.kind == kind && series.owner == Some(Owner::Chart(chart)))
+        .find(|(_, series)| series.kind == VOLUME && series.owner == Some(Owner::Chart(chart)))
 }
 
 /// Gives each of `charts` that has no symbol the symbol of the source its candles draw, so the
@@ -251,6 +258,54 @@ fn add_series(
         .add_series(series)
         .map(|_| ())
         .map_err(|error| error.to_string())
+}
+
+/// The output the candles of the graph's chart `chart` draw, if it has them.
+pub(crate) fn bars_of(graph: &Graph, chart: ChartId) -> Option<OutputPort> {
+    candles_of(graph, chart)?.1.inputs.first().copied()
+}
+
+/// Feeds the bars the candles of `chart` draw to the first input of each of its nodes if nothing
+/// feeds it, and to each input that `moved_from` feeds, the bars they drew before. A moving
+/// average follows its chart to another source this way, and reads again once its column is one
+/// the source has. The candles and the volume are series, not nodes: [`show_bars`] moves those.
+///
+/// A node the bars can't feed, such as an average of a column they lack, is left without an input
+/// and started over, so it shows nothing rather than another symbol's values. The caller holds
+/// the edit's undo group open.
+pub(crate) fn feed_readers(host: &mut Host, chart: ChartId, moved_from: Option<OutputPort>) {
+    let graph = host.graph();
+    let Some(bars) = bars_of(graph, chart) else {
+        return;
+    };
+    let mut unfed = Vec::new();
+    for node in graph.owned_by(Owner::Chart(chart)) {
+        let wires = graph.connections(node);
+        for index in 0..graph.inputs(node).map_or(0, <[_]>::len) {
+            let input = node.input(index);
+            let feeding = wires.iter().find(|wire| wire.to == input);
+            let from = feeding.map(|wire| wire.from);
+            // Another input may be meant to stay open, so only the first is filled.
+            let unwired = from.is_none() && index == 0;
+            if unwired || (from.is_some() && from == moved_from && from != Some(bars)) {
+                unfed.push(input);
+            }
+        }
+    }
+    for input in unfed {
+        let _before = host.graph_mut().disconnect(input);
+        let Err(error) = host.graph_mut().connect(bars, input) else {
+            continue;
+        };
+        if host.graph().output(input.node.output(0)).is_none() {
+            continue;
+        }
+        crate::report(&format!("a node of {chart} can't read its bars: {error}"));
+        let cleared = host.with_factory(|graph, factory| graph.restart(input.node, factory));
+        if let Err(error) = cleared {
+            crate::report(&format!("couldn't clear its old values: {error}"));
+        }
+    }
 }
 
 /// Makes series `id`, which is `series`, read `input` alone, if it doesn't already.
@@ -611,6 +666,7 @@ fn load(host: &mut Host, windows: &Windows, bars: &Bars, picked: &Picked) -> Res
         .filter(|_| host.graph().chart(chart).is_some())
         .ok_or(NotOpened::NoChart)?;
     let yours = your_defaults(host, &picked.plugin);
+    let before = bars_of(host.graph(), chart);
     let opened = host
         .open_entry(&OpenEntry {
             plugin: &picked.plugin,
@@ -624,6 +680,7 @@ fn load(host: &mut Host, windows: &Windows, bars: &Bars, picked: &Picked) -> Res
         })
         .map_err(NotOpened::Entry)?;
     show_bars(host.graph_mut(), bars, chart, layout, opened.node).map_err(NotOpened::Graph)?;
+    feed_readers(host, chart, before);
     name_charts(host, &[chart]).map_err(NotOpened::Graph)?;
     Ok(())
 }

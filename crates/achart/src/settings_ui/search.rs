@@ -3,14 +3,15 @@
 
 use std::collections::BTreeSet;
 
-use achart_core::{ChartId, Setting, Settings};
+use achart_core::{ChartId, Schema, Setting, Settings};
 use achart_desktop::{Host, Preferences, Subject};
-use achart_host::settings_schema::{Field, SettingsSchema};
+use achart_host::settings_schema::{Field, FieldKind, SettingsSchema};
 use achart_palette::{AliasContext, MatchCandidate, MatchScore, match_candidate};
 
 use super::EditTarget;
 use super::catalog::{
-    chart_subjects, default_target, display_name, format_setting, plugin_schema, value_or_default,
+    bars_schema, chart_subjects, default_target, display_name, format_setting, input_schema,
+    plugin_schema, value_or_default,
 };
 
 /// Where opening a page or search result navigates.
@@ -29,6 +30,8 @@ pub(crate) struct SearchHit {
     pub(crate) group_label: String,
     pub(crate) field: Field,
     pub(crate) value: Setting,
+    /// The columns a column field can name, or none if what it reads isn't known.
+    pub(crate) columns: Vec<String>,
     pub(crate) value_text: String,
     pub(crate) edit_target: EditTarget,
     pub(crate) destination: Destination,
@@ -63,6 +66,7 @@ pub(crate) fn search_fields(
             schema: &app_schema,
             values: &app_values,
             page_name: "App",
+            input: None,
             destination: &Destination::App,
         },
         |field| EditTarget::App {
@@ -83,6 +87,7 @@ pub(crate) fn search_fields(
                 schema,
                 values: &values,
                 page_name: &page_name,
+                input: bars_schema(host, chart),
                 destination: &destination,
             },
             |field| EditTarget::Plugin {
@@ -116,6 +121,7 @@ fn scan_chart_subjects(host: &Host, chart: ChartId, collector: &mut SearchCollec
                 schema,
                 values: &resolved.settings,
                 page_name: &page_name,
+                input: input_schema(host, subject.subject),
                 destination: &destination,
             },
             |field| EditTarget::Layer {
@@ -130,7 +136,22 @@ struct ScanPage<'a> {
     schema: &'a SettingsSchema,
     values: &'a Settings,
     page_name: &'a str,
+    /// What the page's subject reads, if known.
+    input: Option<&'a Schema>,
     destination: &'a Destination,
+}
+
+/// The names of `input`'s columns that `field` can name, if it's a column field.
+fn columns_for(field: &Field, input: Option<&Schema>) -> Vec<String> {
+    let (FieldKind::Column { types, .. }, Some(input)) = (&field.kind, input) else {
+        return Vec::new();
+    };
+    input
+        .columns
+        .iter()
+        .filter(|column| types.is_empty() || types.contains(&column.column_type))
+        .map(|column| column.name.clone())
+        .collect()
 }
 
 /// Accumulates search matches and candidate labels across multiple schemas.
@@ -195,6 +216,7 @@ impl<'a> SearchCollector<'a> {
                     field: field.clone(),
                     value_text: format_setting(field, &value),
                     value,
+                    columns: columns_for(field, page.input),
                     edit_target: make_target(field),
                     destination: page.destination.clone(),
                 };

@@ -29,6 +29,9 @@ pub(crate) const SAMPLE_SOURCE: &str = "src.sample";
 pub(crate) const SAMPLE_SYMBOL: &str = "SAMPLE";
 /// The id of the Kraken source, which reads Kraken's public market data.
 pub(crate) const KRAKEN_SOURCE: &str = "src.kraken";
+/// The bundled sources of bars. A chart opens one with a symbol, so the palette doesn't offer to
+/// add one as it adds an indicator.
+pub(crate) const SOURCES: [&str; 2] = [SAMPLE_SOURCE, KRAKEN_SOURCE];
 /// The hosts the Kraken source may reach: Kraken's REST API and its WebSocket.
 pub(crate) const KRAKEN_HOSTS: [&str; 2] = ["api.kraken.com", "ws.kraken.com"];
 /// The id of the candles, the series every chart draws its source's bars with.
@@ -37,6 +40,8 @@ pub(crate) const CANDLES: &str = "chart.candles";
 pub(crate) const LINE: &str = "chart.line";
 /// The id of the volume bars a new workspace's chart shows under its price.
 pub(crate) const VOLUME: &str = "chart.volume";
+/// The id of the moving average, an indicator the palette adds to a chart.
+pub(crate) const MOVING_AVERAGE: &str = "ind.ma";
 /// The bundled theme the app starts with and maps `default` to when preferences omit or reset
 /// the theme (DESIGN-SYSTEM §2).
 pub(crate) const DEFAULT_THEME: &str = "achart";
@@ -94,6 +99,11 @@ pub(crate) fn table() -> Vec<Bundled> {
         },
         Bundled {
             id: VOLUME,
+            grants: Vec::new(),
+            required: false,
+        },
+        Bundled {
+            id: MOVING_AVERAGE,
             grants: Vec::new(),
             required: false,
         },

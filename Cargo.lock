@@ -138,6 +138,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "achart-indicators"
+version = "0.0.0"
+source = "git+https://github.com/TJKDev1/achartengine?rev=1b2cd7c6eac33a8ffdff2bb1b5b97a4b72a2b0ce#1b2cd7c6eac33a8ffdff2bb1b5b97a4b72a2b0ce"
+dependencies = [
+ "achart-core",
+]
+
+[[package]]
 name = "achart-json"
 version = "0.0.0"
 source = "git+https://github.com/TJKDev1/achartengine?rev=1b2cd7c6eac33a8ffdff2bb1b5b97a4b72a2b0ce#1b2cd7c6eac33a8ffdff2bb1b5b97a4b72a2b0ce"
@@ -186,6 +194,15 @@ name = "achart-plugin-chart-volume"
 version = "0.0.0"
 dependencies = [
  "achart-host-wasmtime",
+ "achart-sdk",
+]
+
+[[package]]
+name = "achart-plugin-ind-ma"
+version = "0.0.0"
+dependencies = [
+ "achart-host-wasmtime",
+ "achart-indicators",
  "achart-sdk",
 ]
 
