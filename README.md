@@ -67,7 +67,8 @@ data, with a catalog of its spot pairs; [its README](plugins/src.kraken/README.m
 Kraken's limits and terms. `plugins/chart.candles` and `plugins/chart.line` build the engine's
 candles and line as series plugins; every chart draws its source's bars with the candles.
 `plugins/shell.default` provides the Workstation layout: top bar, a drawing-tools rail that shows
-once a `tool.*` plugin is installed, right panel dock, corner price readout and chart context menu.
+once a tool plugin is installed, right panel dock, status bar, corner price readout and chart
+context menu.
 
 To install a plugin of your own, start the app with `cargo run -- --install <plugin.wasm>`. It
 shows what the plugin asks for and installs it into `plugins` in the data folder if you approve.

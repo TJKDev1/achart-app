@@ -83,6 +83,13 @@ impl SurfaceCollector {
         self.regions.push(rect);
     }
 
+    /// Appends the status bar's drawing and its hit region, so a click on it doesn't reach the
+    /// chart.
+    pub(crate) fn append_status(&mut self, rect: Rect, commands: Vec<Command>) {
+        self.commands.extend(commands);
+        self.regions.push(rect);
+    }
+
     /// Appends the right panel dock's left divider, its surface-1 header strip and the header's
     /// hit region.
     pub(crate) fn append_dock_frame(

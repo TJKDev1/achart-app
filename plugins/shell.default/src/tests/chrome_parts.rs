@@ -1,0 +1,912 @@
+//! Tests of the second round of the window chrome: icons, dividers and the chart type in the
+//! top bar, the palette's shortcut on Search, the light or dark switch, the price's change, the
+//! status bar, menus opening below the bar, and hiding "Toggle tools" without tools.
+
+use achart_sdk::Shell;
+use achart_sdk::core::{ChartId, WindowId};
+use achart_sdk::draw::theme::{ColorToken, LengthToken, Lengths};
+use achart_sdk::draw::{Command, Paint, Point, Rect};
+use achart_sdk::host::command::Availability;
+use achart_sdk::host::source::ConnectionState;
+use achart_sdk::shell::{
+    ChartSource, Installed, InstalledCommand, Item, KeyboardTarget, ToolPlugin, WindowChart,
+    ZoneLabel,
+};
+use achart_sdk::view::{ChangeDirection, ChangeSince, Readout as ViewReadout, ReadoutChange};
+use achart_ui::{Button, ButtonIcon, ButtonKind, Choices, Icon, Widget};
+
+use super::details::{custom_lengths, installed_command, rect};
+use super::{
+    FixedMeasure, RAIL, Recorded, Recorder, click, near, sample_chart, sample_view,
+    single_chart_view,
+};
+use crate::chrome::{
+    ADD_COMMAND, ChartType, CommandRef, Compact, DARK_MODE_COMMAND, Fit, Message, PALETTE_COMMAND,
+    SETTINGS_COMMAND, TopBar, bar_width, chart_controls, chart_types, natural_width, top_bar_tree,
+};
+use crate::layout::{Geometry, Metrics, Wanted, text_width};
+use crate::readout::{change_color, readout_item};
+use crate::state::LayoutState;
+use crate::status::{
+    connection_color, connection_label, short_offset, status_commands, zone_label,
+};
+use crate::{TOGGLE_TOOLS_COMMAND, Workstation, window_bounds};
+
+/// [`custom_lengths`] with a 15 px icon, so the icon's side differs from every other length.
+fn lengths() -> Lengths {
+    let mut lengths = custom_lengths();
+    lengths.set_length(LengthToken::IconSize, 15.0);
+    lengths
+}
+
+fn metrics() -> Metrics {
+    Metrics::of(&lengths(), &FixedMeasure, RAIL)
+}
+
+/// A roomy top bar over `installed`, with no other window and no tools.
+fn bar<'a>(installed: &'a Installed, metrics: &'a Metrics) -> TopBar<'a> {
+    TopBar {
+        installed,
+        other_windows: &[],
+        other_charts: false,
+        has_tools: false,
+        fit: Fit {
+            width: 10_000.0,
+            metrics,
+            measure: &FixedMeasure,
+        },
+    }
+}
+
+/// Every button in `widget`'s tree, depth first.
+fn buttons<'w>(widget: &'w Widget<'static, Message>) -> Vec<&'w Button<'static, Message>> {
+    match widget {
+        Widget::Button(button) => vec![button],
+        Widget::Stack(stack) => stack.children.iter().flat_map(buttons).collect(),
+        Widget::Text(_)
+        | Widget::KeyHint(_)
+        | Widget::Icon(_)
+        | Widget::Checkbox(_)
+        | Widget::TextField(_)
+        | Widget::NumberField(_)
+        | Widget::Segmented(_)
+        | Widget::Dropdown(_)
+        | Widget::Swatch(_)
+        | Widget::List(_)
+        | Widget::Table(_)
+        | Widget::Menu(_)
+        | Widget::Scroll(_)
+        | Widget::Grid(_)
+        | Widget::Fill
+        | Widget::Divider => Vec::new(),
+    }
+}
+
+/// The button labelled `label` in `widget`'s tree.
+fn button<'w>(widget: &'w Widget<'static, Message>, label: &str) -> &'w Button<'static, Message> {
+    buttons(widget)
+        .into_iter()
+        .find(|button| button.label == label)
+        .unwrap_or_else(|| panic!("no button {label}"))
+}
+
+/// Whether `widget`'s tree has a muted text `content`.
+fn has_text(widget: &Widget<'static, Message>, content: &str) -> bool {
+    match widget {
+        Widget::Text(text) => text.content == content,
+        Widget::Stack(stack) => stack.children.iter().any(|child| has_text(child, content)),
+        Widget::Button(_)
+        | Widget::KeyHint(_)
+        | Widget::Icon(_)
+        | Widget::Checkbox(_)
+        | Widget::TextField(_)
+        | Widget::NumberField(_)
+        | Widget::Segmented(_)
+        | Widget::Dropdown(_)
+        | Widget::Swatch(_)
+        | Widget::List(_)
+        | Widget::Table(_)
+        | Widget::Menu(_)
+        | Widget::Scroll(_)
+        | Widget::Grid(_)
+        | Widget::Fill
+        | Widget::Divider => false,
+    }
+}
+
+/// How many upright dividers `widget`'s tree has.
+fn dividers(widget: &Widget<'static, Message>) -> usize {
+    match widget {
+        Widget::Divider => 1,
+        Widget::Stack(stack) => stack.children.iter().map(dividers).sum(),
+        Widget::Text(_)
+        | Widget::Button(_)
+        | Widget::KeyHint(_)
+        | Widget::Icon(_)
+        | Widget::Checkbox(_)
+        | Widget::TextField(_)
+        | Widget::NumberField(_)
+        | Widget::Segmented(_)
+        | Widget::Dropdown(_)
+        | Widget::Swatch(_)
+        | Widget::List(_)
+        | Widget::Table(_)
+        | Widget::Menu(_)
+        | Widget::Scroll(_)
+        | Widget::Grid(_)
+        | Widget::Fill => 0,
+    }
+}
+
+/// The app's chart-type command for `kind`, titled `title`.
+fn chart_type(kind: &str, title: &str, on: Option<bool>) -> InstalledCommand {
+    InstalledCommand {
+        title: title.into(),
+        ..installed_command(None, &format!("chart.type.{kind}"), on)
+    }
+}
+
+fn hidden(command: InstalledCommand) -> InstalledCommand {
+    InstalledCommand {
+        availability: Availability::Hidden,
+        ..command
+    }
+}
+
+fn with_commands(commands: Vec<InstalledCommand>) -> Installed {
+    Installed {
+        commands,
+        ..Installed::default()
+    }
+}
+
+#[test]
+fn metrics_size_controls_icons_dividers_rings_and_the_status_bar_from_tokens() {
+    let metrics = metrics();
+    assert!(near(metrics.thin, 2.0));
+    assert!(near(metrics.ring, 3.0));
+    // `size.control` 26 beats a 13 px line and `space.small` 4 above and below, 21.
+    assert!(near(metrics.control, 26.0));
+    assert!(near(metrics.icon, 15.0));
+    // An 11 px line, `space.small` 4 above and below, and the 2 px divider.
+    assert!(near(metrics.status_h, 11.0 + 8.0 + 2.0));
+
+    let mut small = lengths();
+    small.set_length(LengthToken::ControlHeight, 10.0);
+    small.set_length(LengthToken::IconSize, 0.0);
+    small.set_length(LengthToken::ThinLineWidth, 0.5);
+    small.set_length(LengthToken::FocusWidth, -1.0);
+    let small = Metrics::of(&small, &FixedMeasure, RAIL);
+    assert!(
+        near(small.control, 21.0),
+        "a control is never shorter than its text"
+    );
+    assert!(
+        near(small.icon, 13.0),
+        "an icon without a size is a line high"
+    );
+    assert!(
+        near(small.thin, 0.5),
+        "a divider is as thin as the theme says"
+    );
+    assert!(
+        near(small.border, 1.0),
+        "a strip's edge is at least a pixel"
+    );
+    assert!(near(small.ring, 0.0));
+}
+
+#[test]
+fn the_status_bar_takes_the_windows_foot_when_there_is_room() {
+    let metrics = metrics();
+    let wanted = Wanted {
+        rail: false,
+        dock: false,
+        status: true,
+    };
+    let geo = Geometry::compute(rect(10.0, 20.0, 1000.0, 600.0), &metrics, wanted);
+    let bar_h = metrics.top_bar_h;
+    assert_eq!(
+        geo.status,
+        Some(rect(10.0, 20.0 + 600.0 - 21.0, 1000.0, 21.0))
+    );
+    assert!(near(geo.charts.y, 20.0 + bar_h));
+    assert!(near(geo.charts.height, 600.0 - bar_h - 21.0));
+
+    let without = Geometry::compute(
+        rect(10.0, 20.0, 1000.0, 600.0),
+        &metrics,
+        Wanted {
+            status: false,
+            ..wanted
+        },
+    );
+    assert_eq!(without.status, None);
+    assert!(near(without.charts.height, 600.0 - bar_h));
+
+    // Room for the status bar and as much chart again, and a little less.
+    let just = Geometry::compute(rect(0.0, 0.0, 400.0, bar_h + 42.0), &metrics, wanted);
+    assert!(just.status.is_some(), "twice the bar's height is enough");
+    let short = Geometry::compute(rect(0.0, 0.0, 400.0, bar_h + 41.5), &metrics, wanted);
+    assert_eq!(short.status, None, "less leaves the chart all of it");
+}
+
+#[test]
+fn natural_width_counts_icons_text_and_dividers_exactly() {
+    // 10 px text, so a FixedMeasure label is 5.5 px a character; `space.small` 3,
+    // `space.medium` 5, a 7 px icon, a 30 px control and a 2 px divider.
+    let mut lengths = Lengths::base();
+    lengths.set_length(LengthToken::TextMd, 10.0);
+    lengths.set_length(LengthToken::SmallSpace, 3.0);
+    lengths.set_length(LengthToken::MediumSpace, 5.0);
+    lengths.set_length(LengthToken::IconSize, 7.0);
+    lengths.set_length(LengthToken::ControlHeight, 30.0);
+    lengths.set_length(LengthToken::ThinLineWidth, 2.0);
+    let metrics = Metrics::of(&lengths, &FixedMeasure, RAIL);
+    let fit = Fit {
+        width: 1_000.0,
+        metrics: &metrics,
+        measure: &FixedMeasure,
+    };
+    let key = achart_ui::Key::named("b");
+    let before = Widget::Button(Button {
+        key,
+        label: "More".into(),
+        icon: ButtonIcon::Before(Icon::PLUS),
+        kind: ButtonKind::Quiet,
+        on_press: Some(Message::Search),
+    });
+    // The 7 px icon, `space.small` 3, "More" 22 and 5 on each side.
+    assert!(near(natural_width(&before, fit), 42.0));
+    let only = Widget::icon_button(key, Icon::SETTING, "Settings", Message::Search);
+    assert!(
+        near(natural_width(&only, fit), 30.0),
+        "a square one control high"
+    );
+    assert!(near(natural_width(&Widget::text("ab"), fit), 11.0));
+    assert!(near(natural_width(&Widget::Divider, fit), 2.0));
+
+    let plain = || Widget::button(key, "More", Message::Search);
+    // Two 32 px controls, one 2 px divider between them, and four 5 px gaps between the
+    // controls, the divider, Fill and the 50 px app group.
+    assert!(near(bar_width(&[plain(), plain()], 50.0, fit), 136.0));
+    assert!(near(bar_width(&[plain()], 50.0, fit), 32.0 + 10.0 + 50.0));
+    assert!(near(bar_width(&[], 50.0, fit), 55.0));
+}
+
+#[test]
+fn chart_types_are_the_apps_shown_chart_type_commands() {
+    let installed = with_commands(vec![
+        chart_type("chart.candles", "Candles", Some(true)),
+        installed_command(None, PALETTE_COMMAND, None),
+        chart_type("chart.line", "", Some(false)),
+        hidden(chart_type("chart.area", "Area", None)),
+        installed_command(Some("chart.bars"), "chart.type.chart.bars", None),
+    ]);
+    assert_eq!(
+        chart_types(&installed),
+        [
+            ChartType {
+                kind: "chart.candles".into(),
+                label: "Candles".into(),
+                on: true,
+            },
+            ChartType {
+                kind: "chart.line".into(),
+                label: "chart.type.chart.line".into(),
+                on: false,
+            },
+        ],
+        "the app's own, not hidden, titled or by id, on only when the host says so"
+    );
+}
+
+/// The chart-type segments in `widget`'s tree.
+fn chart_type_choices<'w>(
+    widget: &'w Widget<'static, Message>,
+) -> Option<&'w Choices<'static, Message>> {
+    match widget {
+        Widget::Segmented(choices) if choices.label == "Chart type" => Some(choices),
+        Widget::Stack(stack) => stack.children.iter().find_map(chart_type_choices),
+        Widget::Text(_)
+        | Widget::KeyHint(_)
+        | Widget::Icon(_)
+        | Widget::Button(_)
+        | Widget::Checkbox(_)
+        | Widget::TextField(_)
+        | Widget::NumberField(_)
+        | Widget::Segmented(_)
+        | Widget::Dropdown(_)
+        | Widget::Swatch(_)
+        | Widget::List(_)
+        | Widget::Table(_)
+        | Widget::Menu(_)
+        | Widget::Scroll(_)
+        | Widget::Grid(_)
+        | Widget::Fill
+        | Widget::Divider => None,
+    }
+}
+
+/// The top bar over a chart with the chart types `types`.
+fn typed_bar(types: Vec<InstalledCommand>) -> Widget<'static, Message> {
+    let metrics = metrics();
+    top_bar_tree(
+        &single_chart_view(None),
+        &LayoutState::default(),
+        &bar(&with_commands(types), &metrics),
+    )
+}
+
+#[test]
+fn the_chart_type_control_marks_the_current_type_and_switches_it() {
+    let top = typed_bar(vec![
+        chart_type("chart.candles", "Candles", Some(false)),
+        chart_type("chart.line", "Line", Some(true)),
+    ]);
+    let choices = chart_type_choices(&top).expect("chart-type segments");
+    assert_eq!(choices.options, ["Candles", "Line"]);
+    assert_eq!(choices.selected, 1, "the current type is chosen");
+    assert_eq!(
+        dividers(&top),
+        2,
+        "the symbol | the timeframes | the chart type"
+    );
+    let select = choices.on_select.as_ref().expect("enabled");
+    let picked: Vec<Message> = (0..3).map(|index| select.message(index)).collect();
+    assert_eq!(
+        picked,
+        [
+            Message::SetChartType("chart.candles".into()),
+            Message::SetChartType("chart.line".into()),
+            Message::SetChartType("chart.line".into()),
+        ],
+        "an index past the types reads as the last"
+    );
+
+    let unmarked = typed_bar(vec![
+        chart_type("chart.candles", "Candles", None),
+        chart_type("chart.line", "Line", None),
+    ]);
+    assert!(
+        chart_type_choices(&unmarked).is_none(),
+        "hidden while the host marks no type, as with its series plugin missing"
+    );
+    let one = typed_bar(vec![chart_type("chart.candles", "Candles", Some(true))]);
+    assert!(
+        chart_type_choices(&one).is_none(),
+        "one chart type leaves nothing to switch to"
+    );
+}
+
+#[test]
+fn the_chart_type_shows_only_while_one_chart_shows() {
+    let metrics = metrics();
+    let installed = with_commands(vec![
+        chart_type("chart.candles", "Candles", Some(true)),
+        chart_type("chart.line", "Line", None),
+    ]);
+    let two = super::two_chart_view();
+    let all = top_bar_tree(&two, &LayoutState::default(), &bar(&installed, &metrics));
+    assert!(
+        chart_type_choices(&all).is_none(),
+        "in All the shell's active chart may not be the one the app marks"
+    );
+    let isolated = LayoutState {
+        isolated: std::collections::BTreeMap::from([(WindowId(0), ChartId(2))]),
+        ..LayoutState::default()
+    };
+    let tab = top_bar_tree(&two, &isolated, &bar(&installed, &metrics));
+    assert!(
+        chart_type_choices(&tab).is_some(),
+        "a tab isolating one chart shows its type"
+    );
+}
+
+#[test]
+fn set_chart_type_asks_the_host_for_the_active_chart() {
+    let lengths = lengths();
+    let mut shell: Workstation<Recorder> = Workstation::default();
+    let empty = sample_view(0, Vec::new(), Vec::new(), KeyboardTarget::Shell);
+    shell.view(&empty, &lengths, &FixedMeasure).unwrap();
+    shell.apply_message(WindowId(0), Message::SetChartType("chart.line".into()));
+    assert!(
+        shell.actions.calls.is_empty(),
+        "no chart, nothing to switch"
+    );
+    shell
+        .view(&single_chart_view(None), &lengths, &FixedMeasure)
+        .unwrap();
+    shell.apply_message(WindowId(0), Message::SetChartType("chart.line".into()));
+    assert_eq!(
+        shell.actions.calls,
+        [Recorded::SetChartType(ChartId(1), "chart.line".into())]
+    );
+}
+
+#[test]
+fn search_shows_the_palettes_shortcut_and_icons_mark_the_app_controls() {
+    let metrics = metrics();
+    let installed = with_commands(vec![
+        InstalledCommand {
+            chord_labels: vec!["⌘K".into(), "Ctrl+K".into()],
+            ..installed_command(None, PALETTE_COMMAND, None)
+        },
+        installed_command(None, ADD_COMMAND, None),
+        installed_command(None, SETTINGS_COMMAND, None),
+        installed_command(None, DARK_MODE_COMMAND, Some(true)),
+    ]);
+    let top = top_bar_tree(
+        &single_chart_view(None),
+        &LayoutState::default(),
+        &bar(&installed, &metrics),
+    );
+    let search = button(&top, "Search ⌘K");
+    assert_eq!(search.icon, ButtonIcon::Before(Icon::SEARCH));
+    assert_eq!(search.kind, ButtonKind::Secondary, "Search is outlined");
+    assert_eq!(search.on_press, Some(Message::Search));
+    assert_eq!(
+        button(&top, "Indicators").icon,
+        ButtonIcon::Before(Icon::PLUS)
+    );
+    let light = button(&top, "Light mode");
+    assert_eq!(
+        light.icon,
+        ButtonIcon::Only(Icon::SUN),
+        "dark shows the sun"
+    );
+    assert_eq!(
+        light.on_press,
+        Some(Message::Run(CommandRef::app(DARK_MODE_COMMAND)))
+    );
+    assert_eq!(
+        button(&top, "Settings").icon,
+        ButtonIcon::Only(Icon::SETTING)
+    );
+    // The symbol | the timeframes | Indicators, and Layout | the mode and Settings.
+    assert_eq!(dividers(&top), 3);
+}
+
+#[test]
+fn the_mode_switch_shows_the_moon_while_light_and_hidden_commands_show_nothing() {
+    let metrics = metrics();
+
+    for on in [Some(false), None] {
+        let light = with_commands(vec![installed_command(None, DARK_MODE_COMMAND, on)]);
+        let top = top_bar_tree(
+            &single_chart_view(None),
+            &LayoutState::default(),
+            &bar(&light, &metrics),
+        );
+        assert_eq!(
+            button(&top, "Dark mode").icon,
+            ButtonIcon::Only(Icon::MOON),
+            "light, or unknown, shows the moon"
+        );
+        assert_eq!(
+            button(&top, "Search").label,
+            "Search",
+            "no shortcut, no label"
+        );
+    }
+
+    let hidden_all = with_commands(vec![
+        hidden(installed_command(None, PALETTE_COMMAND, None)),
+        hidden(installed_command(None, SETTINGS_COMMAND, None)),
+        hidden(installed_command(None, DARK_MODE_COMMAND, Some(true))),
+    ]);
+    let top = top_bar_tree(
+        &single_chart_view(None),
+        &LayoutState::default(),
+        &bar(&hidden_all, &metrics),
+    );
+    let labels: Vec<_> = buttons(&top).iter().map(|b| b.label.to_string()).collect();
+    assert_eq!(
+        labels,
+        ["BTCUSDT", "Search"],
+        "hidden commands show nothing"
+    );
+    assert_eq!(dividers(&top), 1, "no icons, no divider before them");
+}
+
+#[test]
+fn the_source_goes_with_indicators_at_the_first_step() {
+    let metrics = metrics();
+    let installed = Installed::default();
+    let mut view = single_chart_view(None);
+    view.charts[0].source = Some(ChartSource {
+        name: "Kraken".into(),
+        connection: None,
+    });
+    let has_source = |compact| {
+        chart_controls(
+            &view,
+            &LayoutState::default(),
+            &bar(&installed, &metrics),
+            compact,
+        )
+        .iter()
+        .any(|widget| has_text(widget, "Kraken"))
+    };
+    assert!(has_source(Compact::Full));
+    assert!(
+        !has_source(Compact::NoSourceOrIndicators),
+        "gone exactly at the step named for it"
+    );
+}
+
+#[test]
+fn the_symbol_names_its_source_muted_while_there_is_room() {
+    let metrics = metrics();
+    let installed = Installed::default();
+    let mut view = single_chart_view(None);
+    view.charts[0].source = Some(ChartSource {
+        name: "Kraken".into(),
+        connection: Some(ConnectionState::Connected),
+    });
+    let top = top_bar_tree(&view, &LayoutState::default(), &bar(&installed, &metrics));
+    assert!(has_text(&top, "Kraken"));
+    view.charts[0].source = Some(ChartSource {
+        name: String::new(),
+        connection: None,
+    });
+    let top = top_bar_tree(&view, &LayoutState::default(), &bar(&installed, &metrics));
+    assert_eq!(dividers(&top), 1, "an unnamed source shows nothing");
+    assert!(!has_text(&top, ""));
+}
+
+/// Every text the drawing `item` writes: its content, origin and colour.
+fn texts(commands: &[Command]) -> Vec<(String, Point, Paint)> {
+    commands
+        .iter()
+        .flat_map(|command| match command {
+            Command::Text {
+                content,
+                origin,
+                color,
+                ..
+            } => vec![(content.clone(), *origin, *color)],
+            Command::Clip { commands, .. } => texts(commands),
+            Command::FillRects { .. }
+            | Command::Shadow { .. }
+            | Command::FillTriangles { .. }
+            | Command::Segments { .. }
+            | Command::Polyline { .. }
+            | Command::StrokeRects { .. } => Vec::new(),
+        })
+        .collect()
+}
+
+fn item_texts(item: &Item) -> Vec<(String, Point, Paint)> {
+    match item {
+        Item::Drawing { commands, .. } => texts(commands),
+        Item::Charts { .. } | Item::Panel { .. } => Vec::new(),
+    }
+}
+
+fn changed(chart: &mut WindowChart, percent: Option<&str>, direction: ChangeDirection) {
+    chart.readout = Some(ViewReadout {
+        value: "100.0".into(),
+        change: Some(ReadoutChange {
+            amount: "+1.5".into(),
+            percent: percent.map(Into::into),
+            direction,
+            since: ChangeSince::Day,
+        }),
+    });
+}
+
+/// The texts the readout over `chart` writes, on [`metrics`].
+fn readout_texts(chart: &WindowChart) -> Vec<(String, Point, Paint)> {
+    let readout = readout_item(
+        chart,
+        rect(0.0, 0.0, 800.0, 600.0),
+        &metrics(),
+        &FixedMeasure,
+    )
+    .expect("readout");
+    item_texts(&readout.item)
+}
+
+/// A Kraken chart of `timeframe`.
+fn kraken_chart(timeframe: &str) -> WindowChart {
+    WindowChart {
+        source: Some(ChartSource {
+            name: "Kraken".into(),
+            connection: None,
+        }),
+        ..sample_chart(1, "BTCUSDT", timeframe, None)
+    }
+}
+
+#[test]
+fn the_readout_writes_the_change_after_the_price_coloured_by_its_direction() {
+    let mut chart = kraken_chart("1h");
+    changed(&mut chart, Some("+1.52%"), ChangeDirection::Up);
+    let found = readout_texts(&chart);
+    assert_eq!(found[1].0, "Kraken · 1h", "the source and timeframe");
+    let (price, change) = (&found[2], &found[3]);
+    assert_eq!(change.0, "+1.5 +1.52%");
+    // The price starts 16 in and is 5 characters of 32 px at 0.55 wide; `space.medium` 8 after.
+    assert!(near(change.1.x, 16.0 + 5.0 * 32.0 * 0.55 + 8.0));
+    assert!(near(change.1.y, price.1.y), "on the price's baseline");
+    assert_eq!(change.2, Paint::Token(ColorToken::UpText));
+
+    changed(&mut chart, None, ChangeDirection::Down);
+    chart.source = None;
+    let found = readout_texts(&chart);
+    assert_eq!(found[1].0, "1h");
+    assert_eq!(found[3].0, "+1.5", "no percent from a zero before");
+    assert_eq!(found[3].2, Paint::Token(ColorToken::DownText));
+
+    assert_eq!(change_color(ChangeDirection::Up), ColorToken::UpText);
+    assert_eq!(change_color(ChangeDirection::Down), ColorToken::DownText);
+    assert_eq!(change_color(ChangeDirection::Flat), ColorToken::TextMuted);
+}
+
+#[test]
+fn the_readout_names_whichever_of_source_and_timeframe_there_is() {
+    let mut chart = kraken_chart("");
+    changed(&mut chart, None, ChangeDirection::Flat);
+    let found = readout_texts(&chart);
+    assert_eq!(found[1].0, "Kraken");
+    assert_eq!(
+        found[3].2,
+        Paint::Token(ColorToken::TextMuted),
+        "no move is muted"
+    );
+    chart.source = None;
+    let found = readout_texts(&chart);
+    assert_eq!(
+        found.len(),
+        3,
+        "the symbol, the price and the change: {found:?}"
+    );
+}
+
+#[test]
+fn connection_states_read_as_short_words_and_warn_when_not_trying() {
+    let read: Vec<_> = [
+        ConnectionState::Connected,
+        ConnectionState::Connecting,
+        ConnectionState::Reconnecting,
+        ConnectionState::Offline,
+        ConnectionState::Error,
+    ]
+    .into_iter()
+    .map(|state| (connection_label(state), connection_color(state)))
+    .collect();
+    assert_eq!(
+        read,
+        [
+            ("Connected", ColorToken::TextMuted),
+            ("Connecting", ColorToken::TextMuted),
+            ("Reconnecting", ColorToken::TextMuted),
+            ("Offline", ColorToken::Warning),
+            ("Failed", ColorToken::Warning),
+        ]
+    );
+}
+
+#[test]
+fn the_zone_reads_as_its_city_and_a_short_offset() {
+    let zone = |name: &str, offset: &str| ZoneLabel {
+        name: name.into(),
+        offset: offset.into(),
+    };
+    assert_eq!(zone_label(&ZoneLabel::utc()), "UTC");
+    assert_eq!(
+        zone_label(&zone("America/New_York", "UTC-05:00")),
+        "New York UTC−5"
+    );
+    assert_eq!(
+        zone_label(&zone("Europe/Berlin", "UTC+02:00")),
+        "Berlin UTC+2"
+    );
+    assert_eq!(
+        zone_label(&zone("Asia/Kolkata", "UTC+05:30")),
+        "Kolkata UTC+5:30"
+    );
+    assert_eq!(
+        zone_label(&zone("America/Argentina/Buenos_Aires", "UTC−03:00")),
+        "Buenos Aires UTC−3"
+    );
+    assert_eq!(zone_label(&zone("", "UTC+10:00")), "UTC+10");
+    assert_eq!(zone_label(&zone("Etc/Fixed", "")), "Fixed");
+    assert_eq!(
+        zone_label(&zone("Atlantic/Reykjavik", "UTC+00:00")),
+        "Reykjavik UTC+0"
+    );
+    assert_eq!(
+        zone_label(&zone("Pacific/Chatham", "UTC+12:45:30")),
+        "Chatham UTC+12:45:30",
+        "minutes and seconds stay when they aren't zero"
+    );
+    assert_eq!(
+        short_offset("GMT+1"),
+        "GMT+1",
+        "only the engine's form is shortened"
+    );
+    assert_eq!(short_offset("UTC"), "UTC");
+    assert_eq!(short_offset("UTC*02:00"), "UTC*02:00");
+}
+
+#[test]
+fn the_status_bar_writes_the_source_its_state_and_the_zone() {
+    let metrics = metrics();
+    let bar = rect(0.0, 500.0, 400.0, 21.0);
+    let mut chart = sample_chart(1, "BTCUSDT", "1h", None);
+    chart.source = Some(ChartSource {
+        name: "Kraken".into(),
+        connection: Some(ConnectionState::Error),
+    });
+    let commands = status_commands(
+        bar,
+        Some(&chart),
+        &ZoneLabel::utc(),
+        &metrics,
+        &FixedMeasure,
+    );
+    assert_eq!(
+        commands[0],
+        Command::FillRects {
+            color: ColorToken::Surface1.into(),
+            rects: vec![bar],
+        }
+    );
+    let Command::Segments { segments, .. } = &commands[1] else {
+        panic!("a divider along the top: {:?}", commands[1]);
+    };
+    // Half the 2 px divider down, so it lies inside the bar.
+    assert_eq!(
+        segments[..],
+        [[Point::new(0.0, 501.0), Point::new(400.0, 501.0)]]
+    );
+    let found = texts(&commands);
+    // The divider, `space.small` and 0.8 of an 11 px line.
+    let baseline = 500.0 + 2.0 + 4.0 + 11.0 * 0.8;
+    let small = |chars: f32| chars * 11.0 * 0.55;
+    assert_eq!(found[0].0, "Kraken");
+    assert!(near(found[0].1.x, 8.0) && near(found[0].1.y, baseline));
+    assert_eq!(found[0].2, Paint::Token(ColorToken::TextMuted));
+    assert_eq!(found[1].0, "Failed");
+    assert!(near(found[1].1.x, 8.0 + small(6.0) + 8.0));
+    assert_eq!(found[1].2, Paint::Token(ColorToken::Warning));
+    assert_eq!(found[2].0, "UTC");
+    assert!(near(found[2].1.x, 400.0 - 8.0 - small(3.0)));
+    assert!(near(found[2].1.y, baseline));
+}
+
+#[test]
+fn the_status_bar_leaves_out_what_it_doesnt_know() {
+    let metrics = metrics();
+    let bar = rect(0.0, 500.0, 400.0, 21.0);
+    let mut chart = sample_chart(1, "BTCUSDT", "1h", None);
+    chart.source = Some(ChartSource {
+        name: "Sample".into(),
+        connection: None,
+    });
+    let found = texts(&status_commands(
+        bar,
+        Some(&chart),
+        &ZoneLabel::utc(),
+        &metrics,
+        &FixedMeasure,
+    ));
+    let words: Vec<_> = found.iter().map(|text| text.0.as_str()).collect();
+    assert_eq!(words, ["Sample", "UTC"], "no report, no state");
+    let found = texts(&status_commands(
+        bar,
+        None,
+        &ZoneLabel::utc(),
+        &metrics,
+        &FixedMeasure,
+    ));
+    assert_eq!(found.len(), 1, "the zone alone");
+}
+
+#[test]
+fn a_window_with_a_chart_shows_the_status_bar_and_an_empty_one_doesnt() {
+    let lengths = lengths();
+    let mut shell: Workstation<Recorder> = Workstation::default();
+    let viewed = shell
+        .view(&single_chart_view(None), &lengths, &FixedMeasure)
+        .unwrap();
+    let status = shell.windows[&WindowId(0)]
+        .geometry
+        .status
+        .expect("a chart has a status bar");
+    let Some(Item::Drawing {
+        regions, commands, ..
+    }) = viewed.items.first()
+    else {
+        panic!("the chrome drawing first");
+    };
+    assert!(regions.contains(&status), "the status bar takes its clicks");
+    assert!(texts(commands).iter().any(|text| text.0 == "UTC"));
+
+    let empty = sample_view(1, Vec::new(), Vec::new(), KeyboardTarget::Shell);
+    shell.view(&empty, &lengths, &FixedMeasure).unwrap();
+    assert_eq!(shell.windows[&WindowId(1)].geometry.status, None);
+}
+
+#[test]
+fn menus_open_below_the_bar_anywhere_in_the_window() {
+    let strip = crate::layout::Strip {
+        rect: rect(0.0, 0.0, 1200.0, 44.0),
+        origin: Point::new(15.0, 25.0),
+        width: 1170.0,
+        height: 32.0,
+    };
+    assert_eq!(
+        window_bounds(&single_chart_view(None), strip),
+        Rect {
+            x: -15.0,
+            y: -25.0,
+            width: 1200.0,
+            height: 800.0,
+        }
+    );
+
+    let lengths = lengths();
+    let mut shell: Workstation<Recorder> = Workstation::default();
+    shell
+        .view(&single_chart_view(None), &lengths, &FixedMeasure)
+        .unwrap();
+    let top_bar = shell.windows[&WindowId(0)].geometry.top_bar;
+    let layout_x = {
+        // Layout sits after Search in the app group at the bar's right.
+        let chrome = &shell.windows[&WindowId(0)];
+        let right = top_bar.origin.x + top_bar.width - chrome.metrics.ring;
+        let layout_w = text_width("Layout", 13.0, &FixedMeasure) + 16.0 + 4.0 + 8.0;
+        right - layout_w / 2.0
+    };
+    click(
+        &mut shell,
+        Point::new(layout_x, top_bar.origin.y + 3.0 + 8.0),
+        &lengths,
+    );
+    let popover = shell.windows[&WindowId(0)]
+        .top_popover
+        .expect("Layout opens its menu");
+    // Below the 26 px button, which sits the ring's 3 into the strip.
+    assert!(
+        popover.y >= top_bar.origin.y + 3.0 + 26.0,
+        "the menu opens below its button: {popover:?}"
+    );
+    assert!(popover.x + popover.width <= 1200.0, "and inside the window");
+}
+
+#[test]
+fn toggle_tools_hides_without_a_tool_plugin_and_shows_with_one() {
+    let mut shell: Workstation<Recorder> = Workstation::default();
+    shell.installed(Installed::default()).unwrap();
+    shell.installed(Installed::default()).unwrap();
+    assert_eq!(
+        shell.actions.availability,
+        [(TOGGLE_TOOLS_COMMAND.to_owned(), Availability::Hidden)],
+        "reported once, not again while it holds"
+    );
+    let tools = Installed {
+        tools: vec![ToolPlugin {
+            plugin: "tool.line".into(),
+            name: "Line".into(),
+        }],
+        ..Installed::default()
+    };
+    shell.installed(tools).unwrap();
+    assert_eq!(
+        shell.actions.availability.last(),
+        Some(&(TOGGLE_TOOLS_COMMAND.to_owned(), Availability::Enabled))
+    );
+
+    let mut refused: Workstation<Recorder> = Workstation::default();
+    refused.actions.refuse_availability = true;
+    refused.installed(Installed::default()).unwrap();
+    refused.installed(Installed::default()).unwrap();
+    assert_eq!(
+        refused.actions.availability.len(),
+        2,
+        "a refused report is tried again with the next Installed"
+    );
+}
