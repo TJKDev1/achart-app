@@ -17,6 +17,7 @@ use achart_desktop::{
 use achart_host::SettingsCodec;
 use achart_host::manifest::{self, Permission, Role, StaticManifest, StaticPermission};
 use achart_host::read_settings_schema;
+use achart_host_wasmtime::WasmtimeRuntime;
 
 use crate::charts::Bars;
 use crate::workspace::stores_before_open;
@@ -273,12 +274,24 @@ pub(crate) fn host_with_catalog(workspace: &Path) -> Host {
     host
 }
 
+/// A runtime that keeps the plugins it compiles in `test-wasm-cache` beside the build's profile
+/// folder, such as `target/test-wasm-cache`. Compiling them is most of what a test costs, and the
+/// tests, their reruns and `cargo mutants` all load the same few modules.
+fn cached_runtime() -> WasmtimeRuntime {
+    /// Signs the cached modules. Only tests read them, so the key needn't be secret.
+    const KEY: [u8; 32] = *b"achart-app tests' module cache .";
+    let exe = std::env::current_exe().unwrap();
+    // The test binary is `<target>/<profile>/deps/achart-<hash>`.
+    let target = exe.ancestors().nth(3).unwrap();
+    WasmtimeRuntime::with_cache(target.join("test-wasm-cache"), &KEY).unwrap()
+}
+
 /// A host with no plugins, whose plugins would keep their stores in `workspace`, and their
 /// catalogs' in `catalogs` inside it.
 pub(crate) fn empty_host(workspace: &Path) -> Host {
     let storage = FileStorage::new(workspace.join(PLUGINS_FOLDER), 1 << 20);
     let catalogs = FileStorage::new(workspace.join("catalogs"), 1 << 20);
-    Host::new(7, storage, catalogs).unwrap()
+    Host::with_runtime(7, storage, catalogs, cached_runtime())
 }
 
 /// A plugin the user might install: the sample source's module under the id `test.feed`,
@@ -519,7 +532,7 @@ pub(crate) fn host_for(folder: &Path) -> (Host, PathBuf) {
         1 << 20,
     );
     let catalogs = FileStorage::new(unsaved.join("catalogs"), 1 << 20);
-    let mut host = Host::new(7, stores, catalogs).unwrap();
+    let mut host = Host::with_runtime(7, stores, catalogs, cached_runtime());
     host.load_plugin(&sample_wasm(), &[]).unwrap();
     host.load_series_plugin(&candles_wasm()).unwrap();
     host.load_plugin(&catalog_wasm(), &[Permission::Storage])
