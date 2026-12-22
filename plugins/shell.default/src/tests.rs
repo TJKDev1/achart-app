@@ -1010,6 +1010,7 @@ fn shell_with_tool() -> Workstation<Recorder> {
             tools: vec![ToolPlugin {
                 plugin: "tool.trendline".into(),
                 name: "Trend line".into(),
+                icon: None,
             }],
             active_tool: None,
         })
@@ -1196,6 +1197,7 @@ fn the_wasm_shell_reports_toggle_tools_to_the_host_as_tools_come_and_go() {
         tools: vec![ToolPlugin {
             plugin: "tool.trend-line".into(),
             name: "Trend line".into(),
+            icon: None,
         }],
         ..Installed::default()
     };

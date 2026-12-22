@@ -499,10 +499,12 @@ fn with_tools() -> Installed {
             ToolPlugin {
                 plugin: "tool.trendline".into(),
                 name: "Trend line".into(),
+                icon: None,
             },
             ToolPlugin {
                 plugin: "tool.fib".into(),
                 name: String::new(),
+                icon: None,
             },
         ],
         active_tool: Some("tool.fib".into()),
@@ -855,7 +857,7 @@ fn a_narrow_top_bar_drops_chart_controls_in_order() {
     assert!(full.contains(&"text Kraken".to_owned()), "{full:?}");
     let steps = [
         (Compact::NoSourceOrIndicators, "Indicators"),
-        (Compact::NoChartType, "seg Candles Line@0"),
+        (Compact::NoChartType, "Candles"),
         (Compact::TimeframeMenu, "seg 15m 1h 4h 1D@1"),
         (Compact::NoLink, "menu Link A"),
         (Compact::NoTabs, "seg All BTCUSDT ETHUSDT@1"),
