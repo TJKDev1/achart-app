@@ -9,7 +9,7 @@ use achart_draw::theme::{LengthToken, Mode, Theme};
 use achart_series::Unfit;
 
 use super::{Notices, label};
-use crate::bundled::{CANDLES, LINE};
+use crate::bundled::{CANDLES, LINE, VOLUME};
 use crate::picker::NOTICE_FOR;
 
 fn problem(series: SeriesId, kind: Problem) -> SeriesProblem {
@@ -103,6 +103,24 @@ fn a_problem_shows_in_the_window_of_its_series_named_for_it() {
         shown(&notices, drawn).as_deref(),
         Some("Series failed"),
         "a series that's gone shows where it was drawn"
+    );
+}
+
+#[test]
+fn volume_without_a_volume_column_is_no_problem_and_a_failure_is() {
+    let (graph, volume) = graph_of(VOLUME);
+    let mut notices = Notices::default();
+    let failed = Problem::Draw("x".into());
+    notices.add(&graph, WindowKey(1), &[problem(volume, unfit())]);
+    assert_eq!(shown(&notices, WindowKey(2)), None, "no bars, no error");
+    assert!(!notices.take_changed());
+
+    // The problems after one that doesn't count still show.
+    let both = [problem(volume, unfit()), problem(volume, failed)];
+    notices.add(&graph, WindowKey(1), &both);
+    assert_eq!(
+        shown(&notices, WindowKey(2)).as_deref(),
+        Some("Volume failed")
     );
 }
 

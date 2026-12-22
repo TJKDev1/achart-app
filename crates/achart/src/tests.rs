@@ -16,7 +16,7 @@ use achart_host::catalog::{Entry, EntryKind};
 use achart_view::{Beside, ChartLayout, Direction, Place, Viewport};
 
 use super::{
-    Args, ICONS, Opening, Pick, add_recent, app, args, clean_up, load_plugins, new_host,
+    Args, ICONS, Opening, Pick, add_recent, app, args, clean_up, load_bars, load_plugins, new_host,
     open_recent, open_theme, open_trust, open_windows, release_unsaved, remove_untouched,
     saver_for, start, start_notices, stores_before_open, theme_folder, unopened_message,
     window_icon, window_options, workspace_folder,
@@ -31,9 +31,9 @@ use crate::installed;
 use crate::preferences;
 use crate::recent::{RECENT_FILE, Recent};
 use crate::test_support::{
-    CATALOG_ID, bars, candles_wasm, catalog_wasm, empty_folder, empty_host, hand_empty_preferences,
-    host_for, host_with_catalog, host_with_sample, redo, run_catalog, sample_wasm, shell_wasm,
-    store_at, undo,
+    CATALOG_ID, bars, bars_with_volume, candles_wasm, catalog_wasm, empty_folder, empty_host,
+    hand_empty_preferences, host_for, host_with_catalog, host_with_sample, redo, run_catalog,
+    sample_wasm, shell_wasm, store_at, undo, volume_wasm,
 };
 use crate::trust_mark;
 use crate::workspace::{self, Location, Started, Unopened};
@@ -629,8 +629,13 @@ fn every_saved_window_opens_again_and_charts_saved_without_series_get_candles() 
     }
     started.windows = saved;
     started.as_saved = true;
-    let (windows, as_saved) =
-        open_windows(&mut host, &started, &bars(), &mut Dialogs::new()).unwrap();
+    let (windows, as_saved) = open_windows(
+        &mut host,
+        &started,
+        &bars_with_volume(),
+        &mut Dialogs::new(),
+    )
+    .unwrap();
     assert_eq!(
         windows.keys(),
         [WindowKey(2), WindowKey(5)],
@@ -643,7 +648,7 @@ fn every_saved_window_opens_again_and_charts_saved_without_series_get_candles() 
         .series_in_order()
         .map(|(_, series)| series.kind.as_str())
         .collect();
-    assert_eq!(kinds, [CANDLES, CANDLES]);
+    assert_eq!(kinds, [CANDLES, CANDLES], "and no volume");
 }
 
 #[test]
@@ -1286,6 +1291,35 @@ fn check_failure_window(error: &str) {
     let enter = crate::test_support::named_key_press(achart_draw::input::NamedKey::Enter);
     assert!(failure.input(&mut host, &enter, size).unwrap());
     assert!(!failure.is_open(), "OK closes the last message");
+}
+
+#[test]
+fn new_windows_show_volume_when_its_plugin_is_loaded() {
+    let folder = empty_folder("load-bars");
+    let plugins = folder.join("plugins");
+    fs::create_dir_all(&plugins).unwrap();
+    for (id, wasm) in [
+        (SAMPLE_SOURCE, sample_wasm()),
+        (CANDLES, candles_wasm()),
+        (SHELL_DEFAULT, shell_wasm()),
+    ] {
+        fs::write(plugins.join(format!("{id}.wasm")), wasm).unwrap();
+    }
+    let loaded = || {
+        let mut host = empty_host(&folder);
+        hand_empty_preferences(&mut host, &folder);
+        load_bars(
+            &mut host,
+            &folder.join("achart"),
+            &installed::folder_in(&folder),
+            &bundled::table(),
+            &mut Vec::new(),
+        )
+        .unwrap()
+    };
+    assert_eq!(loaded(), bars(), "candles alone without the plugin");
+    fs::write(plugins.join("chart.volume.wasm"), volume_wasm()).unwrap();
+    assert_eq!(loaded(), bars_with_volume());
 }
 
 /// The workspace in `folder` opened as the app starts it, on a new host with the sample source

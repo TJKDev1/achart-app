@@ -19,7 +19,7 @@ use achart_draw::text::Measure;
 use achart_draw::theme::Theme;
 use achart_host::manifest::Permission;
 
-use crate::bundled::{Bundled, CANDLES, LINE, SHELL_DEFAULT, granted};
+use crate::bundled::{Bundled, CANDLES, LINE, SHELL_DEFAULT, VOLUME, granted};
 use crate::installed::is_bundled;
 use crate::report;
 use crate::settings_ui::catalog::display_name;
@@ -623,7 +623,7 @@ fn bundled_rows(host: &Host, table: &[Bundled]) -> Vec<BundledRow> {
                 version: manifest.version.clone(),
                 name: display_name(host, bundled.id),
                 kind: match bundled.id {
-                    CANDLES | LINE => "Series",
+                    CANDLES | LINE | VOLUME => "Series",
                     SHELL_DEFAULT => "Shell",
                     _ => "Data",
                 }

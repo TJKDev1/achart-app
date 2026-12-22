@@ -16,8 +16,8 @@ achart-app
 The host is small on purpose. It finds the data folder, loads the bundled plugins, opens the
 workspace, opens a window and saves. Everything a user sees inside the window is meant to come
 from plugins written against the engine's public plugin API, the same API anyone can use
-(VISION §3). Today that is two sources, `src.sample` and `src.kraken`, two series,
-`chart.candles` and `chart.line`, and `shell.default`, which lays out every window with the
+(VISION §3). Today that is two sources, `src.sample` and `src.kraken`, three series,
+`chart.candles`, `chart.line` and `chart.volume`, and `shell.default`, which lays out every window with the
 Workstation layout. The engine's `ChartView` lays each chart out and draws the series the graph
 places on it.
 
@@ -168,6 +168,7 @@ app lists the missing plugins and stops. The log points to `scripts/build-plugin
 | `src.kraken` | `net` to `api.kraken.com` and `ws.kraken.com`; `storage`, for its catalog's copy of the pair list | no |
 | `chart.candles` | none | yes |
 | `chart.line` | none | no |
+| `chart.volume` | none | no |
 | `shell.default` | none | yes |
 
 A series plugin loads with `Host::load_series_plugin`, as a kind of series rather than of node.
@@ -402,8 +403,8 @@ licensed MIT OR Apache-2.0, so authors can copy it into a plugin under any licen
 workspace's `plugin` profile, then copies each module beside both the debug and the release
 binary, so `cargo run` and `cargo run --release` find them. The profile inherits `release` and
 adds `opt-level = "s"`, fat LTO and `strip = "symbols"`; only the script uses it, so the native
-app and the tests build as before. `chart.candles` and `chart.line` draw every frame, and at
-`"s"` their Draw took 30 to 60 % longer against engine ADR 0070's budget, so they build with
+app and the tests build as before. The three `chart.*` series draw every frame, and at
+`"s"` the candles' Draw took 30 to 60 % longer against engine ADR 0070's budget, so they build with
 `plugin-series`, the same profile at `opt-level = 3`. The script also remaps the
 workspace, cargo home and rustup home to `/achart`, `/cargo` and `/rustup` with
 `--remap-path-prefix`, and fails if a module still holds `/Users/` or `$HOME`, so shipped modules
@@ -415,6 +416,7 @@ one is over its budget:
 | Default (`src.sample`) | 72,000 | Core, ABI and SDK baseline |
 | `chart.candles` | 70,000 | Engine market-series candle drawing |
 | `chart.line` | 68,000 | Single-value line series |
+| `chart.volume` | 65,000 | Engine histogram drawing |
 | `src.kraken` | 152,000 | Catalog, JSON reader and SDK network calls |
 | `shell.default` | 198,000 | `achart-ui` widget library for the Workstation layout |
 
@@ -451,6 +453,22 @@ its section of `preferences.toml` and records the schema version with those sett
 the candles at the entry's source in the entry's undo step (§12). `chart.line` is bundled for
 the series that draw one value, such as another symbol compared on a chart, and nothing places
 one yet.
+
+**Volume.** The window the app opens for a new workspace also gets a series of `chart.volume`,
+which draws the `volume` column of the same bars, coloured by direction with `color.volume-up`
+and `color.volume-down`. It sits in a pane of its own under the price, a fifth of the chart high,
+on an axis without labels, with a legend row such as "Vol 360", in the undo step that adds the
+chart. The design has it in the foot of
+the price pane, which waits for y-axes with margins in the engine: without them the bars would
+cover the candles.
+
+`charts::show_bars` keeps volume on the candles' source, and leaves it out of a chart that has
+none. So a workspace saved before volume existed opens as it was, and a removed series stays away
+until an undo. A chart that the shell splits off or opens in a new window has no volume, because
+the engine gives it a single pane and the app can't change the panes of an open chart. If the
+plugin isn't loaded, new windows have the price pane alone, and a saved chart with volume opens
+with that pane empty. A source without a `volume` column shows no bars, and `notice.rs` drops the
+problem the engine reports for it.
 
 **Drawing.** Each window draws through `Windows::draw_window`, which calls `Host::before_frame`
 to start, bind and feed every shown series, asks the running shell for the window's items (or

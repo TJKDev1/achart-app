@@ -16,7 +16,7 @@ use achart_desktop::{LogicalSize, WindowKey};
 use achart_draw::theme::{ColorToken, FontToken, LengthToken, Theme, WeightToken};
 use achart_draw::{Command, Dash, Length, Paint, Point, Rect, Stroke};
 
-use crate::bundled::series_title;
+use crate::bundled::{VOLUME, series_title};
 use crate::picker::NOTICE_FOR;
 use crate::picker::draw::CHAR_WIDTH;
 use crate::report;
@@ -70,12 +70,18 @@ fn windows_of(graph: &Graph, id: SeriesId) -> Vec<WindowKey> {
 impl Notices {
     /// Reports each of `problems` in full, and shows each one's label in the windows that show
     /// its series on `graph`, or in `drawn`, the window whose draw found it, if the series is
-    /// gone. A window shows the last problem it got.
+    /// gone. A window shows the last problem it got. Volume bars whose source has no volume are
+    /// no problem.
     pub(crate) fn add(&mut self, graph: &Graph, drawn: WindowKey, problems: &[SeriesProblem]) {
         for problem in problems {
             let kind = graph
                 .series(problem.series)
                 .map(|series| series.kind.as_str());
+            // A source without volume is an ordinary source, so its chart shows no bars and says
+            // nothing.
+            if kind == Some(VOLUME) && matches!(problem.kind, Problem::Unfit(_)) {
+                continue;
+            }
             report(&format!(
                 "{} ({}): {}",
                 kind.unwrap_or("a removed series"),

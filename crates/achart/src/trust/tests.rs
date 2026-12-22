@@ -17,7 +17,7 @@ use crate::installed::{self, approved};
 use crate::test_support::{
     CATALOG_ID, FEED_ID, PROVIDER_ID, broken_feed_wasm, catalog_wasm, empty_folder, feed_wasm,
     finish_loads, host_with_sample, kraken_wasm, named_key_press, provider_wasm, sample_wasm,
-    shell_wasm, tool_feed_wasm, user_wasm,
+    shell_wasm, tool_feed_wasm, user_wasm, volume_wasm,
 };
 use crate::trust_mark;
 
@@ -170,6 +170,7 @@ fn the_manager_lists_the_bundled_plugins_that_loaded() {
     ];
     host.load_plugin(&kraken_wasm(), &grants).unwrap();
     host.load_plugin(&shell_wasm(), &[]).unwrap();
+    host.load_series_plugin(&volume_wasm()).unwrap();
     trust.open_manager(&host).unwrap();
     let Some(Shown::Manager(manager)) = &trust.shown else {
         panic!("the manager is open");
@@ -192,6 +193,7 @@ fn the_manager_lists_the_bundled_plugins_that_loaded() {
             (bundled::SAMPLE_SOURCE, "Data", true, 0),
             (bundled::KRAKEN_SOURCE, "Data", false, 2),
             (bundled::CANDLES, "Series", true, 0),
+            (bundled::VOLUME, "Series", false, 0),
             (bundled::SHELL_DEFAULT, "Shell", true, 0),
         ],
         "loaded plugins in table order, with their grants; line was not loaded"

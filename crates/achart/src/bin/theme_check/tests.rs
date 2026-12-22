@@ -233,6 +233,32 @@ fn series_checks_reject_detached_colours_and_changed_strokes() {
 }
 
 #[test]
+fn volume_must_be_the_candles_colours_muted() {
+    let violations_with = |up: &str| {
+        let text = format!(
+            "color.volume-up = \"{up}\"\ncolor.volume-down = \"alpha({{color.down}}, 0.3)\"\n"
+        );
+        let theme = theme_from_toml(&text, Mode::Dark);
+        let mut violations = Vec::new();
+        check_resolved_theme("graphite (dark)", "graphite", &[], &theme, &mut violations);
+        violations
+    };
+    let bad = [
+        ("opaque", "{color.up}"),
+        ("invisible", "alpha({color.up}, 0)"),
+        ("the other direction", "alpha({color.down}, 0.3)"),
+    ];
+    for (case, up) in bad {
+        assert_has(&violations_with(up), case, "`color.volume-up` must be");
+    }
+    let muted = violations_with("alpha({color.up}, 0.3)");
+    assert!(
+        !muted.iter().any(|one| one.to_string().contains("volume")),
+        "{muted:?}"
+    );
+}
+
+#[test]
 fn stone_and_print_require_hollow_up_bodies() {
     let theme = theme_from_toml("", Mode::Light);
     for name in ["stone", "print"] {

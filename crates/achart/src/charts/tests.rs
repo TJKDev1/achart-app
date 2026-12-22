@@ -1,24 +1,25 @@
-use achart_chart::ChartView;
+use achart_chart::{ChartView, Problem};
 use achart_core::{
     Change, ChartId, ColumnSpec, ColumnType, Context, Graph, Input, Node, NodeDescription,
     NodeError, NodeId, Owner, Placement, Schema, Settings, Timestamp,
 };
 use achart_desktop::{EntryError, Host, LogicalSize, NewChart, Variant, WindowKey, Windows};
 use achart_draw::theme::ColorToken;
-use achart_draw::{Command, Paint};
+use achart_draw::{Command, Paint, Rect};
 use achart_host::SettingsCodec as _;
 use achart_host::catalog::{Entry, EntryKind, TimeUnit, Timeframe};
 use achart_host::manifest::Permission;
 
-use achart_view::{Chart, LinkGroup};
+use achart_view::{AxisSide, Chart, LinkGroup};
 
 use super::{
     Bars, NotOpened, Picked, bars_port, candles_of, name_charts, open, open_window,
-    place_missing_bars, show_bars, source_of, your_defaults,
+    place_missing_bars, show_bars, source_of, volume_of, your_defaults,
 };
-use crate::bundled::{CANDLES, KRAKEN_HOSTS, KRAKEN_SOURCE, SAMPLE_SYMBOL};
+use crate::bundled::{CANDLES, KRAKEN_HOSTS, KRAKEN_SOURCE, SAMPLE_SYMBOL, VOLUME};
 use crate::test_support::{
-    CATALOG_ID, bars, empty_folder, hand_empty_preferences, host_with_catalog, kraken_wasm, undo,
+    CATALOG_ID, bars, bars_with_volume, empty_folder, hand_empty_preferences, host_with_catalog,
+    kraken_wasm, undo, volume_wasm,
 };
 use crate::workspace;
 
@@ -35,10 +36,21 @@ struct Setup {
 
 fn setup(name: &str) -> Setup {
     let folder = empty_folder(name);
+    let host = host_with_catalog(&folder);
+    setup_on(host, &folder, bars())
+}
+
+/// The [`setup`] with the volume plugin loaded, so its chart shows volume under the candles.
+fn setup_with_volume(name: &str) -> Setup {
+    let folder = empty_folder(name);
     let mut host = host_with_catalog(&folder);
-    hand_empty_preferences(&mut host, &folder);
+    host.load_series_plugin(&volume_wasm()).unwrap();
+    setup_on(host, &folder, bars_with_volume())
+}
+
+fn setup_on(mut host: Host, folder: &std::path::Path, bars: Bars) -> Setup {
+    hand_empty_preferences(&mut host, folder);
     let sample = workspace::add_sample(&mut host).unwrap();
-    let bars = bars();
     let mut windows = Windows::new(host.bus());
     let key = open_window(&mut host, &mut windows, &bars, sample).unwrap();
     let chart = windows.window(key).unwrap().focus().unwrap();
@@ -104,6 +116,15 @@ impl Setup {
         Some(input.node)
     }
 
+    /// The node whose bars the chart's volume draws.
+    fn volume_on(&self) -> Option<NodeId> {
+        let (_, series) = volume_of(self.host.graph(), self.chart)?;
+        let [input] = series.inputs[..] else {
+            panic!("volume reads one input: {series:?}");
+        };
+        Some(input.node)
+    }
+
     fn symbol(&self) -> String {
         self.host.graph().chart(self.chart).unwrap().symbol.clone()
     }
@@ -128,18 +149,37 @@ impl Setup {
 
 /// Whether `commands`, or those they clip, hold candle bodies, which only the candles draw.
 fn draws_candles(commands: &[Command]) -> bool {
-    commands.iter().any(|command| {
-        if let Command::Clip { commands, .. } = command {
-            return draws_candles(commands);
-        }
-        matches!(
-            command,
-            Command::FillRects {
-                color: Paint::Token(ColorToken::CandleUpBody | ColorToken::CandleDownBody),
+    !filled(
+        commands,
+        [ColorToken::CandleUpBody, ColorToken::CandleDownBody],
+    )
+    .is_empty()
+}
+
+/// The volume bars in `commands`, which only the volume series draws.
+fn volume_bars(commands: &[Command]) -> Vec<Rect> {
+    filled(commands, [ColorToken::VolumeUp, ColorToken::VolumeDown])
+}
+
+/// The rectangles `commands`, or those they clip, fill in one of `colors`.
+fn filled(commands: &[Command], colors: [ColorToken; 2]) -> Vec<Rect> {
+    commands
+        .iter()
+        .flat_map(|command| {
+            if let Command::Clip { commands, .. } = command {
+                return filled(commands, colors);
+            }
+            if let Command::FillRects {
+                color: Paint::Token(token),
                 rects,
-            } if !rects.is_empty()
-        )
-    })
+            } = command
+                && colors.contains(token)
+            {
+                return rects.clone();
+            }
+            Vec::new()
+        })
+        .collect()
 }
 
 #[test]
@@ -433,6 +473,131 @@ fn charts_without_series_get_candles_in_one_step() {
 
     undo(&mut setup.host, &mut setup.windows);
     assert_eq!(setup.host.graph().series_in_order().count(), 0, "one step");
+}
+
+#[test]
+fn a_new_window_shows_the_samples_volume_in_the_bottom_fifth_on_a_hidden_axis() {
+    let mut setup = setup_with_volume("charts-volume");
+    let layout = setup.windows.window(setup.key).unwrap().layout().unwrap();
+    let panes = &layout.chart(setup.chart).unwrap().panes;
+    let [price, foot] = panes.panes() else {
+        panic!("a price pane and a volume pane: {panes:?}");
+    };
+    let share = foot.height / (price.height + foot.height);
+    assert!((share - 0.2).abs() < 1e-9, "a fifth of the chart: {share}");
+    assert_eq!(foot.axes[0].side, AxisSide::Hidden, "no labels");
+    assert_eq!(price.axes[0].side, AxisSide::Right, "the price keeps its");
+
+    let (_, volume) = volume_of(setup.host.graph(), setup.chart).unwrap();
+    assert_eq!(volume.kind, VOLUME);
+    assert_eq!(volume.owner, Some(Owner::Chart(setup.chart)));
+    assert_eq!(volume.inputs, [setup.sample.output(0)]);
+    assert_eq!(volume.settings_version, Some(1));
+    assert_eq!(
+        volume.placements,
+        [Placement {
+            chart: setup.chart,
+            pane: foot.id,
+            axis: foot.axes[0].id,
+        }]
+    );
+    let (_, candles) = candles_of(setup.host.graph(), setup.chart).unwrap();
+    assert_eq!(candles.placements[0].pane, price.id, "above it");
+
+    setup.host.graph_mut().wake(setup.sample);
+    setup.host.step(Timestamp(60_000_000_000)).unwrap();
+    let commands = setup.draw();
+    assert!(draws_candles(&commands));
+    let bars = volume_bars(&commands);
+    assert!(!bars.is_empty(), "volume bars");
+    // The plot of the 600 pixel window ends 24 pixels from its edges.
+    let top = 24.0 + 552.0 * 0.8;
+    assert!(
+        bars.iter().all(|bar| bar.y >= top - 0.5),
+        "all in the bottom fifth: {bars:?}"
+    );
+}
+
+#[test]
+fn without_the_volume_plugin_a_new_window_has_the_price_pane_alone() {
+    let setup = setup("charts-no-volume");
+    assert_eq!(setup.volume_on(), None);
+    let layout = setup.windows.window(setup.key).unwrap().layout().unwrap();
+    assert_eq!(
+        layout.chart(setup.chart).unwrap(),
+        &workspace::new_chart(),
+        "no empty pane"
+    );
+}
+
+#[test]
+fn volume_follows_the_candles_to_the_source_of_an_entry_in_one_step() {
+    let mut setup = setup_with_volume("charts-volume-entry");
+    setup.open(&setup.picked(entry("SYM000"), None)).unwrap();
+    let node = setup.shown().unwrap();
+    assert_eq!(setup.candles_on(), Some(node));
+    assert_eq!(setup.volume_on(), Some(node));
+
+    undo(&mut setup.host, &mut setup.windows);
+    assert_eq!(setup.candles_on(), Some(setup.sample));
+    assert_eq!(setup.volume_on(), Some(setup.sample));
+}
+
+#[test]
+fn removed_volume_stays_away_until_an_undo_brings_it_back() {
+    let mut setup = setup_with_volume("charts-volume-removed");
+    let (id, _) = volume_of(setup.host.graph(), setup.chart).unwrap();
+    setup.host.graph_mut().remove_series(id);
+    setup.open(&setup.picked(entry("SYM000"), None)).unwrap();
+    assert_eq!(setup.volume_on(), None, "a new source doesn't add it");
+
+    undo(&mut setup.host, &mut setup.windows);
+    assert_eq!(setup.volume_on(), None, "the removal is its own step");
+    undo(&mut setup.host, &mut setup.windows);
+    assert_eq!(setup.volume_on(), Some(setup.sample));
+}
+
+#[test]
+fn candles_draw_over_a_source_without_volume_and_when_the_volume_plugin_is_gone() {
+    use ColumnType::{F64, Timestamp as Time};
+    let prices = [("open", F64), ("high", F64), ("low", F64), ("close", F64)];
+    let mut setup = setup_with_volume("charts-volume-missing");
+    let node = Outputs(vec![schema(Some(Time), &prices)]);
+    let node = setup.host.graph_mut().add_node(
+        Box::new(node),
+        NodeDescription {
+            kind: "test.prices".into(),
+            settings: Vec::new(),
+            settings_version: 1,
+        },
+    );
+    let layout = setup.windows.window(setup.key).unwrap().layout().unwrap();
+    let layout = layout.chart(setup.chart).unwrap().clone();
+    let graph = setup.host.graph_mut();
+    show_bars(graph, &setup.bars, setup.chart, &layout, node).unwrap();
+    setup.host.before_frame(&[setup.chart]);
+    let (volume, _) = volume_of(setup.host.graph(), setup.chart).unwrap();
+    let (candles, _) = candles_of(setup.host.graph(), setup.chart).unwrap();
+    let problems = setup.host.series_mut().take_problems();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].series, volume);
+    assert!(
+        matches!(problems[0].kind, Problem::Unfit(_)),
+        "which the notices leave out: {problems:?}"
+    );
+    assert!(setup.host.series().bound(candles).is_some());
+
+    let folder = empty_folder("charts-volume-unloaded");
+    let mut unloaded = setup_on(host_with_catalog(&folder), &folder, bars_with_volume());
+    unloaded.host.graph_mut().wake(unloaded.sample);
+    unloaded.host.step(Timestamp(60_000_000_000)).unwrap();
+    unloaded.host.before_frame(&[unloaded.chart]);
+    let problems = unloaded.host.series_mut().take_problems();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(matches!(problems[0].kind, Problem::UnknownKind(_)));
+    let commands = unloaded.draw();
+    assert!(draws_candles(&commands), "the chart still draws");
+    assert!(volume_bars(&commands).is_empty());
 }
 
 /// Sets `minutes` in your defaults for the catalog test plugin, and a rule for `SYM007`.

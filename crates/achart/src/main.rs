@@ -47,7 +47,7 @@ use achart_host::manifest::valid_id;
 use achart_host::settings_schema::{StaticField, StaticGroup, StaticSettingsSchema, ToSchema};
 
 use crate::app::{AChart, AppPalette, Failures, Saver, TITLE, build_theme};
-use crate::bundled::{Bundled, CANDLES, DEFAULT_THEME};
+use crate::bundled::{Bundled, CANDLES, DEFAULT_THEME, VOLUME};
 use crate::charts::Bars;
 use crate::data_folder::{System, data_folder};
 use crate::in_use::{Access, InUse, Unclaimed};
@@ -266,7 +266,10 @@ fn load_bars(
     let candles = loaded
         .series_schema(CANDLES)
         .ok_or_else(|| format!("{CANDLES} has no settings schema"))?;
-    let bars = Bars::new(candles, preferences::of(host))?;
+    let mut bars = Bars::new(candles, preferences::of(host))?;
+    if let Some(volume) = loaded.series_schema(VOLUME) {
+        bars = bars.with_volume(volume, preferences::of(host))?;
+    }
     // The host reports a series whose Draw takes over 2 ms in 60 frames running.
     host.series_mut()
         .set_clock(monotonic_clock(), DRAW_BUDGET_NANOS);

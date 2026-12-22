@@ -6,6 +6,9 @@
 //! bundled `chart.candles` on its main pane, owned by the chart, which draws the bars of the
 //! source the chart owns, or the sample source's if it owns none. Opening an entry gives the
 //! chart such a source, or loads the entry in the one it has, and points its candles at it.
+//!
+//! The chart of a window the app opens also gets a series of the bundled `chart.volume`, in a
+//! short pane under the price, which reads the same bars as the candles.
 
 use std::collections::BTreeMap;
 
@@ -20,18 +23,21 @@ use achart_desktop::{
 use achart_host::SettingsCodec as _;
 use achart_host::catalog::{Entry, EntryKind};
 use achart_host::settings_schema::SettingsSchema;
-use achart_view::Chart;
+use achart_view::{AxisSide, Chart, PaneLayout, YAxis};
 
-use crate::bundled::{CANDLES, SAMPLE_SOURCE, SAMPLE_SYMBOL};
+use crate::bundled::{CANDLES, SAMPLE_SOURCE, SAMPLE_SYMBOL, VOLUME};
 use crate::{preferences, workspace};
 
 /// How every chart draws its source's bars: a series of [`CANDLES`] that starts with these
-/// settings.
+/// settings, and in a new window one of [`VOLUME`] too.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Bars {
     /// The settings a new series starts with, encoded as the graph keeps them.
     pub(crate) settings: Vec<u8>,
     settings_version: u32,
+    /// The settings and their schema version a new series of [`VOLUME`] starts with, or `None`
+    /// if the plugin isn't loaded, when new charts show no volume.
+    volume: Option<(Vec<u8>, u32)>,
 }
 
 impl Bars {
@@ -42,15 +48,43 @@ impl Bars {
     ///
     /// If the settings don't encode.
     pub(crate) fn new(schema: &SettingsSchema, preferences: &Preferences) -> Result<Self, String> {
-        let settings = preferences
-            .plugin(CANDLES, schema)
-            .encode()
-            .map_err(|error| error.to_string())?;
         Ok(Self {
-            settings,
+            settings: starting_settings(CANDLES, schema, preferences)?,
             settings_version: schema.version,
+            volume: None,
         })
     }
+
+    /// These bars, with volume in new windows that starts with the settings in `schema`, the
+    /// volume plugin's, as its section of `preferences` sets them.
+    ///
+    /// # Errors
+    ///
+    /// If the settings don't encode.
+    pub(crate) fn with_volume(
+        self,
+        schema: &SettingsSchema,
+        preferences: &Preferences,
+    ) -> Result<Self, String> {
+        let settings = starting_settings(VOLUME, schema, preferences)?;
+        Ok(Self {
+            volume: Some((settings, schema.version)),
+            ..self
+        })
+    }
+}
+
+/// The settings a new series of `kind` starts with, encoded: those in `schema`, as the plugin's
+/// section of `preferences` sets them.
+fn starting_settings(
+    kind: &str,
+    schema: &SettingsSchema,
+    preferences: &Preferences,
+) -> Result<Vec<u8>, String> {
+    preferences
+        .plugin(kind, schema)
+        .encode()
+        .map_err(|error| error.to_string())
 }
 
 /// The source the graph's chart `chart` owns: its first node with no inputs.
@@ -72,9 +106,19 @@ pub(crate) fn sources(graph: &Graph) -> Vec<NodeId> {
 
 /// The candles the graph's chart `chart` owns, if it has them.
 pub(crate) fn candles_of(graph: &Graph, chart: ChartId) -> Option<(SeriesId, &Series)> {
+    series_of(graph, chart, CANDLES)
+}
+
+/// The volume bars the graph's chart `chart` owns, if it has them.
+pub(crate) fn volume_of(graph: &Graph, chart: ChartId) -> Option<(SeriesId, &Series)> {
+    series_of(graph, chart, VOLUME)
+}
+
+/// The first series of `kind` the graph's chart `chart` owns.
+fn series_of<'a>(graph: &'a Graph, chart: ChartId, kind: &str) -> Option<(SeriesId, &'a Series)> {
     graph
         .series_in_order()
-        .find(|(_, series)| series.kind == CANDLES && series.owner == Some(Owner::Chart(chart)))
+        .find(|(_, series)| series.kind == kind && series.owner == Some(Owner::Chart(chart)))
 }
 
 /// Gives each of `charts` that has no symbol the symbol of the source its candles draw, so the
@@ -155,7 +199,8 @@ pub(crate) fn bars_port(graph: &Graph, source: NodeId) -> OutputPort {
 const BARS: [&str; 4] = ["open", "high", "low", "close"];
 
 /// Points the candles of the graph's chart `chart`, laid out as `layout`, at the bars of
-/// `source` ([`bars_port`]), or places them on its main pane if it has none.
+/// `source` ([`bars_port`]), or places them on its main pane if it has none. The chart's volume
+/// follows the candles. One the user removed stays away.
 ///
 /// # Errors
 ///
@@ -168,17 +213,13 @@ pub(crate) fn show_bars(
     source: NodeId,
 ) -> Result<(), String> {
     let input = bars_port(graph, source);
-    if let Some((id, series)) = candles_of(graph, chart) {
-        if series.inputs == [input] {
-            return Ok(());
-        }
-        let series = Series {
-            inputs: vec![input],
-            ..series.clone()
-        };
-        return graph
-            .set_series(id, series)
-            .map_err(|error| error.to_string());
+    if let Some((id, volume)) = volume_of(graph, chart) {
+        let volume = volume.clone();
+        read_from(graph, id, volume, input)?;
+    }
+    if let Some((id, candles)) = candles_of(graph, chart) {
+        let candles = candles.clone();
+        return read_from(graph, id, candles, input);
     }
     let (pane, axis) = main_pane(layout).ok_or("the chart has no pane")?;
     let series = Series {
@@ -195,22 +236,65 @@ pub(crate) fn show_bars(
         .map_err(|error| error.to_string())
 }
 
+/// Makes series `id`, which is `series`, read `input` alone, if it doesn't already.
+fn read_from(
+    graph: &mut Graph,
+    id: SeriesId,
+    series: Series,
+    input: OutputPort,
+) -> Result<(), String> {
+    if series.inputs == [input] {
+        return Ok(());
+    }
+    let inputs = vec![input];
+    graph
+        .set_series(id, Series { inputs, ..series })
+        .map_err(|error| error.to_string())
+}
+
+/// The volume pane's height as a share of the panes above it, which makes it a fifth of the
+/// chart.
+const VOLUME_HEIGHT: f64 = 0.25;
+
+/// Adds a pane for volume at the foot of `panes`, on an axis without labels, and returns the
+/// pane and the axis.
+///
+/// The bars belong in the foot of the price pane, on an axis of their own. The engine's axes
+/// have no margins yet, so there they would cover the candles.
+fn add_volume_pane(panes: &mut PaneLayout) -> Result<(PaneId, AxisId), String> {
+    let above: f64 = panes.panes().iter().map(|pane| pane.height).sum();
+    let (pane, id) = panes
+        .add_pane(usize::MAX, above * VOLUME_HEIGHT)
+        .map_err(|error| error.to_string())?;
+    let axis = panes.axis(id).copied().ok_or("the new pane has no axis")?;
+    let side = AxisSide::Hidden;
+    panes
+        .set_axis(YAxis { side, ..axis })
+        .map_err(|error| error.to_string())?;
+    Ok((pane, id))
+}
+
 /// Opens a window of a new chart of `sample`'s bars, showing [`SAMPLE_SYMBOL`], as one undo
 /// step, and returns its key. The
 /// first window of a new workspace opens in the start's repair, so no undo closes it.
 ///
 /// # Errors
 ///
-/// If the graph refuses the chart or its candles. Nothing changes then.
+/// If the graph refuses the chart or its series. Nothing changes then.
 pub(crate) fn open_window(
     host: &mut Host,
     windows: &mut Windows,
     bars: &Bars,
     sample: NodeId,
 ) -> Result<WindowKey, String> {
+    let mut chart = workspace::new_chart();
+    let volume = match &bars.volume {
+        Some(start) => Some((start, add_volume_pane(&mut chart.panes)?)),
+        None => None,
+    };
     let new = NewChart {
         view: ChartView::new(),
-        chart: workspace::new_chart(),
+        chart,
         symbol: SAMPLE_SYMBOL.into(),
         timeframe: String::new(),
     };
@@ -220,7 +304,21 @@ pub(crate) fn open_window(
         .open(host, new)
         .map_err(|error| error.to_string())
         .and_then(|(key, chart)| {
-            show_bars(host.graph_mut(), bars, chart, &layout, sample)?;
+            let graph = host.graph_mut();
+            show_bars(graph, bars, chart, &layout, sample)?;
+            if let Some(((settings, version), (pane, axis))) = volume {
+                let series = Series {
+                    kind: VOLUME.into(),
+                    settings: settings.clone(),
+                    settings_version: Some(*version),
+                    inputs: vec![bars_port(graph, sample)],
+                    owner: Some(Owner::Chart(chart)),
+                    placements: vec![Placement { chart, pane, axis }],
+                };
+                graph
+                    .add_series(series)
+                    .map_err(|error| error.to_string())?;
+            }
             Ok(key)
         });
     if opened.is_err() {

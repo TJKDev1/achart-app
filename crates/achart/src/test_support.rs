@@ -113,6 +113,11 @@ pub(crate) fn line_wasm() -> Vec<u8> {
     achart_host_wasmtime::build_plugin!("achart-plugin-chart-line").unwrap()
 }
 
+/// The volume bars' wasm build.
+pub(crate) fn volume_wasm() -> Vec<u8> {
+    achart_host_wasmtime::build_plugin!("achart-plugin-chart-volume").unwrap()
+}
+
 /// The default shell's wasm build.
 pub(crate) fn shell_wasm() -> Vec<u8> {
     achart_host_wasmtime::build_plugin!("achart-plugin-shell-default").unwrap()
@@ -122,6 +127,14 @@ pub(crate) fn shell_wasm() -> Vec<u8> {
 pub(crate) fn bars() -> Bars {
     let schema = read_settings_schema(&candles_wasm()).unwrap().unwrap();
     Bars::new(&schema, &Preferences::empty("unused")).unwrap()
+}
+
+/// The [`bars`] with volume in new windows, as when the volume plugin is loaded.
+pub(crate) fn bars_with_volume() -> Bars {
+    let schema = read_settings_schema(&volume_wasm()).unwrap().unwrap();
+    bars()
+        .with_volume(&schema, &Preferences::empty("unused"))
+        .unwrap()
 }
 
 /// A host whose plugins keep their stores in `workspace`, with the sample source and the
