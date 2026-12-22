@@ -16,10 +16,10 @@ use achart_host::catalog::{Entry, EntryKind};
 use achart_view::{Beside, ChartLayout, Direction, Place, Viewport};
 
 use super::{
-    Args, ICONS, Opening, Pick, add_recent, app, args, clean_up, load_plugins, new_host,
-    open_recent, open_theme, open_trust, open_windows, release_unsaved, remove_untouched,
-    saver_for, start, start_notices, stores_before_open, theme_folder, unopened_message,
-    window_icon, window_options, workspace_folder,
+    Args, ICONS, Opening, Pick, add_recent, app, args, clean_up, host_with_preferences,
+    load_plugins, new_host, open_recent, open_theme, open_trust, open_windows, release_unsaved,
+    remove_untouched, saver_for, start, start_notices, stores_before_open, theme_folder,
+    unopened_message, window_icon, window_options, workspace_folder,
 };
 use crate::app::{AChart, Saver};
 use crate::bundled::{self, CANDLES, SAMPLE_SOURCE, SAMPLE_SYMBOL, SHELL_DEFAULT};
@@ -586,9 +586,9 @@ fn each_chord_parses_and_the_workspace_commands_come_unbound() {
     );
     assert_eq!(
         commands.commands.len(),
-        19,
-        "ten without a chord: three workspace commands, five palette scopes and the watchlist's \
-         add and remove"
+        20,
+        "eleven without a chord: three workspace commands, five palette scopes, the dark mode \
+         switch and the watchlist's add and remove"
     );
 }
 
@@ -719,7 +719,7 @@ fn notice_in(notices: &crate::notice::Notices, window: WindowKey) -> Option<Stri
     let theme = achart_draw::theme::Theme::new(achart_draw::theme::Mode::Dark);
     let size = achart_desktop::LogicalSize::new(800, 600);
     notices
-        .draw(window, &theme, size)
+        .draw(window, &theme, size, 0.0)
         .into_iter()
         .find_map(|command| {
             let achart_draw::Command::Text { content, .. } = command else {
@@ -1105,12 +1105,12 @@ fn open_trust_runs_setup_when_trust_mark_is_missing_or_corrupt() {
     let installs = installed::folder_in(&folder);
     let mut host = empty_host(&folder);
 
-    let missing = open_trust(&mut host, &folder, installs.clone(), bundled::table(), None);
+    let missing = open_trust(&mut host, &folder, installs.clone(), None);
     assert!(missing.is_open(), "missing trust-mark.toml opens setup");
     assert!(host.trust_mark().is_none(), "host has no mark yet");
 
     fs::write(trust_mark::path_in(&folder), "not valid toml").unwrap();
-    let corrupt = open_trust(&mut host, &folder, installs, bundled::table(), None);
+    let corrupt = open_trust(&mut host, &folder, installs, None);
     assert!(corrupt.is_open(), "unreadable trust-mark.toml opens setup");
     assert!(host.trust_mark().is_none(), "corrupt mark isn't loaded");
 }
@@ -1124,7 +1124,7 @@ fn open_trust_loads_saved_mark_and_handles_install_argument() {
     trust_mark::save(&trust_mark::path_in(&folder), &mark).unwrap();
 
     let open = |host: &mut Host, install: Option<&Path>| {
-        open_trust(host, &folder, installs.clone(), bundled::table(), install)
+        open_trust(host, &folder, installs.clone(), install)
     };
     assert!(
         !open(&mut host, None).is_open(),
@@ -1236,6 +1236,13 @@ fn the_apps_host_keeps_a_plugins_store_in_the_folder_it_is_given() {
         Some("2"),
         "within the quota"
     );
+}
+
+#[test]
+fn the_apps_host_starts_with_the_preferences_in_the_data_folder() {
+    let data = empty_folder("host-preferences");
+    let host = host_with_preferences(&data, &data.join("stores")).unwrap();
+    assert_eq!(preferences::of(&host).path(), data.join("preferences.toml"));
 }
 
 #[test]

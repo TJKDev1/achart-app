@@ -148,10 +148,9 @@ fn prepare(reports: &mut Vec<String>) -> Result<Launch, Box<dyn Error>> {
     let (mut opening, in_use) = claimed.opening(&data.join(workspaces::FOLDER));
     let (stores, unsaved) = stores_before_open(&data, &opening.folder, opening.access);
     let mut host = host_with_preferences(&data, &stores)?;
-    let table = bundled::table();
     let installs = installed::folder_in(&data);
     let exe = env::current_exe()?;
-    let bars = load_bars(&mut host, &exe, &installs, &table, reports)?;
+    let bars = load_bars(&mut host, &exe, &installs, reports)?;
     let mut dialogs = Dialogs::new();
     let (started, mut windows, as_saved) = start(&mut host, &mut opening, &bars, &mut dialogs)?;
     dialogs::startup_reports(&mut dialogs, reports);
@@ -178,13 +177,14 @@ fn prepare(reports: &mut Vec<String>) -> Result<Launch, Box<dyn Error>> {
         theme_problems: opened_theme.problems,
         close_save_failed: false,
         failures: Failures::default(),
-        trust: open_trust(&mut host, &data, installs, table, install.as_deref()),
+        trust: open_trust(&mut host, &data, installs, install.as_deref()),
         keymap: Keymap::default(),
         picker: None,
         linked: None,
         settings: None,
         palette: AppPalette::new(),
         latest_input: None,
+        chart_type_shown: None,
         pref_undo: None,
         watchlist: WatchlistLinks::new(&host),
         toasts: Toasts::default(),
@@ -259,10 +259,16 @@ fn load_bars(
     host: &mut Host,
     exe: &Path,
     installs: &PluginFolder,
-    table: &[Bundled],
     reports: &mut Vec<String>,
 ) -> Result<Bars, Box<dyn Error>> {
-    let loaded = load_plugins(host, &bundled::folder_beside(exe), installs, table, reports)?;
+    let table = bundled::table();
+    let loaded = load_plugins(
+        host,
+        &bundled::folder_beside(exe),
+        installs,
+        &table,
+        reports,
+    )?;
     let candles = loaded
         .series_schema(CANDLES)
         .ok_or_else(|| format!("{CANDLES} has no settings schema"))?;
@@ -279,7 +285,6 @@ fn open_trust(
     host: &mut Host,
     data: &Path,
     installs: PluginFolder,
-    table: Vec<Bundled>,
     install: Option<&Path>,
 ) -> Trust {
     let mark_path = trust_mark::path_in(data);
@@ -287,7 +292,7 @@ fn open_trust(
         report(&error);
         None
     });
-    let mut trust = Trust::new(installs, table);
+    let mut trust = Trust::new(installs, bundled::table());
     let Some(mark) = loaded else {
         trust.open_setup(mark_path, install.map(Path::to_path_buf));
         return trust;
@@ -373,6 +378,13 @@ fn release_unsaved(unsaved: Unsaved) {
     }
 }
 
+/// [`new_host`] with the user's preferences from `data`, before any node or shell reads them.
+fn host_with_preferences(data: &Path, stores: &Path) -> Result<Host, DesktopError> {
+    let mut host = new_host(data, stores)?;
+    host.set_preferences(open_preferences(&data.join("preferences.toml")));
+    Ok(host)
+}
+
 /// A host whose nodes keep their stores in `stores` until a workspace opens or saves
 /// ([`workspace::stores_before_open`]), and whose source catalogs keep theirs in the data folder
 /// `data`, outside every workspace (engine ADR 0067).
@@ -382,13 +394,6 @@ fn new_host(data: &Path, stores: &Path) -> Result<Host, DesktopError> {
         FileStorage::new(stores, STORE_QUOTA),
         FileStorage::new(data.join(CATALOGS_FOLDER), STORE_QUOTA),
     )
-}
-
-/// [`new_host`] with the user's preferences, handed over before any node or shell reads them.
-fn host_with_preferences(data: &Path, stores: &Path) -> Result<Host, DesktopError> {
-    let mut host = new_host(data, stores)?;
-    host.set_preferences(open_preferences(&data.join("preferences.toml")));
-    Ok(host)
 }
 
 /// The workspace folder whose theme file the app reads: `folder`, unless the app left the

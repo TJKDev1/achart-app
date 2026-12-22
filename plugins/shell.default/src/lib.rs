@@ -1,25 +1,30 @@
 //! `shell.default`, AChart's bundled shell plugin with the Workstation layout (engine ADR 0064,
 //! `docs/DESIGN-SYSTEM.md` §2 and §4).
 //!
-//! Workstation frames the chart area with three collapsible chrome strips built on `achart-ui`:
-//! a top bar with the symbol, chart tabs,
-//! timeframes, Indicators and link at the left and Search, Layout and Settings at the right; a
-//! left rail that holds the drawing tools and stays hidden until a `tool.*` plugin offers one;
-//! and a right panel dock, the watchlist's slot, that collapses completely when a window has no
-//! panels so the chart keeps the space. Over a single chart, a pointer-transparent top-left price
-//! readout draws with theme tokens; secondary-clicking a chart opens a surface-2 context menu.
+//! Workstation frames the chart area with collapsible chrome strips built on `achart-ui`: a top
+//! bar with the symbol, chart tabs, timeframes, the chart type, Indicators and link at the left
+//! and Search, Layout, the light or dark switch and Settings at the right; a left rail that holds
+//! the drawing tools and stays hidden until a tool plugin is installed; a right panel dock, the
+//! watchlist's slot, that collapses completely when a window has no panels so the chart keeps the
+//! space; and a status bar with the source, its connection and the time zone. Over a single
+//! chart, a pointer-transparent top-left price readout draws with theme tokens;
+//! secondary-clicking a chart opens a surface-2 context menu.
 //!
 //! Modules:
 //! - `state`: versioned binary layout persistence (`Save` / `Start`)
 //! - `layout`: theme-scaled metrics and responsive strip geometry
-//! - `chrome`: `achart-ui` widget trees and the corner price readout
+//! - `chrome`: `achart-ui` widget trees for the top bar, the rail and the dock header
+//! - `readout`: the corner price readout
+//! - `status`: the status bar
 //! - `context`: chart context menu state, layout, drawing and input
 //! - `surface`: `achart-ui` strip driving, surface drawing helpers and `Handled` constructors
 
 mod chrome;
 mod context;
 mod layout;
+mod readout;
 mod state;
+mod status;
 mod surface;
 #[cfg(test)]
 mod tests;
@@ -36,6 +41,7 @@ use achart_sdk::draw::text::Measure;
 use achart_sdk::draw::theme::Lengths;
 use achart_sdk::draw::{Point, Rect};
 use achart_sdk::host::HostError;
+use achart_sdk::host::command::Availability;
 use achart_sdk::palette::Scope;
 use achart_sdk::panel::{Event, Handled, TextArea};
 use achart_sdk::shell::{
@@ -47,11 +53,13 @@ use achart_ui::Ui;
 
 use chrome::{
     CHROME_STEP, CommandRef, Fit, Message, PALETTE_COMMAND, Tab, Tool, TopBar, dock_header_tree,
-    has_app_command, rail_tree, readout_item, tools, top_bar_tree,
+    has_app_command, rail_tree, tools, top_bar_tree,
 };
 use context::{ContextAction, ContextMenu, MenuView};
 use layout::{Geometry, Metrics, Wanted, contains, to_window_rect};
+use readout::readout_item;
 use state::LayoutState;
+use status::status_commands;
 use surface::{
     Env, StripEdge, SurfaceCollector, drive, from_ui, ignored, map_cursor, popover_item,
     redraw_used, view_strip, with_redraw,
@@ -59,6 +67,9 @@ use surface::{
 
 /// The app command id that opens the source picker when present in `Installed`.
 const OPEN_COMMAND: &str = "open";
+/// The shell's command that shows or hides the drawing tools' rail, titled "Toggle tools".
+/// The id is still `toggle-toolbar`, so keymaps saved with it keep working.
+pub(crate) const TOGGLE_TOOLS_COMMAND: &str = "toggle-toolbar";
 
 /// Commands declared by `shell.default` and exposed in the keymap and command palette.
 const COMMANDS: Commands = Commands {
@@ -85,6 +96,13 @@ const COMMANDS: Commands = Commands {
 /// Dispatches shell host calls; tests substitute a recorder to run natively.
 pub(crate) trait Actions {
     fn act(&mut self, call: ShellCall<'_>) -> Result<ShellCallAnswer, HostError>;
+
+    /// Tells the host whether the user can see and run the shell's command `command`.
+    fn set_availability(
+        &mut self,
+        command: &str,
+        availability: Availability,
+    ) -> Result<(), HostError>;
 }
 
 /// Host-call dispatcher backed by `achart_sdk::host::shell::call`.
@@ -94,6 +112,14 @@ struct HostActions;
 impl Actions for HostActions {
     fn act(&mut self, call: ShellCall<'_>) -> Result<ShellCallAnswer, HostError> {
         achart_sdk::host::shell::call(call)
+    }
+
+    fn set_availability(
+        &mut self,
+        command: &str,
+        availability: Availability,
+    ) -> Result<(), HostError> {
+        achart_sdk::host::command::set_availability(command, availability)
     }
 }
 
@@ -139,6 +165,9 @@ pub(crate) struct Workstation<A = HostActions> {
     installed: Installed,
     windows: BTreeMap<WindowId, WindowChrome>,
     actions: A,
+    /// What the shell last told the host about "Toggle tools", which has nothing to show or
+    /// hide while no tool plugin is installed.
+    tools_availability: Option<Availability>,
 }
 
 impl<A: Default> Default for Workstation<A> {
@@ -155,6 +184,7 @@ impl<A> Workstation<A> {
             installed: Installed::default(),
             windows: BTreeMap::new(),
             actions,
+            tools_availability: None,
         }
     }
 
@@ -280,6 +310,11 @@ impl<A: Actions> Workstation<A> {
             Message::SetTimeframe(timeframe) => {
                 if let Some(chart) = self.active_chart_id(window) {
                     drop(self.call(ShellCall::SetTimeframe { chart, timeframe }));
+                }
+            }
+            Message::SetChartType(kind) => {
+                if let Some(chart) = self.active_chart_id(window) {
+                    drop(self.call(ShellCall::SetChartType { chart, kind: &kind }));
                 }
             }
             Message::SetLink(group) => {
@@ -520,7 +555,7 @@ impl<A: Actions> Workstation<A> {
     fn handle_top_bar_input(&mut self, window: WindowId, input: &Input, env: Env<'_>) -> Handled {
         let Some((tree, strip, was_open)) = self.windows.get(&window).map(|chrome| {
             let fit = Fit {
-                width: chrome.geometry.top_bar.width,
+                width: chrome.geometry.top_bar.inner_width(chrome.metrics.ring),
                 metrics: &chrome.metrics,
                 measure: env.measure,
             };
@@ -535,6 +570,9 @@ impl<A: Actions> Workstation<A> {
         let Some(chrome) = self.windows.get_mut(&window) else {
             return ignored();
         };
+        chrome
+            .top_ui
+            .set_popover_bounds(Some(window_bounds(&chrome.view, strip)));
         let response = drive(&mut chrome.top_ui, &tree, strip, input, env);
         let frame = view_strip(&mut chrome.top_ui, &tree, strip, true, env);
         chrome.top_popover = frame
@@ -681,7 +719,7 @@ impl<A: Actions> Workstation<A> {
         env: Env<'_>,
     ) -> (Item, Option<achart_ui::Popover>, Option<TextArea>) {
         let fit = Fit {
-            width: geometry.top_bar.width,
+            width: geometry.top_bar.inner_width(metrics.ring),
             metrics: &metrics,
             measure: env.measure,
         };
@@ -692,7 +730,16 @@ impl<A: Actions> Workstation<A> {
             .active_panel_in(view)
             .map(|panel| dock_header_tree(view, panel));
         let focused = view.keyboard == KeyboardTarget::Shell;
+        let status = geometry.status.map(|rect| {
+            let chart = self.state.active_chart(view);
+            let commands = status_commands(rect, chart, &view.zone, &metrics, env.measure);
+            (rect, commands)
+        });
         let chrome = self.refresh_chrome(view, geometry, metrics);
+        // Menus open below the bar, anywhere in the window, not over their own buttons.
+        chrome
+            .top_ui
+            .set_popover_bounds(Some(window_bounds(view, geometry.top_bar)));
 
         let top = view_strip(
             &mut chrome.top_ui,
@@ -721,6 +768,9 @@ impl<A: Actions> Workstation<A> {
             let frame = view_strip(&mut chrome.dock_ui, tree, dock.header, false, env);
             surface.append_dock_frame(dock, metrics.border, frame.commands);
         }
+        if let Some((rect, commands)) = status {
+            surface.append_status(rect, commands);
+        }
         let text_area = top.text_area.map(|area| TextArea {
             field: to_window_rect(geometry.top_bar.origin, area.field),
             caret: to_window_rect(geometry.top_bar.origin, area.caret),
@@ -731,6 +781,25 @@ impl<A: Actions> Workstation<A> {
             regions: surface.regions,
         };
         (item, top.popover, text_area)
+    }
+
+    /// Hides "Toggle tools" while no tool plugin is installed, and shows it again once one
+    /// is, telling the host only when that changes. A refused report is tried again with the
+    /// next Installed.
+    fn sync_tools_availability(&mut self) {
+        let wanted = if self.installed.tools.is_empty() {
+            Availability::Hidden
+        } else {
+            Availability::Enabled
+        };
+        if self.tools_availability != Some(wanted)
+            && self
+                .actions
+                .set_availability(TOGGLE_TOOLS_COMMAND, wanted)
+                .is_ok()
+        {
+            self.tools_availability = Some(wanted);
+        }
     }
 
     fn flush_deferred_keyboard_release(&mut self, window: WindowId, acting: bool) {
@@ -750,6 +819,7 @@ impl<A: Actions> Workstation<A> {
 impl<A: Actions> Shell for Workstation<A> {
     fn installed(&mut self, installed: Installed) -> Result<(), String> {
         self.installed = installed;
+        self.sync_tools_availability();
         Ok(())
     }
 
@@ -770,6 +840,7 @@ impl<A: Actions> Shell for Workstation<A> {
             Wanted {
                 rail: self.state.show_rail && !tools.is_empty(),
                 dock: self.state.show_panels && !view.panels.is_empty(),
+                status: self.state.active_chart(view).is_some(),
             },
         );
         let (surface, popover, text_area) = self.build_chrome_surface(view, geometry, metrics, env);
@@ -888,7 +959,7 @@ impl<A: Actions> Shell for Workstation<A> {
             "split-right" => self.apply_message(command.window, Message::SplitRight),
             "split-below" => self.apply_message(command.window, Message::SplitBelow),
             "close-chart" => self.apply_message(command.window, Message::CloseChart),
-            "toggle-toolbar" => self.apply_message(command.window, Message::ToggleRail),
+            TOGGLE_TOOLS_COMMAND => self.apply_message(command.window, Message::ToggleRail),
             "toggle-panels" => self.apply_message(command.window, Message::TogglePanels),
             "show-all-charts" => {
                 self.state.isolated.remove(&command.window);
@@ -902,6 +973,17 @@ impl<A: Actions> Shell for Workstation<A> {
         let live: BTreeSet<WindowId> = self.windows.keys().copied().collect();
         let filter = (!live.is_empty()).then_some(&live);
         Ok(self.state.encode(filter))
+    }
+}
+
+/// The whole window in the pixels of the `achart-ui` area of `strip`, where its popovers may
+/// open.
+pub(crate) fn window_bounds(view: &WindowView, strip: layout::Strip) -> Rect {
+    Rect {
+        x: -strip.origin.x,
+        y: -strip.origin.y,
+        width: view.width,
+        height: view.height,
     }
 }
 

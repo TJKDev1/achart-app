@@ -51,8 +51,8 @@ window, and wires it to every open panel. When the last panel closes, the source
 undo step. The sample source's row reads the workspace's own sample node.
 
 A source brings hourly bars where it can. A row shows the last close and its change from the last
-close at least 24 hours before, the rule of the engine's price readout, so a row and a 1h chart
-agree.
+close at least 24 hours before, the rule of the engine's price readout. The readout reads a
+candle's open until the engine reads its close, so a row and a 1h chart can differ until then.
 
 The wires are feedback edges. On a plain wire the panel would wait until every source had sent
 its first rows, so one pair that never answers would keep every price from showing. A symbol

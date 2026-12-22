@@ -10,18 +10,20 @@ use std::path::PathBuf;
 use achart_chart::ChartView;
 use achart_core::{ChartId, Timestamp, Walked};
 use achart_desktop::{
-    Appearance, ChartWindow, CommandRun, Cursor, DesktopError, Dialogs, Host, Keymap, LogicalSize,
-    ModeSetting, MultiWindowApp, Owner, PluginLoaded, PreferencesUndoError, Regranted,
-    ReservedAction, SavedWindow, ShellChoice, ShellEffect, Subject, TextArea, ThemeFiles,
-    ThemeOptions, ThemeProblem, ThemeStack, WindowFrame, WindowKey, Windows, WorkspaceError,
-    chord_from_text, palette_command,
+    Appearance, CHART_TYPE_COMMAND, ChartWindow, CommandRun, Cursor, DesktopError, Dialogs, Host,
+    Keymap, LogicalSize, ModeSetting, MultiWindowApp, Owner, PluginLoaded, PreferencesUndoError,
+    Regranted, ReservedAction, SavedWindow, ShellChoice, ShellEffect, Subject, TextArea,
+    ThemeFiles, ThemeOptions, ThemeProblem, ThemeStack, WindowFrame, WindowKey, Windows,
+    WorkspaceError, chord_from_text, palette_command,
 };
-use achart_draw::Command;
 use achart_draw::input::{Input, KeyEvent, KeyState, PointerAction, TextEvent, TouchPhase};
-use achart_draw::theme::{LengthToken, Mode, Theme};
+use achart_draw::text::Run;
+use achart_draw::theme::{FontToken, LengthToken, Mode, Theme, WeightToken};
+use achart_draw::{Command, Font, Weight};
 use achart_host::settings_schema::ToSchema;
 use achart_host::{CommandFlags, Commands, Keybinding};
 
+use crate::bundled;
 use crate::charts::{self, Bars, Picked};
 use crate::in_use::InUse;
 use crate::notice::Notices;
@@ -93,6 +95,8 @@ pub(crate) struct AChart {
     /// which shell effects don't carry; the chord's own key sets it, so it is current when
     /// Inspect runs.
     pub(crate) latest_input: Option<(WindowKey, LogicalSize<u32>)>,
+    /// The chart whose type the chart-type commands mark, as the app last told the host.
+    pub(crate) chart_type_shown: Option<ChartId>,
     /// The most recent app setting edit, which Undo walks outside the workspace graph.
     pub(crate) pref_undo: Option<PrefUndo>,
     /// What the watchlist panel and the app tell each other.
@@ -184,9 +188,12 @@ pub(crate) const WATCHLIST_ADD: &str = "watchlist.add";
 /// The app's command that takes the active chart's symbol off the watchlist.
 pub(crate) const WATCHLIST_REMOVE: &str = "watchlist.remove";
 
+/// The app's command that switches between the light and the dark mode, on while dark.
+pub(crate) const DARK_MODE: &str = "dark-mode";
+
 /// The app's commands that turn something on or off, whose state the app sets with
 /// [`AChart::sync_toggles`] so menus and the palette can mark them (engine ADR 0078).
-const TOGGLES: &[&str] = &[PIN, SHOW_WATCHLIST];
+const TOGGLES: &[&str] = &[PIN, DARK_MODE, SHOW_WATCHLIST];
 
 /// The app's commands, each with the chord it comes bound to, if any, which the user can change
 /// in `preferences.toml`. Each chord holds the primary modifier: Command on macOS, as its apps'
@@ -219,6 +226,7 @@ pub(crate) fn commands() -> Commands {
         (PALETTE_SYMBOLS, "Find symbol", None),
         (PALETTE_SETTINGS, "Find setting", None),
         (PALETTE_WORKSPACES, "Find workspace", None),
+        (DARK_MODE, "Dark mode", None),
         (SHOW_WATCHLIST, "Watchlist", Some("primary+shift+l")),
         (WATCHLIST_ADD, "Add to watchlist", None),
         (WATCHLIST_REMOVE, "Remove from watchlist", None),
@@ -246,6 +254,33 @@ pub(crate) fn commands() -> Commands {
             .collect(),
         menu: Vec::new(),
     }
+}
+
+/// The prefix of the app's command that makes a tool plugin the active tool, which the
+/// plugin's id follows, as in `tool.use.tool.trend-line`.
+pub(crate) const TOOL_USE_COMMAND: &str = "tool.use.";
+
+/// The app's [`commands`], a toggle for each chart type `host` has loaded
+/// (`Host::chart_type_commands`), and one command for each tool plugin it has loaded that makes
+/// it the active tool, titled with its name, which the keymap and the shell's Installed list.
+pub(crate) fn installed_commands(host: &Host) -> Commands {
+    let mut app = commands();
+    app.commands.extend(host.chart_type_commands());
+    let tools = host.installed(&app, &Keymap::default(), &[]).tools;
+    app.commands.extend(tools.into_iter().map(|tool| {
+        achart_host::Command::new(format!("{TOOL_USE_COMMAND}{}", tool.plugin), tool.name)
+    }));
+    app
+}
+
+/// Whether the chart-type command of `chart`'s type is marked on, or `chart` has no chart
+/// type to mark.
+fn chart_type_marked(host: &Host, chart: Option<ChartId>) -> bool {
+    let Some((_, series)) = chart.and_then(|chart| host.price_series(chart)) else {
+        return true;
+    };
+    let command = format!("{CHART_TYPE_COMMAND}{}", series.kind);
+    host.command_state(None, &command) == Some(true)
 }
 
 impl AChart {
@@ -308,13 +343,14 @@ impl AChart {
             saver,
             close_save_failed: false,
             failures: Failures::default(),
-            trust: Trust::new(crate::installed::folder_in(data), crate::bundled::table()),
+            trust: Trust::new(crate::installed::folder_in(data), bundled::table()),
             keymap: Keymap::default(),
             picker: None,
             linked: None,
             settings: None,
             palette: AppPalette::new(),
             latest_input: None,
+            chart_type_shown: None,
             pref_undo: None,
             watchlist: WatchlistLinks::new(&host),
             notices,
@@ -340,7 +376,7 @@ impl AChart {
     /// Builds the keymap again from the app's commands, those of the plugins loaded on `host`,
     /// and the user's changes, and updates any running shell's `Installed` snapshot.
     pub(crate) fn rebuild_keymap(&mut self, host: &mut Host) {
-        let app_commands = commands();
+        let app_commands = installed_commands(host);
         self.keymap = Keymap::new(
             &app_commands,
             &host.bus().commands(),
@@ -611,9 +647,18 @@ impl AChart {
             DUPLICATE_WORKSPACE => self.duplicate_with_free_name(host),
             NEW_WORKSPACE => self.new_with_free_name(host),
             PREVIOUS_WORKSPACE => self.switch_to_previous(host),
+            DARK_MODE => self.toggle_mode(host, window),
             SHOW_WATCHLIST => self.toggle_watchlist(host, window),
             WATCHLIST_ADD => self.pick_for_watchlist(host),
             WATCHLIST_REMOVE => self.unlist_active(host, window),
+            _ if command.starts_with(CHART_TYPE_COMMAND) => self.run_chart_type(host, command),
+            _ if let Some(tool) = command.strip_prefix(TOOL_USE_COMMAND) => {
+                if let Err(error) = host.set_active_tool(Some(tool)) {
+                    report(&format!("couldn't pick the tool: {error}"));
+                    return false;
+                }
+                true
+            }
             _ => match palette_command(command) {
                 Some(palette) => self.open_palette(host, window, palette.scope, None),
                 // The picker takes its window's keys, so `pin` reaches it there.
@@ -727,7 +772,7 @@ impl AChart {
         let Input::Pointer(event) = input else {
             return false;
         };
-        let above = self.toast_above(window);
+        let above = self.toast_above(host, window);
         let surface = Surface {
             theme: &self.theme,
             size,
@@ -757,13 +802,37 @@ impl AChart {
                 .is_some_and(|lookup| lookup.picked.window == window)
     }
 
-    /// How far above the foot of `window` its toast goes: clear of its notice, if it shows one.
-    fn toast_above(&self, window: WindowKey) -> f32 {
-        if self.loading_in(window) || self.notices.shows(window) {
+    /// How far above the foot of `window` its toast goes: clear of the status bar and of its
+    /// notice, if it shows them (docs/SETTINGS.md: toasts sit above the status bar).
+    pub(crate) fn toast_above(&self, host: &Host, window: WindowKey) -> f32 {
+        let notice = if self.loading_in(window) || self.notices.shows(window) {
             toast_height(&self.theme) + self.theme.length(LengthToken::SmallSpace)
         } else {
             0.0
+        };
+        self.status_bar_height(host, window) + notice
+    }
+
+    /// The height of the status bar `shell.default` draws along the foot of `window` while it
+    /// shows a chart, or 0 when it draws none: a line of `size.text-sm`, `space.small` above
+    /// and below it, and its divider, as the shell's `Metrics::status_h` measures it.
+    pub(crate) fn status_bar_height(&self, host: &Host, window: WindowKey) -> f32 {
+        let shows = host.shell() == Some(bundled::SHELL_DEFAULT)
+            && host.shell_failure().is_none()
+            && !self.windows.shown_charts(window).is_empty();
+        if !shows {
+            return 0.0;
         }
+        let size = self.theme.length(LengthToken::TextSm).max(1.0);
+        let run = Run {
+            content: "Ag",
+            size,
+            font: Font::Token(FontToken::Ui),
+            weight: Weight::Token(WeightToken::Text),
+        };
+        let line = host.measurer().measure(&run).height().max(size);
+        line + 2.0 * self.theme.length(LengthToken::SmallSpace).max(0.0)
+            + self.theme.length(LengthToken::ThinLineWidth).max(1.0)
     }
 
     /// Opens the source picker on the chart that has the keyboard, at the tab of the source it
@@ -788,14 +857,53 @@ impl AChart {
     }
 
     /// Tells the host whether each of the app's [`TOGGLES`] is on. `pin` follows whether the
-    /// picker's current tab is pinned, and has no state while the picker is closed. The host
-    /// resends the commands only when a state changes.
+    /// picker's current tab is pinned, and has no state while the picker is closed;
+    /// `dark-mode` follows the theme's mode. The host resends the commands only when a state
+    /// changes.
     pub(crate) fn sync_toggles(&self, host: &mut Host) {
         let pinned = self.picker.as_ref().and_then(Picker::source_pinned);
-        if host.command_state(None, PIN) != pinned {
-            host.set_app_command_state(PIN, pinned);
+        let dark = Some(self.theme.mode() == Mode::Dark);
+        for (command, state) in [(PIN, pinned), (DARK_MODE, dark)] {
+            if host.command_state(None, command) != state {
+                host.set_app_command_state(command, state);
+            }
         }
         self.sync_watchlist_toggle(host);
+    }
+
+    /// The chart that has the keyboard in the window the user works in.
+    fn focused_chart(&self) -> Option<ChartId> {
+        self.trust_window()
+            .and_then(|key| self.windows.window(key))
+            .and_then(ChartWindow::focus)
+    }
+
+    /// Makes the chart-type commands mark the type of the chart the user works in, once that
+    /// chart changes, or once its type is no longer the one marked, as after the shell set
+    /// another chart's type, which marks that chart.
+    pub(crate) fn sync_chart_type(&mut self, host: &mut Host) {
+        let focused = self.focused_chart();
+        if focused != self.chart_type_shown || !chart_type_marked(host, focused) {
+            self.chart_type_shown = focused;
+            host.show_chart_type(focused);
+        }
+    }
+
+    /// Runs the chart-type command `command` on the chart the user works in, and says whether
+    /// the windows should draw again.
+    fn run_chart_type(&mut self, host: &mut Host, command: &str) -> bool {
+        let Some(chart) = self.focused_chart() else {
+            return false;
+        };
+        self.chart_type_shown = Some(chart);
+        match host.run_chart_type_command(chart, command) {
+            Some(Ok(changed)) => changed,
+            Some(Err(error)) => {
+                report(&format!("couldn't change the chart type: {error}"));
+                false
+            }
+            None => false,
+        }
     }
 
     /// Closes the source picker, if it's open, and stops the catalogs it started.
@@ -1078,6 +1186,7 @@ impl MultiWindowApp for AChart {
         self.settle_watchlist(host);
         self.name_active_symbol(host);
         self.sync_toggles(host);
+        self.sync_chart_type(host);
         self.notices.step(now, host.graph(), host.series());
         self.toasts.step(now, host.graph().revision());
         // A preview is the palette's until Add, so an autosave waits for it to end, and the
@@ -1276,12 +1385,13 @@ impl MultiWindowApp for AChart {
         let mut commands = self.windows.draw_window(host, window, size, &self.theme)?;
         let problems = host.series_mut().take_problems();
         self.notices.add(host.graph(), window, &problems);
+        let foot = self.status_bar_height(host, window);
         if self.loading_in(window) {
-            commands.extend(Notices::draw_label("Loading", &self.theme, size));
+            commands.extend(Notices::draw_label("Loading", &self.theme, size, foot));
         } else {
-            commands.extend(self.notices.draw(window, &self.theme, size));
+            commands.extend(self.notices.draw(window, &self.theme, size, foot));
         }
-        let above = self.toast_above(window);
+        let above = self.toast_above(host, window);
         let surface = Surface {
             theme: &self.theme,
             size,
