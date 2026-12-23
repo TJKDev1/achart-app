@@ -26,7 +26,8 @@ use super::{
 };
 use crate::chrome::{
     ADD_COMMAND, ChartType, CommandRef, Compact, DARK_MODE_COMMAND, Fit, Message, PALETTE_COMMAND,
-    SETTINGS_COMMAND, TopBar, bar_width, chart_controls, chart_types, natural_width, top_bar_tree,
+    SETTINGS_COMMAND, TopBar, app_controls, bar_width, chart_controls, chart_types, keys,
+    natural_width, search_content, top_bar_tree,
 };
 use crate::layout::{Geometry, Metrics, Wanted, text_width};
 use crate::readout::{change_color, readout_item};
@@ -90,11 +91,12 @@ fn buttons<'w>(widget: &'w Widget<'static, Message>) -> Vec<&'w Button<'static, 
     }
 }
 
-/// The button labelled `label` in `widget`'s tree.
+/// The button labelled `label` in `widget`'s tree. The search field's label ends in the spaces
+/// that widen it.
 fn button<'w>(widget: &'w Widget<'static, Message>, label: &str) -> &'w Button<'static, Message> {
     buttons(widget)
         .into_iter()
-        .find(|button| button.label == label)
+        .find(|button| button.label.trim_end() == label)
         .unwrap_or_else(|| panic!("no button {label}"))
 }
 
@@ -478,8 +480,8 @@ fn search_shows_the_palettes_shortcut_and_icons_mark_the_app_controls() {
         &LayoutState::default(),
         &bar(&installed, &metrics),
     );
-    let search = button(&top, "Search ⌘K");
-    assert_eq!(search.icon, ButtonIcon::Before(Icon::SEARCH));
+    let search = button(&top, "Search");
+    assert_eq!(search.icon, ButtonIcon::None, "the field draws its own");
     assert_eq!(search.kind, ButtonKind::Secondary, "Search is outlined");
     assert_eq!(search.on_press, Some(Message::Search));
     assert_eq!(
@@ -505,6 +507,60 @@ fn search_shows_the_palettes_shortcut_and_icons_mark_the_app_controls() {
 }
 
 #[test]
+fn the_search_field_shows_its_shortcuts_keys_in_caps() {
+    let field = |chords: &[&str]| {
+        search_content(&with_commands(vec![InstalledCommand {
+            chord_labels: chords.iter().map(|&chord| chord.into()).collect(),
+            ..installed_command(None, PALETTE_COMMAND, None)
+        }]))
+    };
+    let caps = |content: &Widget<'static, Message>| {
+        let Widget::Stack(row) = content else {
+            panic!("a row: {content:?}");
+        };
+        row.children.iter().find_map(|child| {
+            if let Widget::KeyHint(hint) = child {
+                Some(hint.keys.iter().map(ToString::to_string).collect())
+            } else {
+                None
+            }
+        })
+    };
+    let shown = field(&["⌘K", "Ctrl+K"]);
+    assert!(has_text(&shown, "Search"));
+    assert_eq!(caps(&shown), Some(vec!["⌘".to_owned(), "K".to_owned()]));
+    assert_eq!(caps(&field(&[])), None, "no shortcut, no caps");
+
+    assert_eq!(keys("Ctrl+K"), ["Ctrl", "K"]);
+    assert_eq!(keys("⇧⌘P"), ["⇧", "⌘", "P"]);
+    assert_eq!(keys("⌘Space"), ["⌘", "Space"]);
+    assert_eq!(keys("F1"), ["F1"]);
+}
+
+#[test]
+fn search_is_a_field_until_the_window_is_too_narrow_for_the_chart_types() {
+    let metrics = metrics();
+    let installed = Installed::default();
+    let at = |compact| {
+        let bar = bar(&installed, &metrics);
+        let app = app_controls(
+            &single_chart_view(None),
+            &LayoutState::default(),
+            &bar,
+            compact,
+        );
+        (button(&app, "Search").icon, natural_width(&app, bar.fit))
+    };
+    let (_, field) = at(Compact::Full);
+    assert_eq!(at(Compact::NoSourceOrIndicators), (ButtonIcon::None, field));
+    let (icon, narrow) = at(Compact::NoChartType);
+    assert_eq!(icon, ButtonIcon::Only(Icon::SEARCH));
+    // 180 px at a 13 px `size.text-md`, to half a space, against one square control.
+    let space = 13.0 * 0.55;
+    assert!((field - narrow - (180.0 - metrics.control)).abs() <= space / 2.0);
+}
+
+#[test]
 fn the_mode_switch_shows_the_moon_while_light_and_hidden_commands_show_nothing() {
     let metrics = metrics();
 
@@ -520,11 +576,6 @@ fn the_mode_switch_shows_the_moon_while_light_and_hidden_commands_show_nothing()
             ButtonIcon::Only(Icon::MOON),
             "light, or unknown, shows the moon"
         );
-        assert_eq!(
-            button(&top, "Search").label,
-            "Search",
-            "no shortcut, no label"
-        );
     }
 
     let hidden_all = with_commands(vec![
@@ -537,7 +588,7 @@ fn the_mode_switch_shows_the_moon_while_light_and_hidden_commands_show_nothing()
         &LayoutState::default(),
         &bar(&hidden_all, &metrics),
     );
-    let labels: Vec<_> = buttons(&top).iter().map(|b| b.label.to_string()).collect();
+    let labels: Vec<_> = buttons(&top).iter().map(|b| b.label.trim_end()).collect();
     assert_eq!(
         labels,
         ["BTCUSDT", "Search"],
@@ -668,6 +719,18 @@ fn the_readout_writes_the_change_after_the_price_coloured_by_its_direction() {
     assert!(near(change.1.x, 16.0 + 5.0 * 32.0 * 0.55 + 8.0));
     assert!(near(change.1.y, price.1.y), "on the price's baseline");
     assert_eq!(change.2, Paint::Token(ColorToken::UpText));
+
+    if let Some(readout) = &mut chart.readout
+        && let Some(change) = &mut readout.change
+    {
+        change.amount = "-1.5".into();
+        change.percent = Some("-1.52%".into());
+    }
+    let found = readout_texts(&chart);
+    assert_eq!(
+        found[3].0, "\u{2212}1.5 \u{2212}1.52%",
+        "a minus is as wide as the plus"
+    );
 
     changed(&mut chart, None, ChangeDirection::Down);
     chart.source = None;
@@ -803,17 +866,17 @@ fn the_status_bar_writes_the_source_its_state_and_the_zone() {
         [[Point::new(0.0, 501.0), Point::new(400.0, 501.0)]]
     );
     let found = texts(&commands);
-    // The divider, `space.small` and 0.8 of an 11 px line.
-    let baseline = 500.0 + 2.0 + 4.0 + 11.0 * 0.8;
-    let small = |chars: f32| chars * 11.0 * 0.55;
+    // Under the divider, a 10 px line in the middle of the other 19.
+    let baseline = 500.0 + 2.0 + 4.5 + 10.0 * 0.8;
+    let small = |chars: f32| chars * 10.0 * 0.55;
     assert_eq!(found[0].0, "Kraken");
-    assert!(near(found[0].1.x, 8.0) && near(found[0].1.y, baseline));
+    assert!(near(found[0].1.x, 12.0) && near(found[0].1.y, baseline));
     assert_eq!(found[0].2, Paint::Token(ColorToken::TextMuted));
     assert_eq!(found[1].0, "Failed");
-    assert!(near(found[1].1.x, 8.0 + small(6.0) + 8.0));
+    assert!(near(found[1].1.x, 12.0 + small(6.0) + 12.0));
     assert_eq!(found[1].2, Paint::Token(ColorToken::Warning));
     assert_eq!(found[2].0, "UTC");
-    assert!(near(found[2].1.x, 400.0 - 8.0 - small(3.0)));
+    assert!(near(found[2].1.x, 400.0 - 12.0 - small(3.0)));
     assert!(near(found[2].1.y, baseline));
 }
 
@@ -977,10 +1040,10 @@ fn the_removed_mark_sits_before_the_zone_in_danger() {
         "nothing required is removed"
     );
     let mark = removed_mark(bar, &with_mark(), &zone, &metrics, &FixedMeasure).unwrap();
-    let small = |chars: f32| chars * 11.0 * 0.55;
+    let small = |chars: f32| chars * 10.0 * 0.55;
     // The triangle as high as a line, `space.small` and the words.
-    let width = 11.0 + 4.0 + small(15.0);
-    let x = 410.0 - 8.0 - small(3.0) - 8.0 - width;
+    let width = 10.0 + 4.0 + small(15.0);
+    let x = 410.0 - 12.0 - small(3.0) - 12.0 - width;
     assert!(near(mark.rect.x, x) && near(mark.rect.width, width));
     assert!(near(mark.rect.y, 500.0) && near(mark.rect.height, 21.0));
 
@@ -996,15 +1059,15 @@ fn the_removed_mark_sits_before_the_zone_in_danger() {
     );
     let found = texts(&commands);
     assert_eq!(found[0].0, "Candles removed");
-    assert!(near(found[0].1.x, x + 11.0 + 4.0));
-    assert!(near(found[0].1.y, 500.0 + 2.0 + 4.0 + 11.0 * 0.8));
+    assert!(near(found[0].1.x, x + 10.0 + 4.0));
+    assert!(near(found[0].1.y, 500.0 + 2.0 + 4.5 + 10.0 * 0.8));
     assert_eq!(found[0].2, Paint::Token(ColorToken::Danger));
     assert_eq!(found[1].0, "UTC");
     let Some(Command::Clip { commands, .. }) = commands.last() else {
         panic!("the texts in a clip");
     };
-    // Drawn on a 16 by 16 grid in a square as high as the line, under the divider and a space.
-    let at = |(gx, gy): (f32, f32)| Point::new(x + gx / 16.0 * 11.0, 506.0 + gy / 16.0 * 11.0);
+    // Drawn on a 16 by 16 grid in a square as high as the line, in the middle under the divider.
+    let at = |(gx, gy): (f32, f32)| Point::new(x + gx / 16.0 * 10.0, 506.5 + gy / 16.0 * 10.0);
     let triangle = [(8.0, 2.5), (14.0, 13.5), (2.0, 13.5), (8.0, 2.5)];
     let bar = [(8.0, 6.5), (8.0, 10.5)];
     for (command, expected) in commands.iter().zip([&triangle[..], &bar[..]]) {

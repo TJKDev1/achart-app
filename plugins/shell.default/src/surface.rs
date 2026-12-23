@@ -9,8 +9,9 @@ use achart_sdk::panel::{Cursor, Handled};
 use achart_sdk::shell::{Item, WindowView};
 use achart_ui::{Cursor as UiCursor, Frame, Popover, Response, Ui, Widget};
 
-use crate::chrome::{Message, OVERLAY_STEP, divider_stroke, draw_strip};
-use crate::layout::{DockGeometry, Strip, local_point, to_window_rect};
+use crate::chrome::{Finish, KEY_SEARCH, Message, OVERLAY_STEP, divider_stroke, draw_strip};
+use crate::layout::{DockGeometry, Metrics, Strip, local_point, rail_lengths, to_window_rect};
+use crate::look::{Look, restyle};
 
 /// Theme lengths and text measurer passed together through view and input paths.
 #[derive(Clone, Copy)]
@@ -35,6 +36,71 @@ pub(crate) fn view_strip(
     env: Env<'_>,
 ) -> Frame {
     ui.view(tree, strip.area(focused), env.lengths, env.measure)
+}
+
+/// Lays out and draws the top bar's `tree`, and adds what the shell draws itself ([`Finish`]).
+pub(crate) fn view_top_bar(
+    ui: &mut Ui,
+    tree: &Widget<'_, Message>,
+    (strip, focused): (Strip, bool),
+    finish: &Finish,
+    (metrics, env): (&Metrics, Env<'_>),
+) -> Frame {
+    let mut top = view_strip(ui, tree, strip, focused, env);
+    let mut rect_of = |key| ui.rect_of(tree, key, env.lengths, env.measure);
+    let looks: Vec<(Rect, Look)> = finish
+        .looks
+        .iter()
+        .filter_map(|&(key, look)| Some((rect_of(key)?, look)))
+        .collect();
+    top.commands = restyle(top.commands, &looks);
+    // In a narrow window Search is a square with an icon of its own.
+    if let Some(field) = rect_of(KEY_SEARCH).filter(|field| field.width > 2.0 * field.height) {
+        let inset = metrics.space_md - metrics.ring;
+        let area = achart_ui::Area {
+            width: field.width - 2.0 * inset,
+            height: field.height,
+            focused: false,
+        };
+        // The content takes no input, so nothing is kept from one View to the next.
+        let frame = Ui::new().view(&finish.search, area, env.lengths, env.measure);
+        top.commands.push(Command::Clip {
+            offset: Point::new(
+                field.x + inset,
+                field.y + (field.height - frame.height) / 2.0,
+            ),
+            rect: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: area.width,
+                height: frame.height,
+            },
+            commands: frame.commands,
+        });
+    }
+    top
+}
+
+/// What the rail in `strip` draws, its active button filled.
+pub(crate) fn draw_rail(
+    ui: &mut Ui,
+    tree: &Widget<'_, Message>,
+    strip: Strip,
+    (metrics, env): (&Metrics, Env<'_>),
+) -> Vec<Command> {
+    let lengths = rail_lengths(env.lengths, metrics);
+    let env = Env {
+        lengths: &lengths,
+        ..env
+    };
+    let everywhere = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: strip.width,
+        height: strip.height,
+    };
+    let frame = view_strip(ui, tree, strip, false, env);
+    restyle(frame.commands, &[(everywhere, Look::Filled)])
 }
 
 /// Feeds one window-pixel input event into a strip's [`Ui`] and returns its [`Response`].

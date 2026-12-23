@@ -2,13 +2,14 @@
 
 use achart_sdk::Shell as _;
 use achart_sdk::draw::input::{Input, PointerAction};
-use achart_sdk::draw::theme::Lengths;
-use achart_sdk::draw::{Command, Point};
+use achart_sdk::draw::theme::{ColorToken, LengthToken, Lengths};
+use achart_sdk::draw::{Command, Paint, Point};
 use achart_sdk::host::command::Availability;
 use achart_sdk::shell::{Installed, InstalledCommand, Item, ToolPlugin};
 use achart_ui::{Axis, Button, ButtonIcon, ButtonKind, Icon, Widget};
 
 use super::details::installed_command;
+use super::top_bar::paints;
 use super::{
     FixedMeasure, Recorded, Recorder, click, near, pointer_event, rail_button, send,
     single_chart_view,
@@ -185,7 +186,10 @@ fn a_long_name_is_cut_and_the_rail_still_shows_in_a_narrow_window() {
 
     let long = Metrics::of(&Lengths::base(), &FixedMeasure, &[name]);
     let widest = metrics.rail_label_w + 2.0 * metrics.space_md;
-    assert!(near(long.rail_w - metrics.rail_w, widest - metrics.control));
+    assert!(near(
+        long.rail_w - metrics.rail_w,
+        widest - metrics.rail_control
+    ));
 
     let mut shell: Workstation<Recorder> = Workstation::default();
     shell.installed(installed).unwrap();
@@ -225,6 +229,42 @@ fn the_rail_marks_the_active_tool_or_else_the_pointer() {
         kinds,
         [ButtonKind::On, ButtonKind::Quiet, ButtonKind::Quiet]
     );
+}
+
+#[test]
+fn the_button_that_is_on_is_filled_also_in_a_theme_that_underlines() {
+    for underline in [0.0, 2.0] {
+        let mut lengths = Lengths::base();
+        lengths.set_length(LengthToken::SelectedOptionUnderlineWidth, underline);
+        let mut shell: Workstation<Recorder> = Workstation::default();
+        let mut installed = with_tools();
+        // The pointer is on, since the active tool's button is greyed.
+        installed.active_tool = None;
+        shell.installed(installed).unwrap();
+        let viewed = shell
+            .view(&single_chart_view(None), &lengths, &FixedMeasure)
+            .unwrap();
+        let Some(Item::Drawing { commands, .. }) = viewed.items.first() else {
+            panic!("the strips");
+        };
+        let mut strips = commands.iter().filter_map(|command| match command {
+            Command::Clip { commands, .. } => Some(paints(commands)),
+            Command::Text { .. }
+            | Command::FillRects { .. }
+            | Command::Shadow { .. }
+            | Command::FillTriangles { .. }
+            | Command::Segments { .. }
+            | Command::Polyline { .. }
+            | Command::StrokeRects { .. } => None,
+        });
+        let rail = strips.nth(1).expect("the rail after the top bar");
+        let fills: Vec<_> = rail.iter().filter(|(what, _)| *what == "fill").collect();
+        assert_eq!(fills, [&("fill", Paint::Token(ColorToken::Track))]);
+        assert!(
+            !rail.contains(&("line", Paint::Token(ColorToken::SelectedOptionEdge))),
+            "no outline"
+        );
+    }
 }
 
 #[test]

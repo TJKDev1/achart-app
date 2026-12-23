@@ -11,7 +11,7 @@ use std::borrow::Cow;
 
 use achart_sdk::core::WindowId;
 use achart_sdk::draw::text::Measure;
-use achart_sdk::draw::theme::{ColorToken, FontToken, LengthToken};
+use achart_sdk::draw::theme::{ColorToken, FontToken, LengthToken, WeightToken};
 use achart_sdk::draw::{Command, Dash, Font, Length, Paint, Point, Rect, Stroke, Weight};
 use achart_sdk::host::command::Availability;
 use achart_sdk::shell::{Installed, InstalledCommand, WindowChart, WindowPanel, WindowView};
@@ -21,7 +21,8 @@ use achart_ui::{
     TextStyle, Widget,
 };
 
-use crate::layout::{Metrics, Strip, text_width};
+use crate::layout::{Metrics, Strip, text_width, ui_run};
+use crate::look::Look;
 use crate::state::LayoutState;
 
 /// Surface ladder steps (DESIGN-SYSTEM §3): chart canvas, chrome strips, floating overlays.
@@ -72,10 +73,13 @@ const KEY_TIMEFRAME: Key = Key::named("top.timeframe");
 const KEY_MORE_TIMEFRAMES: Key = Key::named("top.more-timeframes");
 const KEY_INDICATORS: Key = Key::named("top.indicators");
 const KEY_LINK: Key = Key::named("top.link");
-const KEY_SEARCH: Key = Key::named("top.search");
+pub(crate) const KEY_SEARCH: Key = Key::named("top.search");
 const KEY_LAYOUT: Key = Key::named("top.layout");
 const KEY_SETTINGS: Key = Key::named("top.settings");
 const KEY_MODE: Key = Key::named("top.mode");
+
+/// The width of the search field: 180 px at 13 px `size.text-md`.
+const SEARCH_EM_WIDTH: f32 = 180.0 / 13.0;
 
 const KEY_DOCK_TABS: Key = Key::named("dock.tabs");
 /// Close button for the active docked panel, an icon named "Close panel".
@@ -213,13 +217,14 @@ pub(crate) struct Fit<'a> {
 }
 
 /// How far the top bar's chart controls give way in a narrow window, each step keeping the ones
-/// before it: the source's name and Indicators go, then the chart type, then the timeframe
-/// segments and More become one menu, then the link menu goes, then the chart tabs, then the
-/// timeframe menu.
+/// before it: the source's name and Indicators go, then Search becomes an icon and the chart type
+/// goes, then the timeframe segments and More become one menu, then the link menu goes, then the
+/// chart tabs, then the timeframe menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Compact {
     Full,
     NoSourceOrIndicators,
+    /// Search is an icon from here on.
     NoChartType,
     TimeframeMenu,
     NoLink,
@@ -247,12 +252,12 @@ pub(crate) fn top_bar_tree(
     state: &LayoutState,
     bar: &TopBar<'_>,
 ) -> Widget<'static, Message> {
-    let app = app_controls(view, state, bar);
-    let app_w = natural_width(&app, bar.fit);
+    let mut app = Widget::Fill;
     let mut chosen = Vec::new();
     for compact in Compact::ALL {
+        app = app_controls(view, state, bar, compact);
         chosen = chart_controls(view, state, bar, compact);
-        if bar_width(&chosen, app_w, bar.fit) <= bar.fit.width {
+        if bar_width(&chosen, natural_width(&app, bar.fit), bar.fit) <= bar.fit.width {
             break;
         }
     }
@@ -353,8 +358,12 @@ pub(crate) fn app_controls(
     view: &WindowView,
     state: &LayoutState,
     bar: &TopBar<'_>,
+    compact: Compact,
 ) -> Widget<'static, Message> {
-    let mut app = vec![search_button(bar.installed), layout_menu(view, state, bar)];
+    let mut app = vec![
+        search_button(compact, bar.fit),
+        layout_menu(view, state, bar),
+    ];
     let mut icons = Vec::new();
     if let Some(mode) = app_command(bar.installed, DARK_MODE_COMMAND) {
         // The switch shows the mode it switches to: the sun while dark, the moon while light.
@@ -385,20 +394,113 @@ pub(crate) fn app_controls(
     group(app)
 }
 
-/// Search, outlined, with the magnifier and the app palette's shortcut as the host labels it
-/// for this platform, such as `⌘K` or `Ctrl+K`.
-fn search_button(installed: &Installed) -> Widget<'static, Message> {
-    let label = match app_command(installed, PALETTE_COMMAND).and_then(InstalledCommand::shortcut) {
-        Some(shortcut) => format!("Search {shortcut}"),
-        None => "Search".to_owned(),
+/// Search: an outlined button as wide as a field, in which [`search_content`] goes, or in a narrow
+/// window an icon.
+fn search_button(compact: Compact, fit: Fit<'_>) -> Widget<'static, Message> {
+    let (label, icon) = if compact < Compact::NoChartType {
+        (search_label(fit).into(), ButtonIcon::None)
+    } else {
+        ("Search".into(), ButtonIcon::Only(Icon::SEARCH))
     };
     Widget::Button(Button {
         key: KEY_SEARCH,
-        label: Cow::Owned(label),
-        icon: ButtonIcon::Before(Icon::SEARCH),
+        label,
+        icon,
         kind: ButtonKind::Secondary,
         on_press: Some(Message::Search),
     })
+}
+
+/// "Search" and the spaces that make its button as wide as the search field: an `achart-ui` button
+/// is always as wide as its label. The label isn't drawn ([`Look::Unlabelled`]).
+fn search_label(fit: Fit<'_>) -> String {
+    let Fit {
+        metrics, measure, ..
+    } = fit;
+    let width = |text: &str| text_width(text, metrics.text_md, measure);
+    let missing = SEARCH_EM_WIDTH * metrics.text_md - 2.0 * metrics.space_md - width("Search");
+    let space = width("\u{a0}");
+    let mut label = "Search".to_owned();
+    let mut added = space / 2.0;
+    while space > 0.0 && added < missing {
+        label.push('\u{a0}');
+        added += space;
+    }
+    label
+}
+
+/// What the search field shows, muted: the magnifier, its name, and at the end the keys of the
+/// app palette's shortcut, each in a cap.
+pub(crate) fn search_content(installed: &Installed) -> Widget<'static, Message> {
+    let mut children = vec![
+        Widget::icon(Icon::SEARCH, TextStyle::Muted),
+        Widget::styled("Search", TextStyle::Muted),
+        Widget::Fill,
+    ];
+    let shortcut = app_command(installed, PALETTE_COMMAND).and_then(InstalledCommand::shortcut);
+    children.extend(shortcut.map(|shortcut| Widget::key_hint(keys(shortcut), "")));
+    Widget::Stack(Stack {
+        axis: Axis::Row,
+        gap: Gap::Medium,
+        padding: Gap::None,
+        children,
+    })
+}
+
+/// The keys of `shortcut` as the host labels it for its platform: `⌘` and `K` of `⌘K`, or `Ctrl`
+/// and `K` of `Ctrl+K`.
+pub(crate) fn keys(shortcut: &str) -> Vec<String> {
+    let parts: Vec<String> = shortcut
+        .split('+')
+        .filter(|key| !key.is_empty())
+        .map(str::to_owned)
+        .collect();
+    match parts.as_slice() {
+        // macOS writes the modifiers' signs right before the key.
+        [signs] if signs.starts_with(['⌃', '⌥', '⇧', '⌘']) => {
+            let key = signs.trim_start_matches(['⌃', '⌥', '⇧', '⌘']);
+            let modifiers = signs
+                .chars()
+                .take(signs.chars().count() - key.chars().count());
+            modifiers
+                .map(String::from)
+                .chain([key.to_owned()])
+                .collect()
+        }
+        _ => parts,
+    }
+}
+
+/// What the shell adds to the top bar `achart-ui` drew.
+pub(crate) struct Finish {
+    /// The controls whose look isn't `achart-ui`'s own.
+    pub(crate) looks: Vec<(Key, Look)>,
+    /// What goes in the search field.
+    pub(crate) search: Widget<'static, Message>,
+}
+
+impl Finish {
+    pub(crate) fn of(installed: &Installed) -> Self {
+        let named = [
+            (KEY_TIMEFRAME, Look::Quiet),
+            (KEY_MORE_TIMEFRAMES, Look::Quiet),
+            (KEY_LINK, Look::Quiet),
+            (KEY_LAYOUT, Look::Quiet),
+            (KEY_SEARCH, Look::Unlabelled),
+        ];
+        let types = chart_types(installed)
+            .into_iter()
+            .map(|chart_type| (chart_type_key(&chart_type.kind), Look::Filled));
+        Self {
+            looks: named.into_iter().chain(types).collect(),
+            search: search_content(installed),
+        }
+    }
+}
+
+/// The key of the button for the chart type `kind`.
+fn chart_type_key(kind: &str) -> Key {
+    Key::named(&format!("top.chart-type:{kind}"))
 }
 
 /// The chart types side by side, the active chart's shown as on: each its icon, or its label when
@@ -409,7 +511,7 @@ fn chart_type_control(types: Vec<ChartType>) -> Widget<'static, Message> {
         .into_iter()
         .map(|chart_type| {
             Widget::Button(Button {
-                key: Key::named(&format!("top.chart-type:{}", chart_type.kind)),
+                key: chart_type_key(&chart_type.kind),
                 label: Cow::Owned(chart_type.label),
                 icon: chart_type_icon(&chart_type.kind).map_or(ButtonIcon::None, ButtonIcon::Only),
                 kind: if chart_type.on {
@@ -442,8 +544,13 @@ pub(crate) fn natural_width(widget: &Widget<'_, Message>, fit: Fit<'_>) -> f32 {
         metrics, measure, ..
     } = fit;
     let label = |text: &str| text_width(text, metrics.text_md, measure) + 2.0 * metrics.space_md;
+    let strong = |text: &str| {
+        let run = ui_run(text, metrics.text_md, Weight::Token(WeightToken::Strong));
+        measure.measure(&run).advance.max(0.0) + 2.0 * metrics.space_md
+    };
     match widget {
         Widget::Button(button) => match button.icon {
+            ButtonIcon::None if button.kind == ButtonKind::StrongQuiet => strong(&button.label),
             ButtonIcon::None => label(&button.label),
             ButtonIcon::Before(_) => metrics.icon + metrics.space_sm + label(&button.label),
             ButtonIcon::Only(_) => metrics.control,
@@ -609,7 +716,13 @@ fn symbol_button(active: Option<&WindowChart>) -> Widget<'static, Message> {
         .map(|chart| chart.symbol.as_str())
         .filter(|symbol| !symbol.is_empty())
         .unwrap_or("Open");
-    quiet_button(KEY_OPEN, label.to_owned(), Some(Message::OpenSource))
+    Widget::Button(Button {
+        icon: ButtonIcon::None,
+        key: KEY_OPEN,
+        label: Cow::Owned(label.to_owned()),
+        kind: ButtonKind::StrongQuiet,
+        on_press: Some(Message::OpenSource),
+    })
 }
 
 fn chart_tabs(view: &WindowView, state: &LayoutState) -> Widget<'static, Message> {
@@ -795,20 +908,6 @@ fn option_item(
         Some(message) => MenuItem::action(label, message),
         None => MenuItem::disabled(label),
     }
-}
-
-fn quiet_button(
-    key: Key,
-    label: impl Into<Cow<'static, str>>,
-    on_press: Option<Message>,
-) -> Widget<'static, Message> {
-    Widget::Button(Button {
-        icon: ButtonIcon::None,
-        key,
-        label: label.into(),
-        kind: ButtonKind::Quiet,
-        on_press,
-    })
 }
 
 /// Widgets in a row, `space.small` apart: one group of the top bar.

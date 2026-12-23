@@ -72,7 +72,8 @@ fn flatten(widget: &Widget<'_, Message>, out: &mut Vec<String>) {
                 flatten(child, out);
             }
         }
-        Widget::Button(button) => out.push(button.label.to_string()),
+        // The search field's label ends in the spaces that widen it.
+        Widget::Button(button) => out.push(button.label.trim_end().to_owned()),
         Widget::Menu(menu) => out.push(format!("menu {}", menu.label)),
         Widget::Segmented(choices) => out.push(format!(
             "seg {}@{}",
@@ -132,7 +133,7 @@ fn pressed(widget: &Widget<'static, Message>, label: &str) -> Message {
         .into_iter()
         .find_map(|found| {
             if let Widget::Button(button) = found
-                && button.label == label
+                && button.label.trim_end() == label
             {
                 button.on_press.clone()
             } else {
@@ -731,7 +732,7 @@ fn however_narrow_the_app_controls_stay() {
         [
             "BTCUSDT",
             "Fill",
-            "Search Ctrl+K",
+            "Search",
             "menu Layout",
             "|",
             "Dark mode",
@@ -754,8 +755,8 @@ fn a_narrow_top_bar_drops_chart_controls_in_order() {
     };
     // The width each step needs: its chart controls with dividers, Fill and the app group.
     let probe = bar(&installed, &[], false);
-    let app_w = natural_width(&app_controls(&view, &state, &probe), roomy());
     let needs = |compact: Compact| {
+        let app_w = natural_width(&app_controls(&view, &state, &probe, compact), roomy());
         bar_width(
             &chart_controls(&view, &state, &probe, compact),
             app_w,
@@ -882,14 +883,9 @@ fn a_narrow_window_keeps_search_layout_and_settings_inside_the_bar() {
     let viewed = shell.view(&view, &lengths, &FixedMeasure).unwrap();
     let strip = shell.windows[&WindowId(0)].geometry.top_bar;
     let right = strip.origin.x + strip.width;
-    for label in ["Search Ctrl+K", "Layout"] {
-        let end = label_end(&viewed.items, label);
-        assert!(
-            end <= right,
-            "{label} ends at {end}, past the bar's {right}"
-        );
-    }
-    // Settings is an icon, so find its button's right edge in the laid-out bar.
+    let end = label_end(&viewed.items, "Layout");
+    assert!(end <= right, "Layout ends at {end}, past the bar's {right}");
+    // Search and Settings are icons, so find the last one's right edge in the laid-out bar.
     let metrics = shell.windows[&WindowId(0)].metrics;
     let fit = Fit {
         width: strip.inner_width(metrics.ring),
@@ -999,5 +995,60 @@ fn the_link_menu_counts_charts_in_other_windows_only() {
     assert!(
         has_link(&mut shell),
         "a chart in another window can be linked"
+    );
+}
+
+/// Each text, fill and line `commands` draws and its colour, clips flattened.
+pub(super) fn paints(commands: &[Command]) -> Vec<(&str, Paint)> {
+    commands
+        .iter()
+        .flat_map(|command| match command {
+            Command::Text { content, color, .. } => vec![(content.as_str(), *color)],
+            Command::FillRects { color, .. } | Command::FillTriangles { color, .. } => {
+                vec![("fill", *color)]
+            }
+            Command::Segments { stroke, .. }
+            | Command::Polyline { stroke, .. }
+            | Command::StrokeRects { stroke, .. } => vec![("line", stroke.color)],
+            Command::Clip { commands, .. } => paints(commands),
+            Command::Shadow { .. } => Vec::new(),
+        })
+        .collect()
+}
+
+#[test]
+fn the_bar_mutes_what_isnt_chosen_and_fills_the_chart_type() {
+    let (mut view, installed) = crowded();
+    // The chart types show for one chart alone.
+    view.charts.truncate(1);
+    view.width = 1400.0;
+    view.content.width = 1400.0;
+    let mut shell: Workstation<Recorder> = Workstation::default();
+    shell.installed(installed).unwrap();
+    let viewed = shell.view(&view, &Lengths::base(), &FixedMeasure).unwrap();
+    // The bar's strip comes first, up to the dock's.
+    let Some(Item::Drawing { commands, .. }) = viewed.items.first() else {
+        panic!("the strips");
+    };
+    let Some(Command::Clip { commands, .. }) = commands.get(2) else {
+        panic!("the bar's fill, its divider and its controls: {commands:?}");
+    };
+    let found = paints(commands);
+    let colors = |what: &str| -> Vec<Paint> {
+        let drawn = found.iter().filter(|(name, _)| *name == what);
+        drawn.map(|&(_, color)| color).collect()
+    };
+    let token = Paint::Token;
+    for label in ["15m", "More", "Layout", "Search", "Ctrl", "K"] {
+        assert_eq!(colors(label), [token(ColorToken::TextMuted)], "{label}");
+    }
+    assert_eq!(colors("BTCUSDT"), [token(ColorToken::Text)]);
+    assert!(colors("fill").contains(&token(ColorToken::Track)));
+    let edges = colors("line");
+    let edge = token(ColorToken::SelectedOptionEdge);
+    assert_eq!(
+        edges.iter().filter(|&&color| color == edge).count(),
+        1,
+        "the chosen timeframe's alone"
     );
 }

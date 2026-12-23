@@ -12,6 +12,11 @@ use crate::chrome::{
 };
 use crate::layout::{Metrics, text_width};
 
+/// The space at the status bar's ends and between what it shows.
+fn gap(metrics: &Metrics) -> f32 {
+    metrics.space_sm + metrics.space_md
+}
+
 /// How a connection state reads in the status bar (DESIGN-SYSTEM §4).
 pub(crate) const fn connection_label(state: ConnectionState) -> &'static str {
     match state {
@@ -60,13 +65,13 @@ pub(crate) fn removed_mark(
     measure: &dyn Measure,
 ) -> Option<Mark> {
     let command = app_command(installed, REMOVED_COMMAND)?;
-    let zone_w = text_width(&zone_label(zone), metrics.text_sm, measure);
+    let zone_w = text_width(&zone_label(zone), metrics.text_xs, measure);
     let width =
-        metrics.line_sm + metrics.space_sm + text_width(&command.title, metrics.text_sm, measure);
+        metrics.line_xs + metrics.space_sm + text_width(&command.title, metrics.text_xs, measure);
     Some(Mark {
         text: command.title.clone(),
         rect: Rect {
-            x: rect.x + rect.width - 2.0 * metrics.space_md - zone_w - width,
+            x: rect.x + rect.width - 2.0 * gap(metrics) - zone_w - width,
             width,
             ..rect
         },
@@ -75,8 +80,8 @@ pub(crate) fn removed_mark(
 
 /// The commands that draw `mark` in `color.danger`, its text on `baseline`.
 fn mark_commands(mark: &Mark, baseline: f32, metrics: &Metrics) -> [Command; 3] {
-    let side = metrics.line_sm;
-    let top = mark.rect.y + metrics.border + metrics.space_sm;
+    let side = metrics.line_xs;
+    let top = mark.rect.y + (mark.rect.height + metrics.border - side) / 2.0;
     let at = |x: f32, y: f32| Point::new(mark.rect.x + x / 16.0 * side, top + y / 16.0 * side);
     let line = |points: Vec<Point>| Command::Polyline {
         stroke: Stroke {
@@ -104,7 +109,7 @@ fn mark_commands(mark: &Mark, baseline: f32, metrics: &Metrics) -> [Command; 3] 
 
 /// Draws the status bar in `rect` (DESIGN-SYSTEM §2): on `color.surface-1` under a divider,
 /// the source of `chart` and how its connection stands at the left and `end` at the right, in
-/// `size.text-sm`.
+/// `size.text-xs`.
 pub(crate) fn status_commands(
     rect: Rect,
     chart: Option<&WindowChart>,
@@ -115,8 +120,10 @@ pub(crate) fn status_commands(
     let RightEnd { mark, zone } = end;
     let y = rect.y + metrics.border / 2.0;
     let mut texts = Vec::new();
-    let baseline = rect.y + metrics.border + metrics.space_sm + metrics.line_sm * BASELINE_RATIO;
-    let mut x = rect.x + metrics.space_md;
+    // Under the divider, in the middle of the rest.
+    let top = rect.y + (rect.height + metrics.border - metrics.line_xs) / 2.0;
+    let baseline = top + metrics.line_xs * BASELINE_RATIO;
+    let mut x = rect.x + gap(metrics);
     let source = chart.and_then(|chart| chart.source.as_ref());
     if let Some(name) = chart.and_then(source_name) {
         texts.push(small_text(
@@ -124,7 +131,7 @@ pub(crate) fn status_commands(
             Point::new(x, baseline),
             ColorToken::TextMuted,
         ));
-        x += text_width(name, metrics.text_sm, measure) + metrics.space_md;
+        x += text_width(name, metrics.text_xs, measure) + gap(metrics);
     }
     if let Some(state) = source.and_then(|source| source.connection) {
         texts.push(small_text(
@@ -137,10 +144,10 @@ pub(crate) fn status_commands(
         texts.extend(mark_commands(mark, baseline, metrics));
     }
     let zone_text = zone_label(zone);
-    let zone_w = text_width(&zone_text, metrics.text_sm, measure);
+    let zone_w = text_width(&zone_text, metrics.text_xs, measure);
     texts.push(small_text(
         &zone_text,
-        Point::new(rect.x + rect.width - metrics.space_md - zone_w, baseline),
+        Point::new(rect.x + rect.width - gap(metrics) - zone_w, baseline),
         ColorToken::TextMuted,
     ));
     vec![
@@ -203,12 +210,12 @@ pub(crate) fn short_offset(offset: &str) -> String {
     short
 }
 
-/// Text in `size.text-sm` and `weight.text`.
+/// Text in `size.text-xs` and `weight.text`.
 fn small_text(content: &str, origin: Point, color: ColorToken) -> Command {
     text_command(
         content,
         origin,
-        Length::Token(LengthToken::TextSm),
+        Length::Token(LengthToken::TextXs),
         color,
         Weight::Token(WeightToken::Text),
     )

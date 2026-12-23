@@ -2,6 +2,7 @@ use achart_host_wasmtime::testing::{plugin_series, read_settings_schema};
 use achart_market_series::Candles as EngineCandles;
 use achart_sdk::Settings;
 use achart_sdk::core::{Column, ColumnValues, Dataset, Timestamp};
+use achart_sdk::draw::theme::ColorToken;
 use achart_sdk::series::Series;
 use achart_sdk::settings_schema::ToSchema;
 use achart_sdk::view::{Frame, LinearScale, Span, TimeScale, XScale, YScale};
@@ -121,6 +122,14 @@ fn the_engines_candles_draw_with_the_directions_colours() {
     );
 
     let bound = Candles.bind(&ours).unwrap();
+    let mut expected = EngineCandles.bind(&theirs).unwrap();
     assert!(!bound.inputs.is_empty());
-    assert_eq!(bound, EngineCandles.bind(&theirs).unwrap());
+    assert_eq!(bound.legend.len(), 4, "O, H, L and C");
+    for value in &mut expected.legend {
+        value.paint = ColorToken::Text.into();
+    }
+    assert_eq!(
+        bound, expected,
+        "the engine's, with the legend's values as text"
+    );
 }

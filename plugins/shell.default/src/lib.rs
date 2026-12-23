@@ -23,6 +23,7 @@
 mod chrome;
 mod context;
 mod layout;
+mod look;
 mod rail;
 mod readout;
 mod state;
@@ -56,18 +57,18 @@ use achart_sdk::view::{Direction, Place};
 use achart_ui::Ui;
 
 use chrome::{
-    CHROME_STEP, CommandRef, Fit, Message, PALETTE_COMMAND, REMOVED_COMMAND, Tab, TopBar,
+    CHROME_STEP, CommandRef, Finish, Fit, Message, PALETTE_COMMAND, REMOVED_COMMAND, Tab, TopBar,
     dock_header_tree, has_app_command, price_is_removed, top_bar_tree,
 };
 use context::{ContextAction, ContextMenu, MenuView};
-use layout::{Geometry, Metrics, Wanted, contains, to_window_rect};
+use layout::{Geometry, Metrics, Wanted, contains, rail_lengths, to_window_rect};
 use rail::{Tool, rail_tree, tip_after, tip_item, tools, written_labels};
 use readout::readout_item;
 use state::LayoutState;
 use status::{Mark, RightEnd, removed_mark, status_commands};
 use surface::{
-    Env, StripEdge, SurfaceCollector, drive, from_ui, ignored, map_cursor, popover_item,
-    redraw_used, view_strip, with_redraw,
+    Env, StripEdge, SurfaceCollector, draw_rail, drive, from_ui, ignored, map_cursor, popover_item,
+    redraw_used, view_strip, view_top_bar, with_redraw,
 };
 
 /// The app command id that opens the source picker when present in `Installed`.
@@ -631,7 +632,12 @@ impl<A: Actions> Workstation<A> {
         };
         let tip = tip_after(input, chrome.rail_tip, strip, &chrome.metrics, &tools);
         let tip_changed = std::mem::replace(&mut chrome.rail_tip, tip) != tip;
-        let response = drive(&mut chrome.rail_ui, &tree, strip, input, env);
+        let lengths = rail_lengths(env.lengths, &chrome.metrics);
+        let rail_env = Env {
+            lengths: &lengths,
+            ..env
+        };
+        let response = drive(&mut chrome.rail_ui, &tree, strip, input, rail_env);
         for message in response.messages {
             self.apply_message(window, message);
         }
@@ -791,6 +797,7 @@ impl<A: Actions> Workstation<A> {
             measure: env.measure,
         };
         let top_tree = self.top_tree(view, fit);
+        let finish = Finish::of(&self.installed);
         let tool_tree = rail_tree(&self.tools(), &metrics, env.measure);
         let dock_tree = self
             .state
@@ -805,12 +812,12 @@ impl<A: Actions> Workstation<A> {
             .top_ui
             .set_popover_bounds(Some(window_bounds(view, geometry.top_bar)));
 
-        let top = view_strip(
+        let top = view_top_bar(
             &mut chrome.top_ui,
             &top_tree,
-            geometry.top_bar,
-            focused,
-            env,
+            (geometry.top_bar, focused),
+            &finish,
+            (&metrics, env),
         );
         chrome.top_popover = top
             .popover
@@ -825,8 +832,8 @@ impl<A: Actions> Workstation<A> {
             top.commands,
         );
         if let Some(rail) = geometry.rail {
-            let frame = view_strip(&mut chrome.rail_ui, &tool_tree, rail, false, env);
-            surface.append_strip(rail, StripEdge::Right, metrics.border, frame.commands);
+            let commands = draw_rail(&mut chrome.rail_ui, &tool_tree, rail, (&metrics, env));
+            surface.append_strip(rail, StripEdge::Right, metrics.border, commands);
         }
         if let (Some(dock), Some(tree)) = (geometry.dock, dock_tree.as_ref()) {
             let frame = view_strip(&mut chrome.dock_ui, tree, dock.header, false, env);

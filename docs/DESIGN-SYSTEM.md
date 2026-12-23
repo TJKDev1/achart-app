@@ -104,16 +104,18 @@ Four layouts ship:
 
 - **Workstation** (the default): drawing toolbar on the left, watchlist docked on the right.
   Traders coming from other charting apps find everything where they expect it. The top bar is
-  one control high with `space.medium` above and below it. At its left are the symbol with its
-  source muted, the timeframes as a segmented control, the chart type, Indicators and the link
-  group, with upright dividers between the groups; at its right are Search with the palette's
-  shortcut, the Layout menu, and the light or dark switch and Settings as icons. The left rail
-  holds a pointer and the drawing tools as icons, the active one shown as on, and hides while no
-  tool is loaded; the right dock stays hidden until a panel fills it. A status bar along the foot
+  40 px high, a control and three times `space.small`. At its left are the symbol in
+  `weight.strong` with its source muted, the timeframes as a segmented control, the chart type,
+  Indicators and the link group, with upright dividers between the groups; at its right are
+  Search as a 180 px field with the palette's shortcut in key caps, the Layout menu, and the
+  light or dark switch and Settings as icons. Labels that don't say what is chosen are muted. The
+  left rail, 44 px wide, holds a pointer and the drawing tools as icons, and hides while no tool
+  is loaded. The active tool and chart type are filled with `color.track` and have no outline.
+  The right dock stays hidden until a panel fills it. A status bar in `size.text-xs` along the foot
   names the source, its connection and the time zone, and while a required plugin is removed
   marks it in `color.danger`, as in "Candles removed". A control whose feature doesn't exist yet
-  is left out. In a narrow window the left side gives way first, so Search, Layout and Settings
-  always fit.
+  is left out. In a narrow window the left side gives way first, then the search field becomes
+  an icon, so Search, Layout and Settings always fit.
 - **Focus**: the chart fills the window. Controls float on it in small islands that fade after
   2 s without pointer movement, and panels slide in only when called. An island doesn't fade
   while keyboard focus is inside it or a screen reader is running, and with reduced motion it

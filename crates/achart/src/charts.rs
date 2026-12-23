@@ -567,9 +567,9 @@ fn read_from(
         .map_err(|error| error.to_string())
 }
 
-/// Keeps volume in the lowest fifth of the price's pane.
+/// Keeps volume in the lowest 16% of the price's pane.
 const VOLUME_MARGINS: AxisMargins = AxisMargins {
-    top: 0.8,
+    top: 0.84,
     bottom: 0.0,
 };
 

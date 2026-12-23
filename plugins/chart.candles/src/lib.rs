@@ -10,6 +10,7 @@
 use achart_market_series::Candles as EngineCandles;
 use achart_sdk::Settings;
 use achart_sdk::core::Dataset;
+use achart_sdk::draw::theme::ColorToken;
 use achart_sdk::series::{Bound, Drawn, Series, SeriesError};
 use achart_sdk::settings_schema::{Field, Group, SettingsSchema};
 use achart_sdk::view::Frame;
@@ -96,7 +97,12 @@ impl Series for Candles {
     }
 
     fn bind(&self, settings: &Settings) -> Result<Bound, SeriesError> {
-        EngineCandles.bind(&Self::engine(settings))
+        let mut bound = EngineCandles.bind(&Self::engine(settings))?;
+        // The engine mutes the whole O H L C row, though its values are what a trader reads.
+        for value in &mut bound.legend {
+            value.paint = ColorToken::Text.into();
+        }
+        Ok(bound)
     }
 
     fn draw(

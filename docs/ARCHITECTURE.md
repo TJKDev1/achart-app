@@ -601,7 +601,9 @@ to the one it drew, or to the node's first.
 
 **What a chart shows.** A new chart opens on its newest bars, 7.5 px each with room for four at the
 right, and follows them (`workspace::starting_range`). So does one whose symbol or timeframe changes
-while it is on fixed times. A saved chart keeps the range it had. Home shows every bar.
+while it is on fixed times. A saved chart keeps the range it had. Home shows every bar. A new
+chart's price axis keeps 15% of the pane free above the prices and 7% below them
+(`workspace::new_chart`).
 
 **Last values.** The engine marks each series' last value: a dashed line across the pane at the
 price, and a tag on the axis for it and for each average, in the line's colour. The app leaves both
@@ -609,7 +611,7 @@ on and doesn't set the time left in a bar yet.
 
 **Volume.** A new workspace's chart also gets a series of `chart.volume`, which draws the `volume`
 column of the same bars, coloured by direction with `color.volume-up` and `color.volume-down`. It
-sits in the lowest fifth of the price's pane, on an axis of its own without labels whose margins
+sits in the lowest 16% of the price's pane, on an axis of its own without labels whose margins
 leave the rest free (engine #838), with a legend row such as "Vol 360" under the candles', in the
 undo step that adds the chart. The candles come first in the graph, because the corner readout and
 the first legend row are those of the pane's first series. The bars therefore draw over the
@@ -631,26 +633,31 @@ and docked panel, and overlays host marks. A chart draws a series again only whe
 or settings changed. Behind the series the engine draws a grid line at each axis tick, in both
 directions, from `color.grid` and `dash.grid`; the app has no setting for it yet.
 
-**Shell.** `shell.default` implements the Workstation layout (DESIGN-SYSTEM §2). The top bar's
-left groups, with an upright divider between each two, are the symbol, which opens a source,
-with the source's name muted after it and chart tabs when the window has two or more charts; the
-timeframes 15m, 1h, 4h and 1D, with 1m, 5m, 30m and 1W under More; the chart type, one icon toggle
-for each chart-type command the app lists, or a label toggle for a type the shell has no icon for,
-with the marked type on, which switch the shell's active chart with the Set chart type call, and show only while one chart shows (the window has one, or
-a tab isolates one) and a type is marked, so the chart they mark is the chart they change; Indicators, with a plus, which runs the app's
-`palette.add`; and the link menu, once there is another chart to link to or the chart is
-linked. Its right group is Search, with a magnifier and the app palette's shortcut as the host
-labels it (⌘K or Ctrl+K), which runs the app's `palette` or opens the host's palette; a Layout
-menu with the splits, windows, installed panels and the rail and dock toggles; then after a
-divider the light or dark switch, a sun while dark and a moon while light, which runs the app's
-`dark-mode`, and Settings, a cog, which runs the app's `settings`. A control whose command isn't
-installed, or that the app hid, is left out. When the window is too narrow for both groups, the
-left group gives way in steps until the right group fits: the source's name and Indicators go,
-then the chart type, then the timeframes and More become one timeframe menu, then the link menu
-goes, then the chart tabs, then the timeframe menu. The shell measures each step with the
-theme's lengths and the host's text measurer. Menus open below the bar anywhere in the window
-(`Ui::set_popover_bounds`), and the bar's `achart-ui` area reaches `width.focus` past its
-controls so a focus ring isn't cut off.
+**Shell.** `shell.default` implements the Workstation layout (DESIGN-SYSTEM §2). The top bar's left
+groups, with an upright divider between each two, are the symbol, which opens a source, with the
+source's name muted after it and chart tabs when the window has two or more charts; the timeframes
+15m, 1h, 4h and 1D, with 1m, 5m, 30m and 1W under More; the chart type, one icon toggle for each chart-type
+command the app lists, or a label toggle for a type the shell has no icon for, with the marked type
+on, which switch the shell's active chart with the Set chart type call, and show only while one
+chart shows (the window has one, or a tab isolates one) and a type is marked, so the chart they mark
+is the chart they change; Indicators, with a plus, which runs the app's `palette.add`; and the link
+menu, once there is another chart to link to or the chart is linked. Its right group is Search, a
+button as wide as a field that shows a magnifier and the app palette's shortcut as the host labels
+it, each key in a cap, and which runs the app's `palette` or opens the host's palette; a Layout menu
+with the splits, windows, installed panels and the rail and dock toggles; then after a divider the
+light or dark switch, a sun while dark and a moon while light, which runs the app's `dark-mode`, and
+Settings, a cog, which runs the app's `settings`. A control whose command isn't installed, or that
+the app hid, is left out. When the window is too narrow for both groups, the left group gives way in
+steps until the right group fits: the source's name and Indicators go, then the chart type, and
+Search becomes an icon, then the timeframes and More become one timeframe menu, then the link menu
+goes, then the chart tabs, then the timeframe menu. The shell measures each step with the theme's
+lengths and the host's text measurer. Menus open below the bar anywhere in the window
+(`Ui::set_popover_bounds`), and the bar's `achart-ui` area reaches `width.focus` past its controls
+so a focus ring isn't cut off.
+
+Where the design differs from `achart-ui`'s own controls, the shell swaps the theme tokens in the
+commands `achart-ui` returned and leaves its layout alone (`look.rs`): labels that don't say what is
+chosen are muted, and the chart type and tool that are on are filled with `color.track`.
 
 **Timeframes.** The engine only names a chart's timeframe when the shell sets it, so the app loads
 the bars (`app/timeframe.rs`): it sets the choice in the source's settings that answers to

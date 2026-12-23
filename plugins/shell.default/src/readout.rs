@@ -34,12 +34,14 @@ fn readout_value(chart: &WindowChart) -> Option<&str> {
 }
 
 /// The change beside the price: the amount and, when there is one, the percent, as
-/// `+1,822.2 +1.92%`.
+/// `+1,822.2 +1.92%`. A fall has the true minus, as wide as the plus, where the engine writes a
+/// hyphen.
 fn change_text(change: &ReadoutChange) -> String {
-    match &change.percent {
+    let written = match &change.percent {
         Some(percent) => format!("{} {percent}", change.amount),
         None => change.amount.clone(),
-    }
+    };
+    written.replace('-', "\u{2212}")
 }
 
 /// The colour a change is written in: `color.up-text` for a rise, `color.down-text` for a fall

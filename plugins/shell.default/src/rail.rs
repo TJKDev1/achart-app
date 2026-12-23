@@ -220,14 +220,14 @@ pub(crate) fn tip_item(
 }
 
 /// Where button `index` of the rail in `strip` is, in the window. The rows are as `achart-ui` lays
-/// them out: one control high, `space.small` apart, and inset by a focus ring's reach. An icon's
+/// them out with [`rail_lengths`](crate::layout::rail_lengths), inset by a focus ring's reach. An icon's
 /// button is only the square at the left of its row, which is wider when a tool shows its name.
 fn button_row(strip: Strip, metrics: &Metrics, index: usize) -> Rect {
     Rect {
         x: strip.origin.x + metrics.ring,
-        y: strip.origin.y + metrics.ring + float(index) * (metrics.control + metrics.space_sm),
+        y: strip.origin.y + metrics.ring + float(index) * (metrics.rail_control + metrics.rail_gap),
         width: strip.inner_width(metrics.ring),
-        height: metrics.control,
+        height: metrics.rail_control,
     }
 }
 
