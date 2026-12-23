@@ -94,12 +94,7 @@ impl AChart {
             return true;
         }
         let outcome = {
-            let env = SettingsEnv {
-                preferences: preferences::of(host),
-                host,
-                theme: &self.theme,
-                choices: &self.app_choices,
-            };
+            let env = SettingsEnv::new(host, &self.theme, &self.app_choices);
             let Some(settings) = &mut self.settings else {
                 return false;
             };
@@ -131,12 +126,7 @@ impl AChart {
         event: &TextEvent,
     ) -> bool {
         let outcome = {
-            let env = SettingsEnv {
-                preferences: preferences::of(host),
-                host,
-                theme: &self.theme,
-                choices: &self.app_choices,
-            };
+            let env = SettingsEnv::new(host, &self.theme, &self.app_choices);
             let Some(settings) = &mut self.settings else {
                 return false;
             };

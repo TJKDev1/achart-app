@@ -1,6 +1,7 @@
 mod interactions;
 mod page_input;
 mod pages;
+mod preview;
 mod views_tests;
 
 use std::collections::BTreeSet;

@@ -13,6 +13,12 @@ pub(crate) const MAX_FULL_HEIGHT: f32 = 820.0;
 pub(crate) const MAX_QUICK_WIDTH: f32 = 640.0;
 /// The widest a page's column gets, so a control stays near its label in a wide dialog.
 pub(crate) const MAX_PAGE_WIDTH: f32 = 680.0;
+/// The preview's widths, the first that leaves the page enough room.
+const PREVIEW_WIDTHS: [f32; 2] = [300.0, 260.0];
+/// The narrowest a page gets beside a preview, its margins included.
+const MIN_PAGE_WIDTH: f32 = 480.0;
+/// How tall the preview's chart is, where the dialog has room.
+const PREVIEW_HEIGHT: f32 = 300.0;
 /// Navigation width in Full mode on wide windows.
 const SIDEBAR_WIDTH: f32 = 232.0;
 /// Sidebar floor, unless 45% of the dialog is narrower.
@@ -34,6 +40,9 @@ const EMPTY: Rect = Rect {
 pub(crate) enum Shape {
     /// With the navigation beside the page.
     Full,
+    /// As [`Full`](Self::Full), with a preview of the chart on the page's other side, if there is
+    /// room for one.
+    FullWithPreview,
     /// The page of one object alone, at most `height` tall, which is what its form needs.
     Quick { height: Option<f32> },
 }
@@ -61,6 +70,8 @@ pub(crate) struct Layout {
     pub(crate) pane: Rect,
     /// Where a plugin's form goes: under [`scopes`](Self::scopes).
     pub(crate) form: Rect,
+    /// The surface of the preview, from the bar to the dialog's foot, if there is one.
+    pub(crate) preview: Option<Rect>,
     /// The radius of the dialog's corners, 0 for square ones.
     radius: f32,
 }
@@ -78,6 +89,7 @@ impl Default for Layout {
             scopes: EMPTY,
             pane: EMPTY,
             form: EMPTY,
+            preview: None,
             radius: 0.0,
         }
     }
@@ -100,7 +112,7 @@ impl Layout {
             ..EMPTY
         };
         let (max_w, max_h) = match shape {
-            Shape::Full => (MAX_FULL_WIDTH, MAX_FULL_HEIGHT),
+            Shape::Full | Shape::FullWithPreview => (MAX_FULL_WIDTH, MAX_FULL_HEIGHT),
             Shape::Quick { height } => (MAX_QUICK_WIDTH, height.unwrap_or(f32::INFINITY)),
         };
         let width = (win_w - 2.0 * margin).clamp(0.0, max_w);
@@ -137,14 +149,16 @@ impl Layout {
             scopes: EMPTY,
             pane: under_bar,
             form: EMPTY,
+            preview: None,
             radius: theme.length(LengthToken::LargeRadius),
         };
-        framed.with_page(theme, shape == Shape::Full)
+        framed.with_page(theme, shape)
     }
 
     /// This layout with a page's column in place of everything under the bar, beside the
-    /// navigation if `has_nav`.
-    fn with_page(self, theme: &Theme, has_nav: bool) -> Self {
+    /// navigation and the preview if `shape` has them.
+    fn with_page(self, theme: &Theme, shape: Shape) -> Self {
+        let has_nav = !matches!(shape, Shape::Quick { .. });
         let pad = theme.length(LengthToken::MediumSpace);
         let margin = theme.length(LengthToken::LargeSpace);
         let ring = theme.length(LengthToken::FocusWidth);
@@ -160,9 +174,25 @@ impl Layout {
             width: nav_width,
             ..under_bar
         };
-        // Twice the margin beside a page at its widest, less where that would squeeze it.
-        let room = under_bar.width - nav_width;
-        let beside = ((room - MAX_PAGE_WIDTH) / 2.0).clamp(margin, 2.0 * margin);
+        // Twice the margin beside a page at its widest or by a preview, so its edge stays where it
+        // is from page to page, and less where that would squeeze it.
+        let mut room = under_bar.width - nav_width;
+        let preview = (shape == Shape::FullWithPreview)
+            .then(|| preview_width(room))
+            .flatten()
+            .map(|width| {
+                room -= width;
+                Rect {
+                    x: nav.x + nav_width + room,
+                    width,
+                    ..under_bar
+                }
+            });
+        let beside = if preview.is_some() {
+            2.0 * margin
+        } else {
+            ((room - MAX_PAGE_WIDTH) / 2.0).clamp(margin, 2.0 * margin)
+        };
         let header = Rect {
             x: nav.x + nav_width + beside,
             y: under_bar.y + margin - ring,
@@ -188,6 +218,7 @@ impl Layout {
             pane: below(under_header + pad - ring),
             // Twice the gap, with a line in its middle.
             form: below(scopes.y + scopes.height + 2.0 * pad - ring),
+            preview,
             ..self
         }
     }
@@ -206,6 +237,21 @@ impl Layout {
         }
     }
 
+    /// Where the preview's title and its chart go, if there is one.
+    pub(crate) fn preview_parts(self, theme: &Theme) -> Option<(Rect, Rect)> {
+        let inner = inset(self.preview?, theme.length(LengthToken::LargeSpace));
+        let title = Rect {
+            height: theme.length(LengthToken::ControlHeight),
+            ..inner
+        };
+        let chart = Rect {
+            y: title.y + title.height,
+            height: (inner.height - title.height).min(PREVIEW_HEIGHT),
+            ..inner
+        };
+        Some((title, chart))
+    }
+
     /// The window in the pixels of the region `at`, where its lists may open.
     pub(crate) fn window_from(self, at: Rect) -> Rect {
         Rect {
@@ -213,6 +259,30 @@ impl Layout {
             y: self.window.y - at.y,
             ..self.window
         }
+    }
+}
+
+/// The width of a preview beside a page with `room` for both, or `None` if the page needs it.
+fn preview_width(room: f32) -> Option<f32> {
+    PREVIEW_WIDTHS
+        .into_iter()
+        .find(|width| room - width >= MIN_PAGE_WIDTH)
+}
+
+/// The outline of `rect`, in the divider's colour.
+pub(super) fn frame_line(rect: Rect) -> Command {
+    Command::StrokeRects {
+        stroke: thin(ColorToken::Divider),
+        rects: vec![rect],
+    }
+}
+
+/// A line of `color` as thin as the theme draws one.
+fn thin(color: ColorToken) -> Stroke {
+    Stroke {
+        color: Paint::Token(color),
+        width: Length::Token(LengthToken::ThinLineWidth),
+        dash: Dash::SOLID,
     }
 }
 
@@ -246,11 +316,12 @@ pub(crate) fn frame_commands(layout: Layout) -> Vec<Command> {
             Point::new(right, nav.y + nav.height),
         ]);
     }
-    let thin = |color| Stroke {
-        color: Paint::Token(color),
-        width: Length::Token(LengthToken::ThinLineWidth),
-        dash: Dash::SOLID,
-    };
+    if let Some(preview) = layout.preview {
+        lines.push([
+            Point::new(preview.x, preview.y),
+            Point::new(preview.x, preview.y + preview.height),
+        ]);
+    }
     commands.push(Command::Segments {
         stroke: thin(ColorToken::Divider),
         segments: lines,

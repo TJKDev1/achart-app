@@ -90,6 +90,14 @@ fn has_own_pages(group: Group, count: usize) -> bool {
     group == Group::Indicators || count > 1
 }
 
+/// Whether `plugin` draws on `chart`, so a preview of the chart shows what its settings do.
+pub(super) fn draws_on(host: &Host, chart: ChartId, plugin: &str) -> bool {
+    matches!(Group::of(host, plugin), Group::Chart | Group::Indicators)
+        && chart_subjects(host, chart)
+            .iter()
+            .any(|object| object.plugin == plugin)
+}
+
 /// The one object of `plugin` on `chart`, which its page changes for This chart, or `None` if its
 /// objects have pages of their own.
 fn object_on(host: &Host, chart: Option<ChartId>, plugin: &str) -> Option<Subject> {
