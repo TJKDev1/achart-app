@@ -11,7 +11,7 @@ use super::super::layout::{Layout, Shape, contains, filled};
 use super::super::pages::views;
 use super::super::search::Destination;
 use super::super::views::ChromeMessage;
-use super::super::{Action, EditTarget, Focus, Page, Region, SettingsEnv, SettingsUi, SubjectOpen};
+use super::super::{Action, Focus, Page, Region, SettingsEnv, SettingsUi, SubjectOpen};
 use super::interactions::{draws_ring, named};
 use super::pages::{candles, defaults_of, own_page, page_of, with_average};
 use super::{Fixture, SIZE, click, escape, release, send};
@@ -298,21 +298,6 @@ fn the_row_shows_a_ring_for_keys_and_leaves_them_when_it_goes() {
     drop(ui.input(env, &named(NamedKey::ArrowLeft), SIZE));
     assert_eq!(ui.page(), &own_page(&fx, candles(&fx)));
     assert!(draws_ring(&theme, &ui.draw(env, SIZE)));
-
-    // Keys in the colour picker are the picker's.
-    let page = ui.page().clone();
-    let target = EditTarget::Plugin {
-        plugin: CANDLES.into(),
-        field: "up_body".into(),
-    };
-    send(
-        &mut ui,
-        &fx.host,
-        vec![ChromeMessage::PickSearchColour { target }],
-    );
-    drop(ui.draw(env, SIZE));
-    drop(ui.input(env, &named(NamedKey::ArrowRight), SIZE));
-    assert_eq!(ui.page(), &page);
 
     // An average's page for all charts has no row, so the keys go to the navigation.
     ui.open_destination(&fx.host, Destination::Subject(Subject::Node(average)));

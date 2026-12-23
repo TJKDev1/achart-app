@@ -10,8 +10,8 @@ use achart_palette::{AliasContext, MatchCandidate, MatchScore, match_candidate};
 
 use super::appearance::{app_fields, shown_fields};
 use super::catalog::{
-    ALL_CHARTS, bars_schema, chart_subjects, default_target, display_name, format_setting,
-    input_schema, own_place, plugin_schema, value_or_default,
+    ALL_CHARTS, bars_schema, chart_subjects, default_target, display_name, input_schema, own_place,
+    plugin_schema, value_or_default,
 };
 use super::{EditTarget, SettingsEnv};
 
@@ -36,9 +36,18 @@ pub(crate) struct SearchHit {
     pub(crate) value: Setting,
     /// The columns a column field can name, or none if what it reads isn't known.
     pub(crate) columns: Vec<String>,
-    pub(crate) value_text: String,
     pub(crate) edit_target: EditTarget,
     pub(crate) destination: Destination,
+}
+
+impl SearchHit {
+    /// A colour setting's value and its default, or `None` for another kind of setting.
+    pub(crate) fn colours(&self) -> Option<(&str, &str)> {
+        match (&self.field.kind, &self.value) {
+            (FieldKind::Colour { default }, Setting::Str(value)) => Some((value, default)),
+            _ => None,
+        }
+    }
 }
 
 /// What Search suggests when no term is close to what was typed: a setting that is always there.
@@ -239,7 +248,6 @@ impl<'a> SearchCollector<'a> {
                     place: page.place,
                     group_label: group.label.clone(),
                     field: field.clone(),
-                    value_text: format_setting(field, &value),
                     value,
                     columns: columns_for(field, page.input),
                     edit_target: make_target(field),

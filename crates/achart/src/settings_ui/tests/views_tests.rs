@@ -12,8 +12,8 @@ use super::super::catalog::{
 use super::super::pages::Scopes;
 use super::super::search::{Destination, SearchHit, SearchResults};
 use super::super::views::{
-    ChromeMessage, HeaderMode, NavItem, NavSection, app_tree, bar_tree, changed_tree,
-    colour_picker_tree, header_tree, scopes_tree, search_tree, sidebar_tree, why_tree,
+    ChromeMessage, HeaderMode, NavItem, NavSection, app_tree, bar_tree, changed_tree, header_tree,
+    scopes_tree, search_tree, sidebar_tree, why_tree,
 };
 use super::super::{Action, EditTarget};
 use super::field;
@@ -35,7 +35,6 @@ fn hit(name: &str, kind: FieldKind, value: Setting) -> SearchHit {
         group_label: "Group".into(),
         field: field(name, name, kind),
         value,
-        value_text: "val".into(),
         columns: Vec::new(),
         edit_target: EditTarget::App { field: name.into() },
         destination: Destination::App,
@@ -202,18 +201,21 @@ fn search_tree_builds_live_controls_for_every_field_kind() {
     test_choice_and_style_controls(rows);
     check_typed_control(rows);
 
-    let Widget::Swatch(swatch) = rows[6] else {
-        panic!("expected Swatch");
+    let Widget::SwatchField(swatch) = rows[6] else {
+        panic!("expected SwatchField");
     };
     assert_eq!(swatch.paint, Paint::Token(ColorToken::Down));
+    assert_eq!((&*swatch.name, &*swatch.label), ("Down", "col"));
+    let Some(ChromeMessage::PickColour { target, value, .. }) = &swatch.on_press else {
+        panic!("expected PickColour");
+    };
     assert_eq!(
-        swatch.on_press,
-        Some(ChromeMessage::PickSearchColour {
-            target: EditTarget::App {
-                field: "col".into(),
-            },
-        })
+        target,
+        &EditTarget::App {
+            field: "col".into()
+        }
     );
+    assert_eq!(value, "{color.down}");
 
     let Widget::TextField(tf) = rows[7] else {
         panic!("expected TextField");
@@ -814,10 +816,4 @@ fn why_opens_a_row_to_the_values_it_covers() {
 
     let empty = why_tree(&[], None, 400.0);
     assert!(matches!(unwrap_column(&empty), [Widget::Text(_)]));
-}
-
-#[test]
-fn the_colour_picker_offers_the_default_and_the_themes_colours() {
-    let picker = colour_picker_tree("{color.up}", 400.0);
-    assert!(unwrap_column(&picker).len() >= 12);
 }

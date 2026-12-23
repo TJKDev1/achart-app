@@ -86,11 +86,11 @@ fn a_dot_says_where_its_value_was_set_and_resets_it() {
 fn a_value_set_for_all_charts_resets_on_its_page() {
     let mut fx = Fixture::new("origin-defaults");
     let red = Setting::Str("#ff0000".into());
-    set_for_all(&mut fx.host, CANDLES, "up_body", red);
+    set_for_all(&mut fx.host, CANDLES, "up", red);
     let theme = Theme::new(Mode::Dark);
     let env = fx.env(&theme);
     let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), CANDLES);
-    let said = open(&mut ui, env, "Up body");
+    let said = open(&mut ui, env, "Up");
     assert_eq!(said.first().unwrap(), "Set for all charts");
     let origin = ui.origin_of_card(env).unwrap();
     let paints: Vec<_> = origin.values.iter().map(|value| &value.paint).collect();
@@ -98,7 +98,7 @@ fn a_value_set_for_all_charts_resets_on_its_page() {
     assert!(paints.iter().all(|paint| paint.is_some()), "{paints:?}");
     let expected = EditTarget::Plugin {
         plugin: CANDLES.into(),
-        field: "up_body".into(),
+        field: "up".into(),
     };
     assert_eq!(origin.reset, Some(expected));
 }
@@ -128,18 +128,18 @@ fn a_card_names_the_value_under_its_own() {
 fn a_page_shows_where_a_value_it_only_inherits_was_set() {
     let mut fx = Fixture::new("origin-inherited");
     let red = Setting::Str("#ff0000".into());
-    set_for_all(&mut fx.host, CANDLES, "up_body", red);
+    set_for_all(&mut fx.host, CANDLES, "up", red);
     let theme = Theme::new(Mode::Dark);
     let env = fx.env(&theme);
     let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
     ui.open_destination(&fx.host, Destination::Subject(candles(&fx)));
-    let said = open(&mut ui, env, "Up body");
+    let said = open(&mut ui, env, "Up");
     assert_eq!(said.first().unwrap(), "Set for all charts");
     let origin = ui.origin_of_card(env).unwrap();
     assert_eq!(origin.values.len(), 2, "{origin:?}");
     let expected = EditTarget::Layer {
         target: defaults_of(CANDLES, Variant::All),
-        field: "up_body".into(),
+        field: "up".into(),
     };
     assert_eq!(origin.reset, Some(expected));
 }
@@ -228,12 +228,12 @@ fn a_card_opened_by_key_starts_on_reset() {
 fn a_card_closes_once_its_value_is_gone() {
     let mut fx = Fixture::new("origin-gone");
     let red = Setting::Str("#ff0000".into());
-    set_for_all(&mut fx.host, CANDLES, "up_body", red);
+    set_for_all(&mut fx.host, CANDLES, "up", red);
     let theme = Theme::new(Mode::Dark);
     let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), CANDLES);
-    drop(open(&mut ui, fx.env(&theme), "Up body"));
+    drop(open(&mut ui, fx.env(&theme), "Up"));
     assert!(ui.origin.is_some());
-    let none = [("up_body", None)];
+    let none = [("up", None)];
     fx.host
         .set_your_defaults(CANDLES, &Variant::All, &none)
         .unwrap();
@@ -247,7 +247,7 @@ fn a_press_beside_the_colour_picker_closes_only_the_picker() {
     let theme = Theme::new(Mode::Dark);
     let env = fx.env(&theme);
     let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), CANDLES);
-    let label = dot(&mut ui, env, "Up body");
+    let label = dot(&mut ui, env, "Up");
     let form = ui.form_area(env);
     let field = Point::new(form.x + 240.0, label.y);
     assert_eq!(press(&mut ui, env, field), []);

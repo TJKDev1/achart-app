@@ -1,3 +1,4 @@
+mod colour_pick;
 mod interactions;
 mod origin;
 mod page_input;
@@ -33,7 +34,7 @@ use super::layout::{
 };
 use super::search::{Destination, levenshtein, nearest_term, search_fields};
 use super::undo::{PrefSnapshot, PrefUndo, write_app_setting};
-use super::views::{ChromeMessage, PALETTE_SWATCHES};
+use super::views::ChromeMessage;
 use super::{Action, EditTarget, Outcome, SettingsEnv, SettingsUi};
 use crate::app::AChart;
 use crate::bundled::{CANDLES, LINE, MOVING_AVERAGE, SAMPLE_SOURCE};
@@ -595,7 +596,7 @@ fn changed_names_the_symbol_of_a_rule_that_reaches_other_charts() {
         .iter()
         .map(|row| (&*row.place, &*row.value))
         .collect();
-    assert_eq!(rows, [("BTC charts", "#ff8800")]);
+    assert_eq!(rows, [("BTC charts", "#FF8800")]);
 }
 
 /// What Changed lists for the app, as `label value`, with the field each Reset clears.
@@ -988,10 +989,11 @@ fn theme_colours_line_styles_and_columns_go_by_name() {
     };
     assert_eq!(
         named(colour.clone(), "{color.candle-up-body}"),
-        "Candle up body"
+        "Up",
+        "as in the form: the label says which part it is"
     );
     assert_eq!(named(colour.clone(), "{color.series-2}"), "Series 2");
-    assert_eq!(named(colour, "#ff8800"), "#ff8800");
+    assert_eq!(named(colour, "#ff8800"), "#FF8800");
     let style = FieldKind::LineStyle {
         default: "solid".into(),
     };
@@ -1444,14 +1446,6 @@ fn input_cursor_text_area_and_palette_swatches_are_consistent() {
     ];
     for (ui_cursor, expected) in cursors {
         assert_eq!(to_cursor(ui_cursor), expected);
-    }
-
-    for (label, token, setting) in PALETTE_SWATCHES {
-        assert_eq!(
-            Paint::from_setting(setting),
-            Some(Paint::Token(token)),
-            "swatch {label} setting {setting:?} must parse to {token:?}"
-        );
     }
 }
 
