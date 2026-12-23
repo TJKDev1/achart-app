@@ -147,8 +147,13 @@ Inside it:
     └── <name>                a named workspace; the first is `default` (§15)
         ├── workspace.json    the graph and the windows, with each chart's layout
         ├── theme.toml        the workspace's changes to the theme, if it has any
-        └── plugins/<id>/     what each plugin stored
+        └── plugins/<id>/     what each plugin stored, or stores-<number>/<id>/ after a copy
 ```
+
+`workspace.json` names the folder of the stores (engine ADR 0096). A copy of a workspace has its
+stores in `stores-1`, as has a new one that replaces a damaged one at the start; one that replaces
+it on a switch keeps `plugins`. If the folder it names is gone, the app reports that and the
+plugins start without their data.
 
 ## 5. Bundled plugins
 
@@ -373,13 +378,13 @@ anyway, with the fixes as ordinary steps an undo can take back.
 saved state (`Host::save_shell_state`) into the workspace folder.
 
 **Autosave.** Every five minutes, the app saves if the graph, the windows or the shell's saved
-state changed since it last saved or opened them. For the graph it compares the graph's revision,
-a counter that every edit, undo and redo moves and that new bars leave alone, so the check costs
-the same however large the graph grows. The windows and shell states are a few kilobytes, so it
-keeps what it saved and compares them whole; a pan, a zoom or a layout change counts, and the
-crosshair doesn't. A crash loses at most five minutes of work. A new workspace has never been
-saved, so its first autosave always writes. A failed autosave is reported, and the next one tries
-again.
+state changed since it last saved or opened them. For the graph it compares the graph's revision, a
+counter that every edit, undo and redo moves and that new bars leave alone, so the check costs the
+same however large the graph grows. The windows and shell states are a few kilobytes, so it keeps
+what it saved and compares them whole; a pan, a zoom or a layout change counts, and the crosshair
+doesn't. A crash loses at most five minutes of work, or more while a selected Add row shows on the
+chart, since the autosave waits for it (§17). A new workspace has never been saved, so its first
+autosave always writes. A failed autosave is reported, and the next one tries again.
 
 **On close.** `MultiWindowApp::close_requested` gets the host, so closing the last window saves
 there and then, and the window closes once the save is written. If that save fails, the window
@@ -478,13 +483,13 @@ candles at the entry's source in the entry's undo step (§12). `chart.line` draw
 plugin the user adds (§17).
 
 **Moving averages.** `ind.ma` is one compute plugin with a type (SMA or EMA), a length and a source
-column, which wraps the engine's `Sma` and `Ema` in `average.rs` alone. Its values are in the column
-`ma` for either type, so its line keeps working when the type changes. A new chart has none. The
-legend labels a line with its column, as in `ma 95,414.3`, until the engine can label it with the
-type and the length (engine #848). A simple average sums each window afresh, so 200 bars over 10,000
-rows would run out of the host's fuel for one request. `average.rs` hands a long history over in
-pieces and asks for another update until it's done (`Context::update_again`). While a long average
-recomputes its history, its newest values are missing for a few steps.
+column, which wraps the engine's `Sma` and `Ema` in `average.rs` alone. Its values are in the
+column `ma` for either type, so its line keeps working when the type changes. A new chart has none.
+The legend titles a line with a mark in its colour, the plugin's name and the length, as in `Moving
+average 20`; naming the type waits for engine #943. A simple average sums each window afresh, so
+200 bars over 10,000 rows would run out of the host's fuel for one request. `average.rs` hands a
+long history over in pieces and asks for another update until it's done (`Context::update_again`).
+While a long average recomputes its history, its newest values are missing for a few steps.
 
 **Reconnecting.** The engine drops the wire into a node whose column its source doesn't have, and
 nothing in it wires the node again. `charts::feed_readers` does: it feeds the bars a chart's candles
@@ -494,6 +499,14 @@ after each settings edit, Reset chart and plan, in the same undo step. A node th
 such as an average of a volume the source lacks, starts over and shows nothing until a source or a
 setting fits it again. A line that reads a column its node doesn't give, as after a reset, goes back
 to the one it drew, or to the node's first.
+
+**What a chart shows.** A new chart opens on its newest bars, 7.5 px each with room for four at the
+right, and follows them (`workspace::starting_range`). So does one whose symbol or timeframe changes
+while it is on fixed times. A saved chart keeps the range it had. Home shows every bar.
+
+**Last values.** The engine marks each series' last value: a dashed line across the pane at the
+price, and a tag on the axis for it and for each average, in the line's colour. The app leaves both
+on and doesn't set the time left in a bar yet.
 
 **Volume.** A new workspace's chart also gets a series of `chart.volume`, which draws the `volume`
 column of the same bars, coloured by direction with `color.volume-up` and `color.volume-down`. It
@@ -543,23 +556,24 @@ controls so a focus ring isn't cut off.
 The left rail holds a pointer button, then a button for each tool plugin in Installed. A button
 shows its icon. A tool whose icon `Icon::from_name` doesn't have shows its name instead, cut to 5
 em. One button shows as on: the active tool's, or the pointer's while no tool is active. A tooltip
-beside the rail gives the whole name and the shortcut of the button under the mouse. A tool's button
-runs the app's `tool.use.<plugin>` command, and is greyed when there is no such command; the
+beside the rail gives the whole name and the shortcut of the button under the mouse. A tool's
+button runs the app's `tool.use.<plugin>` command, and is greyed when there is no such command; the
 pointer's makes the Set active tool call with no tool. The rail doesn't scroll, so in a very short
-window the tools past its foot can be picked only from the palette or by a key. The rail hides while
-no tool plugin is loaded. While no tool plugin is installed, the shell hides its "Toggle tools"
-command with the Command availability call. The right dock hides while no panel is open. The status
-bar along the window's foot, under a window with a chart, names the active chart's source, how its
-connection stands as the source last reported it (Connected, Connecting, Reconnecting, Offline or
-Failed, the last two in `color.warning`), and the View's time zone as its city and a short offset,
-such as `New York UTC−5`. The app keeps its toasts and notices above the status bar. Over a single
-chart the shell draws a top-left price readout and moves the chart's legend below it through the
-Charts item; split views have no readout, since `WindowView` gives no per-pane rectangles. The
-readout writes the symbol, the source's name and the timeframe, then the price, which is the close
-of candles (engine ADR 0065), and its change and change in percent in `color.up-text`, `color.down-text` or `color.text-muted` as it rose, fell or
-stayed. The bars are sized from `size.control`, the height `achart-ui` draws its controls at, and
-icons from `size.icon`. Restore on a chart whose plugin is gone opens the plugin manager, since the
-app has no restore flow yet.
+window the tools past its foot can be picked only from the palette or by a key. The rail hides
+while no tool plugin is loaded. While no tool plugin is installed, the shell hides its "Toggle
+tools" command with the Command availability call. The right dock hides while no panel is open. The
+status bar along the window's foot, under a window with a chart, names the active chart's source,
+how its connection stands as the source last reported it (Connected, Connecting, Reconnecting,
+Offline or Failed, the last two in `color.warning`), and the View's time zone as its city and a
+short offset, such as `New York UTC−5`. The app keeps its toasts and notices above the status bar.
+Over a single chart the shell draws a top-left price readout and moves the chart's legend below it
+through the Charts item; split views have no readout, since `WindowView` gives no per-pane
+rectangles. The readout writes the symbol, the source's name and the timeframe, then the price,
+which is the close of candles (engine ADR 0065), and its change and change in percent in
+`color.up-text`, `color.down-text` or `color.text-muted` as it rose, fell or stayed. The bars are
+sized from `size.control`, the height `achart-ui` draws its controls at, and icons from
+`size.icon`. Restore on a chart whose plugin is gone opens the plugin manager, since the app has no
+restore flow yet.
 
 **Chart types, tools and the mode.** The app lists the host's chart-type commands
 (`Host::chart_type_commands`, `chart.type.<kind>`) and, for each loaded tool plugin, a
@@ -1064,10 +1078,12 @@ match" and the kind groups, and a footer naming what Enter does, fitted to its r
 **Rows.** `PaletteSources::commands` builds the rows from the app's commands and the loaded
 plugins', with their chords, and the loaded compute plugins as Add rows, less the bundled sources,
 which a chart opens with a symbol. The host doesn't know which plugins are bundled or when each was
-installed, so the app marks them: a plugin of the bundled table (§5) is bundled and sorts first, and
-one the user installed was installed when its folder was made, or else when its `plugin.wasm` last
-changed (§6). One whose times can't be read sorts last. It marks the search and Ask providers the
-same way. The rows are built when the box opens, with the ones `app/palette/rows.rs` adds:
+installed, so the app marks them: a plugin of the bundled table (§5) is bundled and sorts first,
+and one the user installed was installed when its folder was made, or else when its `plugin.wasm`
+last changed (§6). One whose times can't be read sorts last. It marks the search and Ask providers
+the same way. `ind.ma` also goes by `MA`, and by `SMA` and `EMA`, which set its type too, so `sma
+50` adds a simple average of 50 bars. The rows are built when the box opens, with the ones
+`app/palette/rows.rs` adds:
 
 - **Symbols** come from the source picker's catalogs, run by a `Picker` alone
   (`Picker::catalogs_only`), so the palette and the picker share their sources, pins, pages and the
@@ -1106,7 +1122,8 @@ same way. The rows are built when the box opens, with the ones `app/palette/rows
   chart shows has none.
 - **Settings** are the app's (`crate::SETTINGS`), your defaults for each loaded plugin with
   settings, as All charts lists them, and each series' and node's on the chart the box opened
-  over, the ones the settings screen's This chart lists, with their values now. Setting one
+  over, the ones the settings screen's This chart lists, with their values now. A column setting
+  is a choice of the columns its input has, so a phrase can't set one that doesn't exist. Setting one
   goes through the settings screen's edit (§16), with its Undo toast: your defaults through
   `Host::set_your_defaults`, a series' or a node's in its own layer. Open in settings opens the
   settings screen on the app, the series, the node or the plugin's defaults.
@@ -1121,7 +1138,9 @@ same way. The rows are built when the box opens, with the ones `app/palette/rows
 **Running a row.** A command row runs through `run_palette_command`: the app's own commands as a key
 would run them, a plugin's on the bus and the shell's in the shell. An Add row goes through
 `PaletteLayer::apply_add`. A contained plugin's form previews its node in an undo group the host
-leaves open, and replaces the node as the values change. Add closes the group, so the add is one
+leaves open, and replaces the node as the values change. The selected Add row previews the same way
+once the selection rests on it, if its plugin can do nothing outside the graph. A preview whose node
+fails in a step is taken back after it (`PaletteLayer::after_step`). Add closes the group, so the add is one
 undo step, which the Undo toast names. Each `f64` column of the node's outputs is drawn by
 `chart.line`, in the series colour that the fewest others on the chart use, with that colour's dash
 (`app/palette/series_style.rs`). Both become the line's own values in the add's undo step, unless
@@ -1146,7 +1165,11 @@ the palette, so the edit doesn't join the preview's undo group (`before_outside_
 
 A workspace switch, a duplicate or a new workspace close the box, as a trust screen does. A
 click in another window, a toast's button or a menu among them, closes the box, which takes the
-preview back. While the box is open, the undo chord in its window takes the preview back and
+preview back. Each save takes it back first (`AChart::prepare_save`), since the host refuses to
+write one. A preview moves the graph's revision, so what asks whether the workspace changed goes by
+`AChart::content_revision`, which doesn't count previews: the autosave, a fallback run that is kept
+only once the user changes it, the Undo toasts and the undo of an app setting. While the box is
+open, the undo chord in its window takes the preview back and
 does nothing else. An autosave due during a preview waits for it to end, and the first step
 after saves, so a preview is never written to the workspace.
 

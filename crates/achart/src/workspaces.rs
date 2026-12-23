@@ -15,7 +15,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use achart_desktop::{Host, THEME_FILE, WORKSPACE_FILE, Windows};
+use achart_desktop::{Host, THEME_FILE, WORKSPACE_FILE};
 
 use crate::app::{AChart, Saver};
 use crate::in_use::{self, InUse};
@@ -450,6 +450,7 @@ impl AChart {
         }
         let theme = self.theme_files.workspace.clone();
         let mut saver = Saver::unsaved(folder.clone());
+        saver.content_is(self.content_revision(host));
         if let Err(error) = saver.save(host, &self.windows) {
             // The host moves its stores to the copy only once every file is in place, the
             // copy's `workspace.json` last (engine ADR 0055). Before that the folder holds
@@ -640,7 +641,7 @@ impl AChart {
             "couldn't open {} again either: {again}",
             left.display()
         ));
-        self.windows = Windows::new(host.bus());
+        self.windows = workspace::new_windows(host);
         self.saver = None;
         false
     }
@@ -686,6 +687,7 @@ impl AChart {
     pub(crate) fn save_leaving(&mut self, host: &mut Host) -> Result<(), String> {
         // The palette shows this workspace's charts, and its preview mustn't be saved.
         self.close_palette(host);
+        self.prepare_save(host);
         let Some(saver) = &mut self.saver else {
             return Ok(());
         };

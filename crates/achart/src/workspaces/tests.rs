@@ -362,13 +362,29 @@ fn duplicate_copies_the_workspace_with_its_stores_and_switches_to_it() {
 
     app.duplicate(&mut host, "copy").unwrap();
     let copy = root.join("workspaces/copy");
+    // The copy's stores are in a folder of their own name, which its `workspace.json` has.
+    let named_alike = |folder: &Path, stores: &str| {
+        let mut files = files(folder);
+        for (name, bytes) in &mut files {
+            if name.ends_with(WORKSPACE_FILE) {
+                let text = String::from_utf8(bytes.clone()).unwrap();
+                let line = format!("\"stores\": \"{stores}\"");
+                assert!(text.contains(&line), "{text}");
+                *bytes = text.replace(&line, "").into_bytes();
+            } else if let Ok(store) = name.strip_prefix(stores) {
+                *name = Path::new("stores").join(store);
+            }
+        }
+        files.sort();
+        files
+    };
     assert_eq!(
-        files(&copy),
-        files(&default),
+        named_alike(&copy, "stores-1"),
+        named_alike(&default, "plugins"),
         "the same files, stores and all"
     );
     assert!(
-        store_at(&copy.join("plugins").join(CATALOG_ID).join("store")).contains_key("updates"),
+        store_at(&copy.join("stores-1").join(CATALOG_ID).join("store")).contains_key("updates"),
         "the catalog's store came along"
     );
     assert_eq!(app.folder, copy, "later saves go to the copy");
@@ -430,8 +446,10 @@ fn a_duplicate_that_cant_be_written_leaves_no_folder() {
         .join("workspaces")
         .join(DEFAULT)
         .join("plugins")
-        .join(CATALOG_ID)
+        .join("test.unloaded")
         .join("store");
+    fs::create_dir_all(store.parent().unwrap()).unwrap();
+    fs::write(&store, b"").unwrap();
     fs::set_permissions(&store, fs::Permissions::from_mode(0o000)).unwrap();
     if fs::read(&store).is_ok() {
         return;

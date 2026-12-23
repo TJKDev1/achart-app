@@ -8,8 +8,8 @@ use achart_core::{
 };
 use achart_desktop::{
     CommandRef, Cursor, Host, LayerTarget, LogicalSize, MultiWindowApp, NewChart, Owner,
-    PaletteAction, PaletteEffect, PlanSources, RowId, Scope, ShellEffect, Subject, TargetScope,
-    Variant, WORKSPACE_FILE, WindowKey,
+    PaletteAction, PaletteEffect, PlanSources, RowId, Scope, SettingTarget, ShellEffect, Subject,
+    TargetScope, Variant, WORKSPACE_FILE, WindowKey,
 };
 use achart_draw::input::{
     Button, Input, Key, KeyEvent, KeyState, Modifiers, NamedKey, PointerAction, PointerEvent,
@@ -18,13 +18,14 @@ use achart_draw::input::{
 use achart_draw::{Command, Point};
 use achart_host::SettingsCodec as _;
 use achart_host::palette::{PanePlace, PlanStep};
+use achart_host::settings_schema::FieldKind;
 use achart_host::topics::{SYMBOL, SymbolChange, TopicMessage as _};
 use achart_palette::{CATALOG_WAIT_TIMEOUT_NANOS, check_plan};
 use achart_view::{Chart, LinkGroup};
 
 use super::{MODULE_FILE, Origins, run_plan_command, take_back_preview};
 use crate::app::tests::{app, press, primary_key};
-use crate::app::{AChart, AUTOSAVE_EVERY, PALETTE_ADD, PLUGINS, installed_commands};
+use crate::app::{AChart, AUTOSAVE_EVERY, PALETTE, PALETTE_ADD, PLUGINS, installed_commands};
 use crate::bundled::MOVING_AVERAGE;
 use crate::settings_ui::catalog::{changed_entries, input_schema, subject_title};
 use crate::settings_ui::search::{Destination, search_fields};
@@ -33,7 +34,7 @@ use crate::test_support::{
     PROVIDER_ID, SEARCH_ID, bars_with_volume, empty_folder, line_wasm, moving_average_wasm,
     named_key_press, provider_wasm, redo, search_wasm, shell_wasm, undo, volume_wasm,
 };
-use crate::{bundled, workspace};
+use crate::{bundled, charts, workspace};
 
 const SIZE: LogicalSize<u32> = LogicalSize::new(800, 600);
 
@@ -1043,6 +1044,162 @@ fn each_average_takes_the_next_series_colour_in_its_adds_undo_step() {
 }
 
 #[test]
+fn an_average_named_by_its_type_is_of_that_type() {
+    let folder = empty_folder("palette-average-types");
+    let (mut app, mut host, window) = app_with_average(&folder);
+    for query in ["sma 50", "ema 10"] {
+        add(&mut app, &mut host, window, query);
+    }
+    let average = |line: &SeriesId| {
+        let graph = host.graph();
+        let node = graph.series(*line).unwrap().inputs[0].node;
+        subject_title(&host, Subject::Node(node))
+    };
+    let averages: Vec<_> = lines(&app, &host, window).iter().map(average).collect();
+    assert_eq!(averages, ["SMA 50", "EMA 10"]);
+}
+
+/// Steps `app` a second at a time from `from` until the selected Add row shows on the chart.
+fn rest_on_row(app: &mut AChart, host: &mut Host, from: i64) {
+    for second in from..from + 5 {
+        app.before_step(host, Timestamp(second * 1_000_000_000))
+            .unwrap();
+    }
+    assert!(app.palette.layer.is_previewing(), "the row shows");
+}
+
+#[test]
+fn a_row_that_only_showed_changes_nothing_to_save_or_undo() {
+    let folder = empty_folder("palette-row-preview");
+    let (mut app, mut host, window) = app_with_average(&folder);
+    let theme = EditTarget::App {
+        field: achart_desktop::THEME_SETTING.into(),
+    };
+    let stone = Change::Set(Setting::Str("stone".into()));
+    let edit = Action::Edit {
+        target: theme,
+        change: stone,
+    };
+    app.apply_settings_actions(&mut host, window, vec![edit]);
+    let before = app.content_revision(&host);
+    let drawn = lines(&app, &host, window).len();
+
+    assert!(app.run_command(&mut host, window, PALETTE_ADD));
+    app.text(&mut host, window, TextEvent::Commit("ema 20".into()))
+        .unwrap();
+    rest_on_row(&mut app, &mut host, 1);
+    assert_eq!(lines(&app, &host, window).len(), drawn + 1);
+    assert_ne!(host.graph().revision(), before, "the graph did change");
+    assert_eq!(app.content_revision(&host), before);
+
+    app.close_palette(&mut host);
+    assert_eq!(lines(&app, &host, window).len(), drawn);
+    assert_eq!(app.content_revision(&host), before);
+    app.run_command(&mut host, window, crate::app::UNDO);
+    assert_eq!(
+        app.appearance.theme,
+        bundled::DEFAULT_THEME,
+        "Undo still works"
+    );
+}
+
+#[test]
+fn a_second_averages_preview_leaves_the_undo_toast() {
+    let folder = empty_folder("palette-row-toast");
+    let (mut app, mut host, window) = app_with_average(&folder);
+    add(&mut app, &mut host, window, "ema 20");
+    let before = app.content_revision(&host);
+    assert!(app.run_command(&mut host, window, PALETTE_ADD));
+    app.text(&mut host, window, TextEvent::Commit("ema 50".into()))
+        .unwrap();
+    // The second line gets a colour of its own, an edit after the preview's.
+    rest_on_row(&mut app, &mut host, 1);
+    assert_eq!(app.content_revision(&host), before);
+    app.close_palette(&mut host);
+    assert_eq!(app.content_revision(&host), before);
+    let toast = "Add Moving average";
+    assert!(
+        draws_text(&mut app, &mut host, window, toast),
+        "still there"
+    );
+}
+
+/// An app whose saver writes nothing to the folder it returns until the user changes something.
+fn tentative_app(folder: &Path) -> (AChart, Host, WindowKey, std::path::PathBuf) {
+    let (mut app, mut host, window) = app_with_average(folder);
+    let target = folder.join("tentative");
+    fs::create_dir_all(&target).unwrap();
+    let saver = crate::app::Saver::tentative(target.clone(), &mut host, &app.windows);
+    app.saver = Some(saver);
+    app.before_step(&mut host, Timestamp(0)).unwrap();
+    (app, host, window, target.join(WORKSPACE_FILE))
+}
+
+#[test]
+fn a_change_since_the_last_step_is_saved_on_the_way_out() {
+    let (mut app, mut host, window, file) = tentative_app(&empty_folder("palette-tentative-add"));
+    add(&mut app, &mut host, window, "ema 20");
+    app.save_leaving(&mut host).unwrap();
+    assert!(file.is_file());
+}
+
+#[test]
+fn a_row_that_only_showed_leaves_a_tentative_workspace_unwritten() {
+    let (mut app, mut host, window, file) = tentative_app(&empty_folder("palette-tentative-row"));
+    assert!(app.run_command(&mut host, window, PALETTE_ADD));
+    app.text(&mut host, window, TextEvent::Commit("ema 20".into()))
+        .unwrap();
+    rest_on_row(&mut app, &mut host, 1);
+    app.close_palette(&mut host);
+    app.before_step(&mut host, Timestamp(AUTOSAVE_EVERY))
+        .unwrap();
+    assert!(!file.exists());
+}
+
+#[test]
+fn a_save_takes_back_a_row_that_shows() {
+    let folder = empty_folder("palette-row-save");
+    let (mut app, mut host, window) = app_with_average(&folder);
+    app.saver = Some(crate::app::Saver::unsaved(folder.join("saved")));
+    fs::create_dir_all(folder.join("saved")).unwrap();
+    assert!(app.run_command(&mut host, window, PALETTE_ADD));
+    app.text(&mut host, window, TextEvent::Commit("ema 20".into()))
+        .unwrap();
+    rest_on_row(&mut app, &mut host, 1);
+    app.save_leaving(&mut host).unwrap();
+    assert!(folder.join("saved").join(WORKSPACE_FILE).is_file());
+    assert!(!app.palette.layer.is_previewing());
+    assert!(lines(&app, &host, window).is_empty());
+}
+
+#[test]
+fn a_preview_whose_node_fails_is_taken_back_after_the_step() {
+    let folder = empty_folder("palette-failed-preview");
+    let (mut app, mut host, window) = app_with_add(&folder);
+    let before = previewing(&mut app, &mut host, window);
+    app.delivered(&mut host).unwrap();
+    assert!(app.palette.layer.is_previewing(), "a step that went well");
+
+    let node = host
+        .graph()
+        .descriptions()
+        .filter(|(_, description)| description.kind == PROVIDER_ID)
+        .map(|(node, _)| node)
+        .last()
+        .unwrap();
+    let error = achart_core::RunError::Node {
+        node,
+        error: NodeError {
+            message: "no rows".into(),
+        },
+    };
+    app.step_failed(achart_desktop::DesktopError::Step(vec![error]))
+        .unwrap();
+    assert!(app.delivered(&mut host).unwrap(), "the windows draw again");
+    taken_back(&app, &host, before);
+}
+
+#[test]
 fn colours_the_app_gives_lines_arent_changes() {
     let folder = empty_folder("palette-average-unchanged");
     let (mut app, mut host, window) = app_with_average(&folder);
@@ -1092,6 +1249,94 @@ fn an_add_whose_values_the_preview_doesnt_show_is_one_step_with_its_colour() {
     );
     undo(&mut host, &mut app.windows);
     assert_eq!(lines(&app, &host, window).len(), 1, "one step");
+}
+
+/// Types `query` in the palette in `window` and presses Enter, then closes it if it's still open.
+fn enter(app: &mut AChart, host: &mut Host, window: WindowKey, query: &str) {
+    assert!(app.run_command(host, window, PALETTE));
+    app.text(host, window, TextEvent::Commit(query.into()))
+        .unwrap();
+    press(app, host, window, &named_key_press(NamedKey::Enter));
+    app.close_palette(host);
+}
+
+#[test]
+fn a_phrase_sets_an_averages_source_only_to_a_column_it_can_read() {
+    let folder = empty_folder("palette-average-phrase");
+    let (mut app, mut host, window) = app_with_average(&folder);
+    add(&mut app, &mut host, window, "ema 20");
+    let line = lines(&app, &host, window)[0];
+    let average = host.graph().series(line).unwrap().inputs[0].node;
+    let reads = |host: &Host| {
+        let graph = host.graph();
+        let settings = Settings::decode(&graph.description(average).unwrap().settings).unwrap();
+        let is_fed = !graph.connections(average).is_empty();
+        (settings.str("source").unwrap().to_owned(), is_fed)
+    };
+    enter(&mut app, &mut host, window, "source clo");
+    assert_eq!(reads(&host), ("close".to_owned(), true), "no such column");
+    enter(&mut app, &mut host, window, "source high");
+    assert_eq!(reads(&host), ("high".to_owned(), true));
+}
+
+#[test]
+fn a_column_setting_offers_its_inputs_columns_and_stays_text_with_none() {
+    let folder = empty_folder("palette-average-choices");
+    let (app, host, window) = app_with_average(&folder);
+    let source_of_defaults = |chart: Option<ChartId>| {
+        let mut sources = achart_desktop::PaletteSources::default();
+        super::rows::add_settings(&mut sources, &host, &app.app_choices, chart);
+        let found = sources.settings.into_iter().find(|setting| {
+            setting.field.name == "source"
+                && matches!(
+                    &setting.target,
+                    SettingTarget::Defaults { plugin_id, .. } if plugin_id == MOVING_AVERAGE
+                )
+        });
+        found.unwrap().field.kind
+    };
+    let FieldKind::Choice { default, options } = source_of_defaults(Some(chart_of(&app, window)))
+    else {
+        panic!("expected a choice of columns");
+    };
+    assert_eq!(default, "close");
+    let options: Vec<_> = options
+        .iter()
+        .map(|option| (&*option.value, &*option.label))
+        .collect();
+    assert_eq!(options[..2], [("open", "Open"), ("high", "High")]);
+    assert!(matches!(source_of_defaults(None), FieldKind::Column { .. }));
+}
+
+#[test]
+fn an_average_beside_volume_is_on_the_prices_axis() {
+    let folder = empty_folder("palette-average-volume");
+    let (mut app, mut host, _) = app_with_average(&folder);
+    host.load_series_plugin(&volume_wasm()).unwrap();
+    let sample = workspace::sample_node(&host).unwrap();
+    let bars = bars_with_volume();
+    let window = charts::open_window(&mut host, &mut app.windows, &bars, sample).unwrap();
+    let axes = |app: &AChart, host: &Host| {
+        let graph = host.graph();
+        let chart = chart_of(app, window);
+        let (_, candles) = charts::candles_of(graph, chart).unwrap();
+        let (_, volume) = charts::volume_of(graph, chart).unwrap();
+        let line = graph.series(lines(app, host, window)[0]).unwrap();
+        [candles, line, volume].map(|series| series.placements[0].axis)
+    };
+    add(&mut app, &mut host, window, "moving average");
+    assert!(app.palette.layer.is_previewing());
+    let [price, preview, volume] = axes(&app, &host);
+    assert_ne!(price, volume);
+    assert_eq!(preview, price);
+    let added = PaletteEffect::Activate(PaletteAction::AddPlugin {
+        plugin: MOVING_AVERAGE.into(),
+        inputs: Settings::new().with("length", 50_i64),
+        place: PanePlace::Price,
+    });
+    assert!(app.apply_palette_effects(&mut host, window, vec![added]));
+    assert!(!app.palette.layer.is_previewing());
+    assert_eq!(axes(&app, &host)[1], price, "and once added");
 }
 
 #[test]
@@ -1207,7 +1452,7 @@ fn a_workspace_with_averages_opens_again_with_and_without_the_plugin() {
         app.windows = windows;
         let window = app.windows.keys()[0];
         assert!(
-            crate::charts::candles_of(again.graph(), chart_of(&app, window)).is_some(),
+            charts::candles_of(again.graph(), chart_of(&app, window)).is_some(),
             "the chart opens (plugin loaded: {with_plugin})"
         );
         assert_eq!(
@@ -1254,7 +1499,7 @@ fn an_average_reads_again_once_its_source_is_a_column_again() {
     let folder = empty_folder("palette-average-source");
     let (mut app, mut host, window) = app_with_average(&folder);
     // With the defaults, so an edit of them reaches it.
-    let saved = crate::charts::your_defaults(&host, MOVING_AVERAGE);
+    let saved = charts::your_defaults(&host, MOVING_AVERAGE);
     let to_chart = achart_desktop::AddToChart {
         plugin: MOVING_AVERAGE,
         inputs: &Settings::new(),
@@ -1394,7 +1639,7 @@ fn a_chart_reset_keeps_the_column_of_each_line_of_a_node_with_two() {
     let average = lines(&app, &host, window)[0];
     let line = host.graph().series(average).unwrap().clone();
     let chart = chart_of(&app, window);
-    let bars = crate::charts::bars_of(host.graph(), chart).unwrap();
+    let bars = charts::bars_of(host.graph(), chart).unwrap();
     let description = NodeDescription {
         kind: "test.bands".into(),
         settings: Vec::new(),
@@ -1469,8 +1714,8 @@ fn volumes_colours_dont_count_towards_an_averages() {
     host.load_series_plugin(&volume_wasm()).unwrap();
     let sample = workspace::sample_node(&host).unwrap();
     let bars = bars_with_volume();
-    let window = crate::charts::open_window(&mut host, &mut app.windows, &bars, sample).unwrap();
-    let (volume, _) = crate::charts::volume_of(host.graph(), chart_of(&app, window)).unwrap();
+    let window = charts::open_window(&mut host, &mut app.windows, &bars, sample).unwrap();
+    let (volume, _) = charts::volume_of(host.graph(), chart_of(&app, window)).unwrap();
     let own = LayerTarget {
         plugin: bundled::VOLUME.into(),
         scope: TargetScope::Series(volume),
