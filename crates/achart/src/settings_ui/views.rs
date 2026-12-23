@@ -283,9 +283,6 @@ pub(crate) fn changed_tree(groups: &ChangedGroups, height: f32) -> Widget<'stati
     }
     let mut cells = Vec::new();
     for (group_id, group) in groups.0.iter().enumerate() {
-        if group_id > 0 {
-            cells.extend((0..CHANGED_COLUMNS).map(|_| blank()));
-        }
         cells.push(Widget::styled(group.name.clone(), TextStyle::Strong));
         cells.extend((1..CHANGED_COLUMNS).map(|_| blank()));
         for (index, row) in group.rows.iter().enumerate() {
@@ -320,7 +317,7 @@ fn grid(
 ) -> Widget<'static, ChromeMessage> {
     Widget::Grid(Grid {
         columns,
-        gap: Gap::Medium,
+        gap: Gap::Large,
         children,
     })
 }
@@ -336,8 +333,7 @@ pub(super) fn app_tree(
         // The page's title names the first group.
         if index > 0 {
             let heading = Widget::styled(group.label.clone(), TextStyle::Muted);
-            // An empty row sets the group apart.
-            cells.extend([blank(), blank(), blank(), blank(), heading, blank()]);
+            cells.extend([blank(), heading, blank()]);
         }
         for field in group.fields {
             let value = super::catalog::value_or_default(&field, &values);

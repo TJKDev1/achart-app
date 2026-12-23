@@ -82,6 +82,15 @@ impl ChangedGroups {
         self
     }
 
+    /// Whether a changed value is set in one of `layers`.
+    pub(crate) fn any_in(&self, layers: &[LayerTarget]) -> bool {
+        let mut rows = self.0.iter().flat_map(|group| &group.rows);
+        rows.any(|row| match &row.reset {
+            EditTarget::Layer { target, .. } => layers.contains(target),
+            EditTarget::App { .. } | EditTarget::Plugin { .. } => false,
+        })
+    }
+
     /// Whether your defaults for `plugin` are listed with `field` set to `value`.
     fn has(&self, plugin: &str, field: &str, value: &str) -> bool {
         let reset = EditTarget::Plugin {

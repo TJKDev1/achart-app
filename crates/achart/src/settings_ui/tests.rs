@@ -538,7 +538,20 @@ fn changed_lists_a_value_once_and_only_where_it_makes_a_difference() {
         .set_layer_value(&node, "history", Some(Setting::Int(250)))
         .unwrap();
     let changed = changed_entries(&fx.host, fx.preferences(), Some(fx.chart));
+    assert!(
+        !changed.any_in(std::slice::from_ref(&node)),
+        "nothing to reset"
+    );
     assert_eq!(changed.only(ChangedIn::ThisChart).0, []);
+    fx.host
+        .set_layer_value(&node, "history", Some(Setting::Int(90)))
+        .unwrap();
+    let changed = changed_entries(&fx.host, fx.preferences(), Some(fx.chart));
+    assert!(changed.any_in(std::slice::from_ref(&node)));
+    assert!(
+        !changed.any_in(&[defaults]),
+        "listed as your default instead"
+    );
 }
 
 #[test]

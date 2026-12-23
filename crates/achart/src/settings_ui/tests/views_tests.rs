@@ -451,7 +451,6 @@ fn the_appearance_page_puts_a_dot_label_and_control_in_columns() {
         [
             ("\u{2022}", "Light or dark"),
             ("", "Theme"),
-            ("", ""),
             ("", "Adjustments"),
             ("", "Clear signal"),
             ("", "Red up"),
@@ -542,7 +541,6 @@ fn changed_lists_each_value_beside_its_default_and_where_it_is_set() {
         [
             ["Appearance", "", "", "", ""],
             ["Light or dark", "Dark", "Default System", "App", "[Reset]"],
-            ["", "", "", "", ""],
             ["EMA 50", "", "", "", ""],
             [
                 "Length",

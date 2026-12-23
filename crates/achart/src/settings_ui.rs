@@ -939,9 +939,10 @@ impl SettingsUi {
             Pane::Search => HeaderMode::Search,
             Pane::Changed => HeaderMode::Changed {
                 only: self.changed_only,
-                resettable_chart: self
-                    .chart
-                    .filter(|&chart| !chart_reset_plan(host, chart).targets.is_empty()),
+                resettable_chart: self.chart.filter(|&chart| {
+                    let changed = changed_entries(host, crate::preferences::of(host), Some(chart));
+                    changed.any_in(&chart_reset_plan(host, chart).targets)
+                }),
             },
             Pane::Why(_) => HeaderMode::Subject { why: true },
             Pane::App | Pane::Form | Pane::Colour(_) => match &self.page {
