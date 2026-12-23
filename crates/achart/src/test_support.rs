@@ -14,6 +14,7 @@ use achart_core::{NodeId, Settings, Timestamp, Walked};
 use achart_desktop::{
     FileStorage, Host, PLUGINS_FOLDER, PluginLoaded, Preferences, WindowKey, Windows, YourDefaults,
 };
+use achart_draw::text::{Measure, Metrics, Run};
 use achart_draw::theme::ColorToken;
 use achart_draw::{Command, Paint, Rect};
 use achart_host::SettingsCodec;
@@ -804,5 +805,24 @@ pub(crate) const fn token_of(paint: Paint) -> Option<ColorToken> {
     match paint {
         Paint::Token(token) | Paint::Raised(token, _) => Some(token),
         Paint::Color(_) | Paint::Surface(_) => None,
+    }
+}
+
+/// Measures each character as half as wide as its size, with a line that reaches 0.8 of the size
+/// above its baseline and 0.2 below, so tests can work positions out.
+#[derive(Debug)]
+pub(crate) struct HalfEm;
+
+impl Measure for HalfEm {
+    fn measure(&self, run: &Run<'_>) -> Metrics {
+        // Test labels are far below where `f32` loses whole numbers.
+        #[expect(clippy::cast_precision_loss, reason = "a label of a few words")]
+        let characters = run.content.chars().count() as f32;
+        Metrics {
+            advance: characters * run.size / 2.0,
+            ascent: run.size * 0.8,
+            descent: run.size * 0.2,
+            boundaries: Vec::new(),
+        }
     }
 }

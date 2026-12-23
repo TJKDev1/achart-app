@@ -29,12 +29,13 @@ use crate::dialogs;
 use crate::in_use::Access;
 use crate::in_use::InUse;
 use crate::installed;
+use crate::picker::draw::Surface;
 use crate::preferences;
 use crate::recent::{RECENT_FILE, Recent};
 use crate::test_support::{
-    CATALOG_ID, bars, bars_with_volume, candles_wasm, catalog_wasm, empty_folder, empty_host,
-    hand_empty_preferences, host_for, host_with_catalog, host_with_sample, redo, run_catalog,
-    sample_wasm, shell_wasm, store_at, undo, volume_wasm,
+    CATALOG_ID, HalfEm, bars, bars_with_volume, candles_wasm, catalog_wasm, empty_folder,
+    empty_host, hand_empty_preferences, host_for, host_with_catalog, host_with_sample, redo,
+    run_catalog, sample_wasm, shell_wasm, store_at, undo, volume_wasm,
 };
 use crate::trust::Trust;
 use crate::trust_mark;
@@ -751,7 +752,15 @@ fn notice_in(notices: &crate::notice::Notices, window: WindowKey) -> Option<Stri
     let theme = achart_draw::theme::Theme::new(achart_draw::theme::Mode::Dark);
     let size = achart_desktop::LogicalSize::new(800, 600);
     notices
-        .draw(window, &theme, size, 0.0)
+        .draw(
+            window,
+            Surface {
+                theme: &theme,
+                size,
+            },
+            0.0,
+            &HalfEm,
+        )
         .into_iter()
         .find_map(|command| {
             let achart_draw::Command::Text { content, .. } = command else {

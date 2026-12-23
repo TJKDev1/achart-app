@@ -682,7 +682,8 @@ fn check_loading_clears_the_foot(app: &mut AChart, host: &mut Host, window: Wind
     );
     let raised = label_y(app, host);
     assert!(
-        (plain - raised - status).abs() < 0.001,
+        // Both sit on whole pixels.
+        (plain - raised - status).abs() <= 0.5,
         "the label clears the status bar"
     );
 }

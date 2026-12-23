@@ -19,29 +19,43 @@ pub(crate) fn floating(
     rect: Rect,
     contents: Vec<Command>,
 ) -> Vec<Command> {
+    let colors = (Paint::Surface(0), ColorToken::Divider);
+    let mut commands = filled(theme, rect, colors);
+    commands.extend(contents);
+    raise(&mut commands, theme.raised_step(dark_step));
+    commands
+}
+
+/// The shadow, the fill and the edge of a panel at `rect`, in the two `colors`.
+pub(crate) fn filled(
+    theme: &Theme,
+    rect: Rect,
+    (fill, edge_color): (Paint, ColorToken),
+) -> Vec<Command> {
     let radius = theme.length(LengthToken::LargeRadius);
-    let outline = shadow::rounded_outline(rect, radius);
-    let centre = Point::new(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
-    let mut edge = outline.clone();
-    edge.extend(outline.first().copied());
-    let mut commands = vec![
+    let mut edge = shadow::rounded_outline(rect, radius);
+    edge.extend(edge.first().copied());
+    vec![
         cast_shadow(rect, radius),
-        Command::FillTriangles {
-            color: Paint::Surface(0),
-            triangles: shadow::fan(centre, &outline),
-        },
+        rounded(rect, radius, fill),
         Command::Polyline {
             stroke: Stroke {
-                color: Paint::Token(ColorToken::Divider),
+                color: Paint::Token(edge_color),
                 width: Length::Token(LengthToken::ThinLineWidth),
                 dash: Dash::SOLID,
             },
             points: edge,
         },
-    ];
-    commands.extend(contents);
-    raise(&mut commands, theme.raised_step(dark_step));
-    commands
+    ]
+}
+
+/// `rect` filled with `color`, its corners of `radius`.
+pub(crate) fn rounded(rect: Rect, radius: f32, color: Paint) -> Command {
+    let centre = Point::new(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
+    Command::FillTriangles {
+        color,
+        triangles: shadow::fan(centre, &shadow::rounded_outline(rect, radius)),
+    }
 }
 
 /// The shadow under a panel that fills `rect`, with corners of `radius`.

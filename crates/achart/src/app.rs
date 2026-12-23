@@ -934,7 +934,10 @@ impl AChart {
             theme: &self.theme,
             size,
         };
-        match self.toasts.pointer(window, event, surface, above) {
+        match self
+            .toasts
+            .pointer(window, event, (surface, above), host.measurer())
+        {
             Pointed::Passed => false,
             Pointed::Taken => {
                 // Already redrawing here; drain the flag so the next input doesn't redraw twice.
@@ -1609,16 +1612,17 @@ impl MultiWindowApp for AChart {
         problems.retain(|problem| !is_removal(host, problem));
         self.notices.add(host.graph(), window, &problems);
         let foot = self.status_bar_height(host, window);
-        if self.loading_in(window) {
-            commands.extend(Notices::draw_label("Loading", &self.theme, size, foot));
-        } else {
-            commands.extend(self.notices.draw(window, &self.theme, size, foot));
-        }
-        let above = self.toast_above(host, window);
         let surface = Surface {
             theme: &self.theme,
             size,
         };
+        let measure = host.measurer();
+        commands.extend(if self.loading_in(window) {
+            Notices::draw_label("Loading", surface, foot, measure)
+        } else {
+            self.notices.draw(window, surface, foot, measure)
+        });
+        let above = self.toast_above(host, window);
         if let Some(picker) = &self.picker
             && picker.window == window
         {
@@ -1640,7 +1644,7 @@ impl MultiWindowApp for AChart {
             commands.extend(settings.draw(env, size));
         }
         // Toast renders above settings so Undo stays visible and clickable (docs/SETTINGS.md §10).
-        commands.extend(self.toasts.draw(window, surface, above));
+        commands.extend(self.toasts.draw(window, surface, above, host.measurer()));
         commands.extend(self.draw_palette(host, window, size));
         commands.extend(
             self.dialogs

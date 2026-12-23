@@ -1,12 +1,12 @@
 use achart_core::Timestamp;
 use achart_desktop::{LogicalSize, WindowKey};
 use achart_draw::input::{Button, Modifiers, PointerAction, PointerEvent};
-use achart_draw::theme::{LengthToken, Mode, Theme};
+use achart_draw::theme::{ColorToken, Mode, Theme};
 use achart_draw::{Command, Point};
 
 use super::{Pointed, TOAST_FOR, Toasts, Walk};
 use crate::picker::draw::Surface;
-use crate::test_support::panel_of;
+use crate::test_support::{HalfEm, panel_of, token_of};
 
 const WINDOW: WindowKey = WindowKey(3);
 /// The graph's revision after each walk the tests show.
@@ -27,7 +27,7 @@ fn surface(theme: &Theme) -> Surface<'_> {
 fn texts(toasts: &Toasts, window: WindowKey) -> Vec<(String, Point)> {
     let theme = theme();
     toasts
-        .draw(window, surface(&theme), 0.0)
+        .draw(window, surface(&theme), 0.0, &HalfEm)
         .into_iter()
         .filter_map(|command| {
             let Command::Text {
@@ -55,7 +55,7 @@ fn pointer(toasts: &mut Toasts, action: PointerAction, point: Point) -> Pointed 
         point,
         modifiers: Modifiers::default(),
     };
-    toasts.pointer(WINDOW, &event, surface(&theme), 0.0)
+    toasts.pointer(WINDOW, &event, (surface(&theme), 0.0), &HalfEm)
 }
 
 fn seconds(count: i64) -> Timestamp {
@@ -156,19 +156,19 @@ fn the_hovered_button_is_filled_and_a_closed_window_drops_its_toast() {
     toasts.walked(WINDOW, Walk::Undo, REVISION);
     let fills = |toasts: &Toasts| {
         toasts
-            .draw(WINDOW, surface(&theme), 0.0)
+            .draw(WINDOW, surface(&theme), 0.0, &HalfEm)
             .iter()
-            .filter(|command| matches!(command, Command::FillRects { .. }))
+            .filter(|command| matches!(command, Command::FillTriangles { .. }))
             .count()
     };
-    assert_eq!(fills(&toasts), 0, "no button is under the pointer");
+    assert_eq!(fills(&toasts), 1, "the toast");
     let (_, button) = texts(&toasts, WINDOW)[1];
     pointer(
         &mut toasts,
         PointerAction::Moved,
         Point::new(button.x + 1.0, button.y - 2.0),
     );
-    assert_eq!(fills(&toasts), 1, "the button's hover");
+    assert_eq!(fills(&toasts), 2, "and the button's hover");
     toasts.close(WindowKey(4));
     assert!(!labels(&toasts, WINDOW).is_empty(), "another window closed");
     toasts.close(WINDOW);
@@ -181,7 +181,7 @@ fn a_toast_sits_above_the_windows_foot_and_clears_what_is_below() {
     let mut toasts = Toasts::default();
     toasts.walked(WINDOW, Walk::Undo, REVISION);
     let top = |above: f32| {
-        let commands = toasts.draw(WINDOW, surface(&theme), above);
+        let commands = toasts.draw(WINDOW, surface(&theme), above, &HalfEm);
         panel_of(&commands).y
     };
     assert!(top(0.0) < 600.0, "inside the window");
@@ -193,7 +193,7 @@ fn the_toast_sits_centred_around_its_label_and_button() {
     let theme = theme();
     let mut toasts = Toasts::default();
     toasts.walked(WINDOW, Walk::Undo, REVISION);
-    let commands = toasts.draw(WINDOW, surface(&theme), 0.0);
+    let commands = toasts.draw(WINDOW, surface(&theme), 0.0, &HalfEm);
     let [
         Command::Shadow { rect, .. },
         Command::FillTriangles { .. },
@@ -212,39 +212,84 @@ fn the_toast_sits_centred_around_its_label_and_button() {
     else {
         panic!("a panel, the label and the button: {commands:?}");
     };
-    let font = theme.length(LengthToken::TextMd);
-    let padding = theme.length(LengthToken::MediumSpace);
-    let width = |chars: f32| chars * font * 0.6 + 2.0 * padding;
+    // Lengths of the base theme: a control is 28, its small space 4, medium 8 and large 16, and
+    // text 12 high, so a character is 6 wide.
+    let button_width = 4.0 * 6.0 + 2.0 * 12.0;
     let checks = [
+        (rect.height, 40.0, "a control with 6 above and below"),
         (
             rect.width,
-            width(6.0) + width(4.0),
+            16.0 + 6.0 * 6.0 + 8.0 + button_width + 6.0,
             "around \"Undone\" and \"Redo\"",
         ),
-        (rect.height, font + 2.0 * padding, "a line high"),
         (rect.x + rect.width / 2.0, 400.0, "centred"),
-        (
-            rect.y + rect.height,
-            600.0 - theme.length(LengthToken::LargeSpace),
-            "above the foot",
-        ),
-        (label.x, rect.x + padding, "the label inside the padding"),
+        (rect.y + rect.height, 600.0 - 16.0, "above the foot"),
+        (label.x, rect.x + 16.0, "the label inside the padding"),
         (
             button.x,
-            rect.x + width(6.0) + padding,
-            "the button after it",
+            rect.x + rect.width - 6.0 - button_width + 12.0,
+            "the button's text inside it",
         ),
-        (
-            label.y,
-            rect.y + rect.height - padding - font * 0.25,
-            "on its baseline",
-        ),
+        (label.y, rect.y + 14.0 + 12.0 * 0.8, "a line in the middle"),
         (button.y, label.y, "on the same line"),
     ];
     for (got, want, what) in checks {
         assert!((got - want).abs() < 0.01, "{what}: {got} for {want}");
     }
     assert_ne!(label_weight, button_weight, "the button stands out");
+}
+
+#[test]
+fn a_toast_is_on_the_accent_with_text_that_reads_on_it() {
+    let theme = theme();
+    let mut toasts = Toasts::default();
+    toasts.walked(WINDOW, Walk::Undo, REVISION);
+    let commands = toasts.draw(WINDOW, surface(&theme), 0.0, &HalfEm);
+    let Command::FillTriangles { color, .. } = &commands[1] else {
+        panic!("the fill after the shadow: {commands:?}");
+    };
+    assert_eq!(*color, ColorToken::Accent.into());
+    let inks: Vec<_> = commands
+        .iter()
+        .filter_map(|command| match command {
+            Command::Text { color, .. } => token_of(*color),
+            Command::Shadow { .. }
+            | Command::FillRects { .. }
+            | Command::FillTriangles { .. }
+            | Command::Segments { .. }
+            | Command::Polyline { .. }
+            | Command::StrokeRects { .. }
+            | Command::Clip { .. } => None,
+        })
+        .collect();
+    assert_eq!(inks, [ColorToken::OnAccent; 2]);
+}
+
+#[test]
+fn a_long_label_is_cut_and_leaves_the_button_its_room() {
+    let theme = theme();
+    let mut toasts = Toasts::default();
+    let edge = |toasts: &Toasts, width| {
+        let surface = Surface {
+            theme: &theme,
+            size: LogicalSize::new(width, 600),
+        };
+        panel_of(&toasts.draw(WINDOW, surface, 0.0, &HalfEm))
+    };
+    toasts.edited(WINDOW, "word ".repeat(60), REVISION);
+    let [(label, at), (button, undo)] = &texts(&toasts, WINDOW)[..] else {
+        panic!("a label and a button");
+    };
+    assert!(label.ends_with('\u{2026}'), "{label}");
+    assert_eq!(button, "Undo");
+    // The test's window is 800 wide, so the toast stops at 640.
+    let wide = edge(&toasts, 800);
+    assert!(wide.width <= 640.0 && wide.width > 600.0, "{wide:?}");
+    #[expect(clippy::cast_precision_loss, reason = "a short label")]
+    let end = at.x + label.chars().count() as f32 * 6.0;
+    assert!(end < undo.x - 12.0, "clear of the button");
+    let narrow = edge(&toasts, 300);
+    assert!(narrow.x >= 16.0 && narrow.width <= 268.0, "{narrow:?}");
 }
 
 #[test]

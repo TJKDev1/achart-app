@@ -9,14 +9,14 @@ use achart_draw::input::{
 };
 use achart_draw::text::{Measure, Metrics, Run};
 use achart_draw::theme::{ColorToken, FontToken, LengthToken, Lengths, Theme, WeightToken};
-use achart_draw::{Color, Command, Dash, Length, Paint, Point, Rect, Stroke};
+use achart_draw::{Color, Command, Length, Paint, Point, Rect};
 use achart_ui::{
     Area, Axis, Button, ButtonIcon, ButtonKind, FieldLook, Gap, Grid, Handler, Key, RowHeight,
-    Scroll, Stack, Swatch, TextField, TextStyle, Ui, Widget,
+    Scroll, Stack, Swatch, TextField, TextStyle, Track, Ui, Widget,
 };
 
 use super::{format_hex_color, parse_hex_color};
-use crate::panel::{SCREEN_STEP, floating};
+use crate::panel::{SCREEN_STEP, floating, rounded};
 
 /// Heading drawn beside the live trust mark badge preview.
 const HEADING: &str = "Choose trust mark";
@@ -27,8 +27,8 @@ const MAX_PANEL_WIDTH: f32 = 520.0;
 /// Maximum panel height in logical pixels so controls stay compact on tall displays.
 const MAX_PANEL_HEIGHT: f32 = 540.0;
 
-/// Curated geometric symbols offered at first start.
-pub(crate) const SYMBOL_PRESETS: [&str; 8] = ["◆", "▲", "●", "★", "■", "✦", "✚", "❖"];
+/// Symbols offered at first start, each of them in the bundled Inter.
+pub(crate) const SYMBOL_PRESETS: [&str; 8] = ["◆", "▲", "●", "★", "■", "♥", "☀", "❖"];
 
 /// Curated opaque colours offered at first start, avoiding purple (`250°..=340°`).
 pub(crate) const COLOR_PRESETS: [(&str, Color); 8] = [
@@ -41,6 +41,10 @@ pub(crate) const COLOR_PRESETS: [(&str, Color); 8] = [
     ("Olive", Color::rgb(102, 168, 15)),
     ("Slate", Color::rgb(71, 85, 105)),
 ];
+
+/// How many colours go in a row, and how wide each is with its name, in ems.
+const COLOR_COLUMNS: usize = 4;
+const COLOR_EMS: f32 = 7.0;
 
 const SCROLL_KEY: Key = Key::named("trust_mark.setup.scroll");
 const SYMBOL_KEYS: Key = Key::named("trust_mark.setup.symbol");
@@ -161,8 +165,7 @@ impl TrustMarkSetup {
         measure: &dyn Measure,
     ) -> Vec<Command> {
         let preview = self.current_mark();
-        let header_height = compute_header_height(preview.as_ref().ok(), theme, measure);
-        self.layout = compute_layout(theme, size, header_height);
+        self.lay_out(theme, size, measure);
         let mut commands = Vec::new();
         draw_header(
             self.layout.header_origin,
@@ -209,9 +212,7 @@ impl TrustMarkSetup {
         size: LogicalSize<u32>,
         measure: &dyn Measure,
     ) -> SetupOutcome {
-        let preview = self.current_mark();
-        let header_height = compute_header_height(preview.as_ref().ok(), theme, measure);
-        self.layout = compute_layout(theme, size, header_height);
+        self.lay_out(theme, size, measure);
         let tree = self.build_tree(self.layout.body.height);
         let lengths = Lengths::from_theme(theme);
         let local = local_input(input, self.layout.body.x, self.layout.body.y);
@@ -243,6 +244,22 @@ impl TrustMarkSetup {
         let response = self.ui.text(&tree, event, &lengths, measure);
         self.cursor = to_cursor(response.cursor);
         self.apply_messages(response.messages, response.redraw)
+    }
+
+    /// Places the panel in a window of `size`, as high as what it holds.
+    fn lay_out(&mut self, theme: &Theme, size: LogicalSize<u32>, measure: &dyn Measure) {
+        let preview = self.current_mark();
+        let header = compute_header_height(preview.as_ref().ok(), theme, measure);
+        let most = compute_layout(theme, size, header, f32::INFINITY);
+        let tree = self.build_tree(most.body.height);
+        let area = Area {
+            width: most.body.width,
+            height: most.body.height,
+            focused: true,
+        };
+        let lengths = Lengths::from_theme(theme);
+        let content = self.ui.view(&tree, area, &lengths, measure).height;
+        self.layout = compute_layout(theme, size, header, content.ceil());
     }
 
     fn current_mark(&self) -> Result<TrustMark, MarkProblem> {
@@ -314,7 +331,7 @@ impl TrustMarkSetup {
             })
             .collect();
         items.push(Widget::Grid(Grid {
-            columns: 4,
+            columns: SYMBOL_PRESETS.len(),
             widths: Vec::new(),
             rows: RowHeight::Fit,
             gap: Gap::Small,
@@ -343,8 +360,8 @@ impl TrustMarkSetup {
             })
             .collect();
         items.push(Widget::Grid(Grid {
-            columns: 4,
-            widths: Vec::new(),
+            columns: COLOR_COLUMNS,
+            widths: vec![Track::Ems(COLOR_EMS); COLOR_COLUMNS],
             rows: RowHeight::Fit,
             gap: Gap::Small,
             children,
@@ -441,11 +458,8 @@ fn draw_badge(
     };
     let symbol_x = origin.x + (width - symbol.advance) / 2.0;
     let symbol_y = origin.y + (height - symbol.height()) / 2.0 + symbol.ascent;
-    commands.push(Command::FillRects {
-        color: Paint::Color(mark.color()),
-        rects: vec![rect],
-    });
-    commands.push(outline(rect, ColorToken::Border));
+    let radius = theme.length(LengthToken::SmallRadius);
+    commands.push(rounded(rect, radius, Paint::Color(mark.color())));
     commands.push(Command::Text {
         origin: Point::new(symbol_x, symbol_y),
         content: mark.symbol().to_owned(),
@@ -487,10 +501,20 @@ fn draw_header(
     });
 }
 
-/// Computes the centred setup panel and body rectangles for `size`.
-fn compute_layout(theme: &Theme, size: LogicalSize<u32>, header_height: f32) -> SetupLayout {
+/// Computes the centred setup panel and body rectangles for `size`, with a body of `content` high
+/// if the window has the room.
+fn compute_layout(
+    theme: &Theme,
+    size: LogicalSize<u32>,
+    header_height: f32,
+    content: f32,
+) -> SetupLayout {
     let margin = theme.length(LengthToken::LargeSpace);
     let gap = theme.length(LengthToken::MediumSpace);
+    // The widgets keep room for a focus ring at the edges of the body, and again at those of its
+    // scroll area, so the body is this much larger on each side and its text lines up with the
+    // header.
+    let ring = 2.0 * theme.length(LengthToken::FocusWidth).max(0.0);
     #[expect(clippy::cast_precision_loss, reason = "window dimensions fit in f32")]
     let (window_width, window_height) = (size.width as f32, size.height as f32);
     let window = Rect {
@@ -500,20 +524,24 @@ fn compute_layout(theme: &Theme, size: LogicalSize<u32>, header_height: f32) -> 
         height: window_height,
     };
     let panel_width = (window_width - 2.0 * margin).clamp(0.0, MAX_PANEL_WIDTH);
-    let panel_height = (window_height - 2.0 * margin).clamp(0.0, MAX_PANEL_HEIGHT);
+    let around = 2.0 * margin + header_height + gap - 2.0 * ring;
+    let panel_height = (content + around)
+        .min(MAX_PANEL_HEIGHT)
+        .min(window_height - 2.0 * margin)
+        .max(0.0);
     let panel = Rect {
-        x: (window_width - panel_width) / 2.0,
-        y: (window_height - panel_height) / 2.0,
+        x: ((window_width - panel_width) / 2.0).round(),
+        y: ((window_height - panel_height) / 2.0).round(),
         width: panel_width,
         height: panel_height,
     };
     let header_origin = Point::new(panel.x + margin, panel.y + margin);
     let body_top = header_origin.y + header_height + gap;
     let body = Rect {
-        x: panel.x + margin,
-        y: body_top,
-        width: (panel.width - 2.0 * margin).max(0.0),
-        height: (panel.y + panel.height - margin - body_top).max(0.0),
+        x: panel.x + margin - ring,
+        y: body_top - ring,
+        width: (panel.width - 2.0 * (margin - ring)).max(0.0),
+        height: (panel.y + panel.height - margin + 2.0 * ring - body_top).max(0.0),
     };
     SetupLayout {
         window,
@@ -526,17 +554,6 @@ fn compute_layout(theme: &Theme, size: LogicalSize<u32>, header_height: f32) -> 
 fn fill(rect: Rect, color: ColorToken) -> Command {
     Command::FillRects {
         color: Paint::Token(color),
-        rects: vec![rect],
-    }
-}
-
-fn outline(rect: Rect, color: ColorToken) -> Command {
-    Command::StrokeRects {
-        stroke: Stroke {
-            color: Paint::Token(color),
-            width: Length::Token(LengthToken::ThinLineWidth),
-            dash: Dash::SOLID,
-        },
         rects: vec![rect],
     }
 }

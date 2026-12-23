@@ -65,7 +65,7 @@ fn draws_live_badge_with_contrasting_ink() {
     let default_mark = TrustMark::new(SYMBOL_PRESETS[0], COLOR_PRESETS[0].1).unwrap();
     assert!(drawn.iter().any(|cmd| matches!(
         cmd,
-        Command::FillRects { color, .. } if *color == Paint::Color(default_mark.color())
+        Command::FillTriangles { color, .. } if *color == Paint::Color(default_mark.color())
     )));
     assert!(drawn.iter().any(|cmd| matches!(
         cmd,
@@ -208,20 +208,19 @@ fn header_and_badge_geometry_match_theme_metrics() {
     let origin = Point::new(40.0, 60.0);
     let mut commands = Vec::new();
     draw_header(origin, Some(&wide_mark), &theme, measure, &mut commands);
-    assert!(matches!(
-        &commands[0],
-        Command::FillRects { rects, .. }
-            if near(rects[0].x, origin.x)
-                && near(rects[0].y, origin.y)
-                && near(rects[0].width, badge_w)
-                && near(rects[0].height, badge_h)
-    ));
+    let Command::FillTriangles { triangles, .. } = &commands[0] else {
+        panic!("the badge first: {commands:?}");
+    };
+    let points = triangles.as_flattened();
+    let right = points.iter().map(|point| point.x).fold(0.0, f32::max);
+    let bottom = points.iter().map(|point| point.y).fold(0.0, f32::max);
+    assert!(near(right, origin.x + badge_w) && near(bottom, origin.y + badge_h));
     let expected_sym = Point::new(
         origin.x + (badge_w - sym.advance) / 2.0,
         origin.y + (badge_h - sym.height()) / 2.0 + sym.ascent,
     );
     assert!(matches!(
-        &commands[2],
+        &commands[1],
         Command::Text { origin: p, content, .. }
             if content == "WWWW" && near(p.x, expected_sym.x) && near(p.y, expected_sym.y)
     ));
@@ -230,10 +229,31 @@ fn header_and_badge_geometry_match_theme_metrics() {
         origin.y + (badge_h - heading.height()) / 2.0 + heading.ascent,
     );
     assert!(matches!(
-        &commands[3],
+        &commands[2],
         Command::Text { origin: p, content, .. }
             if content == HEADING && near(p.x, expected_heading.x) && near(p.y, expected_heading.y)
     ));
+}
+
+#[test]
+fn the_panel_is_as_high_as_what_it_holds() {
+    let dir = empty_folder("trust-mark-height");
+    let host = empty_host(&dir);
+    let theme = Theme::new(Mode::Dark);
+    let mut setup = TrustMarkSetup::new();
+    let size = LogicalSize::new(900, 700);
+    let drawn = setup.draw(&theme, size, host.measurer());
+    let height = setup.layout.panel.height;
+    assert!(height < MAX_PANEL_HEIGHT - 100.0, "no empty half: {height}");
+    let save = find_text_origin(&drawn, "Save trust mark").unwrap();
+    let foot = setup.layout.panel.y + height;
+    assert!(
+        (20.0..40.0).contains(&(foot - save.y)),
+        "Save ends the panel"
+    );
+    setup.symbol.clear();
+    drop(setup.draw(&theme, size, host.measurer()));
+    assert!(setup.layout.panel.height > height, "room for the warning");
 }
 
 #[test]
@@ -242,22 +262,32 @@ fn layout_is_centred_and_clamped() {
     let margin = theme.length(LengthToken::LargeSpace);
     let gap = theme.length(LengthToken::MediumSpace);
 
-    let wide = compute_layout(&theme, LogicalSize::new(1000, 800), 30.0);
-    assert!(near(wide.panel.width, MAX_PANEL_WIDTH));
-    assert!(near(wide.panel.height, MAX_PANEL_HEIGHT));
-    assert!(near(wide.panel.x, (1000.0 - MAX_PANEL_WIDTH) / 2.0));
-    assert!(near(wide.panel.y, (800.0 - MAX_PANEL_HEIGHT) / 2.0));
-    assert!(near(wide.header_origin.x, wide.panel.x + margin));
-    assert!(near(wide.header_origin.y, wide.panel.y + margin));
-    assert!(near(wide.body.x, wide.panel.x + margin));
-    assert!(near(wide.body.y, wide.header_origin.y + 30.0 + gap));
-    assert!(near(wide.body.width, MAX_PANEL_WIDTH - 2.0 * margin));
-    assert!(near(
-        wide.body.height,
-        wide.panel.y + wide.panel.height - margin - wide.body.y
-    ));
+    let ring = 2.0 * theme.length(LengthToken::FocusWidth);
 
-    let narrow = compute_layout(&theme, LogicalSize::new(300, 240), 20.0);
+    let tall = LogicalSize::new(1000, 800);
+    let most = compute_layout(&theme, tall, 30.0, f32::INFINITY);
+    assert!(near(most.panel.width, MAX_PANEL_WIDTH));
+    assert!(near(most.panel.height, MAX_PANEL_HEIGHT));
+    assert!(near(most.panel.x, (1000.0 - MAX_PANEL_WIDTH) / 2.0));
+    assert!(near(most.panel.y, (800.0 - MAX_PANEL_HEIGHT) / 2.0));
+
+    let fitted = compute_layout(&theme, tall, 30.0, 200.0);
+    assert!(near(fitted.body.height, 200.0), "as high as its content");
+    let foot = fitted.panel.y + fitted.panel.height;
+    assert!(near(fitted.body.y + 200.0 - ring, foot - margin));
+    assert!(near(fitted.panel.y + foot, 800.0), "centred");
+    assert!(near(fitted.header_origin.x, fitted.panel.x + margin));
+    assert!(near(fitted.header_origin.y, fitted.panel.y + margin));
+    // Inside the room for its focus ring, the body lines up with the header.
+    assert!(near(fitted.body.x + ring, fitted.header_origin.x));
+    assert!(near(
+        fitted.body.y + ring,
+        fitted.header_origin.y + 30.0 + gap
+    ));
+    let inner = MAX_PANEL_WIDTH - 2.0 * margin;
+    assert!(near(fitted.body.width - 2.0 * ring, inner));
+
+    let narrow = compute_layout(&theme, LogicalSize::new(300, 240), 20.0, 900.0);
     assert!(near(narrow.panel.width, 300.0 - 2.0 * margin));
     assert!(near(narrow.panel.height, 240.0 - 2.0 * margin));
 }

@@ -11,17 +11,25 @@ use achart_series::Unfit;
 use super::{Notices, label};
 use crate::bundled::{CANDLES, LINE, VOLUME};
 use crate::picker::NOTICE_FOR;
-use crate::test_support::panel_of;
+use crate::picker::draw::Surface;
+use crate::test_support::{HalfEm, panel_of};
 
 fn problem(series: SeriesId, kind: Problem) -> SeriesProblem {
     SeriesProblem { series, kind }
+}
+
+fn surface(theme: &Theme) -> Surface<'_> {
+    Surface {
+        theme,
+        size: LogicalSize::new(800, 600),
+    }
 }
 
 /// The text `notices` draw in `window`.
 fn shown(notices: &Notices, window: WindowKey) -> Option<String> {
     let theme = Theme::new(Mode::Dark);
     notices
-        .draw(window, &theme, LogicalSize::new(800, 600), 0.0)
+        .draw(window, surface(&theme), 0.0, &HalfEm)
         .into_iter()
         .find_map(|command| {
             let Command::Text { content, .. } = command else {
@@ -351,7 +359,7 @@ fn the_notice_sits_centred_above_the_windows_foot_around_its_label() {
         &[problem(SeriesId(4), Problem::Draw("x".into()))],
     );
     let theme = Theme::new(Mode::Dark);
-    let commands = notices.draw(window, &theme, LogicalSize::new(800, 600), 0.0);
+    let commands = notices.draw(window, surface(&theme), 0.0, &HalfEm);
     let [
         Command::Shadow { rect, .. },
         Command::FillTriangles { .. },
@@ -361,28 +369,18 @@ fn the_notice_sits_centred_above_the_windows_foot_around_its_label() {
     else {
         panic!("a panel and the label: {commands:?}");
     };
-    let font = theme.length(LengthToken::TextMd);
-    let padding = theme.length(LengthToken::MediumSpace);
-    let text_width = 13.0 * font * 0.6;
+    // Text is 12 high in the base theme, so a character is 6 wide, and the padding is 16.
     let checks = [
         (
             rect.width,
-            text_width + 2.0 * padding,
+            13.0 * 6.0 + 2.0 * 16.0,
             "around \"Series failed\"",
         ),
-        (rect.height, font + 2.0 * padding, "a line high"),
+        (rect.height, 40.0, "as high as a toast"),
         (rect.x + rect.width / 2.0, 400.0, "centred"),
-        (
-            rect.y + rect.height,
-            600.0 - theme.length(LengthToken::LargeSpace),
-            "above the foot",
-        ),
-        (origin.x, rect.x + padding, "the label inside the padding"),
-        (
-            origin.y,
-            rect.y + rect.height - padding - font * 0.25,
-            "on its baseline",
-        ),
+        (rect.y + rect.height, 600.0 - 16.0, "above the foot"),
+        (origin.x, rect.x + 16.0, "the label inside the padding"),
+        (origin.y, rect.y + 14.0 + 12.0 * 0.8, "a line in the middle"),
     ];
     for (got, want, what) in checks {
         assert!((got - want).abs() < 0.01, "{what}: {got} for {want}");
@@ -455,7 +453,7 @@ fn a_notice_rises_above_a_status_bar() {
     let window = WindowKey(1);
     notices.show_until_taken_down(window, "Installing");
     let theme = Theme::new(Mode::Dark);
-    let commands = notices.draw(window, &theme, LogicalSize::new(800, 600), 21.0);
+    let commands = notices.draw(window, surface(&theme), 21.0, &HalfEm);
     let panel = panel_of(&commands);
     let bottom = panel.y + panel.height;
     let want = 600.0 - theme.length(LengthToken::LargeSpace) - 21.0;
