@@ -260,7 +260,7 @@ fn the_panel_is_as_high_as_what_it_holds() {
 fn layout_is_centred_and_clamped() {
     let theme = Theme::new(Mode::Dark);
     let margin = theme.length(LengthToken::LargeSpace);
-    let gap = theme.length(LengthToken::MediumSpace);
+    let gap = theme.length(LengthToken::LargeSpace);
 
     let ring = 2.0 * theme.length(LengthToken::FocusWidth);
 

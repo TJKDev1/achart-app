@@ -510,7 +510,7 @@ fn compute_layout(
     content: f32,
 ) -> SetupLayout {
     let margin = theme.length(LengthToken::LargeSpace);
-    let gap = theme.length(LengthToken::MediumSpace);
+    let gap = theme.length(LengthToken::LargeSpace);
     // The widgets keep room for a focus ring at the edges of the body, and again at those of its
     // scroll area, so the body is this much larger on each side and its text lines up with the
     // header.
