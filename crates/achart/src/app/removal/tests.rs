@@ -2,7 +2,7 @@ use std::fs;
 
 use achart_chart::ChartView;
 use achart_core::{
-    ChartId, Drawing, DrawingPlacement, NodeId, Owner, Placement, Series, Timestamp,
+    ChartId, Drawing, DrawingPlacement, NodeId, Owner, Placement, Series, Settings, Timestamp,
 };
 use achart_desktop::{
     BundledState, Host, LogicalSize, ManagerRequest, MultiWindowApp, NewChart, ShellChoice,
@@ -12,6 +12,7 @@ use achart_draw::input::{
     Button, Input, Modifiers, NamedKey, PointerAction, PointerEvent, TextEvent,
 };
 use achart_draw::{Command, Point};
+use achart_host::catalog::{Entry, EntryKind};
 use achart_host::settings_schema::ToSchema;
 use achart_view::{Beside, Direction, Place};
 
@@ -21,8 +22,9 @@ use crate::bundled::{
     self, CANDLES, KRAKEN_SOURCE, LINE, MOVING_AVERAGE, SAMPLE_SOURCE, SHELL_DEFAULT, TRENDLINE,
     is_loaded,
 };
+use crate::charts::Picked;
 use crate::removal::rows::Usage;
-use crate::removal::{self, PRICES_COMMAND, REMOVED_COMMAND, sources};
+use crate::removal::{self, PRICES_COMMAND, REMOVED_COMMAND};
 use crate::test_support::{
     CATALOG_ID, PROVIDER_ID, add_kraken, add_plugin_node, app_without, catalog_wasm, empty_folder,
     full_app, named_key_press, provider_wasm, user_wasm,
@@ -619,6 +621,32 @@ fn move_to(app: &AChart, host: &mut Host, window: WindowKey, node: NodeId) {
     charts::feed_readers(host, chart, before);
 }
 
+/// Opens the test catalog's symbol `symbol` on `chart` of `window`, as the picker does.
+fn pick(app: &mut AChart, host: &mut Host, (window, chart): (WindowKey, ChartId), symbol: &str) {
+    let picked = Picked {
+        plugin: CATALOG_ID.into(),
+        entry: Entry {
+            id: symbol.into(),
+            title: symbol.into(),
+            detail: String::new(),
+            kind: EntryKind::Symbol(symbol.into()),
+            settings: Settings::new().with("symbol", symbol),
+            timeframes: Vec::new(),
+        },
+        timeframe: None,
+        window,
+        chart,
+    };
+    assert!(app.open_picked(host, &picked));
+}
+
+/// The node that feeds the average `node`, if one does.
+fn feeds(host: &Host, node: NodeId) -> Option<NodeId> {
+    let wires = host.graph().connections(node);
+    let mut into = wires.iter().filter(|wire| wire.to.node == node);
+    into.next().map(|wire| wire.from.node)
+}
+
 #[test]
 fn an_average_comes_back_fed_after_it_or_its_source_was_removed() {
     let folder = empty_folder("restore-average");
@@ -819,6 +847,10 @@ fn a_workspace_changed_by_the_start_is_saved_again() {
         }
     });
     assert!(!replaced, "a replaced source went");
+    let settled = started(&|host, _| {
+        add_kraken(host);
+    });
+    assert!(!settled, "a source no chart shows went");
 }
 
 #[test]
@@ -959,7 +991,7 @@ fn a_split_of_an_empty_chart_stays_empty() {
 }
 
 #[test]
-fn undoing_past_a_restore_gives_the_source_its_chart_back() {
+fn undo_and_redo_across_a_restore_make_no_edit() {
     let folder = empty_folder("restore-undo");
     let (mut app, mut host, window) = full_app(&folder);
     let sample = workspace::sample_node(&host).unwrap();
@@ -968,63 +1000,161 @@ fn undoing_past_a_restore_gives_the_source_its_chart_back() {
     let kraken = draw_kraken(&app, &mut host, other, chart);
     remove(&mut app, &mut host, window, KRAKEN_SOURCE);
     app.close_requested(&mut host, other).unwrap();
+    assert!(
+        is_removed(&host, KRAKEN_SOURCE),
+        "loaded only for the close"
+    );
+    assert!(host.unbuilt_nodes().is_empty(), "the source closed with it");
     let first = chart_in(&app, window);
     host.set_chart_symbol(first, "LATER".into()).unwrap();
     restore(&mut app, &mut host, window, KRAKEN_SOURCE);
     assert!(!is_live(&host, kraken));
 
-    app.run_command(&mut host, window, UNDO);
-    assert_eq!(host.graph().chart(first).unwrap().symbol, "SAMPLE");
-    assert!(!is_live(&host, kraken), "the chart is still closed");
-    app.run_command(&mut host, window, UNDO);
-    assert_eq!(app.windows.keys().len(), 2, "one undo opens it again");
-    assert!(is_live(&host, kraken));
-    assert_eq!(host.graph().owner(kraken), Some(Owner::Chart(chart)));
+    let symbol = |host: &Host| host.graph().chart(first).unwrap().symbol.clone();
+    for _ in 0..2 {
+        app.run_command(&mut host, window, UNDO);
+        assert_eq!(symbol(&host), "SAMPLE", "the restore is no step");
+        assert!(!is_live(&host, kraken), "the chart is still closed");
+        app.run_command(&mut host, window, UNDO);
+        assert_eq!(app.windows.keys().len(), 2, "one undo opens it again");
+        assert_eq!(host.graph().owner(kraken), Some(Owner::Chart(chart)));
 
-    let again = *app.windows.keys().last().unwrap();
-    app.close_requested(&mut host, again).unwrap();
-    assert!(!is_live(&host, kraken), "it closes with its chart");
-    app.run_command(&mut host, window, UNDO);
-    assert_eq!(host.graph().owner(kraken), Some(Owner::Chart(chart)));
+        app.run_command(&mut host, window, REDO);
+        assert_eq!(app.windows.keys().len(), 1);
+        assert!(!is_live(&host, kraken), "it closes with its chart");
+        app.run_command(&mut host, window, REDO);
+        assert_eq!(symbol(&host), "LATER");
+        assert!(!host.graph().can_redo());
+    }
 }
 
 #[test]
-fn undo_and_redo_carry_what_a_restore_tidied_up() {
-    let folder = empty_folder("restore-redo");
+fn an_entry_opened_without_the_old_source_replaces_it_in_one_step() {
+    // Whose source it is, and which plugins are back in which order.
+    let orders = [
+        vec![KRAKEN_SOURCE],
+        vec![MOVING_AVERAGE],
+        vec![KRAKEN_SOURCE, MOVING_AVERAGE],
+        vec![MOVING_AVERAGE, KRAKEN_SOURCE],
+    ];
+    for (is_split, order) in [false, true].iter().flat_map(|split| {
+        let with = |order| (*split, order);
+        orders.iter().map(with)
+    }) {
+        let folder = empty_folder("pick-removed");
+        let (mut app, mut host, window) = full_app(&folder);
+        host.load_plugin(&catalog_wasm(), &[]).unwrap();
+        let first = chart_in(&app, window);
+        let kraken = draw_kraken(&app, &mut host, window, first);
+        let chart = if is_split {
+            split(&mut app, &mut host, window, first)
+        } else {
+            first
+        };
+        let average = add_average(&mut host, chart);
+        assert_eq!(feeds(&host, average), Some(kraken));
+        for id in order {
+            remove(&mut app, &mut host, window, id);
+        }
+        pick(&mut app, &mut host, (window, chart), "SYM001");
+        for id in order {
+            assert!(is_removed(&host, id), "{id} loaded only for the edit");
+        }
+        assert_eq!(host.graph().undo_label(), Some("Symbol changed"));
+        for id in order {
+            restore(&mut app, &mut host, window, id);
+        }
+        let said = format!("split {is_split}, {order:?}");
+        assert_eq!(host.graph().undo_label(), Some("Symbol changed"), "{said}");
+        let drawn = |host: &Host| charts::bars_of(host.graph(), chart).unwrap().node;
+        let picked = drawn(&host);
+        for _ in 0..2 {
+            assert_eq!(drawn(&host), picked, "{said}");
+            assert_eq!(feeds(&host, average), Some(picked), "{said}");
+            assert_eq!(is_live(&host, kraken), is_split, "{said}");
+            app.run_command(&mut host, window, UNDO);
+            assert_eq!(drawn(&host), kraken, "{said}");
+            assert_eq!(feeds(&host, average), Some(kraken), "{said}");
+            let owner = Some(Owner::Chart(first));
+            assert_eq!(host.graph().owner(kraken), owner, "{said}");
+            app.run_command(&mut host, window, REDO);
+        }
+    }
+}
+
+#[test]
+fn a_plugin_loaded_for_an_edit_gets_no_permissions() {
+    let folder = empty_folder("kept-ungranted");
     let (mut app, mut host, window) = full_app(&folder);
     let chart = chart_in(&app, window);
-    let average = add_average(&mut host, chart);
-    remove(&mut app, &mut host, window, MOVING_AVERAGE);
-    let other = workspace::add_sample(&mut host).unwrap();
-    host.graph_mut().begin_group();
-    move_to(&app, &mut host, window, other);
-    host.graph_mut().end_group();
-    restore(&mut app, &mut host, window, MOVING_AVERAGE);
-    assert_eq!(host.graph().undo_label(), Some(sources::TIDY));
-    let drawn = |host: &Host| charts::bars_of(host.graph(), chart).unwrap().node;
-    app.run_command(&mut host, window, UNDO);
-    assert_ne!(drawn(&host), other, "one undo takes the move back");
-    assert!(is_fed(&mut host, chart, average, 1));
-    app.run_command(&mut host, window, REDO);
-    assert_eq!(drawn(&host), other, "and one redo makes it again");
-    assert!(is_fed(&mut host, chart, average, 2));
-    assert_eq!(host.graph().redo_label(), None);
+    draw_kraken(&app, &mut host, window, chart);
+    remove(&mut app, &mut host, window, KRAKEN_SOURCE);
+    let granted = |host: &Host| host.grants(KRAKEN_SOURCE).map(|it| it.permissions().len());
+    let during = app.with_kept(&mut host, &[chart], |_, host| granted(host));
+    assert_eq!(during, Some(0));
+    let other = app.with_kept(&mut host, &[ChartId(99)], |_, host| granted(host));
+    assert_eq!(other, None, "another chart's edit doesn't load it");
+    restore(&mut app, &mut host, window, KRAKEN_SOURCE);
+    assert_eq!(granted(&host), Some(2));
 }
 
 #[test]
-fn an_undo_with_only_a_tidied_restore_does_nothing() {
-    let folder = empty_folder("restore-undo-nothing");
+fn a_plugin_a_loaded_one_needs_isnt_loaded_for_an_edit() {
+    let folder = empty_folder("kept-needed");
     let (mut app, mut host, window) = full_app(&folder);
-    remove(&mut app, &mut host, window, KRAKEN_SOURCE);
-    let sample = workspace::sample_node(&host).unwrap();
-    while app.run_command(&mut host, window, UNDO) {}
-    let graph = host.graph_mut();
-    graph.begin_group_with_label(sources::TIDY);
-    graph.set_chart_symbol(ChartId(0), "X".into()).unwrap();
-    graph.end_group();
-    assert!(!app.run_command(&mut host, window, UNDO));
-    assert_eq!(host.graph().chart(ChartId(0)).unwrap().symbol, "X");
-    assert!(is_live(&host, sample));
+    let modules = folder.join("modules");
+    fs::create_dir(&modules).unwrap();
+    fs::write(modules.join("test.provider.wasm"), provider_wasm()).unwrap();
+    let table = vec![bundled::Bundled {
+        id: PROVIDER_ID,
+        grants: Vec::new(),
+        required: false,
+    }];
+    let installs = crate::installed::folder_in(&folder);
+    app.trust = Trust::new(installs, table).with_modules(modules);
+    host.load_plugin(&provider_wasm(), &[]).unwrap();
+    let chart = chart_in(&app, window);
+    let node = add_plugin_node(&mut host, PROVIDER_ID);
+    let owner = Some(Owner::Chart(chart));
+    host.graph_mut().set_owner(node, owner).unwrap();
+    remove(&mut app, &mut host, window, PROVIDER_ID);
+    let loads = |app: &mut AChart, host: &mut Host| {
+        app.with_kept(host, &[chart], |_, host| is_loaded(host, PROVIDER_ID))
+    };
+    assert!(loads(&mut app, &mut host));
+    host.load_plugin(&user_wasm(), &[]).unwrap();
+    assert!(!loads(&mut app, &mut host), "it couldn't be unloaded");
+    assert!(is_removed(&host, PROVIDER_ID));
+    restore(&mut app, &mut host, window, PROVIDER_ID);
+    assert!(is_live(&host, node));
+}
+
+#[test]
+fn a_restore_settles_what_a_closed_pane_left() {
+    // The shell closes a pane without asking the app.
+    for is_drawn in [false, true] {
+        let folder = empty_folder("restore-pane");
+        let (mut app, mut host, window) = full_app(&folder);
+        let first = chart_in(&app, window);
+        let sampled = split(&mut app, &mut host, window, first);
+        let kraken = draw_kraken(&app, &mut host, window, first);
+        let left = if is_drawn {
+            split(&mut app, &mut host, window, first)
+        } else {
+            sampled
+        };
+        remove(&mut app, &mut host, window, KRAKEN_SOURCE);
+        app.windows.close_chart(&mut host, window, first).unwrap();
+        restore(&mut app, &mut host, window, KRAKEN_SOURCE);
+        assert_eq!(is_live(&host, kraken), is_drawn, "no feed nobody sees");
+        let owner = is_drawn.then_some(Owner::Chart(left));
+        assert_eq!(host.graph().owner(kraken), owner);
+        app.run_command(&mut host, window, UNDO);
+        assert!(host.graph().can_redo());
+        app.run_command(&mut host, window, REDO);
+        assert_eq!(host.graph().owner(kraken), owner, "a step like any other");
+        assert_eq!(is_live(&host, kraken), is_drawn);
+    }
 }
 
 #[test]
@@ -1059,7 +1189,6 @@ fn a_split_keeps_its_source_when_the_first_chart_closes() {
             remove(&mut app, &mut host, window, KRAKEN_SOURCE);
         }
         app.close_requested(&mut host, other).unwrap();
-        app.before_step(&mut host, Timestamp(0)).unwrap();
         assert_eq!(is_removed(&host, KRAKEN_SOURCE), removed);
         assert_eq!(is_live(&host, kraken), !removed, "it doesn't run meanwhile");
         app.save_leaving(&mut host).unwrap();
@@ -1076,7 +1205,7 @@ fn a_split_keeps_its_source_when_the_first_chart_closes() {
 }
 
 #[test]
-fn a_source_that_cant_be_handed_over_is_tried_once() {
+fn a_restore_settles_a_close_its_plugin_didnt_load_for() {
     let folder = empty_folder("hand-over-fails");
     let (mut app, mut host, window) = full_app(&folder);
     let sample = workspace::sample_node(&host).unwrap();
@@ -1091,10 +1220,8 @@ fn a_source_that_cant_be_handed_over_is_tried_once() {
     let wasm = fs::read(&module).unwrap();
     fs::remove_file(&module).unwrap();
     app.close_requested(&mut host, other).unwrap();
-    app.before_step(&mut host, Timestamp(0)).unwrap();
+    assert_eq!(app.windows.keys(), [window], "it closes all the same");
     fs::write(&module, wasm).unwrap();
-    app.before_step(&mut host, Timestamp(1)).unwrap();
-    assert_eq!(sources::drawn_orphans(&host).len(), 1, "not at every step");
     restore(&mut app, &mut host, window, KRAKEN_SOURCE);
     assert_eq!(charts::source_of(host.graph(), chart), Some(kraken));
 }

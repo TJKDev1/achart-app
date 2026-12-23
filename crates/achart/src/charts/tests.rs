@@ -102,12 +102,14 @@ impl Setup {
     }
 
     fn open(&mut self, picked: &Picked) -> Result<(), NotOpened> {
+        let matches = std::collections::BTreeMap::new();
+        let linked = super::linked(self.host.graph(), &self.windows, picked, &matches)?;
         open(
             &mut self.host,
             &mut self.windows,
             &self.bars,
             picked,
-            &std::collections::BTreeMap::new(),
+            &linked,
         )
     }
 

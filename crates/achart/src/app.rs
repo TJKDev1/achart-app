@@ -21,6 +21,7 @@ use achart_draw::input::{Input, KeyEvent, KeyState, PointerAction, TextEvent, To
 use achart_draw::text::Run;
 use achart_draw::theme::{FontToken, LengthToken, Mode, Theme, WeightToken};
 use achart_draw::{Command, Font, Weight};
+use achart_host::catalog::Entry;
 use achart_host::settings_schema::ToSchema;
 use achart_host::{CommandFlags, Commands, Keybinding};
 
@@ -737,16 +738,18 @@ impl AChart {
             return true;
         }
         let before = self.windows.keys();
-        let live = sources::live(host);
-        let tidied = match self.walk_with_tidying(host, walk) {
-            Ok(Some(tidied)) => tidied,
-            Ok(None) => return false,
+        let walked = match walk_once(host, walk) {
+            Ok(walked) => walked,
             Err(error) => {
                 report(&format!("couldn't {}: {error}", walk.verb()));
                 self.toasts.failed(window, walk, revision);
                 return true;
             }
         };
+        let Walked::Step { app_edits, .. } = walked else {
+            return false;
+        };
+        self.lay_out(host, &app_edits);
         if self.windows.keys().is_empty() {
             match walk_once(host, walk.back()) {
                 Ok(Walked::Step { app_edits, .. }) => self.lay_out(host, &app_edits),
@@ -755,11 +758,6 @@ impl AChart {
             }
             self.forget_gone(host, &before);
             return true;
-        }
-        if tidied && walk == Walk::Undo {
-            // What the restore put right is as it was before, but the plugin is still back.
-            let back: Vec<_> = sources::live(host).difference(&live).copied().collect();
-            let _tidied = sources::tidy(host, &back);
         }
         self.forget_gone(host, &before);
         let shown_in = if self.windows.window(window).is_some() {
@@ -771,49 +769,6 @@ impl AChart {
             self.toasts.walked(shown_in, walk, host.graph().revision());
         }
         true
-    }
-
-    /// Walks one of the user's steps, with the steps in which a restore tidied up after it
-    /// ([`sources::TIDY`]), and lays the windows out again. Says whether it walked any of those, or
-    /// `None` if there was no step of the user's to walk, which leaves the graph as it was.
-    fn walk_with_tidying(
-        &mut self,
-        host: &mut Host,
-        walk: Walk,
-    ) -> Result<Option<bool>, PreferencesUndoError> {
-        let is_tidying = |host: &Host| {
-            let graph = host.graph();
-            let label = match walk {
-                Walk::Undo => graph.undo_label(),
-                Walk::Redo => graph.redo_label(),
-            };
-            label == Some(sources::TIDY)
-        };
-        let mut tidied = 0;
-        while walk == Walk::Undo && is_tidying(host) {
-            self.walk_step(host, walk)?;
-            tidied += 1;
-        }
-        if !self.walk_step(host, walk)? {
-            for _ in 0..tidied {
-                self.walk_step(host, walk.back())?;
-            }
-            return Ok(None);
-        }
-        while walk == Walk::Redo && is_tidying(host) {
-            self.walk_step(host, walk)?;
-            tidied += 1;
-        }
-        Ok(Some(tidied > 0))
-    }
-
-    /// Walks one step and lays the windows out again. Returns `false` with none to walk.
-    fn walk_step(&mut self, host: &mut Host, walk: Walk) -> Result<bool, PreferencesUndoError> {
-        let Walked::Step { app_edits, .. } = walk_once(host, walk)? else {
-            return Ok(false);
-        };
-        self.lay_out(host, &app_edits);
-        Ok(true)
     }
 
     /// Lays the windows out again after an undo or a redo that walked `app_edits`.
@@ -1225,17 +1180,29 @@ impl AChart {
                 true
             }
             Ok(None) => {
-                let opened = charts::open(
-                    host,
-                    &mut self.windows,
-                    &self.bars,
-                    picked,
-                    &BTreeMap::new(),
-                );
+                let opened = self.open_entry(host, picked, &BTreeMap::new());
                 self.finish_pick(host, picked, revision, opened)
             }
             Err(error) => self.finish_pick(host, picked, revision, Err(error)),
         }
+    }
+
+    /// Opens `picked`, and `matches` on the charts linked to its own ([`charts::open`]). What those
+    /// charts own of a removed plugin is there for the edit ([`Self::with_kept`]): the source the
+    /// entry replaces goes, and the indicators follow, in the same undo step.
+    fn open_entry(
+        &mut self,
+        host: &mut Host,
+        picked: &Picked,
+        matches: &BTreeMap<String, Entry>,
+    ) -> Result<(), charts::NotOpened> {
+        // Asked first: a chart whose source is removed follows as one without a source.
+        let linked = charts::linked(host.graph(), &self.windows, picked, matches)?;
+        let mut all = vec![picked.chart];
+        all.extend(linked.iter().map(|follower| follower.chart));
+        self.with_kept(host, &all, |app, host| {
+            charts::open(host, &mut app.windows, &app.bars, picked, &linked)
+        })
     }
 
     /// Poll the other catalogs without keeping an undo group open between frames.
@@ -1249,13 +1216,7 @@ impl AChart {
                 self.linked = Some(lookup);
                 return;
             }
-            Ok(true) => charts::open(
-                host,
-                &mut self.windows,
-                &self.bars,
-                &lookup.picked,
-                &lookup.matches,
-            ),
+            Ok(true) => self.open_entry(host, &lookup.picked, &lookup.matches),
             Err(error) => Err(error),
         };
         if self.picker.is_none() {
@@ -1307,7 +1268,6 @@ impl MultiWindowApp for AChart {
             picker.step(host, now);
         }
         self.step_palette(host, now);
-        self.keep_drawn_sources(host);
         self.sync_toggles(host);
         self.sync_prices(host);
         self.sync_chart_type(host);
@@ -1571,7 +1531,6 @@ impl MultiWindowApp for AChart {
         } else {
             self.before_outside_edit(host);
         }
-        self.keep_drawn_sources(host);
         if self.picker_in(window) {
             self.close_picker(host);
         }
@@ -1581,7 +1540,8 @@ impl MultiWindowApp for AChart {
         let last = self.windows.keys() == [window];
         if !last {
             self.close_save_failed = false;
-            self.close(host, window);
+            let charts = self.windows.shown_charts(window);
+            self.with_kept(host, &charts, |app, host| app.close(host, window));
             return Ok(());
         }
         if self.close_save_failed {

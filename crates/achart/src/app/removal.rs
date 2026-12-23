@@ -167,50 +167,50 @@ impl AChart {
         }
     }
 
-    /// Hands a removed plugin's source whose chart closed to another chart that draws it, such as
-    /// a split, so the next save keeps it.
+    /// Makes `edit`, which closes or changes `charts`, with the nodes the host keeps for them of
+    /// removed plugins built. So a source that goes, changes owner or loses its readers does so in
+    /// the user's own undo step, as if its plugin were there, and a restore finds it as it should
+    /// be.
     ///
-    /// The host can't change the owner of a node it only keeps, so the plugin loads for a moment,
-    /// with no permissions, and no step runs meanwhile. A source that doesn't build that way
-    /// stays as it is, and isn't tried again.
-    pub(crate) fn keep_drawn_sources(&mut self, host: &mut Host) {
-        // An edit would join the palette's preview, which the user may take back.
-        if self.palette.layer.is_previewing() {
-            return;
-        }
-        for id in sources::drawn_orphans(host) {
-            let table = self.trust.bundled();
-            if is_loaded(host, &id) || !is_bundled(&id, table) || !self.trust.try_hand_over(&id) {
+    /// Each plugin loads only for the edit, with no permissions, and no step runs meanwhile. One
+    /// that doesn't load, or that a loaded plugin needs, stays out, since it couldn't be unloaded
+    /// again; a restore then puts right what it can ([`sources::tidy`]).
+    pub(super) fn with_kept<T>(
+        &mut self,
+        host: &mut Host,
+        charts: &[ChartId],
+        edit: impl FnOnce(&mut Self, &mut Host) -> T,
+    ) -> T {
+        let kept = sources::kept_for(host, charts);
+        // The palette's preview holds an undo group open, which an unload mustn't happen in.
+        self.before_outside_edit(host);
+        let ungranted: Vec<_> = self
+            .trust
+            .bundled()
+            .iter()
+            .map(|plugin| Bundled {
+                grants: Vec::new(),
+                ..plugin.clone()
+            })
+            .collect();
+        let modules = self.trust.modules();
+        let mut loaded = Vec::new();
+        for id in kept {
+            if removal::is_needed(host, modules, &id) {
                 continue;
             }
-            let ungranted: Vec<_> = self
-                .trust
-                .bundled()
-                .iter()
-                .map(|plugin| Bundled {
-                    grants: Vec::new(),
-                    ..plugin.clone()
-                })
-                .collect();
-            let orphans = sources::orphans(host, &id);
-            let loaded = removal::load_by_id(host, self.trust.modules(), &ungranted, &id);
-            if loaded.is_ok() {
-                host.graph_mut().begin_group_with_label(sources::TIDY);
-                let _settled = sources::settle(host, &orphans);
-                host.graph_mut().end_group();
-            }
-            let unloaded = loaded.and_then(|_| {
-                host.unload_plugin_keeping(&id)
-                    .map_err(|error| error.to_string())
-            });
-            match unloaded {
-                Ok(_) if !sources::drawn_orphans(host).contains(&id) => {
-                    self.trust.handed_over(&id);
-                }
-                Ok(_) => report(&format!("couldn't keep a source of {id} for a chart")),
-                Err(error) => report(&format!("couldn't hand over a source of {id}: {error}")),
+            match removal::load_by_id(host, modules, &ungranted, &id) {
+                Ok(_) => loaded.push(id),
+                Err(error) => report(&format!("couldn't build what {id} left: {error}")),
             }
         }
+        let made = edit(self, host);
+        for id in loaded {
+            if let Err(error) = host.unload_plugin_keeping(&id) {
+                report(&format!("{id} runs until quit: {error}"));
+            }
+        }
+        made
     }
 
     /// Starts the configured shell again if it's among the restored plugins `ids` and no shell

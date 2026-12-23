@@ -8,6 +8,7 @@ use achart_desktop::Host;
 
 use crate::charts::{bars_of, feed_readers, waits};
 use crate::picker;
+use crate::removal::removed;
 
 /// Whether `graph` still has the chart or window `owner`.
 fn exists(graph: &Graph, owner: Owner) -> bool {
@@ -17,9 +18,8 @@ fn exists(graph: &Graph, owner: Owner) -> bool {
     }
 }
 
-/// The label of the undo step a restore tidies up in ([`tidy`]). The user made no such step, so
-/// undo and redo walk it along with the one before it.
-pub(crate) const TIDY: &str = "Restore tidied up";
+/// The label of the undo step a restore tidies up in ([`tidy`]).
+const TIDY: &str = "Restore tidied up";
 
 /// The nodes `host` keeps of the plugin `id` whose chart or window closed while the plugin was
 /// removed. Building them again leaves them with no owner, so this has to be asked before the
@@ -37,21 +37,31 @@ pub(crate) fn orphans(host: &Host, id: &str) -> Vec<NodeId> {
         .collect()
 }
 
-/// The plugins, each once, whose kept source a chart still draws although the chart that owned it
-/// closed. A save would leave the source out.
-pub(crate) fn drawn_orphans(host: &Host) -> BTreeSet<String> {
+/// The removed plugins with a node, kept by `host`, that one of `charts` owns, or that feeds a
+/// node one of them owns: those an edit of the charts can change.
+pub(crate) fn kept_for(host: &Host, charts: &[ChartId]) -> BTreeSet<String> {
     let graph = host.graph();
-    host.unbuilt_nodes()
-        .iter()
-        .filter(|entry| entry.owner.is_some_and(|owner| !exists(graph, owner)))
-        .filter(|entry| reader_of(graph, entry.node.id).is_some())
-        .map(|entry| entry.node.description.kind.clone())
+    let unbuilt = host.unbuilt_nodes();
+    let owner = |node: NodeId| {
+        let kept = || unbuilt.iter().find(|entry| entry.node.id == node)?.owner;
+        graph.owner(node).or_else(kept)
+    };
+    let is_theirs =
+        |node: NodeId| matches!(owner(node), Some(Owner::Chart(chart)) if charts.contains(&chart));
+    let feeds = |node: NodeId| {
+        let mut wires = host.unconnected().iter().map(|wire| wire.connection);
+        wires.any(|wire| wire.from.node == node && is_theirs(wire.to.node))
+    };
+    removed(host)
+        .filter(|(id, _)| {
+            unbuilt
+                .iter()
+                .filter(|entry| entry.node.description.kind == *id)
+                .map(|entry| entry.node.id)
+                .any(|node| is_theirs(node) || feeds(node))
+        })
+        .map(|(id, _)| id.to_owned())
         .collect()
-}
-
-/// The nodes `host` runs.
-pub(crate) fn live(host: &Host) -> BTreeSet<NodeId> {
-    host.graph().descriptions().map(|(node, _)| node).collect()
 }
 
 /// Puts right what a restore, or a workspace opened after one, brings back as it was before the
@@ -61,6 +71,10 @@ pub(crate) fn live(host: &Host) -> BTreeSet<NodeId> {
 ///   as their owner, or go;
 /// - the nodes of a chart read what it draws now ([`feed_all_moved`]);
 /// - a source its chart replaced goes ([`drop_replaced`]).
+///
+/// The app's own edits leave nothing of this ([`crate::app::AChart::with_kept`]). It's for a chart
+/// the shell closed, a plugin that couldn't load for the edit, and a workspace saved by another
+/// version.
 pub(crate) fn tidy(host: &mut Host, orphans: &[NodeId]) -> bool {
     host.graph_mut().begin_group_with_label(TIDY);
     let settled = settle(host, orphans);
@@ -72,26 +86,27 @@ pub(crate) fn tidy(host: &mut Host, orphans: &[NodeId]) -> bool {
 }
 
 /// Gives each of `orphans`, and each unowned source from a catalog, to the chart that reads it, or
-/// removes it. Returns how many it did. The shared sample has no catalog, so it stays.
+/// removes it if nothing does. Returns how many it did. The shared sample has no catalog, so it
+/// stays.
 pub(crate) fn settle(host: &mut Host, orphans: &[NodeId]) -> usize {
     let catalogs = picker::sources(host);
     let graph = host.graph();
-    let is_catalog = |node: NodeId| {
-        graph
-            .description(node)
-            .is_some_and(|description| catalogs.contains(&description.kind))
-    };
-    let lost: Vec<NodeId> = live(host)
-        .into_iter()
-        .filter(|&node| graph.owner(node).is_none())
-        .filter(|&node| orphans.contains(&node) || is_catalog(node))
+    let lost: Vec<(NodeId, Option<ChartId>)> = graph
+        .descriptions()
+        .filter(|&(node, _)| graph.owner(node).is_none())
+        .filter(|(node, description)| {
+            orphans.contains(node) || catalogs.contains(&description.kind)
+        })
+        .map(|(node, _)| (node, reader_of(graph, node)))
+        // One that only a node without a chart reads has no chart to go to.
+        .filter(|&(node, reader)| reader.is_some() || !is_read(host, node))
         .collect();
     let graph = host.graph_mut();
     graph.begin_group();
-    for &node in &lost {
-        let taken = reader_of(graph, node)
-            .is_some_and(|chart| graph.set_owner(node, Some(Owner::Chart(chart))).is_ok());
-        if !taken {
+    for &(node, reader) in &lost {
+        if let Some(chart) = reader {
+            let _owned = graph.set_owner(node, Some(Owner::Chart(chart)));
+        } else {
             let _removed = graph.remove(node);
         }
     }
@@ -202,10 +217,9 @@ pub(crate) fn drop_all_replaced(host: &mut Host) -> usize {
 /// lack an input or read a source the chart has moved on from. Returns on how many charts it did.
 /// An input that waits for a plugin that isn't loaded isn't lacking ([`waits`]).
 ///
-/// A chart feeds its nodes when it changes source ([`feed_readers`]), but not those whose plugin
-/// is removed then: a restore wires them to the source they read before, whose values belong to
-/// another symbol. A source another chart owns was picked on purpose, so a node that reads one
-/// keeps it.
+/// A chart feeds its nodes when it changes source ([`feed_readers`]). No screen wires one to
+/// another chart's source on purpose, so a node that reads a source its chart doesn't draw was left
+/// behind, whoever owns the source. One that reads another indicator keeps it.
 pub(crate) fn feed_all_moved(host: &mut Host) -> usize {
     let graph = host.graph();
     let is_source = |node: NodeId| graph.inputs(node).is_some_and(<[_]>::is_empty);
@@ -214,9 +228,12 @@ pub(crate) fn feed_all_moved(host: &mut Host) -> usize {
         let Some(bars) = bars_of(graph, chart).filter(|bars| is_source(bars.node)) else {
             continue;
         };
-        let owner = Owner::Chart(chart);
         let (mut unfed, mut before) = (false, BTreeSet::new());
-        for node in graph.owned_by(owner).into_iter().filter(|&n| !is_source(n)) {
+        for node in graph
+            .owned_by(Owner::Chart(chart))
+            .into_iter()
+            .filter(|&n| !is_source(n))
+        {
             let wires: Vec<_> = graph
                 .connections(node)
                 .into_iter()
@@ -229,11 +246,8 @@ pub(crate) fn feed_all_moved(host: &mut Host) -> usize {
             unfed |= !wires.iter().any(|wire| wire.to == node.input(0))
                 && !waits(host, chart, node.input(0))
                 && could_read.is_some_and(|(wants, has)| has.satisfies(wants).is_ok());
-            before.extend(wires.iter().map(|wire| wire.from).filter(|from| {
-                from.node != bars.node
-                    && is_source(from.node)
-                    && graph.owner(from.node).is_none_or(|of| of == owner)
-            }));
+            let from = wires.iter().map(|wire| wire.from);
+            before.extend(from.filter(|from| from.node != bars.node && is_source(from.node)));
         }
         if unfed || !before.is_empty() {
             moved.push((chart, before));

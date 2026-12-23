@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use achart_chart::ChartView;
 use achart_core::{
     AxisId, ChartId, ColumnType, Graph, InputPort, NodeId, OutputPort, Owner, PaneId, Placement,
-    Schema, Series, SeriesId, Walked,
+    Schema, Series, SeriesId, Unbuilt, Walked,
 };
 use achart_desktop::{
     EntryError, Host, NewChart, OpenEntry, Preferences, SavedDefaults, WindowKey, Windows,
@@ -302,28 +302,22 @@ fn kept_wire(host: &Host, input: InputPort) -> Option<OutputPort> {
 }
 
 /// Whether `input`, of a node of `chart`, lacks its data only until a plugin is back: the host
-/// keeps its wire to a node whose plugin isn't loaded. It doesn't wait for a source the chart has
-/// moved on from: one the chart owns, or the shared sample, that isn't what it draws now.
+/// keeps its wire from the source the chart draws, or from another indicator. An input of a source
+/// the chart no longer draws doesn't wait, since a chart's indicators follow it.
 pub(crate) fn waits(host: &Host, chart: ChartId, input: InputPort) -> bool {
     let Some(from) = kept_wire(host, input) else {
         return false;
     };
-    let Some(entry) = host
-        .unbuilt_nodes()
-        .iter()
-        .find(|entry| entry.node.id == from.node)
-    else {
+    let missing = |entry: &Unbuilt| entry.node.id == from.node;
+    if !host.unbuilt_nodes().iter().any(missing) {
         return false;
-    };
+    }
     let drawn = bars_of(host.graph(), chart).is_some_and(|bars| bars.node == from.node);
-    let reads = host
-        .unconnected()
-        .iter()
-        .any(|wire| wire.connection.to.node == from.node);
-    let others = entry
-        .owner
-        .is_some_and(|owner| owner != Owner::Chart(chart));
-    drawn || reads || others
+    let is_indicator = || {
+        let mut wires = host.unconnected().iter().map(|wire| wire.connection);
+        wires.any(|wire| wire.to.node == from.node)
+    };
+    drawn || is_indicator()
 }
 
 /// Feeds the bars the candles of `chart` draw to the first input of each of its nodes if nothing
@@ -346,10 +340,8 @@ pub(crate) fn feed_readers(host: &mut Host, chart: ChartId, moved_from: Option<O
             let input = node.input(index);
             let feeding = wires.iter().find(|wire| wire.to == input);
             let from = feeding.map(|wire| wire.from);
-            // Another input may be meant to stay open, so only the first is filled, unless it
-            // waits for another source than the one the chart just left.
-            let left = || kept_wire(host, input).is_some_and(|kept| Some(kept) == moved_from);
-            let unwired = from.is_none() && index == 0 && (left() || !waits(host, chart, input));
+            // Another input may be meant to stay open, so only the first is filled.
+            let unwired = from.is_none() && index == 0 && !waits(host, chart, input);
             if unwired || (from.is_some() && from == moved_from && from != Some(bars)) {
                 unfed.push(input);
             }
@@ -669,17 +661,16 @@ fn follower_plugin(graph: &Graph, chart: ChartId, picked: &str) -> String {
     }
 }
 
-/// Opens the selection and its exact matches in one undo step. Only the last edit
-/// publishes, once every chart has its source and candles.
-pub(crate) fn open(
-    host: &mut Host,
-    windows: &mut Windows,
-    bars: &Bars,
+/// The pick of each chart that follows `picked`'s ([`followers`]): the picked entry, or the match
+/// for its symbol that `matches` has from its own source, in the timeframe the chart shows.
+pub(crate) fn linked(
+    graph: &Graph,
+    windows: &Windows,
     picked: &Picked,
     matches: &BTreeMap<String, Entry>,
-) -> Result<(), NotOpened> {
+) -> Result<Vec<Picked>, NotOpened> {
     let mut linked = Vec::new();
-    for (window, chart, plugin) in followers(host.graph(), windows, picked)? {
+    for (window, chart, plugin) in followers(graph, windows, picked)? {
         let entry = if plugin == picked.plugin {
             &picked.entry
         } else {
@@ -688,7 +679,7 @@ pub(crate) fn open(
                 .filter(|entry| entry.kind == picked.entry.kind)
                 .ok_or(NotOpened::Unavailable)?
         };
-        let state = host.graph().chart(chart).ok_or(NotOpened::NoChart)?;
+        let state = graph.chart(chart).ok_or(NotOpened::NoChart)?;
         let timeframe = entry
             .timeframes
             .iter()
@@ -701,13 +692,25 @@ pub(crate) fn open(
             entry: entry.clone(),
         });
     }
+    Ok(linked)
+}
+
+/// Opens the selection and the picks of the charts linked to it ([`linked`]) in one undo step.
+/// Only the last edit publishes, once every chart has its source and candles.
+pub(crate) fn open(
+    host: &mut Host,
+    windows: &mut Windows,
+    bars: &Bars,
+    picked: &Picked,
+    linked: &[Picked],
+) -> Result<(), NotOpened> {
     let label = match picked.entry.kind {
         EntryKind::Symbol(_) => "Symbol changed",
         EntryKind::File | EntryKind::Metric => "Source changed",
     };
     host.graph_mut().begin_group_with_label(label);
     let opened = (|| {
-        for selection in std::iter::once(picked).chain(&linked) {
+        for selection in std::iter::once(picked).chain(linked) {
             load(host, windows, bars, selection)?;
         }
         if let EntryKind::Symbol(symbol) = &picked.entry.kind {

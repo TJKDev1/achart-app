@@ -488,7 +488,8 @@ impl AChart {
     ///   a window, which can reach the keymap, a menu, the picker, Settings or a toast;
     /// - [`receive`](Self::receive), before linked charts take a symbol;
     /// - [`handle_shell_effects`](Self::handle_shell_effects), before the shell's effects apply;
-    /// - `close_requested`, before a window other than the palette's closes.
+    /// - `close_requested`, before a window other than the palette's closes;
+    /// - [`with_kept`](Self::with_kept), before it loads and unloads plugins.
     pub(crate) fn before_outside_edit(&mut self, host: &mut Host) {
         take_back_preview(&mut self.palette.layer, &mut self.windows, host);
     }

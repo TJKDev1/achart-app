@@ -15,7 +15,7 @@ use achart_host::manifest::Manifest;
 use achart_host::settings_schema::{
     SettingsSchema, StaticChoice, StaticField, StaticGroup, StaticSettingsSchema, ToSchema,
 };
-use achart_host::{Command, read_manifest};
+use achart_host::{Command, read_manifest, read_services};
 
 use crate::bundled::{
     self, Bundled, Loaded, LoadedPlugin, is_loaded, load_one, loaded_tools, modules,
@@ -195,6 +195,21 @@ pub(crate) fn load_by_id(
     }
 }
 
+/// Whether a loaded plugin lacks a service that the removed plugin `id` provides, so that the host
+/// wouldn't unload it again. `false` if its module in `folder` can't be read, which a load reports.
+pub(crate) fn is_needed(host: &Host, folder: &Path, id: &str) -> bool {
+    let provided = module_of(folder, id)
+        .ok()
+        .and_then(|(path, _)| fs::read(path).ok())
+        .and_then(|wasm| read_services(&wasm).ok());
+    provided.is_some_and(|services| {
+        let unmet = host.bus().unmet_needs();
+        unmet
+            .iter()
+            .any(|need| services.provided(&need.need.name).is_some())
+    })
+}
+
 /// The name of the plugin `id` as people read it, whether `host` runs it or the user removed it.
 pub(crate) fn name_of(host: &Host, id: &str) -> String {
     let tool = || {
@@ -210,7 +225,7 @@ pub(crate) fn name_of(host: &Host, id: &str) -> String {
 }
 
 /// The removed plugins `host` runs without, by id, each with its name.
-fn removed(host: &Host) -> impl Iterator<Item = (&str, &str)> {
+pub(crate) fn removed(host: &Host) -> impl Iterator<Item = (&str, &str)> {
     // The host lists one that is back until each of its nodes is.
     host.removed_plugins()
         .iter()
