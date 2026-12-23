@@ -275,7 +275,7 @@ for every screen, not a token.
 | Token | Default | Notes |
 |---|---|---|
 | `space.small`, `space.medium`, `space.large` | 4, 8, 16 px | Every gap and padding; `knob.density` scales them, and the Compact density preference sets it to 0.75 |
-| `radius.small`, `radius.medium`, `radius.large` | 2, 4, 8 px | Controls, panels and popovers, so hierarchy shows; `knob.roundness` scales them. Swiss sets a roundness near 0 and Terminal 0 |
+| `radius.small`, `radius.medium`, `radius.large` | 4, 4, 8 px | Controls, then floating panels, so hierarchy shows; the engine's default for the first is 2; `knob.roundness` scales them. Swiss sets a roundness near 0 and Terminal 0 |
 | `width.thin` | 1 px | Dividers, grid and candle strokes; 1.5 px with Projector |
 | `width.line` | 2 px | Series and indicator lines; 3 px with Projector |
 | `width.drawing` | 2 px | Trend lines, fibs |
