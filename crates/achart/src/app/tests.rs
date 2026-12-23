@@ -2596,7 +2596,7 @@ fn the_chart_type_mark_follows_the_focused_chart_after_another_is_marked() {
         "a marked chart isn't marked again at every step"
     );
     // As the shell's Set chart type call does for its own chart, which marks that one.
-    host.show_chart_type(None);
+    host.set_command_chart(None);
     assert_eq!(host.command_state(None, candles), None);
     assert!(!super::chart_type_marked(&host, chart));
     assert!(

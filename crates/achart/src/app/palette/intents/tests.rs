@@ -147,6 +147,7 @@ impl Fixture {
             add_plugins: vec![AddPlugin {
                 plugin_id: "test.rsi".into(),
                 name: "RSI".into(),
+                input_aliases: Vec::new(),
                 aliases: vec!["relative strength".into()],
                 keywords: Vec::new(),
                 manifest: manifest("test.rsi", Role::Compute),

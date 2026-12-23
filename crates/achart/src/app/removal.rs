@@ -56,6 +56,8 @@ impl AChart {
             self.close_manager_with(window, &format!("Couldn't remove {name}"));
             return;
         }
+        // The host unloads nothing while the palette shows a preview.
+        self.before_outside_edit(host);
         // The picker may list entries of the plugin's catalog, which closes.
         self.close_picker(host);
         if host.shell() == Some(id) {
@@ -85,6 +87,8 @@ impl AChart {
     /// in `window`. Otherwise the open manager lists them again, or with no manager open,
     /// `window` names the last one restored. Ids the app doesn't bundle are skipped.
     pub(super) fn restore_bundled(&mut self, host: &mut Host, window: WindowKey, ids: &[String]) {
+        // A preview's undo group would take in what a restore edits.
+        self.before_outside_edit(host);
         let mut restored = None;
         let mut failed = None;
         for id in ids {

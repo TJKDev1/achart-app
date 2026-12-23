@@ -114,6 +114,26 @@ fn folders(recent: &Recent) -> Vec<PathBuf> {
 }
 
 #[test]
+fn a_folder_whose_first_save_crashed_after_copying_stores_is_a_workspaces() {
+    let root = empty_folder("workspace-arg-crashed");
+    let numbered = root.join("stores-1");
+    fs::create_dir_all(numbered.join("src.sample")).unwrap();
+    fs::write(numbered.join("src.sample/store"), b"").unwrap();
+    fs::write(numbered.join("in use"), b"").unwrap();
+    fs::write(root.join(".workspace.lock"), b"").unwrap();
+    assert_eq!(workspace_folder(&root), Ok(root.clone()));
+    for other in ["stores-one", "stores", "stores-+1", "stores-007"] {
+        let other = root.join(other);
+        fs::create_dir(&other).unwrap();
+        assert!(
+            workspace_folder(&root).is_err(),
+            "{other:?} isn't one of ours"
+        );
+        fs::remove_dir(&other).unwrap();
+    }
+}
+
+#[test]
 fn a_workspace_folder_is_a_folder_or_a_new_one_where_one_could_go() {
     let root = empty_folder("workspace-arg");
     let empty = root.join("empty");
@@ -616,7 +636,8 @@ fn every_saved_window_opens_again_and_charts_saved_without_series_get_candles() 
     hand_empty_preferences(&mut host, &folder);
     let mut started = workspace::open(&mut host, &folder, Access::Free, Location::Named).unwrap();
     let mut zoomed = workspace::new_chart();
-    zoomed.viewport = Some(Viewport::new(Timestamp(10), Timestamp(20)).unwrap());
+    zoomed.range =
+        achart_view::ChartRange::Fixed(Viewport::new(Timestamp(10), Timestamp(20)).unwrap());
     let mut saved = Vec::new();
     for (key, chart) in [(2, workspace::new_chart()), (5, zoomed)] {
         let window = WindowId(key);
@@ -934,7 +955,7 @@ fn a_new_workspace_after_a_damaged_one_saves_at_once_and_keeps_its_stores_there(
     );
     assert!(folder.join(WORKSPACE_FILE).is_file(), "saved at once");
     run_catalog(&mut host);
-    let store = store_at(&folder.join(PLUGINS_FOLDER).join(CATALOG_ID).join("store"));
+    let store = store_at(&folder.join("stores-1").join(CATALOG_ID).join("store"));
     assert_eq!(
         store.get("updates").map(String::as_str),
         Some("2"),

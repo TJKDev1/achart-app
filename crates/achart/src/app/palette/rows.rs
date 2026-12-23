@@ -15,6 +15,7 @@ use achart_desktop::{
     ChartWindow, Host, LayerTarget, PaletteAction, PaletteSources, Scope, SettingTarget, Subject,
     TargetScope, Variant, WindowKey,
 };
+use achart_host::settings_schema::{Choice, FieldKind};
 use achart_host::{SettingsForm, View};
 use achart_palette::{
     CatalogEntry, SymbolSearch, SymbolSource, Workspace, catalog_queries, split_words,
@@ -27,7 +28,9 @@ use crate::charts::source_of;
 use crate::picker::{self, Picker};
 use crate::recent::same_folder;
 use crate::settings_ui::appearance::{AppChoices, app_fields};
-use crate::settings_ui::catalog::{chart_subjects, display_name};
+use crate::settings_ui::catalog::{
+    bars_schema, chart_subjects, display_name, format_setting, input_schema,
+};
 use crate::settings_ui::{Action as SettingsAction, Change, EditTarget, SubjectOpen};
 use crate::{in_use, preferences, report, workspaces};
 
@@ -47,10 +50,12 @@ pub(super) fn add_settings(
         &SettingsForm::new(&schema, &values, None),
         &SettingTarget::App,
     );
+    let bars = bars_schema(host, chart);
     for (plugin, schema) in host.settings_schemas() {
         let values = preferences.plugin(plugin, schema);
-        sources.add_settings(
-            &SettingsForm::new_for(schema, &values, None, Some(plugin)),
+        add_form(
+            sources,
+            &SettingsForm::new_for(schema, &values, bars, Some(plugin)),
             &SettingTarget::Defaults {
                 plugin_id: plugin.to_owned(),
                 plugin_name: display_name(host, plugin),
@@ -79,10 +84,37 @@ pub(super) fn add_settings(
                 },
             ),
         };
-        let Ok(form) = host.settings_form(subject.subject, &layer, View::Full, None) else {
+        let input = input_schema(host, subject.subject);
+        let Ok(form) = host.settings_form(subject.subject, &layer, View::Full, input) else {
             continue;
         };
-        sources.add_settings(&form, &target);
+        add_form(sources, &form, &target);
+    }
+}
+
+/// Adds the settings of `form` to `sources`, each column setting as a choice of the columns its
+/// input has. As text a phrase such as `source clo` would set a column that doesn't exist, and an
+/// average would draw nothing. With no input known, as with no chart, it stays text.
+fn add_form(sources: &mut PaletteSources, form: &SettingsForm<'_>, target: &SettingTarget) {
+    let first = sources.settings.len();
+    sources.add_settings(form, target);
+    let entries = form.sections.iter().flat_map(|section| &section.entries);
+    let added = sources.settings.iter_mut().skip(first);
+    for (setting, entry) in added.zip(entries) {
+        let FieldKind::Column { default, .. } = &setting.field.kind else {
+            continue;
+        };
+        if entry.columns.is_empty() {
+            continue;
+        }
+        let options = entry.columns.iter().map(|&column| Choice {
+            value: column.to_owned(),
+            label: format_setting(&setting.field, &Setting::Str(column.to_owned())),
+        });
+        setting.field.kind = FieldKind::Choice {
+            default: default.clone(),
+            options: options.collect(),
+        };
     }
 }
 

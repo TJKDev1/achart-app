@@ -649,8 +649,28 @@ impl AChart {
         }
     }
 
+    /// The graph's revision, less the palette's previews: one that is open or was taken back
+    /// isn't a change to save, or an edit that Undo's toast or an app setting's undo is behind.
+    pub(crate) fn content_revision(&self, host: &Host) -> u64 {
+        let layer = &self.palette.layer;
+        let under = self.palette.under_preview;
+        let under = under.filter(|_| layer.is_previewing());
+        under.unwrap_or_else(|| layer.content_revision(host))
+    }
+
+    /// Takes the palette's preview back, which the host refuses to save, and tells the saver
+    /// what it is about to write.
+    pub(crate) fn prepare_save(&mut self, host: &mut Host) {
+        self.before_outside_edit(host);
+        let revision = self.content_revision(host);
+        if let Some(saver) = &mut self.saver {
+            saver.content_is(revision);
+        }
+    }
+
     /// Saves the workspace immediately, such as on the reserved save chord.
     fn save_workspace_now(&mut self, host: &mut Host) {
+        self.prepare_save(host);
         let Some(saver) = &mut self.saver else {
             return;
         };
@@ -742,7 +762,7 @@ impl AChart {
     /// before its first window opened outside the history, is walked back at once, so the app
     /// never loses its last window to an undo. It counts as nothing to walk.
     fn walk(&mut self, host: &mut Host, window: WindowKey, walk: Walk) -> bool {
-        let revision = host.graph().revision();
+        let revision = self.content_revision(host);
         if self.try_walk_preferences(host, window, walk, revision) {
             return true;
         }
@@ -752,7 +772,8 @@ impl AChart {
             Ok(steps) => steps,
             Err(error) => {
                 report(&format!("couldn't {}: {error}", walk.verb()));
-                self.toasts.failed(window, walk, host.graph().revision());
+                self.toasts
+                    .failed(window, walk, self.content_revision(host));
                 return true;
             }
         };
@@ -768,7 +789,8 @@ impl AChart {
             self.trust_window()
         };
         if let Some(shown_in) = shown_in {
-            self.toasts.walked(shown_in, walk, host.graph().revision());
+            self.toasts
+                .walked(shown_in, walk, self.content_revision(host));
         }
         true
     }
@@ -1016,7 +1038,7 @@ impl AChart {
         let focused = self.focused_chart();
         if focused != self.chart_type_shown || !chart_type_marked(host, focused) {
             self.chart_type_shown = focused;
-            host.show_chart_type(focused);
+            host.set_command_chart(focused);
         }
     }
 
@@ -1126,8 +1148,11 @@ impl AChart {
         // A picker behind the manager may still list entries from the closed catalog.
         self.close_picker(host);
         if let RemovalOutcome::LeftChart(name) = outcome {
-            self.toasts
-                .edited(window, format!("{name} removed"), host.graph().revision());
+            self.toasts.edited(
+                window,
+                format!("{name} removed"),
+                self.content_revision(host),
+            );
             self.notices
                 .show_passing(window, &format!("{name} removed from chart"));
         }
@@ -1190,8 +1215,11 @@ impl AChart {
         let name = host
             .manifest(plugin)
             .map_or(plugin, |manifest| manifest.display_name());
-        self.toasts
-            .edited(window, format!("{name} restarted"), host.graph().revision());
+        self.toasts.edited(
+            window,
+            format!("{name} restarted"),
+            self.content_revision(host),
+        );
         if !regranted.removed.is_empty() {
             self.notices
                 .show_passing(window, &format!("{name} removed from chart"));
@@ -1282,16 +1310,17 @@ impl AChart {
         let linked = charts::linked(host.graph(), &self.windows, picked, matches)?;
         let mut all = vec![picked.chart];
         all.extend(linked.iter().map(|follower| follower.chart));
-        let before = host.graph().revision();
+        let before = self.content_revision(host);
         let opened = self.with_kept(host, &all, |app, host| {
-            let start = host.graph().revision();
+            let start = app.content_revision(host);
             charts::open(host, &mut app.windows, &app.bars, picked, &linked)
-                .map(|()| host.graph().revision() != start)
+                .map(|()| app.content_revision(host) != start)
         });
+        let revision = self.content_revision(host);
         if !matches!(opened, Ok(true))
             && let Some(undo) = &mut self.pref_undo
         {
-            undo.follow(before, host.graph().revision());
+            undo.follow(before, revision);
         }
         opened
     }
@@ -1369,7 +1398,8 @@ impl MultiWindowApp for AChart {
         self.sync_prices(host);
         self.sync_chart_type(host);
         self.notices.step(now, host.graph(), host.series());
-        self.toasts.step(now, host.graph().revision());
+        let revision = self.content_revision(host);
+        self.toasts.step(now, revision);
         // A preview is the palette's until Add, so an autosave waits for it to end, and the
         // clock keeps running: the first step after saves.
         if let Some(saver) = self
@@ -1377,6 +1407,7 @@ impl MultiWindowApp for AChart {
             .as_mut()
             .filter(|_| !self.palette.layer.is_previewing())
         {
+            saver.content_is(revision);
             match saver.autosave(host, &self.windows, now) {
                 // The work is saved, so the next close saves again rather than quit without it.
                 Ok(true) => self.close_save_failed = false,
@@ -1449,7 +1480,7 @@ impl MultiWindowApp for AChart {
             return Ok(redraw);
         }
         // A toast whose step an edit has since followed walks nothing.
-        self.toasts.follow(host.graph().revision());
+        self.toasts.follow(self.content_revision(host));
         if self.handle_toast_pointer(host, window, input, size) {
             return Ok(true);
         }
@@ -1558,6 +1589,7 @@ impl MultiWindowApp for AChart {
 
     fn delivered(&mut self, host: &mut Host) -> Result<bool, DesktopError> {
         self.failures.delivered();
+        self.drop_failed_preview(host);
         let changed = self.receive(host);
         let shell_changed = self.windows.follow_shell(host);
         let picked = self.picker.as_mut().is_some_and(Picker::take_changed);
@@ -1648,6 +1680,7 @@ impl MultiWindowApp for AChart {
             self.close(host, window);
             return Ok(());
         }
+        self.prepare_save(host);
         let Some(saver) = &mut self.saver else {
             self.close(host, window);
             return Ok(());
@@ -1715,6 +1748,7 @@ impl MultiWindowApp for AChart {
         if let Some(message) = self.failures.failed(error.to_string()) {
             report(&message);
         }
+        self.palette.stepped = Err(error);
         Ok(())
     }
 }
@@ -1756,15 +1790,17 @@ pub(crate) struct Saver {
     /// Whether a save just wrote a tentative workspace for the first time, which
     /// [`take_kept`](Self::take_kept) tells once.
     kept: bool,
+    /// The graph's revision less the palette's previews, once the app has said it.
+    content: Option<u64>,
 }
 
-/// What `host` runs now with `windows`, as a save would hold it, once the running shell has
-/// snapshotted its state.
-fn snapshot(host: &mut Host, windows: &Windows) -> Saved {
+/// What `host` runs now with `windows`, as a save would hold it, at the revision `content` if the app
+/// gave one, once the running shell has snapshotted its state.
+fn snapshot(host: &mut Host, windows: &Windows, content: Option<u64>) -> Saved {
     // Asks the running shell to snapshot its state; returns whether its bytes changed.
     let _shell_changed = host.save_shell_state();
     Saved {
-        revision: host.graph().revision(),
+        revision: content.unwrap_or_else(|| host.graph().revision()),
         windows: windows.saved(),
         shells: host.shell_states().clone(),
     }
@@ -1816,6 +1852,7 @@ impl Saver {
             last_due: None,
             untouched: None,
             kept: false,
+            content: None,
         }
     }
 
@@ -1827,6 +1864,7 @@ impl Saver {
             last_due: None,
             untouched: None,
             kept: false,
+            content: None,
         }
     }
 
@@ -1838,7 +1876,7 @@ impl Saver {
     /// [`shell_started`](Self::shell_started) takes its state again.
     pub(crate) fn tentative(folder: PathBuf, host: &mut Host, windows: &Windows) -> Self {
         Self {
-            untouched: Some(snapshot(host, windows)),
+            untouched: Some(snapshot(host, windows, None)),
             ..Self::unsaved(folder)
         }
     }
@@ -1848,7 +1886,7 @@ impl Saver {
     /// first snapshot isn't taken for a change the user made.
     pub(crate) fn shell_started(&mut self, host: &mut Host, windows: &Windows) {
         if self.untouched.is_some() {
-            self.untouched = Some(snapshot(host, windows));
+            self.untouched = Some(snapshot(host, windows, None));
         }
     }
 
@@ -1872,6 +1910,13 @@ impl Saver {
         std::mem::take(&mut self.kept)
     }
 
+    /// Says that the graph is at `revision` once the palette's previews don't count
+    /// ([`AChart::content_revision`]), before each save. A saver that isn't told goes by the
+    /// graph's own.
+    pub(crate) fn content_is(&mut self, revision: u64) {
+        self.content = Some(revision);
+    }
+
     /// Saves the graph, `windows` and any running shell's layout state. A
     /// [tentative](Self::tentative) saver writes nothing while the workspace is as it started.
     ///
@@ -1883,7 +1928,7 @@ impl Saver {
         host: &mut Host,
         windows: &Windows,
     ) -> Result<(), WorkspaceError> {
-        let saved = snapshot(host, windows);
+        let saved = snapshot(host, windows, self.content);
         if self.is_untouched(&saved) {
             return Ok(());
         }
@@ -1915,7 +1960,7 @@ impl Saver {
             return Ok(false);
         }
         self.last_due = Some(now);
-        let current = snapshot(host, windows);
+        let current = snapshot(host, windows, self.content);
         if self.saved.as_ref() == Some(&current) || self.is_untouched(&current) {
             return Ok(false);
         }

@@ -1515,6 +1515,18 @@ fn a_linked_charts_removed_plugins_are_there_for_a_pick() {
     assert_eq!(feeds(&host, average), Some(kraken));
 }
 
+/// Opens the palette's Add in `window` and previews a moving average.
+fn preview_average(app: &mut AChart, host: &mut Host, window: WindowKey) {
+    assert!(app.run_command(host, window, PALETTE_ADD));
+    let preview = PaletteEffect::UpdatePreview {
+        plugin: MOVING_AVERAGE.into(),
+        inputs: Settings::new(),
+        place: PanePlace::Price,
+    };
+    app.apply_palette_effects(host, window, vec![preview]);
+    assert!(app.palette.layer.is_previewing());
+}
+
 #[test]
 fn an_edit_with_kept_nodes_takes_the_palettes_preview_back() {
     let folder = empty_folder("kept-preview");
@@ -1525,19 +1537,27 @@ fn an_edit_with_kept_nodes_takes_the_palettes_preview_back() {
     // In the other window, whose chart has a source to read.
     let sample = workspace::sample_node(&host).unwrap();
     let other = charts::open_window(&mut host, &mut app.windows, &app.bars, sample).unwrap();
-    assert!(app.run_command(&mut host, other, PALETTE_ADD));
-    let preview = PaletteEffect::UpdatePreview {
-        plugin: MOVING_AVERAGE.into(),
-        inputs: Settings::new(),
-        place: PanePlace::Price,
-    };
-    app.apply_palette_effects(&mut host, other, vec![preview]);
-    assert!(app.palette.layer.is_previewing());
+    preview_average(&mut app, &mut host, other);
     app.with_kept(&mut host, &[chart], |app, host| {
         assert!(!app.palette.layer.is_previewing());
         assert!(is_live(host, kraken));
     });
     assert!(is_removed(&host, KRAKEN_SOURCE));
+}
+
+#[test]
+fn a_removal_and_a_restore_take_the_palettes_preview_back() {
+    let folder = empty_folder("remove-preview");
+    let (mut app, mut host, window) = full_app(&folder);
+    let steps = host.graph().undo_label().map(str::to_owned);
+    preview_average(&mut app, &mut host, window);
+    app.remove_bundled(&mut host, window, KRAKEN_SOURCE);
+    assert!(is_removed(&host, KRAKEN_SOURCE));
+    preview_average(&mut app, &mut host, window);
+    app.restore_bundled(&mut host, window, &[KRAKEN_SOURCE.to_owned()]);
+    assert!(!is_removed(&host, KRAKEN_SOURCE));
+    assert!(!app.palette.layer.is_previewing());
+    assert_eq!(host.graph().undo_label().map(str::to_owned), steps);
 }
 
 #[test]

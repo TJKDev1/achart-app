@@ -60,7 +60,7 @@ fn setup_with_volume(name: &str) -> Setup {
 fn setup_on(mut host: Host, folder: &std::path::Path, bars: Bars) -> Setup {
     hand_empty_preferences(&mut host, folder);
     let sample = workspace::add_sample(&mut host).unwrap();
-    let mut windows = Windows::new(host.bus());
+    let mut windows = workspace::new_windows(&host);
     let key = open_window(&mut host, &mut windows, &bars, sample).unwrap();
     let chart = windows.window(key).unwrap().focus().unwrap();
     Setup {

@@ -88,7 +88,7 @@ impl AChart {
         input: &Input,
         size: LogicalSize<u32>,
     ) -> bool {
-        self.toasts.follow(host.graph().revision());
+        self.toasts.follow(self.content_revision(host));
         if self.handle_toast_pointer(host, window, input, size) {
             return true;
         }
@@ -261,7 +261,7 @@ impl AChart {
             return;
         }
         self.refresh_after_app_edit(host, field);
-        let revision = host.graph().revision();
+        let revision = self.content_revision(host);
         self.pref_undo = Some(PrefUndo::new(
             PrefSnapshot {
                 field: field.to_owned(),
@@ -336,7 +336,7 @@ impl AChart {
             Change::Set(value) => Some(value.clone()),
             Change::Reset => None,
         };
-        let before = host.graph().revision();
+        let before = self.content_revision(host);
         let made = edit_and_feed(host, |host| {
             host.set_your_defaults(plugin, &Variant::All, &[(edit.field, value)])
         });
@@ -363,7 +363,7 @@ impl AChart {
             Change::Set(value) => Some(value.clone()),
             Change::Reset => None,
         };
-        let before = host.graph().revision();
+        let before = self.content_revision(host);
         let made = edit_and_feed(host, |host| {
             // Your defaults are in the preferences file as well as the workspace's copy, for
             // every chart or for a symbol or timeframe.
@@ -387,7 +387,7 @@ impl AChart {
     /// which it did only if its revision moved on from `before`. An edit to the value already
     /// set makes no step, so it shows nothing and an app setting edit stays the one to undo.
     fn edited_graph(&mut self, host: &Host, window: WindowKey, before: u64, label: String) {
-        let revision = host.graph().revision();
+        let revision = self.content_revision(host);
         if revision == before {
             return;
         }
@@ -425,7 +425,8 @@ impl AChart {
             } else {
                 format!("Chart reset · also {}", plan.shared_rules.join(", "))
             };
-            self.toasts.edited(window, label, host.graph().revision());
+            let revision = self.content_revision(host);
+            self.toasts.edited(window, label, revision);
         }
     }
 }
