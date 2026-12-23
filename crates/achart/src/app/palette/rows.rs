@@ -122,18 +122,26 @@ pub(super) fn choose_add_columns(
             .iter_mut()
             .flat_map(|group| &mut group.fields);
         for field in fields {
-            offer_columns(field, &columns_for(field, bars));
+            let columns = columns_for(field, bars);
+            // An Add fills in the default of an input it isn't given, so that has to be a choice.
+            if has_default(field, &columns) {
+                offer_columns(field, &columns);
+            }
         }
     }
 }
 
-/// Turns `field`, if it names a column, into a choice of `columns`. It stays text if they lack its
-/// default, as with none known, since a choice's default must be one of its options.
+/// Whether `columns` have the one `field` names by default.
+fn has_default(field: &Field, columns: &[String]) -> bool {
+    matches!(&field.kind, FieldKind::Column { default, .. } if columns.contains(default))
+}
+
+/// Turns `field`, if it names a column, into a choice of `columns`. It stays text with none known.
 fn offer_columns(field: &mut Field, columns: &[impl AsRef<str>]) {
     let FieldKind::Column { default, .. } = &field.kind else {
         return;
     };
-    if !columns.iter().any(|column| column.as_ref() == default) {
+    if columns.is_empty() {
         return;
     }
     let options = columns.iter().map(|column| Choice {

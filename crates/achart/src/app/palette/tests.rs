@@ -23,7 +23,7 @@ use achart_host::topics::{SYMBOL, SymbolChange, TopicMessage as _};
 use achart_palette::{CATALOG_WAIT_TIMEOUT_NANOS, check_plan};
 use achart_view::{Chart, LinkGroup};
 
-use super::{MODULE_FILE, Origins, run_plan_command, take_back_preview};
+use super::{MODULE_FILE, Origins, palette_sources, run_plan_command, take_back_preview};
 use crate::app::tests::{app, press, primary_key};
 use crate::app::{AChart, AUTOSAVE_EVERY, PALETTE, PALETTE_ADD, PLUGINS, installed_commands};
 use crate::bundled::MOVING_AVERAGE;
@@ -1332,6 +1332,58 @@ fn a_column_setting_offers_its_inputs_columns_and_stays_text_with_none() {
         .collect();
     assert_eq!(options[..2], [("open", "Open"), ("high", "High")]);
     assert!(matches!(source_of_defaults(None), FieldKind::Column { .. }));
+}
+
+#[test]
+fn a_lines_column_is_a_choice_though_its_default_isnt_one() {
+    let folder = empty_folder("palette-line-column");
+    let (mut app, mut host, window) = app_with_average(&folder);
+    add(&mut app, &mut host, window, "ema 20");
+    let line = lines(&app, &host, window)[0];
+    let mut sources = achart_desktop::PaletteSources::default();
+    let chart = Some(chart_of(&app, window));
+    super::rows::add_settings(&mut sources, &host, &app.app_choices, chart);
+    let column = sources.settings.iter().find(|setting| {
+        setting.field.name == "column"
+            && matches!(&setting.target, SettingTarget::Series { series, .. } if *series == line)
+    });
+    let FieldKind::Choice { default, options } = &column.unwrap().field.kind else {
+        panic!("expected a choice of columns");
+    };
+    assert_eq!(default, "close");
+    let options: Vec<_> = options.iter().map(|option| &*option.value).collect();
+    assert_eq!(options, ["ma"]);
+}
+
+#[test]
+fn an_adds_column_is_a_choice_only_with_its_default() {
+    let folder = empty_folder("palette-add-column-default");
+    let (app, host, window) = app_with_average(&folder);
+    let chart = Some(chart_of(&app, window));
+    for (name, is_choice) in [("high", true), ("vwap", false)] {
+        let mut sources = palette_sources(&host, &app.keymap, &app.origins());
+        let fields = |sources: &mut achart_desktop::PaletteSources| {
+            let average = sources
+                .add_plugins
+                .iter_mut()
+                .find(|plugin| plugin.plugin_id == MOVING_AVERAGE);
+            let groups = &mut average.unwrap().schema.groups;
+            let mut fields = groups.iter_mut().flat_map(|group| &mut group.fields);
+            let source = fields.find(|field| field.name == "source").unwrap();
+            if let FieldKind::Column { default, .. } = &mut source.kind {
+                *default = name.into();
+            }
+            source.kind.clone()
+        };
+        fields(&mut sources);
+        super::rows::choose_add_columns(&mut sources, &host, chart);
+        let kind = fields(&mut sources);
+        assert_eq!(
+            matches!(kind, FieldKind::Choice { .. }),
+            is_choice,
+            "{name}"
+        );
+    }
 }
 
 #[test]
