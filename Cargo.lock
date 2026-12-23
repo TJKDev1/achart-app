@@ -199,6 +199,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "achart-plugin-chart-oscillator"
+version = "0.0.0"
+dependencies = [
+ "achart-host-wasmtime",
+ "achart-sdk",
+]
+
+[[package]]
 name = "achart-plugin-chart-volume"
 version = "0.0.0"
 dependencies = [
@@ -212,6 +220,15 @@ version = "0.0.0"
 dependencies = [
  "achart-host-wasmtime",
  "achart-indicators",
+ "achart-sdk",
+]
+
+[[package]]
+name = "achart-plugin-ind-rsi"
+version = "0.0.0"
+dependencies = [
+ "achart-host-wasmtime",
+ "achart-indicator-maths",
  "achart-sdk",
 ]
 
