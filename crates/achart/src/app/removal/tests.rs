@@ -3,7 +3,7 @@ use std::fs;
 use achart_chart::ChartView;
 use achart_core::{
     ChartId, Drawing, DrawingPlacement, NodeId, Owner, Placement, Series, Setting, Settings,
-    Timestamp,
+    Timestamp, WindowId,
 };
 use achart_desktop::{
     BundledState, Host, LogicalSize, ManagerRequest, MultiWindowApp, NewChart, PaletteEffect,
@@ -1278,12 +1278,154 @@ fn a_close_among_other_edits_of_the_shell_stays_as_it_is() {
         assert_eq!(host.unbuilt_nodes().len(), 1, "left for the restore");
         restore(&mut app, &mut host, window, KRAKEN_SOURCE);
         assert!(!is_live(&host, kraken));
-        // An undo of that would start its feed again, which no chart would show.
         app.run_command(&mut host, window, UNDO);
+        assert!(host.graph().chart(first).is_some(), "back to its chart");
+        assert_ne!(host.graph().chart(left).unwrap().symbol, "EDITED");
+        assert!(is_live(&host, kraken));
+        app.run_command(&mut host, window, REDO);
         assert!(!is_live(&host, kraken));
         assert_eq!(host.graph().chart(left).unwrap().symbol, "EDITED");
-        assert!(!host.graph().can_redo(), "nothing was walked");
     }
+}
+
+/// The app with a Kraken pane that the shell closed while Kraken was removed and its module
+/// couldn't be read, then a later edit, and Kraken back. Returns the closed chart, the other one
+/// and Kraken.
+fn restored_after_a_lost_close(
+    folder: &std::path::Path,
+) -> (AChart, Host, WindowKey, [ChartId; 2], NodeId) {
+    let (mut app, mut host, window) = full_app(folder);
+    let first = chart_in(&app, window);
+    let left = split(&mut app, &mut host, window, first);
+    let kraken = draw_kraken(&app, &mut host, window, first);
+    host.set_chart_symbol(left, "OLDER".into()).unwrap();
+    remove(&mut app, &mut host, window, KRAKEN_SOURCE);
+    let module = app.trust.modules().join("src.kraken.wasm");
+    let wasm = fs::read(&module).unwrap();
+    fs::remove_file(&module).unwrap();
+    close_panes(&mut app, &mut host, window, &[first]);
+    fs::write(&module, wasm).unwrap();
+    host.set_chart_symbol(left, "LATER".into()).unwrap();
+    (app, host, window, [first, left], kraken)
+}
+
+#[test]
+fn an_undo_past_a_restore_goes_on_to_the_sources_chart() {
+    let folder = empty_folder("undo-lost-close");
+    let (mut app, mut host, window, [first, left], kraken) = restored_after_a_lost_close(&folder);
+    restore(&mut app, &mut host, window, KRAKEN_SOURCE);
+    let symbol = |host: &Host| host.graph().chart(left).unwrap().symbol.clone();
+    for _ in 0..2 {
+        assert!(!is_live(&host, kraken));
+        assert_eq!(symbol(&host), "LATER");
+        app.run_command(&mut host, window, UNDO);
+        assert!(is_live(&host, kraken));
+        assert_eq!(charts::source_of(host.graph(), first), None);
+        let drawn = charts::bars_of(host.graph(), first).unwrap();
+        assert_eq!(drawn.node, kraken, "with the chart that draws it");
+        assert_eq!(symbol(&host), "OLDER");
+        // Giving it its owner is an edit, which would drop the redo.
+        app.before_step(&mut host, Timestamp(0)).unwrap();
+        assert!(draws(&mut app, &mut host, window, "Redo"));
+        app.run_command(&mut host, window, REDO);
+        assert!(host.graph().chart(first).is_none());
+        assert!(!host.graph().can_redo(), "one redo makes it all again");
+    }
+    app.run_command(&mut host, window, UNDO);
+    app.run_command(&mut host, window, UNDO);
+    assert_ne!(symbol(&host), "OLDER", "an older step can be reached");
+    assert!(is_live(&host, kraken));
+
+    host.set_chart_symbol(left, "NEW".into()).unwrap();
+    app.before_step(&mut host, Timestamp(1)).unwrap();
+    let owner = Some(Owner::Chart(first));
+    assert_eq!(host.graph().owner(kraken), owner);
+    app.run_command(&mut host, window, UNDO);
+    assert_ne!(symbol(&host), "NEW", "it goes with the user's step");
+    app.run_command(&mut host, window, REDO);
+    assert_eq!(symbol(&host), "NEW");
+    assert_eq!(host.graph().owner(kraken), owner);
+    close_panes(&mut app, &mut host, window, &[first]);
+    assert!(!is_live(&host, kraken), "so it closes with its chart");
+}
+
+#[test]
+fn a_chart_closed_before_its_source_has_an_owner_takes_it_along() {
+    let folder = empty_folder("undo-then-close");
+    let (mut app, mut host, window, [first, _], kraken) = restored_after_a_lost_close(&folder);
+    restore(&mut app, &mut host, window, KRAKEN_SOURCE);
+    app.run_command(&mut host, window, UNDO);
+    assert_eq!(host.graph().owner(kraken), None);
+    close_panes(&mut app, &mut host, window, &[first]);
+    app.before_step(&mut host, Timestamp(0)).unwrap();
+    assert!(!is_live(&host, kraken));
+    app.run_command(&mut host, window, UNDO);
+    assert!(host.graph().chart(first).is_some());
+    assert!(is_live(&host, kraken));
+}
+
+#[test]
+fn an_undo_that_finds_no_chart_for_a_source_says_it_couldnt() {
+    let folder = empty_folder("undo-trimmed");
+    let (mut app, mut host, window, [_, left], kraken) = restored_after_a_lost_close(&folder);
+    // The history holds only so many steps, and the close is too old.
+    host.graph_mut().set_undo_limit(2);
+    restore(&mut app, &mut host, window, KRAKEN_SOURCE);
+    assert!(app.run_command(&mut host, window, UNDO));
+    assert!(draws(&mut app, &mut host, window, "Couldn't undo"));
+    assert!(!is_live(&host, kraken));
+    assert_eq!(host.graph().chart(left).unwrap().symbol, "LATER");
+    assert!(!host.graph().can_redo(), "everything is as it was");
+}
+
+#[test]
+fn a_plain_step_walks_alone_whatever_source_it_leaves() {
+    let folder = empty_folder("undo-plain");
+    let (mut app, mut host, window) = full_app(&folder);
+    let chart = chart_in(&app, window);
+    let owners = [Owner::Chart(chart), Owner::Window(WindowId(window.0))];
+    for owner in owners {
+        host.set_chart_symbol(chart, "BEFORE".into()).unwrap();
+        host.graph_mut().begin_group();
+        let kraken = add_kraken(&mut host);
+        host.graph_mut().set_owner(kraken, Some(owner)).unwrap();
+        host.graph_mut().end_group();
+        host.set_chart_symbol(chart, "BETWEEN".into()).unwrap();
+        host.graph_mut().remove(kraken);
+        host.set_chart_symbol(chart, "AFTER".into()).unwrap();
+        let symbol = |host: &Host| host.graph().chart(chart).unwrap().symbol.clone();
+        app.run_command(&mut host, window, UNDO);
+        assert_eq!(
+            (symbol(&host), is_live(&host, kraken)),
+            ("BETWEEN".into(), false)
+        );
+        app.run_command(&mut host, window, UNDO);
+        assert_eq!(
+            (symbol(&host), is_live(&host, kraken)),
+            ("BETWEEN".into(), true)
+        );
+        assert_eq!(host.graph().owner(kraken), Some(owner));
+        app.run_command(&mut host, window, UNDO);
+        app.run_command(&mut host, window, UNDO);
+        assert_eq!(
+            (symbol(&host), is_live(&host, kraken)),
+            ("BEFORE".into(), false)
+        );
+    }
+    // Nothing later settles it, so the redo is that step alone.
+    host.graph_mut().begin_group();
+    let kraken = add_kraken(&mut host);
+    let owner = Some(owners[0]);
+    host.graph_mut().set_owner(kraken, owner).unwrap();
+    host.graph_mut().end_group();
+    host.set_chart_symbol(chart, "LAST".into()).unwrap();
+    app.run_command(&mut host, window, UNDO);
+    app.run_command(&mut host, window, UNDO);
+    app.run_command(&mut host, window, REDO);
+    assert!(is_live(&host, kraken));
+    assert_eq!(host.graph().chart(chart).unwrap().symbol, "BEFORE");
+    app.run_command(&mut host, window, REDO);
+    assert_eq!(host.graph().chart(chart).unwrap().symbol, "LAST");
 }
 
 #[test]

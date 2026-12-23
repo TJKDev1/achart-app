@@ -740,30 +740,24 @@ impl AChart {
     ///
     /// A step that would leave no window, such as the open of the only one in a workspace saved
     /// before its first window opened outside the history, is walked back at once, so the app
-    /// never loses its last window to an undo. So is one that would start a source again that
-    /// nothing draws, which a restore had to remove in a step of its own ([`sources::tidy`]).
-    /// Either counts as nothing to walk.
+    /// never loses its last window to an undo. It counts as nothing to walk.
     fn walk(&mut self, host: &mut Host, window: WindowKey, walk: Walk) -> bool {
         let revision = host.graph().revision();
         if self.try_walk_preferences(host, window, walk, revision) {
             return true;
         }
         let before = self.windows.keys();
-        let unread = sources::unread(host);
-        let walked = match walk_once(host, walk) {
-            Ok(walked) => walked,
+        let steps = match self.walk_with_tidying(host, walk) {
+            Ok(0) => return false,
+            Ok(steps) => steps,
             Err(error) => {
                 report(&format!("couldn't {}: {error}", walk.verb()));
-                self.toasts.failed(window, walk, revision);
+                self.toasts.failed(window, walk, host.graph().revision());
                 return true;
             }
         };
-        let Walked::Step { app_edits, .. } = walked else {
-            return false;
-        };
-        self.lay_out(host, &app_edits);
-        if self.windows.keys().is_empty() || !sources::unread(host).is_subset(&unread) {
-            self.walk_step(host, walk.back());
+        if self.windows.keys().is_empty() {
+            self.walk_back(host, walk, steps);
             self.forget_gone(host, &before);
             return true;
         }
@@ -777,6 +771,67 @@ impl AChart {
             self.toasts.walked(shown_in, walk, host.graph().revision());
         }
         true
+    }
+
+    /// Walks a step of the user's, and with it each step in which the app tidied up after a restore
+    /// ([`sources::TIDY`]), which goes with the step before it. Returns how many it walked, or 0
+    /// with none to walk.
+    ///
+    /// A tidying may have removed a source whose chart closed steps earlier, so an undo of one
+    /// goes on while it leaves a source running that nothing reads, until that chart is back. A
+    /// redo goes on to the tidying in the same way.
+    ///
+    /// # Errors
+    ///
+    /// If a step can't be walked, or an undo finds no step that settles such a source. The graph is
+    /// then as it was.
+    fn walk_with_tidying(&mut self, host: &mut Host, walk: Walk) -> Result<usize, String> {
+        let unread = sources::unread(host);
+        let is_tidying = |host: &Host| {
+            let graph = host.graph();
+            let label = match walk {
+                Walk::Undo => graph.undo_label(),
+                Walk::Redo => graph.redo_label(),
+            };
+            label == Some(sources::TIDY)
+        };
+        let mut steps = 0;
+        let mut tidied = false;
+        loop {
+            let tidying = is_tidying(host);
+            match walk_once(host, walk) {
+                Ok(Walked::Step { app_edits, .. }) => self.lay_out(host, &app_edits),
+                Ok(_) => break,
+                Err(error) => {
+                    self.walk_back(host, walk, steps);
+                    return Err(error.to_string());
+                }
+            }
+            steps += 1;
+            tidied |= tidying;
+            let is_settled = sources::unread(host).is_subset(&unread);
+            let is_done = match walk {
+                Walk::Undo => !tidying && (is_settled || !tidied),
+                Walk::Redo => is_settled && !is_tidying(host),
+            };
+            if is_done {
+                return Ok(steps);
+            }
+        }
+        if walk == Walk::Undo && steps > 0 {
+            self.walk_back(host, walk, steps);
+            return Err("no earlier step closed the chart of a restored source".to_owned());
+        }
+        // No tidying follows, so the redo is the user's one step.
+        self.walk_back(host, walk, steps.saturating_sub(1));
+        Ok(steps.min(1))
+    }
+
+    /// Takes back the last `steps` steps of `walk`.
+    fn walk_back(&mut self, host: &mut Host, walk: Walk, steps: usize) {
+        for _ in 0..steps {
+            self.walk_step(host, walk.back());
+        }
     }
 
     /// Walks one step of the graph's history and lays the windows out again, and says whether there
@@ -1305,6 +1360,11 @@ impl MultiWindowApp for AChart {
             picker.step(host, now);
         }
         self.step_palette(host, now);
+        // An undo past a restore can leave a source without its owner. Giving it one is an edit, so
+        // it waits until there's nothing to redo, which an edit would drop.
+        if !host.graph().can_redo() && !self.palette.layer.is_previewing() {
+            sources::settle(host, &[]);
+        }
         self.sync_toggles(host);
         self.sync_prices(host);
         self.sync_chart_type(host);

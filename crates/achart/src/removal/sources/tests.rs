@@ -8,7 +8,7 @@ use achart_desktop::Host;
 
 use super::{
     drop_all_replaced, drop_replaced, feed_all_moved, hand_over, kept_for, orphans, owns_kept,
-    settle,
+    settle, unread,
 };
 use crate::app::tests::app;
 use crate::bundled::{KRAKEN_SOURCE, MOVING_AVERAGE, SAMPLE_SOURCE};
@@ -311,6 +311,22 @@ fn an_unowned_source_goes_to_the_chart_that_reads_it_or_goes() {
     let sample = sample_node(&host).unwrap();
     assert_eq!(host.graph().owner(sample), None);
     assert_eq!(settle(&mut host, &[sample]), 1, "one asked for goes too");
+}
+
+#[test]
+fn a_source_is_unread_only_if_no_screen_shows_it() {
+    let folder = empty_folder("sources-unread");
+    let (app, mut host, window) = full_app(&folder);
+    let layout = app.windows.window(window).unwrap().layout().unwrap();
+    let (chart, layout) = layout.charts()[0];
+    let [drawn, charts, windows, unowned] = [(); 4].map(|()| add_kraken(&mut host));
+    add_reader(&mut host, chart, &[closes().columns]);
+    let graph = host.graph_mut();
+    let window = Owner::Window(WindowId(window.0));
+    graph.set_owner(charts, Some(Owner::Chart(chart))).unwrap();
+    graph.set_owner(windows, Some(window)).unwrap();
+    show_bars(graph, &app.bars, chart, layout, drawn).unwrap();
+    assert_eq!(unread(&host), [charts, unowned].into());
 }
 
 #[test]

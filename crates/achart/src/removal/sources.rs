@@ -18,8 +18,9 @@ fn exists(graph: &Graph, owner: Owner) -> bool {
     }
 }
 
-/// The label of the undo step a restore tidies up in ([`tidy`]).
-const TIDY: &str = "Restore tidied up";
+/// The label of the undo step the app tidies up in ([`tidy`], [`settle`]). The user made no such
+/// step, so undo and redo walk it with the one before it.
+pub(crate) const TIDY: &str = "Restore tidied up";
 
 /// The nodes `host` keeps of the plugin `id` whose chart or window closed while the plugin was
 /// removed. Building them again leaves them with no owner, so this has to be asked before the
@@ -70,14 +71,17 @@ pub(crate) fn owns_kept(host: &Host, charts: &[ChartId]) -> bool {
     owners.any(|owner| matches!(owner, Some(Owner::Chart(chart)) if charts.contains(&chart)))
 }
 
-/// The sources from a catalog that `host` runs although nothing reads them, so no screen shows
-/// that their feed is open.
+/// The sources from a catalog that `host` runs for a chart, or for no owner, although nothing
+/// reads them, so no screen shows that their feed is open. A window shows the nodes it owns.
 pub(crate) fn unread(host: &Host) -> BTreeSet<NodeId> {
     let catalogs = picker::sources(host);
-    let nodes = host.graph().descriptions();
-    nodes
+    let graph = host.graph();
+    let is_source = |node: NodeId| graph.inputs(node).is_some_and(<[_]>::is_empty);
+    graph
+        .descriptions()
         .filter(|(_, description)| catalogs.contains(&description.kind))
         .map(|(node, _)| node)
+        .filter(|&node| is_source(node) && !matches!(graph.owner(node), Some(Owner::Window(_))))
         .filter(|&node| !is_read(host, node))
         .collect()
 }
@@ -90,8 +94,8 @@ pub(crate) fn unread(host: &Host) -> BTreeSet<NodeId> {
 /// - the nodes of a chart read what it draws now ([`feed_all_moved`]);
 /// - a source its chart replaced goes ([`drop_replaced`]).
 ///
-/// The app's own edits leave nothing of this ([`crate::app::AChart::with_kept`]). It's for a plugin that
-/// couldn't load for the edit, and a workspace saved by another version.
+/// The app's own edits leave nothing of this ([`crate::app::AChart::with_kept`]). It's for a plugin
+/// that couldn't load for the edit, and a workspace saved by another version.
 pub(crate) fn tidy(host: &mut Host, orphans: &[NodeId]) -> bool {
     host.graph_mut().begin_group_with_label(TIDY);
     let settled = settle(host, orphans);
@@ -103,8 +107,8 @@ pub(crate) fn tidy(host: &mut Host, orphans: &[NodeId]) -> bool {
 }
 
 /// Gives each of `orphans`, and each unowned source from a catalog, to the chart that reads it, or
-/// removes it if nothing does. Returns how many it did. The shared sample has no catalog, so it
-/// stays.
+/// removes it if nothing does, in one undo step. Returns how many it did. The shared sample has no
+/// catalog, so it stays.
 pub(crate) fn settle(host: &mut Host, orphans: &[NodeId]) -> usize {
     let catalogs = picker::sources(host);
     let graph = host.graph();
@@ -118,8 +122,12 @@ pub(crate) fn settle(host: &mut Host, orphans: &[NodeId]) -> usize {
         // One that only a node without a chart reads has no chart to go to.
         .filter(|&(node, reader)| reader.is_some() || !is_read(host, node))
         .collect();
+    // The app asks at each of its steps, and there's nearly always nothing.
+    if lost.is_empty() {
+        return 0;
+    }
     let graph = host.graph_mut();
-    graph.begin_group();
+    graph.begin_group_with_label(TIDY);
     for &(node, reader) in &lost {
         if let Some(chart) = reader {
             let _owned = graph.set_owner(node, Some(Owner::Chart(chart)));

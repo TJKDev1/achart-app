@@ -231,11 +231,14 @@ restore still tidies up what such an edit couldn't, because the plugin didn't lo
 (`sources::tidy`), since a source keeps its feed even where no chart shows it. In one undo step it
 gives each source without an owner to the chart that draws it, or removes it if nothing reads it,
 points each chart's indicators at what the chart draws, whichever chart owned the source they read,
-and removes a source its chart replaced. An undo that would start a source again that nothing reads
-is walked back at once, as one that would close the last window is, so there undo stops at the
-restore. Opening a workspace tidies up in its repair (§7). Restoring Sample also gives candles to
-each chart that opened without a source, as the step "Sample restored". A removed tool's drawings
-stay in the workspace, hidden.
+and removes a source its chart replaced. The user didn't make that step, so undo and redo walk it
+with the one before it, and none of them makes an edit. If the tidying removed a source whose chart
+closed steps earlier, one undo goes on until that chart is back, and one redo makes it all again.
+If the history no longer holds that close, everything is walked back and a toast says "Couldn't
+undo". The source comes back without its owner. Giving it one is an edit, which would drop what can
+be redone, so the app does it at the first step with nothing to redo. Opening a workspace tidies up
+in its repair (§7). Restoring Sample also gives candles to each chart that opened without a source,
+as the step "Sample restored". A removed tool's drawings stay in the workspace, hidden.
 
 At the start `removal::load` loads each removed plugin and unloads it before the workspace opens,
 so the host knows its name and the app the settings schemas of its series. A removed plugin gets no
