@@ -1,7 +1,7 @@
 //! Live settings search across App, the active chart and loaded plugins, with nearest-term
 //! suggestions when nothing matches (`docs/SETTINGS.md` §7; #16).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use achart_core::{ChartId, Schema, Setting, Settings};
 use achart_desktop::{Host, Subject};
@@ -10,13 +10,13 @@ use achart_palette::{AliasContext, MatchCandidate, MatchScore, match_candidate};
 
 use super::appearance::{app_fields, shown_fields};
 use super::catalog::{
-    bars_schema, chart_subjects, default_target, display_name, format_setting, input_schema,
-    own_place, plugin_schema, value_or_default,
+    ALL_CHARTS, bars_schema, chart_subjects, default_target, display_name, format_setting,
+    input_schema, own_place, plugin_schema, value_or_default,
 };
 use super::{EditTarget, SettingsEnv};
 
 /// Where opening a page or search result navigates.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Destination {
     App,
     Plugin(String),
@@ -27,7 +27,10 @@ pub(crate) enum Destination {
 /// renders live in-place controls (`docs/SETTINGS.md` §7).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SearchHit {
+    /// The name of the page it is on, such as `EMA 20`.
     pub(crate) page_name: String,
+    /// Where a change to it applies, such as This chart, or empty for the app's own settings.
+    pub(crate) place: &'static str,
     pub(crate) group_label: String,
     pub(crate) field: Field,
     pub(crate) value: Setting,
@@ -38,17 +41,26 @@ pub(crate) struct SearchHit {
     pub(crate) destination: Destination,
 }
 
+/// What Search suggests when no term is close to what was typed: a setting that is always there.
+const COMMON_TERM: &str = "Theme";
+
+/// What finds every colour setting, such as Up on Candles, whose label doesn't say it is one.
+const COLOUR_KEYWORDS: [&str; 2] = ["colour", "color"];
+
 /// Results of searching settings across App, the active chart and loaded plugins.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct SearchResults {
+    /// The fields found, those of a page together. The page with the best match is first.
     pub(crate) hits: Vec<SearchHit>,
-    /// Closest known label or group when `hits` is empty.
+    /// A term to search for instead when `hits` is empty: the closest known one, or a common one
+    /// if none is close.
     pub(crate) nearest: Option<String>,
 }
 
 /// Searches fields across App, `chart`'s subjects and loaded plugins by their public terms.
 ///
-/// When no field matches, suggests the closest known term within `max(3, len / 2)` edits.
+/// When no field matches, suggests the closest known term within `max(3, len / 2)` edits, or else
+/// [`COMMON_TERM`].
 #[must_use]
 pub(crate) fn search_fields(
     env: SettingsEnv<'_>,
@@ -70,6 +82,7 @@ pub(crate) fn search_fields(
             schema: &app_schema,
             values: &app_values,
             page_name: super::APP_PAGE,
+            place: "",
             input: None,
             destination: &Destination::App,
         },
@@ -91,6 +104,7 @@ pub(crate) fn search_fields(
                 schema,
                 values: &values,
                 page_name: &page_name,
+                place: ALL_CHARTS,
                 input: bars_schema(host, chart),
                 destination: &destination,
             },
@@ -118,13 +132,13 @@ fn scan_chart_subjects(host: &Host, chart: ChartId, collector: &mut SearchCollec
         let Some(target) = default_target(&stack, subject.subject) else {
             continue;
         };
-        let page_name = format!("{} ({})", subject.name, own_place(host, subject.subject));
         let destination = Destination::Subject(subject.subject);
         collector.scan(
             &ScanPage {
                 schema,
                 values: &resolved.settings,
-                page_name: &page_name,
+                page_name: &subject.name,
+                place: own_place(host, subject.subject),
                 input: input_schema(host, subject.subject),
                 destination: &destination,
             },
@@ -140,6 +154,7 @@ struct ScanPage<'a> {
     schema: &'a SettingsSchema,
     values: &'a Settings,
     page_name: &'a str,
+    place: &'static str,
     /// What the page's subject reads, if known.
     input: Option<&'a Schema>,
     destination: &'a Destination,
@@ -190,18 +205,23 @@ impl<'a> SearchCollector<'a> {
     }
 
     fn scan(&mut self, page: &ScanPage<'_>, make_target: impl Fn(&Field) -> EditTarget) {
+        self.terms.insert(page.page_name.to_owned());
         let page_matches = page.page_name.to_ascii_lowercase().contains(self.needle);
         for group in &page.schema.groups {
             self.terms.insert(group.label.clone());
             let group_matches = group.label.to_ascii_lowercase().contains(self.needle);
             for field in &group.fields {
                 self.terms.insert(field.label.clone());
+                let mut keywords = field.keywords.clone();
+                if matches!(field.kind, FieldKind::Colour { .. }) {
+                    keywords.extend(COLOUR_KEYWORDS.map(str::to_owned));
+                }
                 let candidate = MatchCandidate {
                     title: &field.label,
                     // Field names are storage keys, not search terms.
                     id: "",
                     aliases: &field.aliases,
-                    keywords: &field.keywords,
+                    keywords: &keywords,
                     is_app: matches!(page.destination, Destination::App),
                     sensitive: false,
                 };
@@ -216,6 +236,7 @@ impl<'a> SearchCollector<'a> {
                 let value = value_or_default(field, page.values);
                 let hit = SearchHit {
                     page_name: page.page_name.to_owned(),
+                    place: page.place,
                     group_label: group.label.clone(),
                     field: field.clone(),
                     value_text: format_setting(field, &value),
@@ -236,16 +257,21 @@ impl<'a> SearchCollector<'a> {
     fn finish(mut self) -> SearchResults {
         // Keep page and schema order on ties and for page, group and help matches.
         self.ranked.sort_by_key(|(score, _)| *score);
-        let hits: Vec<_> = self
+        let mut hits: Vec<_> = self
             .ranked
             .into_iter()
             .map(|(_, hit)| hit)
             .chain(self.context)
             .collect();
-        let nearest = hits
-            .is_empty()
-            .then(|| nearest_term(self.needle, &self.terms))
-            .flatten();
+        let mut pages = BTreeMap::new();
+        for hit in &hits {
+            let next = pages.len();
+            pages.entry(hit.destination.clone()).or_insert(next);
+        }
+        hits.sort_by_key(|hit| pages.get(&hit.destination).copied());
+        let nearest = hits.is_empty().then(|| {
+            nearest_term(self.needle, &self.terms).unwrap_or_else(|| COMMON_TERM.to_owned())
+        });
         SearchResults { hits, nearest }
     }
 }

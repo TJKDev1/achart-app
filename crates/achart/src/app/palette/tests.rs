@@ -1686,13 +1686,15 @@ fn source_offers_the_bars_columns_in_search_and_on_both_pages() {
         choices: &app.app_choices,
     };
     let results = search_fields(env, Some(chart), "source");
-    let columns_of = |page: &str| {
-        let hit = results.hits.iter().find(|hit| hit.page_name == page);
+    let columns_of = |page: &str, place: &str| {
+        let mut hits = results.hits.iter();
+        let hit = hits.find(|hit| (hit.page_name.as_str(), hit.place) == (page, place));
         hit.unwrap().columns.clone()
     };
-    assert_eq!(columns_of("EMA 20 (This chart)"), bars);
-    assert_eq!(columns_of("Moving average"), bars, "your defaults");
-    assert_eq!(columns_of("EMA 20 line (This chart)"), ["ma"]);
+    assert_eq!(columns_of("EMA 20", "This chart"), bars);
+    let defaults = columns_of("Moving average", "All charts");
+    assert_eq!(defaults, bars, "your defaults");
+    assert_eq!(columns_of("EMA 20 line", "This chart"), ["ma"]);
 
     let line = lines(&app, &host, window)[0];
     let node = host.graph().series(line).unwrap().inputs[0].node;

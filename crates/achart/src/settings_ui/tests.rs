@@ -375,7 +375,22 @@ fn search_finds_app_chart_and_plugin_fields_and_suggests_nearest_term() {
 
     let nonsense = search_fields(fx.env(&theme), Some(fx.chart), "zzzzzzzzzzzz");
     assert!(nonsense.hits.is_empty());
-    assert_eq!(nonsense.nearest, None);
+    let common = nonsense.nearest.expect("always one");
+    assert_eq!(common, "Theme");
+    let found = search_fields(fx.env(&theme), None, &common);
+    assert!(!found.hits.is_empty(), "it finds something");
+
+    for word in ["colour", "color"] {
+        let colours = search_fields(fx.env(&theme), None, word).hits;
+        let is_up = |hit: &super::search::SearchHit| hit.field.label.starts_with("Up");
+        let up = colours
+            .iter()
+            .find(|hit| hit.page_name == "Candles" && is_up(hit));
+        assert!(up.is_some(), "{word} finds colours by what they are");
+    }
+
+    let page = search_fields(fx.env(&theme), Some(fx.chart), "candels");
+    assert_eq!(page.nearest.as_deref(), Some("Candles"), "a page's name");
 
     assert_eq!(levenshtein("abcd", "wxyz"), 4);
     assert_eq!(levenshtein("a", "abcd"), 3);

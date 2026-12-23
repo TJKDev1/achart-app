@@ -8,11 +8,11 @@ use achart_host::settings_schema::{Importance, SettingsSchema};
 use achart_host::{LayerValues, View};
 
 use super::catalog::{
-    ChartSubject, SHARED_PLACE, chart_subjects, default_target, display_name, format_setting,
-    given_again, non_default_settings, own_place, plugin_schema, scope_label, subject_plugin,
-    subject_title,
+    ALL_CHARTS, ChartSubject, SHARED_PLACE, chart_subjects, default_target, display_name,
+    format_setting, given_again, non_default_settings, own_place, plugin_schema, scope_label,
+    subject_plugin, subject_title,
 };
-use super::search::Destination;
+use super::search::{Destination, SearchHit, SearchResults};
 use super::views::{ChromeMessage, NavItem, NavSection};
 use super::{APP_PAGE, Page};
 use crate::bundled::SOURCES;
@@ -129,6 +129,38 @@ pub(super) fn nav_sections(
     ];
     sections.extend(plugin_sections(host, chart, page));
     sections
+}
+
+/// Shows on each of `sections`' pages how many of `results` are on it, in place of any other
+/// number. A line's are on the page of what it draws.
+pub(super) fn count_results(
+    host: &Host,
+    chart: Option<ChartId>,
+    sections: &mut [NavSection],
+    results: &SearchResults,
+) {
+    let objects = objects(host, chart);
+    let page_of = |hit: &SearchHit| {
+        let Destination::Subject(subject) = hit.destination else {
+            return hit.destination.clone();
+        };
+        let subject = object_of(host, subject);
+        // An object without a page of its own is on its plugin's.
+        let plugin = objects
+            .iter()
+            .find(|object| object.subject == subject)
+            .map(|object| &object.plugin)
+            .filter(|plugin| object_on(host, chart, plugin) == Some(subject));
+        plugin.map_or(Destination::Subject(subject), |plugin| {
+            Destination::Plugin(plugin.clone())
+        })
+    };
+    let pages: Vec<_> = results.hits.iter().map(page_of).collect();
+    for item in sections.iter_mut().flat_map(|section| &mut section.items) {
+        let is_on_it = |page: &&Destination| item.message == ChromeMessage::Open((*page).clone());
+        let count = pages.iter().filter(is_on_it).count();
+        item.count = Some(count).filter(|&count| count > 0);
+    }
 }
 
 /// The plugins' part of the navigation.
@@ -280,7 +312,7 @@ fn places_of(
             ChromeMessage::Open(everywhere),
         )
     };
-    vec![(own_name, here), ("All charts", everywhere)]
+    vec![(own_name, here), (ALL_CHARTS, everywhere)]
 }
 
 /// The layer of your defaults for `plugin`, on every chart.

@@ -153,8 +153,10 @@ an undo the toast offers Redo ("Undone: hollow up candles").
 
 **Search** finds fields across every plugin and App. Labels and aliases match even when the
 letters appear in order with gaps. These matches rank above keywords, followed by matches in
-the page name, group or help. Each result shows its scope and can be edited in place. With
-no results, search suggests the nearest term.
+the page name, group or help. Results are grouped by page, the page of the best match first, each
+with where its changes apply and a way to the whole page. They can be edited in place. While a
+search shows, the navigation counts the results on each page. With no results, search suggests the
+nearest term, or a common one if none is near.
 
 **Changed** lists every value that isn't a default, grouped by page (Appearance, Candles, EMA 50),
 each with the default, where it is set and Reset. A filter shows all of them, This chart or All

@@ -398,7 +398,7 @@ impl SettingsUi {
         commands: &mut Vec<Command>,
     ) -> Option<TextArea> {
         let side = self.layout.sidebar?;
-        let nav = self.nav_sections(env.host, env.preferences);
+        let nav = self.nav_sections(env);
         let tree = sidebar_tree(&self.query, &nav, nav_height(side, lengths));
         let rings = self.by_key || self.sidebar_ui.focus() == Some(SEARCH_FIELD);
         let frame = self.sidebar_ui.view(
@@ -442,7 +442,7 @@ impl SettingsUi {
         commands: &mut Vec<Command>,
     ) {
         let header = self.layout.header;
-        let tree = self.build_header(env.host);
+        let tree = self.build_header(env);
         let frame =
             self.header_ui
                 .view(&tree, area_of(header, false), lengths, env.host.measurer());
@@ -670,7 +670,7 @@ impl SettingsUi {
         let Some(side) = self.layout.sidebar else {
             return Outcome::default();
         };
-        let nav = self.nav_sections(env.host, env.preferences);
+        let nav = self.nav_sections(env);
         let tree = sidebar_tree(&self.query, &nav, nav_height(side, &lengths));
         let response = self
             .sidebar_ui
@@ -794,7 +794,7 @@ impl SettingsUi {
 
     fn drive_sidebar(&mut self, env: SettingsEnv<'_>, input: &Input, rect: Rect) -> Outcome {
         let lengths = Lengths::from_theme(env.theme);
-        let nav = self.nav_sections(env.host, env.preferences);
+        let nav = self.nav_sections(env);
         let tree = sidebar_tree(&self.query, &nav, nav_height(rect, &lengths));
         let local = local_input(input, rect.x, rect.y);
         let response = self
@@ -814,7 +814,7 @@ impl SettingsUi {
     }
 
     fn drive_header(&mut self, env: SettingsEnv<'_>, input: &Input, rect: Rect) -> Outcome {
-        let tree = self.build_header(env.host);
+        let tree = self.build_header(env);
         let lengths = Lengths::from_theme(env.theme);
         let local = local_input(input, rect.x, rect.y);
         let response = self
@@ -1076,28 +1076,37 @@ impl SettingsUi {
         }
     }
 
-    /// The navigation's pages. None is active while a search shows.
-    fn nav_sections(&self, host: &Host, preferences: &Preferences) -> Vec<NavSection> {
+    /// The navigation's pages. While a search shows, none is active and each shows how many of the
+    /// results it has.
+    fn nav_sections(&self, env: SettingsEnv<'_>) -> Vec<NavSection> {
+        let SettingsEnv {
+            host, preferences, ..
+        } = env;
         let changed = changed_entries(host, preferences, self.chart).total();
         let mut sections = pages::nav_sections(host, self.chart, &self.page, changed);
         if !self.query.is_empty() {
             for item in sections.iter_mut().flat_map(|section| &mut section.items) {
                 item.active = false;
             }
+            let results = search_fields(env, self.chart, &self.query);
+            pages::count_results(host, self.chart, &mut sections, &results);
         }
         sections
     }
 
-    fn build_header(&self, host: &Host) -> Widget<'static, ChromeMessage> {
+    fn build_header(&self, env: SettingsEnv<'_>) -> Widget<'static, ChromeMessage> {
+        let host = env.host;
         let pane = self.pane();
         let title = match &pane {
-            Pane::Search => "Search".to_owned(),
+            Pane::Search => search_title(&self.query),
             Pane::Changed => "Changed".to_owned(),
             Pane::Colour(target) => colour_field_info(host, target).0,
             Pane::App | Pane::Form | Pane::Why(_) => self.page_title(host),
         };
         let mode = match pane {
-            Pane::Search => HeaderMode::Search,
+            Pane::Search => {
+                HeaderMode::Search(search_fields(env, self.chart, &self.query).hits.len())
+            }
             Pane::Changed => HeaderMode::Changed {
                 only: self.changed_only,
                 resettable_chart: self.chart.filter(|&chart| {
@@ -1161,6 +1170,18 @@ impl SettingsUi {
             }
         }
     }
+}
+
+/// The title of a search for `query`: what was typed, in quotes. A long one is cut, so it stays on
+/// one line beside the number of results.
+fn search_title(query: &str) -> String {
+    const LONGEST: usize = 32;
+    let query = query.trim();
+    let mut shown: String = query.chars().take(LONGEST).collect();
+    if shown.len() < query.len() {
+        shown.push('\u{2026}');
+    }
+    format!("\u{201c}{shown}\u{201d}")
 }
 
 /// The navigation's widgets, whose rows are as tall as a control.

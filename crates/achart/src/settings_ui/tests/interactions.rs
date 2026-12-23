@@ -12,11 +12,11 @@ use achart_host::settings_schema::FieldKind;
 use super::super::appearance::{app_fields, shown_fields};
 use super::super::catalog::{ChangedIn, default_target, plugin_schema, stack_labels};
 use super::super::layout::{Layout, Shape, contains};
-use super::super::search::Destination;
+use super::super::search::{Destination, search_fields};
 use super::super::views::ChromeMessage;
 use super::super::{
     Action, Change, EditTarget, Page, Region, SettingsEnv, SettingsUi, SubjectOpen,
-    colour_field_info, nav_height, nav_ui,
+    colour_field_info, nav_height, nav_ui, search_title,
 };
 use super::{
     Fixture, SIZE, click, drawn_text, escape, key_press, near, primary, redo_key, release, send,
@@ -133,8 +133,8 @@ fn changed_and_search_views_render_empty_hits_and_nearest_suggestion() {
         vec![ChromeMessage::Search("theem".into())],
     );
     let nearest_text = drawn_text(&ui.draw(env, SIZE));
-    assert!(nearest_text.iter().any(|t| t == "No matches"));
-    assert!(nearest_text.iter().any(|t| t == "Theme"));
+    assert!(nearest_text.iter().any(|t| t == "No settings match"));
+    assert!(nearest_text.iter().any(|t| t == "Search “Theme”"));
 
     send(
         &mut ui,
@@ -514,8 +514,9 @@ fn the_ring_stays_while_the_pointer_moves_and_goes_on_a_press() {
 fn the_navigation_marks_only_the_page_on_show_and_counts_changes() {
     let mut fx = Fixture::new("settings-nav-active");
     let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
+    let theme = Theme::new(Mode::Dark);
     let active = |ui: &SettingsUi, fx: &Fixture| {
-        let sections = ui.nav_sections(&fx.host, fx.preferences());
+        let sections = ui.nav_sections(fx.env(&theme));
         let items = sections.into_iter().flat_map(|section| section.items);
         items
             .filter(|item| item.active)
@@ -539,7 +540,7 @@ fn the_navigation_marks_only_the_page_on_show_and_counts_changes() {
     send(&mut ui, &fx.host, vec![ChromeMessage::SelectChanged]);
     assert_eq!(active(&ui, &fx), [ChromeMessage::SelectChanged]);
 
-    let count = |fx: &Fixture| ui.nav_sections(&fx.host, fx.preferences())[0].items[0].count;
+    let count = |fx: &Fixture| ui.nav_sections(fx.env(&theme))[0].items[0].count;
     assert_eq!(count(&fx), None);
     edit_app(
         &mut fx,
@@ -547,6 +548,73 @@ fn the_navigation_marks_only_the_page_on_show_and_counts_changes() {
         Change::Set(Setting::Str("dark".into())),
     );
     assert_eq!(count(&fx), Some(1));
+}
+
+#[test]
+fn a_search_counts_its_results_on_each_page() {
+    let mut fx = Fixture::new("settings-nav-results");
+    let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
+    let theme = Theme::new(Mode::Dark);
+    edit_app(
+        &mut fx,
+        MODE_SETTING,
+        Change::Set(Setting::Str("dark".into())),
+    );
+    let counts = |ui: &SettingsUi| {
+        let sections = ui.nav_sections(fx.env(&theme));
+        let items = sections.into_iter().flat_map(|section| section.items);
+        items
+            .filter_map(|item| Some((item.label, item.count?)))
+            .collect::<Vec<_>>()
+    };
+    send(
+        &mut ui,
+        &fx.host,
+        vec![ChromeMessage::Search("candles".into())],
+    );
+    let found = search_fields(fx.env(&theme), Some(fx.chart), "candles").hits;
+    // The chart's candles share the plugin's page. Changed has no number of its own here.
+    let on_candles = found
+        .iter()
+        .filter(|hit| hit.page_name == "Candles")
+        .count();
+    assert!(counts(&ui).contains(&("Candles".to_owned(), on_candles)));
+    let total: usize = counts(&ui).iter().map(|(_, count)| count).sum();
+    assert_eq!(total, found.len(), "every result is on a page");
+
+    send(
+        &mut ui,
+        &fx.host,
+        vec![ChromeMessage::Search("zzzz".into())],
+    );
+    assert_eq!(counts(&ui), []);
+}
+
+#[test]
+fn a_search_keeps_each_pages_results_together() {
+    let fx = Fixture::new("settings-results-by-page");
+    let theme = Theme::new(Mode::Dark);
+    // "Up body" is a better match than "Down border", on the chart's page and the plugin's.
+    for query in ["up", "body", "colour", "o"] {
+        let found = search_fields(fx.env(&theme), Some(fx.chart), query).hits;
+        let mut pages: Vec<_> = found.iter().map(|hit| &hit.destination).collect();
+        pages.dedup();
+        let distinct: std::collections::BTreeSet<_> = pages.iter().collect();
+        assert!(distinct.len() > 1, "{query}");
+        assert_eq!(pages.len(), distinct.len(), "{query}");
+    }
+}
+
+#[test]
+fn a_searchs_title_is_the_query_and_a_long_one_is_cut() {
+    assert_eq!(search_title(" up "), "\u{201c}up\u{201d}");
+    let fits = "é".repeat(32);
+    assert_eq!(search_title(&fits), format!("\u{201c}{fits}\u{201d}"));
+    let long = "é".repeat(33);
+    assert_eq!(
+        search_title(&long),
+        format!("\u{201c}{fits}\u{2026}\u{201d}")
+    );
 }
 
 #[test]
@@ -595,6 +663,8 @@ fn typing_in_source(fx: &Fixture, theme: &Theme) -> SettingsUi {
     let point = Point::new(body.x + 60.0, body.y + 40.0);
     drop(ui.input(env, &click(point), SIZE));
     drop(ui.input(env, &release(point), SIZE));
+    // Past the button that opens the setting's page.
+    drop(ui.input(env, &named(NamedKey::Tab), SIZE));
     drop(ui.input(env, &named(NamedKey::Tab), SIZE));
     assert!(ui.text(env, &TextEvent::Commit("x".into())).redraw);
     assert!(ui.draft.is_some(), "typed, not applied");
@@ -717,6 +787,8 @@ fn sidebar_search_pane_and_form_route_ime_and_keys() {
     drop(ui.input(env, &click(view_pt), SIZE));
     drop(ui.input(env, &release(view_pt), SIZE));
     let tab = |mods| key_press(Key::Named(NamedKey::Tab), Key::Named(NamedKey::Tab), mods);
+    // Past the button that opens the setting's page.
+    drop(ui.input(env, &tab(Modifiers::default()), SIZE));
     drop(ui.input(env, &tab(Modifiers::default()), SIZE));
     drop(ui.draw(env, SIZE));
     assert!(
@@ -781,7 +853,7 @@ fn escape_clears_colour_picker_then_search_then_closes_and_ignores_non_escape() 
     assert!(
         drawn_text(&ui.draw(env, SIZE))
             .iter()
-            .any(|t| t == "Search")
+            .any(|t| t == "“mode”")
     );
 
     // 2. Escape clears search query; Settings stays open.

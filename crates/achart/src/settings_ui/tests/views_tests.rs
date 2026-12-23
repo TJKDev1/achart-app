@@ -31,6 +31,7 @@ fn unwrap_column<'a>(widget: &'a Widget<'a, ChromeMessage>) -> &'a [Widget<'a, C
 fn hit(name: &str, kind: FieldKind, value: Setting) -> SearchHit {
     SearchHit {
         page_name: "Page".into(),
+        place: "This chart",
         group_label: "Group".into(),
         field: field(name, name, kind),
         value,
@@ -41,15 +42,23 @@ fn hit(name: &str, kind: FieldKind, value: Setting) -> SearchHit {
     }
 }
 
-fn control_of<'a>(row: &'a Widget<'a, ChromeMessage>) -> &'a Widget<'a, ChromeMessage> {
-    let Widget::Stack(stack) = row else {
-        panic!("expected row Stack");
+/// The controls of a search's results, in order.
+fn controls<'a>(tree: &'a Widget<'a, ChromeMessage>) -> Vec<&'a Widget<'a, ChromeMessage>> {
+    let [Widget::Grid(grid)] = unwrap_column(tree) else {
+        panic!("expected one grid: {tree:?}");
     };
-    &stack.children[2]
+    let mut controls = Vec::new();
+    for row in grid.children.chunks(grid.columns) {
+        // A page's own row has where it applies there.
+        if let Widget::Stack(stack) = &row[1] {
+            controls.push(&stack.children[0]);
+        }
+    }
+    controls
 }
 
-fn test_int_and_f64_controls(rows: &[Widget<'_, ChromeMessage>]) {
-    let Widget::NumberField(int_nf) = control_of(&rows[1]) else {
+fn test_int_and_f64_controls(rows: &[&Widget<'_, ChromeMessage>]) {
+    let Widget::NumberField(int_nf) = rows[1] else {
         panic!("expected NumberField for int");
     };
     assert!((int_nf.value - 5.0).abs() < 1e-6);
@@ -64,7 +73,7 @@ fn test_int_and_f64_controls(rows: &[Widget<'_, ChromeMessage>]) {
         ChromeMessage::set(EditTarget::App { field: "i".into() }, Setting::Int(10))
     );
 
-    let Widget::NumberField(f64_nf) = control_of(&rows[2]) else {
+    let Widget::NumberField(f64_nf) = rows[2] else {
         panic!("expected NumberField for f64");
     };
     assert!((f64_nf.value - 1.5).abs() < 1e-6);
@@ -74,8 +83,8 @@ fn test_int_and_f64_controls(rows: &[Widget<'_, ChromeMessage>]) {
     );
 }
 
-fn test_choice_and_style_controls(rows: &[Widget<'_, ChromeMessage>]) {
-    let Widget::Segmented(seg) = control_of(&rows[3]) else {
+fn test_choice_and_style_controls(rows: &[&Widget<'_, ChromeMessage>]) {
+    let Widget::Segmented(seg) = rows[3] else {
         panic!("expected Segmented for 2-4 choices");
     };
     assert_eq!(seg.selected, 1);
@@ -86,9 +95,9 @@ fn test_choice_and_style_controls(rows: &[Widget<'_, ChromeMessage>]) {
             Setting::Str("a".into())
         )
     );
-    assert!(matches!(control_of(&rows[4]), Widget::Dropdown(_)));
+    assert!(matches!(rows[4], Widget::Dropdown(_)));
 
-    let Widget::Segmented(line) = control_of(&rows[5]) else {
+    let Widget::Segmented(line) = rows[5] else {
         panic!("expected Segmented for LineStyle");
     };
     assert_eq!(line.selected, 1);
@@ -178,10 +187,10 @@ fn search_tree_builds_live_controls_for_every_field_kind() {
         400.0,
         None,
     );
-    let rows = unwrap_column(&tree);
+    let rows = &controls(&tree)[..];
     assert_eq!(rows.len(), 8);
 
-    let Widget::Checkbox(cb) = control_of(&rows[0]) else {
+    let Widget::Checkbox(cb) = rows[0] else {
         panic!("expected Checkbox");
     };
     assert!(cb.checked && cb.look == CheckLook::Switch);
@@ -193,7 +202,7 @@ fn search_tree_builds_live_controls_for_every_field_kind() {
     test_choice_and_style_controls(rows);
     check_typed_control(rows);
 
-    let Widget::Swatch(swatch) = control_of(&rows[6]) else {
+    let Widget::Swatch(swatch) = rows[6] else {
         panic!("expected Swatch");
     };
     assert_eq!(swatch.paint, Paint::Token(ColorToken::Down));
@@ -206,7 +215,7 @@ fn search_tree_builds_live_controls_for_every_field_kind() {
         })
     );
 
-    let Widget::TextField(tf) = control_of(&rows[7]) else {
+    let Widget::TextField(tf) = rows[7] else {
         panic!("expected TextField");
     };
     assert_eq!(tf.text.as_ref(), "hi");
@@ -224,6 +233,85 @@ fn search_tree_builds_live_controls_for_every_field_kind() {
 }
 
 #[test]
+fn search_puts_each_pages_settings_under_its_name() {
+    let average = Destination::Plugin("average".into());
+    let named = |name: &str| {
+        hit(
+            name,
+            FieldKind::Bool { default: false },
+            Setting::Bool(true),
+        )
+    };
+    let of_average = |name| SearchHit {
+        page_name: "Average".into(),
+        place: "All charts",
+        destination: average.clone(),
+        ..named(name)
+    };
+    let results = SearchResults {
+        hits: vec![named("Show"), of_average("Smooth"), of_average("Fill")],
+        nearest: None,
+    };
+    let tree = search_tree(&results, 400.0, None);
+    let rows: Vec<_> = grid_rows(&tree)
+        .into_iter()
+        .map(|row| (row[0].clone(), row[1].clone()))
+        .collect();
+    let row = |name: &str, place: &str| (name.to_owned(), place.to_owned());
+    assert_eq!(rows[0], row("Page", "This chart"));
+    assert_eq!(rows[1].0, "Show");
+    assert_eq!(rows[2], row("", ""), "between pages");
+    assert_eq!(rows[3], row("Average", "All charts"));
+    assert_eq!((rows[4].0.as_str(), rows[5].0.as_str()), ("Smooth", "Fill"));
+    assert_eq!(rows.len(), 6);
+    let buttons = grid_buttons(&tree);
+    let opens: Vec<_> = buttons.iter().map(|open| open.on_press.clone()).collect();
+    let pages = [Destination::App, average].map(|page| Some(ChromeMessage::Open(page)));
+    assert_eq!(opens, pages);
+    assert_ne!(buttons[0].key, buttons[1].key);
+}
+
+#[test]
+fn a_search_with_no_results_offers_another() {
+    let results = SearchResults {
+        hits: Vec::new(),
+        nearest: Some("Colour".into()),
+    };
+    let tree = search_tree(&results, 400.0, None);
+    let [_, message, other] = unwrap_column(&tree) else {
+        panic!("expected a message and a button: {tree:?}");
+    };
+    let [Widget::Fill, Widget::Text(message), Widget::Fill] = cells(message) else {
+        panic!("expected it in the middle: {message:?}");
+    };
+    assert_eq!(message.content, "No settings match");
+    let [Widget::Fill, Widget::Button(other), Widget::Fill] = cells(other) else {
+        panic!("expected it in the middle: {other:?}");
+    };
+    assert_eq!(other.label, "Search \u{201c}Colour\u{201d}");
+    let term = ChromeMessage::UseNearest("Colour".into());
+    assert_eq!(other.on_press, Some(term));
+}
+
+#[test]
+fn a_searchs_header_says_how_many_results_it_has() {
+    for (count, words) in [(0, ""), (1, "1 result"), (12, "12 results")] {
+        let header = header_tree("Page".into(), HeaderMode::Search(count));
+        let [
+            _,
+            Widget::Fill,
+            Widget::Text(results),
+            Widget::Button(clear),
+        ] = cells(&header)
+        else {
+            panic!("expected the results and Clear: {header:?}");
+        };
+        assert_eq!(results.content, words);
+        assert_eq!(clear.on_press, Some(ChromeMessage::ClearSearch));
+    }
+}
+
+#[test]
 fn a_column_field_offers_the_columns_it_can_name() {
     let kind = FieldKind::Column {
         default: "close".into(),
@@ -238,7 +326,7 @@ fn a_column_field_offers_the_columns_it_can_name() {
     };
     for (value, selected) in [("open", 0), ("close", 1), ("clo", 2)] {
         let tree = search_tree(&results(value), 400.0, None);
-        let Widget::Dropdown(choices) = control_of(&unwrap_column(&tree)[0]) else {
+        let Widget::Dropdown(choices) = controls(&tree)[0] else {
             panic!("expected a dropdown");
         };
         assert_eq!(choices.options, ["open", "close"]);
@@ -266,14 +354,14 @@ fn a_column_field_with_no_columns_to_offer_is_typed() {
         nearest: None,
     };
     let tree = search_tree(&results, 400.0, None);
-    let Widget::TextField(input) = control_of(&unwrap_column(&tree)[0]) else {
+    let Widget::TextField(input) = controls(&tree)[0] else {
         panic!("expected a text field");
     };
     assert_eq!(input.text, "close");
 }
 
-fn check_typed_control(rows: &[Widget<'_, ChromeMessage>]) {
-    let Widget::TextField(input) = control_of(&rows[7]) else {
+fn check_typed_control(rows: &[&Widget<'_, ChromeMessage>]) {
+    let Widget::TextField(input) = rows[7] else {
         panic!("expected a text field");
     };
     let target = EditTarget::App {
@@ -293,7 +381,7 @@ fn check_typed_control(rows: &[Widget<'_, ChromeMessage>]) {
     };
     let draft = (target.clone(), text.clone());
     let tree = search_tree(&results, 400.0, Some(&draft));
-    let Widget::Stack(controls) = control_of(&unwrap_column(&tree)[7]) else {
+    let Widget::Stack(controls) = controls(&tree)[7] else {
         panic!("expected the field and Done");
     };
     let Widget::TextField(input) = &controls.children[0] else {
@@ -373,11 +461,6 @@ fn a_pages_header_has_its_title_and_what_the_page_can_do() {
         resettable_chart: None,
     });
     assert!(matches!(&cells(&unchanged)[2], Widget::Segmented(all) if all.selected == 0));
-    let search = header(HeaderMode::Search);
-    assert!(matches!(
-        &cells(&search)[2],
-        Widget::Button(clear) if clear.on_press == Some(ChromeMessage::ClearSearch)
-    ));
 }
 
 /// Whose values a page changes, at the first of two places, with a rule to choose.
