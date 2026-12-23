@@ -50,14 +50,14 @@ use achart_sdk::palette::Scope;
 use achart_sdk::panel::{Event, Handled, TextArea};
 use achart_sdk::shell::{
     CommandName, Installed, Item, KeyboardTarget, ShellCall, ShellCallAnswer, ShellCommand,
-    ShellInput, ShellViewed, WindowView,
+    ShellInput, ShellViewed, WindowChart, WindowView,
 };
 use achart_sdk::view::{Direction, Place};
 use achart_ui::Ui;
 
 use chrome::{
     CHROME_STEP, CommandRef, Fit, Message, PALETTE_COMMAND, REMOVED_COMMAND, Tab, TopBar,
-    dock_header_tree, has_app_command, top_bar_tree,
+    dock_header_tree, has_app_command, price_is_removed, top_bar_tree,
 };
 use context::{ContextAction, ContextMenu, MenuView};
 use layout::{Geometry, Metrics, Wanted, contains, to_window_rect};
@@ -915,8 +915,12 @@ impl<A: Actions> Shell for Workstation<A> {
             // omitting the overlay avoids drawing one chart's price across another pane.
             let single =
                 isolated.or_else(|| view.charts.first().filter(|_| view.charts.len() == 1));
+            let single = single.cloned().map(|chart| WindowChart {
+                readout: chart.readout.filter(|_| !price_is_removed(&self.installed)),
+                ..chart
+            });
             let readout =
-                single.and_then(|chart| readout_item(chart, geometry.charts, &metrics, measure));
+                single.and_then(|chart| readout_item(&chart, geometry.charts, &metrics, measure));
             items.push(Item::Charts {
                 area: geometry.charts,
                 chart: isolated.map(|chart| chart.id),

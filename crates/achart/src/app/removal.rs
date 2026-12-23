@@ -12,6 +12,15 @@ use crate::removal::rows::Usage;
 use crate::removal::sources;
 use crate::{charts, preferences, removal, report, shell, workspace};
 
+/// Whether a chart's prices are drawn by a series whose plugin the user removed.
+pub(super) fn lost_prices(host: &Host) -> bool {
+    let graph = host.graph();
+    graph
+        .charts()
+        .filter_map(|(chart, _)| charts::candles_of(graph, chart))
+        .any(|(_, series)| host.removed_plugins().contains_key(&series.kind))
+}
+
 impl AChart {
     /// Carries out what the user asked the plugin manager, open in `window`, to do with the
     /// bundled plugins.
@@ -63,6 +72,7 @@ impl AChart {
             Ok(_) | Err(UnloadError::NotLoaded(_)) => {
                 report(&format!("removed {id}"));
                 self.rebuild_keymap(host);
+                self.sync_toggles(host);
                 self.trust.refresh_bundled(host, (!used).then_some(id));
             }
             Err(reason) => {
@@ -104,6 +114,7 @@ impl AChart {
         // Its catalog may have a tab now, and the picker behind the manager lists the old ones.
         self.close_picker(host);
         self.rebuild_keymap(host);
+        self.sync_toggles(host);
         self.start_restored_shell(host, ids);
         if let Some(message) = failed {
             self.close_manager_with(window, &message);

@@ -587,7 +587,7 @@ fn is_fed(host: &mut Host, chart: ChartId, node: NodeId, minute: i64) -> bool {
     let rows = host
         .graph()
         .output(node.output(0))
-        .map(|data| data.row_count());
+        .map(achart_core::Dataset::row_count);
     reads && rows.is_some_and(|rows| rows > 0)
 }
 
@@ -800,4 +800,38 @@ fn a_workspace_changed_by_the_start_is_saved_again() {
         }
     });
     assert!(!replaced, "a replaced source went");
+}
+
+#[test]
+fn the_readout_never_shows_volume_as_the_price() {
+    let folder = empty_folder("remove-readout");
+    let (mut app, mut host, window) = full_app(&folder);
+    app.bars = crate::test_support::bars_with_volume();
+    let sample = workspace::sample_node(&host).unwrap();
+    let other = charts::open_window(&mut host, &mut app.windows, &app.bars, sample).unwrap();
+    let chart = chart_in(&app, other);
+    let average = add_average(&mut host, chart);
+    assert!(is_fed(&mut host, chart, average, 1));
+    let volume = |app: &mut AChart, host: &mut Host| {
+        let found = texts(app, host, other);
+        let (legend, _) = found
+            .iter()
+            .find(|(text, _)| text.starts_with("Vol "))
+            .unwrap();
+        let number = legend.trim_start_matches("Vol ").to_owned();
+        found.iter().any(|(text, _)| *text == number)
+    };
+    assert!(
+        !volume(&mut app, &mut host),
+        "the price is the candles' close"
+    );
+    remove(&mut app, &mut host, window, CANDLES);
+    assert!(
+        !volume(&mut app, &mut host),
+        "no number rather than a wrong one"
+    );
+    let state = |host: &Host| host.command_state(None, REMOVED_COMMAND);
+    assert_eq!(state(&host), Some(true));
+    restore(&mut app, &mut host, window, CANDLES);
+    assert_eq!(state(&host), Some(false));
 }

@@ -155,6 +155,12 @@ pub(crate) fn chart_types(installed: &Installed) -> Vec<ChartType> {
         .collect()
 }
 
+/// Whether a chart lost its prices with a removed plugin, which the app says by setting its
+/// [`REMOVED_COMMAND`] on. A chart's readout may then be another series' value, such as volume.
+pub(crate) fn price_is_removed(installed: &Installed) -> bool {
+    app_command(installed, REMOVED_COMMAND).is_some_and(|command| command.on == Some(true))
+}
+
 /// An action triggered by a widget in the top bar, left rail or panel dock header.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Message {

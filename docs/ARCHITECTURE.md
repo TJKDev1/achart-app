@@ -227,7 +227,9 @@ The user can restore a plugin from a chart that can't draw without it, from the 
 (`plugins.restore.<id>`), or in the manager, which its shortcut and the host bar's Plugins button
 open even with no shell. While a required plugin is removed the app also lists the command
 `plugins.removed`, titled such as "Candles removed". `shell.default` shows it as a mark in the status
-bar that opens the manager.
+bar that opens the manager. The app sets that command on while any chart has lost its
+prices with a removed plugin, and the shell's readout then shows no number, since the engine would
+give another series' value, such as volume.
 
 ## 6. Installed plugins and the trust screens
 

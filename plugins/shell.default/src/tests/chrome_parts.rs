@@ -1062,3 +1062,26 @@ fn pressing_the_removed_mark_runs_the_apps_command() {
         "gone once it's back"
     );
 }
+
+#[test]
+fn the_readout_shows_no_price_once_what_draws_it_is_removed() {
+    let lengths = lengths();
+    let readout = |installed: Installed| {
+        let mut shell: Workstation<Recorder> = Workstation::default();
+        shell.installed(installed).unwrap();
+        let view = single_chart_view(Some("1,499"));
+        let viewed = shell.view(&view, &lengths, &FixedMeasure).unwrap();
+        let texts: Vec<_> = viewed.items.iter().flat_map(item_texts).collect();
+        let shows = |text: &str| texts.iter().any(|(content, ..)| content == text);
+        assert!(shows(&view.charts[0].symbol), "the symbol stays");
+        shows("1,499")
+    };
+    let marked = |on| {
+        let mut installed = with_mark();
+        installed.commands[0].on = on;
+        installed
+    };
+    assert!(readout(Installed::default()), "nothing is removed");
+    assert!(readout(marked(None)) && readout(marked(Some(false))));
+    assert!(!readout(marked(Some(true))), "it may be the volume");
+}

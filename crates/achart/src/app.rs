@@ -889,12 +889,14 @@ impl AChart {
 
     /// Tells the host whether each of the app's [`TOGGLES`] is on. `pin` follows whether the
     /// picker's current tab is pinned, and has no state while the picker is closed;
-    /// `dark-mode` follows the theme's mode. The host resends the commands only when a state
+    /// `dark-mode` follows the theme's mode. The status bar's mark is on while a chart has lost its
+    /// prices with a removed plugin, so the shell shows no number for one. The host resends the commands only when a state
     /// changes.
     pub(crate) fn sync_toggles(&self, host: &mut Host) {
         let pinned = self.picker.as_ref().and_then(Picker::source_pinned);
         let dark = Some(self.theme.mode() == Mode::Dark);
-        for (command, state) in [(PIN, pinned), (DARK_MODE, dark)] {
+        let lost = Some(removal::lost_prices(host));
+        for (command, state) in [(PIN, pinned), (DARK_MODE, dark), (REMOVED_COMMAND, lost)] {
             if host.command_state(None, command) != state {
                 host.set_app_command_state(command, state);
             }
