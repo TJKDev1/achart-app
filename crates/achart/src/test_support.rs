@@ -10,16 +10,18 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime};
 
 use achart_chart::ChartView;
-use achart_core::{Settings, Timestamp, Walked};
+use achart_core::{NodeId, Settings, Timestamp, Walked};
 use achart_desktop::{
-    FileStorage, Host, PLUGINS_FOLDER, PluginLoaded, Preferences, Windows, YourDefaults,
+    FileStorage, Host, PLUGINS_FOLDER, PluginLoaded, Preferences, WindowKey, Windows, YourDefaults,
 };
 use achart_host::SettingsCodec;
 use achart_host::manifest::{self, Permission, Role, StaticManifest, StaticPermission};
 use achart_host::read_settings_schema;
 use achart_host_wasmtime::WasmtimeRuntime;
 
+use crate::app::AChart;
 use crate::charts::Bars;
+use crate::trust::Trust;
 use crate::workspace::stores_before_open;
 
 /// How old a test's folder must be before a later run deletes it. A test run, mutation runs
@@ -132,6 +134,65 @@ pub(crate) fn trendline_wasm() -> Vec<u8> {
 /// The default shell's wasm build.
 pub(crate) fn shell_wasm() -> Vec<u8> {
     achart_host_wasmtime::build_plugin!("achart-plugin-shell-default").unwrap()
+}
+
+/// A `plugins` folder in `folder` with the module of every bundled plugin, as the build puts one
+/// beside the binary.
+pub(crate) fn bundled_folder(folder: &Path) -> PathBuf {
+    let modules = folder.join("bundled");
+    fs::create_dir_all(&modules).unwrap();
+    for (id, wasm) in [
+        ("src.sample", sample_wasm()),
+        ("src.kraken", kraken_wasm()),
+        ("chart.candles", candles_wasm()),
+        ("chart.line", line_wasm()),
+        ("chart.volume", volume_wasm()),
+        ("ind.ma", moving_average_wasm()),
+        ("tool.trendline", trendline_wasm()),
+        ("shell.default", shell_wasm()),
+    ] {
+        fs::write(modules.join(format!("{id}.wasm")), wasm).unwrap();
+    }
+    modules
+}
+
+/// The app on a new workspace in `folder`, whose chart draws the sample's candles, with every
+/// bundled plugin loaded, its modules to restore them from, and the shell running. Returns its
+/// window too.
+pub(crate) fn full_app(folder: &Path) -> (AChart, Host, WindowKey) {
+    app_without(folder, &[])
+}
+
+/// The [`full_app`] on the workspace in `folder`, started without the plugins `without`, which
+/// the user removed.
+pub(crate) fn app_without(folder: &Path, without: &[&str]) -> (AChart, Host, WindowKey) {
+    let data = folder.join("data");
+    let (mut app, mut host) = AChart::started_without_for_test(folder, &data, without);
+    let installs = crate::installed::folder_in(folder);
+    app.trust = Trust::new(installs, crate::bundled::table()).with_modules(bundled_folder(folder));
+    app.start_shell(&mut host);
+    let window = app.windows.keys()[0];
+    (app, host, window)
+}
+
+/// Adds a node of the loaded plugin `id` with its default settings and no owner.
+pub(crate) fn add_plugin_node(host: &mut Host, id: &str) -> NodeId {
+    let (_, schema) = host
+        .settings_schemas()
+        .find(|&(other, _)| other == id)
+        .unwrap();
+    let settings = schema.defaults().encode().unwrap();
+    let none = YourDefaults {
+        version: schema.version,
+        values: &Settings::new(),
+        variants: &[],
+    };
+    host.add_node(id, settings, none).unwrap()
+}
+
+/// Adds a node of Kraken's source, as [`add_plugin_node`].
+pub(crate) fn add_kraken(host: &mut Host) -> NodeId {
+    add_plugin_node(host, crate::bundled::KRAKEN_SOURCE)
 }
 
 /// Candles with their plugin's default settings.
@@ -457,10 +518,13 @@ pub(crate) fn provider_wasm() -> Vec<u8> {
     )
 }
 
+/// The id of [`user_wasm`]'s plugin.
+pub(crate) const USER_ID: &str = "test.user";
+
 /// A plugin that needs the service `prices`, which only [`provider_wasm`]'s plugin provides.
 pub(crate) fn user_wasm() -> Vec<u8> {
     const USER: StaticManifest = StaticManifest {
-        id: "test.user",
+        id: USER_ID,
         name: None,
         icon: None,
         version: "1.0.0",

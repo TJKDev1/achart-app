@@ -710,7 +710,8 @@ fn sidebar_search_pane_and_form_route_ime_and_keys() {
     );
     check_text_applies_on_enter(&mut ui, env);
 
-    // Shift+Tab from the Appearance page's background reaches Projector, the last control.
+    // Shift+Tab from the Appearance page's background reaches Confirm removals, the last control,
+    // and then Projector.
     send(&mut ui, &fx.host, vec![ChromeMessage::ClearSearch]);
     drop(ui.draw(env, SIZE));
     let body_pt = Point::new(
@@ -719,6 +720,7 @@ fn sidebar_search_pane_and_form_route_ime_and_keys() {
     );
     drop(ui.input(env, &click(body_pt), SIZE));
     drop(ui.input(env, &release(body_pt), SIZE));
+    drop(ui.input(env, &tab(Modifiers::SHIFT), SIZE));
     drop(ui.input(env, &tab(Modifiers::SHIFT), SIZE));
     let toggled = Action::Edit {
         target: EditTarget::App {
@@ -990,7 +992,11 @@ fn node_settings_open_closes_picker_routes_text_and_respects_trust_precedence() 
             .unwrap()
     );
     assert_eq!(fx.app.cursor(fx.window), achart_desktop::Cursor::Arrow);
-    assert_eq!(fx.app.text_area(&fx.host, fx.window), None);
+    assert_eq!(
+        fx.app.text_area(&fx.host, fx.window),
+        fx.app.trust.text_area(),
+        "the manager's, not the settings'"
+    );
 }
 
 #[test]

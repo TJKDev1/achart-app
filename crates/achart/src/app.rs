@@ -1,6 +1,7 @@
 //! What AChart does in its windows while it runs.
 
 pub(crate) mod palette;
+mod removal;
 mod settings;
 mod tools;
 
@@ -20,6 +21,7 @@ use achart_draw::input::{Input, KeyEvent, KeyState, PointerAction, TextEvent, To
 use achart_draw::text::Run;
 use achart_draw::theme::{FontToken, LengthToken, Mode, Theme, WeightToken};
 use achart_draw::{Command, Font, Weight};
+use achart_host::catalog::Entry;
 use achart_host::settings_schema::ToSchema;
 use achart_host::{CommandFlags, Commands, Keybinding};
 
@@ -32,6 +34,10 @@ use crate::picker::linked::Lookup;
 use crate::picker::{self, Picker, Response};
 use crate::preferences;
 use crate::recent::Recent;
+use crate::removal::{
+    REMOVED_COMMAND, RESTORE_COMMAND, is_removal, mark_command, prices_command, restore_commands,
+    sources,
+};
 use crate::report;
 use crate::settings_ui::appearance::AppChoices;
 use crate::settings_ui::undo::PrefUndo;
@@ -257,11 +263,23 @@ pub(crate) fn commands() -> Commands {
 
 /// Every command the app offers with the plugins loaded in `host`: its own [`commands`], one for
 /// each chart type (`Host::chart_type_commands`) and those of the drawing tools
-/// ([`tools::add_commands`]). The keymap, the palette and the shell's Installed all take this list.
+/// ([`tools::add_commands`]). The shell's Installed takes this list.
+/// With plugins removed it also has the status bar's mark and the command that says a chart lost
+/// its prices ([`removal`](crate::removal)).
 pub(crate) fn installed_commands(host: &Host) -> Commands {
     let mut app = commands();
     app.commands.extend(host.chart_type_commands());
     tools::add_commands(&mut app, host);
+    app.commands.extend(mark_command(host, &bundled::table()));
+    app.commands.extend(prices_command(host));
+    app
+}
+
+/// The [`installed_commands`] and those that restore a removed plugin, which only the user may run,
+/// so the keymap and the palette have them and a shell doesn't.
+pub(crate) fn user_commands(host: &Host) -> Commands {
+    let mut app = installed_commands(host);
+    app.commands.extend(restore_commands(host));
     app
 }
 
@@ -301,12 +319,45 @@ impl AChart {
         data: &std::path::Path,
         pick: crate::Pick,
     ) -> (Self, Host) {
-        std::fs::create_dir_all(folder).unwrap();
-        let in_use = crate::in_use::claim(data, folder).unwrap();
         let mut host = crate::test_support::host_with_sample(folder);
         host.set_preferences(achart_desktop::Preferences::empty(
             data.join("preferences.toml"),
         ));
+        Self::on_host_for_test(host, folder, data, pick)
+    }
+
+    /// As [`started_for_test`](Self::started_for_test), with every bundled plugin but those in
+    /// `without`, which the user removed.
+    #[cfg(test)]
+    pub(crate) fn started_without_for_test(
+        folder: &std::path::Path,
+        data: &std::path::Path,
+        without: &[&str],
+    ) -> (Self, Host) {
+        let mut host = crate::test_support::empty_host(folder);
+        let mut saved = achart_desktop::Preferences::empty(data.join("preferences.toml"));
+        std::fs::create_dir_all(data).unwrap();
+        for id in without {
+            crate::removal::add_removed(&mut saved, id).unwrap();
+        }
+        host.set_preferences(saved);
+        let modules = crate::test_support::bundled_folder(folder);
+        let loaded = crate::removal::load(&mut host, &modules, &bundled::table());
+        assert!(loaded.problems.is_empty(), "{:?}", loaded.problems);
+        assert_eq!(loaded.ids.len(), bundled::table().len(), "every one");
+        Self::on_host_for_test(host, folder, data, crate::Pick::Chosen)
+    }
+
+    /// Builds the app on `host`, which has its plugins and preferences.
+    #[cfg(test)]
+    fn on_host_for_test(
+        mut host: Host,
+        folder: &std::path::Path,
+        data: &std::path::Path,
+        pick: crate::Pick,
+    ) -> (Self, Host) {
+        std::fs::create_dir_all(folder).unwrap();
+        let in_use = crate::in_use::claim(data, folder).unwrap();
         let bars = crate::test_support::bars();
         let mut opening = crate::Opening {
             set_aside: None,
@@ -368,13 +419,16 @@ impl AChart {
     /// Builds the keymap again from the app's commands, those of the plugins loaded on `host`,
     /// and the user's changes, and updates any running shell's `Installed` snapshot.
     pub(crate) fn rebuild_keymap(&mut self, host: &mut Host) {
-        let app_commands = installed_commands(host);
         self.keymap = Keymap::new(
-            &app_commands,
+            &user_commands(host),
             &host.bus().commands(),
             preferences::of(host).keys(),
         );
-        host.shell_installed(&app_commands, &self.keymap, shell::RESERVED_COMMANDS);
+        host.shell_installed(
+            &installed_commands(host),
+            &self.keymap,
+            shell::RESERVED_COMMANDS,
+        );
         // The plugins changed, and with them perhaps the shells.
         self.app_choices = AppChoices::read(host, &self.theme_files);
     }
@@ -396,7 +450,10 @@ impl AChart {
         let Some(command) = self.keymap.command_for(key).cloned() else {
             return false;
         };
-        match self.windows.run_command(host, window, &command) {
+        let ran = self.keep_closed(host, |app, host| {
+            app.windows.run_command(host, window, &command)
+        });
+        match ran {
             Ok(CommandRun::App) => self.run_command(host, window, &command.command),
             Ok(CommandRun::Shell { redraw }) => {
                 let effects = self.handle_shell_effects(host);
@@ -450,11 +507,21 @@ impl AChart {
             }
             // The host already updated the chart in the graph; redraw to reflect it.
             ShellEffect::SymbolChanged(_) | ShellEffect::TimeframeChanged { .. } => true,
+            // Only the user brings back what they removed, and its permissions with it.
+            ShellEffect::RunCommand { command, .. } if command.starts_with(RESTORE_COMMAND) => {
+                report("a shell can't restore a plugin");
+                false
+            }
             ShellEffect::RunCommand {
                 window, command, ..
             } => self.run_command(host, window, &command),
-            // The app has no restore flow yet, so Restore on a chart missing a plugin opens the
-            // plugin manager, where the user can install it again.
+            ShellEffect::RestorePlugin { window, plugin }
+                if crate::installed::is_bundled(&plugin, self.trust.bundled()) =>
+            {
+                self.restore_bundled(host, window, &[plugin]);
+                true
+            }
+            // Any other plugin a chart misses is one to install, which the manager starts.
             ShellEffect::PluginManager | ShellEffect::RestorePlugin { .. } => self
                 .trust_window()
                 .is_some_and(|window| self.run_command(host, window, PLUGINS)),
@@ -546,8 +613,9 @@ impl AChart {
         }
     }
 
-    /// Gives a newly opened or split chart candles from `from`'s source or the sample source, and
-    /// that source's symbol ([`charts::name_charts`]).
+    /// Gives a new chart candles: of what `from` draws if it was split from there, even while the
+    /// plugin of that source is removed, or else of the sample source. Names it after the source
+    /// ([`charts::name_charts`]).
     fn attach_candles(
         &self,
         host: &mut Host,
@@ -562,13 +630,16 @@ impl AChart {
         else {
             return;
         };
-        let source = from
-            .and_then(|parent| charts::source_of(host.graph(), parent))
-            .or_else(|| workspace::sample_node(host));
-        let Some(source) = source else {
+        let graph = host.graph();
+        // Never the sample for a split: it would show made-up prices under the chart's symbol.
+        let input = match from {
+            Some(parent) => charts::bars_of(graph, parent),
+            None => workspace::sample_node(host).map(|sample| charts::bars_port(graph, sample)),
+        };
+        let Some(input) = input else {
             return;
         };
-        if let Err(error) = charts::show_bars(host.graph_mut(), &self.bars, chart, &layout, source)
+        if let Err(error) = charts::show_output(host.graph_mut(), &self.bars, chart, &layout, input)
         {
             report(&format!("couldn't place candles on new chart: {error}"));
             return;
@@ -652,7 +723,7 @@ impl AChart {
         command: &str,
     ) -> bool {
         match command {
-            PLUGINS => self.open_trust_manager(host),
+            PLUGINS | REMOVED_COMMAND => self.open_trust_manager(host),
             OPEN => self.open_picker(host),
             SETTINGS_CMD => self.open_settings_full(host, window),
             UNDO => self.walk(host, window, Walk::Undo),
@@ -665,6 +736,10 @@ impl AChart {
             POINTER => tools::use_tool(host, None),
             _ if let Some(tool) = bundled::tool_of_command(command) => {
                 tools::use_tool(host, Some(tool))
+            }
+            _ if let Some(plugin) = command.strip_prefix(RESTORE_COMMAND) => {
+                self.restore_bundled(host, window, &[plugin.to_owned()]);
+                true
             }
             _ => match palette_command(command) {
                 Some(palette) => self.open_palette(host, window, palette.scope, None),
@@ -692,24 +767,18 @@ impl AChart {
             return true;
         }
         let before = self.windows.keys();
-        let walked = match walk_once(host, walk) {
-            Ok(walked) => walked,
+        let steps = match self.walk_with_tidying(host, walk) {
+            Ok(0) => return false,
+            Ok(steps) => steps,
             Err(error) => {
                 report(&format!("couldn't {}: {error}", walk.verb()));
-                self.toasts.failed(window, walk, revision);
+                self.toasts
+                    .failed(window, walk, self.content_revision(host));
                 return true;
             }
         };
-        let Walked::Step { app_edits, .. } = walked else {
-            return false;
-        };
-        self.lay_out(host, &app_edits);
         if self.windows.keys().is_empty() {
-            match walk_once(host, walk.back()) {
-                Ok(Walked::Step { app_edits, .. }) => self.lay_out(host, &app_edits),
-                Ok(_) => report("couldn't open the last window again: no step to walk back"),
-                Err(error) => report(&format!("couldn't open the last window again: {error}")),
-            }
+            self.walk_back(host, walk, steps);
             self.forget_gone(host, &before);
             return true;
         }
@@ -724,6 +793,83 @@ impl AChart {
                 .walked(shown_in, walk, self.content_revision(host));
         }
         true
+    }
+
+    /// Walks a step of the user's, and with it each step in which the app tidied up after a restore
+    /// ([`sources::TIDY`]), which goes with the step before it. Returns how many it walked, or 0
+    /// with none to walk.
+    ///
+    /// A tidying may have removed a source whose chart closed steps earlier, so an undo of one
+    /// goes on while it leaves a source running that nothing reads, until that chart is back. A
+    /// redo goes on to the tidying in the same way.
+    ///
+    /// # Errors
+    ///
+    /// If a step can't be walked, or an undo finds no step that settles such a source. The graph is
+    /// then as it was.
+    fn walk_with_tidying(&mut self, host: &mut Host, walk: Walk) -> Result<usize, String> {
+        let unread = sources::unread(host);
+        let is_tidying = |host: &Host| {
+            let graph = host.graph();
+            let label = match walk {
+                Walk::Undo => graph.undo_label(),
+                Walk::Redo => graph.redo_label(),
+            };
+            label == Some(sources::TIDY)
+        };
+        let mut steps = 0;
+        let mut tidied = false;
+        loop {
+            let tidying = is_tidying(host);
+            match walk_once(host, walk) {
+                Ok(Walked::Step { app_edits, .. }) => self.lay_out(host, &app_edits),
+                Ok(_) => break,
+                Err(error) => {
+                    self.walk_back(host, walk, steps);
+                    return Err(error.to_string());
+                }
+            }
+            steps += 1;
+            tidied |= tidying;
+            let is_settled = sources::unread(host).is_subset(&unread);
+            let is_done = match walk {
+                Walk::Undo => !tidying && (is_settled || !tidied),
+                Walk::Redo => is_settled && !is_tidying(host),
+            };
+            if is_done {
+                return Ok(steps);
+            }
+        }
+        if walk == Walk::Undo && steps > 0 {
+            self.walk_back(host, walk, steps);
+            return Err("no earlier step closed the chart of a restored source".to_owned());
+        }
+        // No tidying follows, so the redo is the user's one step.
+        self.walk_back(host, walk, steps.saturating_sub(1));
+        Ok(steps.min(1))
+    }
+
+    /// Takes back the last `steps` steps of `walk`.
+    fn walk_back(&mut self, host: &mut Host, walk: Walk, steps: usize) {
+        for _ in 0..steps {
+            self.walk_step(host, walk.back());
+        }
+    }
+
+    /// Walks one step of the graph's history and lays the windows out again, and says whether there
+    /// was one. A failure is reported, and nothing changes then.
+    fn walk_step(&mut self, host: &mut Host, walk: Walk) -> bool {
+        match walk_once(host, walk) {
+            Ok(Walked::Step { app_edits, .. }) => {
+                self.lay_out(host, &app_edits);
+                true
+            }
+            Ok(_) => false,
+            Err(error) => {
+                report(&format!("couldn't {}: {error}", walk.verb()));
+                false
+            }
+        }
     }
 
     /// Lays the windows out again after an undo or a redo that walked `app_edits`.
@@ -907,7 +1053,7 @@ impl AChart {
             Some(Ok(changed)) => changed,
             Some(Err(error)) => {
                 report(&format!("couldn't change the chart type: {error}"));
-                false
+                self.notice_removed_series(host, chart)
             }
             None => false,
         }
@@ -923,9 +1069,14 @@ impl AChart {
     }
 
     /// Closes `window`. The graph's window goes with it, with its charts and the sources and
-    /// series they own, so the sources stop; one undo would open it again.
+    /// series they own, so the sources stop; one undo would open it again. A source that a chart
+    /// in another window draws too becomes that chart's.
     fn close(&mut self, host: &mut Host, window: WindowKey) {
+        let closing = self.windows.shown_charts(window);
+        host.graph_mut().begin_group();
+        sources::hand_over(host.graph_mut(), &closing);
         self.windows.close(host, window);
+        host.graph_mut().end_group();
         self.notices.close(window);
         self.toasts.close(window);
     }
@@ -966,6 +1117,9 @@ impl AChart {
         }
         if let Some(removal) = self.trust.take_removed() {
             self.plugin_removed(host, window, removal);
+        }
+        if let Some(request) = self.trust.take_bundled_request() {
+            self.change_bundled(host, window, request);
         }
         redraw
     }
@@ -1123,7 +1277,6 @@ impl AChart {
     /// Returns true if the selection opened or a lookup started. Wait for other sources
     /// before editing so another action can't join the symbol's undo step.
     fn open_picked(&mut self, host: &mut Host, picked: &Picked) -> bool {
-        let revision = self.content_revision(host);
         match Lookup::new(host, &self.windows, picked) {
             Ok(Some(lookup)) => {
                 if let Some(picker) = &mut self.picker {
@@ -1133,17 +1286,43 @@ impl AChart {
                 true
             }
             Ok(None) => {
-                let opened = charts::open(
-                    host,
-                    &mut self.windows,
-                    &self.bars,
-                    picked,
-                    &BTreeMap::new(),
-                );
-                self.finish_pick(host, picked, revision, opened)
+                let opened = self.open_entry(host, picked, &BTreeMap::new());
+                self.finish_pick(host, picked, opened)
             }
-            Err(error) => self.finish_pick(host, picked, revision, Err(error)),
+            Err(error) => self.finish_pick(host, picked, Err(error)),
         }
+    }
+
+    /// Opens `picked`, and `matches` on the charts linked to its own ([`charts::open`]). What those
+    /// charts own of a removed plugin is there for the edit ([`Self::with_kept`]): the source the
+    /// entry replaces goes, and the indicators follow, in the same undo step.
+    ///
+    /// Returns whether it made a step, which it doesn't if the charts show the entry already.
+    /// Building and unbuilding those nodes moves the graph's revision on by itself, so then an app
+    /// setting edit stays the one to undo.
+    fn open_entry(
+        &mut self,
+        host: &mut Host,
+        picked: &Picked,
+        matches: &BTreeMap<String, Entry>,
+    ) -> Result<bool, charts::NotOpened> {
+        // Asked first: a chart whose source is removed follows as one without a source.
+        let linked = charts::linked(host.graph(), &self.windows, picked, matches)?;
+        let mut all = vec![picked.chart];
+        all.extend(linked.iter().map(|follower| follower.chart));
+        let before = self.content_revision(host);
+        let opened = self.with_kept(host, &all, |app, host| {
+            let start = app.content_revision(host);
+            charts::open(host, &mut app.windows, &app.bars, picked, &linked)
+                .map(|()| app.content_revision(host) != start)
+        });
+        let revision = self.content_revision(host);
+        if !matches!(opened, Ok(true))
+            && let Some(undo) = &mut self.pref_undo
+        {
+            undo.follow(before, revision);
+        }
+        opened
     }
 
     /// Poll the other catalogs without keeping an undo group open between frames.
@@ -1151,25 +1330,18 @@ impl AChart {
         let Some(mut lookup) = self.linked.take() else {
             return;
         };
-        let revision = self.content_revision(host);
         let result = match lookup.ready(host, now) {
             Ok(false) => {
                 self.linked = Some(lookup);
                 return;
             }
-            Ok(true) => charts::open(
-                host,
-                &mut self.windows,
-                &self.bars,
-                &lookup.picked,
-                &lookup.matches,
-            ),
+            Ok(true) => self.open_entry(host, &lookup.picked, &lookup.matches),
             Err(error) => Err(error),
         };
         if self.picker.is_none() {
             host.close_catalogs();
         }
-        self.finish_pick(host, &lookup.picked, revision, result);
+        self.finish_pick(host, &lookup.picked, result);
     }
 
     /// Show the error where the selection came from, or close the picker and offer Undo.
@@ -1177,23 +1349,25 @@ impl AChart {
         &mut self,
         host: &mut Host,
         picked: &Picked,
-        revision: u64,
-        result: Result<(), charts::NotOpened>,
+        result: Result<bool, charts::NotOpened>,
     ) -> bool {
-        if let Err(error) = result {
-            report(&format!(
-                "couldn't open {} from {}: {error}",
-                picked.entry.id, picked.plugin
-            ));
-            if let Some(picker) = &mut self.picker {
-                picker.notice(error.label());
-            } else if self.windows.window(picked.window).is_some() {
-                self.notices.show_passing(picked.window, error.label());
+        let edited = match result {
+            Ok(edited) => edited,
+            Err(error) => {
+                report(&format!(
+                    "couldn't open {} from {}: {error}",
+                    picked.entry.id, picked.plugin
+                ));
+                if let Some(picker) = &mut self.picker {
+                    picker.notice(error.label());
+                } else if self.windows.window(picked.window).is_some() {
+                    self.notices.show_passing(picked.window, error.label());
+                }
+                return false;
             }
-            return false;
-        }
+        };
         self.close_picker(host);
-        if self.content_revision(host) != revision {
+        if edited {
             self.show_undo_toast(host, picked.window);
         }
         true
@@ -1215,7 +1389,13 @@ impl MultiWindowApp for AChart {
             picker.step(host, now);
         }
         self.step_palette(host, now);
+        // An undo past a restore can leave a source without its owner. Giving it one is an edit, so
+        // it waits until there's nothing to redo, which an edit would drop.
+        if !host.graph().can_redo() && !self.palette.layer.is_previewing() {
+            sources::settle(host, &[]);
+        }
         self.sync_toggles(host);
+        self.sync_prices(host);
         self.sync_chart_type(host);
         self.notices.step(now, host.graph(), host.series());
         let revision = self.content_revision(host);
@@ -1308,7 +1488,9 @@ impl MultiWindowApp for AChart {
         // only when none of them used the key.
         self.latest_input = Some((window, size));
         let drawings = tools::drawing_count(host);
-        let routed = self.windows.input(host, window, input, size)?;
+        let routed = self.keep_closed(host, |app, host| {
+            app.windows.input(host, window, input, size)
+        })?;
         self.offer_drawing_back(host, window, input, drawings);
         let shell_redraw = self.handle_shell_effects(host);
         let key_redraw = match input {
@@ -1330,7 +1512,11 @@ impl MultiWindowApp for AChart {
     ) -> Result<bool, DesktopError> {
         // Trust screens sit above settings and take all input first (docs/SETTINGS.md §1).
         if self.trust.is_open() {
-            return Ok(self.trust_in(window) && self.trust.text(host, &event, &self.theme));
+            let redraw = self.trust_in(window) && self.trust.text(host, &event, &self.theme);
+            if let Some(request) = self.trust.take_bundled_request() {
+                self.change_bundled(host, window, request);
+            }
+            return Ok(redraw);
         }
         if self.dialogs.is_open() {
             return Ok(false);
@@ -1344,7 +1530,7 @@ impl MultiWindowApp for AChart {
         if self.picker_in(window) {
             return Ok(false);
         }
-        let routed = self.windows.text(host, window, event);
+        let routed = self.keep_closed(host, |app, host| app.windows.text(host, window, event));
         let shell_redraw = self.handle_shell_effects(host);
         Ok(routed.redraw || shell_redraw)
     }
@@ -1420,7 +1606,8 @@ impl MultiWindowApp for AChart {
         size: LogicalSize<u32>,
     ) -> Result<Vec<Command>, DesktopError> {
         let mut commands = self.windows.draw_window(host, window, size, &self.theme)?;
-        let problems = host.series_mut().take_problems();
+        let mut problems = host.series_mut().take_problems();
+        problems.retain(|problem| !is_removal(host, problem));
         self.notices.add(host.graph(), window, &problems);
         let foot = self.status_bar_height(host, window);
         if self.loading_in(window) {
@@ -1485,7 +1672,8 @@ impl MultiWindowApp for AChart {
         let last = self.windows.keys() == [window];
         if !last {
             self.close_save_failed = false;
-            self.close(host, window);
+            let charts = self.windows.shown_charts(window);
+            self.with_kept(host, &charts, |app, host| app.close(host, window));
             return Ok(());
         }
         if self.close_save_failed {

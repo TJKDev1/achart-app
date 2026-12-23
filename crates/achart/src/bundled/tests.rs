@@ -7,8 +7,8 @@ use achart_host::{read_manifest, read_settings_schema};
 
 use super::{
     Bundled, CANDLES, KRAKEN_HOSTS, KRAKEN_SOURCE, LINE, MOVING_AVERAGE, SAMPLE_SOURCE,
-    SHELL_DEFAULT, TRENDLINE, VOLUME, folder_beside, granted, load, modules, series_title, table,
-    themes_beside, tool_command, tool_of_command, tool_problem,
+    SHELL_DEFAULT, TRENDLINE, VOLUME, folder_beside, granted, is_loaded, load, loaded_tools,
+    modules, series_title, table, themes_beside, tool_command, tool_of_command, tool_problem,
 };
 use crate::test_support::{
     LONG_TOOL_ID, candles_wasm, empty_folder, empty_host, kraken_wasm, line_wasm,
@@ -124,8 +124,8 @@ fn a_missing_folder_leaves_the_required_plugins_missing() {
     assert_eq!(loaded.problems.len(), 1, "the folder couldn't be listed");
     assert_eq!(
         loaded.missing(&table),
-        [SAMPLE_SOURCE, CANDLES, SHELL_DEFAULT],
-        "the sample, candles and default shell are missing"
+        [CANDLES, SHELL_DEFAULT],
+        "the candles and the default shell are missing"
     );
 }
 
@@ -157,12 +157,12 @@ fn granted_keeps_only_what_both_hold_whole() {
 }
 
 #[test]
-fn the_sample_source_is_required_and_granted_nothing() {
+fn the_sample_source_isnt_required_and_is_granted_nothing() {
     let sample = table()
         .into_iter()
         .find(|plugin| plugin.id == SAMPLE_SOURCE)
         .unwrap();
-    assert!(sample.required, "the app can't start without it");
+    assert!(!sample.required, "the app starts without it");
     assert!(sample.grants.is_empty(), "it needs no permissions");
 }
 
@@ -288,11 +288,9 @@ fn the_trend_line_loads_as_a_tool_the_app_can_do_without() {
     let table = table();
     let loaded = load(&mut host, &folder, &table);
     assert_eq!(loaded.ids, [TRENDLINE], "{:?}", loaded.problems);
-    let [manifest] = &loaded.tools[..] else {
-        panic!("one tool: {:?}", loaded.tools);
-    };
-    assert_eq!(manifest.display_name(), "Trend line");
-    assert!(manifest.permissions.is_empty());
+    let tools = loaded_tools(&host);
+    assert_eq!(tools[0].name, "Trend line");
+    assert!(is_loaded(&host, TRENDLINE) && !is_loaded(&host, CANDLES));
     host.set_active_tool(Some(TRENDLINE)).unwrap();
     assert!(!loaded.missing(&table).contains(&TRENDLINE));
 }

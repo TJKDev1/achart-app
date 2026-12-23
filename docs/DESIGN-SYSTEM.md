@@ -110,7 +110,8 @@ Four layouts ship:
   shortcut, the Layout menu, and the light or dark switch and Settings as icons. The left rail
   holds a pointer and the drawing tools as icons, the active one shown as on, and hides while no
   tool is loaded; the right dock stays hidden until a panel fills it. A status bar along the foot
-  names the source, its connection and the time zone. A control whose feature doesn't exist yet
+  names the source, its connection and the time zone, and while a required plugin is removed
+  marks it in `color.danger`, as in "Candles removed". A control whose feature doesn't exist yet
   is left out. In a narrow window the left side gives way first, so Search, Layout and Settings
   always fit.
 - **Focus**: the chart fills the window. Controls float on it in small islands that fade after

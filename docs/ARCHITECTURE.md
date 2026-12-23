@@ -61,14 +61,15 @@ copy engine code or reach into its private modules.
    for the source catalogs in the data folder (engine ADR 0067), each plugin limited to 1 MiB
    in each, then read `preferences.toml` from the data folder and hand it to the host with
    `Host::set_preferences`, before any node is added or a shell starts.
-3. Load the bundled plugins (§5), then the plugins the user installed (§6).
+3. Load the bundled plugins the user didn't remove (§5), then the plugins they installed (§6).
 4. Open the workspace, or start a new one (§7): the folder `achart --workspace <folder>` names,
    or else where the user was, the newest recent workspace that is still there and no other run
    has open, or else `workspaces/default` in the data folder, or a `default N` if other runs
    hold it (§15).
 5. Open the windows the workspace saved, or one window with a new chart if it saved none. Each
    chart draws candles of the source an entry opened on it (§12), or of the sample source
-   (§11). What steps 4 and 5 add goes in one repair, outside the undo history (§7).
+   (§11), or nothing if it has neither. What steps 4 and 5 add goes in one repair, outside the
+   undo history (§7).
 6. Load `trust-mark.toml` from the data folder into `Host::set_trust_mark`, or open first-start
    trust mark setup if missing or unreadable (§6).
 7. Set the host-reserved chords (`primary+s` to save, `primary+,` to open settings, the engine's
@@ -162,7 +163,7 @@ the `achart` binary, named `<id>.wasm`. An installer will put them in the same p
 
 Anyone who can write to that folder can drop a module into it, so being in the folder doesn't
 make a plugin trusted. `bundled::table()` lists the plugins the app ships, and for each one the
-permissions the app grants it and whether the app can start without it. A module loads with the
+permissions the app grants it and whether the app requires it. A module loads with the
 permissions its manifest asks for that the table also lists, compared whole: a grant of the
 network to one host doesn't cover a request for two. A swapped module that asks for more gets
 no more, and a module whose id isn't in the table doesn't load at all
@@ -175,7 +176,7 @@ app lists the missing plugins and stops. The log points to `scripts/build-plugin
 
 | Id | Grants | Required |
 |---|---|---|
-| `src.sample` | none | yes |
+| `src.sample` | none | no |
 | `src.kraken` | `net` to `api.kraken.com` and `ws.kraken.com`; `storage`, for its catalog's copy of the pair list | no |
 | `chart.candles` | none | yes |
 | `chart.line` | none | no |
@@ -190,10 +191,75 @@ It gets no permissions whatever its row says, since the host refuses every call 
 each series plugin's, which a new series of it starts from.
 
 A tool plugin loads with `Host::load_tool_plugin`, as a kind of drawing, and gets no permissions
-either (engine ADR 0048). The host doesn't keep its manifest, so the load does, for the plugin
-manager's Built in row.
+either (engine ADR 0048). The host doesn't keep its manifest, so the plugin manager reads it from
+the module.
 
 Plugins the user installs go through the permission prompt instead, and live elsewhere (§6).
+
+**Removing and restoring (#74).** The plugin manager can remove any bundled plugin. The removed
+ids are the app setting `plugins.removed` (`removal.rs`), which no settings page shows. The
+manager's rows come from the table, the manifest's roles and what the graph uses
+(`removal/rows.rs`), so a new bundled plugin needs only its table row. To remove a `required` plugin
+the user types its name. For any other, the setting `confirm-removals` says when the manager asks:
+always, by risk (the default, only if something uses the plugin) or never.
+
+Neither a removal nor a restore needs a restart (`app/removal.rs`):
+
+- **Removing** saves the list, stops the plugin if it's the running shell, and calls
+  `Host::unload_plugin_keeping`, which keeps the plugin's nodes and series in the workspace. If
+  another plugin needs it, it runs until quit.
+- **Restoring** loads the module, which builds the nodes again, and starts the configured shell
+  if it came back. The load runs on the main thread, and the app has no module cache yet (#133),
+  so the windows stall while the module compiles.
+
+Neither is an undo step, and Undo in the manager's toast is a restore. While a plugin is removed:
+
+- A split draws what its parent draws, so both come back with the source. Only a new window falls
+  back to the sample.
+- An indicator waits for the plugin of the source its chart draws, or of another indicator it
+  reads. It doesn't wait for a source its chart no longer draws.
+- An edit that closes a window or opens an entry on a chart changes what those charts own as if
+  the plugin were there. When a window closes, a source that a chart in another window draws
+  becomes that chart's. When an entry opens on the chart that owns a source, the source goes, and a
+  split that drew it moves to the new one, though it keeps its symbol (#147). A chart's
+  indicators follow it to its new source. The host can't edit a node it only keeps, so the app loads
+  the plugin for the edit alone, with no permissions and no step meanwhile (`AChart::with_kept`). All
+  of it is in the user's own undo step. A plugin that a loaded one needs stays out, since the host
+  wouldn't unload it again.
+- The engine closes a pane for the shell without asking the app. So right after the shell's call
+  the app takes that close back and makes it again, as one step, with the plugin loaded for it
+  (`AChart::keep_closed`). A chart that still draws the pane's source takes it over. With the plugin
+  loaded the engine's close stands, and the source goes with its pane (#143).
+
+So a restore usually has nothing to put right, and undo and redo walk only the user's steps. A
+restore still tidies up what such an edit couldn't, because the plugin didn't load for it
+(`sources::tidy`), since a source keeps its feed even where no chart shows it. In one undo step it
+gives each source without an owner to the chart that draws it, or removes it if nothing reads it,
+points each chart's indicators at what the chart draws, whichever chart owned the source they read,
+and removes a source its chart replaced. The user didn't make that step, so undo and redo walk it
+with the one before it, and none of them makes an edit. If the tidying removed a source whose chart
+closed steps earlier, one undo goes on until that chart is back, and one redo makes it all again.
+If the history no longer holds that close, everything is walked back and a toast says "Couldn't
+undo". The source comes back without its owner. Giving it one is an edit, which would drop what can
+be redone, so the app does it at the first step with nothing to redo. Opening a workspace tidies up
+in its repair (§7). Restoring Sample also gives candles to each chart that opened without a source,
+as the step "Sample restored". A removed tool's drawings stay in the workspace, hidden.
+
+At the start `removal::load` loads each removed plugin and unloads it before the workspace opens,
+so the host knows its name and the app the settings schemas of its series. A removed plugin gets no
+node, catalog, shell or host call. Loading a series plugin does bind it once, with its default
+settings, to learn whether it's a chart type. A required plugin's module has to be there even while
+the plugin is removed. Without the sample source, a new workspace's chart stays empty until the user
+opens something on it. A new chart gets no volume without a source or with volume removed.
+
+The user can restore a plugin from a chart that can't draw without it, from the palette
+(`plugins.restore.<id>`), or in the manager, which its shortcut and the host bar's Plugins button
+open even with no shell. A shell isn't told of the restore commands and can't run them, since it
+would bring back the plugin's permissions without the user. While a required plugin is removed the
+app also lists the command `plugins.removed`, titled such as "Candles removed". `shell.default`
+shows it as a mark in the status bar that opens the manager. While any chart has lost its prices
+with a removed plugin, required or not, the app lists `plugins.prices-removed` too. The shell's
+readout then shows no number, since the engine would give another series' value, such as volume.
 
 ## 6. Installed plugins and the trust screens
 
@@ -249,9 +315,10 @@ key in `preferences.toml`. Every app command's chord holds the engine's primary 
 in `preferences.toml` (engine #474): Command on macOS, as its apps' shortcuts do, and Control
 elsewhere. A `[keys]` line for `primary+o` binds or frees the same keys on every platform; one for
 `control+o` names Control on macOS too. The manager lists the bundled plugins that loaded under
-Built in (`trust::bundled_rows`), above the plugins the user installed. Click a name to see the
-permissions the bundled table grants. Built-in rows say Read-only. The engine still draws Remove
-and Restore, so those requests close the manager and explain that nothing changed (#74).
+Built in, with those the user removed (§5), above the plugins the user installed. Click a name to
+see the permissions the bundled table grants. The engine's manager doesn't say where its field
+for a plugin's name is, so the app reports a text area in the window's middle while the manager
+is open, without which no typed text arrives.
 Install closes the manager and shows how to run `achart --install plugin.wasm`. The engine's
 native dialogs only pick workspace folders and share files.
 From the manager the user reviews an installed plugin's permissions in the prompt or
@@ -347,7 +414,8 @@ up to four times; on Windows, lock files are opened so that nobody can delete on
 open (`unsaved/windows.rs`). Where the file system can't lock, as on some network shares, or the
 tries run out, the run reports it and carries on without the sweep.
 
-A saved workspace that has no sample node gets one added, as a new workspace does.
+A saved workspace that has no sample node gets one added, as a new workspace does, unless the
+user removed the sample source.
 
 **The repair.** What the app adds or changes at the start goes in one repair (engine ADR 0045):
 the sample source, the candles, the charts adopted into windows and a new workspace's first
@@ -572,8 +640,8 @@ rectangles. The readout writes the symbol, the source's name and the timeframe, 
 which is the close of candles (engine ADR 0065), and its change and change in percent in
 `color.up-text`, `color.down-text` or `color.text-muted` as it rose, fell or stayed. The bars are
 sized from `size.control`, the height `achart-ui` draws its controls at, and icons from
-`size.icon`. Restore on a chart whose plugin is gone opens the plugin manager, since the app has no
-restore flow yet.
+`size.icon`. Restore on a chart whose bundled plugin the user removed brings it back (§5); for any
+other plugin it opens the plugin manager.
 
 **Chart types, tools and the mode.** The app lists the host's chart-type commands
 (`Host::chart_type_commands`, `chart.type.<kind>`) and, for each loaded tool plugin, a

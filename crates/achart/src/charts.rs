@@ -14,8 +14,8 @@ use std::collections::BTreeMap;
 
 use achart_chart::ChartView;
 use achart_core::{
-    AxisId, ChartId, ColumnType, Graph, NodeId, OutputPort, Owner, PaneId, Placement, Schema,
-    Series, SeriesId, Walked,
+    AxisId, ChartId, ColumnType, Graph, InputPort, NodeId, OutputPort, Owner, PaneId, Placement,
+    Schema, Series, SeriesId, Unbuilt, Walked,
 };
 use achart_desktop::{
     EntryError, Host, NewChart, OpenEntry, Preferences, SavedDefaults, WindowKey, Windows,
@@ -33,7 +33,8 @@ use crate::{preferences, workspace};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Bars {
     pub(crate) candles: StartingSettings,
-    /// `None` if the volume plugin isn't loaded, when a new workspace's chart shows no volume.
+    /// `None` if the volume plugin didn't load at the start, when a new workspace's chart shows
+    /// no volume.
     volume: Option<StartingSettings>,
 }
 
@@ -110,19 +111,28 @@ pub(crate) fn sources(graph: &Graph) -> Vec<NodeId> {
 
 /// The series that draws the prices of the graph's chart `chart`, which owns it: its candles, or
 /// the line it shows in their place once the user picks that chart type. A line that draws an
-/// added plugin's column, such as a moving average, isn't one.
+/// added plugin's column, such as a moving average, isn't one. While a line's source is removed
+/// with its plugin nothing here tells what it read, so then the chart's first such line counts.
+/// That assumes each chart has a price series, which comes before any average. No screen removes
+/// one today; once one does, check here that the missing node isn't an average's.
 pub(crate) fn candles_of(graph: &Graph, chart: ChartId) -> Option<(SeriesId, &Series)> {
+    // Whether the node the series reads is a source, or `None` if the graph lacks the node.
     let reads_a_source = |series: &Series| {
-        let inputs = series
-            .inputs
-            .first()
-            .map(|output| graph.inputs(output.node));
-        inputs.flatten().is_some_and(<[_]>::is_empty)
+        let output = series.inputs.first()?;
+        graph.inputs(output.node).map(<[_]>::is_empty)
     };
-    graph.series_in_order().find(|(_, series)| {
-        series.owner == Some(Owner::Chart(chart))
-            && (series.kind == CANDLES || (series.kind == LINE && reads_a_source(series)))
-    })
+    let owned = || {
+        graph
+            .series_in_order()
+            .filter(|(_, series)| series.owner == Some(Owner::Chart(chart)))
+    };
+    owned()
+        .find(|(_, series)| {
+            series.kind == CANDLES || (series.kind == LINE && reads_a_source(series) == Some(true))
+        })
+        .or_else(|| {
+            owned().find(|(_, series)| series.kind == LINE && reads_a_source(series).is_none())
+        })
 }
 
 /// The volume bars the graph's chart `chart` owns, if it has them.
@@ -224,6 +234,22 @@ pub(crate) fn show_bars(
     source: NodeId,
 ) -> Result<(), String> {
     let input = bars_port(graph, source);
+    show_output(graph, bars, chart, layout, input)
+}
+
+/// As [`show_bars`], for the output `input`. Its node may be missing with its plugin, and the
+/// chart then draws once the plugin is back.
+///
+/// # Errors
+///
+/// As [`show_bars`].
+pub(crate) fn show_output(
+    graph: &mut Graph,
+    bars: &Bars,
+    chart: ChartId,
+    layout: &Chart,
+    input: OutputPort,
+) -> Result<(), String> {
     if let Some((id, volume)) = volume_of(graph, chart) {
         let volume = volume.clone();
         read_from(graph, id, volume, input)?;
@@ -265,6 +291,35 @@ pub(crate) fn bars_of(graph: &Graph, chart: ChartId) -> Option<OutputPort> {
     candles_of(graph, chart)?.1.inputs.first().copied()
 }
 
+/// The output that `input` was wired to when its node, or the one it reads, was last built, if the
+/// host keeps the wire because one of them isn't now.
+fn kept_wire(host: &Host, input: InputPort) -> Option<OutputPort> {
+    host.unconnected()
+        .iter()
+        .map(|wire| wire.connection)
+        .find(|wire| wire.to == input)
+        .map(|wire| wire.from)
+}
+
+/// Whether `input`, of a node of `chart`, lacks its data only until a plugin is back: the host
+/// keeps its wire from the source the chart draws, or from another indicator. An input of a source
+/// the chart no longer draws doesn't wait, since a chart's indicators follow it.
+pub(crate) fn waits(host: &Host, chart: ChartId, input: InputPort) -> bool {
+    let Some(from) = kept_wire(host, input) else {
+        return false;
+    };
+    let missing = |entry: &Unbuilt| entry.node.id == from.node;
+    if !host.unbuilt_nodes().iter().any(missing) {
+        return false;
+    }
+    let drawn = bars_of(host.graph(), chart).is_some_and(|bars| bars.node == from.node);
+    let is_indicator = || {
+        let mut wires = host.unconnected().iter().map(|wire| wire.connection);
+        wires.any(|wire| wire.to.node == from.node)
+    };
+    drawn || is_indicator()
+}
+
 /// Feeds the bars the candles of `chart` draw to the first input of each of its nodes if nothing
 /// feeds it, and to each input that `moved_from` feeds, the bars they drew before. A moving
 /// average follows its chart to another source this way, and reads again once its column is one
@@ -286,7 +341,7 @@ pub(crate) fn feed_readers(host: &mut Host, chart: ChartId, moved_from: Option<O
             let feeding = wires.iter().find(|wire| wire.to == input);
             let from = feeding.map(|wire| wire.from);
             // Another input may be meant to stay open, so only the first is filled.
-            let unwired = from.is_none() && index == 0;
+            let unwired = from.is_none() && index == 0 && !waits(host, chart, input);
             if unwired || (from.is_some() && from == moved_from && from != Some(bars)) {
                 unfed.push(input);
             }
@@ -356,7 +411,8 @@ fn add_volume_axis(chart: &mut Chart) -> Result<(PaneId, AxisId), String> {
 }
 
 /// Opens a window of a new chart of `sample`'s bars, showing [`SAMPLE_SYMBOL`], as one undo
-/// step, and returns its key. The
+/// step, and returns its key. Without a sample the chart is empty, with no symbol, until the
+/// user opens something on it. The
 /// first window of a new workspace opens in the start's repair, so no undo closes it.
 ///
 /// # Errors
@@ -366,17 +422,21 @@ pub(crate) fn open_window(
     host: &mut Host,
     windows: &mut Windows,
     bars: &Bars,
-    sample: NodeId,
+    sample: impl Into<Option<NodeId>>,
 ) -> Result<WindowKey, String> {
+    let sample = sample.into();
     let mut chart = workspace::new_chart();
+    // Without a source, or with volume removed, nothing would use its axis.
     let volume = match &bars.volume {
-        Some(start) => Some((start, add_volume_axis(&mut chart)?)),
-        None => None,
+        Some(start) if sample.is_some() && host.manifest(VOLUME).is_some() => {
+            Some((start, add_volume_axis(&mut chart)?))
+        }
+        Some(_) | None => None,
     };
     let new = NewChart {
         view: ChartView::new(),
         chart,
-        symbol: SAMPLE_SYMBOL.into(),
+        symbol: sample.map_or_else(String::new, |_| SAMPLE_SYMBOL.into()),
         timeframe: String::new(),
     };
     let layout = new.chart.clone();
@@ -385,6 +445,9 @@ pub(crate) fn open_window(
         .open(host, new)
         .map_err(|error| error.to_string())
         .and_then(|(key, chart)| {
+            let Some(sample) = sample else {
+                return Ok(key);
+            };
             let graph = host.graph_mut();
             show_bars(graph, bars, chart, &layout, sample)?;
             // After the candles, because the corner readout and the first legend row are those
@@ -404,8 +467,8 @@ pub(crate) fn open_window(
 }
 
 /// Gives each chart the windows show that has no series the candles of the source it owns, or
-/// of `sample`, as one undo step, and returns how many it gave. A workspace saved before the
-/// charts drew series has none.
+/// of `sample`, as one undo step, and returns how many it gave. A chart with neither stays
+/// empty. A workspace saved before the charts drew series has none.
 ///
 /// At the start the app makes it in the repair [`workspace::open`] starts, outside the undo
 /// history, so a first undo after opening such a workspace keeps the candles.
@@ -417,8 +480,9 @@ pub(crate) fn place_missing_bars(
     host: &mut Host,
     windows: &mut Windows,
     bars: &Bars,
-    sample: NodeId,
+    sample: impl Into<Option<NodeId>>,
 ) -> Result<usize, String> {
+    let sample = sample.into();
     let mut without = Vec::new();
     for key in windows.keys() {
         let Some(layout) = windows.window(key).and_then(|window| window.layout()) else {
@@ -438,15 +502,19 @@ pub(crate) fn place_missing_bars(
     }
     // A group with no edits leaves no step.
     host.graph_mut().begin_group();
+    let mut given = 0;
     for (chart, layout) in &without {
-        let source = source_of(host.graph(), *chart).unwrap_or(sample);
+        let Some(source) = source_of(host.graph(), *chart).or(sample) else {
+            continue;
+        };
+        given += 1;
         if let Err(error) = show_bars(host.graph_mut(), bars, *chart, layout, source) {
             abandon(host, windows);
             return Err(error);
         }
     }
     host.graph_mut().end_group();
-    Ok(without.len())
+    Ok(given)
 }
 
 /// Takes back the undo group the graph has open, and the windows with it. A failure to is
@@ -572,7 +640,7 @@ pub(crate) fn followers(
             if id == picked.chart {
                 continue;
             }
-            let plugin = follower_plugin(graph, id, &picked.plugin)?;
+            let plugin = follower_plugin(graph, id, &picked.plugin);
             targets.push((key, id, plugin));
         }
     }
@@ -580,31 +648,29 @@ pub(crate) fn followers(
 }
 
 /// The shared sample is a placeholder with no catalog. Only a borrowed sample
-/// can give way to the picked plugin; an owned source must answer for itself.
-fn follower_plugin(graph: &Graph, chart: ChartId, picked: &str) -> Result<String, NotOpened> {
+/// can give way to the picked plugin; an owned source must answer for itself. A chart
+/// whose source was removed with its plugin follows as one with no source.
+fn follower_plugin(graph: &Graph, chart: ChartId, picked: &str) -> String {
     let owned = source_of(graph, chart);
     let source = owned.or_else(|| Some(candles_of(graph, chart)?.1.inputs.first()?.node));
-    let Some(node) = source else {
-        return Ok(picked.to_owned());
-    };
-    let kind = &graph.description(node).ok_or(NotOpened::Unavailable)?.kind;
-    if owned.is_none() && kind == SAMPLE_SOURCE {
-        return Ok(picked.to_owned());
+    // A source whose plugin is removed isn't in the graph, so it can't answer.
+    let live = source.and_then(|node| graph.description(node));
+    match live {
+        Some(node) if owned.is_some() || node.kind != SAMPLE_SOURCE => node.kind.clone(),
+        Some(_) | None => picked.to_owned(),
     }
-    Ok(kind.clone())
 }
 
-/// Opens the selection and its exact matches in one undo step. Only the last edit
-/// publishes, once every chart has its source and candles.
-pub(crate) fn open(
-    host: &mut Host,
-    windows: &mut Windows,
-    bars: &Bars,
+/// The pick of each chart that follows `picked`'s ([`followers`]): the picked entry, or the match
+/// for its symbol that `matches` has from its own source, in the timeframe the chart shows.
+pub(crate) fn linked(
+    graph: &Graph,
+    windows: &Windows,
     picked: &Picked,
     matches: &BTreeMap<String, Entry>,
-) -> Result<(), NotOpened> {
+) -> Result<Vec<Picked>, NotOpened> {
     let mut linked = Vec::new();
-    for (window, chart, plugin) in followers(host.graph(), windows, picked)? {
+    for (window, chart, plugin) in followers(graph, windows, picked)? {
         let entry = if plugin == picked.plugin {
             &picked.entry
         } else {
@@ -613,7 +679,7 @@ pub(crate) fn open(
                 .filter(|entry| entry.kind == picked.entry.kind)
                 .ok_or(NotOpened::Unavailable)?
         };
-        let state = host.graph().chart(chart).ok_or(NotOpened::NoChart)?;
+        let state = graph.chart(chart).ok_or(NotOpened::NoChart)?;
         let timeframe = entry
             .timeframes
             .iter()
@@ -626,13 +692,25 @@ pub(crate) fn open(
             entry: entry.clone(),
         });
     }
+    Ok(linked)
+}
+
+/// Opens the selection and the picks of the charts linked to it ([`linked`]) in one undo step.
+/// Only the last edit publishes, once every chart has its source and candles.
+pub(crate) fn open(
+    host: &mut Host,
+    windows: &mut Windows,
+    bars: &Bars,
+    picked: &Picked,
+    linked: &[Picked],
+) -> Result<(), NotOpened> {
     let label = match picked.entry.kind {
         EntryKind::Symbol(_) => "Symbol changed",
         EntryKind::File | EntryKind::Metric => "Source changed",
     };
     host.graph_mut().begin_group_with_label(label);
     let opened = (|| {
-        for selection in std::iter::once(picked).chain(&linked) {
+        for selection in std::iter::once(picked).chain(linked) {
             load(host, windows, bars, selection)?;
         }
         if let EntryKind::Symbol(symbol) = &picked.entry.kind {

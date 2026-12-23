@@ -9,23 +9,20 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use achart_desktop::{
-    Approval, BundledRow, BundledState, ConfirmLevel, Cursor, Decision, Host, InstallError,
-    InstalledPlugin, LogicalSize, ManagerRequest, PermissionPrompt, PluginFile, PluginFolder,
-    PluginLoaded, PluginManager, Regranted, TextArea, UnloadError, WindowKey,
+    Approval, Cursor, Decision, Host, InstallError, InstalledPlugin, LogicalSize, ManagerRequest,
+    PermissionPrompt, PluginFile, PluginFolder, PluginLoaded, PluginManager, Regranted, TextArea,
+    UnloadError, WindowKey,
 };
-use achart_draw::Command;
 use achart_draw::input::{Input, TextEvent};
 use achart_draw::text::Measure;
 use achart_draw::theme::Theme;
-use achart_host::manifest::{Manifest, Permission};
+use achart_draw::{Command, Rect};
+use achart_host::manifest::Permission;
 
-use crate::bundled::{
-    Bundled, CANDLES, LINE, MOVING_AVERAGE, SHELL_DEFAULT, TRENDLINE, VOLUME, granted, is_tool,
-    loaded_tools, tool_problem,
-};
+use crate::bundled::{Bundled, is_loaded, is_tool, tool_problem};
 use crate::installed::is_bundled;
+use crate::removal::rows::bundled_rows;
 use crate::report;
-use crate::settings_ui::catalog::display_name;
 use crate::trust_mark;
 use crate::trust_mark::setup::{SetupOutcome, TrustMarkSetup};
 
@@ -35,8 +32,13 @@ pub(crate) struct Trust {
     installs: PluginFolder,
     /// The bundled plugins, whose ids an install can't take.
     bundled: Vec<Bundled>,
-    /// The manifests of the bundled tools that loaded, which the host doesn't keep.
-    bundled_tools: Vec<Manifest>,
+    /// The folder of the bundled plugins' modules, which says what a removed one is.
+    modules: PathBuf,
+    /// What the user asked the manager to do with a bundled plugin, until
+    /// [`take_bundled_request`](Self::take_bundled_request) asks.
+    bundled_request: Option<ManagerRequest>,
+    /// The size of the window the screen was last drawn in, which text events don't carry.
+    size: LogicalSize<u32>,
     pub(crate) shown: Option<Shown>,
     /// The plugin whose load the last approved install or review began, until
     /// [`take_began`](Self::take_began) asks.
@@ -127,7 +129,9 @@ impl Trust {
         Self {
             installs,
             bundled: table,
-            bundled_tools: Vec::new(),
+            modules: PathBuf::new(),
+            bundled_request: None,
+            size: LogicalSize::new(0, 0),
             shown: None,
             began: None,
             installing: BTreeMap::new(),
@@ -139,11 +143,24 @@ impl Trust {
         }
     }
 
-    /// Lists the bundled tools with the manifests `tools` in the plugin manager.
-    #[must_use]
-    pub(crate) fn with_bundled_tools(mut self, tools: Vec<Manifest>) -> Self {
-        self.bundled_tools = tools;
-        self
+    /// These screens with the bundled plugins' modules in `modules`.
+    pub(crate) fn with_modules(self, modules: PathBuf) -> Self {
+        Self { modules, ..self }
+    }
+
+    /// The folder of the bundled plugins' modules.
+    pub(crate) fn modules(&self) -> &Path {
+        &self.modules
+    }
+
+    /// The folder of the plugins the user installed.
+    pub(crate) fn installs(&self) -> &PluginFolder {
+        &self.installs
+    }
+
+    /// The bundled plugins.
+    pub(crate) fn bundled(&self) -> &[Bundled] {
+        &self.bundled
     }
 
     /// Opens first-start trust mark setup, saving to `mark_path` on confirmation and then opening
@@ -201,10 +218,30 @@ impl Trust {
     pub(crate) fn open_manager(&mut self, host: &Host) -> Result<(), InstallError> {
         let listed = self.installs.list()?;
         let manager = PluginManager::new(&listed)
-            .with_bundled(bundled_rows(host, &self.bundled, &self.bundled_tools))
+            .with_bundled(bundled_rows(host, &self.modules, &self.bundled, None))
             .with_trust_mark(host.trust_mark().cloned());
         self.shown = Some(Shown::Manager(Box::new(manager)));
         Ok(())
+    }
+
+    /// Lists the bundled plugins again if the manager is open, after one was removed or
+    /// restored. `unused` is the one just removed if nothing used it.
+    pub(crate) fn refresh_bundled(&mut self, host: &Host, unused: Option<&str>) {
+        if let Some(Shown::Manager(manager)) = &mut self.shown {
+            manager.set_bundled(bundled_rows(host, &self.modules, &self.bundled, unused));
+        }
+    }
+
+    /// Closes the plugin manager if it's open.
+    pub(crate) fn close_manager(&mut self) {
+        if matches!(self.shown, Some(Shown::Manager(_))) {
+            self.shown = None;
+        }
+    }
+
+    /// What the user asked the manager to do with a bundled plugin since the last call.
+    pub(crate) fn take_bundled_request(&mut self) -> Option<ManagerRequest> {
+        self.bundled_request.take()
     }
 
     /// Opens the permission prompt for reviewing the installed plugin `id`, from the source
@@ -269,13 +306,24 @@ impl Trust {
         }
     }
 
-    /// Routes IME text to the setup screen; the other screens take none.
+    /// Routes IME text to the setup screen, and to the manager, where the user types the name of
+    /// a required plugin to remove it; the prompts take none.
     pub(crate) fn text(&mut self, host: &mut Host, event: &TextEvent, theme: &Theme) -> bool {
-        let Some(Shown::Setup { screen, .. }) = &mut self.shown else {
-            return false;
-        };
-        let outcome = screen.text(event, theme, host.measurer());
-        self.finish_setup(host, outcome)
+        match &mut self.shown {
+            Some(Shown::Setup { screen, .. }) => {
+                let outcome = screen.text(event, theme, host.measurer());
+                self.finish_setup(host, outcome)
+            }
+            Some(Shown::Manager(manager)) => {
+                let response = manager.text(event, theme, self.size, host.measurer());
+                if let Some(request) = response.request {
+                    self.request(host, request);
+                    return true;
+                }
+                response.redraw
+            }
+            Some(Shown::Install { .. } | Shown::Review { .. }) | None => false,
+        }
     }
 
     /// Current pointer cursor over the open trust screen.
@@ -289,12 +337,30 @@ impl Trust {
         }
     }
 
-    /// Focused text field and caret in window pixels when trust mark setup holds IME focus.
+    /// Focused text field and caret in window pixels when trust mark setup holds IME focus, or
+    /// the window's middle while the manager is open.
+    ///
+    /// The event loop sends typed text only while there is a text area, and the engine's manager
+    /// doesn't say when or where its field for a required plugin's name shows. It ignores text
+    /// while there is none.
     #[must_use]
     pub(crate) fn text_area(&self) -> Option<TextArea> {
         match &self.shown {
             Some(Shown::Setup { screen, .. }) => screen.text_area(),
-            Some(Shown::Install { .. } | Shown::Review { .. } | Shown::Manager(_)) | None => None,
+            Some(Shown::Manager(_)) => {
+                let size = self.size.cast::<f32>();
+                let middle = Rect {
+                    x: size.width / 2.0,
+                    y: size.height / 2.0,
+                    width: 0.0,
+                    height: 0.0,
+                };
+                Some(TextArea {
+                    field: middle,
+                    caret: middle,
+                })
+            }
+            Some(Shown::Install { .. } | Shown::Review { .. }) | None => None,
         }
     }
 
@@ -339,6 +405,7 @@ impl Trust {
         size: LogicalSize<u32>,
         measure: &dyn Measure,
     ) -> Vec<Command> {
+        self.size = size;
         match &mut self.shown {
             None => Vec::new(),
             Some(Shown::Setup { screen, .. }) => screen.draw(theme, size, measure),
@@ -547,13 +614,10 @@ impl Trust {
     pub(crate) fn request(&mut self, host: &mut Host, request: ManagerRequest) {
         match request {
             ManagerRequest::Close => self.shown = None,
-            // Closing also discards the manager's pending Undo. Nothing changed on disk (#74).
+            // The app does these: they reach the windows, the shell and the keymap.
             ManagerRequest::RemoveBundled(_)
             | ManagerRequest::RestoreBundled(_)
-            | ManagerRequest::RestoreDefaults => {
-                self.shown = None;
-                self.manager_message = Some("Built-in plugins are read-only. No plugins changed.");
-            }
+            | ManagerRequest::RestoreDefaults => self.bundled_request = Some(request),
             ManagerRequest::Install => {
                 self.shown = None;
                 self.manager_message = Some(
@@ -636,11 +700,6 @@ impl Trust {
     }
 }
 
-/// Whether a plugin with the id `id` runs, a drawing tool or any other kind.
-fn is_loaded(host: &Host, id: &str) -> bool {
-    host.manifest(id).is_some() || loaded_tools(host).iter().any(|tool| tool.plugin == id)
-}
-
 /// Runs the loaded plugin `id` with `approval` from now on, and says what became of its nodes
 /// and its catalog. A plugin that isn't loaded has nothing to restart.
 fn apply_grants(host: &mut Host, id: &str, approval: &Approval) -> Regranted {
@@ -662,42 +721,6 @@ fn apply_grants(host: &mut Host, id: &str, approval: &Approval) -> Regranted {
             Regranted::default()
         }
     }
-}
-
-/// The manager's Built in rows: each plugin of the bundled `table` that loaded, with its
-/// manifest's version and the permissions it runs with, which are those its manifest asks for
-/// that the table grants. `tools` are the manifests of the bundled tools that loaded. A bundled
-/// module that didn't load isn't listed.
-fn bundled_rows(host: &Host, table: &[Bundled], tools: &[Manifest]) -> Vec<BundledRow> {
-    table
-        .iter()
-        .filter_map(|bundled| {
-            let tool = tools.iter().find(|tool| tool.id == bundled.id);
-            let manifest = host.manifest(bundled.id).or(tool)?;
-            Some(BundledRow {
-                id: bundled.id.into(),
-                version: manifest.version.clone(),
-                name: manifest
-                    .name
-                    .clone()
-                    .unwrap_or_else(|| display_name(host, bundled.id)),
-                kind: match bundled.id {
-                    CANDLES | LINE | VOLUME => "Series",
-                    MOVING_AVERAGE => "Indicator",
-                    SHELL_DEFAULT => "Shell",
-                    TRENDLINE => "Tool",
-                    _ => "Data",
-                }
-                .into(),
-                granted: granted(&manifest.permissions, &bundled.grants),
-                state: BundledState::Loaded,
-                usage: "Read-only".into(),
-                effects: vec!["Removal unavailable".into()],
-                confirm: ConfirmLevel::Ask,
-                required: bundled.required,
-            })
-        })
-        .collect()
 }
 
 #[cfg(test)]

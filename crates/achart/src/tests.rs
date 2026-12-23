@@ -36,6 +36,7 @@ use crate::test_support::{
     hand_empty_preferences, host_for, host_with_catalog, host_with_sample, redo, run_catalog,
     sample_wasm, shell_wasm, store_at, undo, volume_wasm,
 };
+use crate::trust::Trust;
 use crate::trust_mark;
 use crate::workspace::{self, Location, Started, Unopened};
 
@@ -625,7 +626,7 @@ fn a_new_workspace_gets_one_window_of_the_samples_candles() {
     assert!(!as_saved, "a new workspace was never saved");
     let chart = windows.window(WindowKey(0)).unwrap().focus().unwrap();
     let (_, candles) = charts::candles_of(host.graph(), chart).unwrap();
-    assert_eq!(candles.inputs, [started.source.output(0)]);
+    assert_eq!(candles.inputs, [started.source.unwrap().output(0)]);
 }
 
 #[test]
@@ -699,7 +700,7 @@ fn a_reopened_workspace_draws_the_candles_of_the_source_an_entry_opened() {
         window: key,
         chart,
     };
-    charts::open(&mut host, &mut windows, &bars, &picked, &BTreeMap::new()).unwrap();
+    charts::open(&mut host, &mut windows, &bars, &picked, &[]).unwrap();
     host.save_workspace(&folder, &windows.saved()).unwrap();
 
     let mut reopened = host_with_catalog(&folder);
@@ -721,7 +722,11 @@ fn a_reopened_workspace_draws_the_candles_of_the_source_an_entry_opened() {
     let graph = reopened.graph();
     assert!(charts::source_of(graph, chart).is_none());
     let (_, candles) = charts::candles_of(graph, chart).unwrap();
-    assert_eq!(candles.inputs, [started.source.output(0)], "the sample's");
+    assert_eq!(
+        candles.inputs,
+        [started.source.unwrap().output(0)],
+        "the sample's"
+    );
 }
 
 /// What `start` gives for the workspace in `folder` after `workspace.json` is set to `file`.
@@ -1132,22 +1137,24 @@ fn open_trust_runs_setup_when_trust_mark_is_missing_or_corrupt() {
     let installs = installed::folder_in(&folder);
     let mut host = empty_host(&folder);
 
-    let missing = open_trust(&mut host, &folder, installs.clone(), shipped(), None);
+    let missing = open_trust(
+        &mut host,
+        &folder,
+        Trust::new(installs.clone(), bundled::table()),
+        None,
+    );
     assert!(missing.is_open(), "missing trust-mark.toml opens setup");
     assert!(host.trust_mark().is_none(), "host has no mark yet");
 
     fs::write(trust_mark::path_in(&folder), "not valid toml").unwrap();
-    let corrupt = open_trust(&mut host, &folder, installs, shipped(), None);
+    let corrupt = open_trust(
+        &mut host,
+        &folder,
+        Trust::new(installs, bundled::table()),
+        None,
+    );
     assert!(corrupt.is_open(), "unreadable trust-mark.toml opens setup");
     assert!(host.trust_mark().is_none(), "corrupt mark isn't loaded");
-}
-
-/// The bundled table, as if none of its tools loaded.
-fn shipped() -> crate::Shipped {
-    crate::Shipped {
-        table: bundled::table(),
-        tools: Vec::new(),
-    }
 }
 
 #[test]
@@ -1159,7 +1166,12 @@ fn open_trust_loads_saved_mark_and_handles_install_argument() {
     trust_mark::save(&trust_mark::path_in(&folder), &mark).unwrap();
 
     let open = |host: &mut Host, install: Option<&Path>| {
-        open_trust(host, &folder, installs.clone(), shipped(), install)
+        open_trust(
+            host,
+            &folder,
+            Trust::new(installs.clone(), bundled::table()),
+            install,
+        )
     };
     assert!(
         !open(&mut host, None).is_open(),
@@ -1354,7 +1366,6 @@ fn a_new_workspaces_chart_gets_volume_when_its_plugin_is_loaded() {
             &mut Vec::new(),
         )
         .unwrap()
-        .0
     };
     assert_eq!(loaded(), bars(), "candles alone without the plugin");
     fs::write(plugins.join("chart.volume.wasm"), volume_wasm()).unwrap();
@@ -1443,7 +1454,7 @@ fn the_first_undo_after_a_repair_takes_back_the_last_saved_step() {
     undo(&mut host, &mut windows);
     assert_eq!(symbol(&host, first), "BTC", "the last saved step");
     assert_eq!(candles(&host), [true, true], "the repair stays");
-    assert_eq!(workspace::sample_node(&host), Some(started.source));
+    assert_eq!(workspace::sample_node(&host), started.source);
     assert_eq!(shown(&windows, WindowKey(1)), [unshown]);
     undo(&mut host, &mut windows);
     assert_eq!(symbol(&host, first), "");

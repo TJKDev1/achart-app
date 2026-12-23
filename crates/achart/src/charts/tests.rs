@@ -23,7 +23,8 @@ use super::{
     place_missing_bars, show_bars, source_of, volume_of, your_defaults,
 };
 use crate::bundled::{
-    CANDLES, KRAKEN_HOSTS, KRAKEN_SOURCE, LINE, MOVING_AVERAGE, SAMPLE_SYMBOL, VOLUME,
+    CANDLES, KRAKEN_HOSTS, KRAKEN_SOURCE, LINE, MOVING_AVERAGE, SAMPLE_SOURCE, SAMPLE_SYMBOL,
+    VOLUME,
 };
 use crate::test_support::{
     CATALOG_ID, bars, bars_with_volume, empty_folder, hand_empty_preferences, host_with_catalog,
@@ -101,12 +102,14 @@ impl Setup {
     }
 
     fn open(&mut self, picked: &Picked) -> Result<(), NotOpened> {
+        let matches = std::collections::BTreeMap::new();
+        let linked = super::linked(self.host.graph(), &self.windows, picked, &matches)?;
         open(
             &mut self.host,
             &mut self.windows,
             &self.bars,
             picked,
-            &std::collections::BTreeMap::new(),
+            &linked,
         )
     }
 
@@ -550,15 +553,9 @@ fn a_chart_with_no_symbol_takes_its_sources() {
     show_bars(graph, &setup.bars, split, &layout, node).unwrap();
     show_bars(graph, &setup.bars, sampled, &layout, setup.sample).unwrap();
     let picked = crate::test_support::SECOND_CATALOG_ID;
-    assert_eq!(
-        super::follower_plugin(graph, split, picked).unwrap(),
-        CATALOG_ID
-    );
-    assert_eq!(
-        super::follower_plugin(graph, sampled, picked).unwrap(),
-        picked
-    );
-    assert_eq!(super::follower_plugin(graph, bare, picked).unwrap(), picked);
+    assert_eq!(super::follower_plugin(graph, split, picked), CATALOG_ID);
+    assert_eq!(super::follower_plugin(graph, sampled, picked), picked);
+    assert_eq!(super::follower_plugin(graph, bare, picked), picked);
     let symbol = |setup: &Setup, chart| setup.host.graph().chart(chart).unwrap().symbol.clone();
 
     assert_eq!(
@@ -931,8 +928,8 @@ fn a_source_without_volume_draws_its_candles_and_no_volume_bars() {
 
 #[test]
 fn a_chart_saved_with_volume_draws_its_candles_without_the_volume_plugin() {
-    let folder = empty_folder("charts-volume-unloaded");
-    let mut setup = setup_on(host_with_catalog(&folder), &folder, bars_with_volume());
+    let mut setup = setup_with_volume("charts-volume-unloaded");
+    setup.host.unload_plugin_keeping(VOLUME).unwrap();
     setup.host.graph_mut().wake(setup.sample);
     setup.host.step(Timestamp(60_000_000_000)).unwrap();
     setup.host.before_frame(&[setup.chart]);
@@ -1261,4 +1258,71 @@ fn the_candles_read_the_first_output_of_bars() {
         other.output(0),
         "the first if none"
     );
+}
+
+#[test]
+fn a_chart_with_no_source_and_no_sample_opens_empty() {
+    let mut setup = setup("no-sample");
+    let (host, windows, bars) = (&mut setup.host, &mut setup.windows, &setup.bars);
+    let key = open_window(host, windows, bars, None).unwrap();
+    let chart = windows.window(key).unwrap().focus().unwrap();
+    assert!(candles_of(host.graph(), chart).is_none());
+    assert_eq!(host.graph().chart(chart).unwrap().symbol, "");
+    assert_eq!(place_missing_bars(host, windows, bars, None), Ok(0));
+    assert_eq!(place_missing_bars(host, windows, bars, setup.sample), Ok(1));
+}
+
+#[test]
+fn volume_gets_no_axis_once_removed_or_without_a_source() {
+    let mut setup = setup_with_volume("volume-removed");
+    let axes = |windows: &Windows, key| {
+        let layout = windows.window(key).unwrap().layout().unwrap();
+        layout.charts()[0].1.panes.panes()[0].axes.len()
+    };
+    assert_eq!(axes(&setup.windows, setup.key), 2);
+    let (host, windows, bars) = (&mut setup.host, &mut setup.windows, &setup.bars);
+    let empty = open_window(host, windows, bars, None).unwrap();
+    assert_eq!(axes(windows, empty), 1, "no source to draw volume of");
+    host.unload_plugin_keeping(VOLUME).unwrap();
+    let removed = open_window(host, windows, bars, setup.sample).unwrap();
+    assert_eq!(axes(windows, removed), 1, "nothing would use it");
+}
+
+#[test]
+fn a_linked_chart_whose_source_was_removed_follows_the_pick() {
+    let mut setup = setup("charts-linked-removed");
+    let (key, chart) = open_linked(&mut setup);
+    let (_, sampled) = open_linked(&mut setup);
+    let layout = workspace::new_chart();
+    let graph = setup.host.graph_mut();
+    show_bars(graph, &setup.bars, sampled, &layout, setup.sample).unwrap();
+    setup.host.unload_plugin_keeping(SAMPLE_SOURCE).unwrap();
+    let picked = Picked {
+        window: key,
+        chart,
+        ..setup.picked(entry("SYM042"), None)
+    };
+    let lookup = crate::picker::linked::Lookup::new(&setup.host, &setup.windows, &picked);
+    assert!(lookup.unwrap().is_none(), "no other catalog to ask");
+    setup.open(&picked).unwrap();
+    let source = source_of(setup.host.graph(), sampled).unwrap();
+    assert_eq!(setup.settings(source).str("symbol").unwrap(), "SYM042");
+}
+
+#[test]
+fn a_price_line_whose_source_was_removed_moves_to_the_picked_one() {
+    let mut setup = setup("charts-line-removed");
+    setup.host.load_series_plugin(&line_wasm()).unwrap();
+    let chart = setup.chart;
+    let line = format!("{}{LINE}", achart_desktop::CHART_TYPE_COMMAND);
+    let changed = setup.host.run_chart_type_command(chart, &line);
+    assert!(changed.unwrap().unwrap());
+    setup.host.unload_plugin_keeping(SAMPLE_SOURCE).unwrap();
+    setup.open(&setup.picked(entry("SYM007"), None)).unwrap();
+    let source = setup.shown().unwrap();
+    let graph = setup.host.graph();
+    let series: Vec<_> = graph.series_in_order().map(|(_, series)| series).collect();
+    assert_eq!(series.len(), 1, "no second price series");
+    assert_eq!(series[0].kind, LINE);
+    assert_eq!(series[0].inputs, [source.output(0)]);
 }

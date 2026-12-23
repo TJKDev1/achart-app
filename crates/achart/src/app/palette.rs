@@ -35,10 +35,11 @@ use achart_palette::{
 };
 
 use self::intents::AppIntents;
-use super::{AChart, PALETTE_PIN, installed_commands};
+use super::{AChart, PALETTE_PIN, installed_commands, user_commands};
 use crate::bundled::{self, Bundled, LINE, MOVING_AVERAGE};
 use crate::installed;
 use crate::picker::Picker;
+use crate::removal::{PRICES_COMMAND, REMOVED_COMMAND};
 use crate::settings_ui::appearance::AppChoices;
 use crate::{charts, preferences, report, shell};
 
@@ -258,11 +259,12 @@ fn nanos_since_epoch(time: SystemTime) -> Option<i64> {
 /// marked bundled or with when it was installed, as `origins` says.
 fn palette_sources(host: &Host, keymap: &Keymap, origins: &Origins) -> PaletteSources {
     let mut sources =
-        PaletteSources::commands(host, &installed_commands(host), keymap, Platform::current());
-    // The pin's chord works in the symbols' tabs; as a row it would have no tab to pin.
-    sources
-        .app_commands
-        .retain(|command| command.command.id != PALETTE_PIN);
+        PaletteSources::commands(host, &user_commands(host), keymap, Platform::current());
+    // The pin's chord works in the symbols' tabs; as a row it would have no tab to pin. The other
+    // two tell the shell what is removed, and Restore rows say what to do about it.
+    sources.app_commands.retain(|command| {
+        ![PALETTE_PIN, REMOVED_COMMAND, PRICES_COMMAND].contains(&command.command.id.as_str())
+    });
     for command in &mut sources.plugin_commands {
         (command.bundled, command.installed_at) = origins.of(&command.plugin_id);
     }
@@ -434,7 +436,7 @@ impl AChart {
 
     /// Keys owns conflict, save and Undo feedback. Publish the new bindings before the next key.
     pub(super) fn rebind(&mut self, host: &mut Host, window: WindowKey, edit: &KeyEdit) {
-        let app = installed_commands(host);
+        let app = user_commands(host);
         let keys = PaletteKeys {
             app: &app,
             plugins: &host.bus().commands(),
@@ -453,7 +455,11 @@ impl AChart {
         match result {
             Ok(Some(map)) => {
                 self.keymap = map;
-                host.shell_installed(&app, &self.keymap, shell::RESERVED_COMMANDS);
+                host.shell_installed(
+                    &installed_commands(host),
+                    &self.keymap,
+                    shell::RESERVED_COMMANDS,
+                );
                 self.refresh_palette_sources(host, window, &self.origins());
             }
             Ok(None) => {}
@@ -500,6 +506,8 @@ impl AChart {
     /// - [`receive`](Self::receive), before linked charts take a symbol;
     /// - [`handle_shell_effects`](Self::handle_shell_effects), before the shell's effects apply;
     /// - `close_requested`, before a window other than the palette's closes;
+    /// - [`with_kept`](Self::with_kept), and a removal or restore of a bundled plugin, before they
+    ///   load or unload plugins;
     /// - [`prepare_save`](Self::prepare_save), before each save.
     pub(crate) fn before_outside_edit(&mut self, host: &mut Host) {
         take_back_preview(&mut self.palette.layer, &mut self.windows, host);
@@ -931,7 +939,10 @@ impl AChart {
         if let Some(redraw) = self.run_row_action(host, window, action) {
             return redraw;
         }
-        match run_palette_command(&mut self.windows, host, window, action) {
+        let ran = self.keep_closed(host, |app, host| {
+            run_palette_command(&mut app.windows, host, window, action)
+        });
+        match ran {
             Some(Ok(CommandRun::App)) => {
                 // Only an app command's row runs the app's command.
                 if let PaletteAction::RunAppCommand { command, .. } = action {

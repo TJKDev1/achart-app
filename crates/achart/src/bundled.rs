@@ -70,7 +70,8 @@ pub(crate) struct Bundled {
     /// The permissions the app grants it. A permission its manifest asks for that isn't here
     /// is left out, so a module that was swapped for one asking for more gets no more.
     pub(crate) grants: Vec<Permission>,
-    /// Whether the app can't start without it.
+    /// Whether the app can't start without its module, and removing it asks the user to type its
+    /// name (VISION §3).
     pub(crate) required: bool,
 }
 
@@ -80,7 +81,7 @@ pub(crate) fn table() -> Vec<Bundled> {
         Bundled {
             id: SAMPLE_SOURCE,
             grants: Vec::new(),
-            required: true,
+            required: false,
         },
         Bundled {
             id: KRAKEN_SOURCE,
@@ -90,7 +91,7 @@ pub(crate) fn table() -> Vec<Bundled> {
             ],
             required: false,
         },
-        // The app can't draw a chart without its candles (VISION §3).
+        // Without its candles a chart draws no bars.
         Bundled {
             id: CANDLES,
             grants: Vec::new(),
@@ -111,7 +112,7 @@ pub(crate) fn table() -> Vec<Bundled> {
             grants: Vec::new(),
             required: false,
         },
-        // The app needs its default shell so the default shell setting always resolves (VISION §3).
+        // Without its default shell a window has only the host's bar.
         Bundled {
             id: SHELL_DEFAULT,
             grants: Vec::new(),
@@ -166,6 +167,11 @@ pub(crate) fn loaded_tools(host: &Host) -> Vec<ToolPlugin> {
         .tools
 }
 
+/// Whether a plugin with the id `id` runs, a drawing tool or any other kind.
+pub(crate) fn is_loaded(host: &Host, id: &str) -> bool {
+    host.manifest(id).is_some() || loaded_tools(host).iter().any(|tool| tool.plugin == id)
+}
+
 /// The folder beside the executable at `exe` that holds the bundled plugins.
 pub(crate) fn folder_beside(exe: &Path) -> PathBuf {
     exe.with_file_name("plugins")
@@ -184,9 +190,6 @@ pub(crate) struct Loaded {
     /// The settings schema of each series plugin it loaded, by id, which a new series of the
     /// plugin starts from: the host keeps the schemas of node plugins only.
     pub(crate) series: Vec<(String, SettingsSchema)>,
-    /// The manifest of each tool plugin it loaded, which the plugin manager lists: the host keeps
-    /// the manifests of node and series plugins only.
-    pub(crate) tools: Vec<Manifest>,
     /// Why each module it skipped didn't load, or why the folder couldn't be listed.
     pub(crate) problems: Vec<LoadProblem>,
 }
@@ -202,16 +205,12 @@ impl Loaded {
         self.problems.push(LoadProblem { summary, detail });
     }
 
-    fn add(&mut self, plugin: LoadedPlugin) {
+    pub(crate) fn add(&mut self, plugin: LoadedPlugin) {
         match plugin {
-            LoadedPlugin::Node(id) => self.ids.push(id),
+            LoadedPlugin::Other(id) => self.ids.push(id),
             LoadedPlugin::Series(id, schema) => {
                 self.ids.push(id.clone());
                 self.series.push((id, schema));
-            }
-            LoadedPlugin::Tool(manifest) => {
-                self.ids.push(manifest.id.clone());
-                self.tools.push(manifest);
             }
         }
     }
@@ -234,19 +233,18 @@ impl Loaded {
     }
 }
 
-/// A plugin [`load_one`] loaded, by the kind of host it runs in.
-enum LoadedPlugin {
-    /// A node, panel or shell plugin, by its id.
-    Node(String),
+/// A plugin [`load_one`] loaded.
+pub(crate) enum LoadedPlugin {
     /// A series plugin, by its id, with its settings schema.
     Series(String, SettingsSchema),
-    /// A tool plugin, with its manifest.
-    Tool(Manifest),
+    /// Any other plugin, by its id.
+    Other(String),
 }
 
 /// Loads each module in `folder` whose plugin is in `table` into `host`, with the permissions
 /// [`granted`] gives it. A module that can't be read or loaded, or isn't in the table, is
-/// skipped, and the problem is noted, so one bad file doesn't stop the app.
+/// skipped, and the problem is noted, so one bad file doesn't stop the app. One `host` says the
+/// user removed is left out ([`removal::load`](crate::removal::load)).
 pub(crate) fn load(host: &mut Host, folder: &Path, table: &[Bundled]) -> Loaded {
     let mut loaded = Loaded::default();
     let modules = match modules(folder) {
@@ -263,6 +261,9 @@ pub(crate) fn load(host: &mut Host, folder: &Path, table: &[Bundled]) -> Loaded 
         }
     };
     for path in modules {
+        if is_removed(host, &path) {
+            continue;
+        }
         match load_one(host, &path, table) {
             Ok(plugin) => loaded.add(plugin),
             Err(problem) => loaded.problem(
@@ -309,8 +310,21 @@ pub(crate) fn modules(folder: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(modules)
 }
 
+/// Whether the module at `path` is of a plugin `host` unloaded for the user.
+fn is_removed(host: &Host, path: &Path) -> bool {
+    !host.removed_plugins().is_empty()
+        && fs::read(path)
+            .ok()
+            .and_then(|wasm| read_manifest(&wasm).ok())
+            .is_some_and(|manifest| host.removed_plugins().contains_key(&manifest.id))
+}
+
 /// Loads the module at `path` if `table` lists its plugin, and returns what it loaded.
-fn load_one(host: &mut Host, path: &Path, table: &[Bundled]) -> Result<LoadedPlugin, String> {
+pub(crate) fn load_one(
+    host: &mut Host,
+    path: &Path,
+    table: &[Bundled],
+) -> Result<LoadedPlugin, String> {
     let wasm = fs::read(path).map_err(|error| error.to_string())?;
     let manifest = read_manifest(&wasm).map_err(|error| error.to_string())?;
     let bundled = table
@@ -327,15 +341,16 @@ fn load_one(host: &mut Host, path: &Path, table: &[Bundled]) -> Result<LoadedPlu
         return Ok(LoadedPlugin::Series(id, schema));
     }
     if is_tool(&manifest) {
-        host.load_tool_plugin(&wasm)
-            .map_err(|error| error.to_string())?;
-        return Ok(LoadedPlugin::Tool(manifest));
+        return host
+            .load_tool_plugin(&wasm)
+            .map(LoadedPlugin::Other)
+            .map_err(|error| error.to_string());
     }
     let approved = granted(&manifest.permissions, &bundled.grants);
     let id = host
         .load_plugin(&wasm, &approved)
         .map_err(|error| error.to_string())?;
-    Ok(LoadedPlugin::Node(id))
+    Ok(LoadedPlugin::Other(id))
 }
 
 #[cfg(test)]

@@ -55,8 +55,9 @@ impl Location {
 /// The workspace the app runs, once [`open`] has opened or started it.
 #[derive(Debug)]
 pub(crate) struct Started {
-    /// The node of the sample source the charts show.
-    pub(crate) source: NodeId,
+    /// The node of the sample source, which charts with no source of their own show, or `None` if
+    /// the user removed the sample.
+    pub(crate) source: Option<NodeId>,
     /// The windows `workspace.json` holds, each with its charts' viewports, panes, link groups
     /// and symbols. Empty for a new workspace.
     pub(crate) windows: Vec<SavedWindow>,
@@ -246,8 +247,8 @@ pub(crate) fn write_empty(folder: &Path) -> Result<(), Box<dyn Error>> {
 }
 
 /// Finishes opening the workspace: reports the nodes it left out, puts unshown charts in windows,
-/// starts the repair and adds the sample source if it's missing. `opened` is `None` for a new
-/// workspace, and `unopened` is the file that didn't open, if there was one.
+/// starts the repair and adds the sample source if it's missing and loaded. `opened` is `None`
+/// for a new workspace, and `unopened` is the file that didn't open, if there was one.
 ///
 /// # Errors
 ///
@@ -295,11 +296,13 @@ fn repair(
         ));
     }
     let saved_source = sample_node(host);
-    let as_saved = was_saved && saved_source.is_some() && relaid.is_empty();
-    let source = match saved_source {
-        Some(node) => node,
-        None => add_sample(host)?,
+    let added = if saved_source.is_none() && host.manifest(SAMPLE_SOURCE).is_some() {
+        Some(add_sample(host)?)
+    } else {
+        None
     };
+    let as_saved = was_saved && added.is_none() && relaid.is_empty();
+    let source = saved_source.or(added);
     Ok(Started {
         source,
         windows,

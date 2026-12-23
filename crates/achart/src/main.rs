@@ -43,7 +43,7 @@ use achart_desktop::{
     WindowOptions, Windows, appearance_fields, monotonic_clock, run_windows,
 };
 use achart_draw::theme::{Mode, Theme};
-use achart_host::manifest::{Manifest, valid_id};
+use achart_host::manifest::valid_id;
 use achart_host::settings_schema::{StaticField, StaticGroup, StaticSettingsSchema, ToSchema};
 
 use crate::app::{AChart, AppPalette, Failures, Saver, TITLE, build_theme};
@@ -70,6 +70,7 @@ mod notice;
 mod picker;
 mod preferences;
 mod recent;
+mod removal;
 mod settings_ui;
 mod shell;
 #[cfg(test)]
@@ -108,7 +109,7 @@ const APPEARANCE_FIELDS: [StaticField; 3] = {
 };
 const APPEARANCE_GROUP: StaticGroup = StaticGroup::inputs("Appearance", &APPEARANCE_FIELDS);
 pub(crate) const SETTINGS: StaticSettingsSchema =
-    StaticSettingsSchema::new(&[APPEARANCE_GROUP, shell::GROUP]);
+    StaticSettingsSchema::new(&[APPEARANCE_GROUP, removal::GROUP, shell::GROUP]);
 /// The system's mode until a window reports it, and for good where the system never does (X11).
 const SYSTEM_MODE_AT_START: Mode = Mode::Dark;
 
@@ -151,9 +152,9 @@ fn prepare(reports: &mut Vec<String>) -> Result<Launch, Box<dyn Error>> {
     let (mut opening, in_use) = claimed.opening(&data.join(workspaces::FOLDER));
     let (stores, unsaved) = stores_before_open(&data, &opening.folder, opening.access);
     let mut host = host_with_preferences(&data, &stores)?;
-    let installs = installed::folder_in(&data);
     let exe = env::current_exe()?;
-    let (bars, shipped) = load_plugins_and_bars(&mut host, &exe, &installs, reports)?;
+    let trust = trust_beside(installed::folder_in(&data), &exe);
+    let bars = load_plugins_and_bars(&mut host, &exe, trust.installs(), reports)?;
     let mut dialogs = Dialogs::new();
     let (started, mut windows, as_saved) = start(&mut host, &mut opening, &bars, &mut dialogs)?;
     dialogs::startup_reports(&mut dialogs, reports);
@@ -181,7 +182,7 @@ fn prepare(reports: &mut Vec<String>) -> Result<Launch, Box<dyn Error>> {
         theme_problems: opened_theme.problems,
         close_save_failed: false,
         failures: Failures::default(),
-        trust: open_trust(&mut host, &data, installs, shipped, install.as_deref()),
+        trust: open_trust(&mut host, &data, trust, install.as_deref()),
         keymap: Keymap::default(),
         picker: None,
         linked: None,
@@ -203,6 +204,12 @@ fn prepare(reports: &mut Vec<String>) -> Result<Launch, Box<dyn Error>> {
         opening,
         data,
     })
+}
+
+/// The plugin manager and the trust screens for the plugins in `installs` and those bundled beside
+/// `exe`.
+fn trust_beside(installs: PluginFolder, exe: &Path) -> Trust {
+    Trust::new(installs, bundled::table()).with_modules(bundled::folder_beside(exe))
 }
 
 /// What a run leaves once its windows have closed: deletes its `unsaved` stores, and the
@@ -251,17 +258,9 @@ fn remove_untouched(data: &Path, folder: &Path) -> io::Result<()> {
     }
 }
 
-/// The plugins the app ships, for the plugin manager.
-struct Shipped {
-    /// Every bundled plugin, loaded or not.
-    table: Vec<Bundled>,
-    /// The manifests of the bundled tools that loaded, which the host doesn't keep.
-    tools: Vec<Manifest>,
-}
-
 /// Loads the plugins beside `exe` and in `installs` into `host` ([`load_plugins`]), starts its
 /// clock for the draw budget, and returns the bars with the settings in the host's preferences,
-/// with volume if its plugin loaded, and what the app ships.
+/// with volume if its plugin loaded.
 ///
 /// # Errors
 ///
@@ -271,7 +270,7 @@ fn load_plugins_and_bars(
     exe: &Path,
     installs: &PluginFolder,
     reports: &mut Vec<String>,
-) -> Result<(Bars, Shipped), Box<dyn Error>> {
+) -> Result<Bars, Box<dyn Error>> {
     let table = bundled::table();
     let loaded = load_plugins(
         host,
@@ -293,28 +292,18 @@ fn load_plugins_and_bars(
     // The host reports a series whose Draw takes over 2 ms in 60 frames running.
     host.series_mut()
         .set_clock(monotonic_clock(), DRAW_BUDGET_NANOS);
-    let shipped = Shipped {
-        table,
-        tools: loaded.tools,
-    };
-    Ok((bars, shipped))
+    Ok(bars)
 }
 
-/// Loads the saved trust mark into `host` and creates the trust state, opening first-start setup
-/// when no valid trust mark exists yet (deferring any `--install` until setup confirms).
-fn open_trust(
-    host: &mut Host,
-    data: &Path,
-    installs: PluginFolder,
-    shipped: Shipped,
-    install: Option<&Path>,
-) -> Trust {
+/// Loads the saved trust mark into `host` and returns `trust` with the screen to start on:
+/// first-start setup when no valid trust mark exists yet (deferring any `--install` until setup
+/// confirms), or the prompt for `install`.
+fn open_trust(host: &mut Host, data: &Path, mut trust: Trust, install: Option<&Path>) -> Trust {
     let mark_path = trust_mark::path_in(data);
     let loaded = trust_mark::load(&mark_path).unwrap_or_else(|error| {
         report(&error);
         None
     });
-    let mut trust = Trust::new(installs, shipped.table).with_bundled_tools(shipped.tools);
     let Some(mark) = loaded else {
         trust.open_setup(mark_path, install.map(Path::to_path_buf));
         return trust;
@@ -488,8 +477,9 @@ fn start(
 }
 
 /// The windows of the workspace `started`, or one window with a new chart if it saved none,
-/// each chart drawing its source's bars with `bars`. Returns them, and whether the graph is
-/// still the one `workspace.json` holds: charts saved before they drew series get candles.
+/// each chart drawing its source's bars with `bars`, or nothing if it has no source and the user
+/// removed the sample. Returns them, and whether the graph is still the one `workspace.json`
+/// holds: charts saved before they drew series get candles.
 ///
 /// The new window and the candles go in the repair [`workspace::open`] started, which this ends
 /// ([`workspace::end_repair`]), so an undo can't take them back: the user's first undo takes
@@ -510,12 +500,13 @@ fn open_windows(
     windows
         .restore(host.graph(), &started.windows, |_, _, _| ChartView::new())
         .map_err(|error| error.to_string())?;
+    let tidied = removal::sources::tidy(host, &[]);
     let as_saved = if windows.keys().is_empty() {
         charts::open_window(host, &mut windows, bars, sample)?;
         false
     } else {
         let placed = charts::place_missing_bars(host, &mut windows, bars, sample)?;
-        started.as_saved && placed == 0
+        started.as_saved && placed == 0 && !tidied
     };
     // A workspace saved before charts took their source's symbol has charts with none. Naming
     // them in the repair drops the saved undo steps that touched them.
@@ -974,8 +965,9 @@ fn add_recent(recent: &mut Recent, saver: Option<&Saver>) {
     }
 }
 
-/// Loads the bundled plugins of `table` in `folder`, then the plugins the user installed in
-/// `installs`, reports each plugin it skipped, and returns what the bundled load did.
+/// Loads the bundled plugins of `table` in `folder` that the user didn't remove, then the plugins
+/// they installed in `installs`, reports each plugin it skipped, and returns what the bundled
+/// load did.
 ///
 /// # Errors
 ///
@@ -987,7 +979,7 @@ fn load_plugins(
     table: &[Bundled],
     reports: &mut Vec<String>,
 ) -> Result<bundled::Loaded, String> {
-    let loaded = bundled::load(host, folder, table);
+    let loaded = removal::load(host, folder, table);
     let installed = installed::load(host, installs, table);
     for problem in loaded.problems.iter().chain(&installed.problems) {
         report(&problem.detail);

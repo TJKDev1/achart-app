@@ -765,14 +765,7 @@ fn link_five_minute_chart(
         entry: row.entry.clone(),
         timeframe: Some(1),
     };
-    charts::open(
-        host,
-        &mut app.windows,
-        &app.bars,
-        &picked,
-        &std::collections::BTreeMap::new(),
-    )
-    .unwrap();
+    charts::open(host, &mut app.windows, &app.bars, &picked, &[]).unwrap();
     for key in [window, other] {
         let chart = app.windows.window(key).unwrap().focus().unwrap();
         app.windows

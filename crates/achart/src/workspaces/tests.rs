@@ -14,9 +14,7 @@ use crate::app::tests::{press, primary_key, started_app};
 use crate::app::{AChart, DUPLICATE_WORKSPACE, NEW_WORKSPACE, PREVIOUS_WORKSPACE, Saver};
 use crate::bundled::{DEFAULT_THEME, SAMPLE_SYMBOL};
 use crate::in_use::InUse;
-use crate::test_support::{
-    CATALOG_ID, candles_wasm, catalog_wasm, empty_folder, empty_host, run_catalog, store_at,
-};
+use crate::test_support::{CATALOG_ID, catalog_wasm, empty_folder, run_catalog, store_at};
 use crate::workspace::{self, Unswitched, sample_node};
 
 thread_local! {
@@ -999,14 +997,14 @@ fn a_new_workspace_that_doesnt_open_stays_when_the_app_closes() {
     let default = root.join("workspaces").join(DEFAULT);
     let newer = br#"{"version": 4000000000}"#;
     workspace_holding(&root, DEFAULT, newer);
-    let (mut app, _host) = app_in(&root);
+    let (mut app, mut host) = app_in(&root);
     assert!(app.saver.is_none(), "the start left default alone");
-    // A host without the sample source, so the new workspace's graph opens but can't get one,
-    // and this run saved nothing to open again.
-    let mut host = empty_host(&root.join("unsaved"));
-    host.load_series_plugin(&candles_wasm()).unwrap();
+    // This run saved nothing to open again.
+    let new = root.join("workspaces/new");
+    FAIL_OPEN.with_borrow_mut(|fail| *fail = Some(new));
 
     let error = app.new_workspace(&mut host, "new").unwrap_err();
+    FAIL_OPEN.with_borrow_mut(|fail| *fail = None);
     assert!(error.contains("couldn't open"), "{error}");
     assert!(app.windows.keys().is_empty(), "the app closes");
     assert!(app.saver.is_none());

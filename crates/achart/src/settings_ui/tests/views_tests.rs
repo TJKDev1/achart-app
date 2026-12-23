@@ -455,6 +455,8 @@ fn the_appearance_page_puts_a_dot_label_and_control_in_columns() {
             ("", "Clear signal"),
             ("", "Red up"),
             ("", "Projector"),
+            ("", "Plugins"),
+            ("", "Confirm removals"),
         ]
     );
     let Widget::Segmented(mode) = &cells(&grid.children[2])[0] else {

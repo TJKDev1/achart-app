@@ -47,6 +47,11 @@ const ALL_TIMEFRAMES: [&str; 6] = ["1m", "5m", "15m", "1h", "4h", "1d"];
 pub(crate) const CHART_TYPE_PREFIX: &str = "chart.type.";
 /// The app's command that switches between light and dark, on while dark.
 pub(crate) const DARK_MODE_COMMAND: &str = "dark-mode";
+/// The app's command that opens the plugin manager, listed only while a plugin the app needs is
+/// removed, and titled with what is.
+pub(crate) const REMOVED_COMMAND: &str = "plugins.removed";
+/// The app's command listed only while a chart has lost its prices with a removed plugin.
+pub(crate) const PRICES_COMMAND: &str = "plugins.prices-removed";
 /// The app's command that opens the command palette on every scope.
 pub(crate) const PALETTE_COMMAND: &str = "palette";
 /// The app's command that opens the command palette on Add.
@@ -150,6 +155,12 @@ pub(crate) fn chart_types(installed: &Installed) -> Vec<ChartType> {
             })
         })
         .collect()
+}
+
+/// Whether a chart lost its prices with a removed plugin, which the app says by listing
+/// [`PRICES_COMMAND`]. A chart's readout may then be another series' value, such as volume.
+pub(crate) fn price_is_removed(installed: &Installed) -> bool {
+    has_app_command(installed, PRICES_COMMAND)
 }
 
 /// An action triggered by a widget in the top bar, left rail or panel dock header.
