@@ -6,6 +6,8 @@ use achart_draw::theme::{ColorToken, LengthToken, Theme};
 use achart_draw::{Command, Dash, Length, Paint, Point, Rect, Stroke, shadow};
 use achart_ui::{Area, Popover};
 
+use crate::panel::{POPOVER_STEP, cast_shadow, inset};
+
 /// The dialog's largest size in Full mode.
 pub(crate) const MAX_FULL_WIDTH: f32 = 1160.0;
 pub(crate) const MAX_FULL_HEIGHT: f32 = 820.0;
@@ -293,13 +295,7 @@ pub(crate) fn frame_commands(layout: Layout) -> Vec<Command> {
     let corners = |top: f32, bottom_left: f32| [top, top, 0.0, bottom_left];
     let mut commands = vec![
         fill(layout.window, ColorToken::Scrim),
-        Command::Shadow {
-            rect: layout.dialog,
-            radius: Length::Pixels(radius),
-            color: Paint::Token(ColorToken::Shadow),
-            offset: Length::Token(LengthToken::ShadowOffset),
-            blur: Length::Token(LengthToken::ShadowBlur),
-        },
+        cast_shadow(layout.dialog, radius),
         surface(layout.dialog, [radius; 4], ColorToken::Background),
         surface(layout.bar, corners(radius, 0.0), ColorToken::Chrome),
     ];
@@ -329,7 +325,7 @@ pub(crate) fn frame_commands(layout: Layout) -> Vec<Command> {
     let mut outline = outline(layout.dialog, [radius; 4]);
     outline.extend(outline.first().copied());
     commands.push(Command::Polyline {
-        stroke: thin(ColorToken::Border),
+        stroke: thin(ColorToken::Divider),
         points: outline,
     });
     commands
@@ -367,19 +363,10 @@ pub(crate) fn area_of(rect: Rect, focused: bool) -> Area {
     }
 }
 
-/// Shrinks `rect` inward on every edge by `pad`, clamping dimensions to zero.
-pub(crate) fn inset(rect: Rect, pad: f32) -> Rect {
-    Rect {
-        x: rect.x + pad,
-        y: rect.y + pad,
-        width: (rect.width - 2.0 * pad).max(0.0),
-        height: (rect.height - 2.0 * pad).max(0.0),
-    }
-}
-
 /// Wraps `commands`, which `theme` draws on surface step `step`, in a clip positioned at `rect`,
-/// followed by any unclipped `popover`, on step 2. Colours such as a selected row's are relative
-/// to the surface under them, and the window resolves whatever is left as on the background.
+/// followed by any unclipped `popover`, on the step of menus. Colours such as a selected row's are
+/// relative to the surface under them, and the window resolves whatever is left as on the
+/// background.
 pub(crate) fn clipped_frame(
     theme: &Theme,
     step: u8,
@@ -399,16 +386,11 @@ pub(crate) fn clipped_frame(
         commands,
     }];
     if let Some(popover) = popover {
-        let list = on_popover(theme, popover.commands);
+        let mut list = popover.commands;
+        theme.resolve_tokens(&mut list, POPOVER_STEP);
         out.extend(translate_commands(list, rect.x, rect.y));
     }
     out
-}
-
-/// `commands`, an open list's, in the colours `theme` has on its surface, step 2.
-pub(crate) fn on_popover(theme: &Theme, mut commands: Vec<Command>) -> Vec<Command> {
-    theme.resolve_tokens(&mut commands, 2);
-    commands
 }
 
 /// Converts an `achart-ui` cursor to a desktop [`Cursor`].

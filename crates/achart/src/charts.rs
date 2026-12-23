@@ -14,8 +14,8 @@ use std::collections::BTreeMap;
 
 use achart_chart::ChartView;
 use achart_core::{
-    AxisId, ChartId, ColumnType, Graph, InputPort, NodeId, OutputPort, Owner, PaneId, Placement,
-    Schema, Series, SeriesId, Unbuilt, Walked,
+    AbandonError, AxisId, ChartId, ColumnType, Graph, InputPort, NodeDescription, NodeId,
+    OutputPort, Owner, PaneId, Placement, Schema, Series, SeriesId, Unbuilt, Walked,
 };
 use achart_desktop::{
     EntryError, Host, NewChart, OpenEntry, Preferences, SavedDefaults, WindowKey, Windows,
@@ -520,17 +520,21 @@ pub(crate) fn place_missing_bars(
 /// Takes back the undo group the graph has open, and the windows with it. A failure to is
 /// reported, and the edits stay.
 fn abandon(host: &mut Host, windows: &mut Windows) {
-    match host.with_factory(|graph, factory| graph.abandon_group(factory)) {
-        Ok(walked) => {
-            let app_edits = if let Walked::Step { app_edits, .. } = walked {
-                app_edits
-            } else {
-                Vec::new()
-            };
-            let _others = windows.walked(host.graph(), &app_edits, |_, _, _| ChartView::new());
-        }
-        Err(error) => crate::report(&format!("couldn't take back a part-made edit: {error}")),
+    if let Err(error) = try_abandon(host, windows) {
+        crate::report(&format!("couldn't take back a part-made edit: {error}"));
     }
+}
+
+/// [`abandon`], for a caller that says itself what a failure means.
+fn try_abandon(host: &mut Host, windows: &mut Windows) -> Result<(), AbandonError> {
+    let walked = host.with_factory(|graph, factory| graph.abandon_group(factory))?;
+    let app_edits = if let Walked::Step { app_edits, .. } = walked {
+        app_edits
+    } else {
+        Vec::new()
+    };
+    let _others = windows.walked(host.graph(), &app_edits, |_, _, _| ChartView::new());
+    Ok(())
 }
 
 /// An entry the user picked in a source's catalog, to open on a chart.
@@ -697,17 +701,23 @@ pub(crate) fn linked(
 
 /// Opens the selection and the picks of the charts linked to it ([`linked`]) in one undo step.
 /// Only the last edit publishes, once every chart has its source and candles.
+///
+/// Returns whether the edits stay. They go if each chart shows the entry already: the engine gives
+/// a chart whose source an unlinked chart draws too a copy of it, whatever the entry.
 pub(crate) fn open(
     host: &mut Host,
     windows: &mut Windows,
     bars: &Bars,
     picked: &Picked,
     linked: &[Picked],
-) -> Result<(), NotOpened> {
+) -> Result<bool, NotOpened> {
     let label = match picked.entry.kind {
         EntryKind::Symbol(_) => "Symbol changed",
         EntryKind::File | EntryKind::Metric => "Source changed",
     };
+    let charts = || std::iter::once(picked).chain(linked).map(|pick| pick.chart);
+    let on_show = |graph: &Graph| charts().map(|chart| OnShow::of(graph, chart)).collect();
+    let before: Vec<OnShow> = on_show(host.graph());
     host.graph_mut().begin_group_with_label(label);
     let opened = (|| {
         for selection in std::iter::once(picked).chain(linked) {
@@ -721,18 +731,54 @@ pub(crate) fn open(
         Ok(())
     })();
     if let Err(error) = opened {
-        let walked = host
-            .with_factory(|graph, factory| graph.abandon_group(factory))
-            .map_err(|undo| {
-                NotOpened::Graph(format!("{error}, and the edits it made stay: {undo}"))
-            })?;
-        if let Walked::Step { app_edits, .. } = walked {
-            let _others = windows.walked(host.graph(), &app_edits, |_, _, _| ChartView::new());
-        }
+        try_abandon(host, windows)
+            .map_err(|undo| NotOpened::Graph(format!("{error}, and its edits stay: {undo}")))?;
         return Err(error);
     }
+    let after = on_show(host.graph());
+    let shows_the_same = before.iter().zip(&after).all(|(old, new)| old.is_same(new));
+    let is_copied = before
+        .iter()
+        .zip(&after)
+        .any(|(old, new)| old.node != new.node);
+    if shows_the_same && is_copied {
+        try_abandon(host, windows).map_err(|undo| NotOpened::Graph(undo.to_string()))?;
+        return Ok(false);
+    }
     host.graph_mut().end_group();
-    Ok(())
+    Ok(true)
+}
+
+/// What a chart shows of an entry.
+#[derive(Debug)]
+struct OnShow {
+    /// The source whose bars it draws.
+    node: Option<NodeId>,
+    description: Option<NodeDescription>,
+    symbol: String,
+    timeframe: String,
+}
+
+impl OnShow {
+    fn of(graph: &Graph, chart: ChartId) -> Self {
+        let node = bars_of(graph, chart).map(|bars| bars.node);
+        let state = graph.chart(chart);
+        Self {
+            node,
+            description: node.and_then(|node| graph.description(node)).cloned(),
+            symbol: state.map(|chart| chart.symbol.clone()).unwrap_or_default(),
+            timeframe: state
+                .map(|chart| chart.timeframe.clone())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Whether `other` shows the same bars under the same name, from whichever node.
+    fn is_same(&self, other: &Self) -> bool {
+        self.description == other.description
+            && self.symbol == other.symbol
+            && self.timeframe == other.timeframe
+    }
 }
 
 /// Loads one chart without publishing a change to the group.

@@ -2,10 +2,11 @@ use achart_core::Timestamp;
 use achart_desktop::{LogicalSize, WindowKey};
 use achart_draw::input::{Button, Modifiers, PointerAction, PointerEvent};
 use achart_draw::theme::{LengthToken, Mode, Theme};
-use achart_draw::{Command, Point, Rect};
+use achart_draw::{Command, Point};
 
 use super::{Pointed, TOAST_FOR, Toasts, Walk};
 use crate::picker::draw::Surface;
+use crate::test_support::panel_of;
 
 const WINDOW: WindowKey = WindowKey(3);
 /// The graph's revision after each walk the tests show.
@@ -160,14 +161,14 @@ fn the_hovered_button_is_filled_and_a_closed_window_drops_its_toast() {
             .filter(|command| matches!(command, Command::FillRects { .. }))
             .count()
     };
-    assert_eq!(fills(&toasts), 1, "the surface");
+    assert_eq!(fills(&toasts), 0, "no button is under the pointer");
     let (_, button) = texts(&toasts, WINDOW)[1];
     pointer(
         &mut toasts,
         PointerAction::Moved,
         Point::new(button.x + 1.0, button.y - 2.0),
     );
-    assert_eq!(fills(&toasts), 2, "and the button's hover");
+    assert_eq!(fills(&toasts), 1, "the button's hover");
     toasts.close(WindowKey(4));
     assert!(!labels(&toasts, WINDOW).is_empty(), "another window closed");
     toasts.close(WINDOW);
@@ -180,16 +181,8 @@ fn a_toast_sits_above_the_windows_foot_and_clears_what_is_below() {
     let mut toasts = Toasts::default();
     toasts.walked(WINDOW, Walk::Undo, REVISION);
     let top = |above: f32| {
-        toasts
-            .draw(WINDOW, surface(&theme), above)
-            .into_iter()
-            .find_map(|command| {
-                let Command::FillRects { rects, .. } = command else {
-                    return None;
-                };
-                rects.first().map(|rect| rect.y)
-            })
-            .unwrap()
+        let commands = toasts.draw(WINDOW, surface(&theme), above);
+        panel_of(&commands).y
     };
     assert!(top(0.0) < 600.0, "inside the window");
     assert!((top(0.0) - top(40.0) - 40.0).abs() < 0.001, "40 px higher");
@@ -202,7 +195,8 @@ fn the_toast_sits_centred_around_its_label_and_button() {
     toasts.walked(WINDOW, Walk::Undo, REVISION);
     let commands = toasts.draw(WINDOW, surface(&theme), 0.0);
     let [
-        Command::FillRects { rects, .. },
+        Command::Shadow { rect, .. },
+        Command::FillTriangles { .. },
         Command::Polyline { .. },
         Command::Text {
             origin: label,
@@ -216,10 +210,7 @@ fn the_toast_sits_centred_around_its_label_and_button() {
         },
     ] = &commands[..]
     else {
-        panic!("a surface, its border, the label and the button: {commands:?}");
-    };
-    let [rect] = rects[..] else {
-        panic!("one surface: {rects:?}");
+        panic!("a panel, the label and the button: {commands:?}");
     };
     let font = theme.length(LengthToken::TextMd);
     let padding = theme.length(LengthToken::MediumSpace);
@@ -254,40 +245,6 @@ fn the_toast_sits_centred_around_its_label_and_button() {
         assert!((got - want).abs() < 0.01, "{what}: {got} for {want}");
     }
     assert_ne!(label_weight, button_weight, "the button stands out");
-}
-
-#[test]
-fn the_border_goes_round_the_toast() {
-    let theme = theme();
-    let mut toasts = Toasts::default();
-    toasts.walked(WINDOW, Walk::Redo, REVISION);
-    let commands = toasts.draw(WINDOW, surface(&theme), 0.0);
-    let [
-        Command::FillRects { rects, .. },
-        Command::Polyline { points, .. },
-        ..,
-    ] = &commands[..]
-    else {
-        panic!("a surface and its border first: {commands:?}");
-    };
-    assert_eq!(corners(points), corners_of(rects[0]));
-}
-
-/// Each of `points` as its coordinates.
-fn corners(points: &[Point]) -> Vec<(f32, f32)> {
-    points.iter().map(|point| (point.x, point.y)).collect()
-}
-
-/// The corners of `rect` clockwise from the top left, back to it.
-fn corners_of(rect: Rect) -> Vec<(f32, f32)> {
-    let (right, bottom) = (rect.x + rect.width, rect.y + rect.height);
-    vec![
-        (rect.x, rect.y),
-        (right, rect.y),
-        (right, bottom),
-        (rect.x, bottom),
-        (rect.x, rect.y),
-    ]
 }
 
 #[test]

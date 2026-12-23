@@ -29,7 +29,7 @@ use super::catalog::{
 };
 use super::layout::{
     Layout, MAX_FULL_HEIGHT, MAX_FULL_WIDTH, MAX_PAGE_WIDTH, MAX_QUICK_WIDTH, Shape, area_of,
-    clipped_frame, contains, frame_commands, inset, local_input, to_cursor, translate_commands,
+    clipped_frame, contains, frame_commands, local_input, to_cursor, translate_commands,
     translate_text_area,
 };
 use super::search::{Destination, levenshtein, nearest_term, search_fields};
@@ -39,6 +39,7 @@ use super::{Action, EditTarget, Outcome, SettingsEnv, SettingsUi};
 use crate::app::AChart;
 use crate::bundled::{CANDLES, LINE, MOVING_AVERAGE, SAMPLE_SOURCE};
 use crate::charts::your_defaults;
+use crate::panel::inset;
 use crate::picker::{PICKER_STATE, PINNED};
 use crate::test_support::{empty_folder, line_wasm, moving_average_wasm, shell_wasm};
 use crate::toast::Walk;

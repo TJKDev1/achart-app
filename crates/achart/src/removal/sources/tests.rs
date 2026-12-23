@@ -7,8 +7,7 @@ use achart_core::{
 use achart_desktop::Host;
 
 use super::{
-    drop_all_replaced, drop_replaced, feed_all_moved, hand_over, kept_for, orphans, owns_kept,
-    settle, unread,
+    drop_all_replaced, drop_replaced, feed_all_moved, kept_for, orphans, owns_kept, settle, unread,
 };
 use crate::app::tests::app;
 use crate::bundled::{KRAKEN_SOURCE, MOVING_AVERAGE, SAMPLE_SOURCE};
@@ -319,31 +318,15 @@ fn a_source_is_unread_only_if_no_screen_shows_it() {
     let (app, mut host, window) = full_app(&folder);
     let layout = app.windows.window(window).unwrap().layout().unwrap();
     let (chart, layout) = layout.charts()[0];
-    let [drawn, charts, windows, unowned] = [(); 4].map(|()| add_kraken(&mut host));
+    let [drawn, charts, windows, panels, unowned] = [(); 5].map(|()| add_kraken(&mut host));
     add_reader(&mut host, chart, &[closes().columns]);
     let graph = host.graph_mut();
     let window = Owner::Window(WindowId(window.0));
     graph.set_owner(charts, Some(Owner::Chart(chart))).unwrap();
     graph.set_owner(windows, Some(window)).unwrap();
+    // Any node a window owns stands for a panel here.
+    let panel = Owner::Node(windows);
+    graph.set_owner(panels, Some(panel)).unwrap();
     show_bars(graph, &app.bars, chart, layout, drawn).unwrap();
     assert_eq!(unread(&host), [charts, unowned].into());
-}
-
-#[test]
-fn only_a_chart_that_stays_takes_a_source_over() {
-    let folder = empty_folder("sources-hand-over");
-    let (mut app, mut host, window) = full_app(&folder);
-    let sample = sample_node(&host).unwrap();
-    let other = open_window(&mut host, &mut app.windows, &app.bars, sample).unwrap();
-    let [first, second] =
-        [window, other].map(|window| app.windows.window(window).unwrap().focus().unwrap());
-    let own = |host: &mut Host| {
-        let owner = Some(Owner::Chart(first));
-        host.graph_mut().set_owner(sample, owner).unwrap();
-    };
-    own(&mut host);
-    hand_over(host.graph_mut(), &[first, second]);
-    assert_eq!(host.graph().owner(sample), Some(Owner::Chart(first)));
-    hand_over(host.graph_mut(), &[first]);
-    assert_eq!(host.graph().owner(sample), Some(Owner::Chart(second)));
 }

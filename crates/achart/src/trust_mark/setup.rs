@@ -16,6 +16,7 @@ use achart_ui::{
 };
 
 use super::{format_hex_color, parse_hex_color};
+use crate::panel::{SCREEN_STEP, floating};
 
 /// Heading drawn beside the live trust mark badge preview.
 const HEADING: &str = "Choose trust mark";
@@ -162,11 +163,7 @@ impl TrustMarkSetup {
         let preview = self.current_mark();
         let header_height = compute_header_height(preview.as_ref().ok(), theme, measure);
         self.layout = compute_layout(theme, size, header_height);
-        let mut commands = vec![
-            fill(self.layout.window, ColorToken::Scrim),
-            fill(self.layout.panel, ColorToken::Surface1),
-            outline(self.layout.panel, ColorToken::Border),
-        ];
+        let mut commands = Vec::new();
         draw_header(
             self.layout.header_origin,
             preview.as_ref().ok(),
@@ -199,7 +196,9 @@ impl TrustMarkSetup {
         self.text_area = frame
             .text_area
             .map(|area| translate_text_area(area, self.layout.body.x, self.layout.body.y));
-        commands
+        let mut drawn = vec![fill(self.layout.window, ColorToken::Scrim)];
+        drawn.extend(floating(theme, SCREEN_STEP, self.layout.panel, commands));
+        drawn
     }
 
     /// Routes pointer, wheel, touch or key input into the setup screen.

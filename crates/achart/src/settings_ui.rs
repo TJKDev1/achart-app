@@ -39,7 +39,7 @@ use self::catalog::{
 };
 use self::layout::{
     Layout, Shape, area_of, clipped_frame, contains, filled, frame_commands, local_input,
-    on_popover, to_cursor, translate_text_area,
+    to_cursor, translate_text_area,
 };
 use self::origin::{Origin, OriginCard};
 use self::preview::Preview;
@@ -435,7 +435,7 @@ impl SettingsUi {
         };
         let tree = origin_tree(&origin);
         let frame = open.card.view(&tree, place, lengths, env.host.measurer());
-        commands.extend(on_popover(env.theme, frame.commands));
+        commands.extend(frame.commands);
     }
 
     /// What the open card says, or `None` if no card is open or its value is the default now.
@@ -513,7 +513,7 @@ impl SettingsUi {
             room: self.layout.window,
         };
         let frame = picker.view(colours, env.theme, place, measure);
-        commands.extend(on_popover(env.theme, frame.commands));
+        commands.extend(frame.commands);
         self.colour_pick = Some((hit.edit_target, picker));
         frame.text_area
     }
@@ -734,13 +734,10 @@ impl SettingsUi {
         if pane == Pane::Form {
             self.draw_scopes(env, lengths, commands);
             let frame = self.draw_form(env)?;
-            let mut drawn = frame.commands;
-            // An open dropdown's list comes after the form, on a surface of its own.
-            let list = drawn.split_off(drawn.len().min(1));
-            // A colour picker's shadow comes before what it fills.
-            self.popover = list.iter().find_map(filled);
-            commands.extend(drawn);
-            commands.extend(on_popover(env.theme, list));
+            // An open dropdown's list or colour picker comes after the form, and a picker's shadow
+            // before what it fills. The engine has raised it onto a menu's surface.
+            self.popover = frame.commands.iter().skip(1).find_map(filled);
+            commands.extend(frame.commands);
             return (self.focus == Focus::Form)
                 .then_some(frame.text_area)
                 .flatten();

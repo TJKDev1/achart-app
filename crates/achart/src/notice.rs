@@ -14,10 +14,11 @@ use achart_chart::{Problem, SeriesInstances, SeriesProblem};
 use achart_core::{Graph, SchemaMismatch, SeriesId, Timestamp};
 use achart_desktop::{LogicalSize, WindowKey};
 use achart_draw::theme::{ColorToken, FontToken, LengthToken, Theme, WeightToken};
-use achart_draw::{Command, Dash, Length, Paint, Point, Rect, Stroke};
+use achart_draw::{Command, Length, Paint, Point, Rect};
 use achart_series::Unfit;
 
 use crate::bundled::{VOLUME, series_title};
+use crate::panel::{POPOVER_STEP, floating};
 use crate::picker::NOTICE_FOR;
 use crate::picker::draw::CHAR_WIDTH;
 use crate::report;
@@ -220,42 +221,23 @@ impl Notices {
         let (window_width, window_height) = (size.width as f32, size.height as f32);
         let x = (window_width - width) / 2.0;
         let y = window_height - height - theme.length(LengthToken::LargeSpace) - above;
-        let (right, bottom) = (x + width, y + height);
-        let corner = Point::new(x, y);
-        vec![
-            Command::FillRects {
-                color: Paint::Token(ColorToken::Surface2),
-                rects: vec![Rect {
-                    x,
-                    y,
-                    width,
-                    height,
-                }],
-            },
-            Command::Polyline {
-                stroke: Stroke {
-                    color: Paint::Token(ColorToken::Border),
-                    width: Length::Token(LengthToken::ThinLineWidth),
-                    dash: Dash::SOLID,
-                },
-                points: vec![
-                    corner,
-                    Point::new(right, y),
-                    Point::new(right, bottom),
-                    Point::new(x, bottom),
-                    corner,
-                ],
-            },
-            Command::Text {
-                // The baseline sits about a quarter of a font size above the text's foot.
-                origin: Point::new(x + padding, bottom - padding - font * 0.25),
-                content: label.to_owned(),
-                size: Length::Token(LengthToken::TextMd),
-                color: Paint::Token(ColorToken::Text),
-                font: FontToken::Ui.into(),
-                weight: WeightToken::Text.into(),
-            },
-        ]
+        let bottom = y + height;
+        let text = Command::Text {
+            // The baseline sits about a quarter of a font size above the text's foot.
+            origin: Point::new(x + padding, bottom - padding - font * 0.25),
+            content: label.to_owned(),
+            size: Length::Token(LengthToken::TextMd),
+            color: Paint::Token(ColorToken::Text),
+            font: FontToken::Ui.into(),
+            weight: WeightToken::Text.into(),
+        };
+        let panel = Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        floating(theme, POPOVER_STEP, panel, vec![text])
     }
 }
 

@@ -10,6 +10,7 @@ use achart_draw::theme::{ColorToken, FontToken, LengthToken, Theme, WeightToken}
 use achart_draw::{Command, Dash, Length, Paint, Point, Rect, Stroke};
 
 use super::{Row, Shown, Tab, View};
+use crate::panel::{POPOVER_STEP, floating};
 
 /// The widest the picker gets, in pixels.
 const MAX_WIDTH: f32 = 560.0;
@@ -124,7 +125,11 @@ pub(crate) fn draw(view: &View<'_>, surface: Surface<'_>) -> Drawn {
     if let Some(status) = &view.status {
         painter.status(status, rows_bottom, view.review);
     }
-    painter.drawn
+    let Drawn { commands, hits } = painter.drawn;
+    Drawn {
+        commands: floating(theme, POPOVER_STEP, panel, commands),
+        hits,
+    }
 }
 
 /// Draws the parts of the picker into its panel.
@@ -138,7 +143,7 @@ struct Painter<'t> {
 }
 
 impl<'t> Painter<'t> {
-    /// A painter that has drawn `panel`, the picker's background.
+    /// A painter of what `panel` holds, which has drawn nothing yet.
     fn new(theme: &'t Theme, panel: Rect) -> Self {
         Self {
             theme,
@@ -146,10 +151,7 @@ impl<'t> Painter<'t> {
             space: theme.length(LengthToken::MediumSpace),
             padding: theme.length(LengthToken::LargeSpace),
             drawn: Drawn {
-                commands: vec![
-                    fill(panel, ColorToken::Surface2),
-                    outline(panel, ColorToken::Border, LengthToken::ThinLineWidth),
-                ],
+                commands: Vec::new(),
                 hits: vec![(panel, Hit::Panel)],
             },
         }
@@ -316,21 +318,21 @@ impl<'t> Painter<'t> {
         if !row.entry.detail.is_empty() && chars_in(detail_room, self.theme) > 0 {
             let origin = Point::new(left + title_width + self.space, text_top);
             let detail = cut(&row.entry.detail, detail_room, self.theme);
-            self.push(text(
-                origin,
-                detail,
-                self.theme,
-                ColorToken::TextMuted,
-                WeightToken::Text,
-            ));
+            // Muted text needn't be readable on a selected row: Swiss fills one with ink.
+            let color = if highlighted {
+                color
+            } else {
+                ColorToken::TextMuted
+            };
+            self.push(text(origin, detail, self.theme, color, WeightToken::Text));
         }
         self.drawn.hits.push((rect, Hit::Row(index)));
     }
 
-    /// `row`'s timeframes, ending at `right` on the line whose top is `y`, the chosen one in
-    /// `chosen`'s colour and strong if the row is highlighted. Returns how wide they are, with
-    /// the gap before them.
-    fn timeframes(&mut self, row: &Row, chosen: Option<ColorToken>, right: f32, y: f32) -> f32 {
+    /// `row`'s timeframes, ending at `right` on the line whose top is `y`. If the row is
+    /// highlighted they are in `highlight`, its text's colour, and the chosen one is strong.
+    /// Returns how wide they are, with the gap before them.
+    fn timeframes(&mut self, row: &Row, highlight: Option<ColorToken>, right: f32, y: f32) -> f32 {
         let labels: Vec<String> = row
             .entry
             .timeframes
@@ -344,9 +346,10 @@ impl<'t> Painter<'t> {
         let mut x = right - widths + self.space;
         for (index, label) in labels.into_iter().enumerate() {
             let width = text_width(&label, self.theme);
-            let (color, weight) = match chosen {
+            let (color, weight) = match highlight {
                 Some(color) if index == row.timeframe => (color, WeightToken::Selected),
-                Some(_) | None => (ColorToken::TextMuted, WeightToken::Text),
+                Some(color) => (color, WeightToken::Text),
+                None => (ColorToken::TextMuted, WeightToken::Text),
             };
             self.push(text(Point::new(x, y), label, self.theme, color, weight));
             x += width + self.space;

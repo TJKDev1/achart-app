@@ -19,8 +19,8 @@ use achart_series::Unfit;
 use achart_view::{AxisMargins, AxisSide, Chart, Direction, LinkGroup, Place};
 
 use super::{
-    Bars, NotOpened, Picked, bars_port, candles_of, feed_readers, name_charts, open, open_window,
-    place_missing_bars, show_bars, source_of, volume_of, your_defaults,
+    Bars, NotOpened, OnShow, Picked, bars_of, bars_port, candles_of, feed_readers, name_charts,
+    open, open_window, place_missing_bars, show_bars, source_of, sources, volume_of, your_defaults,
 };
 use crate::bundled::{
     CANDLES, KRAKEN_HOSTS, KRAKEN_SOURCE, LINE, MOVING_AVERAGE, SAMPLE_SOURCE, SAMPLE_SYMBOL,
@@ -101,7 +101,7 @@ impl Setup {
         }
     }
 
-    fn open(&mut self, picked: &Picked) -> Result<(), NotOpened> {
+    fn open(&mut self, picked: &Picked) -> Result<bool, NotOpened> {
         let matches = std::collections::BTreeMap::new();
         let linked = super::linked(self.host.graph(), &self.windows, picked, &matches)?;
         open(
@@ -669,6 +669,130 @@ fn a_closed_chart_opens_nothing() {
     assert!(matches!(error, NotOpened::NoChart), "{error:?}");
     assert_eq!(error.label(), "Chart closed");
     assert_eq!(setup.host.graph().windows().count(), 0);
+}
+
+/// A setup whose first chart draws `SYM001`, and a split of it that isn't linked to it and draws
+/// the same source.
+fn setup_with_split(name: &str) -> (Setup, ChartId, NodeId) {
+    let mut setup = setup(name);
+    setup.open(&setup.picked(entry("SYM001"), None)).unwrap();
+    let source = setup.shown().unwrap();
+    let new = NewChart {
+        view: ChartView::new(),
+        chart: workspace::new_chart(),
+        symbol: "SYM001".into(),
+        timeframe: String::new(),
+    };
+    let layout = new.chart.clone();
+    let beside = Beside {
+        next_to: setup.chart,
+        direction: Direction::LeftToRight,
+        place: Place::After,
+    };
+    let Setup {
+        host,
+        windows,
+        bars,
+        key,
+        ..
+    } = &mut setup;
+    let split = windows.split(host, *key, beside, new).unwrap();
+    show_bars(host.graph_mut(), bars, split, &layout, source).unwrap();
+    (setup, split, source)
+}
+
+/// The node whose bars the candles of `chart` draw.
+fn drawn_by(setup: &Setup, chart: ChartId) -> Option<NodeId> {
+    bars_of(setup.host.graph(), chart).map(|port| port.node)
+}
+
+#[test]
+fn a_split_keeps_its_symbol_and_source_when_the_other_chart_opens_an_entry() {
+    let (mut setup, split, source) = setup_with_split("charts-split-open");
+    setup.open(&setup.picked(entry("SYM002"), None)).unwrap();
+    let opened = setup.shown().unwrap();
+    assert_ne!(opened, source, "each chart has a source of its own");
+    assert_eq!(setup.candles_on(), Some(opened));
+    assert_eq!(setup.symbol(), "SYM002");
+    let symbol = |node| setup.settings(node).get("symbol").cloned();
+    assert_eq!(symbol(opened), Some("SYM002".into()));
+    assert_eq!(symbol(source), Some("SYM001".into()));
+    assert_eq!(drawn_by(&setup, split), Some(source));
+    assert_eq!(source_of(setup.host.graph(), split), Some(source));
+    assert_eq!(setup.host.graph().chart(split).unwrap().symbol, "SYM001");
+
+    undo(&mut setup.host, &mut setup.windows);
+    assert_eq!(setup.symbol(), "SYM001", "one undo takes it back");
+    assert_eq!(setup.candles_on(), Some(source));
+    assert_eq!(drawn_by(&setup, split), Some(source));
+}
+
+#[test]
+fn a_pick_of_what_a_chart_shows_already_leaves_its_split_and_the_history_alone() {
+    let (mut setup, split, source) = setup_with_split("charts-split-same");
+    let steps = setup.host.graph().undo_label().map(str::to_owned);
+    assert!(!setup.open(&setup.picked(entry("SYM001"), None)).unwrap());
+    assert_eq!(setup.shown(), Some(source), "no copy of the source");
+    assert_eq!(setup.candles_on(), Some(source));
+    assert_eq!(drawn_by(&setup, split), Some(source));
+    let graph = setup.host.graph();
+    assert_eq!(graph.undo_label().map(str::to_owned), steps, "no step");
+    let kind = |node| graph.description(node).unwrap().kind.clone();
+    let copies = sources(graph)
+        .into_iter()
+        .filter(|&node| kind(node) == CATALOG_ID);
+    assert_eq!(copies.count(), 1, "one feed");
+
+    let other_time = setup.picked(entry("SYM001"), Some(1));
+    assert!(setup.open(&other_time).unwrap(), "another timeframe opens");
+    assert_ne!(setup.shown(), Some(source));
+    assert_eq!(drawn_by(&setup, split), Some(source));
+}
+
+#[test]
+fn a_chart_shows_the_same_only_if_bars_symbol_and_timeframe_all_match() {
+    let (setup, _, source) = setup_with_split("charts-on-show");
+    let on_show = || OnShow::of(setup.host.graph(), setup.chart);
+    let shown = on_show();
+    assert_eq!(shown.node, Some(source));
+    let elsewhere = OnShow {
+        node: Some(setup.sample),
+        ..on_show()
+    };
+    assert!(shown.is_same(&elsewhere), "from whichever node");
+    let others = [
+        OnShow {
+            description: None,
+            ..on_show()
+        },
+        OnShow {
+            symbol: "SYM002".into(),
+            ..on_show()
+        },
+        OnShow {
+            timeframe: "1w".into(),
+            ..on_show()
+        },
+    ];
+    for other in others {
+        assert!(!shown.is_same(&other), "{other:?}");
+    }
+}
+
+#[test]
+fn a_split_takes_over_the_source_of_a_closed_chart() {
+    let (mut setup, split, source) = setup_with_split("charts-split-close");
+    let (key, chart) = (setup.key, setup.chart);
+    setup
+        .windows
+        .close_chart(&mut setup.host, key, chart)
+        .unwrap();
+    assert!(setup.host.graph().chart(chart).is_none());
+    assert_eq!(drawn_by(&setup, split), Some(source), "it still has prices");
+    assert_eq!(source_of(setup.host.graph(), split), Some(source));
+
+    undo(&mut setup.host, &mut setup.windows);
+    assert_eq!(setup.shown(), Some(source), "one undo gives it back");
 }
 
 #[test]

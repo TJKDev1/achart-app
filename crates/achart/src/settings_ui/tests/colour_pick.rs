@@ -3,12 +3,13 @@
 use achart_core::Setting;
 use achart_desktop::{Host, Variant};
 use achart_draw::input::{NamedKey, TextEvent};
-use achart_draw::theme::{Mode, Theme};
+use achart_draw::theme::{ColorToken, Mode, Theme};
 use achart_draw::{Command, Point};
 
 use super::super::views::ChromeMessage;
 use super::super::{Action, Change, EditTarget, SettingsEnv, SettingsUi};
 use super::interactions::{draws_ring, named};
+use super::origin::{card_surface, tinted};
 use super::{Fixture, SIZE, click, drawn_text, escape, release, send};
 use crate::bundled::CANDLES;
 use crate::test_support::find_text_origin;
@@ -42,6 +43,19 @@ fn set_body(host: &mut Host, value: Option<&str>) {
     let edit = [("up_body", value.map(|value| Setting::Str(value.into())))];
     host.set_your_defaults(CANDLES, &Variant::All, &edit)
         .unwrap();
+}
+
+#[test]
+fn the_picker_of_a_result_is_on_the_surface_of_menus() {
+    let fx = Fixture::new("colour-pick-surface");
+    for mode in [Mode::Dark, Mode::Light] {
+        let theme = tinted(mode);
+        let env = fx.env(&theme);
+        let mut ui = searched(&fx);
+        open(&mut ui, env);
+        let menu = theme.color(ColorToken::Surface2);
+        assert_eq!(card_surface(&ui.draw(env, SIZE), &theme), menu, "{mode:?}");
+    }
 }
 
 #[test]

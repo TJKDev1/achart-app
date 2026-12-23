@@ -274,7 +274,6 @@ impl AChart {
         self.with_kept(host, closed, |app, host| {
             for (windows, charts) in steps.iter().rev() {
                 host.graph_mut().begin_group();
-                sources::hand_over(host.graph_mut(), charts);
                 for &window in windows {
                     app.windows.close(host, window);
                 }

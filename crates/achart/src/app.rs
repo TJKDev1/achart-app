@@ -549,8 +549,11 @@ impl AChart {
                     view,
                 },
             ),
-            // The in-app install flow isn't wired yet.
-            ShellEffect::Install => false,
+            // A panel shows what its own plugin draws, so the app has nothing to add to it, and the
+            // in-app install flow isn't wired yet.
+            ShellEffect::PanelOpened { .. }
+            | ShellEffect::PanelClosed { .. }
+            | ShellEffect::Install => false,
         }
     }
 
@@ -1069,14 +1072,10 @@ impl AChart {
     }
 
     /// Closes `window`. The graph's window goes with it, with its charts and the sources and
-    /// series they own, so the sources stop; one undo would open it again. A source that a chart
-    /// in another window draws too becomes that chart's.
+    /// series they own, so the sources stop; one undo would open it again. The engine gives a
+    /// source that a chart in another window draws too to that chart.
     fn close(&mut self, host: &mut Host, window: WindowKey) {
-        let closing = self.windows.shown_charts(window);
-        host.graph_mut().begin_group();
-        sources::hand_over(host.graph_mut(), &closing);
         self.windows.close(host, window);
-        host.graph_mut().end_group();
         self.notices.close(window);
         self.toasts.close(window);
     }
@@ -1314,7 +1313,7 @@ impl AChart {
         let opened = self.with_kept(host, &all, |app, host| {
             let start = app.content_revision(host);
             charts::open(host, &mut app.windows, &app.bars, picked, &linked)
-                .map(|()| app.content_revision(host) != start)
+                .map(|kept| kept && app.content_revision(host) != start)
         });
         let revision = self.content_revision(host);
         if !matches!(opened, Ok(true))

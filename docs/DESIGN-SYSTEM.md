@@ -150,7 +150,7 @@ them next to `color.up`, `color.down` and `color.accent`.
 
 | Group | Tokens |
 |---|---|
-| Surfaces | `color.background` (behind the chart) and `color.surface-1` to `color.surface-3` above it: panels, then menus and popovers, then dialogs; `color.surface-4`, which only exists so a control on a dialog has a step above it; `color.chrome` (the title bar), `color.divider`, `color.scrim` |
+| Surfaces | `color.background` (behind the chart) and `color.surface-1` for docked panels; `color.surface-2` for menus and popovers, and in light mode for every floating panel; `color.surface-3` for dialogs in dark mode; `color.surface-4`, which only exists so a control on a dialog has a step above it; `color.chrome` (the title bar), `color.divider`, `color.scrim` |
 | Text | `color.text`, `color.text-muted`, `color.text-faint` (disabled controls only) |
 | Interaction | `color.accent`, `color.accent-hover`, `color.on-accent`, `color.focus`, `color.hover`, `color.track` (behind segmented controls), `color.border` (the outline of inputs and buttons) |
 | Market | `color.up`, `color.down`, `color.neutral` for marks such as candles; `color.up-text`, `color.down-text` for prices and changes written in them |
@@ -170,15 +170,19 @@ Print sets `color.last-price-up` and `color.last-price-down` so the last-price t
 bar's direction. How wide a candle body is, 0.7 of the bar spacing by default, is a setting of the
 candle series, not a theme token, because it decides where the series puts the bodies.
 
-AChart's light mode doesn't darken each surface step. Its panels have the tint and its menus,
-cards, dialogs and search are white, so it sets `color.selected-row` and `color.track` to a wash of
-`{knob.ink}`, which shows on both.
+In light mode docked panels are a little darker than the chart, and what floats, such as menus,
+cards, dialogs and search, is on `color.surface-2`, which is lighter than the chart: white in AChart.
+In Swiss the chart is white too, so there a shadow and an edge set them apart. Dark mode gets lighter
+with each step (engine ADR 0103). The app draws its own floating panels with `panel.rs`, so they get
+the same step, corners, shadow and edge as the engine's. Settings is a page in a frame, and keeps
+`color.background` in both modes.
 
 `color.grid` stays faint, near 1.1:1 against the background in most themes, so the lines don't
 compete with the candles. Print's dots cover a quarter of each line and take a stronger colour.
 
 `color.border` meets 3:1 against the surface it sits on, where `color.divider` only separates
-areas and may be fainter.
+areas and may be fainter. Both are mixed from `{surface}`, so an outline is as strong on a dialog as
+on a panel. Terminal and Low light set a fixed `color.border` instead.
 
 The **accent is neutral** (decided): near-black in light mode and near-white in dark mode, with
 `color.on-accent` the opposite. The only hues in the UI are the market roles, the status roles,
@@ -190,10 +194,13 @@ and every theme builds on Graphite.
 
 ### Surfaces and selected state
 
-Surfaces are a ladder, each step a little further from the canvas toward the ink. A control's
-hover and selected colours may name `{surface+1}`, one step above the surface the control sits
-on, so a selected chip stands out the same way on the chart, in a panel and in the command
-palette.
+In dark mode surfaces are a ladder, each step a little further from the canvas toward the ink. In
+light mode step 2 turns back to lighter than the canvas, and steps 3 and 4 go on from there. A
+control's hover and selected colours may name `{surface+1}`, one step above the surface the control
+sits on, so a selected chip stands out the same way on the chart, in a panel and in the command
+palette. That holds in dark mode. In light mode `{surface+1}` of a docked panel is lighter than the
+panel, so selected rows and tracks are a wash of ink there, a little darker than whatever is under
+them.
 
 With a neutral accent, a screen where every selected control is a solid black pill gets heavy.
 How a selected item looks is therefore a theme choice, and rows and options choose separately. A
@@ -203,12 +210,12 @@ segmented control or a toolbar toggle. By default only the main action of a view
 
 | Token | Graphite | Stone | Swiss |
 |---|---|---|---|
-| `color.selected-row` | `{surface+1}` | `{surface+1}` | `{color.accent}` |
+| `color.selected-row` | `{surface+1}`, or an 8% wash of ink in light mode | the same | `{color.accent}` |
 | `color.selected-row-text` | `{color.text}` | `{color.text}` | `{color.on-accent}` |
 | `color.selected-row-up`, `-down` | fitted from `color.up-text`, `color.down-text` | the same | readable on `color.accent` |
 | `width.selected-row-mark` | 2 px | 0 | 0 |
 | `color.selected-row-mark` | `{color.accent}` | | |
-| `color.track` | `{surface+1}` | `{surface}` | `{surface+1}` |
+| `color.track` | `{surface+1}`, or a 7% wash of ink in light mode | `{surface}` | as Graphite |
 | `color.selected-option` | `{surface}`, cut out of the track | `{surface+1}`, raised on a flat group | transparent |
 | `color.selected-option-edge` | `{color.border}` | `{color.border}` | transparent |
 | `color.selected-option-text` | `{color.text}` | `{color.text}` | `{color.text}` |
@@ -268,7 +275,7 @@ for every screen, not a token.
 | Token | Default | Notes |
 |---|---|---|
 | `space.small`, `space.medium`, `space.large` | 4, 8, 16 px | Every gap and padding; `knob.density` scales them, and the Compact density preference sets it to 0.75 |
-| `radius.small`, `radius.medium`, `radius.large` | 2, 4, 8 px | Controls, panels and popovers, so hierarchy shows; `knob.roundness` scales them. Swiss sets a roundness near 0 and Terminal 0 |
+| `radius.small`, `radius.medium`, `radius.large` | 4, 4, 8 px | Controls, then floating panels, so hierarchy shows; the engine's default for the first is 2; `knob.roundness` scales them. Swiss sets a roundness near 0 and Terminal 0 |
 | `width.thin` | 1 px | Dividers, grid and candle strokes; 1.5 px with Projector |
 | `width.line` | 2 px | Series and indicator lines; 3 px with Projector |
 | `width.drawing` | 2 px | Trend lines, fibs |
@@ -278,8 +285,7 @@ for every screen, not a token.
 ## 4. Rules for every screen
 
 - The chart gets the space. The panels around it are `color.surface-1` with `color.divider`
-  lines. A raised surface stands apart by its step on the ladder and its border; shadows come
-  later (§9).
+  lines. A floating panel stands apart by its surface, a soft shadow and a faint edge.
 - The accent is neutral. Nothing is coloured unless it's a market role, a status, an indicator
   line, a host-only colour or the logo.
 - Selected and focused states show through fill, weight and shape, as the theme's selected
@@ -422,5 +428,3 @@ theme, Red up included, and compare screenshots. CI doesn't run that visual chec
   the mark. A 16 px mark in one of its islands would.
 - **Trademark.** The name and logo need a trademark check and a policy that says how forks may
   use them, separate from the GPL that covers the code.
-- **Shadows.** A shadow under raised surfaces waits until the engine's draw commands can draw
-  one. Until then a raised surface stands apart by its step on the ladder and its border.

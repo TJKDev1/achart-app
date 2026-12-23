@@ -23,13 +23,15 @@ size.text-md = "13 * {knob.text-scale}"
 size.text-lg = "15 * {knob.text-scale}"
 size.text-xl = "18 * {knob.text-scale}"
 
+# Buttons, fields and segments, at the design's 4 px. The engine's default is 2.
+radius.small = "4 * {knob.roundness}"
+
 [light]
 knob.canvas = "#fafafa"
 knob.ink = "#151515"
-# Stronger light-mode text and border steps keep warm and tinted themes above WCAG AA on surface-4.
+# A stronger light-mode text step keeps warm and tinted themes above WCAG AA on surface-4.
 color.text-muted = "mix({knob.canvas}, {knob.ink}, 0.72 * {knob.contrast})"
 color.text-faint = "mix({color.text-muted}, {knob.canvas}, 0.14)"
-color.border = "mix({knob.canvas}, {knob.ink}, 0.58 * {knob.contrast})"
 color.divider = "mix({surface}, {color.text}, 0.11)"
 color.up = "#056f4e"
 color.down = "#b61e36"
