@@ -1,41 +1,25 @@
 //! `achart-ui` widget trees for the Settings sidebar, header, Changed view, live Search results,
-//! "Why this value?" provenance and inline colour picker (`docs/SETTINGS.md` §2, §7, §10; #16).
+//! and "Why this value?" provenance (`docs/SETTINGS.md` §2, §7, §10; #16).
 
 use std::borrow::Cow;
 
 use achart_core::{ChartId, Setting, Settings};
-use achart_desktop::{LayerTarget, Subject};
+use achart_desktop::{LayerTarget, Subject, colour_label};
 use achart_draw::Paint;
 use achart_draw::theme::ColorToken;
 use achart_host::settings_schema::{FieldKind, LineStyle, SettingsSchema, same_setting};
 use achart_ui::{
     Axis, Button, ButtonIcon, ButtonKind, CheckLook, Checkbox, Choices, FieldLook, Gap, Grid,
-    Handler, Icon, Key, List, Menu, MenuItem, MenuTrigger, NumberField, RowEnd, RowParts, Rows,
-    Scroll, Stack, Swatch, TextField, TextStyle, Widget,
+    Handler, Icon, Key, List, Menu, MenuItem, MenuTrigger, NumberField, RowEnd, RowHeight,
+    RowParts, Rows, Scroll, Stack, Swatch, SwatchField, TextField, TextStyle, Widget,
 };
 
 use super::appearance::shown_fields;
 use super::catalog::{ChangedGroups, ChangedIn, WhyEntry, WhySource};
+use super::origin::{Origin, OriginValue};
 use super::pages::Scopes;
 use super::search::{Destination, SearchHit, SearchResults};
 use super::{Action, Change, EditTarget};
-
-/// Fallback colour token setting used when a colour field's default is unreadable.
-pub(crate) const FALLBACK_COLOUR_SETTING: &str = "{color.up}";
-
-/// Theme colour options shown in the colour picker (`docs/SETTINGS.md` §10).
-pub(crate) const PALETTE_SWATCHES: [(&str, ColorToken, &str); 10] = [
-    ("Up", ColorToken::Up, "{color.up}"),
-    ("Down", ColorToken::Down, "{color.down}"),
-    ("Series 1", ColorToken::Series1, "{color.series-1}"),
-    ("Series 2", ColorToken::Series2, "{color.series-2}"),
-    ("Series 3", ColorToken::Series3, "{color.series-3}"),
-    ("Series 4", ColorToken::Series4, "{color.series-4}"),
-    ("Series 5", ColorToken::Series5, "{color.series-5}"),
-    ("Series 6", ColorToken::Series6, "{color.series-6}"),
-    ("Series 7", ColorToken::Series7, "{color.series-7}"),
-    ("Series 8", ColorToken::Series8, "{color.series-8}"),
-];
 
 // Widget keys for the sidebar, header and custom views.
 const SIDEBAR_SCROLL: Key = Key::named("settings.sidebar.scroll");
@@ -54,13 +38,12 @@ const PANE_SCROLL: Key = Key::named("settings.pane.scroll");
 const CHANGED_FILTER: Key = Key::named("settings.changed.filter");
 const WHY_OPEN: Key = Key::named("settings.why.open");
 const WHY_RESET: Key = Key::named("settings.why.reset");
+pub(super) const ORIGIN_RESET: Key = Key::named("settings.origin.reset");
+const ORIGIN_COLOUR: Key = Key::named("settings.origin.colour");
 const CHANGED_RESET: Key = Key::named("settings.changed.reset");
 const SEARCH_CONTROL: Key = Key::named("settings.search.control");
 const SEARCH_OPEN: Key = Key::named("settings.search.open");
 const NEAREST_BUTTON: Key = Key::named("settings.search.nearest");
-const PICKER_CANCEL: Key = Key::named("settings.colour.cancel");
-const PICKER_DEFAULT: Key = Key::named("settings.colour.default");
-const PICKER_SWATCHES: Key = Key::named("settings.colour.swatch");
 
 /// Changed's columns: the setting, its value, the default, where it is set and Reset.
 const CHANGED_COLUMNS: usize = 5;
@@ -98,11 +81,12 @@ pub(crate) enum ChromeMessage {
         target: EditTarget,
         text: String,
     },
-    PickSearchColour {
+    /// Opens the colour picker for a setting in Search.
+    PickColour {
         target: EditTarget,
+        value: String,
+        default: String,
     },
-    PickColourValue(String),
-    CancelColour,
     /// Asks the app for an action and changes nothing in the screen itself.
     Act(Action),
 }
@@ -436,6 +420,8 @@ fn grid(
 ) -> Widget<'static, ChromeMessage> {
     Widget::Grid(Grid {
         columns,
+        widths: Vec::new(),
+        rows: RowHeight::Fit,
         gap: Gap::Large,
         children,
     })
@@ -465,7 +451,6 @@ pub(super) fn app_tree(
                     field: field.name.clone(),
                 },
                 destination: Destination::App,
-                value_text: super::catalog::format_setting(&field, &value),
                 field,
                 value,
                 columns: Vec::new(),
@@ -532,7 +517,7 @@ pub(crate) fn search_tree(
                 row(Gap::None, vec![Widget::Fill, open]),
             ]);
         }
-        let control = search_control(SEARCH_CONTROL.child(index as u64), hit, draft);
+        let control = search_control(search_control_key(index), hit, draft);
         cells.extend([
             Widget::text(hit.field.label.clone()),
             // A row, so the control keeps its own width.
@@ -542,6 +527,8 @@ pub(crate) fn search_tree(
     }
     let grid = Widget::Grid(Grid {
         columns: SEARCH_COLUMNS,
+        widths: Vec::new(),
+        rows: RowHeight::Fit,
         gap: Gap::Medium,
         children: cells,
     });
@@ -779,21 +766,26 @@ fn line_style_search_control(key: Key, hit: &SearchHit) -> Widget<'static, Chrom
     })
 }
 
+/// A colour's square and name, which opens the picker, as in a form.
 fn colour_search_control(key: Key, hit: &SearchHit) -> Widget<'static, ChromeMessage> {
-    let fallback =
-        Paint::from_setting(FALLBACK_COLOUR_SETTING).unwrap_or(Paint::Token(ColorToken::Up));
-    let paint = match &hit.value {
-        Setting::Str(value) => Paint::from_setting(value).unwrap_or(fallback),
-        Setting::Bool(_) | Setting::Int(_) | Setting::F64(_) => fallback,
-    };
-    Widget::Swatch(Swatch {
+    let (value, default) = hit.colours().unwrap_or_default();
+    Widget::SwatchField(SwatchField {
         key,
-        paint,
-        label: hit.value_text.clone().into(),
-        on_press: Some(ChromeMessage::PickSearchColour {
+        // A damaged file's text is no colour: the name says so.
+        paint: Paint::from_setting(value).unwrap_or(Paint::Token(ColorToken::Text)),
+        name: colour_label(value).into(),
+        label: hit.field.label.clone().into(),
+        on_press: Some(ChromeMessage::PickColour {
             target: hit.edit_target.clone(),
+            value: value.to_owned(),
+            default: default.to_owned(),
         }),
     })
+}
+
+/// The key of the control of the result at `index` in Search.
+pub(super) fn search_control_key(index: usize) -> Key {
+    SEARCH_CONTROL.child(index as u64)
 }
 
 fn line_style_label(style: LineStyle) -> &'static str {
@@ -890,39 +882,48 @@ fn why_reset(index: usize, rank: usize, target: EditTarget) -> Widget<'static, C
     )
 }
 
-/// Builds the inline colour picker view (`docs/SETTINGS.md` §10): default role first, then the
-/// theme's colour tokens.
-pub(crate) fn colour_picker_tree(
-    default_value: &str,
-    height: f32,
-) -> Widget<'static, ChromeMessage> {
-    let fallback =
-        Paint::from_setting(FALLBACK_COLOUR_SETTING).unwrap_or(Paint::Token(ColorToken::Up));
-    let default_paint = Paint::from_setting(default_value).unwrap_or(fallback);
-    let mut items = vec![
-        Widget::Swatch(Swatch {
-            key: PICKER_DEFAULT,
-            paint: default_paint,
-            label: "Default".into(),
-            on_press: Some(ChromeMessage::PickColourValue(default_value.to_owned())),
+/// The card a changed value's dot opens: where the value was set, the values it covers, and Reset.
+pub(crate) fn origin_tree(origin: &Origin) -> Widget<'static, ChromeMessage> {
+    let cells = origin.values.iter().flat_map(|value| {
+        let label = Widget::styled(value.label.clone(), TextStyle::Muted);
+        [label, origin_value(value)]
+    });
+    let mut parts = vec![
+        Widget::styled(origin.set.clone(), TextStyle::Strong),
+        Widget::Grid(Grid {
+            columns: 2,
+            widths: Vec::new(),
+            rows: RowHeight::Fit,
+            gap: Gap::Medium,
+            children: cells.collect(),
         }),
-        Widget::Divider,
     ];
-    for (index, &(label, token, setting)) in PALETTE_SWATCHES.iter().enumerate() {
-        items.push(Widget::Swatch(Swatch {
-            key: PICKER_SWATCHES.child(index as u64),
-            paint: Paint::Token(token),
-            label: label.into(),
-            on_press: Some(ChromeMessage::PickColourValue(setting.to_owned())),
-        }));
+    if let Some(target) = origin.reset.clone() {
+        let message = ChromeMessage::reset(target);
+        parts.push(Widget::Divider);
+        parts.push(button(ORIGIN_RESET, "Reset", ButtonKind::Quiet, message));
     }
-    items.push(button(
-        PICKER_CANCEL,
-        "Back",
-        ButtonKind::Secondary,
-        ChromeMessage::CancelColour,
-    ));
-    scrolled(PANE_SCROLL, height, Gap::Small, items)
+    Widget::Stack(Stack {
+        axis: Axis::Column,
+        gap: Gap::Medium,
+        padding: Gap::None,
+        children: parts,
+    })
+}
+
+/// A value in the card, after a square of it if it's a colour.
+fn origin_value(value: &OriginValue) -> Widget<'static, ChromeMessage> {
+    let text = Widget::text(value.text.clone());
+    let Some(paint) = value.paint else {
+        return text;
+    };
+    let square = Widget::Swatch(Swatch {
+        key: ORIGIN_COLOUR,
+        paint,
+        label: "".into(),
+        on_press: None,
+    });
+    row(Gap::Small, vec![square, text])
 }
 
 fn button(

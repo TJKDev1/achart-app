@@ -53,8 +53,11 @@ impl Preview {
             x: Span::new(f64::from(rect.x), f64::from(rect.x + rect.width)),
             y: Span::new(f64::from(rect.y), f64::from(rect.y + rect.height)),
         };
-        let (graph, series) = host.draw_parts();
-        let mut commands = self.view.draw_in(graph, series, (id, &chart), area)?;
+        let (graph, series, measure) = host.measured_draw_parts();
+        let parts = (graph, series);
+        let mut commands =
+            self.view
+                .draw_in_measured(parts, (id, &chart), area, (theme, measure))?;
         theme.resolve_tokens(&mut commands, Theme::BACKGROUND_STEP);
         commands.push(frame_line(rect));
         self.drawn = commands;

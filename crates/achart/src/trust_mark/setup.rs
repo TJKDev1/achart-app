@@ -11,8 +11,8 @@ use achart_draw::text::{Measure, Metrics, Run};
 use achart_draw::theme::{ColorToken, FontToken, LengthToken, Lengths, Theme, WeightToken};
 use achart_draw::{Color, Command, Dash, Length, Paint, Point, Rect, Stroke};
 use achart_ui::{
-    Area, Axis, Button, ButtonIcon, ButtonKind, FieldLook, Gap, Grid, Handler, Key, Scroll, Stack,
-    Swatch, TextField, TextStyle, Ui, Widget,
+    Area, Axis, Button, ButtonIcon, ButtonKind, FieldLook, Gap, Grid, Handler, Key, RowHeight,
+    Scroll, Stack, Swatch, TextField, TextStyle, Ui, Widget,
 };
 
 use super::{format_hex_color, parse_hex_color};
@@ -316,6 +316,8 @@ impl TrustMarkSetup {
             .collect();
         items.push(Widget::Grid(Grid {
             columns: 4,
+            widths: Vec::new(),
+            rows: RowHeight::Fit,
             gap: Gap::Small,
             children,
         }));
@@ -343,6 +345,8 @@ impl TrustMarkSetup {
             .collect();
         items.push(Widget::Grid(Grid {
             columns: 4,
+            widths: Vec::new(),
+            rows: RowHeight::Fit,
             gap: Gap::Small,
             children,
         }));

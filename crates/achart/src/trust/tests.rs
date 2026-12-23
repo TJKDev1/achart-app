@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use achart_core::Settings;
 use achart_desktop::{
@@ -11,7 +12,7 @@ use achart_draw::theme::{Mode, Theme};
 use achart_draw::{Color, Command, Paint, Rect};
 use achart_host::manifest::Permission;
 
-use super::{Ended, Origin, RemovalOutcome, Shown, Trust};
+use super::{Ended, ManagerClock, Origin, RemovalOutcome, Shown, Trust};
 use crate::bundled;
 use crate::installed::{self, approved};
 use crate::test_support::{
@@ -462,10 +463,10 @@ fn trust_mark_is_passed_to_install_review_and_manager_screens() {
     let theme = Theme::new(Mode::Dark);
     let size = LogicalSize::new(800, 600);
     let draws_mark = |cmds: &[Command]| {
-        has_text(cmds, mark.symbol())
-            && cmds.iter().any(|cmd| {
-                matches!(cmd, Command::FillRects { color, .. } if *color == Paint::Color(mark.color()))
-            })
+        has_text(cmds, mark.symbol()) && cmds.iter().any(|cmd| {
+            matches!(cmd, Command::FillRects { color, .. } | Command::FillTriangles { color, .. }
+                    if *color == Paint::Color(mark.color()))
+        })
     };
 
     trust.start_install(&host, &file).unwrap();
@@ -860,4 +861,11 @@ fn the_manager_takes_typed_text_at_the_middle_of_its_window() {
     assert_eq!((area.field, area.caret), (middle, middle));
     trust.close_manager();
     assert!(!trust.is_open());
+}
+
+#[test]
+fn a_manager_clock_reads_nanoseconds() {
+    let clock = ManagerClock::at(|| 1_500_000_000);
+    assert_eq!(clock.now(), Duration::from_millis(1500));
+    assert_eq!(format!("{clock:?}"), "ManagerClock");
 }

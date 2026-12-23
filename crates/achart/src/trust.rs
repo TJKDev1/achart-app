@@ -6,12 +6,15 @@
 //! their input while it's open, so nothing around it can be clicked.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use achart_chart::Clock;
 use achart_desktop::{
     Approval, Cursor, Decision, Host, InstallError, InstalledPlugin, LogicalSize, ManagerRequest,
     PermissionPrompt, PluginFile, PluginFolder, PluginLoaded, PluginManager, Regranted, TextArea,
-    UnloadError, WindowKey,
+    UnloadError, WindowKey, monotonic_clock,
 };
 use achart_draw::input::{Input, TextEvent};
 use achart_draw::text::Measure;
@@ -59,6 +62,29 @@ pub(crate) struct Trust {
     /// [`take_tool_loaded`](Self::take_tool_loaded) asks. `None` if none ended since.
     tool_loaded: Option<bool>,
     manager_message: Option<&'static str>,
+    /// The time presses in the manager come at, by which it ignores the rest of a double click.
+    pub(crate) clock: ManagerClock,
+}
+
+/// A clock that never goes back.
+pub(crate) struct ManagerClock(Clock);
+
+impl ManagerClock {
+    /// A clock at `nanos` each time it is read.
+    #[cfg(test)]
+    pub(crate) fn at(nanos: impl Fn() -> u64 + 'static) -> Self {
+        Self(std::rc::Rc::new(nanos))
+    }
+
+    fn now(&self) -> Duration {
+        Duration::from_nanos((self.0)())
+    }
+}
+
+impl fmt::Debug for ManagerClock {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ManagerClock")
+    }
 }
 
 /// What happened to a plugin after its files were deleted.
@@ -140,6 +166,7 @@ impl Trust {
             removed: None,
             tool_loaded: None,
             manager_message: None,
+            clock: ManagerClock(monotonic_clock()),
         }
     }
 
@@ -186,8 +213,7 @@ impl Trust {
     /// Why the file can't be installed: it doesn't read, the app bundles a plugin with its id, or
     /// it's a drawing tool the app can't run ([`tool_problem`]).
     pub(crate) fn start_install(&mut self, host: &Host, path: &Path) -> Result<(), String> {
-        let cant =
-            |error: &dyn std::fmt::Display| format!("can't install {}: {error}", path.display());
+        let cant = |error: &dyn fmt::Display| format!("can't install {}: {error}", path.display());
         let file = PluginFile::read(path).map_err(|error| cant(&error))?;
         let id = &file.manifest().id;
         if is_bundled(id, &self.bundled) {
@@ -294,7 +320,7 @@ impl Trust {
                 self.settle(host) || changed
             }
             Some(Shown::Manager(manager)) => {
-                let response = manager.input(input, theme, size, host.measurer());
+                let response = manager.input(input, self.clock.now(), theme, size, host.measurer());
                 match response.request {
                     Some(request) => {
                         self.request(host, request);
@@ -692,8 +718,19 @@ impl Trust {
         });
     }
 
+    /// Lists the plugins again in the open manager, which knows of the press that asked for it, so
+    /// a double click can't act twice. Opens one if none is open.
     fn reopen_manager(&mut self, host: &Host) {
-        if let Err(error) = self.open_manager(host) {
+        let listed = match &mut self.shown {
+            Some(Shown::Manager(manager)) => self.installs.list().map(|listed| {
+                manager.set_installed(&listed);
+                manager.set_bundled(bundled_rows(host, &self.modules, &self.bundled, None));
+            }),
+            Some(Shown::Setup { .. } | Shown::Install { .. } | Shown::Review { .. }) | None => {
+                self.open_manager(host)
+            }
+        };
+        if let Err(error) = listed {
             report(&format!("can't list the installed plugins: {error}"));
             self.shown = None;
         }

@@ -21,7 +21,7 @@ use achart_host_wasmtime::WasmtimeRuntime;
 
 use crate::app::AChart;
 use crate::charts::Bars;
-use crate::trust::Trust;
+use crate::trust::{ManagerClock, Trust};
 use crate::workspace::stores_before_open;
 
 /// How old a test's folder must be before a later run deletes it. A test run, mutation runs
@@ -170,9 +170,19 @@ pub(crate) fn app_without(folder: &Path, without: &[&str]) -> (AChart, Host, Win
     let (mut app, mut host) = AChart::started_without_for_test(folder, &data, without);
     let installs = crate::installed::folder_in(folder);
     app.trust = Trust::new(installs, crate::bundled::table()).with_modules(bundled_folder(folder));
+    app.trust.clock = slow_presses();
     app.start_shell(&mut host);
     let window = app.windows.keys()[0];
     (app, host, window)
+}
+
+/// A clock on which every press comes a second after the one before, so none is a double click.
+pub(crate) fn slow_presses() -> ManagerClock {
+    let seconds = std::cell::Cell::new(0u64);
+    ManagerClock::at(move || {
+        seconds.set(seconds.get() + 1);
+        seconds.get() * 1_000_000_000
+    })
 }
 
 /// Adds a node of the loaded plugin `id` with its default settings and no owner.

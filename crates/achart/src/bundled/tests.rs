@@ -4,11 +4,13 @@ use std::path::Path;
 use achart_desktop::DesktopError;
 use achart_host::manifest::Permission;
 use achart_host::{read_manifest, read_settings_schema};
+use achart_ui::Icon;
 
 use super::{
     Bundled, CANDLES, KRAKEN_HOSTS, KRAKEN_SOURCE, LINE, MOVING_AVERAGE, SAMPLE_SOURCE,
-    SHELL_DEFAULT, TRENDLINE, VOLUME, folder_beside, granted, is_loaded, load, loaded_tools,
-    modules, series_title, table, themes_beside, tool_command, tool_of_command, tool_problem,
+    SHELL_DEFAULT, TRENDLINE, VOLUME, folder_beside, granted, icon, is_loaded, load, loaded_tools,
+    modules, series_title, summary, table, themes_beside, tool_command, tool_of_command,
+    tool_problem,
 };
 use crate::test_support::{
     LONG_TOOL_ID, candles_wasm, empty_folder, empty_host, kraken_wasm, line_wasm,
@@ -326,4 +328,27 @@ fn each_bundled_series_has_a_title_and_any_other_is_a_series() {
     assert_eq!(series_title(VOLUME), "Volume");
     assert_eq!(series_title("chart.other"), "Series");
     assert_eq!(series_title(""), "Series", "a series that's gone");
+}
+
+#[test]
+fn each_bundled_plugin_has_an_icon_and_says_what_it_adds() {
+    let shown: Vec<_> = table()
+        .iter()
+        .map(|plugin| (icon(plugin.id).map(Icon::name), summary(plugin.id)))
+        .collect();
+    let named = |icon: Icon| Some(icon.name());
+    assert_eq!(
+        shown,
+        [
+            (named(Icon::SYMBOL), "Made-up bars"),
+            (named(Icon::SYMBOL), "Live crypto prices"),
+            (named(Icon::CANDLES), "Prices as candlesticks"),
+            (named(Icon::LINE), "Prices as a line"),
+            (named(Icon::LAYERS), "Volume under the price"),
+            (named(Icon::LINE), "Simple and exponential"),
+            (named(Icon::PANE), "Bars, tabs and panels"),
+            (named(Icon::TREND_LINE), "Lines between two points"),
+        ]
+    );
+    assert_eq!((icon("other"), summary("other")), (None, ""));
 }

@@ -4,12 +4,13 @@
 //! Opens either in Quick mode for one chart object (`ShellEffect::OpenSettings` with
 //! [`View::Primary`]) or in Full mode (`primary+,` or "All settings"), whose navigation has
 //! Search (with live in-place editing), Changed, Appearance and a page for each plugin, plus "Why
-//! this value?" provenance and an inline colour picker. Every change applies immediately via [`Action`],
+//! this value?" provenance and the engine's colour picker. Every change applies immediately via [`Action`],
 //! which [`AChart`](crate::app::AChart) runs and pairs with an Undo toast.
 
 pub(crate) mod appearance;
 pub(crate) mod catalog;
 mod layout;
+mod origin;
 pub(crate) mod pages;
 mod preview;
 pub(crate) mod search;
@@ -19,17 +20,16 @@ mod views;
 use achart_chart::{ChartError, ChartView};
 use achart_core::{ChartId, Setting};
 use achart_desktop::{
-    Cursor, FormContext, FormEdit, FormFrame, Host, LayerTarget, LogicalSize, Preferences,
-    SettingsScreen, Subject, TextArea, WindowKey,
+    ColourPicker, Cursor, FormContext, FormEdit, FormFrame, Host, LayerTarget, LogicalSize,
+    PickerColours, PickerResponse, Preferences, SettingsScreen, Subject, TextArea, WindowKey,
 };
 use achart_draw::input::{
     Button, Input, Key, KeyState, Modifiers, NamedKey, PointerAction, PointerEvent, TextEvent,
 };
 use achart_draw::theme::{LengthToken, Lengths, Theme};
 use achart_draw::{Command, Point, Rect};
-use achart_host::settings_schema::{FieldKind, SettingsSchema, ToSchema};
 use achart_host::{SettingsForm, View};
-use achart_ui::{Response, Roles, Ui, Widget};
+use achart_ui::{CardPlace, Response, Roles, Ui, Widget};
 use achart_view::Chart;
 
 use self::appearance::{AppChoices, app_fields};
@@ -41,11 +41,12 @@ use self::layout::{
     Layout, Shape, area_of, clipped_frame, contains, filled, frame_commands, local_input,
     on_popover, to_cursor, translate_text_area,
 };
+use self::origin::{Origin, OriginCard};
 use self::preview::Preview;
-use self::search::{Destination, search_fields};
+use self::search::{Destination, SearchHit, search_fields};
 use self::views::{
-    ChromeMessage, FALLBACK_COLOUR_SETTING, HeaderMode, NavSection, SCOPE_MENU, SEARCH_FIELD,
-    bar_tree, changed_tree, colour_picker_tree, header_tree, preview_title, scopes_tree,
+    ChromeMessage, HeaderMode, NavSection, ORIGIN_RESET, SCOPE_MENU, SEARCH_FIELD, bar_tree,
+    changed_tree, header_tree, origin_tree, preview_title, scopes_tree, search_control_key,
     search_tree, sidebar_tree, why_tree,
 };
 
@@ -175,7 +176,6 @@ enum Focus {
 enum Pane {
     App,
     Form,
-    Colour(EditTarget),
     Search,
     Changed,
     Why(Subject),
@@ -212,8 +212,10 @@ pub(crate) struct SettingsUi {
     why_open: Option<String>,
     /// What Changed shows, or `None` for everything.
     changed_only: Option<ChangedIn>,
-    /// Setting target whose inline colour picker is open, if any.
-    colour_pick: Option<EditTarget>,
+    /// The colour picker of a setting in Search, while it's open. It takes every event.
+    colour_pick: Option<(EditTarget, ColourPicker)>,
+    /// The card that says where a value was set, while it's open. It takes every event.
+    origin: Option<OriginCard>,
     /// Whether keyboard and IME text route to the engine [`SettingsScreen`] or the chrome.
     focus: Focus,
     screen: SettingsScreen,
@@ -283,6 +285,7 @@ impl SettingsUi {
             why_open: None,
             changed_only: None,
             colour_pick: None,
+            origin: None,
             screen: SettingsScreen::new(),
             bar_ui: Ui::new(),
             sidebar_ui: nav_ui(),
@@ -350,9 +353,6 @@ impl SettingsUi {
 
     /// Resolves which pane is currently active in precedence order.
     fn pane(&self) -> Pane {
-        if let Some(target) = &self.colour_pick {
-            return Pane::Colour(target.clone());
-        }
         if !self.query.is_empty() {
             return Pane::Search;
         }
@@ -407,8 +407,139 @@ impl SettingsUi {
         if let Some(body_area) = self.draw_body(env, &lengths, &mut commands) {
             text_area = Some(body_area);
         }
+        self.draw_origin(env, &lengths, &mut commands);
+        if self.colour_pick.is_some() {
+            text_area = self.draw_colour_pick(env, &lengths, &mut commands);
+        }
         self.text_area = text_area;
         commands
+    }
+
+    /// Draws the card of a changed value over everything else. It closes once nothing
+    /// sets the value any more.
+    fn draw_origin(
+        &mut self,
+        env: SettingsEnv<'_>,
+        lengths: &Lengths,
+        commands: &mut Vec<Command>,
+    ) {
+        let origin = self.origin_of_card(env);
+        let window = self.layout.window;
+        let Some((open, origin)) = self.origin.as_mut().zip(origin) else {
+            self.origin = None;
+            return;
+        };
+        let place = CardPlace {
+            anchor: open.anchor,
+            room: window,
+        };
+        let tree = origin_tree(&origin);
+        let frame = open.card.view(&tree, place, lengths, env.host.measurer());
+        commands.extend(on_popover(env.theme, frame.commands));
+    }
+
+    /// What the open card says, or `None` if no card is open or its value is the default now.
+    fn origin_of_card(&mut self, env: SettingsEnv<'_>) -> Option<Origin> {
+        let field = self.origin.as_ref()?.field.clone();
+        let page = self.page.clone();
+        let of = |_: &mut SettingsScreen, context: &FormContext<'_>| {
+            let sections = &context.form.sections;
+            let mut entries = sections.iter().flat_map(|section| &section.entries);
+            let entry = entries.find(|entry| entry.field.name == field)?;
+            match &page {
+                Page::Plugin(plugin) => origin::of_defaults(plugin, entry),
+                Page::Subject { subject, .. } => {
+                    let stack = env.host.settings_stack(*subject).ok()?;
+                    origin::of_subject(env.host, *subject, (&stack, context.target), entry)
+                }
+                Page::App | Page::Changed => None,
+            }
+        };
+        self.with_form_context(env.host, env.preferences, of)
+            .flatten()
+    }
+
+    /// Gives `input` to the open card, or returns `None` if none is open.
+    fn origin_input(&mut self, env: SettingsEnv<'_>, input: &Input) -> Option<Outcome> {
+        let origin = self.origin_of_card(env)?;
+        let mut open = self.origin.take()?;
+        let lengths = Lengths::from_theme(env.theme);
+        let tree = origin_tree(&origin);
+        let heard = open.card.input(&tree, input, &lengths, env.host.measurer());
+        // Reset is the card's only control, and closes it.
+        if heard.closed.is_none() && heard.response.messages.is_empty() {
+            self.origin = Some(open);
+        }
+        Some(self.chrome_outcome(env.host, heard.response))
+    }
+
+    fn open_colour_pick(&mut self, target: EditTarget, value: &str, default: &str) {
+        let picker = ColourPicker::new(PickerColours {
+            value,
+            default,
+            held: false,
+        });
+        // The picker takes the release of the press that opened it.
+        self.pane_ui.cancel_press();
+        self.colour_pick = Some((target, picker));
+    }
+
+    /// The result of the search whose colour picker is open, with its place among them.
+    fn picked_hit(&self, env: SettingsEnv<'_>) -> Option<(usize, SearchHit)> {
+        let (target, _) = self.colour_pick.as_ref()?;
+        let results = search_fields(env, self.chart, &self.query);
+        let mut hits = results.hits.into_iter().enumerate();
+        hits.find(|(_, hit)| hit.edit_target == *target)
+    }
+
+    /// Draws the colour picker of a result beside its colour, and returns the text field it has
+    /// the focus in. It goes with its result.
+    fn draw_colour_pick(
+        &mut self,
+        env: SettingsEnv<'_>,
+        lengths: &Lengths,
+        commands: &mut Vec<Command>,
+    ) -> Option<TextArea> {
+        let hit = self.picked_hit(env);
+        let (_, mut picker) = self.colour_pick.take()?;
+        let (index, hit) = hit?;
+        let colours = picker_colours(&hit)?;
+        let (measure, pane) = (env.host.measurer(), self.layout.pane);
+        let tree = self.build_pane_view(&Pane::Search, env, pane.height);
+        let key = search_control_key(index);
+        let field = self.pane_ui.rect_of(&tree, key, lengths, measure)?;
+        let place = CardPlace {
+            anchor: in_window(field, pane),
+            room: self.layout.window,
+        };
+        let frame = picker.view(colours, env.theme, place, measure);
+        commands.extend(on_popover(env.theme, frame.commands));
+        self.colour_pick = Some((hit.edit_target, picker));
+        frame.text_area
+    }
+
+    /// Gives an event to the open colour picker of a result, or returns `None` if none is open.
+    fn colour_pick_event(
+        &mut self,
+        env: SettingsEnv<'_>,
+        event: impl FnOnce(&mut ColourPicker, PickerColours<'_>) -> PickerResponse,
+    ) -> Option<Outcome> {
+        let (_, hit) = self.picked_hit(env)?;
+        let (target, mut picker) = self.colour_pick.take()?;
+        let did = event(&mut picker, picker_colours(&hit)?);
+        if !did.closed {
+            self.colour_pick = Some((target.clone(), picker));
+        }
+        self.cursor = did.cursor;
+        let edit = did.picked.map(|value| Action::Edit {
+            target,
+            change: Change::Set(Setting::Str(value)),
+        });
+        Some(Outcome {
+            actions: edit.into_iter().collect(),
+            redraw: did.redraw || did.closed,
+            used: true,
+        })
     }
 
     /// The dialog's shape: the Quick panel is as tall as its form needs, once that was drawn.
@@ -606,7 +737,8 @@ impl SettingsUi {
             let mut drawn = frame.commands;
             // An open dropdown's list comes after the form, on a surface of its own.
             let list = drawn.split_off(drawn.len().min(1));
-            self.popover = list.first().and_then(filled);
+            // A colour picker's shadow comes before what it fills.
+            self.popover = list.iter().find_map(filled);
             commands.extend(drawn);
             commands.extend(on_popover(env.theme, list));
             return (self.focus == Focus::Form)
@@ -620,7 +752,10 @@ impl SettingsUi {
             .set_popover_bounds(Some(self.layout.window_from(area)));
         let frame = self.pane_ui.view(
             &tree,
-            area_of(area, self.focus == Focus::Pane),
+            area_of(
+                area,
+                self.focus == Focus::Pane && self.colour_pick.is_none(),
+            ),
             lengths,
             env.host.measurer(),
         );
@@ -649,6 +784,16 @@ impl SettingsUi {
         size: LogicalSize<u32>,
     ) -> Outcome {
         self.layout = Layout::compute(env.theme, size, self.shape(env));
+        if let Some(outcome) = self.origin_input(env, input) {
+            return outcome;
+        }
+        let measure = env.host.measurer();
+        let picked = self.colour_pick_event(env, |picker, colours| {
+            picker.input(colours, input, env.theme, measure)
+        });
+        if let Some(outcome) = picked {
+            return outcome;
+        }
         if is_escape(input) && self.draft.take().is_some() {
             return Outcome::consumed(true);
         }
@@ -679,9 +824,14 @@ impl SettingsUi {
     }
 
     fn route_input(&mut self, env: SettingsEnv<'_>, input: &Input) -> Outcome {
-        if is_escape(input) && self.colour_pick.is_some() {
-            self.colour_pick = None;
-            return Outcome::consumed(true);
+        // The form's open list or colour picker hears of everything first: a press beside it only
+        // closes it.
+        if self.shows_form() && self.popover.is_some() {
+            let outcome = self.drive_form_input(env, input);
+            if outcome.used {
+                self.focus = Focus::Form;
+                return outcome;
+            }
         }
         if let Input::Pointer(event) = input
             && is_primary_press(input)
@@ -729,6 +879,17 @@ impl SettingsUi {
     /// Routes committed or preedit IME text to the focused field (engine form, active pane or
     /// sidebar search field).
     pub(crate) fn text(&mut self, env: SettingsEnv<'_>, event: &TextEvent) -> Outcome {
+        let measure = env.host.measurer();
+        let picked = self.colour_pick_event(env, |picker, colours| {
+            picker.text(colours, event, env.theme, measure)
+        });
+        if let Some(outcome) = picked {
+            return outcome;
+        }
+        // The open card has no text field.
+        if self.origin.is_some() {
+            return Outcome::consumed(false);
+        }
         if self.shows_form() && self.focus == Focus::Form {
             let mut outcome = Outcome::default();
             let edits = self.with_form_context(env.host, env.preferences, |screen, context| {
@@ -1023,21 +1184,17 @@ impl SettingsUi {
                         outcome.redraw = true;
                     }
                 }
-                FormEdit::Reset { field } => {
-                    if let Some(target) = self.page_edit_target(field) {
-                        outcome.actions.push(Action::Edit {
-                            target,
-                            change: Change::Reset,
-                        });
-                        outcome.redraw = true;
+                FormEdit::Origin { field, anchor } => {
+                    let mut open = OriginCard::new(field, anchor);
+                    // A press shows no ring, as in the navigation.
+                    if self.by_key {
+                        open.card.ui_mut().set_focus(Some(ORIGIN_RESET));
                     }
+                    self.origin = Some(open);
+                    outcome.redraw = true;
                 }
                 // The page has its own control for whose values it changes.
                 FormEdit::Target(_) => {}
-                FormEdit::PickColour { field } => {
-                    self.colour_pick = self.page_edit_target(field);
-                    outcome.redraw = true;
-                }
                 FormEdit::Close => {
                     outcome.actions.push(Action::Close);
                     outcome.redraw = true;
@@ -1116,16 +1273,11 @@ impl SettingsUi {
                     });
                 }
                 ChromeMessage::ShowMore(shown) => self.screen.set_advanced(shown),
-                ChromeMessage::PickSearchColour { target } => self.colour_pick = Some(target),
-                ChromeMessage::PickColourValue(value) => {
-                    if let Some(target) = self.colour_pick.take() {
-                        outcome.actions.push(Action::Edit {
-                            target,
-                            change: Change::Set(Setting::Str(value)),
-                        });
-                    }
-                }
-                ChromeMessage::CancelColour => self.colour_pick = None,
+                ChromeMessage::PickColour {
+                    target,
+                    value,
+                    default,
+                } => self.open_colour_pick(target, &value, &default),
                 ChromeMessage::Act(action) => outcome.actions.push(action),
             }
         }
@@ -1146,6 +1298,7 @@ impl SettingsUi {
         self.why = false;
         self.why_open = None;
         self.colour_pick = None;
+        self.origin = None;
         self.screen = SettingsScreen::new();
         self.screen.set_advanced(more);
     }
@@ -1186,7 +1339,6 @@ impl SettingsUi {
         let title = match &pane {
             Pane::Search => search_title(&self.query),
             Pane::Changed => "Changed".to_owned(),
-            Pane::Colour(target) => colour_field_info(host, target).0,
             Pane::App | Pane::Form | Pane::Why(_) => self.page_title(host),
         };
         let mode = match pane {
@@ -1209,7 +1361,7 @@ impl SettingsUi {
                     HeaderMode::Plain
                 }
             },
-            Pane::App | Pane::Colour(_) => HeaderMode::Plain,
+            Pane::App => HeaderMode::Plain,
         };
         header_tree(title, mode)
     }
@@ -1234,10 +1386,6 @@ impl SettingsUi {
         } = env;
         match pane {
             Pane::App => views::app_tree(app_fields(preferences, env.choices), height),
-            Pane::Colour(target) => {
-                let (_, default_colour) = colour_field_info(host, target);
-                colour_picker_tree(&default_colour, height)
-            }
             Pane::Search => {
                 let results = search_fields(env, self.chart, &self.query);
                 search_tree(&results, height, self.draft.as_ref())
@@ -1291,37 +1439,15 @@ fn nav_height(side: Rect, lengths: &Lengths) -> f32 {
     (side.height - field - gap - rings).max(0.0)
 }
 
-/// Label and default colour setting string for `target`.
-fn colour_field_info(host: &Host, target: &EditTarget) -> (String, String) {
-    let from_schema = |schema: &SettingsSchema, field_name: &str| {
-        let field = schema.field(field_name)?;
-        let default = match &field.kind {
-            FieldKind::Colour { default } => default.clone(),
-            FieldKind::Int { .. }
-            | FieldKind::F64 { .. }
-            | FieldKind::Bool { .. }
-            | FieldKind::Text { .. }
-            | FieldKind::Choice { .. }
-            | FieldKind::LineStyle { .. }
-            | FieldKind::Column { .. } => String::new(),
-        };
-        Some((field.label.clone(), default))
-    };
-    let (field_name, found) = match target {
-        EditTarget::App { field } => (
-            field.as_str(),
-            from_schema(&crate::SETTINGS.to_schema(), field),
-        ),
-        EditTarget::Plugin { plugin, field } => (
-            field.as_str(),
-            plugin_schema(host, plugin).and_then(|schema| from_schema(schema, field)),
-        ),
-        EditTarget::Layer { target, field } => (
-            field.as_str(),
-            plugin_schema(host, &target.plugin).and_then(|schema| from_schema(schema, field)),
-        ),
-    };
-    found.unwrap_or_else(|| (field_name.to_owned(), FALLBACK_COLOUR_SETTING.to_owned()))
+/// The colours a picker for `hit` shows. Search doesn't know whether the place the setting
+/// changes in holds the value itself, so picking it again always sets it there.
+fn picker_colours(hit: &SearchHit) -> Option<PickerColours<'_>> {
+    let (value, default) = hit.colours()?;
+    Some(PickerColours {
+        value,
+        default,
+        held: false,
+    })
 }
 
 fn ui_text_area(area: achart_ui::TextArea, origin: Rect) -> TextArea {

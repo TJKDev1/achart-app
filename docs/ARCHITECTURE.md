@@ -199,7 +199,8 @@ Plugins the user installs go through the permission prompt instead, and live els
 **Removing and restoring (#74).** The plugin manager can remove any bundled plugin. The removed
 ids are the app setting `plugins.removed` (`removal.rs`), which no settings page shows. The
 manager's rows come from the table, the manifest's roles and what the graph uses
-(`removal/rows.rs`), so a new bundled plugin needs only its table row. To remove a `required` plugin
+(`removal/rows.rs`), so a new bundled plugin needs only its table row, and its icon and summary for
+the manager (`bundled::icon`, `bundled::summary`). To remove a `required` plugin
 the user types its name. For any other, the setting `confirm-removals` says when the manager asks:
 always, by risk (the default, only if something uses the plugin) or never.
 
@@ -321,6 +322,9 @@ for a plugin's name is, so the app reports a text area in the window's middle wh
 is open, without which no typed text arrives.
 Install closes the manager and shows how to run `achart --install plugin.wasm`. The engine's
 native dialogs only pick workspace folders and share files.
+After a removal or a restore the app lists the plugins again in the open manager instead of opening
+a new one, since the manager ignores the rest of a double click by where and when the last press was.
+Its times come from a clock that never goes back (`ManagerClock`).
 From the manager the user reviews an installed plugin's permissions in the prompt or
 removes the plugin. A review that changes what a running plugin may do applies at once:
 `Host::set_approval` restarts the plugin's nodes in one undo step and its open catalog
@@ -1067,14 +1071,22 @@ while it has some. The Quick panel is the same page of one object without
 the navigation, as tall as its form. A press outside the form reaches the form first, so a number
 typed there is sent before another page opens.
 
+A colour in the form opens the engine's own picker beside its field. The dot of a changed value
+sends `FormEdit::Origin`, for which the screen opens an `achart_ui::Card` (`settings_ui::origin`):
+where the value was set, the value, the next one it covers, the default and Reset, which takes the
+value out of the layer that set it. The card is drawn last and takes every event while it is open,
+so Escape or a press outside closes the card and not Settings. While the picker or a list of the
+form is open, the form likewise hears of each input first. A colour in Search
+opens the same picker, an `achart_desktop::ColourPicker` that the screen holds and draws last, and
+every place that names a colour uses the form's `colour_label`.
+
 **The preview.** The page of a plugin that draws on the chart, or of one of its objects, has a
 small chart on its right, which shows what an edit does while the dialog covers the window's own.
 Sources, the app's own pages, Search and the Quick panel have none, nor does a dialog too narrow to
 leave the page 480 px. `settings_ui::preview` draws it with a `ChartView` of its own from the same
 graph, on the newest bars and without legends, so the window's chart keeps its range and its caches.
-`Host::draw_parts` needs the host to itself, so `AChart::draw` draws the preview first and the
-screen puts it under everything else, where an open list still covers it. Until engine #961 its
-price axis has the engine's fixed width instead of one measured from its labels.
+`Host::measured_draw_parts` needs the host to itself, so `AChart::draw` draws the preview first and
+the screen puts it under everything else, where an open list still covers it.
 
 Every page shows human-readable plugin names and scope labels. A moving average on a chart goes by
 its type and length, such as `EMA 20`, and its line as `EMA 20 line`. A preset scope shows the

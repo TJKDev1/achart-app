@@ -32,6 +32,7 @@ use crate::test_support::{
     CATALOG_ID, PROVIDER_ID, USER_ID, add_kraken, add_plugin_node, app_without, catalog_wasm,
     empty_folder, full_app, named_key_press, provider_wasm, user_wasm,
 };
+use crate::trust::ManagerClock;
 use crate::trust::{Shown, Trust};
 use crate::{charts, preferences, workspace};
 
@@ -147,6 +148,18 @@ fn a_used_plugin_asks_goes_and_comes_back_with_undo() {
     assert_eq!(workspace::sample_node(&host), Some(node), "the same node");
     assert!(!draws(&mut app, &mut host, window, "Removed Sample"));
     assert!(app.trust.is_open(), "the manager stays");
+}
+
+#[test]
+fn a_double_click_on_remove_does_not_answer_what_it_asks() {
+    let folder = empty_folder("remove-double-click");
+    let (mut app, mut host, window) = full_app(&folder);
+    app.trust.clock = ManagerClock::at(|| 0);
+    app.run_command(&mut host, window, PLUGINS);
+    click_in_row(&mut app, &mut host, window, "Sample", "Remove");
+    click_in_row(&mut app, &mut host, window, "Sample", "Remove");
+    assert!(!is_removed(&host, SAMPLE_SOURCE));
+    assert!(draws(&mut app, &mut host, window, "1 chart goes empty"));
 }
 
 #[test]

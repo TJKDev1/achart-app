@@ -1,6 +1,6 @@
 use achart_core::Setting;
 use achart_desktop::{
-    FormEdit, LayerTarget, LogicalSize, MODE_SETTING, ModeSetting, MultiWindowApp, ReservedChords,
+    LayerTarget, LogicalSize, MODE_SETTING, ModeSetting, MultiWindowApp, ReservedChords,
     SHELL_SETTING, Subject, THEME_SETTING, TargetScope, Variant,
 };
 use achart_draw::input::{Input, Key, Modifiers, NamedKey, PointerAction, PointerEvent, TextEvent};
@@ -15,8 +15,8 @@ use super::super::layout::{Layout, Shape, contains};
 use super::super::search::{Destination, search_fields};
 use super::super::views::ChromeMessage;
 use super::super::{
-    Action, Change, EditTarget, Page, Region, SettingsEnv, SettingsUi, SubjectOpen,
-    colour_field_info, nav_height, nav_ui, search_title,
+    Action, Change, EditTarget, Page, Region, SettingsEnv, SettingsUi, SubjectOpen, nav_height,
+    nav_ui, search_title,
 };
 use super::{
     Fixture, SIZE, click, drawn_text, escape, key_press, near, primary, redo_key, release, send,
@@ -57,10 +57,6 @@ fn quick_mode_expands_to_full_and_renders_subject_and_why_views() {
     assert!(!ui.is_quick());
     let full_text = drawn_text(&ui.draw(env, SIZE));
     assert!(full_text.iter().any(|t| t == "Why this value?"));
-    assert!(
-        full_text.iter().any(|t| t == "Reset"),
-        "active node layer exposes Reset for its edited interval"
-    );
     assert!(
         !full_text.iter().any(|t| t == "Set by"),
         "form renders before Why is toggled on"
@@ -358,32 +354,6 @@ fn only_a_chart_objects_page_offers_why() {
 }
 
 #[test]
-fn the_quick_panels_colour_picker_names_the_colour() {
-    let fx = Fixture::new("settings-quick-colour");
-    let theme = Theme::new(Mode::Dark);
-    let subject = Subject::Node(fx.sample);
-    let stack = fx.host.settings_stack(subject).unwrap();
-    let open = SubjectOpen {
-        window: fx.window,
-        subject,
-        target: default_target(&stack, subject).unwrap(),
-        view: View::Primary,
-    };
-    let mut ui = SettingsUi::open_subject(open, Some(fx.chart));
-    let target = EditTarget::Plugin {
-        plugin: "chart.candles".into(),
-        field: "up_body".into(),
-    };
-    send(
-        &mut ui,
-        &fx.host,
-        vec![ChromeMessage::PickSearchColour { target }],
-    );
-    let text = drawn_text(&ui.draw(fx.env(&theme), SIZE));
-    assert!(text.iter().any(|line| line == "Up body"), "{text:?}");
-}
-
-#[test]
 fn a_shell_installed_while_settings_is_open_becomes_a_choice() {
     let mut fx = Fixture::new("settings-new-shell");
     fx.app.open_settings_full(&mut fx.host, fx.window);
@@ -462,29 +432,6 @@ fn a_press_in_a_form_goes_to_the_form() {
     assert_eq!(ui.region_at(env, beside), Region::FormBody, "nobody else's");
     let outside = Point::new(1.0, 1.0);
     assert_eq!(ui.region_at(env, outside), Region::DialogPadding);
-}
-
-#[test]
-fn a_colour_picked_from_search_is_titled_by_its_setting() {
-    let fx = Fixture::new("settings-colour-title");
-    let theme = Theme::new(Mode::Dark);
-    let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
-    ui.open_destination(&fx.host, Destination::Subject(Subject::Node(fx.sample)));
-    let target = EditTarget::Plugin {
-        plugin: "chart.candles".into(),
-        field: "up_body".into(),
-    };
-    let messages = vec![
-        ChromeMessage::Search("up body".into()),
-        ChromeMessage::PickSearchColour { target },
-    ];
-    send(&mut ui, &fx.host, messages);
-    let text = drawn_text(&ui.draw(fx.env(&theme), SIZE));
-    assert_eq!(text.iter().filter(|line| *line == "Up body").count(), 1);
-    assert!(
-        text.iter().all(|line| line != "Why this value?"),
-        "{text:?}"
-    );
 }
 
 #[test]
@@ -836,49 +783,6 @@ fn sidebar_search_pane_and_form_route_ime_and_keys() {
 }
 
 #[test]
-fn escape_clears_colour_picker_then_search_then_closes_and_ignores_non_escape() {
-    let fx = Fixture::new("settings-escape-chain");
-    let theme = Theme::new(Mode::Dark);
-    let env = fx.env(&theme);
-    let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
-    send(
-        &mut ui,
-        &fx.host,
-        vec![
-            ChromeMessage::Search("mode".into()),
-            ChromeMessage::PickSearchColour {
-                target: EditTarget::Plugin {
-                    plugin: "chart.candles".into(),
-                    field: "up".into(),
-                },
-            },
-        ],
-    );
-
-    let space = key_press(
-        Key::Character(" ".into()),
-        Key::Character(" ".into()),
-        Modifiers::default(),
-    );
-    assert!(ui.input(env, &space, SIZE).actions.is_empty());
-
-    // 1. Escape closes colour picker; search remains active.
-    assert!(ui.input(env, &escape(), SIZE).actions.is_empty());
-    assert!(
-        drawn_text(&ui.draw(env, SIZE))
-            .iter()
-            .any(|t| t == "“mode”")
-    );
-
-    // 2. Escape clears search query; Settings stays open.
-    assert!(ui.input(env, &escape(), SIZE).actions.is_empty());
-    assert!(drawn_text(&ui.draw(env, SIZE)).iter().any(|t| t == "App"));
-
-    // 3. Escape closes Settings.
-    assert_eq!(ui.input(env, &escape(), SIZE).actions, vec![Action::Close]);
-}
-
-#[test]
 fn search_and_reset_chrome_messages_emit_live_actions() {
     let fx = Fixture::new("settings-search-actions");
     let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
@@ -886,12 +790,6 @@ fn search_and_reset_chrome_messages_emit_live_actions() {
         plugin: "chart.candles".into(),
         field: "up_body".into(),
     };
-    let (label, default_colour) = colour_field_info(&fx.host, &candles_up);
-    assert_eq!(
-        (label.as_str(), default_colour.as_str()),
-        ("Up body", "{color.candle-up-body}")
-    );
-
     let edit = send(
         &mut ui,
         &fx.host,
@@ -931,85 +829,6 @@ fn search_and_reset_chrome_messages_emit_live_actions() {
             Action::ResetChart(fx.chart),
             Action::Close,
         ]
-    );
-}
-
-#[test]
-fn form_reset_and_colour_picker_pick_emit_actions() {
-    let fx = Fixture::new("settings-colour-actions");
-    let theme = Theme::new(Mode::Dark);
-    let env = fx.env(&theme);
-    let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
-
-    send(
-        &mut ui,
-        &fx.host,
-        vec![ChromeMessage::Open(Destination::Plugin(
-            "chart.candles".into(),
-        ))],
-    );
-    let mut form_out = super::Outcome::default();
-    ui.apply_form_edits(
-        vec![
-            FormEdit::Reset { field: "up".into() },
-            FormEdit::PickColour { field: "up".into() },
-        ],
-        &mut form_out,
-    );
-    assert!(matches!(
-        form_out.actions.first(),
-        Some(Action::Edit {
-            change: Change::Reset,
-            ..
-        })
-    ));
-    assert!(
-        drawn_text(&ui.draw(env, SIZE))
-            .iter()
-            .any(|t| t == "Default")
-    );
-
-    let picked = send(
-        &mut ui,
-        &fx.host,
-        vec![ChromeMessage::PickColourValue("{color.up}".into())],
-    );
-    let expected = EditTarget::Plugin {
-        plugin: "chart.candles".into(),
-        field: "up".into(),
-    };
-    assert_eq!(
-        picked.actions,
-        vec![Action::Edit {
-            target: expected,
-            change: Change::Set(Setting::Str("{color.up}".into())),
-        }]
-    );
-}
-
-#[test]
-fn cancel_colour_picker_returns_to_previous_page() {
-    let fx = Fixture::new("settings-colour-cancel");
-    let theme = Theme::new(Mode::Dark);
-    let env = fx.env(&theme);
-    let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
-    send(
-        &mut ui,
-        &fx.host,
-        vec![
-            ChromeMessage::Open(Destination::Plugin("chart.candles".into())),
-            ChromeMessage::PickSearchColour {
-                target: EditTarget::App {
-                    field: "theme".into(),
-                },
-            },
-            ChromeMessage::CancelColour,
-        ],
-    );
-    assert!(
-        drawn_text(&ui.draw(env, SIZE))
-            .iter()
-            .any(|t| t == "Candles")
     );
 }
 

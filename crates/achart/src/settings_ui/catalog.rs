@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use achart_core::{ChartId, ColumnType, NodeId, Owner, Schema, Setting, Settings};
 use achart_desktop::{
     Host, LayerTarget, OVERLAYS_SETTING, Preferences, PresetId, Subject, TargetScope, Variant,
+    colour_label,
 };
 use achart_host::settings_schema::{
     Field, FieldKind, Preset, SettingsSchema, ToSchema, same_setting,
@@ -763,7 +764,7 @@ fn why_entry(
 
 /// Value stored for `field` in `resolved`'s layer at `layer_index`, falling back to the resolved
 /// value if the layer wasn't applied.
-fn layer_field_value(resolved: &Resolved, layer_index: usize, field: &Field) -> Setting {
+pub(super) fn layer_field_value(resolved: &Resolved, layer_index: usize, field: &Field) -> Setting {
     resolved
         .layer(layer_index)
         .and_then(|layer| match &layer.values {
@@ -837,8 +838,10 @@ pub(crate) fn format_setting(field: &Field, value: &Setting) -> String {
             .find(|option| option.value == *selected)
             .map_or_else(|| selected.clone(), |option| option.label.clone()),
         (_, Setting::Str(text)) if text.is_empty() => "None".to_owned(),
-        // A theme's colour or line style, such as `{color.series-2}`, goes by its name.
-        (FieldKind::Colour { .. } | FieldKind::LineStyle { .. }, Setting::Str(text)) => {
+        // By the same names as in the form.
+        (FieldKind::Colour { .. }, Setting::Str(text)) => colour_label(text),
+        // A theme's line style goes by its name.
+        (FieldKind::LineStyle { .. }, Setting::Str(text)) => {
             let token = text
                 .strip_prefix('{')
                 .and_then(|rest| rest.strip_suffix('}'));
