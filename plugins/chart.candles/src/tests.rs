@@ -1,7 +1,10 @@
 use achart_host_wasmtime::testing::{plugin_series, read_settings_schema};
 use achart_market_series::Candles as EngineCandles;
 use achart_sdk::Settings;
+use achart_sdk::core::{Column, ColumnValues, Dataset, Timestamp};
+use achart_sdk::series::Series;
 use achart_sdk::settings_schema::ToSchema;
+use achart_sdk::view::{Frame, LinearScale, Span, TimeScale, XScale, YScale};
 
 use super::Candles;
 
@@ -71,4 +74,53 @@ fn the_themes_colours_and_older_candles_draw_as_the_engines_do() {
     assert_eq!(Candles::engine(&defaults), defaults);
     let older = EngineCandles::SETTINGS.to_schema().defaults();
     assert_eq!(Candles::engine(&older), older);
+}
+
+/// A bar that rises and one that falls.
+fn bars() -> Dataset {
+    let prices = |name: &str, values: [f64; 2]| Column::new(name, ColumnValues::F64(values.into()));
+    let times = [3, 6].map(Timestamp).to_vec();
+    Dataset::new(
+        vec![
+            Column::new("time", ColumnValues::Timestamp(times)),
+            prices("open", [20.0, 60.0]),
+            prices("high", [70.0, 80.0]),
+            prices("low", [10.0, 20.0]),
+            prices("close", [60.0, 30.0]),
+        ],
+        Some("time"),
+    )
+    .unwrap()
+}
+
+#[test]
+fn the_engines_candles_draw_with_the_directions_colours() {
+    let pixels = Span::new(0.0, 100.0);
+    let frame = Frame {
+        x: XScale::Time(TimeScale::new(Timestamp(0), Timestamp(10), pixels).unwrap()),
+        y: YScale::Linear(LinearScale::new(pixels, Span::new(100.0, 0.0)).unwrap()),
+    };
+    let ours = Candles
+        .settings()
+        .defaults()
+        .with("up", "#00ff00")
+        .with("down", "#ff0000");
+    let theirs = ["body", "border", "wick"].into_iter().fold(
+        EngineCandles.settings().defaults(),
+        |all, part| {
+            all.with(format!("up_{part}"), "#00ff00")
+                .with(format!("down_{part}"), "#ff0000")
+        },
+    );
+    let bars = bars();
+    let drawn = Candles.draw(&ours, &[&bars], &frame).unwrap();
+    assert!(!drawn.commands.is_empty());
+    assert_eq!(
+        drawn,
+        EngineCandles.draw(&theirs, &[&bars], &frame).unwrap()
+    );
+
+    let bound = Candles.bind(&ours).unwrap();
+    assert!(!bound.inputs.is_empty());
+    assert_eq!(bound, EngineCandles.bind(&theirs).unwrap());
 }
