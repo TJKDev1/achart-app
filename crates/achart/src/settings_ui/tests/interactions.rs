@@ -548,6 +548,9 @@ fn navigation_rows_are_a_control_tall_and_fill_what_the_search_field_leaves() {
     // A line of 1.5 times 30, with 4 px above and below, is taller than a control.
     lengths.set_length(LengthToken::TextMd, 30.0);
     assert!(near(nav_height(side, &lengths), 435.0));
+    // Two rings of 3 px take 2 px more.
+    lengths.set_length(LengthToken::FocusWidth, 3.0);
+    assert!(near(nav_height(side, &lengths), 433.0));
     let short = Rect {
         height: 20.0,
         ..side
@@ -1072,6 +1075,15 @@ fn live_app_theme_edits_show_toasts_and_support_undo_redo() {
 
     edit_app(&mut fx, MODE_SETTING, Change::Reset);
     assert_eq!(fx.app.appearance.mode, ModeSetting::System);
+    edit_app(&mut fx, "red-up", Change::Set(Setting::Bool(true)));
+    assert!(toast_shows(&mut fx, "Red up on"));
+    edit_app(&mut fx, "red-up", Change::Reset);
+    edit_app(
+        &mut fx,
+        MODE_SETTING,
+        Change::Set(Setting::Str("light".into())),
+    );
+    edit_app(&mut fx, MODE_SETTING, Change::Reset);
     assert!(
         drawn_text(&fx.app.draw(&mut fx.host, fx.window, SIZE).unwrap())
             .iter()

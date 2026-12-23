@@ -1057,7 +1057,16 @@ fn assert_layout_case(theme: &Theme, case: &LayoutCase) {
 
 #[test]
 fn the_dialog_fits_its_window_up_to_its_largest_size() {
+    // Sizes whose doubles and differences aren't also their sums and quotients.
+    let other = "version = 1\nwidth.focus = 3\nspace.small = 7\nspace.medium = 11\n";
+    let other = achart_draw::theme::ThemeFile::parse("other", other).unwrap();
     let theme = Theme::new(Mode::Dark);
+    for theme in [theme.with(other.layer), theme] {
+        check_layouts(&theme);
+    }
+}
+
+fn check_layouts(theme: &Theme) {
     let cases = [
         (
             (1400, 900),
@@ -1075,14 +1084,14 @@ fn the_dialog_fits_its_window_up_to_its_largest_size() {
             dialog,
             page: Some(page),
         };
-        assert_layout_case(&theme, &case);
+        assert_layout_case(theme, &case);
     }
     let quick = LayoutCase {
         window: (1400, 900),
         dialog: (MAX_QUICK_WIDTH, 868.0),
         page: None,
     };
-    assert_layout_case(&theme, &quick);
+    assert_layout_case(theme, &quick);
 }
 
 #[test]

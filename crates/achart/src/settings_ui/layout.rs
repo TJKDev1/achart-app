@@ -247,10 +247,12 @@ pub(crate) fn frame_commands(layout: Layout) -> Vec<Command> {
 
 /// `rect` filled with `color`, its corners of `radii`, clockwise from the top left.
 fn surface(rect: Rect, radii: [f32; 4], color: ColorToken) -> Command {
-    let centre = Point::new(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
+    let outline = outline(rect, radii);
+    // The shape is convex, so triangles from any one of its points fill it.
+    let from = outline.first().copied();
     Command::FillTriangles {
         color: Paint::Token(color),
-        triangles: shadow::fan(centre, &outline(rect, radii)),
+        triangles: from.map_or_else(Vec::new, |from| shadow::fan(from, &outline)),
     }
 }
 
