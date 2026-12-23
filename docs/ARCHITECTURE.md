@@ -1158,7 +1158,7 @@ The box's look is the engine's: a search head, rows of icon, title, end and chev
 match" and the kind groups, and a footer naming what Enter does, fitted to its rows.
 
 **Rows.** `PaletteSources::commands` builds the rows from the app's commands and the loaded
-plugins', with their chords, and the loaded compute plugins as Add rows, less the bundled sources,
+plugins', with their chords, and the loaded compute plugins as Add rows, less the sources,
 which a chart opens with a symbol. The host doesn't know which plugins are bundled or when each was
 installed, so the app marks them: a plugin of the bundled table (§5) is bundled and sorts first,
 and one the user installed was installed when its folder was made, or else when its `plugin.wasm`

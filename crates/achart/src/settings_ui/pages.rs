@@ -15,7 +15,7 @@ use super::catalog::{
 use super::search::Destination;
 use super::views::{ChromeMessage, NavItem, NavSection};
 use super::{APP_PAGE, Page};
-use crate::bundled::SOURCES;
+use crate::picker::is_source;
 
 /// The navigation's headings for plugins, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,7 +35,8 @@ impl Group {
         (Self::Other, "Other"),
     ];
 
-    /// The group of the plugin `id`. A compute plugin that reads nothing is a source.
+    /// The group of the plugin `id`. A compute plugin with a node that reads nothing is a source,
+    /// whether or not it has a catalog.
     fn of(host: &Host, id: &str) -> Self {
         let roles = host
             .manifest(id)
@@ -50,7 +51,7 @@ impl Group {
         let reads_nothing = graph.descriptions().any(|(node, description)| {
             description.kind == id && graph.inputs(node).is_some_and(<[_]>::is_empty)
         });
-        if SOURCES.contains(&id) || reads_nothing {
+        if is_source(host, id) || reads_nothing {
             Self::Sources
         } else {
             Self::Indicators
