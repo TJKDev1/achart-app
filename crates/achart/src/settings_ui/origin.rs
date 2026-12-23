@@ -168,32 +168,48 @@ struct Layers<'a> {
 }
 
 impl Layers<'_> {
+    /// Where your defaults for `variant` are among the layers, or `None` if nothing here reads them.
+    fn place_of(&self, variant: &Variant) -> Option<usize> {
+        self.stack
+            .iter()
+            .position(|layer| layer.scope == TargetScope::Defaults && layer.variant == *variant)
+    }
+
     /// Whether a value of `field` can go from the layer at `from` to your defaults for `to` with
-    /// nothing else changing: the place is one of these layers, so something here reads it, no
-    /// rule loses a value of its own, and no other value covers the moved one on this chart.
+    /// nothing else changing: no rule loses a value of its own, and no other value covers the moved
+    /// one on this chart.
     fn can_move(&self, field: &Field, from: usize, to: &Variant) -> bool {
-        let is_rule = |index: usize| self.stack.get(index).is_some_and(is_rule);
-        let is_place =
-            |layer: &LayerTarget| layer.scope == TargetScope::Defaults && layer.variant == *to;
-        let Some(place) = self.stack.iter().position(is_place) else {
+        if self.stack.get(from).is_some_and(is_yours_for_all) {
+            return self.can_narrow(field, to);
+        }
+        let Some(place) = self.place_of(to) else {
             return false;
         };
-        let mut setters = self.resolved.setters(&field.name).iter().copied();
-        if place < from {
+        let is_in_the_way = |setter: usize| {
             // Only your default for all charts may give way, as "Use on all charts" says.
-            !setters.any(|setter| {
-                (place < setter && setter < from) || (setter == place && is_rule(place))
-            })
-        } else {
-            // A rule for this chart already takes the place of the value for all charts.
-            !setters.any(is_rule)
-        }
+            (place < setter && setter < from) || (setter == place && self.is_rule(place))
+        };
+        let mut setters = self.resolved.setters(&field.name).iter().copied();
+        !setters.any(is_in_the_way)
+    }
+
+    /// As [`can_move`](Self::can_move), for your default for all charts and the rule `to`. A rule
+    /// that holds a value for this chart already takes its place.
+    fn can_narrow(&self, field: &Field, to: &Variant) -> bool {
+        let mut setters = self.resolved.setters(&field.name).iter().copied();
+        self.place_of(to).is_some() && !setters.any(|setter| self.is_rule(setter))
+    }
+
+    fn is_rule(&self, index: usize) -> bool {
+        self.stack.get(index).is_some_and(|layer| {
+            layer.scope == TargetScope::Defaults && layer.variant != Variant::All
+        })
     }
 }
 
-/// Whether `layer` is a rule of your defaults for a symbol or timeframe.
-fn is_rule(layer: &LayerTarget) -> bool {
-    layer.scope == TargetScope::Defaults && layer.variant != Variant::All
+/// Whether `layer` is your defaults for all charts.
+fn is_yours_for_all(layer: &LayerTarget) -> bool {
+    layer.scope == TargetScope::Defaults && layer.variant == Variant::All
 }
 
 /// Where the value `entry` shows on the page of `plugin`'s values for every chart was set, or
@@ -248,12 +264,9 @@ fn narrowed(
         stack: &form.stack,
         resolved: &form.resolved,
     };
-    let Some(index) = form.stack.iter().position(|layer| *layer == from) else {
-        return Vec::new();
-    };
     let rules = rules_on(host, Some(chart), plugin).into_iter();
     rules
-        .filter(|to| layers.can_move(field, index, to))
+        .filter(|to| layers.can_narrow(field, to))
         .map(|to| Move {
             from: from.clone(),
             to,

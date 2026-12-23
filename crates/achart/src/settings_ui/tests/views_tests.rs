@@ -706,7 +706,8 @@ fn a_row_gives_way_only_when_it_has_to() {
     let (menu, reset) = (place(SCOPE_MENU), place(RESET_PAGE));
     // What is left between the two, besides the gap on each side of it.
     let spare = reset.x - (menu.x + menu.width) - 18.0;
-    assert!((0.0..=2.0).contains(&spare), "{spare} spare in {area:?}");
+    // The pixel it keeps for rounding, and less than the next width would leave.
+    assert!((0.99..2.01).contains(&spare), "{spare} spare in {area:?}");
 }
 
 #[test]
