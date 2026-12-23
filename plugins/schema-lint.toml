@@ -11,8 +11,8 @@ unitless = ["start", "tick", "volatility", "volume"]
 ["chart.candles"]
 # Body width is a fraction of the bar spacing (0 to 1).
 unitless = ["body_fraction"]
-# Candles have style settings only; up and down body colours are the quick-panel controls.
-primary_style = ["up_body", "down_body"]
+# Candles have style settings only; the up and down colours are the quick-panel controls.
+primary_style = ["up", "down"]
 
 ["chart.volume"]
 # Bar width is a fraction of the bar spacing (0 to 1).

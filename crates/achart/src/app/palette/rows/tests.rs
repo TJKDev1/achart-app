@@ -1141,7 +1141,7 @@ fn a_series_row_sets_its_own_layer_with_an_undo_toast() {
     let field = host
         .settings_schemas()
         .find(|(plugin, _)| *plugin == crate::bundled::CANDLES)
-        .and_then(|(_, schema)| schema.fields().next().cloned())
+        .and_then(|(_, schema)| schema.field("body_fraction").cloned())
         .expect("the candles' setting");
     let value = match field.default_value() {
         Setting::F64(number) => Setting::F64(number / 2.0),
