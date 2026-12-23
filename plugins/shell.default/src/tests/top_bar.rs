@@ -8,15 +8,14 @@ use achart_sdk::Shell;
 use achart_sdk::core::{ChartId, WindowId};
 use achart_sdk::draw::theme::{ColorToken, LengthToken, Lengths, WeightToken};
 use achart_sdk::draw::{Command, Length, Paint, Point, Weight};
-use achart_sdk::host::command::Availability;
 use achart_sdk::shell::{
-    ChartSource, Installed, InstalledCommand, Item, KeyboardTarget, PanelPlugin, ToolPlugin,
-    WindowView,
+    ChartSource, Installed, InstalledCommand, Item, KeyboardTarget, PanelPlugin, WindowView,
 };
 use achart_sdk::view::LinkGroup;
 use achart_ui::{Axis, ButtonKind, Gap, Menu, MenuItem, Widget};
 
 use super::details::{custom_lengths, installed_command, rect};
+use super::rail::with_tools;
 use super::{
     FixedMeasure, RAIL, Recorded, Recorder, near, sample_chart, sample_view, single_chart_view,
     two_chart_view,
@@ -24,8 +23,8 @@ use super::{
 use crate::Workstation;
 use crate::chrome::{
     ADD_COMMAND, CommandRef, Compact, DARK_MODE_COMMAND, Fit, Message, PALETTE_COMMAND,
-    SETTINGS_COMMAND, Tool, TopBar, app_controls, bar_width, chart_controls, natural_width,
-    rail_tree, timeframe_label, tools, top_bar_tree,
+    SETTINGS_COMMAND, TopBar, app_controls, bar_width, chart_controls, natural_width,
+    timeframe_label, top_bar_tree,
 };
 use crate::layout::{Metrics, text_width};
 use crate::readout::{Readout, readout_item};
@@ -476,98 +475,6 @@ fn top_bar_controls_set_timeframes_and_run_app_commands() {
     );
 }
 
-/// An app command, a panel's command and two tool plugins: Trend line with a command, and an
-/// unnamed one, the active tool, whose only command is disabled.
-fn with_tools() -> Installed {
-    Installed {
-        panels: Vec::new(),
-        commands: vec![
-            installed_command(None, "tool.fake", None),
-            installed_command(Some("panel.watchlist"), "line", None),
-            installed_command(Some("tool.fib"), "fib", None),
-            InstalledCommand {
-                availability: Availability::Hidden,
-                ..installed_command(None, "tool.use.tool.fib", None)
-            },
-            installed_command(Some("tool.trendline"), "draw", None),
-            InstalledCommand {
-                title: "Trend line".into(),
-                ..installed_command(None, "tool.use.tool.trendline", None)
-            },
-        ],
-        tools: vec![
-            ToolPlugin {
-                plugin: "tool.trendline".into(),
-                name: "Trend line".into(),
-                icon: None,
-            },
-            ToolPlugin {
-                plugin: "tool.fib".into(),
-                name: String::new(),
-                icon: None,
-            },
-        ],
-        active_tool: Some("tool.fib".into()),
-    }
-}
-
-#[test]
-fn tools_are_the_tool_plugins_as_rail_buttons_with_the_active_one_on() {
-    let found = tools(&with_tools());
-    assert_eq!(
-        found,
-        [
-            Tool {
-                plugin: "tool.trendline".into(),
-                label: "Trend line".into(),
-                command: Some(CommandRef::app("tool.use.tool.trendline")),
-                active: false,
-            },
-            Tool {
-                plugin: "tool.fib".into(),
-                label: "tool.fib".into(),
-                command: None,
-                active: true,
-            },
-        ],
-        "Installed's tool plugins in order, named or by id, each running the app's command that \
-         makes it the active tool, never the plugin's own"
-    );
-    let Widget::Stack(rail) = rail_tree(&found) else {
-        panic!("expected rail column");
-    };
-    assert_eq!(rail.axis, Axis::Column);
-    let buttons: Vec<_> = rail
-        .children
-        .iter()
-        .filter_map(|child| {
-            if let Widget::Button(button) = child {
-                Some((
-                    button.key,
-                    button.label.to_string(),
-                    &button.on_press,
-                    button.kind,
-                ))
-            } else {
-                None
-            }
-        })
-        .collect();
-    assert_eq!(buttons.len(), 2);
-    assert_eq!(
-        buttons[0].2,
-        &Some(Message::Run(CommandRef::app("tool.use.tool.trendline")))
-    );
-    assert_eq!(buttons[0].3, ButtonKind::Quiet, "an inactive tool is quiet");
-    assert_eq!(buttons[1].1, "tool.fib");
-    assert_eq!(
-        buttons[1].2, &None,
-        "a tool whose command the app hid is greyed"
-    );
-    assert_eq!(buttons[1].3, ButtonKind::On, "the active tool shows as on");
-    assert_ne!(buttons[0].0, buttons[1].0, "each tool has its own key");
-}
-
 #[test]
 fn rail_shows_only_with_tools_and_hides_on_toggle() {
     let lengths = Lengths::base();
@@ -585,7 +492,7 @@ fn rail_shows_only_with_tools_and_hides_on_toggle() {
     shell.installed(with_tools()).unwrap();
     let shown = rail(&mut shell).expect("a tool plugin shows the rail");
     let widest = text_width(
-        "Trend line",
+        "tool.fib",
         lengths.length(LengthToken::TextMd),
         &FixedMeasure,
     );

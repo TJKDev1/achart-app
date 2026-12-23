@@ -15,6 +15,10 @@ user picks one theme, any number of overlays and presets, and one layout, so any
 with any layout (decided). Picking them is customization level 0; writing or changing a theme,
 overlay or preset is level 1, and a layout level 3.
 
+A theme names the theme it builds on with `base`, and an overlay or a preset names none, since
+it lies on whichever theme is chosen. The app tells them apart by that alone: a theme file with
+no `base` is offered as an overlay, such as by the palette's `red up on`.
+
 The engine builds the result as a stack of layers (engine ADR 0060), from the bottom: the
 engine's base, the themes the chosen theme builds on, then the theme, the overlays in order, the user's changes,
 the workspace's changes, then changes for one window or pane. The topmost layer that sets a token
@@ -104,8 +108,8 @@ Four layouts ship:
   source muted, the timeframes as a segmented control, the chart type, Indicators and the link
   group, with upright dividers between the groups; at its right are Search with the palette's
   shortcut, the Layout menu, and the light or dark switch and Settings as icons. The left rail
-  holds only drawing tools, the active one shown as on, and stays hidden until a tool plugin is
-  installed; the right dock stays hidden until a panel fills it. A status bar along the foot
+  holds a pointer and the drawing tools as icons, the active one shown as on, and hides while no
+  tool is loaded; the right dock stays hidden until a panel fills it. A status bar along the foot
   names the source, its connection and the time zone. A control whose feature doesn't exist yet
   is left out. In a narrow window the left side gives way first, so Search, Layout and Settings
   always fit.
@@ -164,6 +168,9 @@ behind the price and follows Red up. Print uses its text ink instead, at 20% for
 `color.last-price-up` and `color.last-price-down` so the last-price tag shows the last bar's
 direction. How wide a candle body is, 0.7 of the bar spacing by default, is a setting of the candle
 series, not a theme token, because it decides where the series puts the bodies.
+
+`color.grid` stays faint, near 1.1:1 against the background in most themes, so the lines don't
+compete with the candles. Print's dots cover a quarter of each line and take a stronger colour.
 
 `color.border` meets 3:1 against the surface it sits on, where `color.divider` only separates
 areas and may be fainter.

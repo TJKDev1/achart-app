@@ -14,6 +14,7 @@ knob.roundness = 0
 [dark]
 knob.canvas = "#080600"
 knob.ink = "#ffb000"
+color.grid = "mix({knob.canvas}, {knob.ink}, 0.10 * {knob.contrast})"
 # Keep accent neutral (DESIGN-SYSTEM §3); amber belongs to Terminal's text, not a coloured accent.
 color.accent = "#d8d8d8"
 color.on-accent = "#000000"

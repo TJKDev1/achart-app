@@ -1,0 +1,385 @@
+//! Tests of the drawing-tools rail: its buttons, which one is on, and their tooltips.
+
+use achart_sdk::Shell as _;
+use achart_sdk::draw::input::{Input, PointerAction};
+use achart_sdk::draw::theme::Lengths;
+use achart_sdk::draw::{Command, Point};
+use achart_sdk::host::command::Availability;
+use achart_sdk::shell::{Installed, InstalledCommand, Item, ToolPlugin};
+use achart_ui::{Axis, Button, ButtonIcon, ButtonKind, Icon, Widget};
+
+use super::details::installed_command;
+use super::{
+    FixedMeasure, Recorded, Recorder, click, near, pointer_event, rail_button, send,
+    single_chart_view,
+};
+use crate::Workstation;
+use crate::chrome::{BASELINE_RATIO, CommandRef, Message, OVERLAY_STEP};
+use crate::layout::{Metrics, contains, text_width};
+use crate::rail::{Tool, rail_tree, tip_item, tools, written_labels};
+
+/// An app command, a panel's command and two tool plugins: Trend line with a command, and an
+/// unnamed one, the active tool, whose only command is disabled.
+pub(super) fn with_tools() -> Installed {
+    Installed {
+        panels: Vec::new(),
+        commands: vec![
+            installed_command(None, "tool.fake", None),
+            InstalledCommand {
+                chord_labels: vec!["Ctrl+Shift+V".into()],
+                ..installed_command(None, "tool.pointer", None)
+            },
+            installed_command(Some("panel.watchlist"), "line", None),
+            installed_command(Some("tool.fib"), "fib", None),
+            InstalledCommand {
+                availability: Availability::Hidden,
+                ..installed_command(None, "tool.use.tool.fib", None)
+            },
+            installed_command(Some("tool.trendline"), "draw", None),
+            InstalledCommand {
+                title: "Trend line".into(),
+                chord_labels: vec!["Ctrl+Shift+L".into()],
+                ..installed_command(None, "tool.use.tool.trendline", None)
+            },
+        ],
+        tools: vec![
+            ToolPlugin {
+                plugin: "tool.trendline".into(),
+                name: "Trend line".into(),
+                icon: Some("trend-line".into()),
+            },
+            ToolPlugin {
+                plugin: "tool.fib".into(),
+                name: String::new(),
+                icon: None,
+            },
+        ],
+        active_tool: Some("tool.fib".into()),
+    }
+}
+
+fn metrics() -> Metrics {
+    Metrics::of(&Lengths::base(), &FixedMeasure, &[])
+}
+
+fn buttons(tools: &[Tool]) -> Vec<Button<'static, Message>> {
+    let Widget::Stack(rail) = rail_tree(tools, &metrics(), &FixedMeasure) else {
+        panic!("expected rail column");
+    };
+    assert_eq!(rail.axis, Axis::Column);
+    rail.children
+        .into_iter()
+        .map(|child| {
+            let Widget::Button(button) = child else {
+                panic!("the rail holds buttons only");
+            };
+            button
+        })
+        .collect()
+}
+
+/// A shell with the fixture's tools, viewed once.
+fn viewed_shell() -> Workstation<Recorder> {
+    let mut shell: Workstation<Recorder> = Workstation::default();
+    shell.installed(with_tools()).unwrap();
+    view(&mut shell);
+    shell
+}
+
+fn view(shell: &mut Workstation<Recorder>) -> Vec<Item> {
+    shell
+        .view(&single_chart_view(None), &Lengths::base(), &FixedMeasure)
+        .unwrap()
+        .items
+}
+
+fn point_at(shell: &mut Workstation<Recorder>, action: PointerAction, point: Point) -> bool {
+    send(shell, pointer_event(action, point), &Lengths::base()).redraw
+}
+
+/// The words of the open tooltip, with where the first starts.
+fn tip(shell: &mut Workstation<Recorder>) -> Option<(Vec<String>, Point)> {
+    let items = view(shell);
+    let commands = items.iter().find_map(|item| match item {
+        Item::Drawing {
+            step: OVERLAY_STEP,
+            commands,
+            regions,
+        } => {
+            assert!(regions.is_empty(), "the chart keeps the pointer under it");
+            Some(commands)
+        }
+        Item::Drawing { .. } | Item::Charts { .. } | Item::Panel { .. } => None,
+    })?;
+    let mut words = Vec::new();
+    let mut first = None;
+    for command in commands {
+        if let Command::Text {
+            content, origin, ..
+        } = command
+        {
+            words.push(content.clone());
+            first.get_or_insert(*origin);
+        }
+    }
+    Some((words, first?))
+}
+
+#[test]
+fn tools_are_the_installed_plugins_with_their_icon_and_shortcut() {
+    assert_eq!(
+        tools(&with_tools()),
+        [
+            Tool {
+                plugin: "tool.trendline".into(),
+                label: "Trend line".into(),
+                icon: Some(Icon::TREND_LINE),
+                shortcut: Some("Ctrl+Shift+L".into()),
+                command: Some(CommandRef::app("tool.use.tool.trendline")),
+                active: false,
+            },
+            Tool {
+                plugin: "tool.fib".into(),
+                label: "tool.fib".into(),
+                icon: None,
+                shortcut: None,
+                command: None,
+                active: true,
+            },
+        ],
+        "each runs the app's command that makes it the active tool, never the plugin's own"
+    );
+}
+
+#[test]
+fn a_tool_whose_icon_the_set_lacks_shows_its_name() {
+    let mut installed = with_tools();
+    installed.tools[0].icon = Some("from-a-newer-set".into());
+    let found = tools(&installed);
+    assert_eq!(found[0].icon, None);
+    assert_eq!(written_labels(&found), ["Trend line", "tool.fib"]);
+    assert_eq!(buttons(&found)[1].icon, ButtonIcon::None);
+    assert_eq!(
+        written_labels(&tools(&with_tools())),
+        ["tool.fib"],
+        "a tool with an icon doesn't widen the rail"
+    );
+}
+
+#[test]
+fn a_long_name_is_cut_and_the_rail_still_shows_in_a_narrow_window() {
+    let mut installed = with_tools();
+    let name = "Pitchfork-with-every-line";
+    installed.tools[1].name = name.into();
+    let metrics = metrics();
+    let written = buttons(&tools(&installed))[2].label.to_string();
+    let start = written.strip_suffix('\u{2026}').expect("an ellipsis");
+    assert!(name.starts_with(start) && !start.is_empty(), "{written}");
+    let width = |text: &str| text_width(text, metrics.text_md, &FixedMeasure);
+    assert!(width(&written) <= metrics.rail_label_w);
+    let one_more: String = name.chars().take(start.chars().count() + 1).collect();
+    assert!(
+        width(&format!("{one_more}\u{2026}")) > metrics.rail_label_w,
+        "no more is cut than must be: {written}"
+    );
+
+    let long = Metrics::of(&Lengths::base(), &FixedMeasure, &[name]);
+    let widest = metrics.rail_label_w + 2.0 * metrics.space_md;
+    assert!(near(long.rail_w - metrics.rail_w, widest - metrics.control));
+
+    let mut shell: Workstation<Recorder> = Workstation::default();
+    shell.installed(installed).unwrap();
+    view(&mut shell);
+    let pitchfork = rail_button(&shell, 2);
+    point_at(&mut shell, PointerAction::Moved, pitchfork);
+    assert_eq!(tip(&mut shell).unwrap().0, [name], "whole in the tooltip");
+}
+
+#[test]
+fn the_rail_marks_the_active_tool_or_else_the_pointer() {
+    let mut installed = with_tools();
+    let shown = buttons(&tools(&installed));
+    let kinds: Vec<_> = shown.iter().map(|button| button.kind).collect();
+    assert_eq!(
+        kinds,
+        [ButtonKind::Quiet, ButtonKind::Quiet, ButtonKind::On],
+        "the active tool is on, and the pointer isn't"
+    );
+    assert_eq!(shown[0].icon, ButtonIcon::Only(Icon::CURSOR));
+    assert_eq!(shown[0].on_press, Some(Message::UsePointer));
+    assert_eq!(shown[1].icon, ButtonIcon::Only(Icon::TREND_LINE));
+    assert_eq!(
+        shown[1].on_press,
+        Some(Message::Run(CommandRef::app("tool.use.tool.trendline")))
+    );
+    assert_eq!(shown[2].on_press, None, "greyed while the app hides it");
+    assert_ne!(shown[0].key, shown[1].key);
+    assert_ne!(shown[1].key, shown[2].key);
+
+    installed.active_tool = None;
+    let kinds: Vec<_> = buttons(&tools(&installed))
+        .iter()
+        .map(|button| button.kind)
+        .collect();
+    assert_eq!(
+        kinds,
+        [ButtonKind::On, ButtonKind::Quiet, ButtonKind::Quiet]
+    );
+}
+
+#[test]
+fn clicking_the_pointer_makes_no_tool_active() {
+    let mut shell = viewed_shell();
+    let pointer = rail_button(&shell, 0);
+    click(&mut shell, pointer, &Lengths::base());
+    assert_eq!(shell.actions.calls, [Recorded::SetActiveTool(None)]);
+}
+
+#[test]
+fn a_tooltip_names_the_button_under_the_pointer_with_its_shortcut() {
+    let mut shell = viewed_shell();
+    assert_eq!(tip(&mut shell), None, "none until the pointer is there");
+    let rail = shell
+        .windows
+        .values()
+        .next()
+        .unwrap()
+        .geometry
+        .rail
+        .unwrap();
+    let mut heights = Vec::new();
+    for (index, words) in [
+        (0, vec!["Pointer", "Ctrl+Shift+V"]),
+        (1, vec!["Trend line", "Ctrl+Shift+L"]),
+        (2, vec!["tool.fib"]),
+    ] {
+        let button = rail_button(&shell, index);
+        assert!(point_at(&mut shell, PointerAction::Moved, button));
+        let (shown, at) = tip(&mut shell).expect("a tooltip");
+        assert_eq!(shown, words);
+        assert!(at.x > rail.rect.x + rail.rect.width, "beside the rail");
+        assert!((at.y - button.y).abs() < 13.0, "level with its button");
+        heights.push(at.y);
+    }
+    assert!(heights.is_sorted_by(|above, below| above < below));
+
+    let below = Point::new(rail.origin.x + 10.0, rail.rect.y + rail.rect.height - 10.0);
+    assert!(contains(rail.rect, below));
+    assert!(point_at(&mut shell, PointerAction::Moved, below));
+    assert_eq!(tip(&mut shell), None, "no button there");
+}
+
+#[test]
+fn a_tooltip_fits_its_words_beside_the_middle_of_its_button() {
+    let shell = viewed_shell();
+    let chrome = shell.windows.values().next().unwrap();
+    let rail = chrome.geometry.rail.unwrap();
+    let metrics = &chrome.metrics;
+    let placed = |index| {
+        let item = tip_item(index, &with_tools(), rail, metrics, &FixedMeasure).unwrap();
+        let Item::Drawing { commands, .. } = item else {
+            panic!("a drawing");
+        };
+        let mut bounds = None;
+        let mut words = Vec::new();
+        for command in commands {
+            match command {
+                Command::FillRects { rects, .. } => bounds = rects.first().copied(),
+                Command::Text { origin, .. } => words.push(origin),
+                Command::Shadow { .. }
+                | Command::FillTriangles { .. }
+                | Command::Segments { .. }
+                | Command::Polyline { .. }
+                | Command::StrokeRects { .. }
+                | Command::Clip { .. } => {}
+            }
+        }
+        (bounds.unwrap(), words)
+    };
+    let width = |text: &str| text_width(text, metrics.text_sm, &FixedMeasure);
+    let gap = metrics.space_md;
+    let left = rail.rect.x + rail.rect.width + metrics.space_sm;
+    let height = metrics.line_sm + metrics.space_sm + metrics.space_sm;
+
+    let (named, words) = placed(1);
+    let keys_at = left + gap + width("Trend line") + gap;
+    assert!(near(named.x, left) && near(named.height, height));
+    assert!(near(words[0].x, left + gap) && near(words[1].x, keys_at));
+    let baseline = named.y + metrics.space_sm + metrics.line_sm * BASELINE_RATIO;
+    assert!(near(words[0].y, baseline) && near(words[1].y, baseline));
+    let end = keys_at + width("Ctrl+Shift+L") + gap;
+    assert!(near(named.x + named.width, end));
+    let middle = rail_button(&shell, 1).y;
+    assert!(near(named.y + height / 2.0, middle));
+
+    let (unbound, words) = placed(2);
+    assert_eq!(words.len(), 1);
+    assert!(near(unbound.width, gap + width("tool.fib") + gap));
+}
+
+#[test]
+fn a_tooltip_shows_across_the_row_of_its_button() {
+    let mut shell = viewed_shell();
+    let chrome = shell.windows.values().next().unwrap();
+    let rail = chrome.geometry.rail.unwrap();
+    let ring = chrome.metrics.ring;
+    let y = rail_button(&shell, 0).y;
+    let left = rail.origin.x + ring;
+    let right = left + rail.inner_width(ring);
+    assert!(ring > 0.0);
+    // The named tool makes the row wider than the pointer's square button, so no hover changes
+    // at its right end: the redraw is for the tooltip.
+    for (x, shown, redraws) in [
+        (left - ring / 2.0, false, false),
+        (right - 1.0, true, true),
+        (right - 2.0, true, false),
+        (right + ring / 2.0, false, true),
+    ] {
+        let redrawn = point_at(&mut shell, PointerAction::Moved, Point::new(x, y));
+        assert_eq!(redrawn, redraws, "at {x}");
+        assert_eq!(tip(&mut shell).is_some(), shown, "at {x}");
+    }
+}
+
+#[test]
+fn a_tooltip_goes_on_a_press_and_when_the_pointer_leaves() {
+    use achart_sdk::draw::input::Button::Primary;
+    let mut shell = viewed_shell();
+    let button = rail_button(&shell, 1);
+    let away = Point::new(600.0, 300.0);
+    point_at(&mut shell, PointerAction::Moved, button);
+    assert!(tip(&mut shell).is_some());
+    point_at(&mut shell, PointerAction::Pressed(Primary), button);
+    assert_eq!(tip(&mut shell), None, "it doesn't cover what the press did");
+    point_at(&mut shell, PointerAction::Released(Primary), button);
+    assert_eq!(tip(&mut shell), None, "nor come back on the release");
+    point_at(&mut shell, PointerAction::Moved, button);
+    assert!(tip(&mut shell).is_some());
+    assert!(point_at(&mut shell, PointerAction::Moved, away));
+    assert_eq!(tip(&mut shell), None, "the pointer went to the chart");
+}
+
+#[test]
+fn input_other_than_the_pointers_leaves_the_tooltip() {
+    use crate::rail::tip_after;
+    use achart_sdk::draw::input::{Key, KeyEvent, KeyState, Modifiers, NamedKey};
+    let shell = viewed_shell();
+    let rail = shell
+        .windows
+        .values()
+        .next()
+        .unwrap()
+        .geometry
+        .rail
+        .unwrap();
+    let key = Input::Key(KeyEvent {
+        key: Key::Named(NamedKey::Shift),
+        unmodified: Key::Named(NamedKey::Shift),
+        state: KeyState::Pressed,
+        modifiers: Modifiers::NONE,
+    });
+    assert_eq!(
+        tip_after(&key, Some(1), rail, &metrics(), &tools(&with_tools())),
+        Some(1)
+    );
+}

@@ -14,12 +14,12 @@ achart-app
 ```
 
 The host is small on purpose. It finds the data folder, loads the bundled plugins, opens the
-workspace, opens a window and saves. Everything a user sees inside the window is meant to come
-from plugins written against the engine's public plugin API, the same API anyone can use
-(VISION §3). Today that is two sources, `src.sample` and `src.kraken`, three series,
-`chart.candles`, `chart.line` and `chart.volume`, and `shell.default`, which lays out every window with the
-Workstation layout. The engine's `ChartView` lays each chart out and draws the series the graph
-places on it.
+workspace, opens a window and saves. Everything a user sees inside the window is meant to come from
+plugins written against the engine's public plugin API, the same API anyone can use (VISION §3).
+Today that is two sources, `src.sample` and `src.kraken`, three series, `chart.candles`,
+`chart.line` and `chart.volume`, one indicator, `ind.ma`, a drawing tool, `tool.trendline`, and
+`shell.default`, which lays out every window with the Workstation layout. The engine's `ChartView`
+lays each chart out and draws the series the graph places on it.
 
 Code goes in the engine when a second app on the engine would otherwise write it again; code
 that decides how AChart looks or which markets it trades on stays here (engine ADR 0023). When
@@ -41,6 +41,7 @@ The app uses only the engine's public API, through these crates:
 | `achart-sdk` | Used by plugins only, to export a node, series or shell to the host |
 | `achart-ui` | Used by `shell.default` and host screens (settings and trust-mark setup) for widgets built on theme tokens |
 | `achart-market-series` | Used by `chart.candles` only, for the engine's candles |
+| `achart-indicators` | Used by `ind.ma` only, for the engine's simple and exponential averages |
 | `achart-host-wasmtime` | Used by tests only, to build a plugin for wasm32 and run it |
 | `achart-series` | Why a series' outputs don't fit, which the notices read (§11) |
 
@@ -174,12 +175,18 @@ app lists the missing plugins and stops. The log points to `scripts/build-plugin
 | `chart.candles` | none | yes |
 | `chart.line` | none | no |
 | `chart.volume` | none | no |
+| `ind.ma` | none | no |
 | `shell.default` | none | yes |
+| `tool.trendline` | none | no |
 
 A series plugin loads with `Host::load_series_plugin`, as a kind of series rather than of node.
 It gets no permissions whatever its row says, since the host refuses every call a series makes
 (engine ADR 0065). The host keeps the settings schemas of node plugins only, so the load keeps
 each series plugin's, which a new series of it starts from.
+
+A tool plugin loads with `Host::load_tool_plugin`, as a kind of drawing, and gets no permissions
+either (engine ADR 0048). The host doesn't keep its manifest, so the load does, for the plugin
+manager's Built in row.
 
 Plugins the user installs go through the permission prompt instead, and live elsewhere (§6).
 
@@ -209,21 +216,27 @@ can be clicked. If the user approves, the plugin is installed and, unless a plug
 already runs, starts loading. Dropping a `.wasm` file on a window would install it as the argument
 does, but the engine doesn't pass dropped files on yet.
 
-Its module compiles on a worker thread with `Host::begin_load` (engine #519), so the windows keep
-drawing, and the window the prompt was in shows the notice Installing until the engine passes the
-result to `AChart::plugin_loaded`. Then the notice says Installed, and the plugin's commands join
-the keymap and its catalog gets a tab in an open picker, starting if it's the current tab, or it
-says Install failed and the report holds the compile error. The plugin stays installed either way,
-so the manager lists it. Installing stays until no install the window shows still compiles: when
-one of two ends, its result shows over Installing, which comes back after it. Plugins with
+A drawing tool loads with `Host::load_tool_plugin`, which compiles it on the event loop. The
+windows wait for it, and then show Installed or Install failed, never Installing. The app refuses
+a tool that also has another role, and one whose id is over 55 bytes, since `tool.use.<id>` would
+be too long for a command's id (`bundled::tool_problem`): the install says why and stores
+nothing, and the start skips one that is already installed.
+
+Any other module compiles on a worker thread with `Host::begin_load` (engine #519), so the windows
+keep drawing, and the window the prompt was in shows the notice Installing until the engine passes
+the result to `AChart::plugin_loaded`. Then the notice says Installed, and the plugin's commands
+join the keymap and its catalog gets a tab in an open picker, starting if it's the current tab, or
+it says Install failed and the report holds the compile error. The plugin stays installed either
+way, so the manager lists it. Installing stays until no install the window shows still compiles:
+when one of two ends, its result shows over Installing, which comes back after it. Plugins with
 different ids compile side by side. Approving the same plugin again while it compiles starts its
-load again with the new file and answers. A review in the manager while the plugin compiles
-starts its load again with the new answers (`Host::cancel_load`, then `begin_load`), and a
-removal cancels the load. Closing the window doesn't stop the load, since the plugin is installed
-already and the next start would load it anyway; only the notice goes with the window. A switch to
-another workspace mid-compile drops the window the install shows in, whose key a new window may
-take, so the install still ends and is recorded but shows no notice. The bundled plugins and those
-installed before still load synchronously on start (§5).
+load again with the new file and answers. A review in the manager while the plugin compiles starts
+its load again with the new answers (`Host::cancel_load`, then `begin_load`), and a removal cancels
+the load. Closing the window doesn't stop the load, since the plugin is installed already and the
+next start would load it anyway; only the notice goes with the window. A switch to another workspace
+mid-compile drops the window the install shows in, whose key a new window may take, so the install
+still ends and is recorded but shows no notice. The bundled plugins and those installed before still
+load synchronously on start (§5).
 
 The `plugins` command, bound to Ctrl+Shift+X (⇧⌘X on macOS), opens the engine's `PluginManager`. The
 app's commands go into the engine's `Keymap` with the plugins' commands, so the user can rebind the
@@ -404,9 +417,9 @@ tries again. The same failure at every step is reported once, until a step succe
 
 Each first-party plugin is a crate in `plugins/<id>/`, where `<id>` is the plugin's id, such as
 `src.sample`. It is a `cdylib` and depends on `achart-sdk`. A series the engine already draws
-natively also depends on the engine crate that has it, such as `achart-market-series`. It is
-licensed MIT OR Apache-2.0, so authors can copy it into a plugin under any licence
-([ADR 0001](adr/0001-plugin-crates-are-permissive.md)).
+natively also depends on the engine crate that has it, such as `achart-market-series`, and an
+indicator on `achart-indicators`. It is licensed MIT OR Apache-2.0, so authors can copy it into a
+plugin under any licence ([ADR 0001](adr/0001-plugin-crates-are-permissive.md)).
 
 `scripts/build-plugins.sh` builds every plugin crate for `wasm32-unknown-unknown` with the
 workspace's `plugin` profile, then copies each module beside both the debug and the release
@@ -428,6 +441,7 @@ one is over its budget:
 | `chart.volume` | 65,000 | Engine histogram drawing |
 | `src.kraken` | 152,000 | Catalog, JSON reader and SDK network calls |
 | `shell.default` | 198,000 | `achart-ui` widget library for the Workstation layout |
+| `tool.trendline` | 38,000 | The engine's trend line; no node or settings |
 
 Every plugin carries the engine's core, ABI and SDK, so the budget catches size creeping in while
 it's still easy to take out. A change that grows a plugin for a good reason raises its budget in
@@ -454,36 +468,56 @@ its graph window (engine ADR 0066). `Windows::open` adds both in one undo group 
 window's layout. A chart draws the series the graph places on it (engine ADR 0065), each a
 `Series` of a kind, its settings, the outputs it reads, its owner and its placements.
 
-Every chart gets one series of `chart.candles`, owned by the chart and placed on the first axis
-of its first pane, which reads the bars of the source the chart owns, or of the sample source
-if it owns none: the source's first output with a time key and `f64` columns `open`, `high`,
-`low` and `close`, or its first output if none has them. It starts with the plugin's defaults under
-its section of `preferences.toml` and records the schema version with those settings.
-`charts::open_window` opens a window of such a chart as one undo step; opening an entry points
-the candles at the entry's source in the entry's undo step (§12). `chart.line` is bundled for
-the series that draw one value, such as another symbol compared on a chart, and nothing places
-one yet.
+Every chart gets one series of `chart.candles`, owned by the chart and placed on the first axis of
+its first pane, which reads the bars of the source the chart owns, or of the sample source if it
+owns none: the source's first output with a time key and `f64` columns `open`, `high`, `low` and
+`close`, or its first output if none has them. It starts with the plugin's defaults under its
+section of `preferences.toml` and records the schema version with those settings.
+`charts::open_window` opens a window of such a chart as one undo step; opening an entry points the
+candles at the entry's source in the entry's undo step (§12). `chart.line` draws the columns of a
+plugin the user adds (§17).
+
+**Moving averages.** `ind.ma` is one compute plugin with a type (SMA or EMA), a length and a source
+column, which wraps the engine's `Sma` and `Ema` in `average.rs` alone. Its values are in the column
+`ma` for either type, so its line keeps working when the type changes. A new chart has none. The
+legend labels a line with its column, as in `ma 95,414.3`, until the engine can label it with the
+type and the length (engine #848). A simple average sums each window afresh, so 200 bars over 10,000
+rows would run out of the host's fuel for one request. `average.rs` hands a long history over in
+pieces and asks for another update until it's done (`Context::update_again`). While a long average
+recomputes its history, its newest values are missing for a few steps.
+
+**Reconnecting.** The engine drops the wire into a node whose column its source doesn't have, and
+nothing in it wires the node again. `charts::feed_readers` does: it feeds the bars a chart's candles
+draw to the first input of each of the chart's nodes if nothing feeds it. When the chart opens
+another source, it also moves the inputs that read the bars before. It runs when an entry opens and
+after each settings edit, Reset chart and plan, in the same undo step. A node the bars can't feed,
+such as an average of a volume the source lacks, starts over and shows nothing until a source or a
+setting fits it again. A line that reads a column its node doesn't give, as after a reset, goes back
+to the one it drew, or to the node's first.
 
 **Volume.** A new workspace's chart also gets a series of `chart.volume`, which draws the `volume`
 column of the same bars, coloured by direction with `color.volume-up` and `color.volume-down`. It
-sits in a pane of its own under the price, a fifth of the chart high, on an axis without labels,
-with a legend row such as "Vol 360", in the undo step that adds the chart. The design has it in the
-foot of the price pane, which waits for y-axes with margins (engine #838): without them the bars
-would cover the candles.
+sits in the lowest fifth of the price's pane, on an axis of its own without labels whose margins
+leave the rest free (engine #838), with a legend row such as "Vol 360" under the candles', in the
+undo step that adds the chart. The candles come first in the graph, because the corner readout and
+the first legend row are those of the pane's first series. The bars therefore draw over the
+candles, and show them through their 28% opacity. A chart saved with volume in a pane of its own
+keeps that pane.
 
 `charts::show_bars` points a chart's volume at the candles' source, but never adds volume, so a
 workspace saved before volume existed opens as it was, and a removed series stays away until an
 undo. A chart that the shell splits off or opens in a new window has no volume, because the engine
-gives it a single pane and the app can't change the panes of an open chart (engine #839). If the
-plugin isn't loaded, a new workspace's chart has the price pane alone, and a saved chart with
-volume opens with that pane empty. A source without a `volume` column shows no bars, and
+gives it a single axis and the app can't change the panes of an open chart (engine #839). If the
+plugin isn't loaded, a new workspace's chart has no axis for volume, and a saved chart with volume
+opens without the bars. A source without a `volume` column shows no bars, and
 `notice.rs` drops the problem the engine reports for it.
 
 **Drawing.** Each window draws through `Windows::draw_window`, which calls `Host::before_frame`
 to start, bind and feed every shown series, asks the running shell for the window's items (or
 draws the plain-window host bar when no shell runs or the escape hatch is open), draws each chart
 and docked panel, and overlays host marks. A chart draws a series again only when its frame, rows
-or settings changed.
+or settings changed. Behind the series the engine draws a grid line at each axis tick, in both
+directions, from `color.grid` and `dash.grid`; the app has no setting for it yet.
 
 **Shell.** `shell.default` implements the Workstation layout (DESIGN-SYSTEM §2). The top bar's
 left groups, with an upright divider between each two, are the symbol, which opens a source,
@@ -506,34 +540,54 @@ theme's lengths and the host's text measurer. Menus open below the bar anywhere 
 (`Ui::set_popover_bounds`), and the bar's `achart-ui` area reaches `width.focus` past its
 controls so a focus ring isn't cut off.
 
-The left rail lists Installed's tool plugins, the active tool shown as on, and hides while there
-are none; a tool runs the app's `tool.use.<plugin>` command, which makes it the active tool,
-and is greyed while the app doesn't offer one. While no
-tool plugin is installed, the shell hides its "Toggle tools" command with the Command
-availability call. The right dock hides while no panel is open. The status bar along the
-window's foot, under a window with a chart, names the active chart's source, how its connection
-stands as the source last reported it (Connected, Connecting, Reconnecting, Offline or Failed,
-the last two in `color.warning`), and the View's time zone as its city and a short offset, such
-as `New York UTC−5`. The app keeps its toasts and notices above the status bar. Over a single chart the shell draws a
-top-left price readout and moves the chart's legend below it through the Charts item; split views
-have no readout, since `WindowView` gives no per-pane rectangles. The readout writes the symbol,
-the source's name and the timeframe, then the price and its change and change in percent in
-`color.up-text`, `color.down-text` or `color.text-muted` as it rose, fell or stayed. The bars
-are sized from `size.control`, the height `achart-ui` draws its controls at, and icons from
-`size.icon`. Restore on a chart whose plugin is gone opens the plugin manager, since the app has
-no restore flow yet.
+The left rail holds a pointer button, then a button for each tool plugin in Installed. A button
+shows its icon. A tool whose icon `Icon::from_name` doesn't have shows its name instead, cut to 5
+em. One button shows as on: the active tool's, or the pointer's while no tool is active. A tooltip
+beside the rail gives the whole name and the shortcut of the button under the mouse. A tool's button
+runs the app's `tool.use.<plugin>` command, and is greyed when there is no such command; the
+pointer's makes the Set active tool call with no tool. The rail doesn't scroll, so in a very short
+window the tools past its foot can be picked only from the palette or by a key. The rail hides while
+no tool plugin is loaded. While no tool plugin is installed, the shell hides its "Toggle tools"
+command with the Command availability call. The right dock hides while no panel is open. The status
+bar along the window's foot, under a window with a chart, names the active chart's source, how its
+connection stands as the source last reported it (Connected, Connecting, Reconnecting, Offline or
+Failed, the last two in `color.warning`), and the View's time zone as its city and a short offset,
+such as `New York UTC−5`. The app keeps its toasts and notices above the status bar. Over a single
+chart the shell draws a top-left price readout and moves the chart's legend below it through the
+Charts item; split views have no readout, since `WindowView` gives no per-pane rectangles. The
+readout writes the symbol, the source's name and the timeframe, then the price, which is the close
+of candles (engine ADR 0065), and its change and change in percent in `color.up-text`, `color.down-text` or `color.text-muted` as it rose, fell or
+stayed. The bars are sized from `size.control`, the height `achart-ui` draws its controls at, and
+icons from `size.icon`. Restore on a chart whose plugin is gone opens the plugin manager, since the
+app has no restore flow yet.
 
 **Chart types, tools and the mode.** The app lists the host's chart-type commands
-(`Host::chart_type_commands`, `chart.type.<kind>`) and one `tool.use.<plugin>` command per
-loaded tool plugin, titled with its name, with its own in the keymap and the shell's Installed. A
-chart-type command run from a key, a menu or the palette acts on the focused chart. Each step the
-app tells the host which chart the user works in (`Host::show_chart_type`) when that chart
-changes or its type is no longer the one marked, as after the shell set the type of its active
-chart, so the marks follow the focused chart. A tool command makes its plugin the active tool
-(`Host::set_active_tool`). The app's `dark-mode` command switches the mode setting to light or
-dark, opposite to the theme's mode, or back to `system` when that is the system's mode, as a live
-edit with a "Light mode" or "Dark mode" toast and Undo; the app reports it on while the theme is
-dark.
+(`Host::chart_type_commands`, `chart.type.<kind>`) and, for each loaded tool plugin, a
+`tool.use.<plugin>` command titled with the plugin's name. While a tool is loaded it also lists
+`tool.pointer`. `installed_commands` adds these to the app's own commands, and the keymap, the
+palette and the shell's Installed all take that list. A chart-type command run from a key, a menu or
+the palette acts on the focused chart. Each step the app tells the host which chart the user works
+in (`Host::show_chart_type`) when that chart changes or its type is no longer the one marked, as
+after the shell set the type of its active chart, so the marks follow the focused chart. A tool
+command makes its plugin the active tool (`Host::set_active_tool`), and the pointer makes none
+active. Primary+Shift+T picks the trend line and Primary+Shift+V the pointer, unless the user
+changes them. The app's `dark-mode` command switches the mode setting to light or dark, opposite to
+the theme's mode, or back to `system` when that is the system's mode, as a live edit with a "Light
+mode" or "Dark mode" toast and Undo; the app reports it on while the theme is dark.
+
+**Drawings.** The user picks a tool, then presses on any chart. The engine draws one drawing there,
+in the pane under the press, and drops the tool. With no tool active it selects, moves, reshapes and
+removes drawings (engine ADR 0038). Each of these is one step of the workspace's undo history, and
+the workspace saves the drawings with the charts. Delete or Backspace removes the selected drawing
+of the focused chart, and the app shows "Drawing removed" with Undo (`app/tools.rs`). The palette,
+Settings and other screens over the chart take their keys first, so typing there removes nothing.
+Escape drops the tool: the engine does it while a chart has the keyboard, and the app when nothing
+else used the key.
+
+A switch to another workspace drops a half-placed drawing and keeps the picked tool. A drawing whose
+tool isn't loaded isn't drawn, and the workspace keeps it for when the tool is back. Drawings belong
+to the chart, whatever it shows, so they stay when its symbol changes, at prices that may mean
+nothing for the new one (engine #885).
 
 **Sources' connections.** `src.sample` reports Connected from its first update. `src.kraken`
 reports Connecting until its first connection succeeds or ends, Connected while a
@@ -909,10 +963,14 @@ by the focused chart plus every node owned by it or feeding its series) and All 
 loaded plugin with a settings schema). `ShellEffect::OpenSettings` opens Quick mode for one object
 at `View::Primary` with an "All settings" switch to Full mode.
 
-Every page shows human-readable plugin names and scope labels. A preset scope shows the built-in
-preset's label or the user file's name without its extension. App settings read only `SETTINGS`,
-so internal `[app]` keys in `preferences.toml` such as `picker.pinned` never appear in Settings,
-Search or Changed. Changed enumerates every set layer across a chart's stack, including
+Every page shows human-readable plugin names and scope labels. A moving average on a chart goes by
+its type and length, such as `EMA 20`, and its line as `EMA 20 line`. A preset scope shows the
+built-in preset's label or the user file's name without its extension. App settings read only
+`SETTINGS`, so internal `[app]` keys in `preferences.toml` such as `picker.pinned` never appear in
+Settings, Search or Changed. A column setting offers the columns of what its node or series reads,
+on a page of your defaults those of the chart's bars; with no chart it is a text field. A text field
+commits on Enter, Done or losing the focus, and Escape drops what was typed, so a part-typed name
+never reaches a node. Changed enumerates every set layer across a chart's stack, including
 overridden values, so no non-default setting is hidden.
 
 The App page and Search share controls. `settings_ui::appearance` turns the engine's text
@@ -936,14 +994,15 @@ the nearest field or group label.
 Each edit applies live without an Apply button: theme, overlay and mode edits rebuild the theme
 stack immediately, shell edits swap the active shell, plugin defaults go through
 `Host::set_your_defaults`, which saves them to `preferences.toml` and the workspace's copy as one
-step of the history, layered chart edits update the graph in one undo group, and Reset chart
-clears chart layers, object layers and applicable symbol or timeframe rules in one labeled undo
-group. Live edits show an Undo toast inside the settings window, drawn on top of the dialog. App
-setting edits, which no plugin owns, keep a single-step `PrefUndo` so Undo and Redo also reach
-`preferences.toml` until a newer graph edit advances the revision. An edit of a default or a chart
-value to the value it already holds makes no step, since the graph's revision doesn't move, so it
-shows no toast and leaves Undo with the app setting edit before it. Trust screens always sit
-above Settings and take input first.
+step of the history, layered chart edits update the graph in one undo group, and Reset chart clears
+chart layers, object layers and applicable symbol or timeframe rules in one labeled undo group. The
+lines of added plugins keep their columns and get series colours again in that group (§17); a length
+typed for an average goes back to its default. Live edits show an Undo toast inside the settings
+window, drawn on top of the dialog. App setting edits, which no plugin owns, keep a single-step
+`PrefUndo` so Undo and Redo also reach `preferences.toml` until a newer graph edit advances the
+revision. An edit of a default or a chart value to the value it already holds makes no step, since
+the graph's revision doesn't move, so it shows no toast and leaves Undo with the app setting edit
+before it. Trust screens always sit above Settings and take input first.
 
 Shift+F10 or the Menu key asks `Windows::inspect_focused` what has the window's keyboard and prints the answer on
 standard error, since the app has no Inspect card yet.
@@ -964,10 +1023,12 @@ the trust screens (`app/palette.rs`) and wires it in.
 unbound, open it on Add, Ask, the symbols, the settings and the workspaces. Ctrl+O stays the
 source picker's (§12), which steps an entry's timeframes and reviews a source's grants, and
 Ctrl+, the settings screen's. The palette's mock binds the workspaces to Ctrl+Alt+O, but no app
-chord holds Alt, which is AltGr on many keyboards. The user can rebind the palette commands.
-Inside the box, the chord of the scope it shows closes it, and another scope's chord switches to
-that scope. A shell's `OpenPalette` opens it too, below the shell's anchor, on the scope it
-names.
+chord holds Alt, which is AltGr on many keyboards. `palette.pin`, bound to Ctrl+D (⌘D), pins or
+unpins the source whose tab the symbols show; the mock's Ctrl+P is the picker's `pin`, and the
+box takes the chord in its own window only, so it has no row. The user can rebind the palette
+commands. Inside the box, the chord of the scope it shows closes it, and another scope's chord
+switches to that scope. A shell's `OpenPalette` opens it too, below the shell's anchor, on the
+scope it names.
 
 **Keys.** The palette locks Settings because the window takes its shortcut before dispatch.
 `PaletteLayer::apply_rebind` checks edits against the window's reserved chords and the app and
@@ -986,12 +1047,12 @@ The box's look is the engine's: a search head, rows of icon, title, end and chev
 match" and the kind groups, and a footer naming what Enter does, fitted to its rows.
 
 **Rows.** `PaletteSources::commands` builds the rows from the app's commands and the loaded
-plugins', with their chords, and the loaded compute plugins as Add rows. The host doesn't know
-which plugins are bundled or when each was installed, so the app marks them: a plugin of the
-bundled table (§5) is bundled and sorts first, and one the user installed was installed when its
-folder was made, or else when its `plugin.wasm` last changed (§6). One whose times can't be read
-sorts last. It marks the search and Ask providers the same way. The rows are built when the box
-opens, with the ones `app/palette/rows.rs` adds:
+plugins', with their chords, and the loaded compute plugins as Add rows, less the bundled sources,
+which a chart opens with a symbol. The host doesn't know which plugins are bundled or when each was
+installed, so the app marks them: a plugin of the bundled table (§5) is bundled and sorts first, and
+one the user installed was installed when its folder was made, or else when its `plugin.wasm` last
+changed (§6). One whose times can't be read sorts last. It marks the search and Ask providers the
+same way. The rows are built when the box opens, with the ones `app/palette/rows.rs` adds:
 
 - **Symbols** come from the source picker's catalogs, run by a `Picker` alone
   (`Picker::catalogs_only`), so the palette and the picker share their sources, pins, pages and the
@@ -999,8 +1060,10 @@ opens, with the ones `app/palette/rows.rs` adds:
   each change of the query the app routes it as engine ADR 0075 says (`catalog_queries`): in
   Symbols to the catalogs the picker opens with, the source the chart shows, or the first, and
   the first four pinned; with no scope, only the symbol word, to catalogs with no network;
-  other scopes send nothing. A request queued for a catalog carries its own text, and a new
-  query drops the requests of the catalogs it doesn't go to, so text typed after leaving
+  other scopes send nothing. In Symbols a symbol followed by a timeframe, `btc 4h` or `gold
+  daily`, sends the symbol alone, since the palette reads the timeframe. A request queued for
+  a catalog carries its own text, and a new query drops the requests of the catalogs it
+  doesn't go to, so text typed after leaving
   Symbols never reaches a catalog that only Symbols may ask. It sends the query once the user
   stops typing, as the picker does, tells the palette which of the catalogs asked will answer,
   so Enter waits for those, and takes their pages in at each step. Opening the box over
@@ -1008,24 +1071,49 @@ opens, with the ones `app/palette/rows.rs` adds:
   palette closes the picker when it opens and the picker the palette, since closing either
   stops every catalog. Picking a symbol opens it on the chart as the picker does
   (`charts::open`), in the timeframe the query named or the entry's first.
-- **Settings** are the app's (`crate::SETTINGS`) and each node's on the chart the box opened
-  over, the nodes the settings screen's This chart lists, with their values now. A series'
-  own settings have no row, since a row sets an app setting or a node's. Setting one goes
-  through the settings screen's edit (§16), with its Undo toast; Open in settings opens the
-  settings screen on the app or the node.
-- **Workspaces** are the named ones (§15), then each recent folder that is there and isn't one
-  of them, named by its folder, leaving out the one open now and any another run has open, as
-  `previous-workspace` does. Picking one switches to it (`AChart::open_folder`). The app
-  leaves the chart count blank. The engine shows the folder only when two workspaces share a name.
 
-**Running a row.** A command row runs through `run_palette_command`: the app's own commands as a
-key would run them, a plugin's on the bus and the shell's in the shell. An Add row goes through
+  Symbols show the picker's sources as tabs (`Sources::symbol_tabs`), in its order, Pinned
+  first, built from the same `Picker` and starting no catalog. The tab the box opens on is the
+  current one: the chart's source, or the first. Each query in Symbols goes to the sources
+  the palette's own tab reaches (`Palette::symbol_search`), read at the time it's sent: on
+  Pinned the ones above, on a source's tab that source alone, and after All sources every
+  source; all of it inside Symbols, where the user searches on purpose. Moving to a tab
+  (`PaletteEffect::SymbolSearchChanged`) asks again. A scope's chord inside the box and each
+  open start on Pinned, since the palette resets its tab, and the app never keeps a copy. The
+  pin control and `palette.pin` (`PaletteEffect::TogglePin`) pin or unpin a source in
+  `picker.pinned`, as the picker does (`picker::toggle_pin_in`), and the tabs take the new
+  order. A pin that can't be saved is reported and changes nothing.
+
+  A symbol row shows a price and change (`Sources::quotes`) only when a chart of the graph shows
+  that source's symbol: the last close of its candles' bars, with the column's decimals, and its
+  change from the close before in percent (`app/palette/quotes.rs`). Quotes read the graph
+  alone, so they ask no catalog or source for anything and send nothing anywhere; a symbol no
+  chart shows has none.
+- **Settings** are the app's (`crate::SETTINGS`), your defaults for each loaded plugin with
+  settings, as All charts lists them, and each series' and node's on the chart the box opened
+  over, the ones the settings screen's This chart lists, with their values now. Setting one
+  goes through the settings screen's edit (§16), with its Undo toast: your defaults through
+  `Host::set_your_defaults`, a series' or a node's in its own layer. Open in settings opens the
+  settings screen on the app, the series, the node or the plugin's defaults.
+- **Workspaces** are the named ones (§15), then each recent folder that is there and isn't one
+  of them, named by its folder, leaving out any another run has open, as `previous-workspace`
+  does. The one open now is marked Current, and picking it does nothing. Picking another
+  switches to it (`AChart::open_folder`). Each other row shows how many charts the workspace
+  saved, which `Host::workspace_summary` reads without opening it, or no count if its file
+  doesn't read. The list is read once each time the box opens. The engine shows the folder only
+  when two workspaces share a name.
+
+**Running a row.** A command row runs through `run_palette_command`: the app's own commands as a key
+would run them, a plugin's on the bus and the shell's in the shell. An Add row goes through
 `PaletteLayer::apply_add`. A contained plugin's form previews its node in an undo group the host
 leaves open, and replaces the node as the values change. Add closes the group, so the add is one
 undo step, which the Undo toast names. Each `f64` column of the node's outputs is drawn by
-`chart.line`. An Ask plan runs through `PaletteLayer::apply_plan` as one undo step with the
-palette's label, and its Command steps through the app's callback. None of the app's commands is
-plannable, since none makes an undoable edit a plan could hold, so the checks refuse such a step.
+`chart.line`, in the series colour that the fewest others on the chart use, with that colour's dash
+(`app/palette/series_style.rs`). Both become the line's own values in the add's undo step, unless
+the user set another colour or line style for every line. An Ask plan runs through
+`PaletteLayer::apply_plan` as one undo step with the palette's label, and its Command steps through
+the app's callback. None of the app's commands is plannable, since none makes an undoable edit a
+plan could hold, so the checks refuse such a step.
 
 **Edits from outside.** The layer takes its preview back before any edit that doesn't come from
 the palette, so the edit doesn't join the preview's undo group (`before_outside_edit`):
@@ -1059,9 +1147,25 @@ the card, and the window draws again when one does. No provider is bundled;
 go with the run. The history keeps each row the user ran, other than a sensitive command's or a
 provider's, Ask's or a plan's, for Recent and the ranking. The choices the providers' rows
 offer, such as "search as you type", are app settings in a schema no screen shows, which the
-engine keeps in `preferences.toml`. The app's own phrases (alerts at a price, ratios,
-definitions) wait on its `Intents` (VISION §3): an intent runs one of the app's commands, and
-the app has no command yet that sets an alert, compares two symbols or shows a definition.
+engine keeps in `preferences.toml`.
+
+**Phrases.** The app's `Intents` (`app/palette/intents.rs`, the mock's SPEC §4) read a whole
+phrase into the Best match row, against the same rows the user could pick, which the palette
+checks again. They are tried in order, and the first that reads wins:
+
+- a setting to a value: `mode dark`, `turn off live bars`, `enable live bars`, and `make it
+  dark` for the one setting with that choice; an app setting or a node's. A phrase two settings
+  could take reads as nothing;
+- an overlay on or off, `red up on`: a bundled overlay's switch (§16), or for a file the user
+  added, the Overlay order with that file added last or taken out. An overlay is a theme file
+  that names no `base` (DESIGN-SYSTEM §1);
+- an Add with its verb, `add rsi 21`, `plot a rsi new pane` or `put rsi on the chart`;
+- a symbol at a timeframe its entry offers, `btc 4h` or `gold daily`, from the symbols listed;
+- a workspace by name, `open workspace swing` or `switch to swing workspace`, not the open one,
+  as "Switch to swing".
+
+A scope reads only its own phrases. Alerts at a price, ratios and comparisons, and definitions
+wait on app commands that don't exist yet (#95).
 
 ## 18. Checks
 

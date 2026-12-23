@@ -4,10 +4,10 @@ mod views_tests;
 use std::collections::BTreeSet;
 use std::fs;
 
-use achart_core::{ChartId, NodeId, SeriesId, Setting};
+use achart_core::{ChartId, NodeId, SeriesId, Setting, Settings};
 use achart_desktop::{
-    Host, LayerTarget, LogicalSize, MODE_SETTING, MultiWindowApp, Preferences, Subject,
-    TargetScope, Variant, WindowKey,
+    AddToChart, Host, LayerTarget, LogicalSize, MODE_SETTING, MultiWindowApp, PaneChoice,
+    Preferences, Subject, TargetScope, Variant, WindowKey,
 };
 use achart_draw::input::{
     Button, Input, Key, KeyEvent, KeyState, Modifiers, NamedKey, PointerAction, PointerEvent,
@@ -19,7 +19,8 @@ use achart_host::settings_schema::{Choice, Field, FieldKind, Importance, Preset,
 
 use super::catalog::{
     changed_entries, chart_reset_plan, chart_subjects, default_target, display_name,
-    format_setting, humanize_id, non_default_settings, preset_label, scope_label, why_entries,
+    format_setting, humanize_id, input_schema, non_default_settings, preset_label, scope_label,
+    why_entries,
 };
 use super::layout::{
     Layout, MAX_FULL_WIDTH, MAX_QUICK_WIDTH, area_of, clipped_frame, contains, frame_commands,
@@ -30,9 +31,10 @@ use super::undo::{PrefSnapshot, PrefUndo, write_app_setting};
 use super::views::{ChromeMessage, PALETTE_SWATCHES};
 use super::{Action, EditTarget, Outcome, SettingsEnv, SettingsUi};
 use crate::app::AChart;
-use crate::bundled::SAMPLE_SOURCE;
+use crate::bundled::{LINE, MOVING_AVERAGE, SAMPLE_SOURCE};
+use crate::charts::your_defaults;
 use crate::picker::{PICKER_STATE, PINNED};
-use crate::test_support::empty_folder;
+use crate::test_support::{empty_folder, line_wasm, moving_average_wasm};
 use crate::toast::Walk;
 use crate::workspace;
 
@@ -246,7 +248,7 @@ fn display_name_humanizes_ids_and_prefers_manifest_display_name() {
             Preset {
                 name: name.into(),
                 label: label.into(),
-                values: achart_core::Settings::default(),
+                values: Settings::default(),
             }
         });
     assert_eq!(preset_label("fast", &presets), r#"Preset "Fast feed""#);
@@ -1002,4 +1004,38 @@ fn pref_undo_tracks_revision_and_removes_default_key_from_disk() {
     );
     assert_eq!(saved.str(OVERLAYS_SETTING).unwrap(), "color-blind");
     assert_eq!(saved.str(MODE_SETTING).unwrap(), "system");
+}
+
+#[test]
+fn a_column_setting_names_the_columns_of_the_node_that_feeds_it() {
+    let mut fx = Fixture::new("settings-input-schema");
+    fx.host.load_plugin(&moving_average_wasm(), &[]).unwrap();
+    fx.host.load_series_plugin(&line_wasm()).unwrap();
+    let mut add = |source: &str| {
+        let defaults = your_defaults(&fx.host, MOVING_AVERAGE);
+        let add = AddToChart {
+            plugin: MOVING_AVERAGE,
+            inputs: &Settings::new().with("source", source),
+            chart: fx.chart,
+            pane: PaneChoice::Price,
+            series: LINE,
+            your_defaults: defaults.as_your_defaults(),
+        };
+        fx.app
+            .windows
+            .add_to_chart(&mut fx.host, &add)
+            .unwrap()
+            .node
+    };
+    let (first, second) = (add("close"), add("ma"));
+    let graph = fx.host.graph_mut();
+    let _before = graph.disconnect(second.input(0));
+    graph.connect(first.output(0), second.input(0)).unwrap();
+    let names = |node| {
+        let schema = input_schema(&fx.host, Subject::Node(node)).unwrap();
+        let names = schema.columns.iter().map(|column| column.name.as_str());
+        names.collect::<Vec<_>>()
+    };
+    assert!(names(first).contains(&"close"));
+    assert_eq!(names(second), ["time", "ma"]);
 }

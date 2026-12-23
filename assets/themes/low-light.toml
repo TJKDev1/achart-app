@@ -11,6 +11,8 @@ modes = "dark"
 [dark]
 knob.canvas = "#090705"
 knob.ink = "#97866a"
+# The ink is dim, so the grid takes more of it than Graphite's 0.05.
+color.grid = "mix({knob.canvas}, {knob.ink}, 0.14 * {knob.contrast})"
 # Neutral warm-grey accent stays under 0.04 OKLCH chroma and 60% brightness.
 color.accent = "#8f8679"
 color.accent-hover = "#978e81"

@@ -1,6 +1,8 @@
 //! Settings screen wiring in [`AChart`]: opening Quick and Full modes, routing input and IME
 //! text, applying live preference and graph-layer edits, and walking preference undo/redo.
 
+use std::convert::Infallible;
+
 use achart_core::{ChartId, Setting, Settings};
 use achart_desktop::{
     ChartWindow, Host, LayerTarget, LogicalSize, MODE_SETTING, OVERLAYS_SETTING, Owner,
@@ -10,7 +12,9 @@ use achart_draw::input::{Input, TextEvent};
 use achart_draw::theme::Mode;
 use achart_host::settings_schema::ToSchema;
 
+use super::palette::series_style;
 use super::{AChart, REDO, UNDO};
+use crate::charts;
 use crate::preferences;
 use crate::report;
 use crate::settings_ui::appearance;
@@ -45,6 +49,19 @@ impl AChart {
         self.close_picker(host);
         let chart = self.windows.window(window).and_then(ChartWindow::focus);
         self.settings = Some(SettingsUi::open_full(window, chart));
+        true
+    }
+
+    /// Opens Full Settings in `window` on your defaults for `plugin`.
+    pub(crate) fn open_settings_plugin(
+        &mut self,
+        host: &mut Host,
+        window: WindowKey,
+        plugin: &str,
+    ) -> bool {
+        self.close_picker(host);
+        let chart = self.windows.window(window).and_then(ChartWindow::focus);
+        self.settings = Some(SettingsUi::open_plugin(window, chart, plugin));
         true
     }
 
@@ -311,7 +328,10 @@ impl AChart {
             Change::Reset => None,
         };
         let before = host.graph().revision();
-        if let Err(error) = host.set_your_defaults(plugin, &Variant::All, &[(edit.field, value)]) {
+        let made = edit_and_feed(host, |host| {
+            host.set_your_defaults(plugin, &Variant::All, &[(edit.field, value)])
+        });
+        if let Err(error) = made {
             report(&format!("couldn't save `{plugin}` defaults: {error}"));
             return;
         }
@@ -333,7 +353,8 @@ impl AChart {
             Change::Reset => None,
         };
         let before = host.graph().revision();
-        if let Err(error) = host.set_layer_value(target, edit.field, next) {
+        let made = edit_and_feed(host, |host| host.set_layer_value(target, edit.field, next));
+        if let Err(error) = made {
             report(&format!("couldn't update `{}`: {error}", edit.field));
             return;
         }
@@ -360,7 +381,8 @@ impl AChart {
     }
 
     /// Removes every chart, object and applicable symbol/timeframe layer on `chart` in a single
-    /// labeled undo group (`docs/SETTINGS.md` §6).
+    /// labeled undo group (`docs/SETTINGS.md` §6). The lines of added plugins keep reading their
+    /// columns and get their colours again, which tell them apart.
     fn reset_chart_settings(&mut self, host: &mut Host, window: WindowKey, chart: ChartId) {
         let plan = chart_reset_plan(host, chart);
         if plan.targets.is_empty() {
@@ -368,12 +390,16 @@ impl AChart {
         }
         let mut any = false;
         host.graph_mut().begin_group_with_label("Chart reset");
-        for target in &plan.targets {
-            match host.set_settings_layer(target, &Settings::new()) {
-                Ok(()) => any = true,
-                Err(error) => report(&format!("couldn't reset {target}: {error}")),
+        let Ok(()) = edit_and_feed(host, |host| {
+            for target in &plan.targets {
+                match host.set_settings_layer(target, &Settings::new()) {
+                    Ok(()) => any = true,
+                    Err(error) => report(&format!("couldn't reset {target}: {error}")),
+                }
             }
-        }
+            Ok::<(), Infallible>(())
+        });
+        series_style::restyle(host, chart);
         host.graph_mut().end_group();
         if any {
             self.pref_undo = None;
@@ -385,6 +411,29 @@ impl AChart {
             self.toasts.edited(window, label, host.graph().revision());
         }
     }
+}
+
+/// Makes `edit` as one undo step, then feeds every chart's nodes that it left without an input
+/// and points their lines at the columns they drew. An edit of a default can reach any chart.
+fn edit_and_feed<E>(
+    host: &mut Host,
+    edit: impl FnOnce(&mut Host) -> Result<(), E>,
+) -> Result<(), E> {
+    let charts: Vec<ChartId> = host.graph().charts().map(|(chart, _)| chart).collect();
+    let lines: Vec<_> = charts
+        .iter()
+        .flat_map(|&chart| series_style::columns_on(host, chart))
+        .collect();
+    host.graph_mut().begin_group();
+    let made = edit(host);
+    if made.is_ok() {
+        for chart in charts {
+            charts::feed_readers(host, chart, None);
+        }
+        series_style::keep_columns(host, &lines);
+    }
+    host.graph_mut().end_group();
+    made
 }
 
 fn toast_label(change: &Change, field_label: &str) -> String {

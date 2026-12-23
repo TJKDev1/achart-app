@@ -27,8 +27,9 @@ use achart_host::{SettingsForm, View};
 use achart_ui::{Response, Ui, Widget};
 
 use self::catalog::{
-    changed_entries, chart_reset_plan, chart_subjects, default_target, display_name,
-    named_stack_labels, non_default_settings, plugin_schema, subject_title, why_entries,
+    bars_schema, changed_entries, chart_reset_plan, chart_subjects, default_target, display_name,
+    input_schema, named_stack_labels, non_default_settings, plugin_schema, subject_title,
+    why_entries,
 };
 use self::layout::{
     Layout, area_of, clipped_frame, contains, frame_commands, inset, local_input, to_cursor,
@@ -150,8 +151,9 @@ pub(crate) struct SettingsUi {
     page: Page,
     /// Live search query typed in the sidebar.
     query: String,
-    /// A file name or overlay list being typed, before Enter or Done.
-    file_draft: Option<(EditTarget, String)>,
+    /// The text being typed in a field that commits on Enter, Done or losing the focus, such as a
+    /// file name. Escape drops it.
+    draft: Option<(EditTarget, String)>,
     /// Whether a chart subject shows "Why this value?" instead of its form.
     why: bool,
     /// Setting target whose inline colour picker is open, if any.
@@ -172,6 +174,12 @@ impl SettingsUi {
     #[must_use]
     pub(crate) fn open_full(window: WindowKey, chart: Option<ChartId>) -> Self {
         Self::new(window, chart, Page::App)
+    }
+
+    /// Opens Full Settings in `window` on your defaults for `plugin`, its All charts page.
+    #[must_use]
+    pub(crate) fn open_plugin(window: WindowKey, chart: Option<ChartId>, plugin: &str) -> Self {
+        Self::new(window, chart, Page::Plugin(plugin.to_owned()))
     }
 
     /// Opens Settings for `open.subject` at `open.target` in `open.view` (`View::Primary` opens in
@@ -200,7 +208,7 @@ impl SettingsUi {
             },
             page,
             query: String::new(),
-            file_draft: None,
+            draft: None,
             why: false,
             colour_pick: None,
             screen: SettingsScreen::new(),
@@ -218,6 +226,22 @@ impl SettingsUi {
     #[must_use]
     pub(crate) fn page(&self) -> &Page {
         &self.page
+    }
+
+    /// The columns the open form offers for `field`.
+    #[cfg(test)]
+    pub(crate) fn form_columns(&mut self, host: &Host, field: &str) -> Vec<String> {
+        let preferences = crate::preferences::of(host);
+        let columns = self.with_form_context(host, preferences, |_, context| {
+            let mut entries = context
+                .form
+                .sections
+                .iter()
+                .flat_map(|section| &section.entries);
+            let entry = entries.find(|entry| entry.field.name == field);
+            entry.map(|entry| entry.columns.iter().map(|&name| name.to_owned()).collect())
+        });
+        columns.flatten().unwrap_or_default()
     }
 
     /// Whether the screen is in single-pane Quick mode (derived from `View::Primary`).
@@ -352,6 +376,39 @@ impl SettingsUi {
         size: LogicalSize<u32>,
     ) -> Outcome {
         self.layout = Layout::compute(env.theme, size, self.is_quick());
+        if is_escape(input) && self.draft.take().is_some() {
+            return Outcome::consumed(true);
+        }
+        let (draft, field) = (self.draft.clone(), self.pane_ui.focus());
+        let mut outcome = self.route_input(env, input);
+        let left = self.focus != Focus::Pane
+            || self.pane_ui.focus() != field
+            || outcome.actions.contains(&Action::Close);
+        // An input that sent the text or typed more of it changed the draft.
+        if left && draft.is_some() && self.draft == draft {
+            let committed = self.commit_draft(env.preferences);
+            outcome.actions.splice(0..0, committed);
+            outcome.redraw = true;
+        }
+        outcome
+    }
+
+    /// Takes the draft of a field that lost the focus, and returns its edit unless it holds the
+    /// text already saved.
+    fn commit_draft(&mut self, preferences: &Preferences) -> Option<Action> {
+        let (target, text) = self.draft.take()?;
+        // Sending Custom theme its own empty text would reset a bundled theme.
+        if let EditTarget::App { field } = &target
+            && let Some(Setting::Str(saved)) = appearance::app_fields(preferences).1.get(field)
+            && saved == text.trim()
+        {
+            return None;
+        }
+        let change = Change::Set(Setting::Str(text));
+        Some(Action::Edit { target, change })
+    }
+
+    fn route_input(&mut self, env: SettingsEnv<'_>, input: &Input) -> Outcome {
         if is_escape(input) && self.colour_pick.is_some() {
             self.colour_pick = None;
             return Outcome::consumed(true);
@@ -550,7 +607,12 @@ impl SettingsUi {
             Page::Plugin(id) => {
                 let schema = plugin_schema(host, id)?;
                 let changed = non_default_settings(schema, &preferences.plugin(id, schema));
-                let form = SettingsForm::new_for(schema, &changed, None, Some(id));
+                let form = SettingsForm::new_for(
+                    schema,
+                    &changed,
+                    bars_schema(host, self.chart),
+                    Some(id),
+                );
                 let title = display_name(host, id);
                 let context = FormContext {
                     form: &form,
@@ -569,7 +631,8 @@ impl SettingsUi {
                 let labels = named_stack_labels(host, &stack);
                 let target_index = stack.iter().position(|entry| entry == target).unwrap_or(0);
                 let active = stack.get(target_index)?;
-                let form = host.settings_form(*subject, active, *view, None).ok()?;
+                let input = input_schema(host, *subject);
+                let form = host.settings_form(*subject, active, *view, input).ok()?;
                 let title = subject_title(host, *subject);
                 let context = FormContext {
                     form: &form,
@@ -652,9 +715,9 @@ impl SettingsUi {
     ) {
         for message in messages {
             outcome.redraw = true;
-            self.file_draft = None;
+            self.draft = None;
             match message {
-                ChromeMessage::DraftFile { target, text } => self.file_draft = Some((target, text)),
+                ChromeMessage::Draft { target, text } => self.draft = Some((target, text)),
                 ChromeMessage::Search(query) => {
                     self.query = query;
                     self.colour_pick = None;
@@ -698,7 +761,7 @@ impl SettingsUi {
         }
     }
 
-    fn open_destination(&mut self, host: &Host, destination: Destination) {
+    pub(crate) fn open_destination(&mut self, host: &Host, destination: Destination) {
         match destination {
             Destination::App => self.switch_page(Page::App),
             Destination::Plugin(plugin) => self.switch_page(Page::Plugin(plugin)),
@@ -783,14 +846,14 @@ impl SettingsUi {
         height: f32,
     ) -> Widget<'static, ChromeMessage> {
         match pane {
-            Pane::App => views::app_tree(preferences, height, self.file_draft.as_ref()),
+            Pane::App => views::app_tree(preferences, height, self.draft.as_ref()),
             Pane::Colour(target) => {
                 let (label, default_colour) = colour_field_info(host, target);
                 colour_picker_tree(&label, &default_colour, height)
             }
             Pane::Search => {
                 let results = search_fields(host, preferences, self.chart, &self.query);
-                search_tree(&results, height, self.file_draft.as_ref())
+                search_tree(&results, height, self.draft.as_ref())
             }
             Pane::Changed | Pane::Form => {
                 let groups = changed_entries(host, preferences, self.chart);
