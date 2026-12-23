@@ -151,7 +151,7 @@ fn a_press_on_a_rule_never_reaches_the_form_under_it() {
     let theme = Theme::new(Mode::Dark);
     let env = fx.env(&theme);
     let (_, list) = rules_open(&fx, env, SIZE);
-    let mut steppers = 0;
+    let mut fields = 0;
     for step in 1..40u8 {
         let x = list.x + f32::from(step) * list.width / 40.0;
         let point = Point::new(x, list.y + list.height * 5.0 / 6.0);
@@ -160,16 +160,18 @@ fn a_press_on_a_rule_never_reaches_the_form_under_it() {
         let shown = matches!(ui.page(), Page::Subject { target, .. }
             if matches!(target.variant, Variant::Both { .. }));
         assert!(shown, "the last rule's: {:?}", ui.page());
+        drop(ui.draw(env, SIZE));
+        assert!(ui.text_area().is_none(), "no field under it takes the keys");
 
-        // Without the menu, some of them press a field, once.
+        // Without the menu, some of them press a field.
         let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), CANDLES);
         ui.open_destination(&fx.host, Destination::Subject(candles(&fx)));
         drop(ui.draw(env, SIZE));
-        let actions = press(&mut ui, env, point, SIZE);
-        assert!(actions.len() <= 1, "{actions:?}");
-        steppers += actions.len();
+        drop(press(&mut ui, env, point, SIZE));
+        drop(ui.draw(env, SIZE));
+        fields += usize::from(ui.text_area().is_some());
     }
-    assert!(steppers > 0, "the menu is over a stepper");
+    assert!(fields > 0, "the menu is over a field");
 }
 
 #[test]

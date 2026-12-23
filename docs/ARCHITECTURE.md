@@ -523,9 +523,11 @@ the same commit and says why.
 `scripts/wasm-clippy.sh` runs clippy on the plugins and the test plugins for wasm32, because the
 SDK's exports exist only there. A plugin's tests run its native node and also build it for wasm32
 and run that through the engine's test harness, so the module the app loads is tested too. The code
-of `chart.candles` and `chart.line` is the engine's, which the engine's own `plugins/candles` and
-`plugins/line` test against the native series; the app's tests check their ids and settings, and
-that a chart draws candles through `chart.candles`. `chart.volume` wraps the engine's histogram
+of `chart.line` is the engine's, which the engine's own `plugins/line` tests against the native
+series; the app's tests check its id and settings, and that a chart draws candles through
+`chart.candles`. That one wraps the engine's candles with an Up and a Down colour, each for the
+body, border and wick that have none of their own, so its tests also check which part gets which
+colour. `chart.volume` wraps the engine's histogram
 with settings and a legend of its own, so its tests also check what it binds and draws.
 
 To add a first-party plugin:

@@ -22,9 +22,9 @@ impl Volume {
     const SETTINGS: SettingsSchema = SettingsSchema::new(&[Group::style(
         "Style",
         &[
-            Field::f64("bar_fraction", "Bar width", 0.7, 0.0..=1.0, 0.05),
             Field::colour("up", "Up", "{color.volume-up}").primary(),
             Field::colour("down", "Down", "{color.volume-down}").primary(),
+            Field::f64("bar_fraction", "Bar width", 0.7, 0.0..=1.0, 0.05),
         ],
     )]);
 
