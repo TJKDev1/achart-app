@@ -227,7 +227,9 @@ fn outside_padding_and_header_pointer_events_route_accurately() {
 /// Whether `commands`, or those they clip, stroke in the focus ring's width, in pixels as a
 /// region's commands are once drawn.
 pub(super) fn draws_ring(theme: &Theme, commands: &[Command]) -> bool {
-    let ring = Length::Pixels(theme.length(LengthToken::FocusWidth));
+    // The engine's form keeps its lengths as the theme's tokens.
+    let token = LengthToken::FocusWidth;
+    let ring = [Length::Token(token), Length::Pixels(theme.length(token))];
     commands.iter().any(|command| {
         if let Command::Clip { commands, .. } = command {
             return draws_ring(theme, commands);
@@ -235,7 +237,7 @@ pub(super) fn draws_ring(theme: &Theme, commands: &[Command]) -> bool {
         matches!(
             command,
             Command::StrokeRects { stroke, .. } | Command::Polyline { stroke, .. }
-                if stroke.width == ring
+                if ring.contains(&stroke.width)
         )
     })
 }

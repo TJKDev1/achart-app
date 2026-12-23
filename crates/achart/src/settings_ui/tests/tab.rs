@@ -1,0 +1,318 @@
+//! Tests of Tab and Shift+Tab through the parts of the dialog.
+
+use achart_core::Setting;
+use achart_desktop::{LogicalSize, Subject, Variant};
+use achart_draw::Point;
+use achart_draw::input::{
+    Input, KeyState, Modifiers, NamedKey, PointerAction, PointerEvent, TextEvent,
+};
+use achart_draw::theme::{Mode, Theme};
+use achart_host::View;
+
+use super::super::catalog::default_target;
+use super::super::search::Destination;
+use super::super::tab::direction;
+use super::super::views::ChromeMessage;
+use super::super::{Action, Change, Focus, Page, SettingsEnv, SettingsUi, SubjectOpen};
+use super::interactions::{draws_ring, named};
+use super::pages::{candles, with_average};
+use super::{Fixture, SIZE, drawn_text, key_press, send};
+use crate::bundled::{CANDLES, LINE, MOVING_AVERAGE, SAMPLE_SOURCE};
+use crate::test_support::{CATALOG_ID, catalog_wasm};
+
+fn shift_tab() -> Input {
+    let tab = achart_draw::input::Key::Named(NamedKey::Tab);
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    key_press(tab.clone(), tab, shift)
+}
+
+/// The parts that `presses` of `input` go through, each once however many widgets it stops at,
+/// and how many stops each has. The dialog is drawn after each, with a ring somewhere.
+fn parts_of(
+    ui: &mut SettingsUi,
+    env: SettingsEnv<'_>,
+    input: &Input,
+    presses: usize,
+) -> Vec<(Focus, usize)> {
+    let mut parts: Vec<(Focus, usize)> = Vec::new();
+    for _ in 0..presses {
+        let outcome = ui.input(env, input, SIZE);
+        assert!(outcome.used && outcome.redraw);
+        assert_eq!(outcome.actions, []);
+        let commands = ui.draw(env, SIZE);
+        assert!(draws_ring(env.theme, &commands), "in {:?}", ui.focus);
+        match parts.last_mut() {
+            Some((part, stops)) if *part == ui.focus => *stops += 1,
+            _ => parts.push((ui.focus, 1)),
+        }
+    }
+    parts
+}
+
+#[test]
+fn tab_goes_through_every_part_and_round_both_ways() {
+    let mut fx = Fixture::new("tab-round");
+    fx.host.set_chart_symbol(fx.chart, "BTC".into()).unwrap();
+    let on = [("hollow", Some(Setting::Bool(true)))];
+    fx.host
+        .set_your_defaults(CANDLES, &Variant::All, &on)
+        .unwrap();
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
+    ui.open_destination(&fx.host, Destination::Subject(candles(&fx)));
+    ui.focus = Focus::Header;
+    drop(ui.draw(env, SIZE));
+    // The views; the places and the menu of rules; two colours, a dot, a switch and a number; the
+    // button under them; Close; the search field and a list under each heading.
+    let round = [
+        (Focus::Header, 1),
+        (Focus::Scopes, 2),
+        (Focus::Form, 5),
+        (Focus::More, 1),
+        (Focus::Bar, 1),
+        (Focus::Sidebar, 5),
+    ];
+    let presses = round.iter().map(|(_, stops)| stops).sum::<usize>();
+    let forward = parts_of(&mut ui, env, &named(NamedKey::Tab), presses);
+    assert_eq!(forward, round);
+    let again = parts_of(&mut ui, env, &named(NamedKey::Tab), presses);
+    assert_eq!(again, round, "the same the second time");
+
+    let mut back = round;
+    back.reverse();
+    // From the last stop of the navigation, which is where the way back starts.
+    back[0].1 -= 1;
+    let backward = parts_of(&mut ui, env, &shift_tab(), presses - 1);
+    assert_eq!(backward, back);
+    let once_more = parts_of(&mut ui, env, &shift_tab(), 1);
+    assert_eq!(once_more, [(Focus::Sidebar, 1)], "round again");
+}
+
+#[test]
+fn tab_skips_a_part_with_nothing_to_focus() {
+    let (mut fx, average, _) = with_average("tab-skips");
+    fx.host.load_plugin(&catalog_wasm(), &[]).unwrap();
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let parts = |ui: &mut SettingsUi, presses: usize| -> Vec<Focus> {
+        ui.focus = Focus::Bar;
+        drop(ui.draw(env, SIZE));
+        let parts = parts_of(ui, env, &named(NamedKey::Tab), presses);
+        let mut order: Vec<_> = parts.into_iter().map(|(part, _)| part).collect();
+        order.dedup();
+        order.truncate(5);
+        order
+    };
+    // No views and no row of scopes on a source's page, and no More settings.
+    let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), SAMPLE_SOURCE);
+    let order = parts(&mut ui, 24);
+    assert_eq!(
+        order[..4],
+        [Focus::Bar, Focus::Sidebar, Focus::Form, Focus::Bar]
+    );
+    let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), CATALOG_ID);
+    let order = parts(&mut ui, 24);
+    assert_eq!(order[2..5], [Focus::Form, Focus::More, Focus::Bar]);
+
+    // The Quick panel has no navigation.
+    let stack = fx.host.settings_stack(Subject::Node(average)).unwrap();
+    let open = SubjectOpen {
+        window: fx.window,
+        subject: Subject::Node(average),
+        target: default_target(&stack, Subject::Node(average)).unwrap(),
+        view: View::Primary,
+    };
+    let mut ui = SettingsUi::open_subject(open, Some(fx.chart));
+    let order = parts(&mut ui, 24);
+    assert_eq!(
+        order[..4],
+        [Focus::Bar, Focus::Scopes, Focus::Form, Focus::Bar]
+    );
+}
+
+#[test]
+fn tab_goes_from_the_search_to_its_results() {
+    let fx = Fixture::new("tab-search");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
+    drop(send(
+        &mut ui,
+        &fx.host,
+        vec![ChromeMessage::Search("body width".into())],
+    ));
+    ui.focus = Focus::Sidebar;
+    drop(ui.draw(env, SIZE));
+    // The search, six lists; Clear; each result's page and number.
+    let parts = parts_of(&mut ui, env, &named(NamedKey::Tab), 13);
+    assert_eq!(
+        parts[1..4],
+        [(Focus::Header, 1), (Focus::Pane, 4), (Focus::Bar, 1)]
+    );
+}
+
+#[test]
+fn leaving_a_form_with_tab_sends_what_was_typed() {
+    let (fx, ..) = with_average("tab-typed");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), MOVING_AVERAGE);
+    drop(ui.draw(env, SIZE));
+    // To the length, the first field that takes text, and back to the first of the form.
+    let stops = (1..5).find(|_| {
+        assert_eq!(ui.input(env, &named(NamedKey::Tab), SIZE).actions, []);
+        drop(ui.draw(env, SIZE));
+        ui.text_area().is_some()
+    });
+    assert!(ui.text(env, &TextEvent::Commit("33".into())).used);
+    drop(ui.draw(env, SIZE));
+    let back = |ui: &mut SettingsUi| ui.input(env, &shift_tab(), SIZE).actions;
+    let actions: Vec<_> = (0..stops.expect("the length"))
+        .flat_map(|_| back(&mut ui))
+        .collect();
+    let [Action::Edit { change, .. }] = &actions[..] else {
+        panic!("the length, once: {actions:?}");
+    };
+    assert_eq!(change, &Change::Set(Setting::Int(33)));
+    assert_eq!(ui.focus, Focus::Sidebar, "before the form");
+    let commands = ui.draw(env, SIZE);
+    assert!(drawn_text(&commands).iter().any(|text| text == "20"));
+}
+
+#[test]
+fn keys_and_text_go_to_the_part_with_the_focus() {
+    let (fx, ..) = with_average("tab-keys");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), CANDLES);
+    ui.focus = Focus::Sidebar;
+    drop(ui.draw(env, SIZE));
+    drop(ui.input(env, &named(NamedKey::Tab), SIZE));
+    drop(ui.draw(env, SIZE));
+    // Back from the search field to Close, where typing doesn't search.
+    drop(ui.input(env, &shift_tab(), SIZE));
+    drop(ui.draw(env, SIZE));
+    assert_eq!(ui.focus, Focus::Bar);
+    drop(ui.text(env, &TextEvent::Commit("x".into())));
+    assert_eq!(ui.query, "");
+    let closed = ui.input(env, &named(NamedKey::Enter), SIZE);
+    assert_eq!(closed.actions, [Action::Close]);
+
+    // A page opened from a result keeps the keys on the page.
+    ui.focus = Focus::Pane;
+    ui.open_destination(&fx.host, Destination::Plugin(LINE.into()));
+    drop(ui.draw(env, SIZE));
+    drop(ui.input(env, &named(NamedKey::Tab), SIZE));
+    assert_eq!(ui.focus, Focus::Form);
+    ui.open_destination(&fx.host, Destination::App);
+    assert_eq!(ui.page(), &Page::App);
+    drop(ui.draw(env, SIZE));
+    drop(ui.input(env, &named(NamedKey::Tab), SIZE));
+    assert_eq!(ui.focus, Focus::Pane);
+}
+
+#[test]
+fn only_a_plain_tab_moves_the_focus() {
+    assert_eq!(direction(&named(NamedKey::Tab)), Some(false));
+    assert_eq!(direction(&shift_tab()), Some(true));
+    assert_eq!(direction(&named(NamedKey::Enter)), None);
+    let tab = achart_draw::input::Key::Named(NamedKey::Tab);
+    for modifiers in [Modifiers::CONTROL, Modifiers::ALT, Modifiers::META] {
+        assert_eq!(
+            direction(&key_press(tab.clone(), tab.clone(), modifiers)),
+            None
+        );
+    }
+    let Input::Key(mut event) = named(NamedKey::Tab) else {
+        panic!("a key");
+    };
+    event.state = KeyState::Repeated;
+    assert_eq!(direction(&Input::Key(event.clone())), Some(false));
+    event.state = KeyState::Released;
+    assert_eq!(direction(&Input::Key(event)), None);
+}
+
+#[test]
+fn a_form_is_left_only_past_its_end() {
+    let mut fx = Fixture::new("tab-form");
+    let on = [("hollow", Some(Setting::Bool(true)))];
+    fx.host
+        .set_your_defaults(CANDLES, &Variant::All, &on)
+        .unwrap();
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    // In the low window the form scrolls to what has the focus.
+    for size in [SIZE, LogicalSize::new(1024, 260)] {
+        for (key, next) in [
+            (named(NamedKey::Tab), Focus::More),
+            (shift_tab(), Focus::Scopes),
+        ] {
+            let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), CANDLES);
+            drop(ui.draw(env, size));
+            // The pointer rests on a field, which draws it another way.
+            let form = ui.form_area(env);
+            let rests = Input::Pointer(PointerEvent {
+                action: PointerAction::Moved,
+                point: Point::new(form.x + 240.0, form.y + 10.0),
+                modifiers: Modifiers::default(),
+            });
+            let mut stops = 0;
+            loop {
+                drop(ui.input(env, &rests, size));
+                drop(ui.input(env, &key, size));
+                drop(ui.draw(env, size));
+                if ui.focus != Focus::Form {
+                    break;
+                }
+                stops += 1;
+                assert!(stops < 9, "it goes round in the form");
+            }
+            assert_eq!((stops, ui.focus), (5, next), "{size:?}");
+        }
+    }
+}
+
+#[test]
+fn tab_stays_in_an_open_picker_and_closes_a_list() {
+    let fx = Fixture::new("tab-lists");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), CANDLES);
+    let press = |ui: &mut SettingsUi, key: &Input| {
+        drop(ui.input(env, key, SIZE));
+        drop(ui.draw(env, SIZE));
+    };
+    let tab = named(NamedKey::Tab);
+    drop(ui.draw(env, SIZE));
+    press(&mut ui, &tab);
+    press(&mut ui, &named(NamedKey::Enter));
+    assert!(ui.popover.is_some(), "the first colour's picker");
+    for _ in 0..12 {
+        press(&mut ui, &tab);
+        assert!(ui.popover.is_some() && ui.focus == Focus::Form);
+    }
+
+    // An open list in the middle of a form closes, and the next field has the focus.
+    let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), SAMPLE_SOURCE);
+    drop(ui.draw(env, SIZE));
+    let mut opened = 0;
+    for _ in 0..12 {
+        press(&mut ui, &tab);
+        if ui.focus != Focus::Form {
+            break;
+        }
+        press(&mut ui, &named(NamedKey::ArrowDown));
+        if ui.popover.is_some() {
+            opened += 1;
+            press(&mut ui, &tab);
+            assert_eq!(ui.popover, None);
+            assert_eq!(ui.focus, Focus::Form, "not past the end");
+            press(&mut ui, &shift_tab());
+        }
+    }
+    assert!(opened > 0, "the interval's list");
+}

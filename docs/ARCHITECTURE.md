@@ -1056,8 +1056,15 @@ settings" switch to Full mode.
 `color.surface-1`, and the page on `color.background` in a column at most 680 px wide, under a
 header with its title. Each part has its own `achart-ui` `Ui`. Its colours are resolved for the
 surface it is on before they join the window's, since colours such as `color.selected-row` depend on
-that surface. The navigation is one list per heading. It shows its focus ring only after a key, because a
-page's row already shows what a press did.
+that surface. The navigation is one list per heading. Every part but the form shows its focus ring
+only after a key, because a page's row already shows what a press did.
+
+Tab goes through the bar, the navigation, the header, the row of scopes, the page and More settings,
+and round; Shift+Tab goes the other way, and both skip a part with nothing to focus
+(`settings_ui::tab`). A `Ui` goes round inside itself and doesn't say so. The screen leaves a part
+when Tab takes the focus where it would from no focus at all. The form's own `Ui` is private, so the
+screen compares two copies of it for that. Their states are the same only with the focus in the same
+place, so Tab never leaves the form before its end.
 
 **A plugin's page** (`settings_ui::pages`) has the engine's form under the app's own header, which
 `SettingsScreen::draw_in` leaves to the app. The row under the title says whose values the page

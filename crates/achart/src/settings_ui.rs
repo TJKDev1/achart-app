@@ -14,6 +14,7 @@ mod origin;
 pub(crate) mod pages;
 mod preview;
 pub(crate) mod search;
+mod tab;
 pub(crate) mod undo;
 mod views;
 
@@ -23,9 +24,7 @@ use achart_desktop::{
     ColourPicker, Cursor, FormContext, FormEdit, FormFrame, Host, LayerTarget, LogicalSize,
     PickerColours, PickerResponse, Preferences, SettingsScreen, Subject, TextArea, WindowKey,
 };
-use achart_draw::input::{
-    Button, Input, Key, KeyState, Modifiers, NamedKey, PointerAction, PointerEvent, TextEvent,
-};
+use achart_draw::input::{Button, Input, Key, KeyState, NamedKey, PointerAction, TextEvent};
 use achart_draw::theme::{LengthToken, Lengths, Theme};
 use achart_draw::{Command, Point, Rect};
 use achart_host::{SettingsForm, View};
@@ -163,11 +162,20 @@ impl Outcome {
             used: true,
         }
     }
+
+    /// Adds what `next` did after this.
+    fn join(&mut self, next: Self) {
+        self.actions.extend(next.actions);
+        self.redraw |= next.redraw;
+        self.used |= next.used;
+    }
 }
 
 /// Which region of the Settings overlay owns keyboard and IME focus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Focus {
+    Bar,
+    Header,
     Form,
     /// The row that says whose values a plugin's page changes.
     Scopes,
@@ -653,9 +661,11 @@ impl SettingsUi {
     fn draw_bar(&mut self, env: SettingsEnv<'_>, lengths: &Lengths, commands: &mut Vec<Command>) {
         let bar = self.layout.bar_content;
         let tree = bar_tree(self.is_quick());
+        let focused = self.focus == Focus::Bar && self.by_key;
+        let measure = env.host.measurer();
         let frame = self
             .bar_ui
-            .view(&tree, area_of(bar, false), lengths, env.host.measurer());
+            .view(&tree, area_of(bar, focused), lengths, measure);
         commands.extend(clipped_frame(
             env.theme,
             0,
@@ -673,9 +683,11 @@ impl SettingsUi {
     ) {
         let header = self.layout.header;
         let tree = self.build_header(env);
-        let frame =
-            self.header_ui
-                .view(&tree, area_of(header, false), lengths, env.host.measurer());
+        let focused = self.focus == Focus::Header && self.by_key;
+        let measure = env.host.measurer();
+        let frame = self
+            .header_ui
+            .view(&tree, area_of(header, focused), lengths, measure);
         // A title alone is lower than a control, and sits where it would beside one.
         let header = Rect {
             y: header.y + ((header.height - frame.height) / 2.0).max(0.0),
@@ -963,11 +975,7 @@ impl SettingsUi {
         if !self.shows_form() {
             return Outcome::default();
         }
-        let press = Input::Pointer(PointerEvent {
-            action: PointerAction::Pressed(Button::Primary),
-            point: NOWHERE,
-            modifiers: Modifiers::default(),
-        });
+        let press = tab::elsewhere(PointerAction::Pressed(Button::Primary));
         self.drive_form_input(env, &press)
     }
 
@@ -1009,7 +1017,12 @@ impl SettingsUi {
                 .text(&tree, event, &lengths, env.host.measurer());
             return self.chrome_outcome(env.host, response);
         }
-        let Some(side) = self.layout.sidebar else {
+        // The other parts have no text field, and typing there mustn't reach the search.
+        let is_elsewhere = matches!(
+            self.focus,
+            Focus::Bar | Focus::Header | Focus::Scopes | Focus::More
+        );
+        let Some(side) = self.layout.sidebar.filter(|_| !is_elsewhere) else {
             return Outcome::default();
         };
         let nav = self.nav_sections(env);
@@ -1028,9 +1041,9 @@ impl SettingsUi {
                 Region::Scopes(_) => Focus::Scopes,
                 Region::More(_) => Focus::More,
                 Region::ViewBody(_) => Focus::Pane,
-                Region::Bar(_) | Region::Sidebar(_) | Region::Header(_) | Region::DialogPadding => {
-                    Focus::Sidebar
-                }
+                Region::Bar(_) => Focus::Bar,
+                Region::Header(_) => Focus::Header,
+                Region::Sidebar(_) | Region::DialogPadding => Focus::Sidebar,
             };
         }
         let left = if is_primary_press(input) && region != Region::FormBody {
@@ -1104,36 +1117,27 @@ impl SettingsUi {
         at(pane).map_or(Region::DialogPadding, Region::ViewBody)
     }
 
-    fn key_input(&mut self, env: SettingsEnv<'_>, input: &Input) -> Outcome {
-        // A page without the row, such as an indicator's for all charts, leaves the keys to the
-        // navigation, or to the form in the Quick panel.
-        if self.focus == Focus::Scopes && self.scopes(env).is_none() {
-            self.focus = if self.layout.sidebar.is_some() {
-                Focus::Sidebar
-            } else {
-                Focus::Form
-            };
+    /// The part that hears of keys: the one with the focus, or another once a page without it opened.
+    fn focused_part(&self, env: SettingsEnv<'_>) -> Focus {
+        if self.parts(env).contains(&self.focus) {
+            return self.focus;
         }
-        let more = self.more_at.filter(|_| self.shows_form());
-        if self.focus == Focus::More && more.is_none() {
-            self.focus = Focus::Form;
-        }
-        // The form of an object that is gone uses no key, so Escape still closes Settings.
-        let mut outcome = if self.shows_form() && self.focus == Focus::Form {
-            self.drive_form_input(env, input)
-        } else if self.shows_form() && self.focus == Focus::Scopes {
-            self.drive_scopes(env, input, self.layout.scopes)
-        } else if self.focus == Focus::More
-            && let Some(at) = more
-        {
-            self.drive_more(env, input, at)
-        } else if !self.shows_form() && self.focus == Focus::Pane {
-            let area = self.layout.pane;
-            self.drive_pane(env, input, area)
-        } else if let Some(side) = self.layout.sidebar {
-            self.drive_sidebar(env, input, side)
+        // The row of scopes went with its page, and the navigation chose the next.
+        if self.focus == Focus::Scopes && self.layout.sidebar.is_some() {
+            Focus::Sidebar
+        } else if self.shows_form() {
+            Focus::Form
         } else {
-            Outcome::default()
+            Focus::Pane
+        }
+    }
+
+    fn key_input(&mut self, env: SettingsEnv<'_>, input: &Input) -> Outcome {
+        self.focus = self.focused_part(env);
+        // The form of an object that is gone uses no key, so Escape still closes Settings.
+        let mut outcome = match tab::direction(input) {
+            Some(back) => self.tab(env, input, back),
+            None => self.drive_part(env, input, self.focus),
         };
         if !outcome.used && is_escape(input) {
             if self.query.is_empty() {

@@ -457,14 +457,13 @@ fn escape_closes_the_page_of_an_object_that_is_gone() {
         drop(ui.draw(env, SIZE));
         // Nor does its row take keys. The Quick panel has no navigation to take them.
         ui.focus = Focus::Scopes;
-        drop(ui.input(env, &named(NamedKey::Tab), SIZE));
         let is_quick = view == View::Primary;
         let focus = if is_quick {
             Focus::Form
         } else {
             Focus::Sidebar
         };
-        assert_eq!(ui.focus, focus);
+        assert_eq!(ui.focused_part(env), focus);
         let actions = ui.input(env, &escape(), SIZE).actions;
         assert_eq!(actions, [Action::Close], "{view:?}");
     }
