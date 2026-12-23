@@ -23,7 +23,7 @@ use super::{
     undo_key,
 };
 use crate::bundled::{MOVING_AVERAGE, SAMPLE_SOURCE, SHELL_DEFAULT};
-use crate::test_support::moving_average_wasm;
+use crate::test_support::{find_text_origin, moving_average_wasm};
 
 #[test]
 fn quick_mode_expands_to_full_and_renders_subject_and_why_views() {
@@ -615,6 +615,20 @@ fn the_title_of_a_search_is_the_query_and_a_long_one_is_cut() {
         search_title(&long),
         format!("\u{201c}{fits}\u{2026}\u{201d}")
     );
+}
+
+#[test]
+fn a_press_on_clear_ends_the_search() {
+    let fx = Fixture::new("settings-clear-search");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
+    send(&mut ui, &fx.host, vec![ChromeMessage::Search("up".into())]);
+    let at = find_text_origin(&ui.draw(env, SIZE), "Clear").unwrap();
+    drop(ui.input(env, &click(at), SIZE));
+    assert!(ui.input(env, &release(at), SIZE).redraw);
+    let text = drawn_text(&ui.draw(env, SIZE));
+    assert!(!text.contains(&"Clear".to_owned()), "{text:?}");
 }
 
 #[test]
