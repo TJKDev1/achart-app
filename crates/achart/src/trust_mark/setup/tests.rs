@@ -10,9 +10,9 @@ use achart_draw::{Command, Paint, Point, Rect};
 use achart_ui::Widget;
 
 use super::{
-    COLOR_PRESETS, HEADING, MAX_PANEL_HEIGHT, MAX_PANEL_WIDTH, SYMBOL_PRESETS, SetupOutcome,
-    TrustMarkSetup, badge_size, compute_header_height, compute_layout, draw_header, local_input,
-    measure_heading, to_cursor, translate_text_area,
+    COLOR_PRESETS, HEADING, MAX_PANEL_HEIGHT, MAX_PANEL_WIDTH, NARROW_EMS, SYMBOL_PRESETS,
+    SetupOutcome, TrustMarkSetup, badge_size, compute_header_height, compute_layout, draw_header,
+    local_input, measure_heading, to_cursor, translate_text_area,
 };
 use crate::test_support::{empty_folder, empty_host, find_text_origin, named_key_press};
 
@@ -300,6 +300,30 @@ fn the_panel_is_as_high_as_what_it_holds() {
     let still = find_text_origin(&warned, "Save trust mark").unwrap();
     assert_eq!(still, save, "nothing moves while a colour is typed");
     assert!((warning.y - still.y).abs() < 1.0, "on Save's line");
+}
+
+#[test]
+fn a_field_goes_under_its_presets_only_where_they_dont_fit_side_by_side() {
+    let theme = Theme::new(Mode::Dark);
+    let setup = TrustMarkSetup::new();
+    let columns = |width: f32| {
+        let Widget::Scroll(scroll) = setup.build_tree((width, 400.0), &theme) else {
+            panic!("a scroll area");
+        };
+        let Widget::Stack(sections) = *scroll.child else {
+            panic!("a column");
+        };
+        let Widget::Stack(symbols) = &sections.children[0] else {
+            panic!("the symbols: {sections:?}");
+        };
+        let Widget::Grid(row) = &symbols.children[1] else {
+            panic!("a row under the name: {symbols:?}");
+        };
+        row.columns
+    };
+    let least = NARROW_EMS * theme.length(LengthToken::TextMd);
+    assert_eq!(columns(least), 2, "just room for both");
+    assert_eq!(columns(least - 1.0), 1);
 }
 
 #[test]
