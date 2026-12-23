@@ -403,6 +403,33 @@ fn a_failed_history_request_is_tried_again_later() {
 }
 
 #[test]
+fn a_feed_that_drops_before_the_history_loads_still_gets_all_of_it() {
+    let mut run = Run::new(TestHost::default(), &defaults());
+    // The first request fails, the feed sends a bar, and the feed drops before the next try.
+    run.settle(0);
+    run.report(0, |events| events.opened("").unwrap());
+    run.step_ms(0, false).unwrap();
+    run.text(0, SUBSCRIBED);
+    run.text(0, &feed_bar("2026-11-13T22:00:00.000000000Z", 2.0));
+    run.step_ms(50, false).unwrap();
+    assert_eq!(run.closes(), [(TEN_PM, 2.0)]);
+    run.break_feed();
+    run.step_ms(100, false).unwrap();
+    assert_eq!(run.requests(), [HISTORY_URL], "not tried again yet");
+
+    run.host.net.borrow_mut().respond(HISTORY_URL, ok(OHLC));
+    run.settle(3);
+    assert_eq!(
+        run.requests(),
+        [HISTORY_URL; 2],
+        "all of it, not since the bar"
+    );
+    let times: Vec<_> = run.closes().into_iter().map(|(time, _)| time).collect();
+    let history = [NINE_PM - 7_200, NINE_PM - 3_600, NINE_PM];
+    assert_eq!(times, [&history[..], &[TEN_PM]].concat());
+}
+
+#[test]
 fn an_unknown_pair_fails_the_node_with_krakens_reason() {
     let host = TestHost::default();
     let url = "https://api.kraken.com/0/public/OHLC?pair=NOPE%2FUSD&interval=60";

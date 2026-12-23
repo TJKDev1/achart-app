@@ -15,6 +15,9 @@
 //! history replaces the bars before the gap. The feed's bars are newer than any history, so a
 //! history answer never overwrites a bar the feed has sent since it subscribed.
 //!
+//! Until the full history has loaded once, each request asks for all of it, whatever the feed has
+//! sent by then.
+//!
 //! A REST request that fails is tried again after its own backoff, at least 5 seconds after
 //! Kraken says the requests come too fast. The node starts at most one request a second, which
 //! keeps it within Kraken's public limit of about one a second per IP and pair. The socket's
@@ -80,6 +83,9 @@ pub(crate) struct KrakenSource {
 #[derive(Debug, Default)]
 struct History {
     wanted: bool,
+    /// Whether the full history has loaded once. Until then a request asks for all of it, even
+    /// if the feed has sent bars to resume from.
+    loaded: bool,
     request: Option<Token<HttpResponse>>,
     backoff: Backoff,
     last_started: Option<Timestamp>,
@@ -163,6 +169,7 @@ impl KrakenSource {
         match ohlc {
             Ok(ohlc) => {
                 self.history.wanted = false;
+                self.history.loaded = true;
                 self.history.backoff.succeeded();
                 self.take_history(&ohlc);
             }
@@ -205,8 +212,8 @@ impl KrakenSource {
     }
 
     /// Starts a history request if one is wanted and its backoff and the gap between requests
-    /// allow. When it resumes, it asks for the bars from the interval before the one it resumes
-    /// from, so that bar's last trades come too.
+    /// allow. When it resumes a history that loaded, it asks for the bars from the interval
+    /// before the one it resumes from, so that bar's last trades come too.
     fn start_history(&mut self, now: Timestamp, rng: &mut Rng) {
         let history = &self.history;
         let spaced = history
@@ -217,6 +224,7 @@ impl KrakenSource {
         }
         let since = self
             .resume_from
+            .filter(|_| history.loaded)
             .map(|last| Timestamp(last.0.saturating_sub(self.interval.nanos())));
         self.history.last_started = Some(now);
         match net::get(&ohlc_url(&self.pair, self.interval, since)) {
