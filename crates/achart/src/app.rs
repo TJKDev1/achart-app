@@ -581,7 +581,10 @@ impl AChart {
     /// The graph's revision, less the palette's previews: one that is open or was taken back
     /// isn't a change to save, or an edit that Undo's toast or an app setting's undo is behind.
     pub(crate) fn content_revision(&self, host: &Host) -> u64 {
-        self.palette.layer.content_revision(host)
+        let layer = &self.palette.layer;
+        let under = self.palette.under_preview;
+        let under = under.filter(|_| layer.is_previewing());
+        under.unwrap_or_else(|| layer.content_revision(host))
     }
 
     /// Takes the palette's preview back, which the host refuses to save, and tells the saver
@@ -1603,8 +1606,8 @@ pub(crate) struct Saver {
     content: Option<u64>,
 }
 
-/// What `host` runs now with `windows`, as a save would hold it, at the revision `content` if the app gave one, once the running shell has
-/// snapshotted its state.
+/// What `host` runs now with `windows`, as a save would hold it, at the revision `content` if the app
+/// gave one, once the running shell has snapshotted its state.
 fn snapshot(host: &mut Host, windows: &Windows, content: Option<u64>) -> Saved {
     // Asks the running shell to snapshot its state; returns whether its bytes changed.
     let _shell_changed = host.save_shell_state();

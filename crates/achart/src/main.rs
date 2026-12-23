@@ -845,7 +845,8 @@ fn workspace_folder(given: &Path) -> Result<PathBuf, String> {
 /// Whether `folder` holds anything but what a workspace keeps beside `workspace.json`, a
 /// crashed first save's `*.partial` files, and the files systems leave in any folder, such as
 /// `.DS_Store`. What a workspace keeps is `theme.toml`, the lock its saves hold and folders of
-/// plugins' stores ([`is_stores_folder`], [`holds_only_stores`]). A folder that can't be read counts as holding some.
+/// plugins' stores ([`is_stores_folder`], [`holds_only_stores`]). A folder that can't be read
+/// counts as holding some.
 fn holds_other_files(folder: &Path) -> bool {
     const IGNORED: [&str; 5] = [
         THEME_FILE,
@@ -874,8 +875,10 @@ const PARTIAL: &str = ".partial";
 /// Whether a workspace's stores can be in a folder called `name`: `plugins`, or `stores-` and a
 /// number, which a save from elsewhere makes (engine ADR 0096).
 fn is_stores_folder(name: &str) -> bool {
+    // The engine writes the number in digits, with no sign and no leading zero.
     let number = name.strip_prefix("stores-");
-    name == PLUGINS_FOLDER || number.is_some_and(|number| number.parse::<u32>().is_ok())
+    let is_number = |text: &str| text.parse::<u32>().is_ok_and(|n| n.to_string() == text);
+    name == PLUGINS_FOLDER || number.is_some_and(is_number)
 }
 
 /// Whether `plugins`, a workspace's stores folder, holds nothing but plugins' stores: folders

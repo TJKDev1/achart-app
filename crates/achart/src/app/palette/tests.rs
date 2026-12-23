@@ -1104,6 +1104,59 @@ fn a_row_that_only_showed_changes_nothing_to_save_or_undo() {
 }
 
 #[test]
+fn a_second_averages_preview_leaves_the_undo_toast() {
+    let folder = empty_folder("palette-row-toast");
+    let (mut app, mut host, window) = app_with_average(&folder);
+    add(&mut app, &mut host, window, "ema 20");
+    let before = app.content_revision(&host);
+    assert!(app.run_command(&mut host, window, PALETTE_ADD));
+    app.text(&mut host, window, TextEvent::Commit("ema 50".into()))
+        .unwrap();
+    // The second line gets a colour of its own, an edit after the preview's.
+    rest_on_row(&mut app, &mut host, 1);
+    assert_eq!(app.content_revision(&host), before);
+    app.close_palette(&mut host);
+    assert_eq!(app.content_revision(&host), before);
+    let toast = "Add Moving average";
+    assert!(
+        draws_text(&mut app, &mut host, window, toast),
+        "still there"
+    );
+}
+
+/// An app whose saver writes nothing to the folder it returns until the user changes something.
+fn tentative_app(folder: &Path) -> (AChart, Host, WindowKey, std::path::PathBuf) {
+    let (mut app, mut host, window) = app_with_average(folder);
+    let target = folder.join("tentative");
+    fs::create_dir_all(&target).unwrap();
+    let saver = crate::app::Saver::tentative(target.clone(), &mut host, &app.windows);
+    app.saver = Some(saver);
+    app.before_step(&mut host, Timestamp(0)).unwrap();
+    (app, host, window, target.join(WORKSPACE_FILE))
+}
+
+#[test]
+fn a_change_since_the_last_step_is_saved_on_the_way_out() {
+    let (mut app, mut host, window, file) = tentative_app(&empty_folder("palette-tentative-add"));
+    add(&mut app, &mut host, window, "ema 20");
+    app.save_leaving(&mut host).unwrap();
+    assert!(file.is_file());
+}
+
+#[test]
+fn a_row_that_only_showed_leaves_a_tentative_workspace_unwritten() {
+    let (mut app, mut host, window, file) = tentative_app(&empty_folder("palette-tentative-row"));
+    assert!(app.run_command(&mut host, window, PALETTE_ADD));
+    app.text(&mut host, window, TextEvent::Commit("ema 20".into()))
+        .unwrap();
+    rest_on_row(&mut app, &mut host, 1);
+    app.close_palette(&mut host);
+    app.before_step(&mut host, Timestamp(AUTOSAVE_EVERY))
+        .unwrap();
+    assert!(!file.exists());
+}
+
+#[test]
 fn a_save_takes_back_a_row_that_shows() {
     let folder = empty_folder("palette-row-save");
     let (mut app, mut host, window) = app_with_average(&folder);

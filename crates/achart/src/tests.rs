@@ -121,7 +121,7 @@ fn a_folder_whose_first_save_crashed_after_copying_stores_is_a_workspaces() {
     fs::write(numbered.join("in use"), b"").unwrap();
     fs::write(root.join(".workspace.lock"), b"").unwrap();
     assert_eq!(workspace_folder(&root), Ok(root.clone()));
-    for other in ["stores-one", "stores"] {
+    for other in ["stores-one", "stores", "stores-+1", "stores-007"] {
         let other = root.join(other);
         fs::create_dir(&other).unwrap();
         assert!(
