@@ -42,12 +42,12 @@ fn open(ui: &mut SettingsUi, env: SettingsEnv<'_>, label: &str) -> Vec<String> {
 pub(super) fn card_surface(commands: &[Command], theme: &Theme) -> Color {
     let is_shadow = |command: &Command| matches!(command, Command::Shadow { .. });
     let shadow = commands.iter().rposition(is_shadow).expect("a card");
-    match &commands[shadow + 1] {
-        Command::FillTriangles { color, .. } | Command::FillRects { color, .. } => {
-            theme.paint(*color, Theme::BACKGROUND_STEP)
-        }
-        other => panic!("a card's surface follows its shadow: {other:?}"),
-    }
+    let (Command::FillTriangles { color, .. } | Command::FillRects { color, .. }) =
+        &commands[shadow + 1]
+    else {
+        panic!("a card's surface follows its shadow: {commands:?}");
+    };
+    theme.paint(*color, Theme::BACKGROUND_STEP)
 }
 
 fn average_page(fx: &Fixture, node: achart_core::NodeId) -> SettingsUi {

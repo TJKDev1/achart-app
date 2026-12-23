@@ -549,10 +549,11 @@ impl AChart {
                     view,
                 },
             ),
-            // A panel shows what its own plugin draws, so the app has nothing to add to it.
-            ShellEffect::PanelOpened { .. } | ShellEffect::PanelClosed { .. } => false,
-            // The in-app install flow isn't wired yet.
-            ShellEffect::Install => false,
+            // A panel shows what its own plugin draws, so the app has nothing to add to it, and the
+            // in-app install flow isn't wired yet.
+            ShellEffect::PanelOpened { .. }
+            | ShellEffect::PanelClosed { .. }
+            | ShellEffect::Install => false,
         }
     }
 

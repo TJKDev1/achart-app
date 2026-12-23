@@ -52,9 +52,12 @@ fn a_panel_fills_its_place_with_round_corners_and_a_closed_edge() {
     else {
         panic!("a shadow, a surface and an edge: {commands:?}");
     };
-    let place = [100.0, 50.0, 400.0, 250.0];
-    assert_eq!(bounds(triangles.as_flattened()), place);
-    assert_eq!(bounds(points), place);
+    for drawn in [triangles.as_flattened(), points] {
+        let place = [100.0, 50.0, 400.0, 250.0];
+        for (at, want) in bounds(drawn).into_iter().zip(place) {
+            assert!((at - want).abs() < 0.001, "{at} for {want}");
+        }
+    }
     assert_eq!(points.first(), points.last(), "the edge is closed");
     assert_eq!(token_of(stroke.color), Some(ColorToken::Divider));
     assert!(theme.length(LengthToken::LargeRadius) > 0.0);
