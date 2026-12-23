@@ -64,6 +64,7 @@ mod bundled;
 mod charts;
 mod data_folder;
 mod dialogs;
+mod foot;
 mod in_use;
 mod installed;
 mod notice;

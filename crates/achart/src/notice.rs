@@ -12,17 +12,16 @@ use std::collections::BTreeMap;
 
 use achart_chart::{Problem, SeriesInstances, SeriesProblem};
 use achart_core::{Graph, SchemaMismatch, SeriesId, Timestamp};
-use achart_desktop::{LogicalSize, WindowKey};
-use achart_draw::theme::{ColorToken, FontToken, LengthToken, Theme, WeightToken};
-use achart_draw::{Command, Length, Paint, Point, Rect};
+use achart_desktop::WindowKey;
+use achart_draw::Command;
+use achart_draw::theme::{ColorToken, LengthToken, WeightToken};
 use achart_series::Unfit;
 
 use crate::bundled::{VOLUME, series_title};
+use crate::foot::Foot;
 use crate::panel::{POPOVER_STEP, floating};
 use crate::picker::NOTICE_FOR;
-use crate::picker::draw::CHAR_WIDTH;
 use crate::report;
-use crate::toast::toast_height;
 
 /// A notice a window shows.
 #[derive(Debug)]
@@ -187,56 +186,19 @@ impl Notices {
         self.until_taken_down.remove(&window);
     }
 
-    /// The notice of `window`, of `size`, drawn in `theme`: its label on a raised surface,
-    /// centred above the window's foot, raised `above` more to clear a status bar. Empty if it
-    /// has none.
-    pub(crate) fn draw(
-        &self,
-        window: WindowKey,
-        theme: &Theme,
-        size: LogicalSize<u32>,
-        above: f32,
-    ) -> Vec<Command> {
-        let Some(label) = self.label(window) else {
-            return Vec::new();
-        };
-        Self::draw_label(label, theme, size, above)
+    /// The notice of `window` at `foot`, or nothing if it has none.
+    pub(crate) fn draw(&self, window: WindowKey, foot: Foot<'_>) -> Vec<Command> {
+        self.label(window)
+            .map_or_else(Vec::new, |label| Self::draw_label(label, foot))
     }
 
-    /// `label` as a notice in a window of `size`, raised `above` more than a notice sits.
-    pub(crate) fn draw_label(
-        label: &str,
-        theme: &Theme,
-        size: LogicalSize<u32>,
-        above: f32,
-    ) -> Vec<Command> {
-        let font = theme.length(LengthToken::TextMd);
-        let padding = theme.length(LengthToken::MediumSpace);
-        // Labels are a few words, far below where `f32` loses whole numbers.
-        #[expect(clippy::cast_precision_loss, reason = "a label of a few words")]
-        let text_width = label.chars().count() as f32 * font * CHAR_WIDTH;
-        let (width, height) = (text_width + 2.0 * padding, toast_height(theme));
-        // Window sizes are far below where `f32` loses whole pixels.
-        #[expect(clippy::cast_precision_loss, reason = "window sizes fit in f32")]
-        let (window_width, window_height) = (size.width as f32, size.height as f32);
-        let x = (window_width - width) / 2.0;
-        let y = window_height - height - theme.length(LengthToken::LargeSpace) - above;
-        let bottom = y + height;
-        let text = Command::Text {
-            // The baseline sits about a quarter of a font size above the text's foot.
-            origin: Point::new(x + padding, bottom - padding - font * 0.25),
-            content: label.to_owned(),
-            size: Length::Token(LengthToken::TextMd),
-            color: Paint::Token(ColorToken::Text),
-            font: FontToken::Ui.into(),
-            weight: WeightToken::Text.into(),
-        };
-        let panel = Rect {
-            x,
-            y,
-            width,
-            height,
-        };
+    /// `label` as a notice at `foot`, on a floating panel.
+    pub(crate) fn draw_label(label: &str, foot: Foot<'_>) -> Vec<Command> {
+        let theme = foot.surface.theme;
+        let padding = theme.length(LengthToken::LargeSpace);
+        let line = foot.line(label, WeightToken::Text, foot.widest() - 2.0 * padding);
+        let panel = foot.place(line.width + 2.0 * padding);
+        let text = line.draw(panel.x + padding, panel, ColorToken::Text);
         floating(theme, POPOVER_STEP, panel, vec![text])
     }
 }

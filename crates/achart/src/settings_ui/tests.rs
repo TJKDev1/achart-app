@@ -1457,6 +1457,7 @@ fn pref_undo_tracks_revision_and_removes_default_key_from_disk() {
     let mut fx = Fixture::new("settings-pref-undo");
     let mut pref_undo = PrefUndo::new(
         PrefSnapshot {
+            label: "Theme".into(),
             field: MODE_SETTING.into(),
             before: Setting::Str("system".into()),
             after: Setting::Str("dark".into()),

@@ -175,7 +175,8 @@ cards, dialogs and search, is on `color.surface-2`, which is lighter than the ch
 In Swiss the chart is white too, so there a shadow and an edge set them apart. Dark mode gets lighter
 with each step (engine ADR 0103). The app draws its own floating panels with `panel.rs`, so they get
 the same step, corners, shadow and edge as the engine's. Settings is a page in a frame, and keeps
-`color.background` in both modes.
+`color.background` in both modes. A toast is filled with `color.accent`, so it stands out from all of
+them.
 
 `color.grid` stays faint, near 1.1:1 against the background in most themes, so the lines don't
 compete with the candles. Print's dots cover a quarter of each line and take a stronger colour.
@@ -205,8 +206,8 @@ them.
 With a neutral accent, a screen where every selected control is a solid black pill gets heavy.
 How a selected item looks is therefore a theme choice, and rows and options choose separately. A
 **row** is an item in a list or table; an **option** is one choice in a group, such as a
-segmented control or a toolbar toggle. By default only the main action of a view is a solid
-`color.accent` fill.
+segmented control or a toolbar toggle. By default only the main action of a view and a
+toast are a solid `color.accent` fill.
 
 | Token | Graphite | Stone | Swiss |
 |---|---|---|---|

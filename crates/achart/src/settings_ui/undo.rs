@@ -16,6 +16,8 @@ use crate::toast::Walk;
 /// app's own settings, which no plugin owns, need this.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PrefSnapshot {
+    /// What the toast called the edit, such as "Dark mode".
+    pub(crate) label: String,
     pub(crate) field: String,
     pub(crate) before: Setting,
     pub(crate) after: Setting,
@@ -51,6 +53,11 @@ impl PrefUndo {
         }
     }
 
+    /// What the toast called the edit.
+    pub(crate) fn label(&self) -> &str {
+        &self.snapshot.label
+    }
+
     /// Whether `walk` should act on this preference edit instead of the workspace graph.
     #[must_use]
     pub(crate) fn applies_to(&self, walk: Walk, revision: u64) -> bool {
@@ -76,6 +83,7 @@ impl PrefUndo {
             field,
             before,
             after,
+            ..
         } = &self.snapshot;
         let target = match walk {
             Walk::Undo => before,

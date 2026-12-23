@@ -1226,11 +1226,12 @@ fn a_defaults_edit_undoes_with_its_file_after_a_later_edit() {
     press_times(&mut fx, &redo_key(), 2);
     assert_eq!(saved_history(&fx), Some(250));
     assert!(on_disk(&fx).contains("history = 250"), "{}", on_disk(&fx));
-    assert!(
-        drawn_text(&fx.app.draw(&mut fx.host, fx.window, SIZE).unwrap())
-            .iter()
-            .any(|t| t == "Redone"),
-        "the Undo toast follows the walk"
+    let drawn = drawn_text(&fx.app.draw(&mut fx.host, fx.window, SIZE).unwrap());
+    let toast = drawn.iter().find(|text| text.starts_with("Redone"));
+    assert_eq!(
+        toast.map(String::as_str),
+        Some("Redone: live bars off"),
+        "the toast names the last step"
     );
 }
 

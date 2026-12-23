@@ -14,6 +14,7 @@ use achart_core::{NodeId, Settings, Timestamp, Walked};
 use achart_desktop::{
     FileStorage, Host, PLUGINS_FOLDER, PluginLoaded, Preferences, WindowKey, Windows, YourDefaults,
 };
+use achart_draw::text::{Boundary, Measure, Metrics, Run};
 use achart_draw::theme::ColorToken;
 use achart_draw::{Command, Paint, Rect};
 use achart_host::SettingsCodec;
@@ -805,4 +806,38 @@ pub(crate) const fn token_of(paint: Paint) -> Option<ColorToken> {
         Paint::Token(token) | Paint::Raised(token, _) => Some(token),
         Paint::Color(_) | Paint::Surface(_) => None,
     }
+}
+
+/// Measures each character as half as wide as its size, with a line that reaches 0.8 of the size
+/// above its baseline and 0.2 below, so tests can work positions out.
+#[derive(Debug)]
+pub(crate) struct HalfEm;
+
+impl Measure for HalfEm {
+    fn measure(&self, run: &Run<'_>) -> Metrics {
+        let boundaries = carets(run);
+        Metrics {
+            advance: boundaries.last().map_or(0.0, |end| end.x),
+            ascent: run.size * 0.8,
+            descent: run.size * 0.2,
+            boundaries,
+        }
+    }
+}
+
+/// The places a caret may stand in `run`, half its size apart. An accent that combines with the
+/// letter before it takes no width and no caret of its own.
+fn carets(run: &Run<'_>) -> Vec<Boundary> {
+    let is_accent = |character: char| ('\u{300}'..'\u{370}').contains(&character);
+    let starts = run.content.char_indices();
+    let starts = starts.filter(|&(_, character)| !is_accent(character));
+    let ends = [run.content.len()];
+    let offsets = starts.map(|(offset, _)| offset).chain(ends);
+    let mut x = -run.size / 2.0;
+    offsets
+        .map(|offset| {
+            x += run.size / 2.0;
+            Boundary { offset, x }
+        })
+        .collect()
 }

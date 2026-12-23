@@ -9,24 +9,24 @@ use achart_desktop::{
     NewChart, Owner, Platform, Preferences, ShellChoice, ShellEffect, WORKSPACE_FILE, WindowFrame,
     WindowKey, Windows, chord_label,
 };
-use achart_draw::Command;
-use achart_draw::Point;
 use achart_draw::input::{
     Button, Input, Key, KeyEvent, KeyState, Modifiers, NamedKey, PointerAction, PointerEvent,
     TextEvent, TouchEvent, TouchPhase,
 };
 use achart_draw::theme::{LengthToken, Mode, Theme};
+use achart_draw::{Command, Point};
 
 use super::{
     AChart, AUTOSAVE_EVERY, DARK_MODE, Failures, OPEN, PIN, PLUGINS, POINTER, REDO, Saver, UNDO,
     installed_commands,
 };
+use crate::foot;
 use crate::picker::{PICKER_STATE, PINNED};
 use crate::test_support::{
     CATALOG_ID, FEED_ID, bars, catalog_wasm, feed_wasm, hand_empty_preferences,
 };
 use crate::test_support::{empty_folder, finish_loads, host_with_sample, line_wasm};
-use crate::toast::{Walk, toast_height};
+use crate::toast::Walk;
 use crate::trust::Shown;
 use crate::{bundled, charts, workspace};
 use achart_desktop::{CHART_TYPE_COMMAND, ChartWindow, ManagerRequest};
@@ -663,7 +663,7 @@ fn check_loading_clears_the_foot(app: &mut AChart, host: &mut Host, window: Wind
             })
             .expect("the Loading label")
     };
-    let notice = toast_height(&app.theme) + app.theme.length(LengthToken::SmallSpace);
+    let notice = foot::height(&app.theme) + app.theme.length(LengthToken::SmallSpace);
     assert!(
         (app.toast_above(host, window) - notice).abs() < 0.001,
         "above the label"
@@ -682,7 +682,8 @@ fn check_loading_clears_the_foot(app: &mut AChart, host: &mut Host, window: Wind
     );
     let raised = label_y(app, host);
     assert!(
-        (plain - raised - status).abs() < 0.001,
+        // Their panels sit on whole pixels, so up to half of one is lost.
+        (plain - raised - status).abs() <= 0.5,
         "the label clears the status bar"
     );
 }
@@ -1097,7 +1098,7 @@ fn the_toast_sits_above_a_notice() {
     let above = top_of(&mut app, &mut host, "Undone");
     assert!((notice - alone).abs() < 0.001, "the notice takes the foot");
     let theme = &app.theme;
-    let gap = toast_height(theme) + theme.length(LengthToken::SmallSpace);
+    let gap = foot::height(theme) + theme.length(LengthToken::SmallSpace);
     assert!((notice - above - gap).abs() < 0.001, "the toast clears it");
 }
 
@@ -1187,6 +1188,43 @@ fn the_pointer_moving_onto_the_toasts_button_draws_again() {
         !press(&mut app, &mut host, window, &release),
         "and nothing changes the second time"
     );
+}
+
+#[test]
+fn a_toast_covers_the_chart_so_no_crosshair_shows_under_it() {
+    let folder = empty_folder("toast-crosshair");
+    let (mut app, mut host) = app(&folder);
+    let window = app.windows.keys()[0];
+    for step in 0..3 {
+        app.before_step(&mut host, Timestamp(step)).unwrap();
+        host.step(Timestamp(step)).unwrap();
+    }
+    let revision = app.content_revision(&host);
+    app.toasts.walked(window, Walk::Undo, None, revision);
+    let size = LogicalSize::new(800, 600);
+    // A first draw gives the chart its size, which it needs to follow the pointer.
+    drop(app.draw(&mut host, window, size).unwrap());
+    let alone = app.draw(&mut host, window, size).unwrap();
+    let toast = alone.iter().rev().find_map(|command| {
+        let Command::Shadow { rect, .. } = command else {
+            return None;
+        };
+        Some(*rect)
+    });
+    let toast = toast.expect("a toast casts a shadow");
+    let mut draws_at = |point| {
+        let moved = Input::Pointer(PointerEvent {
+            action: PointerAction::Moved,
+            point,
+            modifiers: Modifiers::default(),
+        });
+        press(&mut app, &mut host, window, &moved);
+        app.draw(&mut host, window, size).unwrap()
+    };
+    let on_chart = draws_at(Point::new(300.0, 200.0));
+    assert_ne!(on_chart, alone, "the crosshair follows the pointer");
+    let on_toast = draws_at(Point::new(toast.x + 4.0, toast.y + 4.0));
+    assert_eq!(on_toast, alone, "the toast is over the chart");
 }
 
 #[test]
@@ -1618,7 +1656,7 @@ fn a_review_that_restarts_a_source_offers_to_undo_the_restart() {
     );
     assert!(press(&mut app, &mut host, window, &primary_key("z", false)));
     assert!(
-        draws_text(&mut app, &mut host, window, "Undone"),
+        draws_text(&mut app, &mut host, window, "Undone: restart test.catalog"),
         "Undo took back the restart"
     );
 }
@@ -2398,6 +2436,8 @@ fn dark_mode_switches_the_mode_with_undo_and_shows_whether_it_is_dark() {
         "Undo puts back following the system"
     );
     assert_eq!(app.theme.mode(), Mode::Dark);
+    let drawn = app.draw(&mut host, window, size).unwrap();
+    assert!(has_text(&drawn, "Undone: light mode"), "what was undone");
 }
 
 #[test]
@@ -2524,7 +2564,7 @@ fn toasts_and_notices_sit_above_the_status_bar_of_a_window_with_a_chart() {
     assert!((app.toast_above(&host, window) - status).abs() < 0.001);
 
     app.notices.show_until_taken_down(window, "Installing");
-    let notice = toast_height(&app.theme) + app.theme.length(LengthToken::SmallSpace);
+    let notice = foot::height(&app.theme) + app.theme.length(LengthToken::SmallSpace);
     assert!(
         (app.toast_above(&host, window) - (status + notice)).abs() < 0.001,
         "above the notice, which is above the status bar"

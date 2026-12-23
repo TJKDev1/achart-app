@@ -8,11 +8,12 @@
 use achart_core::Timestamp;
 use achart_desktop::WindowKey;
 use achart_draw::input::{Button, PointerAction, PointerEvent};
-use achart_draw::theme::{ColorToken, FontToken, LengthToken, Theme, WeightToken};
-use achart_draw::{Command, Length, Paint, Point, Rect};
+use achart_draw::theme::{ColorToken, LengthToken, WeightToken};
+use achart_draw::{Command, Rect};
 
-use crate::panel::{POPOVER_STEP, floating, inset};
-use crate::picker::draw::{Surface, contains, fill, text_width};
+use crate::foot::{self, Foot, Line};
+use crate::panel::{filled, rounded};
+use crate::picker::draw::contains;
 
 /// How long a toast shows, in nanoseconds of the time the pointer isn't over it: six seconds.
 pub(crate) const TOAST_FOR: i64 = 6_000_000_000;
@@ -72,8 +73,10 @@ struct Shown {
 /// What a pointer event did to the toast.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Pointed {
-    /// It isn't a press of the primary button on the toast, so the chart gets it too.
+    /// It isn't on the toast, or ends a drag that started elsewhere, so the chart gets it.
     Passed,
+    /// The pointer moved over the toast, which covers the chart, so the chart shows no crosshair.
+    Over,
     /// A press on the toast, outside its button, which the chart doesn't get.
     Taken,
     /// A press on the toast's button, which makes this walk.
@@ -86,17 +89,29 @@ pub(crate) struct Toasts {
     shown: Option<Shown>,
     /// Whether a toast came, went or changed since [`take_changed`](Self::take_changed).
     changed: bool,
+    /// Whether a press beside the toast is still held, whose moves the chart gets over it too.
+    is_dragging: bool,
 }
 
 impl Toasts {
-    /// Shows in `window` that `walk` went through, leaving the graph at `revision`: "Undone"
-    /// with a Redo button, or "Redone" with an Undo button.
-    pub(crate) fn walked(&mut self, window: WindowKey, walk: Walk, revision: u64) {
-        let label = match walk {
+    /// Shows in `window` that `walk` went through `step`, if it has a name, leaving the graph at
+    /// `revision`: "Undone: symbol changed" with a Redo button, or "Redone" with an Undo button.
+    pub(crate) fn walked(
+        &mut self,
+        window: WindowKey,
+        walk: Walk,
+        step: Option<&str>,
+        revision: u64,
+    ) {
+        let walked = match walk {
             Walk::Undo => "Undone",
             Walk::Redo => "Redone",
         };
-        self.show(window, label.into(), Some(walk.back()), revision);
+        let label = step.map_or_else(
+            || walked.to_owned(),
+            |step| format!("{walked}: {}", mid_sentence(step)),
+        );
+        self.show(window, label, Some(walk.back()), revision);
     }
 
     /// Shows in `window` that a live edit succeeded at `revision`, with an Undo button
@@ -172,30 +187,35 @@ impl Toasts {
         }
     }
 
-    /// Follows `event` in `window`, where the toast is drawn on `surface`, raised by `above`
-    /// pixels (see [`draw`](Self::draw)). A press of the
-    /// primary button on the toast is the toast's; every other event passes to the chart.
+    /// Follows `event` in `window`, where the toast is at `foot`. A press of the primary button on
+    /// the toast is the toast's, and so is a move over it, unless it drags the chart. Every other
+    /// event passes to the chart.
     pub(crate) fn pointer(
         &mut self,
         window: WindowKey,
         event: &PointerEvent,
-        surface: Surface<'_>,
-        above: f32,
+        foot: Foot<'_>,
     ) -> Pointed {
         let Some(shown) = self.shown.as_mut().filter(|shown| shown.window == window) else {
             return Pointed::Passed;
         };
-        let place = Place::new(shown, surface, above);
+        let place = Place::new(shown, foot);
         let left = event.action == PointerAction::Left;
         let hovered = !left && contains(place.toast, event.point);
         let on_button = !left
             && place
                 .button
-                .is_some_and(|button| contains(button, event.point));
+                .is_some_and(|(button, ..)| contains(button, event.point));
         if (hovered, on_button) != (shown.hovered, shown.on_button) {
             shown.hovered = hovered;
             shown.on_button = on_button;
             self.changed = true;
+        }
+        match event.action {
+            PointerAction::Pressed(_) if !hovered => self.is_dragging = true,
+            PointerAction::Released(_) => self.is_dragging = false,
+            PointerAction::Moved if hovered && !self.is_dragging => return Pointed::Over,
+            PointerAction::Pressed(_) | PointerAction::Moved | PointerAction::Left => {}
         }
         if !hovered || event.action != PointerAction::Pressed(Button::Primary) {
             return Pointed::Passed;
@@ -206,99 +226,89 @@ impl Toasts {
         }
     }
 
-    /// The toast of `window`, drawn on `surface`, raised by `above` pixels: its label and button
-    /// on a raised surface, centred above the window's foot and higher by `above`, so it clears
-    /// what is drawn there. Empty if `window` has none.
-    pub(crate) fn draw(&self, window: WindowKey, surface: Surface<'_>, above: f32) -> Vec<Command> {
+    /// The toast of `window` at `foot`: its label and button on the accent, so it stands out from
+    /// the panels. Empty if `window` has none.
+    pub(crate) fn draw(&self, window: WindowKey, foot: Foot<'_>) -> Vec<Command> {
         let Some(shown) = self.shown.as_ref().filter(|shown| shown.window == window) else {
             return Vec::new();
         };
-        let theme = surface.theme;
-        let place = Place::new(shown, surface, above);
-        let bottom = place.toast.y + place.toast.height;
-        let text_y = baseline(bottom, place.padding, theme);
-        let button = shown.button.zip(place.button);
-        let mut commands = Vec::new();
-        if let Some((_, rect)) = button
-            && shown.on_button
-        {
-            // Inside the toast's edge and its round corners.
-            let hover = inset(rect, theme.length(LengthToken::SmallSpace));
-            commands.push(fill(hover, ColorToken::Hover));
+        let theme = foot.surface.theme;
+        let Place {
+            toast,
+            label: (label_x, label),
+            button,
+        } = Place::new(shown, foot);
+        let mut commands = filled(theme, toast, ColorToken::Accent.into());
+        commands.push(label.draw(label_x, toast, ColorToken::OnAccent));
+        if let Some((rect, text_x, text)) = button {
+            if shown.on_button {
+                let radius = theme.length(LengthToken::SmallRadius);
+                // Every theme keeps text readable on this one, which a wash of ink wouldn't.
+                commands.push(rounded(rect, radius, ColorToken::AccentHover.into()));
+            }
+            commands.push(text.draw(text_x, rect, ColorToken::OnAccent));
         }
-        let origin = Point::new(place.toast.x + place.padding, text_y);
-        commands.push(text(&shown.label, origin, WeightToken::Text));
-        if let Some((walk, rect)) = button {
-            let origin = Point::new(rect.x + place.padding, text_y);
-            commands.push(text(walk.button(), origin, WeightToken::Strong));
+        commands
+    }
+}
+
+/// `label` as it goes on after a colon: its first letter small, unless it starts an abbreviation
+/// such as `EMA`.
+fn mid_sentence(label: &str) -> String {
+    let mut letters = label.chars();
+    match (letters.next(), letters.clone().next()) {
+        (Some(first), Some(second)) if !second.is_uppercase() => {
+            first.to_lowercase().chain(letters).collect()
         }
-        floating(theme, POPOVER_STEP, place.toast, commands)
+        _ => label.to_owned(),
     }
 }
 
 /// Where a toast and its button go in a window.
 struct Place {
     toast: Rect,
-    button: Option<Rect>,
-    /// The space around the text.
-    padding: f32,
+    /// The label, and where it starts.
+    label: (f32, Line),
+    /// The button, and its text and where that starts.
+    button: Option<(Rect, f32, Line)>,
 }
 
 impl Place {
-    /// Where `shown` goes on `surface`, `above` pixels higher than the
-    /// window's foot allows.
-    fn new(shown: &Shown, surface: Surface<'_>, above: f32) -> Self {
-        let Surface { theme, size } = surface;
-        let padding = theme.length(LengthToken::MediumSpace);
-        let height = toast_height(theme);
-        let label = text_width(&shown.label, theme) + 2.0 * padding;
+    /// Where `shown` goes at `foot`. The label may be cut, but the button always shows whole.
+    fn new(shown: &Shown, foot: Foot<'_>) -> Self {
+        let theme = foot.surface.theme;
+        let padding = theme.length(LengthToken::LargeSpace);
+        let button_padding = 1.5 * theme.length(LengthToken::MediumSpace);
+        let button_height = theme.length(LengthToken::ControlHeight);
+        // As far from the toast's right edge as from its top and bottom.
+        let button_margin = (foot::height(theme) - button_height) / 2.0;
         let button = shown
             .button
-            .map_or(0.0, |walk| text_width(walk.button(), theme) + 2.0 * padding);
-        let width = label + button;
-        // Window sizes are far below where `f32` loses whole pixels.
-        #[expect(clippy::cast_precision_loss, reason = "window sizes fit in f32")]
-        let (window_width, window_height) = (size.width as f32, size.height as f32);
-        let x = (window_width - width) / 2.0;
-        let y = window_height - height - theme.length(LengthToken::LargeSpace) - above;
+            .map(|walk| foot.line(walk.button(), WeightToken::Strong, f32::INFINITY));
+        let button_width = button
+            .as_ref()
+            .map_or(0.0, |line| line.width + 2.0 * button_padding);
+        let right_of_label = match button {
+            Some(_) => padding + button_width + button_margin,
+            None => padding,
+        };
+        let room = foot.widest() - padding - right_of_label;
+        let label = foot.line(&shown.label, WeightToken::Text, room);
+        let toast = foot.place(padding + label.width + right_of_label);
+        let button = button.map(|line| {
+            let rect = Rect {
+                x: toast.x + toast.width - button_margin - button_width,
+                y: toast.y + button_margin,
+                width: button_width,
+                height: button_height,
+            };
+            (rect, rect.x + button_padding, line)
+        });
         Self {
-            toast: Rect {
-                x,
-                y,
-                width,
-                height,
-            },
-            button: shown.button.map(|_| Rect {
-                x: x + label,
-                y,
-                width: button,
-                height,
-            }),
-            padding,
+            toast,
+            label: (toast.x + padding, label),
+            button,
         }
-    }
-}
-
-/// The height of a toast, and of a notice, in `theme`: a line of text and the space around it.
-pub(crate) fn toast_height(theme: &Theme) -> f32 {
-    theme.length(LengthToken::TextMd) + 2.0 * theme.length(LengthToken::MediumSpace)
-}
-
-/// The baseline of a line of text whose box ends at `bottom` with `padding` below it: about a
-/// quarter of a font size above the text's foot.
-fn baseline(bottom: f32, padding: f32, theme: &Theme) -> f32 {
-    bottom - padding - theme.length(LengthToken::TextMd) * 0.25
-}
-
-/// `content` at `origin` in the UI font at `weight`.
-fn text(content: &str, origin: Point, weight: WeightToken) -> Command {
-    Command::Text {
-        origin,
-        content: content.into(),
-        size: Length::Token(LengthToken::TextMd),
-        color: Paint::Token(ColorToken::Text),
-        font: FontToken::Ui.into(),
-        weight: weight.into(),
     }
 }
 
