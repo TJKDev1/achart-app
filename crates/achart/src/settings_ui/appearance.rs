@@ -10,7 +10,7 @@ use achart_host::settings_schema::{
     Choice, FieldKind, SettingsSchema, StaticField, StaticGroup, StaticSettingsSchema, ToSchema,
 };
 
-use super::catalog::{display_name, humanize_id};
+use super::catalog::{changed_value, display_name, humanize_id};
 use crate::bundled::{DEFAULT_THEME, SHELL_DEFAULT};
 
 const THEMES: [(&str, &str); 7] = [
@@ -31,6 +31,9 @@ const OVERLAYS: [StaticField; 3] = [
         .with_keywords(&["preset"])
         .with_help("Preset for higher contrast and larger text"),
 ];
+
+/// The shell's choices with one installed: that one and None.
+const ONE_SHELL: usize = 2;
 
 const APPEARANCE: [StaticField; 2] = {
     let [theme, _, mode] = crate::APPEARANCE_FIELDS;
@@ -94,21 +97,15 @@ impl AppChoices {
         options
     }
 
-    /// The installed shells, and `shell` if it isn't one, such as one the user removed.
+    /// The installed shells, `shell` if it isn't one, such as one the user removed, and None for
+    /// plain windows.
     fn shell_options(&self, shell: &str) -> Vec<Choice> {
-        let mut options: Vec<_> = self
-            .shells
-            .iter()
-            .map(|(id, name)| choice(id, name))
-            .collect();
-        if !options.iter().any(|option| option.value == shell) {
-            let label = if shell.is_empty() {
-                "None".to_owned()
-            } else {
-                humanize_id(shell)
-            };
-            options.push(choice(shell, &label));
+        let installed = self.shells.iter().map(|(id, name)| choice(id, name));
+        let mut options: Vec<_> = installed.collect();
+        if !shell.is_empty() && !options.iter().any(|option| option.value == shell) {
+            options.push(choice(shell, &humanize_id(shell)));
         }
+        options.push(choice("", "None"));
         options
     }
 }
@@ -150,16 +147,23 @@ pub(crate) fn app_fields(
     (schema, values)
 }
 
-/// The fields the Appearance page and Search show. The rest stay in the command palette: the
-/// overlays' order, which the switches set, and a choice with nothing else to choose.
-pub(super) fn shown_fields(mut schema: SettingsSchema) -> SettingsSchema {
+/// The fields of `schema` that the Appearance page and Search show, set to `values`. The rest
+/// stay in the command palette: the overlays' order, which the switches set, and the shell while
+/// it is the default and the only one, since plain windows are rarely what a user wants there.
+pub(super) fn shown_fields(mut schema: SettingsSchema, values: &Settings) -> SettingsSchema {
     for group in &mut schema.groups {
-        group.fields.retain(|field| {
-            if let FieldKind::Choice { options, .. } = &field.kind {
-                options.len() > 1
-            } else {
-                field.name != OVERLAYS_SETTING
+        group.fields.retain(|field| match &field.kind {
+            FieldKind::Choice { options, .. } if field.name == SHELL_SETTING => {
+                options.len() > ONE_SHELL || changed_value(field, values).is_some()
             }
+            FieldKind::Bool { .. }
+            | FieldKind::Int { .. }
+            | FieldKind::F64 { .. }
+            | FieldKind::Colour { .. }
+            | FieldKind::Choice { .. }
+            | FieldKind::LineStyle { .. }
+            | FieldKind::Text { .. }
+            | FieldKind::Column { .. } => field.name != OVERLAYS_SETTING,
         });
     }
     schema.groups.retain(|group| !group.fields.is_empty());

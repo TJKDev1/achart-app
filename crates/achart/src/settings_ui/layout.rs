@@ -46,8 +46,11 @@ pub(crate) struct Layout {
     pub(crate) sidebar: Option<Rect>,
     /// The page's title and buttons, above [`body`](Self::body). `None` in Quick mode.
     pub(crate) header: Option<Rect>,
-    /// Main content area where `SettingsScreen` or another view draws.
+    /// Main content area, where `SettingsScreen` draws a form.
     pub(crate) body: Rect,
+    /// The part of [`body`](Self::body) the app's own pages draw in. A form keeps its own margin,
+    /// so only the Quick panel, whose body reaches the dialog's edges, has these apart.
+    pub(crate) pane: Rect,
     /// The radius of the dialog's corners, 0 for square ones.
     radius: f32,
 }
@@ -63,6 +66,7 @@ impl Default for Layout {
             sidebar: None,
             header: None,
             body: EMPTY,
+            pane: EMPTY,
             radius: 0.0,
         }
     }
@@ -121,6 +125,7 @@ impl Layout {
             sidebar: None,
             header: None,
             body: under_bar,
+            pane: inset(under_bar, margin),
             radius: theme.length(LengthToken::LargeRadius),
         };
         if quick {
@@ -163,6 +168,7 @@ impl Layout {
             sidebar: Some(inset(nav, pad)),
             header: Some(header),
             body,
+            pane: body,
             ..self
         }
     }

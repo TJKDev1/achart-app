@@ -63,7 +63,7 @@ pub(crate) fn search_fields(
         host, preferences, ..
     } = env;
     let (app_schema, app_values) = app_fields(preferences, env.choices);
-    let app_schema = shown_fields(app_schema);
+    let app_schema = shown_fields(app_schema, &app_values);
     let mut collector = SearchCollector::new(&needle, &app_schema, host);
     collector.scan(
         &ScanPage {

@@ -984,11 +984,12 @@ draws, which comes with the average. Colours and columns go by name, such as `Se
 The Appearance page and Search share controls. `settings_ui::appearance` turns the engine's text
 preferences into choices by name and switches: Light or dark, Theme, and Clear signal, Red up and
 Projector under Adjustments. Theme offers the seven bundled themes and the user's own files that
-name a `base`; a saved theme whose file is gone stays a choice. Interface, the shell, shows once
-there is more than one to choose from. `AppChoices` reads the files and shells when Settings or the
-command palette opens, not on each draw. The palette uses the same fields and also has the overlays'
-order, so `quiet grid on` still switches a user's own overlay. Changed lists each stored preference
-once. A text field on a plugin's page commits on Enter, Done or losing the focus, also to another
+name a `base`; a saved theme whose file is gone stays a choice. Interface, the shell, shows once a second one is installed or it isn't the default;
+the palette always has it, with None for plain windows (§3). `AppChoices` reads the files and shells when Settings or the
+command palette opens and when the plugins change, not on each draw. The palette uses the same fields and also has the overlays'
+order, so `quiet grid on` still switches a user's own overlay. Changed lists each stored preference once,
+under Appearance, with "App" as its place. A changed row on the Appearance page has a dot and no
+Reset, as in the approved design; Changed has the Reset. A text field on a plugin's page commits on Enter, Done or losing the focus, also to another
 page; another settings action discards what was typed. Switching an overlay on appends it to the
 stack, and switching it off or resetting it removes just that name. Undo restores the whole list in
 order, including user overlays. The first appearance edit splits a legacy theme name into its theme,

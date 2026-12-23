@@ -649,6 +649,6 @@ fn why_opens_a_row_to_the_values_it_covers() {
 
 #[test]
 fn the_colour_picker_offers_the_default_and_the_themes_colours() {
-    let picker = colour_picker_tree("Up", "{color.up}", 400.0);
-    assert!(unwrap_column(&picker).len() >= 13);
+    let picker = colour_picker_tree("{color.up}", 400.0);
+    assert!(unwrap_column(&picker).len() >= 12);
 }

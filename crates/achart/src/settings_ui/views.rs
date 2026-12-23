@@ -329,7 +329,7 @@ pub(super) fn app_tree(
     height: f32,
 ) -> Widget<'static, ChromeMessage> {
     let mut cells = Vec::new();
-    for (index, group) in shown_fields(schema).groups.into_iter().enumerate() {
+    for (index, group) in shown_fields(schema, &values).groups.into_iter().enumerate() {
         // The page's title names the first group.
         if index > 0 {
             let heading = Widget::styled(group.label.clone(), TextStyle::Muted);
@@ -485,8 +485,8 @@ fn column_search_control(key: Key, hit: &SearchHit) -> Widget<'static, ChromeMes
     })
 }
 
-/// A text field that commits on Enter, Done or losing the focus, so a partial name never reaches the theme, a
-/// plugin or the Undo history.
+/// A text field that commits on Enter, Done or losing the focus, so a partial name never reaches
+/// a plugin or the Undo history.
 fn draft_control(
     key: Key,
     target: EditTarget,
@@ -756,7 +756,6 @@ fn why_reset(index: usize, rank: usize, target: EditTarget) -> Widget<'static, C
 /// Builds the inline colour picker view (`docs/SETTINGS.md` §10): default role first, then the
 /// theme's colour tokens.
 pub(crate) fn colour_picker_tree(
-    field_label: &str,
     default_value: &str,
     height: f32,
 ) -> Widget<'static, ChromeMessage> {
@@ -764,7 +763,6 @@ pub(crate) fn colour_picker_tree(
         Paint::from_setting(FALLBACK_COLOUR_SETTING).unwrap_or(Paint::Token(ColorToken::Up));
     let default_paint = Paint::from_setting(default_value).unwrap_or(fallback);
     let mut items = vec![
-        Widget::styled(field_label.to_owned(), TextStyle::Heading),
         Widget::Swatch(Swatch {
             key: PICKER_DEFAULT,
             paint: default_paint,

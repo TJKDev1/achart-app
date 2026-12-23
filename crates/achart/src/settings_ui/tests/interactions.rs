@@ -1,21 +1,22 @@
 use achart_core::Setting;
 use achart_desktop::{
-    FormEdit, LayerTarget, MODE_SETTING, ModeSetting, MultiWindowApp, ReservedChords,
+    FormEdit, LayerTarget, LogicalSize, MODE_SETTING, ModeSetting, MultiWindowApp, ReservedChords,
     SHELL_SETTING, Subject, THEME_SETTING, TargetScope, Variant,
 };
 use achart_draw::input::{Input, Key, Modifiers, NamedKey, PointerAction, PointerEvent, TextEvent};
-use achart_draw::theme::{LengthToken, Mode, Theme};
-use achart_draw::{Command, Length, Point};
+use achart_draw::theme::{LengthToken, Lengths, Mode, Theme};
+use achart_draw::{Command, Length, Point, Rect};
 use achart_host::View;
 use achart_host::settings_schema::FieldKind;
 
 use super::super::appearance::{app_fields, shown_fields};
 use super::super::catalog::{ChangedIn, default_target, stack_labels};
-use super::super::layout::Layout;
+use super::super::layout::{Layout, contains};
 use super::super::search::Destination;
 use super::super::views::ChromeMessage;
 use super::super::{
-    Action, Change, EditTarget, Page, SettingsEnv, SettingsUi, SubjectOpen, colour_field_info,
+    Action, Change, EditTarget, Page, Region, SettingsEnv, SettingsUi, SubjectOpen,
+    colour_field_info, nav_height, nav_ui,
 };
 use super::{
     Fixture, SIZE, click, drawn_text, escape, key_press, near, primary, redo_key, release, send,
@@ -300,6 +301,163 @@ fn a_page_title_sits_at_one_height_with_and_without_controls_beside_it() {
     let alone = title_y(Destination::App, "Appearance");
     let beside = title_y(Destination::Subject(Subject::Node(fx.sample)), "Sample");
     assert!((alone - beside).abs() < 1.0, "{alone} and {beside}");
+}
+
+/// Opens the Theme menu in a window of `size`, and returns where its last row is.
+fn last_theme_row(ui: &mut SettingsUi, env: SettingsEnv<'_>, size: LogicalSize<u32>) -> Point {
+    drop(ui.draw(env, size));
+    let pane = Layout::compute(env.theme, size, false).pane;
+    let theme = Point::new(pane.x + 140.0, pane.y + 60.0);
+    drop(ui.input(env, &click(theme), size));
+    drop(ui.input(env, &release(theme), size));
+    drop(ui.draw(env, size));
+    let menu = ui.popover.expect("the Theme menu");
+    Point::new(menu.x + 10.0, menu.y + menu.height - 5.0)
+}
+
+#[test]
+fn a_menu_that_reaches_past_the_dialog_still_takes_the_press() {
+    let fx = Fixture::new("settings-menu-overflow");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let size = LogicalSize::new(640, 300);
+    let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
+    let last = last_theme_row(&mut ui, env, size);
+    let layout = Layout::compute(&theme, size, false);
+    assert!(
+        !contains(layout.pane, last),
+        "{last:?} in {:?}",
+        layout.pane
+    );
+    assert_eq!(ui.region_at(last), Region::ViewBody(layout.pane));
+    let picked = Action::Edit {
+        target: EditTarget::App {
+            field: THEME_SETTING.into(),
+        },
+        change: Change::Set(Setting::Str("terminal".into())),
+    };
+    assert_eq!(ui.input(env, &click(last), size).actions, [picked]);
+    drop(ui.draw(env, size));
+    assert_eq!(ui.popover, None, "closed");
+}
+
+#[test]
+fn a_press_in_a_form_goes_to_the_form() {
+    let fx = Fixture::new("settings-form-region");
+    let theme = Theme::new(Mode::Dark);
+    let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
+    drop(ui.draw(fx.env(&theme), SIZE));
+    let layout = Layout::compute(&theme, SIZE, false);
+    let inside = Point::new(layout.body.x + 5.0, layout.body.y + 5.0);
+    let beside = Point::new(layout.body.x - 5.0, layout.body.y + 5.0);
+    assert_eq!(ui.region_at(inside), Region::ViewBody(layout.pane));
+    ui.open_destination(&fx.host, Destination::Plugin(SAMPLE_SOURCE.into()));
+    assert_eq!(ui.region_at(inside), Region::FormBody);
+    assert_eq!(ui.region_at(beside), Region::DialogPadding);
+}
+
+#[test]
+fn a_colour_picked_from_search_is_titled_by_its_setting() {
+    let fx = Fixture::new("settings-colour-title");
+    let theme = Theme::new(Mode::Dark);
+    let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
+    ui.open_destination(&fx.host, Destination::Subject(Subject::Node(fx.sample)));
+    let target = EditTarget::Plugin {
+        plugin: "chart.candles".into(),
+        field: "up_body".into(),
+    };
+    let messages = vec![
+        ChromeMessage::Search("up body".into()),
+        ChromeMessage::PickSearchColour { target },
+    ];
+    send(&mut ui, &fx.host, messages);
+    let text = drawn_text(&ui.draw(fx.env(&theme), SIZE));
+    assert_eq!(text.iter().filter(|line| *line == "Up body").count(), 1);
+    assert!(
+        text.iter().all(|line| line != "Why this value?"),
+        "{text:?}"
+    );
+}
+
+#[test]
+fn the_ring_stays_while_the_pointer_moves_and_goes_on_a_press() {
+    let fx = Fixture::new("settings-ring-pointer");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
+    drop(ui.draw(env, SIZE));
+    let side = Layout::compute(&theme, SIZE, false).sidebar.unwrap();
+    let page = Point::new(side.x + 20.0, side.y + 50.0);
+    drop(ui.input(env, &click(page), SIZE));
+    drop(ui.input(env, &named(NamedKey::ArrowDown), SIZE));
+    assert!(draws_ring(&theme, &ui.draw(env, SIZE)));
+    let moved = Input::Pointer(PointerEvent {
+        action: PointerAction::Moved,
+        point: page,
+        modifiers: Modifiers::default(),
+    });
+    drop(ui.input(env, &moved, SIZE));
+    assert!(draws_ring(&theme, &ui.draw(env, SIZE)));
+    drop(ui.input(env, &click(page), SIZE));
+    assert!(!draws_ring(&theme, &ui.draw(env, SIZE)));
+}
+
+#[test]
+fn the_navigation_marks_only_the_page_on_show_and_counts_changes() {
+    let mut fx = Fixture::new("settings-nav-active");
+    let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
+    let active = |ui: &SettingsUi, fx: &Fixture| {
+        let sections = ui.nav_sections(&fx.host, fx.preferences());
+        let items = sections.into_iter().flat_map(|section| section.items);
+        items
+            .filter(|item| item.active)
+            .map(|item| item.message)
+            .collect::<Vec<_>>()
+    };
+    let subject = Destination::Subject(Subject::Node(fx.sample));
+    let plugin = Destination::Plugin("chart.candles".into());
+    for page in [Destination::App, subject, plugin] {
+        ui.open_destination(&fx.host, page.clone());
+        assert_eq!(active(&ui, &fx), [ChromeMessage::Open(page)]);
+    }
+    send(&mut ui, &fx.host, vec![ChromeMessage::Search("up".into())]);
+    assert_eq!(active(&ui, &fx), [], "a search is on no page");
+    send(&mut ui, &fx.host, vec![ChromeMessage::SelectChanged]);
+    assert_eq!(active(&ui, &fx), [ChromeMessage::SelectChanged]);
+
+    let count = |fx: &Fixture| ui.nav_sections(&fx.host, fx.preferences())[0].items[0].count;
+    assert_eq!(count(&fx), None);
+    edit_app(
+        &mut fx,
+        MODE_SETTING,
+        Change::Set(Setting::Str("dark".into())),
+    );
+    assert_eq!(count(&fx), Some(1));
+}
+
+#[test]
+fn navigation_rows_are_a_control_tall_and_fill_what_the_search_field_leaves() {
+    let side = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 216.0,
+        height: 500.0,
+    };
+    let mut lengths = Lengths::base();
+    // 500, less a 28 px field, an 8 px gap and two 2 px rings.
+    assert!(near(nav_height(side, &lengths), 460.0));
+    // A line of 1.5 times 30, with 4 px above and below, is taller than a control.
+    lengths.set_length(LengthToken::TextMd, 30.0);
+    assert!(near(nav_height(side, &lengths), 435.0));
+    let short = Rect {
+        height: 20.0,
+        ..side
+    };
+    assert!(near(nav_height(short, &lengths), 0.0));
+    assert_eq!(
+        nav_ui().roles().row_height,
+        Some(LengthToken::ControlHeight)
+    );
 }
 
 /// A fixture with moving averages, whose Source is typed while no chart says which columns it has.
@@ -934,8 +1092,8 @@ fn live_shell_setting_swaps_and_supports_undo() {
         None,
         "clearing shell swaps to plain window"
     );
-    let (schema, _) = app_fields(fx.preferences(), &fx.app.app_choices);
-    let schema = shown_fields(schema);
+    let (schema, values) = app_fields(fx.preferences(), &fx.app.app_choices);
+    let schema = shown_fields(schema, &values);
     let FieldKind::Choice { options, .. } = &schema.field(SHELL_SETTING).unwrap().kind else {
         panic!("expected a choice of shells");
     };
@@ -947,9 +1105,9 @@ fn live_shell_setting_swaps_and_supports_undo() {
             .unwrap()
     );
     assert_eq!(fx.host.shell(), Some(SHELL_DEFAULT));
-    let (schema, _) = app_fields(fx.preferences(), &fx.app.app_choices);
+    let (schema, values) = app_fields(fx.preferences(), &fx.app.app_choices);
     assert!(schema.field(SHELL_SETTING).is_some(), "the palette has it");
-    let shown = shown_fields(schema);
+    let shown = shown_fields(schema, &values);
     assert!(
         shown.field(SHELL_SETTING).is_none(),
         "with nothing to choose"

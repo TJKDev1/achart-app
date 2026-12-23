@@ -375,6 +375,8 @@ impl AChart {
             preferences::of(host).keys(),
         );
         host.shell_installed(&app_commands, &self.keymap, shell::RESERVED_COMMANDS);
+        // The plugins changed, and with them perhaps the shells.
+        self.app_choices = AppChoices::read(host, &self.theme_files);
     }
 
     /// Whether a trust screen is open and drawn in `window`.

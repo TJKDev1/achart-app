@@ -885,6 +885,7 @@ fn assert_layout_case(theme: &Theme, case: &LayoutCase) {
     );
     let Some((nav_width, beside)) = case.page else {
         same(layout.body, [x, y + bar, width, height - bar]);
+        assert_eq!(layout.pane, inset(layout.body, margin));
         assert_eq!(
             (layout.nav, layout.sidebar, layout.header),
             (None, None, None)
@@ -911,6 +912,7 @@ fn assert_layout_case(theme: &Theme, case: &LayoutCase) {
         layout.body,
         [page_x, body_y, page_w, y + height - pad - body_y],
     );
+    assert_eq!(layout.pane, layout.body);
 }
 
 #[test]

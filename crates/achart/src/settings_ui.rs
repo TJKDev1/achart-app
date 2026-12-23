@@ -44,7 +44,8 @@ use self::views::{
 
 /// The name of the app's own page.
 const APP_PAGE: &str = "Appearance";
-/// A text field's line height in multiples of its text size, at most.
+/// A text field's line height in multiples of its text size: at least what the engine measures
+/// for the bundled fonts, so the navigation under it is never too tall for its room.
 const FIELD_LINE: f32 = 1.5;
 
 /// Which page the Settings screen currently shows.
@@ -180,6 +181,8 @@ pub(crate) struct SettingsUi {
     layout: Layout,
     cursor: Cursor,
     text_area: Option<TextArea>,
+    /// Where the pane's open dropdown is, in the window. It may reach past the dialog.
+    popover: Option<Rect>,
     /// Whether the last input was a key rather than a press. The navigation shows its focus ring
     /// only then: a page's row already shows what a press did.
     by_key: bool,
@@ -237,6 +240,7 @@ impl SettingsUi {
             layout: Layout::default(),
             cursor: Cursor::Arrow,
             text_area: None,
+            popover: None,
             by_key: false,
         }
     }
@@ -401,6 +405,7 @@ impl SettingsUi {
         commands: &mut Vec<Command>,
     ) -> Option<TextArea> {
         let pane = self.pane();
+        self.popover = None;
         if pane == Pane::Form {
             let form_frame = self.draw_form(env)?;
             let body = self.layout.body;
@@ -410,14 +415,26 @@ impl SettingsUi {
                 .flatten()
                 .map(|area| translate_text_area(area, body.x, body.y));
         }
-        let area = self.layout.body;
+        let area = self.layout.pane;
         let tree = self.build_pane_view(&pane, env, area.height);
+        // A dropdown has the whole window to open in.
+        let Rect { x, y, .. } = area;
+        self.pane_ui.set_popover_bounds(Some(Rect {
+            x: -x,
+            y: -y,
+            ..self.layout.window
+        }));
         let frame = self.pane_ui.view(
             &tree,
             area_of(area, self.focus == Focus::Pane),
             lengths,
             env.host.measurer(),
         );
+        self.popover = frame.popover.as_ref().map(|popover| Rect {
+            x: popover.rect.x + x,
+            y: popover.rect.y + y,
+            ..popover.rect
+        });
         commands.extend(clipped_frame(
             env.theme,
             0,
@@ -476,6 +493,7 @@ impl SettingsUi {
         if let Input::Pointer(event) = input
             && is_primary_press(input)
             && !contains(self.layout.dialog, event.point)
+            && !self.popover.is_some_and(|open| contains(open, event.point))
         {
             return Outcome {
                 actions: vec![Action::Close],
@@ -509,7 +527,7 @@ impl SettingsUi {
         let lengths = Lengths::from_theme(env.theme);
         if !self.shows_form() && self.focus == Focus::Pane {
             let pane = self.pane();
-            let area = self.layout.body;
+            let area = self.layout.pane;
             let tree = self.build_pane_view(&pane, env, area.height);
             let response = self
                 .pane_ui
@@ -555,9 +573,14 @@ impl SettingsUi {
             sidebar,
             header,
             body,
+            pane,
             ..
         } = self.layout;
         let at = |rect: Option<Rect>| rect.filter(|&rect| contains(rect, point));
+        // An open dropdown is above everything else.
+        if at(self.popover).is_some() {
+            return Region::ViewBody(pane);
+        }
         if let Some(bar) = at(Some(bar_content)) {
             return Region::Bar(bar);
         }
@@ -567,10 +590,10 @@ impl SettingsUi {
         if let Some(header) = at(header) {
             return Region::Header(header);
         }
-        match at(Some(body)) {
-            Some(_) if self.shows_form() => Region::FormBody,
-            Some(body) => Region::ViewBody(body),
-            None => Region::DialogPadding,
+        if self.shows_form() {
+            at(Some(body)).map_or(Region::DialogPadding, |_| Region::FormBody)
+        } else {
+            at(Some(pane)).map_or(Region::DialogPadding, Region::ViewBody)
         }
     }
 
@@ -579,7 +602,7 @@ impl SettingsUi {
             return self.drive_form_input(env, input);
         }
         let mut outcome = if !self.shows_form() && self.focus == Focus::Pane {
-            let area = self.layout.body;
+            let area = self.layout.pane;
             self.drive_pane(env, input, area)
         } else if let Some(side) = self.layout.sidebar {
             self.drive_sidebar(env, input, side)
@@ -933,7 +956,8 @@ impl SettingsUi {
         let title = match &pane {
             Pane::Search => "Search".to_owned(),
             Pane::Changed => "Changed".to_owned(),
-            Pane::App | Pane::Form | Pane::Colour(_) | Pane::Why(_) => self.page_title(host),
+            Pane::Colour(target) => colour_field_info(host, target).0,
+            Pane::App | Pane::Form | Pane::Why(_) => self.page_title(host),
         };
         let mode = match pane {
             Pane::Search => HeaderMode::Search,
@@ -945,10 +969,10 @@ impl SettingsUi {
                 }),
             },
             Pane::Why(_) => HeaderMode::Subject { why: true },
-            Pane::App | Pane::Form | Pane::Colour(_) => match &self.page {
-                Page::Subject { .. } => HeaderMode::Subject { why: false },
-                Page::App | Page::Plugin(_) | Page::Changed => HeaderMode::Plain,
-            },
+            Pane::Form if matches!(self.page, Page::Subject { .. }) => {
+                HeaderMode::Subject { why: false }
+            }
+            Pane::App | Pane::Form | Pane::Colour(_) => HeaderMode::Plain,
         };
         header_tree(title, mode)
     }
@@ -974,8 +998,8 @@ impl SettingsUi {
         match pane {
             Pane::App => views::app_tree(app_fields(preferences, env.choices), height),
             Pane::Colour(target) => {
-                let (label, default_colour) = colour_field_info(host, target);
-                colour_picker_tree(&label, &default_colour, height)
+                let (_, default_colour) = colour_field_info(host, target);
+                colour_picker_tree(&default_colour, height)
             }
             Pane::Search => {
                 let results = search_fields(env, self.chart, &self.query);
@@ -1012,7 +1036,10 @@ fn nav_height(side: Rect, lengths: &Lengths) -> f32 {
     let text = lengths.length(LengthToken::TextMd) * FIELD_LINE;
     let field = (text + 2.0 * lengths.length(LengthToken::SmallSpace))
         .max(lengths.length(LengthToken::ControlHeight));
-    (side.height - field - lengths.length(LengthToken::MediumSpace)).max(0.0)
+    let gap = lengths.length(LengthToken::MediumSpace);
+    // `achart-ui` leaves room for a focus ring at both ends.
+    let rings = 2.0 * lengths.length(LengthToken::FocusWidth);
+    (side.height - field - gap - rings).max(0.0)
 }
 
 /// Label and default colour setting string for `target`.
