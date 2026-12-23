@@ -1053,8 +1053,8 @@ settings" switch to Full mode.
 `settings_ui::layout` places the dialog's parts: a bar with the title and Close, the navigation on
 `color.surface-1`, and the page on `color.background` in a column at most 680 px wide, under a
 header with its title. Each part has its own `achart-ui` `Ui`. Its colours are resolved for the
-surface it is on before they join the window's, since `color.selected-row` is a step above that
-surface. The navigation is one list per heading. It shows its focus ring only after a key, because a
+surface it is on before they join the window's, since colours such as `color.selected-row` depend on
+that surface. The navigation is one list per heading. It shows its focus ring only after a key, because a
 page's row already shows what a press did.
 
 **A plugin's page** (`settings_ui::pages`) has the engine's form under the app's own header, which

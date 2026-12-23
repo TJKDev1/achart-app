@@ -7,7 +7,7 @@ use achart_draw::{Command, Rect};
 use achart_host::View;
 use achart_view::{ChartRange, Viewport};
 
-use super::super::layout::{Layout, Shape, frame_commands, inset};
+use super::super::layout::{Layout, Shape, frame_commands};
 use super::super::pages::draws_on;
 use super::super::search::Destination;
 use super::super::views::ChromeMessage;
@@ -15,6 +15,7 @@ use super::super::{Page, SettingsEnv, SettingsUi, SubjectOpen};
 use super::pages::{candles, own_page, with_average};
 use super::{Fixture, drawn_text, near, send};
 use crate::bundled::{CANDLES, LINE, MOVING_AVERAGE, SAMPLE_SOURCE};
+use crate::panel::inset;
 use crate::test_support::line_wasm;
 
 const WIDE: LogicalSize<u32> = LogicalSize::new(1400, 900);

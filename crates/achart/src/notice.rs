@@ -18,7 +18,7 @@ use achart_draw::{Command, Length, Paint, Point, Rect};
 use achart_series::Unfit;
 
 use crate::bundled::{VOLUME, series_title};
-use crate::panel::{POPOVER_STEP, floating, on_step};
+use crate::panel::{POPOVER_STEP, floating};
 use crate::picker::NOTICE_FOR;
 use crate::picker::draw::CHAR_WIDTH;
 use crate::report;
@@ -222,16 +222,7 @@ impl Notices {
         let x = (window_width - width) / 2.0;
         let y = window_height - height - theme.length(LengthToken::LargeSpace) - above;
         let bottom = y + height;
-        let mut commands = floating(
-            theme,
-            Rect {
-                x,
-                y,
-                width,
-                height,
-            },
-        );
-        commands.push(Command::Text {
+        let text = Command::Text {
             // The baseline sits about a quarter of a font size above the text's foot.
             origin: Point::new(x + padding, bottom - padding - font * 0.25),
             content: label.to_owned(),
@@ -239,8 +230,14 @@ impl Notices {
             color: Paint::Token(ColorToken::Text),
             font: FontToken::Ui.into(),
             weight: WeightToken::Text.into(),
-        });
-        on_step(theme, POPOVER_STEP, commands)
+        };
+        let panel = Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        floating(theme, POPOVER_STEP, panel, vec![text])
     }
 }
 

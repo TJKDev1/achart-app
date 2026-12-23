@@ -1,23 +1,8 @@
 use achart_draw::theme::{ColorToken, LengthToken, Mode, Theme};
 use achart_draw::{Command, Paint, Point, Rect};
 
-use super::{POPOVER_STEP, SCREEN_STEP, floating, on_step};
-
-/// Where the panel at the start of `commands` is.
-pub(crate) fn panel_of(commands: &[Command]) -> Rect {
-    match commands {
-        [Command::Shadow { rect, .. }, ..] => *rect,
-        _ => panic!("a panel starts with its shadow: {commands:?}"),
-    }
-}
-
-/// The token of `paint`, on whichever step of the ladder of surfaces it is.
-pub(crate) const fn token_of(paint: Paint) -> Option<ColorToken> {
-    match paint {
-        Paint::Token(token) | Paint::Raised(token, _) => Some(token),
-        Paint::Color(_) | Paint::Surface(_) => None,
-    }
-}
+use super::{POPOVER_STEP, SCREEN_STEP, floating};
+use crate::test_support::{panel_of, token_of};
 
 const PANEL: Rect = Rect {
     x: 100.0,
@@ -42,7 +27,7 @@ fn bounds(points: &[Point]) -> [f32; 4] {
 #[test]
 fn a_panel_fills_its_place_with_round_corners_and_a_closed_edge() {
     let theme = Theme::new(Mode::Dark);
-    let commands = floating(&theme, PANEL);
+    let commands = floating(&theme, POPOVER_STEP, PANEL, Vec::new());
     assert_eq!(panel_of(&commands), PANEL);
     let [
         _,
@@ -77,7 +62,7 @@ fn a_panel_goes_up_the_ladder_in_dark_mode_and_onto_the_raised_surface_in_light(
         (Mode::Light, POPOVER_STEP, 2),
     ] {
         let theme = Theme::new(mode);
-        let commands = on_step(&theme, step, floating(&theme, PANEL));
+        let commands = floating(&theme, step, PANEL, Vec::new());
         let [
             Command::Shadow { color: shadow, .. },
             Command::FillTriangles { color: fill, .. },

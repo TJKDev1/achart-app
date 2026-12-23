@@ -20,7 +20,7 @@ use achart_view::{AxisMargins, AxisSide, Chart, Direction, LinkGroup, Place};
 
 use super::{
     Bars, NotOpened, Picked, bars_of, bars_port, candles_of, feed_readers, name_charts, open,
-    open_window, place_missing_bars, show_bars, source_of, volume_of, your_defaults,
+    open_window, place_missing_bars, show_bars, source_of, sources, volume_of, your_defaults,
 };
 use crate::bundled::{
     CANDLES, KRAKEN_HOSTS, KRAKEN_SOURCE, LINE, MOVING_AVERAGE, SAMPLE_SOURCE, SAMPLE_SYMBOL,
@@ -101,7 +101,7 @@ impl Setup {
         }
     }
 
-    fn open(&mut self, picked: &Picked) -> Result<(), NotOpened> {
+    fn open(&mut self, picked: &Picked) -> Result<bool, NotOpened> {
         let matches = std::collections::BTreeMap::new();
         let linked = super::linked(self.host.graph(), &self.windows, picked, &matches)?;
         open(
@@ -724,6 +724,28 @@ fn a_split_keeps_its_symbol_and_source_when_the_other_chart_opens_an_entry() {
     undo(&mut setup.host, &mut setup.windows);
     assert_eq!(setup.symbol(), "SYM001", "one undo takes it back");
     assert_eq!(setup.candles_on(), Some(source));
+    assert_eq!(drawn_by(&setup, split), Some(source));
+}
+
+#[test]
+fn a_pick_of_what_a_chart_shows_already_leaves_its_split_and_the_history_alone() {
+    let (mut setup, split, source) = setup_with_split("charts-split-same");
+    let steps = setup.host.graph().undo_label().map(str::to_owned);
+    assert!(!setup.open(&setup.picked(entry("SYM001"), None)).unwrap());
+    assert_eq!(setup.shown(), Some(source), "no copy of the source");
+    assert_eq!(setup.candles_on(), Some(source));
+    assert_eq!(drawn_by(&setup, split), Some(source));
+    let graph = setup.host.graph();
+    assert_eq!(graph.undo_label().map(str::to_owned), steps, "no step");
+    let kind = |node| graph.description(node).unwrap().kind.clone();
+    let copies = sources(graph)
+        .into_iter()
+        .filter(|&node| kind(node) == CATALOG_ID);
+    assert_eq!(copies.count(), 1, "one feed");
+
+    let other_time = setup.picked(entry("SYM001"), Some(1));
+    assert!(setup.open(&other_time).unwrap(), "another timeframe opens");
+    assert_ne!(setup.shown(), Some(source));
     assert_eq!(drawn_by(&setup, split), Some(source));
 }
 

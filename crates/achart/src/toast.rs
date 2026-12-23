@@ -11,7 +11,7 @@ use achart_draw::input::{Button, PointerAction, PointerEvent};
 use achart_draw::theme::{ColorToken, FontToken, LengthToken, Theme, WeightToken};
 use achart_draw::{Command, Length, Paint, Point, Rect};
 
-use crate::panel::{POPOVER_STEP, floating, on_step};
+use crate::panel::{POPOVER_STEP, floating, inset};
 use crate::picker::draw::{Surface, contains, fill, text_width};
 
 /// How long a toast shows, in nanoseconds of the time the pointer isn't over it: six seconds.
@@ -218,11 +218,13 @@ impl Toasts {
         let bottom = place.toast.y + place.toast.height;
         let text_y = baseline(bottom, place.padding, theme);
         let button = shown.button.zip(place.button);
-        let mut commands = floating(theme, place.toast);
+        let mut commands = Vec::new();
         if let Some((_, rect)) = button
             && shown.on_button
         {
-            commands.push(fill(rect, ColorToken::Hover));
+            // Inside the toast's edge and its round corners.
+            let hover = inset(rect, theme.length(LengthToken::SmallSpace));
+            commands.push(fill(hover, ColorToken::Hover));
         }
         let origin = Point::new(place.toast.x + place.padding, text_y);
         commands.push(text(&shown.label, origin, WeightToken::Text));
@@ -230,7 +232,7 @@ impl Toasts {
             let origin = Point::new(rect.x + place.padding, text_y);
             commands.push(text(walk.button(), origin, WeightToken::Strong));
         }
-        on_step(theme, POPOVER_STEP, commands)
+        floating(theme, POPOVER_STEP, place.toast, commands)
     }
 }
 

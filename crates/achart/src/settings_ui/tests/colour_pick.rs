@@ -9,7 +9,7 @@ use achart_draw::{Command, Point};
 use super::super::views::ChromeMessage;
 use super::super::{Action, Change, EditTarget, SettingsEnv, SettingsUi};
 use super::interactions::{draws_ring, named};
-use super::origin::card_surface;
+use super::origin::{card_surface, tinted};
 use super::{Fixture, SIZE, click, drawn_text, escape, release, send};
 use crate::bundled::CANDLES;
 use crate::test_support::find_text_origin;
@@ -49,7 +49,7 @@ fn set_body(host: &mut Host, value: Option<&str>) {
 fn the_picker_of_a_result_is_on_the_surface_of_menus() {
     let fx = Fixture::new("colour-pick-surface");
     for mode in [Mode::Dark, Mode::Light] {
-        let theme = Theme::new(mode);
+        let theme = tinted(mode);
         let env = fx.env(&theme);
         let mut ui = searched(&fx);
         open(&mut ui, env);

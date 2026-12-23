@@ -6,7 +6,7 @@ use achart_draw::theme::{ColorToken, LengthToken, Theme};
 use achart_draw::{Command, Dash, Length, Paint, Point, Rect, Stroke, shadow};
 use achart_ui::{Area, Popover};
 
-use crate::panel::{POPOVER_STEP, cast_shadow};
+use crate::panel::{POPOVER_STEP, cast_shadow, inset};
 
 /// The dialog's largest size in Full mode.
 pub(crate) const MAX_FULL_WIDTH: f32 = 1160.0;
@@ -363,19 +363,10 @@ pub(crate) fn area_of(rect: Rect, focused: bool) -> Area {
     }
 }
 
-/// Shrinks `rect` inward on every edge by `pad`, clamping dimensions to zero.
-pub(crate) fn inset(rect: Rect, pad: f32) -> Rect {
-    Rect {
-        x: rect.x + pad,
-        y: rect.y + pad,
-        width: (rect.width - 2.0 * pad).max(0.0),
-        height: (rect.height - 2.0 * pad).max(0.0),
-    }
-}
-
 /// Wraps `commands`, which `theme` draws on surface step `step`, in a clip positioned at `rect`,
-/// followed by any unclipped `popover`, on the step of menus. Colours such as a selected row's are relative
-/// to the surface under them, and the window resolves whatever is left as on the background.
+/// followed by any unclipped `popover`, on the step of menus. Colours such as a selected row's are
+/// relative to the surface under them, and the window resolves whatever is left as on the
+/// background.
 pub(crate) fn clipped_frame(
     theme: &Theme,
     step: u8,

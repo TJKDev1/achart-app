@@ -9,8 +9,8 @@ use super::{
     text_width, top_for,
 };
 use crate::panel::POPOVER_STEP;
-use crate::panel::tests::{panel_of, token_of};
 use crate::picker::{Row, Shown, Tab, View};
+use crate::test_support::{panel_of, token_of};
 
 fn theme() -> Theme {
     Theme::new(Mode::Dark)

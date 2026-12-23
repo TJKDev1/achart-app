@@ -3,7 +3,7 @@
 use achart_core::Setting;
 use achart_desktop::{Host, Subject, TargetScope, Variant};
 use achart_draw::input::{NamedKey, TextEvent};
-use achart_draw::theme::{ColorToken, Mode, Theme};
+use achart_draw::theme::{ColorToken, Mode, Theme, ThemeFile};
 use achart_draw::{Color, Command, Paint, Point};
 
 use super::super::layout::contains;
@@ -36,6 +36,13 @@ fn open(ui: &mut SettingsUi, env: SettingsEnv<'_>, label: &str) -> Vec<String> {
     let point = dot(ui, env, label);
     assert_eq!(press(ui, env, point), []);
     drawn_text(&ui.draw(env, SIZE)).split_off(before)
+}
+
+/// The base theme on a grey canvas, so that no two surfaces are the same white in light mode.
+pub(super) fn tinted(mode: Mode) -> Theme {
+    let text = "[light]\nknob.canvas = \"#e8eeee\"\n[dark]\nknob.canvas = \"#101818\"\n";
+    let file = ThemeFile::parse("tinted", text).unwrap();
+    file.theme(mode).unwrap()
 }
 
 /// The colour under the card drawn last in `commands`, as a window draws it in `theme`.
@@ -277,7 +284,7 @@ fn a_dots_card_and_a_colours_picker_are_on_the_surface_of_menus() {
     let mut fx = Fixture::new("origin-surface");
     set_for_all(&mut fx.host, CANDLES, "hollow", Setting::Bool(true));
     for mode in [Mode::Dark, Mode::Light] {
-        let theme = Theme::new(mode);
+        let theme = tinted(mode);
         let env = fx.env(&theme);
         let page = || SettingsUi::open_plugin(fx.window, Some(fx.chart), CANDLES);
         let menu = theme.color(ColorToken::Surface2);

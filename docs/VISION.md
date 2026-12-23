@@ -213,8 +213,9 @@ themes, tokens, logo files and title bar are specified in [DESIGN-SYSTEM.md](DES
 
 Direction:
 
-- The chart takes the screen. Everything around it is neutral grey with thin dividers, raised
-  surfaces stand apart by a step of grey and a border, and controls stay faint until hovered.
+- The chart takes the screen. Everything around it is neutral grey with thin dividers, floating
+  panels stand apart by their surface, a soft shadow and a faint edge, and controls stay faint until
+  hovered.
 - The accent is neutral, near-black or near-white, so it can't be mistaken for up, down, warning
   or live (decided). Teal belongs to the logo and never to UI controls.
 - Use Inter, which the engine ships, with tabular numerals for every price, and a bundled mono

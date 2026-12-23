@@ -5,8 +5,8 @@ use achart_draw::theme::{LengthToken, Mode, Theme};
 use achart_draw::{Command, Point};
 
 use super::{Pointed, TOAST_FOR, Toasts, Walk};
-use crate::panel::tests::panel_of;
 use crate::picker::draw::Surface;
+use crate::test_support::panel_of;
 
 const WINDOW: WindowKey = WindowKey(3);
 /// The graph's revision after each walk the tests show.

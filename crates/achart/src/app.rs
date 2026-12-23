@@ -1313,7 +1313,7 @@ impl AChart {
         let opened = self.with_kept(host, &all, |app, host| {
             let start = app.content_revision(host);
             charts::open(host, &mut app.windows, &app.bars, picked, &linked)
-                .map(|()| app.content_revision(host) != start)
+                .map(|kept| kept && app.content_revision(host) != start)
         });
         let revision = self.content_revision(host);
         if !matches!(opened, Ok(true))

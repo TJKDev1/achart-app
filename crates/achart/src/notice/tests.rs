@@ -10,8 +10,8 @@ use achart_series::Unfit;
 
 use super::{Notices, label};
 use crate::bundled::{CANDLES, LINE, VOLUME};
-use crate::panel::tests::panel_of;
 use crate::picker::NOTICE_FOR;
+use crate::test_support::panel_of;
 
 fn problem(series: SeriesId, kind: Problem) -> SeriesProblem {
     SeriesProblem { series, kind }

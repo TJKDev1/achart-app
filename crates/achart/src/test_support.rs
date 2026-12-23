@@ -14,6 +14,8 @@ use achart_core::{NodeId, Settings, Timestamp, Walked};
 use achart_desktop::{
     FileStorage, Host, PLUGINS_FOLDER, PluginLoaded, Preferences, WindowKey, Windows, YourDefaults,
 };
+use achart_draw::theme::ColorToken;
+use achart_draw::{Command, Paint, Rect};
 use achart_host::SettingsCodec;
 use achart_host::manifest::{self, Permission, Role, StaticManifest, StaticPermission};
 use achart_host::read_settings_schema;
@@ -719,18 +721,15 @@ pub(crate) fn named_key_press(key: achart_draw::input::NamedKey) -> achart_draw:
 }
 
 /// Window-pixel origin of the first text command in `commands` matching `target` (walking clips).
-pub(crate) fn find_text_origin(
-    commands: &[achart_draw::Command],
-    target: &str,
-) -> Option<achart_draw::Point> {
+pub(crate) fn find_text_origin(commands: &[Command], target: &str) -> Option<achart_draw::Point> {
     fn walk(
-        commands: &[achart_draw::Command],
+        commands: &[Command],
         offset: achart_draw::Point,
         target: &str,
     ) -> Option<achart_draw::Point> {
         for command in commands {
             match command {
-                achart_draw::Command::Text {
+                Command::Text {
                     origin, content, ..
                 } if content == target => {
                     return Some(achart_draw::Point::new(
@@ -738,7 +737,7 @@ pub(crate) fn find_text_origin(
                         origin.y + offset.y,
                     ));
                 }
-                achart_draw::Command::Clip {
+                Command::Clip {
                     offset: clip,
                     commands,
                     ..
@@ -751,13 +750,13 @@ pub(crate) fn find_text_origin(
                         return Some(found);
                     }
                 }
-                achart_draw::Command::Text { .. }
-                | achart_draw::Command::FillRects { .. }
-                | achart_draw::Command::Shadow { .. }
-                | achart_draw::Command::FillTriangles { .. }
-                | achart_draw::Command::Segments { .. }
-                | achart_draw::Command::Polyline { .. }
-                | achart_draw::Command::StrokeRects { .. } => {}
+                Command::Text { .. }
+                | Command::FillRects { .. }
+                | Command::Shadow { .. }
+                | Command::FillTriangles { .. }
+                | Command::Segments { .. }
+                | Command::Polyline { .. }
+                | Command::StrokeRects { .. } => {}
             }
         }
         None
@@ -790,4 +789,20 @@ fn only_old_test_folders_are_deleted() {
     delete_left_over(&root, now + LEFT_OVER_AFTER + Duration::from_mins(1));
     assert!(!folder.exists(), "a folder past the limit is deleted");
     fs::remove_dir_all(&root).unwrap();
+}
+
+/// Where the panel at the start of `commands` is.
+pub(crate) fn panel_of(commands: &[Command]) -> Rect {
+    match commands {
+        [Command::Shadow { rect, .. }, ..] => *rect,
+        _ => panic!("a panel starts with its shadow: {commands:?}"),
+    }
+}
+
+/// The token of `paint`, on whichever step of the ladder of surfaces it is.
+pub(crate) const fn token_of(paint: Paint) -> Option<ColorToken> {
+    match paint {
+        Paint::Token(token) | Paint::Raised(token, _) => Some(token),
+        Paint::Color(_) | Paint::Surface(_) => None,
+    }
 }

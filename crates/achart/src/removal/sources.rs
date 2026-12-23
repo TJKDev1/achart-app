@@ -10,12 +10,13 @@ use crate::charts::{bars_of, feed_readers, waits};
 use crate::picker;
 use crate::removal::removed;
 
-/// Whether `graph` still has the chart, window or node `owner`.
+/// Whether `graph` still has the chart or window `owner`. A node a panel owns is never without it:
+/// the engine keeps it as long as the panel, and drops it when the panel closes.
 fn exists(graph: &Graph, owner: Owner) -> bool {
     match owner {
         Owner::Chart(chart) => graph.chart(chart).is_some(),
         Owner::Window(window) => graph.windows().any(|other| other == window),
-        Owner::Node(node) => graph.description(node).is_some(),
+        Owner::Node(_) => true,
     }
 }
 
@@ -23,8 +24,8 @@ fn exists(graph: &Graph, owner: Owner) -> bool {
 /// step, so undo and redo walk it with the one before it.
 pub(crate) const TIDY: &str = "Restore tidied up";
 
-/// The nodes `host` keeps of the plugin `id` whose chart, window or panel closed while the plugin
-/// was removed. Building them again leaves them with no owner, so this has to be asked before the
+/// The nodes `host` keeps of the plugin `id` whose chart or window closed while the plugin was
+/// removed. Building them again leaves them with no owner, so this has to be asked before the
 /// plugin loads.
 pub(crate) fn orphans(host: &Host, id: &str) -> Vec<NodeId> {
     host.unbuilt_nodes()
@@ -73,7 +74,8 @@ pub(crate) fn owns_kept(host: &Host, charts: &[ChartId]) -> bool {
 }
 
 /// The sources from a catalog that `host` runs for a chart, or for no owner, although nothing
-/// reads them, so no screen shows that their feed is open. A window and a panel show the nodes they own.
+/// reads them, so no screen shows that their feed is open. A window and a panel show the nodes
+/// they own.
 pub(crate) fn unread(host: &Host) -> BTreeSet<NodeId> {
     let catalogs = picker::sources(host);
     let graph = host.graph();

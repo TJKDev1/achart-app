@@ -318,12 +318,15 @@ fn a_source_is_unread_only_if_no_screen_shows_it() {
     let (app, mut host, window) = full_app(&folder);
     let layout = app.windows.window(window).unwrap().layout().unwrap();
     let (chart, layout) = layout.charts()[0];
-    let [drawn, charts, windows, unowned] = [(); 4].map(|()| add_kraken(&mut host));
+    let [drawn, charts, windows, panels, unowned] = [(); 5].map(|()| add_kraken(&mut host));
     add_reader(&mut host, chart, &[closes().columns]);
     let graph = host.graph_mut();
     let window = Owner::Window(WindowId(window.0));
     graph.set_owner(charts, Some(Owner::Chart(chart))).unwrap();
     graph.set_owner(windows, Some(window)).unwrap();
+    // Any node a window owns stands for a panel here.
+    let panel = Owner::Node(windows);
+    graph.set_owner(panels, Some(panel)).unwrap();
     show_bars(graph, &app.bars, chart, layout, drawn).unwrap();
     assert_eq!(unread(&host), [charts, unowned].into());
 }
