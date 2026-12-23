@@ -177,6 +177,16 @@ with each step (engine ADR 0103). The app draws its own floating panels with `pa
 the same step, corners, shadow and edge as the engine's. Settings is a page in a frame, and keeps
 `color.background` in both modes.
 
+`color.up-text` and `color.down-text` are what prices and changes are written in. In AChart and Swiss
+they are the candles' own green and red, which reach 4.5:1 on every surface there. A theme whose
+candles are too faint for text mixes them toward its ink, as Graphite does. A theme never writes a
+colour of its own for a selected row's up and down: they follow the text's, so Red up and Clear signal
+still change them.
+
+AChart and Swiss take their values from the approved design, written as mixes of the canvas and the
+ink so that Projector's contrast still moves them. AChart's scales are fainter than its other text,
+and a hovered row is about half as strong as a selected one.
+
 `color.grid` stays faint, near 1.1:1 against the background in most themes, so the lines don't
 compete with the candles. Print's dots cover a quarter of each line and take a stronger colour.
 
