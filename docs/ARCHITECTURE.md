@@ -1099,8 +1099,10 @@ edit splits a legacy theme name into its theme, mode and overlays in one write.
 Search ranks fields across pages with the palette's `match_candidate` (engine ADR 0077). It passes
 the label, aliases and keywords, leaving the field's storage key out. An alias that matches
 another field's label ranks as a keyword, below even a fuzzy label or alias match. Page, group
-and help text matches come last. Ties keep page and field order. With no hits, Search suggests
-the nearest field or group label.
+and help text matches come last. Ties keep page and field order. The results are then grouped by
+page, in the order of each page's best match, and `pages::count_results` counts them in the
+navigation. A colour field also answers to "colour" and "color". With no hits, Search suggests the
+nearest page, group or field label, or "Theme" if none is near.
 
 Each edit applies live without an Apply button: theme, overlay and mode edits rebuild the theme
 stack immediately, shell edits swap the active shell, plugin defaults go through

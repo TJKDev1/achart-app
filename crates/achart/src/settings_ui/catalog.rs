@@ -295,7 +295,7 @@ pub(crate) fn scope_label(target: &LayerTarget, has_chart: bool) -> String {
 
 fn defaults_label(variant: &Variant) -> String {
     match variant {
-        Variant::All => "All charts".to_owned(),
+        Variant::All => ALL_CHARTS.to_owned(),
         Variant::Symbol(symbol) => format!("{symbol} charts"),
         Variant::Timeframe(timeframe) => format!("{timeframe} charts"),
         Variant::Both { symbol, timeframe } => format!("{symbol} {timeframe} charts"),
@@ -334,6 +334,9 @@ pub(super) fn own_place(host: &Host, object: Subject) -> &'static str {
         "This chart"
     }
 }
+
+/// The name of the place of a plugin's values for every chart.
+pub(super) const ALL_CHARTS: &str = "All charts";
 
 /// The name of the place of a shared source's own values.
 pub(super) const SHARED_PLACE: &str = "This source";
@@ -466,13 +469,7 @@ pub(crate) fn changed_entries(
                     plugin: id.to_owned(),
                     field: field.name.clone(),
                 };
-                let row = changed_row(
-                    field,
-                    value,
-                    "All charts",
-                    ChangedIn::AllCharts,
-                    Some(reset),
-                );
+                let row = changed_row(field, value, ALL_CHARTS, ChangedIn::AllCharts, Some(reset));
                 defaults.add(&display_name(host, id), None, row);
             }
         }

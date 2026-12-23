@@ -405,9 +405,9 @@ fn a_source_no_chart_owns_has_values_of_its_own_and_not_this_charts() {
     let pages: Vec<_> = found
         .hits
         .iter()
-        .map(|hit| hit.page_name.as_str())
+        .map(|hit| (hit.page_name.as_str(), hit.place))
         .collect();
-    assert!(pages.contains(&"Sample (This source)"), "{pages:?}");
+    assert!(pages.contains(&("Sample", "This source")), "{pages:?}");
     let changed = changed_entries(&fx.host, fx.preferences(), Some(fx.chart));
     let rows = changed.0.iter().flat_map(|group| &group.rows);
     let places: Vec<_> = rows

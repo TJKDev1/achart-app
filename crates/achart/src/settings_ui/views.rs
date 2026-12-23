@@ -64,6 +64,8 @@ const PICKER_SWATCHES: Key = Key::named("settings.colour.swatch");
 
 /// Changed's columns: the setting, its value, the default, where it is set and Reset.
 const CHANGED_COLUMNS: usize = 5;
+/// Search's columns: the setting, its control, and the way to its page.
+const SEARCH_COLUMNS: usize = 3;
 /// What Changed can show, with its label.
 const CHANGED_FILTERS: [(Option<ChangedIn>, &str); 3] = [
     (None, "All"),
@@ -122,8 +124,8 @@ impl ChromeMessage {
 /// What the page's header holds beside its title.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum HeaderMode {
-    /// Active search query with a Clear button.
-    Search,
+    /// A search's results, by how many there are, with a Clear button.
+    Search(usize),
     /// An object's views, each with what choosing it does, and the index of the one on show.
     Views(Vec<(String, ChromeMessage)>, usize),
     /// Changed view with its filter and an optional "Reset chart" button.
@@ -139,7 +141,8 @@ pub(crate) enum HeaderMode {
 #[derive(Debug)]
 pub(crate) struct NavItem {
     pub(crate) label: String,
-    /// A number at the row's right end, such as how many settings changed.
+    /// A number at the row's right end, such as how many settings changed, or while a search
+    /// shows, how many of its results are on the page.
     pub(crate) count: Option<usize>,
     /// Whether it is the page on show.
     pub(crate) active: bool,
@@ -252,12 +255,20 @@ pub(crate) fn bar_tree(quick: bool) -> Widget<'static, ChromeMessage> {
 pub(crate) fn header_tree(title: String, mode: HeaderMode) -> Widget<'static, ChromeMessage> {
     let mut children = vec![Widget::styled(title, TextStyle::Heading), Widget::Fill];
     match mode {
-        HeaderMode::Search => children.push(button(
-            SEARCH_CLEAR_BUTTON,
-            "Clear",
-            ButtonKind::Quiet,
-            ChromeMessage::ClearSearch,
-        )),
+        HeaderMode::Search(count) => {
+            let results = match count {
+                0 => String::new(),
+                1 => "1 result".to_owned(),
+                _ => format!("{count} results"),
+            };
+            children.push(Widget::styled(results, TextStyle::Muted));
+            children.push(button(
+                SEARCH_CLEAR_BUTTON,
+                "Clear",
+                ButtonKind::Quiet,
+                ChromeMessage::ClearSearch,
+            ));
+        }
         HeaderMode::Views(views, selected) => {
             let (labels, messages): (Vec<_>, Vec<_>) = views.into_iter().unzip();
             children.push(choose(VIEW_SWITCH, "View", labels, messages, selected));
@@ -448,6 +459,7 @@ pub(super) fn app_tree(
             let changed = !same_setting(&value, &field.default_value());
             let hit = SearchHit {
                 page_name: super::APP_PAGE.into(),
+                place: "",
                 group_label: group.label.clone(),
                 edit_target: EditTarget::App {
                     field: field.name.clone(),
@@ -477,50 +489,69 @@ fn blank() -> Widget<'static, ChromeMessage> {
     Widget::text("")
 }
 
-/// Builds live, editable Search results (`docs/SETTINGS.md` §7).
+/// Builds live, editable Search results (`docs/SETTINGS.md` §7): under each page's name, where its
+/// changes apply and the way to it, then the settings found there.
 pub(crate) fn search_tree(
     results: &SearchResults,
     height: f32,
     draft: Option<&(EditTarget, String)>,
 ) -> Widget<'static, ChromeMessage> {
-    let mut items = Vec::new();
     if results.hits.is_empty() {
-        items.push(Widget::styled("No matches", TextStyle::Muted));
-        if let Some(nearest) = &results.nearest {
-            items.push(row(
-                Gap::Small,
-                vec![
-                    Widget::styled("Nearest", TextStyle::Muted),
-                    button(
-                        NEAREST_BUTTON,
-                        nearest.clone(),
-                        ButtonKind::Secondary,
-                        ChromeMessage::UseNearest(nearest.clone()),
-                    ),
-                ],
-            ));
-        }
-    } else {
-        for (index, hit) in results.hits.iter().enumerate() {
-            let label = format!("{} · {}", hit.page_name, hit.field.label);
-            let control = search_control(SEARCH_CONTROL.child(index as u64), hit, draft);
-            items.push(row(
-                Gap::Medium,
-                vec![
-                    Widget::text(label),
-                    Widget::Fill,
-                    control,
-                    button(
-                        SEARCH_OPEN.child(index as u64),
-                        "Open",
-                        ButtonKind::Quiet,
-                        ChromeMessage::Open(hit.destination.clone()),
-                    ),
-                ],
-            ));
-        }
+        return no_results(results.nearest.as_deref(), height);
     }
-    scrolled(PANE_SCROLL, height, Gap::Small, items)
+    let mut cells = Vec::new();
+    let mut page = None;
+    for (index, hit) in results.hits.iter().enumerate() {
+        if page != Some(&hit.destination) {
+            if page.is_some() {
+                // An empty row, which sets the pages apart.
+                cells.extend((0..SEARCH_COLUMNS).map(|_| blank()));
+            }
+            page = Some(&hit.destination);
+            let open = button(
+                SEARCH_OPEN.child(index as u64),
+                "All settings",
+                ButtonKind::Quiet,
+                ChromeMessage::Open(hit.destination.clone()),
+            );
+            cells.extend([
+                Widget::styled(hit.page_name.clone(), TextStyle::Strong),
+                Widget::styled(hit.place, TextStyle::Muted),
+                row(Gap::None, vec![Widget::Fill, open]),
+            ]);
+        }
+        let control = search_control(SEARCH_CONTROL.child(index as u64), hit, draft);
+        cells.extend([
+            Widget::text(hit.field.label.clone()),
+            // A row, so the control keeps its own width.
+            row(Gap::None, vec![control]),
+            blank(),
+        ]);
+    }
+    let grid = Widget::Grid(Grid {
+        columns: SEARCH_COLUMNS,
+        gap: Gap::Medium,
+        children: cells,
+    });
+    scrolled(PANE_SCROLL, height, Gap::None, vec![grid])
+}
+
+/// Search's page when nothing matches, in the middle: that, and `nearest` to search for instead.
+fn no_results(nearest: Option<&str>, height: f32) -> Widget<'static, ChromeMessage> {
+    let centred = |widget| row(Gap::None, vec![Widget::Fill, widget, Widget::Fill]);
+    let mut items = vec![
+        blank(),
+        centred(Widget::styled("No settings match", TextStyle::Strong)),
+    ];
+    if let Some(nearest) = nearest {
+        items.push(centred(button(
+            NEAREST_BUTTON,
+            format!("Search \u{201c}{nearest}\u{201d}"),
+            ButtonKind::Secondary,
+            ChromeMessage::UseNearest(nearest.to_owned()),
+        )));
+    }
+    scrolled(PANE_SCROLL, height, Gap::Large, items)
 }
 
 /// Interactive in-place control for one [`SearchHit`], matching `docs/SETTINGS.md` §10.
