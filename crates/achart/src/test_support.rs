@@ -597,6 +597,7 @@ pub(crate) fn run_catalog(host: &mut Host) {
     let settings = Settings::new()
         .with("symbol", "SYM000")
         .with("minutes", 1_i64)
+        .with("retries", 3_i64)
         .encode()
         .unwrap();
     let no_defaults = YourDefaults {

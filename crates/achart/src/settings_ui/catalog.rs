@@ -657,6 +657,15 @@ fn given_to_line(
     given
 }
 
+/// The settings the app gives `subject`, of the plugin with `schema`, by itself
+/// ([`given_to_line`]).
+pub(super) fn given_to(host: &Host, subject: Subject, schema: &SettingsSchema) -> Vec<String> {
+    match (host.settings_stack(subject), host.resolve_settings(subject)) {
+        (Ok(stack), Ok(resolved)) => given_to_line(host, subject, schema, &stack, &resolved),
+        (Err(_), _) | (_, Err(_)) => Vec::new(),
+    }
+}
+
 /// Builds "Why this value?" provenance for every field of `subject` (`docs/SETTINGS.md` §7).
 #[must_use]
 pub(crate) fn why_entries(host: &Host, subject: Subject) -> Vec<WhyEntry> {

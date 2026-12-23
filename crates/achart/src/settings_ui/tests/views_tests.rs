@@ -410,7 +410,7 @@ fn the_row_of_scopes_holds_places_rules_and_what_resets_them() {
     assert_eq!((places.selected, places.options.len()), (0, 2));
     assert!(matches!(
         &rules.trigger,
-        MenuTrigger::Button { label, kind: ButtonKind::Quiet } if label == "Symbol"
+        MenuTrigger::Button { label, kind: ButtonKind::Quiet } if label == "Symbol or time"
     ));
     assert!(matches!(
         &rules.items[..],

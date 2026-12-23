@@ -8,22 +8,21 @@ use achart_desktop::{
 use achart_draw::input::NamedKey;
 use achart_draw::theme::{Mode, Theme};
 use achart_draw::{Point, Rect};
-use achart_host::View;
+use achart_host::{SettingsCodec as _, View};
 
-use super::super::catalog::default_target;
-use super::super::layout::{Layout, Shape};
+use super::super::catalog::{default_target, plugin_schema};
 use super::super::pages::{Scopes, nav_sections, scopes, views};
 use super::super::search::Destination;
 use super::super::views::ChromeMessage;
-use super::super::{Action, Page, SettingsEnv, SettingsUi, SubjectOpen};
+use super::super::{Action, Page, SettingsUi, SubjectOpen};
 use super::interactions::named;
 use super::{Fixture, SIZE, click, drawn_text, release, send};
 use crate::bundled::{CANDLES, LINE, MOVING_AVERAGE, SAMPLE_SOURCE};
 use crate::charts::{candles_of, your_defaults};
-use crate::test_support::{line_wasm, moving_average_wasm};
+use crate::test_support::{CATALOG_ID, catalog_wasm, kraken_wasm, line_wasm, moving_average_wasm};
 
 /// A fixture whose chart shows BTC and has an average, with its node and the line that draws it.
-fn with_average(name: &str) -> (Fixture, NodeId, SeriesId) {
+pub(super) fn with_average(name: &str) -> (Fixture, NodeId, SeriesId) {
     let mut fx = Fixture::new(name);
     fx.host.load_plugin(&moving_average_wasm(), &[]).unwrap();
     fx.host.load_series_plugin(&line_wasm()).unwrap();
@@ -50,12 +49,12 @@ fn open_plugin(plugin: &str) -> ChromeMessage {
 }
 
 /// The candles of the fixture's chart.
-fn candles(fx: &Fixture) -> Subject {
+pub(super) fn candles(fx: &Fixture) -> Subject {
     let (series, _) = candles_of(fx.host.graph(), fx.chart).unwrap();
     Subject::Series(series)
 }
 
-fn defaults_of(plugin: &str, variant: Variant) -> LayerTarget {
+pub(super) fn defaults_of(plugin: &str, variant: Variant) -> LayerTarget {
     LayerTarget {
         plugin: plugin.into(),
         scope: TargetScope::Defaults,
@@ -63,7 +62,7 @@ fn defaults_of(plugin: &str, variant: Variant) -> LayerTarget {
     }
 }
 
-fn page_of(subject: Subject, target: LayerTarget) -> Page {
+pub(super) fn page_of(subject: Subject, target: LayerTarget) -> Page {
     Page::Subject {
         subject,
         target,
@@ -71,7 +70,7 @@ fn page_of(subject: Subject, target: LayerTarget) -> Page {
     }
 }
 
-fn own_page(fx: &Fixture, subject: Subject) -> Page {
+pub(super) fn own_page(fx: &Fixture, subject: Subject) -> Page {
     let stack = fx.host.settings_stack(subject).unwrap();
     page_of(subject, default_target(&stack, subject).unwrap())
 }
@@ -190,12 +189,10 @@ fn reset_shows_only_for_a_layer_with_values_and_names_it() {
     let title = super::super::catalog::subject_title(&fx.host, Subject::Node(average));
     assert_eq!(title, "EMA 20", "the default length");
     let label = fx.host.graph().undo_label();
-    assert_eq!(label, Some("Moving average reset"));
+    assert_eq!(label, Some("EMA 50 reset"));
 
     // A default in the file counts, also where the workspace has no copy of it.
-    let schema = super::super::catalog::plugin_schema(&fx.host, SAMPLE_SOURCE)
-        .unwrap()
-        .clone();
+    let schema = plugin_schema(&fx.host, SAMPLE_SOURCE).unwrap().clone();
     let values = fx.preferences().plugin(SAMPLE_SOURCE, &schema);
     let values = values.with("history", 250i64);
     let preferences = fx.preferences_mut();
@@ -218,10 +215,15 @@ fn a_reset_line_keeps_its_column_and_gets_a_colour_again() {
     let Page::Subject { target, .. } = page else {
         panic!("a subject's page");
     };
+    let page = page_of(Subject::Series(line), target.clone());
+    assert_eq!(scopes_of(&fx, &page).reset, None, "all given by the app");
     let orange = Some(Setting::from("#ff8800"));
     fx.host.set_layer_value(&target, "color", orange).unwrap();
+    let expected = Some(("Line".to_owned(), target.clone()));
+    assert_eq!(scopes_of(&fx, &page).reset, expected);
     fx.app
         .apply_settings_actions(&mut fx.host, fx.window, vec![Action::ResetLayer(target)]);
+    assert_eq!(scopes_of(&fx, &page).reset, None);
     let resolved = fx.host.resolve_settings(Subject::Series(line)).unwrap();
     assert_eq!(resolved.settings.str("column").unwrap(), "ma");
     assert_ne!(resolved.settings.str("color").unwrap(), "#ff8800");
@@ -231,83 +233,27 @@ fn a_reset_line_keeps_its_column_and_gets_a_colour_again() {
 fn an_averages_views_are_its_form_its_line_and_why() {
     let (fx, average, line) = with_average("pages-views");
     let (average, line) = (Subject::Node(average), Subject::Series(line));
-    let expected = [
-        ("Form".to_owned(), open_subject(average)),
-        ("Line".to_owned(), open_subject(line)),
-        ("Why this value?".to_owned(), ChromeMessage::SetWhy(true)),
-    ];
-    for (subject, why, shown) in [(average, false, 0), (line, false, 1), (average, true, 2)] {
+    // Its own form is still under "Why this value?", whatever the page changes.
+    let stay = ChromeMessage::SetWhy(false);
+    for (subject, why, shown, form, of_line) in [
+        (average, false, 0, stay.clone(), open_subject(line)),
+        (line, false, 1, open_subject(average), stay.clone()),
+        (average, true, 2, stay.clone(), open_subject(line)),
+        (line, true, 2, open_subject(average), stay.clone()),
+    ] {
+        let expected = vec![
+            ("Form".to_owned(), form),
+            ("Line".to_owned(), of_line),
+            ("Why this value?".to_owned(), ChromeMessage::SetWhy(true)),
+        ];
         let found = views(&fx.host, Some(fx.chart), subject, why);
-        assert_eq!(found, (expected.to_vec(), shown));
+        assert_eq!(found, (expected, shown));
     }
     let (of_candles, shown) = views(&fx.host, Some(fx.chart), candles(&fx), false);
     let labels: Vec<_> = of_candles.iter().map(|(label, _)| label.as_str()).collect();
     assert_eq!((labels, shown), (vec!["Form", "Why this value?"], 0));
     let (elsewhere, _) = views(&fx.host, Some(ChartId(999)), average, false);
     assert_eq!(elsewhere.len(), 2, "another chart's lines aren't its");
-}
-
-/// The middle of the option `label` of the row of scopes that `ui` drew last.
-fn scope_option(ui: &mut SettingsUi, env: SettingsEnv<'_>, label: &str) -> Point {
-    let commands = ui.draw(env, SIZE);
-    let scopes = Layout::compute(env.theme, SIZE, Shape::Full).scopes;
-    let origin = crate::test_support::find_text_origin(&commands, label).expect("the option");
-    assert!(origin.y > scopes.y && origin.y < scopes.y + scopes.height);
-    Point::new(origin.x + 4.0, origin.y - 4.0)
-}
-
-#[test]
-fn the_row_of_scopes_takes_presses_then_arrow_keys() {
-    let (fx, ..) = with_average("pages-scopes-input");
-    let theme = Theme::new(Mode::Dark);
-    let env = fx.env(&theme);
-    let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), CANDLES);
-    let here = scope_option(&mut ui, env, "This chart");
-    drop(ui.input(env, &click(here), SIZE));
-    drop(ui.input(env, &release(here), SIZE));
-    let candles = candles(&fx);
-    assert_eq!(ui.page(), &own_page(&fx, candles));
-    drop(ui.draw(env, SIZE));
-    drop(ui.input(env, &named(NamedKey::ArrowRight), SIZE));
-    assert_eq!(ui.page(), &Page::Plugin(CANDLES.into()));
-
-    // The menu of rules opens over the form and takes the press there.
-    let menu = scope_option(&mut ui, env, "Symbol");
-    drop(ui.input(env, &click(menu), SIZE));
-    drop(ui.input(env, &release(menu), SIZE));
-    let commands = ui.draw(env, SIZE);
-    let rule = crate::test_support::find_text_origin(&commands, "BTC charts").expect("the rule");
-    let rule = Point::new(rule.x + 4.0, rule.y - 4.0);
-    drop(ui.input(env, &click(rule), SIZE));
-    drop(ui.input(env, &release(rule), SIZE));
-    let btc = defaults_of(CANDLES, Variant::Symbol("BTC".into()));
-    assert_eq!(ui.page(), &page_of(candles, btc));
-    drop(ui.draw(env, SIZE));
-    assert_eq!(ui.scopes_list, None, "closed");
-}
-
-#[test]
-fn a_value_typed_in_a_form_is_sent_when_another_page_opens() {
-    let (fx, ..) = with_average("pages-typed");
-    let theme = Theme::new(Mode::Dark);
-    let env = fx.env(&theme);
-    let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), MOVING_AVERAGE);
-    let commands = ui.draw(env, SIZE);
-    let length = crate::test_support::find_text_origin(&commands, "20").expect("the length");
-    let field = Point::new(length.x + 4.0, length.y - 4.0);
-    drop(ui.input(env, &click(field), SIZE));
-    drop(ui.input(env, &release(field), SIZE));
-    drop(ui.draw(env, SIZE));
-    let typed = achart_draw::input::TextEvent::Commit("1".into());
-    assert!(ui.text(env, &typed).redraw);
-    let side = Layout::compute(&theme, SIZE, Shape::Full).sidebar.unwrap();
-    let changed = Point::new(side.x + 20.0, side.y + 50.0);
-    let actions = ui.input(env, &click(changed), SIZE).actions;
-    assert!(
-        matches!(&actions[..], [Action::Edit { .. }]),
-        "the length: {actions:?}"
-    );
-    assert_eq!(ui.page(), &Page::Changed);
 }
 
 #[test]
@@ -370,4 +316,125 @@ fn the_quick_panel_is_as_tall_as_its_form() {
     send(&mut ui, &fx.host, vec![ChromeMessage::ExpandFull]);
     drop(ui.draw(env, SIZE));
     assert!(ui.layout.nav.is_some());
+}
+
+/// Another series like `series` on the fixture's chart.
+fn copy_of(fx: &mut Fixture, series: SeriesId) -> SeriesId {
+    let copy = fx.host.graph().series(series).unwrap().clone();
+    fx.host.graph_mut().add_series(copy).unwrap()
+}
+
+#[test]
+fn two_candles_on_one_chart_have_a_page_each() {
+    let (mut fx, ..) = with_average("pages-two-candles");
+    let (first, _) = candles_of(fx.host.graph(), fx.chart).unwrap();
+    let second = copy_of(&mut fx, first);
+    let shown = navigation(&fx, &own_page(&fx, Subject::Series(second)));
+    let chart = ["Candles", "\u{2003}Candles", "[\u{2003}Candles]", "Line"];
+    assert_eq!(shown[2].1, chart);
+    let everywhere = scopes_of(&fx, &Page::Plugin(CANDLES.into()));
+    assert_eq!(everywhere.places, [], "neither is the one on this chart");
+}
+
+#[test]
+fn two_lines_of_one_average_go_by_their_columns() {
+    let (mut fx, average, line) = with_average("pages-two-lines");
+    let second = copy_of(&mut fx, line);
+    let Page::Subject { target, .. } = own_page(&fx, Subject::Series(second)) else {
+        panic!("a subject's page");
+    };
+    let other = Some(Setting::from("upper"));
+    fx.host.set_layer_value(&target, "column", other).unwrap();
+    let (views, _) = views(&fx.host, Some(fx.chart), Subject::Node(average), false);
+    let labels: Vec<_> = views.iter().map(|(label, _)| label.as_str()).collect();
+    assert_eq!(labels, ["Form", "Ma", "Upper", "Why this value?"]);
+}
+
+#[test]
+fn a_source_no_chart_owns_has_no_values_for_this_chart() {
+    let (fx, ..) = with_average("pages-shared-source");
+    let pages = [
+        Page::Plugin(SAMPLE_SOURCE.into()),
+        own_page(&fx, Subject::Node(fx.sample)),
+    ];
+    for page in pages {
+        let scopes = scopes_of(&fx, &page);
+        assert_eq!(scopes.places, []);
+        assert_eq!(scopes.rules, []);
+    }
+}
+
+#[test]
+fn a_source_is_one_before_any_chart_uses_it() {
+    let mut fx = Fixture::new("pages-kraken");
+    fx.host.load_plugin(&kraken_wasm(), &[]).unwrap();
+    let sections = navigation(&fx, &Page::App);
+    let (heading, sources) = &sections[4];
+    assert_eq!(*heading, Some("Sources"));
+    assert!(sources.contains(&"Kraken".to_owned()), "{sections:?}");
+}
+
+#[test]
+fn an_object_without_values_has_no_reset_for_your_defaults() {
+    let (mut fx, ..) = with_average("pages-reset-own");
+    let schema = plugin_schema(&fx.host, CANDLES).unwrap().clone();
+    let values = fx.preferences().plugin(CANDLES, &schema);
+    let values = values.with("up_body", "#ff8800");
+    let preferences = fx.preferences_mut();
+    preferences.set_plugin(CANDLES, &schema, values).unwrap();
+    let everywhere = scopes_of(&fx, &Page::Plugin(CANDLES.into()));
+    assert!(everywhere.reset.is_some());
+    let candles = candles(&fx);
+    assert_eq!(scopes_of(&fx, &own_page(&fx, candles)).reset, None);
+    let btc = defaults_of(CANDLES, Variant::Symbol("BTC".into()));
+    assert_eq!(scopes_of(&fx, &page_of(candles, btc)).reset, None);
+}
+
+#[test]
+fn a_reset_line_gets_a_colour_no_other_line_has() {
+    let (mut fx, _, first) = with_average("pages-reset-second");
+    let second = super::add_average(&mut fx, &Settings::new().with("length", 100i64));
+    let graph = fx.host.graph();
+    let (second, _) = graph
+        .series_in_order()
+        .find(|(_, series)| series.inputs.iter().any(|port| port.node == second))
+        .unwrap();
+    let Page::Subject { target, .. } = own_page(&fx, Subject::Series(second)) else {
+        panic!("a subject's page");
+    };
+    let orange = Some(Setting::from("#ff8800"));
+    fx.host.set_layer_value(&target, "color", orange).unwrap();
+    fx.app
+        .apply_settings_actions(&mut fx.host, fx.window, vec![Action::ResetLayer(target)]);
+    let colour = |line| {
+        let resolved = fx.host.resolve_settings(Subject::Series(line)).unwrap();
+        resolved.settings.str("color").unwrap().to_owned()
+    };
+    assert_ne!(colour(second), "#ff8800");
+    assert_ne!(colour(second), colour(first));
+}
+
+#[test]
+fn only_the_full_page_has_more_settings() {
+    let mut fx = Fixture::new("pages-more");
+    fx.host.load_plugin(&catalog_wasm(), &[]).unwrap();
+    let schema = plugin_schema(&fx.host, CATALOG_ID).unwrap();
+    let settings = schema.defaults().encode().unwrap();
+    let defaults = your_defaults(&fx.host, CATALOG_ID);
+    let defaults = defaults.as_your_defaults();
+    let node = fx.host.add_node(CATALOG_ID, settings, defaults).unwrap();
+    let full = own_page(&fx, Subject::Node(node));
+    assert!(scopes_of(&fx, &full).has_more);
+    let Page::Subject {
+        subject, target, ..
+    } = full
+    else {
+        panic!("a subject's page");
+    };
+    let quick = Page::Subject {
+        subject,
+        target,
+        view: View::Primary,
+    };
+    assert!(!scopes_of(&fx, &quick).has_more);
 }

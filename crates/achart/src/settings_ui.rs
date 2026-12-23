@@ -2,15 +2,15 @@
 //! (`docs/SETTINGS.md`, #16).
 //!
 //! Opens either in Quick mode for one chart object (`ShellEffect::OpenSettings` with
-//! [`View::Primary`]) or in Full mode (`primary+,` or "All settings"), showing navigation across
-//! Search (with live in-place editing), Changed, App, This chart and All charts, plus "Why this
-//! value?" provenance and an inline colour picker. Every change applies immediately via [`Action`],
+//! [`View::Primary`]) or in Full mode (`primary+,` or "All settings"), whose navigation has
+//! Search (with live in-place editing), Changed, Appearance and a page for each plugin, plus "Why
+//! this value?" provenance and an inline colour picker. Every change applies immediately via [`Action`],
 //! which [`AChart`](crate::app::AChart) runs and pairs with an Undo toast.
 
 pub(crate) mod appearance;
 pub(crate) mod catalog;
 mod layout;
-mod pages;
+pub(crate) mod pages;
 pub(crate) mod search;
 pub(crate) mod undo;
 mod views;
@@ -20,7 +20,9 @@ use achart_desktop::{
     Cursor, FormContext, FormEdit, FormFrame, Host, LayerTarget, LogicalSize, Preferences,
     SettingsScreen, Subject, TextArea, WindowKey,
 };
-use achart_draw::input::{Button, Input, Key, KeyState, NamedKey, PointerAction, TextEvent};
+use achart_draw::input::{
+    Button, Input, Key, KeyState, Modifiers, NamedKey, PointerAction, PointerEvent, TextEvent,
+};
 use achart_draw::theme::{LengthToken, Lengths, Theme};
 use achart_draw::{Command, Point, Rect};
 use achart_host::settings_schema::{FieldKind, SettingsSchema, ToSchema};
@@ -48,6 +50,8 @@ const APP_PAGE: &str = "Appearance";
 /// A text field's line height in multiples of its text size: at least what the engine measures
 /// for the bundled fonts, so the navigation under it is never too tall for its room.
 const FIELD_LINE: f32 = 1.5;
+/// A point that is on no part of any window.
+const NOWHERE: Point = Point { x: -1e6, y: -1e6 };
 
 /// Which page the Settings screen currently shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,6 +64,17 @@ pub(crate) enum Page {
         target: LayerTarget,
         view: View,
     },
+}
+
+impl Page {
+    /// The plugin whose settings the page shows, if it is about one.
+    fn plugin(&self) -> Option<&str> {
+        match self {
+            Self::App | Self::Changed => None,
+            Self::Plugin(plugin) => Some(plugin),
+            Self::Subject { target, .. } => Some(&target.plugin),
+        }
+    }
 }
 
 /// Which setting a live edit or Reset acts on.
@@ -195,7 +210,7 @@ pub(crate) struct SettingsUi {
     text_area: Option<TextArea>,
     /// Where the pane's open dropdown is, in the window. It may reach past the dialog.
     popover: Option<Rect>,
-    /// Where the menu of rules is while it's open, in the pixels of its row.
+    /// Where the menu of rules is while it's open, in the window. It may reach past the dialog.
     scopes_list: Option<Rect>,
     /// Whether the last input was a key rather than a press. The navigation shows its focus ring
     /// only then: a page's row already shows what a press did.
@@ -476,7 +491,7 @@ impl SettingsUi {
         let frame = self
             .scopes_ui
             .view(&tree, area_of(at, focused), lengths, env.host.measurer());
-        self.scopes_list = frame.popover.as_ref().map(|list| list.rect);
+        self.scopes_list = frame.popover.as_ref().map(|list| in_window(list.rect, at));
         commands.push(self.layout.scopes_rule(env.theme));
         commands.extend(clipped_frame(
             env.theme,
@@ -495,6 +510,7 @@ impl SettingsUi {
     ) -> Option<TextArea> {
         let pane = self.pane();
         self.popover = None;
+        self.scopes_list = None;
         if pane == Pane::Form {
             self.draw_scopes(env, lengths, commands);
             let frame = self.draw_form(env)?;
@@ -511,7 +527,6 @@ impl SettingsUi {
         let area = self.layout.pane;
         let tree = self.build_pane_view(&pane, env, area.height);
         // A dropdown has the whole window to open in.
-        let Rect { x, y, .. } = area;
         self.pane_ui
             .set_popover_bounds(Some(self.layout.window_from(area)));
         let frame = self.pane_ui.view(
@@ -520,11 +535,10 @@ impl SettingsUi {
             lengths,
             env.host.measurer(),
         );
-        self.popover = frame.popover.as_ref().map(|popover| Rect {
-            x: popover.rect.x + x,
-            y: popover.rect.y + y,
-            ..popover.rect
-        });
+        self.popover = frame
+            .popover
+            .as_ref()
+            .map(|list| in_window(list.rect, area));
         commands.extend(clipped_frame(
             env.theme,
             0,
@@ -583,10 +597,12 @@ impl SettingsUi {
         if let Input::Pointer(event) = input
             && is_primary_press(input)
             && !contains(self.layout.dialog, event.point)
-            && !self.popover.is_some_and(|open| contains(open, event.point))
+            && !self.is_on_list(event.point)
         {
+            let mut actions = self.leave_form(env).actions;
+            actions.push(Action::Close);
             return Outcome {
-                actions: vec![Action::Close],
+                actions,
                 redraw: true,
                 used: true,
             };
@@ -595,6 +611,30 @@ impl SettingsUi {
             return self.pointed_input(env, input, point);
         }
         self.key_input(env, input)
+    }
+
+    /// Whether `point` is on an open list, which may reach past the dialog.
+    fn is_on_list(&self, point: Point) -> bool {
+        let lists = [self.popover, self.scopes_list];
+        lists
+            .into_iter()
+            .flatten()
+            .any(|list| contains(list, point))
+    }
+
+    /// Takes the focus from the form's field being typed in, which then sends its value. The form
+    /// gets a press on no part of it, since something else may lie over the field that is where
+    /// the pointer is.
+    fn leave_form(&mut self, env: SettingsEnv<'_>) -> Outcome {
+        if !self.shows_form() {
+            return Outcome::default();
+        }
+        let press = Input::Pointer(PointerEvent {
+            action: PointerAction::Pressed(Button::Primary),
+            point: NOWHERE,
+            modifiers: Modifiers::default(),
+        });
+        self.drive_form_input(env, &press)
     }
 
     /// Routes committed or preedit IME text to the focused field (engine form, active pane or
@@ -647,14 +687,14 @@ impl SettingsUi {
                 }
             };
         }
-        // A press anywhere else leaves the field being typed in, which then sends its value.
-        let typed = if is_primary_press(input) && self.shows_form() && region != Region::FormBody {
-            self.drive_form_input(env, input).actions
+        let left = if is_primary_press(input) && region != Region::FormBody {
+            self.leave_form(env)
         } else {
-            Vec::new()
+            Outcome::default()
         };
         let mut outcome = self.drive_region(env, input, region);
-        outcome.actions.splice(0..0, typed);
+        outcome.actions.splice(0..0, left.actions);
+        outcome.redraw |= left.redraw;
         outcome
     }
 
@@ -715,10 +755,15 @@ impl SettingsUi {
     }
 
     fn key_input(&mut self, env: SettingsEnv<'_>, input: &Input) -> Outcome {
-        if self.shows_form() && self.focus == Focus::Form {
-            return self.drive_form_input(env, input);
+        // A page without the row, such as an indicator's for all charts, leaves the keys to the
+        // navigation.
+        if self.focus == Focus::Scopes && self.scopes(env).is_none() {
+            self.focus = Focus::Sidebar;
         }
-        let mut outcome = if self.shows_form() && self.focus == Focus::Scopes {
+        // The form of an object that is gone uses no key, so Escape still closes Settings.
+        let mut outcome = if self.shows_form() && self.focus == Focus::Form {
+            self.drive_form_input(env, input)
+        } else if self.shows_form() && self.focus == Focus::Scopes {
             self.drive_scopes(env, input, self.layout.scopes)
         } else if !self.shows_form() && self.focus == Focus::Pane {
             let area = self.layout.pane;
@@ -1002,12 +1047,14 @@ impl SettingsUi {
     }
 
     fn switch_page(&mut self, page: Page) {
+        let more = self.screen.advanced() && self.page.plugin() == page.plugin();
         self.page = page;
         self.query.clear();
         self.why = false;
         self.why_open = None;
         self.colour_pick = None;
         self.screen = SettingsScreen::new();
+        self.screen.set_advanced(more);
     }
 
     fn open_chart_subject(&mut self, host: &Host, subject: Subject) {
@@ -1172,6 +1219,15 @@ fn ui_text_area(area: achart_ui::TextArea, origin: Rect) -> TextArea {
         origin.x,
         origin.y,
     )
+}
+
+/// `rect`, in the pixels of the region `at`, in the window's.
+fn in_window(rect: Rect, at: Rect) -> Rect {
+    Rect {
+        x: rect.x + at.x,
+        y: rect.y + at.y,
+        ..rect
+    }
 }
 
 fn event_point(input: &Input) -> Option<Point> {

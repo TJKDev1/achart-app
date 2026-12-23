@@ -229,7 +229,7 @@ fn outside_padding_and_header_pointer_events_route_accurately() {
 
 /// Whether `commands`, or those they clip, stroke in the focus ring's width, in pixels as a
 /// region's commands are once drawn.
-fn draws_ring(theme: &Theme, commands: &[Command]) -> bool {
+pub(super) fn draws_ring(theme: &Theme, commands: &[Command]) -> bool {
     let ring = Length::Pixels(theme.length(LengthToken::FocusWidth));
     commands.iter().any(|command| {
         if let Command::Clip { commands, .. } = command {
@@ -451,7 +451,10 @@ fn a_press_in_a_form_goes_to_the_form() {
     let inside = Point::new(layout.pane.x + 5.0, layout.pane.y + 5.0);
     let beside = Point::new(layout.form.x - 5.0, layout.form.y + 5.0);
     assert_eq!(ui.region_at(env, inside), Region::ViewBody(layout.pane));
-    ui.open_destination(&fx.host, Destination::Plugin(SAMPLE_SOURCE.into()));
+    ui.open_destination(
+        &fx.host,
+        Destination::Plugin(crate::bundled::CANDLES.into()),
+    );
     assert_eq!(ui.region_at(env, inside), Region::Scopes(layout.scopes));
     let inside = Point::new(layout.form.x + 5.0, layout.form.y + 5.0);
     assert_eq!(ui.region_at(env, inside), Region::FormBody);

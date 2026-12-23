@@ -988,9 +988,11 @@ page's row already shows what a press did.
 `SettingsScreen::draw_in` leaves to the app. The row under the title says whose values the page
 changes: This chart, which is the object's own values, All charts, which is your defaults, or a
 rule for the chart's symbol or timeframe. At its right Reset empties that layer as one undo step,
-and More settings shows the advanced fields of a plugin that has any. An indicator's own page is
-for all charts only, since each on the chart has a page; that page also has the line that draws it,
-as a view beside Form and "Why this value?". The Quick panel is the same page of one object without
+and More settings shows the advanced fields of a plugin that has any. A plugin
+with several objects on a chart, and any indicator, has a page for each of them under its own, which
+then changes all charts only. An indicator's object also has the line that draws it, as a view
+beside Form and "Why this value?". A source no chart owns has no This chart, since every chart that
+reads it shares its values. The Quick panel is the same page of one object without
 the navigation, as tall as its form. A press outside the form reaches the form first, so a number
 typed there is sent before another page opens.
 

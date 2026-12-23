@@ -1,4 +1,5 @@
 mod interactions;
+mod page_input;
 mod pages;
 mod views_tests;
 

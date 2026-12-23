@@ -84,7 +84,8 @@ pub(crate) enum ChromeMessage {
     /// Opens the "Why this value?" row of a field, and closes the one that was open.
     OpenWhy(Option<String>),
     FilterChanged(Option<ChangedIn>),
-    /// Changes `target`, a rule for a symbol or timeframe, on the page of `subject`.
+    /// Changes `target` on the page of `subject`: a rule for a symbol or timeframe, or in the
+    /// Quick panel, which stays open, any layer.
     ChangeFor {
         subject: Subject,
         target: LayerTarget,
@@ -335,7 +336,10 @@ pub(super) fn scopes_tree(scopes: Scopes, more: bool) -> Widget<'static, ChromeM
             key: SCOPE_MENU,
             label: "Symbol and timeframe".into(),
             trigger: MenuTrigger::Button {
-                label: scopes.rule.unwrap_or_else(|| "Symbol".to_owned()).into(),
+                label: scopes
+                    .rule
+                    .unwrap_or_else(|| "Symbol or time".to_owned())
+                    .into(),
                 kind: if is_rule {
                     ButtonKind::On
                 } else {

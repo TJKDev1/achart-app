@@ -18,7 +18,8 @@ use crate::charts;
 use crate::preferences;
 use crate::report;
 use crate::settings_ui::appearance::{self, AppChoices};
-use crate::settings_ui::catalog::{chart_reset_plan, display_name, format_setting, plugin_schema};
+use crate::settings_ui::catalog::{chart_reset_plan, format_setting, plugin_schema};
+use crate::settings_ui::pages::reset_name;
 use crate::settings_ui::undo::{PrefSnapshot, PrefUndo, write_app_setting};
 use crate::settings_ui::{
     Action as SettingsAction, Change, EditTarget, SettingsEnv, SettingsUi, SubjectOpen,
@@ -400,9 +401,8 @@ impl AChart {
 
     /// Removes every value in the layer `target`, which a page changes, as one undo step.
     fn reset_page(&mut self, host: &mut Host, window: WindowKey, target: &LayerTarget) {
-        let name = display_name(host, &target.plugin);
         let before = self.content_revision(host);
-        let label = format!("{name} reset");
+        let label = format!("{} reset", reset_name(host, target));
         host.graph_mut().begin_group_with_label(label.as_str());
         let reset = edit_and_feed(host, |host| reset_layer(host, target));
         if let TargetScope::Series(series) = target.scope {
