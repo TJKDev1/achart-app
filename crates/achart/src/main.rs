@@ -152,9 +152,9 @@ fn prepare(reports: &mut Vec<String>) -> Result<Launch, Box<dyn Error>> {
     let (mut opening, in_use) = claimed.opening(&data.join(workspaces::FOLDER));
     let (stores, unsaved) = stores_before_open(&data, &opening.folder, opening.access);
     let mut host = host_with_preferences(&data, &stores)?;
-    let installs = installed::folder_in(&data);
     let exe = env::current_exe()?;
-    let bars = load_plugins_and_bars(&mut host, &exe, &installs, reports)?;
+    let trust = trust_beside(installed::folder_in(&data), &exe);
+    let bars = load_plugins_and_bars(&mut host, &exe, trust.installs(), reports)?;
     let mut dialogs = Dialogs::new();
     let (started, mut windows, as_saved) = start(&mut host, &mut opening, &bars, &mut dialogs)?;
     dialogs::startup_reports(&mut dialogs, reports);
@@ -168,7 +168,6 @@ fn prepare(reports: &mut Vec<String>) -> Result<Launch, Box<dyn Error>> {
     let notices = start_notices(&started);
     let saver = saver_for(started, as_saved, &opening, &mut host, &windows);
     add_recent(&mut recent, saver.as_ref());
-    let trust = Trust::new(installs, bundled::table()).with_modules(bundled::folder_beside(&exe));
     let app = AChart {
         bars,
         dialogs,
@@ -205,6 +204,12 @@ fn prepare(reports: &mut Vec<String>) -> Result<Launch, Box<dyn Error>> {
         opening,
         data,
     })
+}
+
+/// The plugin manager and the trust screens for the plugins in `installs` and those bundled beside
+/// `exe`.
+fn trust_beside(installs: PluginFolder, exe: &Path) -> Trust {
+    Trust::new(installs, bundled::table()).with_modules(bundled::folder_beside(exe))
 }
 
 /// What a run leaves once its windows have closed: deletes its `unsaved` stores, and the

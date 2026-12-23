@@ -7,7 +7,8 @@ use achart_core::{
 use achart_desktop::Host;
 
 use super::{
-    drop_all_replaced, drop_replaced, feed_all_moved, hand_over, kept_for, orphans, settle,
+    drop_all_replaced, drop_replaced, feed_all_moved, hand_over, kept_for, orphans, owns_kept,
+    settle,
 };
 use crate::app::tests::app;
 use crate::bundled::{KRAKEN_SOURCE, MOVING_AVERAGE, SAMPLE_SOURCE};
@@ -159,8 +160,11 @@ fn a_node_is_an_orphan_only_once_its_owner_is_gone() {
         node
     });
     let shared = add_kraken(&mut host);
+    assert!(!owns_kept(&host, &[chart]), "nothing is removed");
     host.unload_plugin_keeping(KRAKEN_SOURCE).unwrap();
     assert_eq!(host.unbuilt_nodes().len(), 5);
+    assert!(owns_kept(&host, &[ChartId(99), chart]));
+    assert!(!owns_kept(&host, &[ChartId(99)]));
     assert!(
         orphans(&host, KRAKEN_SOURCE).is_empty(),
         "every owner is there"

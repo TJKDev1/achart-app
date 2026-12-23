@@ -43,6 +43,14 @@ impl PrefUndo {
         }
     }
 
+    /// Stays the edit to undo although the graph's revision went from `from` to `to`, by changes
+    /// that aren't a step to undo.
+    pub(crate) fn follow(&mut self, from: u64, to: u64) {
+        if self.revision == from {
+            self.revision = to;
+        }
+    }
+
     /// Whether `walk` should act on this preference edit instead of the workspace graph.
     #[must_use]
     pub(crate) fn applies_to(&self, walk: Walk, revision: u64) -> bool {

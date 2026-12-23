@@ -64,6 +64,24 @@ pub(crate) fn kept_for(host: &Host, charts: &[ChartId]) -> BTreeSet<String> {
         .collect()
 }
 
+/// Whether `host` keeps a node of a removed plugin that one of `charts` owns.
+pub(crate) fn owns_kept(host: &Host, charts: &[ChartId]) -> bool {
+    let mut owners = host.unbuilt_nodes().iter().map(|entry| entry.owner);
+    owners.any(|owner| matches!(owner, Some(Owner::Chart(chart)) if charts.contains(&chart)))
+}
+
+/// The sources from a catalog that `host` runs although nothing reads them, so no screen shows
+/// that their feed is open.
+pub(crate) fn unread(host: &Host) -> BTreeSet<NodeId> {
+    let catalogs = picker::sources(host);
+    let nodes = host.graph().descriptions();
+    nodes
+        .filter(|(_, description)| catalogs.contains(&description.kind))
+        .map(|(node, _)| node)
+        .filter(|&node| !is_read(host, node))
+        .collect()
+}
+
 /// Puts right what a restore, or a workspace opened after one, brings back as it was before the
 /// plugin was removed, in one undo step, and returns whether there was anything:
 ///
@@ -72,9 +90,8 @@ pub(crate) fn kept_for(host: &Host, charts: &[ChartId]) -> BTreeSet<String> {
 /// - the nodes of a chart read what it draws now ([`feed_all_moved`]);
 /// - a source its chart replaced goes ([`drop_replaced`]).
 ///
-/// The app's own edits leave nothing of this ([`crate::app::AChart::with_kept`]). It's for a chart
-/// the shell closed, a plugin that couldn't load for the edit, and a workspace saved by another
-/// version.
+/// The app's own edits leave nothing of this ([`crate::app::AChart::with_kept`]). It's for a plugin that
+/// couldn't load for the edit, and a workspace saved by another version.
 pub(crate) fn tidy(host: &mut Host, orphans: &[NodeId]) -> bool {
     host.graph_mut().begin_group_with_label(TIDY);
     let settled = settle(host, orphans);

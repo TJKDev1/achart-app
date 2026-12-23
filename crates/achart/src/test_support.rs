@@ -518,10 +518,13 @@ pub(crate) fn provider_wasm() -> Vec<u8> {
     )
 }
 
+/// The id of [`user_wasm`]'s plugin.
+pub(crate) const USER_ID: &str = "test.user";
+
 /// A plugin that needs the service `prices`, which only [`provider_wasm`]'s plugin provides.
 pub(crate) fn user_wasm() -> Vec<u8> {
     const USER: StaticManifest = StaticManifest {
-        id: "test.user",
+        id: USER_ID,
         name: None,
         icon: None,
         version: "1.0.0",

@@ -153,6 +153,11 @@ impl Trust {
         &self.modules
     }
 
+    /// The folder of the plugins the user installed.
+    pub(crate) fn installs(&self) -> &PluginFolder {
+        &self.installs
+    }
+
     /// The bundled plugins.
     pub(crate) fn bundled(&self) -> &[Bundled] {
         &self.bundled

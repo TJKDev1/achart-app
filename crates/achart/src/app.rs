@@ -450,7 +450,10 @@ impl AChart {
         let Some(command) = self.keymap.command_for(key).cloned() else {
             return false;
         };
-        match self.windows.run_command(host, window, &command) {
+        let ran = self.keep_closed(host, |app, host| {
+            app.windows.run_command(host, window, &command)
+        });
+        match ran {
             Ok(CommandRun::App) => self.run_command(host, window, &command.command),
             Ok(CommandRun::Shell { redraw }) => {
                 let effects = self.handle_shell_effects(host);
@@ -737,13 +740,16 @@ impl AChart {
     ///
     /// A step that would leave no window, such as the open of the only one in a workspace saved
     /// before its first window opened outside the history, is walked back at once, so the app
-    /// never loses its last window to an undo. It counts as nothing to walk.
+    /// never loses its last window to an undo. So is one that would start a source again that
+    /// nothing draws, which a restore had to remove in a step of its own ([`sources::tidy`]).
+    /// Either counts as nothing to walk.
     fn walk(&mut self, host: &mut Host, window: WindowKey, walk: Walk) -> bool {
         let revision = host.graph().revision();
         if self.try_walk_preferences(host, window, walk, revision) {
             return true;
         }
         let before = self.windows.keys();
+        let unread = sources::unread(host);
         let walked = match walk_once(host, walk) {
             Ok(walked) => walked,
             Err(error) => {
@@ -756,12 +762,8 @@ impl AChart {
             return false;
         };
         self.lay_out(host, &app_edits);
-        if self.windows.keys().is_empty() {
-            match walk_once(host, walk.back()) {
-                Ok(Walked::Step { app_edits, .. }) => self.lay_out(host, &app_edits),
-                Ok(_) => report("couldn't open the last window again: no step to walk back"),
-                Err(error) => report(&format!("couldn't open the last window again: {error}")),
-            }
+        if self.windows.keys().is_empty() || !sources::unread(host).is_subset(&unread) {
+            self.walk_step(host, walk.back());
             self.forget_gone(host, &before);
             return true;
         }
@@ -775,6 +777,22 @@ impl AChart {
             self.toasts.walked(shown_in, walk, host.graph().revision());
         }
         true
+    }
+
+    /// Walks one step of the graph's history and lays the windows out again, and says whether there
+    /// was one. A failure is reported, and nothing changes then.
+    fn walk_step(&mut self, host: &mut Host, walk: Walk) -> bool {
+        match walk_once(host, walk) {
+            Ok(Walked::Step { app_edits, .. }) => {
+                self.lay_out(host, &app_edits);
+                true
+            }
+            Ok(_) => false,
+            Err(error) => {
+                report(&format!("couldn't {}: {error}", walk.verb()));
+                false
+            }
+        }
     }
 
     /// Lays the windows out again after an undo or a redo that walked `app_edits`.
@@ -1176,7 +1194,6 @@ impl AChart {
     /// Returns true if the selection opened or a lookup started. Wait for other sources
     /// before editing so another action can't join the symbol's undo step.
     fn open_picked(&mut self, host: &mut Host, picked: &Picked) -> bool {
-        let revision = host.graph().revision();
         match Lookup::new(host, &self.windows, picked) {
             Ok(Some(lookup)) => {
                 if let Some(picker) = &mut self.picker {
@@ -1187,28 +1204,41 @@ impl AChart {
             }
             Ok(None) => {
                 let opened = self.open_entry(host, picked, &BTreeMap::new());
-                self.finish_pick(host, picked, revision, opened)
+                self.finish_pick(host, picked, opened)
             }
-            Err(error) => self.finish_pick(host, picked, revision, Err(error)),
+            Err(error) => self.finish_pick(host, picked, Err(error)),
         }
     }
 
     /// Opens `picked`, and `matches` on the charts linked to its own ([`charts::open`]). What those
     /// charts own of a removed plugin is there for the edit ([`Self::with_kept`]): the source the
     /// entry replaces goes, and the indicators follow, in the same undo step.
+    ///
+    /// Returns whether it made a step, which it doesn't if the charts show the entry already.
+    /// Building and unbuilding those nodes moves the graph's revision on by itself, so then an app
+    /// setting edit stays the one to undo.
     fn open_entry(
         &mut self,
         host: &mut Host,
         picked: &Picked,
         matches: &BTreeMap<String, Entry>,
-    ) -> Result<(), charts::NotOpened> {
+    ) -> Result<bool, charts::NotOpened> {
         // Asked first: a chart whose source is removed follows as one without a source.
         let linked = charts::linked(host.graph(), &self.windows, picked, matches)?;
         let mut all = vec![picked.chart];
         all.extend(linked.iter().map(|follower| follower.chart));
-        self.with_kept(host, &all, |app, host| {
+        let before = host.graph().revision();
+        let opened = self.with_kept(host, &all, |app, host| {
+            let start = host.graph().revision();
             charts::open(host, &mut app.windows, &app.bars, picked, &linked)
-        })
+                .map(|()| host.graph().revision() != start)
+        });
+        if !matches!(opened, Ok(true))
+            && let Some(undo) = &mut self.pref_undo
+        {
+            undo.follow(before, host.graph().revision());
+        }
+        opened
     }
 
     /// Poll the other catalogs without keeping an undo group open between frames.
@@ -1216,7 +1246,6 @@ impl AChart {
         let Some(mut lookup) = self.linked.take() else {
             return;
         };
-        let revision = host.graph().revision();
         let result = match lookup.ready(host, now) {
             Ok(false) => {
                 self.linked = Some(lookup);
@@ -1228,7 +1257,7 @@ impl AChart {
         if self.picker.is_none() {
             host.close_catalogs();
         }
-        self.finish_pick(host, &lookup.picked, revision, result);
+        self.finish_pick(host, &lookup.picked, result);
     }
 
     /// Show the error where the selection came from, or close the picker and offer Undo.
@@ -1236,23 +1265,25 @@ impl AChart {
         &mut self,
         host: &mut Host,
         picked: &Picked,
-        revision: u64,
-        result: Result<(), charts::NotOpened>,
+        result: Result<bool, charts::NotOpened>,
     ) -> bool {
-        if let Err(error) = result {
-            report(&format!(
-                "couldn't open {} from {}: {error}",
-                picked.entry.id, picked.plugin
-            ));
-            if let Some(picker) = &mut self.picker {
-                picker.notice(error.label());
-            } else if self.windows.window(picked.window).is_some() {
-                self.notices.show_passing(picked.window, error.label());
+        let edited = match result {
+            Ok(edited) => edited,
+            Err(error) => {
+                report(&format!(
+                    "couldn't open {} from {}: {error}",
+                    picked.entry.id, picked.plugin
+                ));
+                if let Some(picker) = &mut self.picker {
+                    picker.notice(error.label());
+                } else if self.windows.window(picked.window).is_some() {
+                    self.notices.show_passing(picked.window, error.label());
+                }
+                return false;
             }
-            return false;
-        }
+        };
         self.close_picker(host);
-        if host.graph().revision() != revision {
+        if edited {
             self.show_undo_toast(host, picked.window);
         }
         true
@@ -1366,7 +1397,9 @@ impl MultiWindowApp for AChart {
         // only when none of them used the key.
         self.latest_input = Some((window, size));
         let drawings = tools::drawing_count(host);
-        let routed = self.windows.input(host, window, input, size)?;
+        let routed = self.keep_closed(host, |app, host| {
+            app.windows.input(host, window, input, size)
+        })?;
         self.offer_drawing_back(host, window, input, drawings);
         let shell_redraw = self.handle_shell_effects(host);
         let key_redraw = match input {
@@ -1406,7 +1439,7 @@ impl MultiWindowApp for AChart {
         if self.picker_in(window) {
             return Ok(false);
         }
-        let routed = self.windows.text(host, window, event);
+        let routed = self.keep_closed(host, |app, host| app.windows.text(host, window, event));
         let shell_redraw = self.handle_shell_effects(host);
         Ok(routed.redraw || shell_redraw)
     }

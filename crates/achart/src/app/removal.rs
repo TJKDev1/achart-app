@@ -2,7 +2,7 @@
 //! manager, a chart's Restore and the restore commands ask for.
 
 use achart_core::ChartId;
-use achart_desktop::{Host, ManagerRequest, ShellChoice, UnloadError, WindowKey};
+use achart_desktop::{Host, ManagerRequest, ShellChoice, UnloadError, WindowKey, Windows};
 use achart_host::settings_schema::ToSchema;
 
 use super::AChart;
@@ -11,6 +11,7 @@ use crate::installed::is_bundled;
 use crate::removal::PRICES_COMMAND;
 use crate::removal::rows::Usage;
 use crate::removal::sources;
+use crate::toast::Walk;
 use crate::{charts, preferences, removal, report, shell, workspace};
 
 impl AChart {
@@ -205,12 +206,80 @@ impl AChart {
             }
         }
         let made = edit(self, host);
-        for id in loaded {
+        // The last first, since a plugin may need one loaded before it.
+        for id in loaded.into_iter().rev() {
             if let Err(error) = host.unload_plugin_keeping(&id) {
                 report(&format!("{id} runs until quit: {error}"));
             }
         }
         made
+    }
+
+    /// Runs `call`, in which the shell may close charts. The engine does that without asking the app,
+    /// so a chart that closes takes its sources along, but not those of a removed plugin. If it
+    /// owned any, the app makes the close again ([`Self::close_again`]).
+    pub(crate) fn keep_closed<T>(
+        &mut self,
+        host: &mut Host,
+        call: impl FnOnce(&mut Self, &mut Host) -> T,
+    ) -> T {
+        let before: Vec<ChartId> = host.graph().charts().map(|(chart, _)| chart).collect();
+        let made = call(self, host);
+        let is_gone = |chart: &ChartId| host.graph().chart(*chart).is_none();
+        let closed: Vec<ChartId> = before.into_iter().filter(is_gone).collect();
+        if sources::owns_kept(host, &closed) {
+            self.close_again(host, &closed);
+        }
+        made
+    }
+
+    /// Takes back the steps that just closed `closed` and closes the charts again, as many at once
+    /// as before, with what they own of removed plugins there ([`Self::with_kept`]). So each close
+    /// stays one step, which settles their sources too.
+    ///
+    /// If the shell did more than close charts, its steps stay as they are, and a restore settles
+    /// the sources ([`sources::tidy`]).
+    fn close_again(&mut self, host: &mut Host, closed: &[ChartId]) {
+        // For each step the windows and the charts it closed, the last step first.
+        let mut steps: Vec<(Vec<WindowKey>, Vec<ChartId>)> = Vec::new();
+        let mut waiting = closed.to_vec();
+        while !waiting.is_empty() {
+            let open = self.windows.keys();
+            // The engine doesn't label a close.
+            if host.graph().undo_label().is_some() || !self.walk_step(host, Walk::Undo) {
+                break;
+            }
+            let (back, gone): (Vec<_>, Vec<_>) = waiting
+                .iter()
+                .partition(|&&chart| host.graph().chart(chart).is_some());
+            let mut windows = self.windows.keys();
+            windows.retain(|key| !open.contains(key));
+            let is_close = !back.is_empty();
+            steps.push((windows, back));
+            waiting = gone;
+            if !is_close {
+                break;
+            }
+        }
+        if !waiting.is_empty() {
+            for _ in steps {
+                self.walk_step(host, Walk::Redo);
+            }
+            return;
+        }
+        self.with_kept(host, closed, |app, host| {
+            for (windows, charts) in steps.iter().rev() {
+                host.graph_mut().begin_group();
+                sources::hand_over(host.graph_mut(), charts);
+                for &window in windows {
+                    app.windows.close(host, window);
+                }
+                for &chart in charts {
+                    close_pane(&mut app.windows, host, chart);
+                }
+                host.graph_mut().end_group();
+            }
+        });
     }
 
     /// Starts the configured shell again if it's among the restored plugins `ids` and no shell
@@ -246,6 +315,17 @@ impl AChart {
     fn close_manager_with(&mut self, window: WindowKey, message: &str) {
         self.trust.close_manager();
         self.notices.show_passing(window, message);
+    }
+}
+
+/// Closes `chart` in its window, unless it went with the window already.
+fn close_pane(windows: &mut Windows, host: &mut Host, chart: ChartId) {
+    let Some(state) = host.graph().chart(chart) else {
+        return;
+    };
+    let window = WindowKey(state.window.0);
+    if let Err(error) = windows.close_chart(host, window, chart) {
+        report(&format!("couldn't close {chart} again: {error}"));
     }
 }
 

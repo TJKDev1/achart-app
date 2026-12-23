@@ -214,24 +214,28 @@ Neither is an undo step, and Undo in the manager's toast is a restore. While a p
 - An indicator waits for the plugin of the source its chart draws, or of another indicator it
   reads. It doesn't wait for a source its chart no longer draws.
 - An edit that closes a window or opens an entry on a chart changes what those charts own as if
-  the plugin were there: a replaced source goes, a source that another chart still draws becomes
-  that chart's, and the indicators follow their chart to its new source. The host can't edit a node
-  it only keeps, so the app loads the plugin for the edit alone, with no permissions and no step
-  meanwhile (`AChart::with_kept`). All of it is in the user's own undo step. A plugin that a loaded
-  one needs stays out, since the host wouldn't unload it again.
+  the plugin were there. When a window closes, a source that a chart in another window draws
+  becomes that chart's. When an entry opens on the chart that owns a source, the source goes, and a
+  split that drew it moves to the new one, though it keeps its symbol (#147). A chart's
+  indicators follow it to its new source. The host can't edit a node it only keeps, so the app loads
+  the plugin for the edit alone, with no permissions and no step meanwhile (`AChart::with_kept`). All
+  of it is in the user's own undo step. A plugin that a loaded one needs stays out, since the host
+  wouldn't unload it again.
+- The engine closes a pane for the shell without asking the app. So right after the shell's call
+  the app takes that close back and makes it again, as one step, with the plugin loaded for it
+  (`AChart::keep_closed`). A chart that still draws the pane's source takes it over. With the plugin
+  loaded the engine's close stands, and the source goes with its pane (#143).
 
 So a restore usually has nothing to put right, and undo and redo walk only the user's steps. A
-restore still tidies up what such an edit couldn't (`sources::tidy`), since a source keeps its feed
-even where no chart shows it: the shell closed a pane, or the plugin didn't load for the edit. In
-one ordinary undo step it gives each source without an owner to the chart that draws it, or removes
-it if nothing reads it, points each chart's indicators at what the chart draws, whichever chart
-owned the source they read, and removes a source its chart replaced. Opening a workspace does the
-same in its repair (§7). Restoring Sample also gives candles to each chart that opened without a
-source, as the step "Sample restored". A removed tool's drawings stay in the workspace, hidden.
-
-When the shell closes one pane of a split, the engine closes the chart without asking the app, so
-its source isn't handed over: with the plugin loaded the source goes with the pane, and with it
-removed the next save leaves the source out.
+restore still tidies up what such an edit couldn't, because the plugin didn't load for it
+(`sources::tidy`), since a source keeps its feed even where no chart shows it. In one undo step it
+gives each source without an owner to the chart that draws it, or removes it if nothing reads it,
+points each chart's indicators at what the chart draws, whichever chart owned the source they read,
+and removes a source its chart replaced. An undo that would start a source again that nothing reads
+is walked back at once, as one that would close the last window is, so there undo stops at the
+restore. Opening a workspace tidies up in its repair (§7). Restoring Sample also gives candles to
+each chart that opened without a source, as the step "Sample restored". A removed tool's drawings
+stay in the workspace, hidden.
 
 At the start `removal::load` loads each removed plugin and unloads it before the workspace opens,
 so the host knows its name and the app the settings schemas of its series. A removed plugin gets no

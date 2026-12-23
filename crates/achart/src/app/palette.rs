@@ -902,7 +902,10 @@ impl AChart {
         if let Some(redraw) = self.run_row_action(host, window, action) {
             return redraw;
         }
-        match run_palette_command(&mut self.windows, host, window, action) {
+        let ran = self.keep_closed(host, |app, host| {
+            run_palette_command(&mut app.windows, host, window, action)
+        });
+        match ran {
             Some(Ok(CommandRun::App)) => {
                 // Only an app command's row runs the app's command.
                 if let PaletteAction::RunAppCommand { command, .. } = action {
