@@ -46,7 +46,8 @@ value is never hidden.
 
 The settings page is one surface the host draws (engine ADR 0064) in one of three modes:
 
-- **Dialog**, the default. It dims the app and carries a small preview of the chart it edits.
+- **Dialog**, the default. It dims the app and carries a small preview of the chart's newest bars
+  beside the settings of what the chart draws.
 - **Full screen** fills the main window below its title bar and keeps the preview. Esc or the
   collapse button returns to the dialog.
 - **Window**, its own window beside the main one. The main window stays live and undimmed, so

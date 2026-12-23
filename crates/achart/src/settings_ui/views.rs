@@ -489,6 +489,18 @@ fn blank() -> Widget<'static, ChromeMessage> {
     Widget::text("")
 }
 
+/// The line over the preview: what it is, and `chart`, the one it is of.
+pub(crate) fn preview_title(chart: String) -> Widget<'static, ChromeMessage> {
+    row(
+        Gap::Small,
+        vec![
+            Widget::styled("Preview", TextStyle::Muted),
+            Widget::Fill,
+            Widget::styled(chart, TextStyle::Muted),
+        ],
+    )
+}
+
 /// Builds live, editable Search results (`docs/SETTINGS.md` §7): under each page's name, where its
 /// changes apply and the way to it, then the settings found there.
 pub(crate) fn search_tree(

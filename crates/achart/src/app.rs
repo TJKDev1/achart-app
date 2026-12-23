@@ -1628,12 +1628,16 @@ impl MultiWindowApp for AChart {
         if let Some(settings) = &mut self.settings
             && settings.window == window
         {
-            let env = SettingsEnv {
-                preferences: preferences::of(host),
-                host,
-                theme: &self.theme,
-                choices: &self.app_choices,
-            };
+            let env = SettingsEnv::new(host, &self.theme, &self.app_choices);
+            if let Some((id, rect)) = settings.preview(env, size)
+                && let Some(shown) = self.windows.window(window)
+                && let Some(view) = shown.view(id)
+                && let Some(chart) = shown.layout().and_then(|layout| layout.chart(id))
+            {
+                let theme = self.windows.theme(window).unwrap_or(&self.theme);
+                settings.draw_preview(host, (view, id, chart), rect, theme)?;
+            }
+            let env = SettingsEnv::new(host, &self.theme, &self.app_choices);
             commands.extend(settings.draw(env, size));
         }
         // Toast renders above settings so Undo stays visible and clickable (docs/SETTINGS.md §10).

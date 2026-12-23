@@ -1067,6 +1067,15 @@ while it has some. The Quick panel is the same page of one object without
 the navigation, as tall as its form. A press outside the form reaches the form first, so a number
 typed there is sent before another page opens.
 
+**The preview.** The page of a plugin that draws on the chart, or of one of its objects, has a
+small chart on its right, which shows what an edit does while the dialog covers the window's own.
+Sources, the app's own pages, Search and the Quick panel have none, nor does a dialog too narrow to
+leave the page 480 px. `settings_ui::preview` draws it with a `ChartView` of its own from the same
+graph, on the newest bars and without legends, so the window's chart keeps its range and its caches.
+`Host::draw_parts` needs the host to itself, so `AChart::draw` draws the preview first and the
+screen puts it under everything else, where an open list still covers it. Until engine #961 its
+price axis has the engine's fixed width instead of one measured from its labels.
+
 Every page shows human-readable plugin names and scope labels. A moving average on a chart goes by
 its type and length, such as `EMA 20`, and its line as `EMA 20 line`. A preset scope shows the
 built-in preset's label or the user file's name without its extension. App settings read only

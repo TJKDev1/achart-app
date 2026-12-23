@@ -11,10 +11,12 @@ pub(crate) mod appearance;
 pub(crate) mod catalog;
 mod layout;
 pub(crate) mod pages;
+mod preview;
 pub(crate) mod search;
 pub(crate) mod undo;
 mod views;
 
+use achart_chart::{ChartError, ChartView};
 use achart_core::{ChartId, Setting};
 use achart_desktop::{
     Cursor, FormContext, FormEdit, FormFrame, Host, LayerTarget, LogicalSize, Preferences,
@@ -28,6 +30,7 @@ use achart_draw::{Command, Point, Rect};
 use achart_host::settings_schema::{FieldKind, SettingsSchema, ToSchema};
 use achart_host::{SettingsForm, View};
 use achart_ui::{Response, Roles, Ui, Widget};
+use achart_view::Chart;
 
 use self::appearance::{AppChoices, app_fields};
 use self::catalog::{
@@ -38,11 +41,12 @@ use self::layout::{
     Layout, Shape, area_of, clipped_frame, contains, filled, frame_commands, local_input,
     on_popover, to_cursor, translate_text_area,
 };
+use self::preview::Preview;
 use self::search::{Destination, search_fields};
 use self::views::{
     ChromeMessage, FALLBACK_COLOUR_SETTING, HeaderMode, NavSection, SCOPE_MENU, SEARCH_FIELD,
-    bar_tree, changed_tree, colour_picker_tree, header_tree, scopes_tree, search_tree,
-    sidebar_tree, why_tree,
+    bar_tree, changed_tree, colour_picker_tree, header_tree, preview_title, scopes_tree,
+    search_tree, sidebar_tree, why_tree,
 };
 
 /// The name of the app's own page.
@@ -115,6 +119,18 @@ pub(crate) struct SettingsEnv<'a> {
     pub(crate) preferences: &'a Preferences,
     pub(crate) theme: &'a Theme,
     pub(crate) choices: &'a AppChoices,
+}
+
+impl<'a> SettingsEnv<'a> {
+    /// What the screen reads from `host`, with the preferences it holds.
+    pub(crate) fn new(host: &'a Host, theme: &'a Theme, choices: &'a AppChoices) -> Self {
+        Self {
+            host,
+            preferences: crate::preferences::of(host),
+            theme,
+            choices,
+        }
+    }
 }
 
 /// Parameters for opening Settings on one chart subject (`ShellEffect::OpenSettings`).
@@ -208,6 +224,9 @@ pub(crate) struct SettingsUi {
     /// The height the Quick panel's form took when last drawn, which the panel fits.
     form_height: Option<f32>,
     pane_ui: Ui,
+    /// The preview's chart, once it was drawn.
+    preview: Option<Preview>,
+    preview_ui: Ui,
     layout: Layout,
     cursor: Cursor,
     text_area: Option<TextArea>,
@@ -271,6 +290,8 @@ impl SettingsUi {
             scopes_ui: Ui::new(),
             form_height: None,
             pane_ui: Ui::new(),
+            preview: None,
+            preview_ui: Ui::new(),
             layout: Layout::default(),
             cursor: Cursor::Arrow,
             text_area: None,
@@ -347,14 +368,39 @@ impl SettingsUi {
         self.pane() == Pane::Form
     }
 
+    /// The chart the page's preview draws and where in a window of `size`, if it has one.
+    pub(crate) fn preview(
+        &self,
+        env: SettingsEnv<'_>,
+        size: LogicalSize<u32>,
+    ) -> Option<(ChartId, Rect)> {
+        let layout = Layout::compute(env.theme, size, self.shape(env));
+        let (_, chart) = layout.preview_parts(env.theme)?;
+        Some((self.chart?, chart))
+    }
+
+    /// Draws `chart` in `rect` of the window, as [`preview`](Self::preview) says, for the next
+    /// [`draw`](Self::draw) to show. `view` is the window's own view of the chart.
+    pub(crate) fn draw_preview(
+        &mut self,
+        host: &mut Host,
+        (view, id, chart): (&ChartView, ChartId, &Chart),
+        rect: Rect,
+        theme: &Theme,
+    ) -> Result<(), ChartError> {
+        let preview = self.preview.get_or_insert_with(|| Preview::new(view));
+        preview.draw(host, (id, chart), rect, theme)
+    }
+
     /// Draws the Settings overlay in `size` with `env`.
     pub(crate) fn draw(&mut self, env: SettingsEnv<'_>, size: LogicalSize<u32>) -> Vec<Command> {
-        self.layout = Layout::compute(env.theme, size, self.shape());
+        self.layout = Layout::compute(env.theme, size, self.shape(env));
         if self.is_quick() {
             self.fit_form(env, size);
         }
         let lengths = Lengths::from_theme(env.theme);
         let mut commands = frame_commands(self.layout);
+        self.draw_preview_column(env, &lengths, &mut commands);
         self.draw_bar(env, &lengths, &mut commands);
         let mut text_area = self.draw_sidebar(env, &lengths, &mut commands);
         self.draw_header(env, &lengths, &mut commands);
@@ -366,13 +412,53 @@ impl SettingsUi {
     }
 
     /// The dialog's shape: the Quick panel is as tall as its form needs, once that was drawn.
-    fn shape(&self) -> Shape {
+    fn shape(&self, env: SettingsEnv<'_>) -> Shape {
         if self.is_quick() {
             let fits = self.shows_form().then_some(self.form_height).flatten();
             Shape::Quick { height: fits }
+        } else if self.has_preview(env.host) {
+            Shape::FullWithPreview
         } else {
             Shape::Full
         }
+    }
+
+    /// Whether the page is about something the chart draws, so a preview shows its changes.
+    fn has_preview(&self, host: &Host) -> bool {
+        self.pane() != Pane::Search
+            && self
+                .chart
+                .zip(self.page.plugin())
+                .is_some_and(|(chart, plugin)| pages::draws_on(host, chart, plugin))
+    }
+
+    /// Draws the preview's chart, and over it "Preview" and which chart it is.
+    fn draw_preview_column(
+        &mut self,
+        env: SettingsEnv<'_>,
+        lengths: &Lengths,
+        commands: &mut Vec<Command>,
+    ) {
+        let Some((at, _)) = self.layout.preview_parts(env.theme) else {
+            return;
+        };
+        commands.extend(self.preview.iter_mut().flat_map(Preview::take));
+        let state = self.chart.and_then(|chart| env.host.graph().chart(chart));
+        let of = state.map_or_else(String::new, |state| {
+            format!("{} {}", state.symbol, state.timeframe)
+        });
+        // A source without timeframes gives none.
+        let tree = preview_title(of.trim_end().to_owned());
+        let frame = self
+            .preview_ui
+            .view(&tree, area_of(at, false), lengths, env.host.measurer());
+        commands.extend(clipped_frame(
+            env.theme,
+            0,
+            at,
+            frame.commands,
+            frame.popover,
+        ));
     }
 
     /// Lays the Quick panel out as tall as its form needs in `size`.
@@ -381,14 +467,14 @@ impl SettingsUi {
         if !self.shows_form() {
             return;
         }
-        self.layout = Layout::compute(env.theme, size, self.shape());
+        self.layout = Layout::compute(env.theme, size, self.shape(env));
         let area = self.form_area(env);
         let Some(form) = self.draw_form(env) else {
             return;
         };
         let around = self.layout.dialog.height - area.height;
         self.form_height = Some((around + form.height).ceil());
-        self.layout = Layout::compute(env.theme, size, self.shape());
+        self.layout = Layout::compute(env.theme, size, self.shape(env));
     }
 
     fn draw_sidebar(
@@ -562,7 +648,7 @@ impl SettingsUi {
         input: &Input,
         size: LogicalSize<u32>,
     ) -> Outcome {
-        self.layout = Layout::compute(env.theme, size, self.shape());
+        self.layout = Layout::compute(env.theme, size, self.shape(env));
         if is_escape(input) && self.draft.take().is_some() {
             return Outcome::consumed(true);
         }
