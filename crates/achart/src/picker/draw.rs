@@ -20,7 +20,7 @@ const MAX_ROWS: usize = 12;
 const LINE_HEIGHT: f32 = 1.5;
 /// How wide a character is on average, as a share of the font size, as the engine's trust
 /// screens estimate it: the draw list can't measure text.
-pub(crate) const CHAR_WIDTH: f32 = 0.6;
+const CHAR_WIDTH: f32 = 0.6;
 /// The text that stands for what a cut line leaves out.
 const ELLIPSIS: char = '\u{2026}';
 /// The label of the status line's control that opens the review of a source's grants.
@@ -471,8 +471,8 @@ fn line_height(theme: &Theme) -> f32 {
     theme.length(LengthToken::TextMd) * LINE_HEIGHT
 }
 
-/// The estimated width of `text` in the picker's text size, which the toasts share.
-pub(crate) fn text_width(text: &str, theme: &Theme) -> f32 {
+/// The estimated width of `text` in the picker's text size.
+fn text_width(text: &str, theme: &Theme) -> f32 {
     as_f32(text.chars().count()) * theme.length(LengthToken::TextMd) * CHAR_WIDTH
 }
 

@@ -10,6 +10,7 @@ use achart_series::Unfit;
 
 use super::{Notices, label};
 use crate::bundled::{CANDLES, LINE, VOLUME};
+use crate::foot::Foot;
 use crate::picker::NOTICE_FOR;
 use crate::picker::draw::Surface;
 use crate::test_support::{HalfEm, panel_of};
@@ -18,10 +19,15 @@ fn problem(series: SeriesId, kind: Problem) -> SeriesProblem {
     SeriesProblem { series, kind }
 }
 
-fn surface(theme: &Theme) -> Surface<'_> {
-    Surface {
-        theme,
-        size: LogicalSize::new(800, 600),
+/// The foot of a window of 800 by 600, `above` pixels up.
+fn foot(theme: &Theme, above: f32) -> Foot<'_> {
+    Foot {
+        surface: Surface {
+            theme,
+            size: LogicalSize::new(800, 600),
+        },
+        above,
+        measure: &HalfEm,
     }
 }
 
@@ -29,7 +35,7 @@ fn surface(theme: &Theme) -> Surface<'_> {
 fn shown(notices: &Notices, window: WindowKey) -> Option<String> {
     let theme = Theme::new(Mode::Dark);
     notices
-        .draw(window, surface(&theme), 0.0, &HalfEm)
+        .draw(window, foot(&theme, 0.0))
         .into_iter()
         .find_map(|command| {
             let Command::Text { content, .. } = command else {
@@ -359,7 +365,7 @@ fn the_notice_sits_centred_above_the_windows_foot_around_its_label() {
         &[problem(SeriesId(4), Problem::Draw("x".into()))],
     );
     let theme = Theme::new(Mode::Dark);
-    let commands = notices.draw(window, surface(&theme), 0.0, &HalfEm);
+    let commands = notices.draw(window, foot(&theme, 0.0));
     let [
         Command::Shadow { rect, .. },
         Command::FillTriangles { .. },
@@ -453,7 +459,7 @@ fn a_notice_rises_above_a_status_bar() {
     let window = WindowKey(1);
     notices.show_until_taken_down(window, "Installing");
     let theme = Theme::new(Mode::Dark);
-    let commands = notices.draw(window, surface(&theme), 21.0, &HalfEm);
+    let commands = notices.draw(window, foot(&theme, 21.0));
     let panel = panel_of(&commands);
     let bottom = panel.y + panel.height;
     let want = 600.0 - theme.length(LengthToken::LargeSpace) - 21.0;

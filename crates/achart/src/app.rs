@@ -30,6 +30,7 @@ use achart_host::{CommandFlags, Commands, Keybinding};
 
 use crate::bundled;
 use crate::charts::{self, Bars, Picked};
+use crate::foot::{self, Foot};
 use crate::in_use::InUse;
 use crate::notice::Notices;
 use crate::picker::draw::{self, Surface};
@@ -46,7 +47,7 @@ use crate::settings_ui::appearance::AppChoices;
 use crate::settings_ui::undo::PrefUndo;
 use crate::settings_ui::{SettingsEnv, SettingsUi, SubjectOpen};
 use crate::shell;
-use crate::toast::{Pointed, Toasts, Walk, toast_height};
+use crate::toast::{Pointed, Toasts, Walk};
 use crate::trust::{Removal, RemovalOutcome, Trust};
 use crate::workspace;
 use tools::POINTER;
@@ -935,14 +936,15 @@ impl AChart {
             return Some(Cow::Borrowed(input));
         };
         let above = self.toast_above(host, window);
-        let surface = Surface {
-            theme: &self.theme,
-            size,
+        let foot = Foot {
+            surface: Surface {
+                theme: &self.theme,
+                size,
+            },
+            above,
+            measure: host.measurer(),
         };
-        match self
-            .toasts
-            .pointer(window, event, (surface, above), host.measurer())
-        {
+        match self.toasts.pointer(window, event, foot) {
             Pointed::Passed => return Some(Cow::Borrowed(input)),
             Pointed::Over => {
                 return Some(Cow::Owned(Input::Pointer(PointerEvent {
@@ -973,7 +975,7 @@ impl AChart {
     /// notice, if it shows them (docs/SETTINGS.md: toasts sit above the status bar).
     pub(crate) fn toast_above(&self, host: &Host, window: WindowKey) -> f32 {
         let notice = if self.loading_in(window) || self.notices.shows(window) {
-            toast_height(&self.theme) + self.theme.length(LengthToken::SmallSpace)
+            foot::height(&self.theme) + self.theme.length(LengthToken::SmallSpace)
         } else {
             0.0
         };
@@ -1628,16 +1630,19 @@ impl MultiWindowApp for AChart {
         let mut problems = host.series_mut().take_problems();
         problems.retain(|problem| !is_removal(host, problem));
         self.notices.add(host.graph(), window, &problems);
-        let foot = self.status_bar_height(host, window);
         let surface = Surface {
             theme: &self.theme,
             size,
         };
-        let measure = host.measurer();
+        let foot = Foot {
+            surface,
+            above: self.status_bar_height(host, window),
+            measure: host.measurer(),
+        };
         commands.extend(if self.loading_in(window) {
-            Notices::draw_label("Loading", surface, foot, measure)
+            Notices::draw_label("Loading", foot)
         } else {
-            self.notices.draw(window, surface, foot, measure)
+            self.notices.draw(window, foot)
         });
         let above = self.toast_above(host, window);
         if let Some(picker) = &self.picker
@@ -1661,7 +1666,12 @@ impl MultiWindowApp for AChart {
             commands.extend(settings.draw(env, size));
         }
         // Toast renders above settings so Undo stays visible and clickable (docs/SETTINGS.md §10).
-        commands.extend(self.toasts.draw(window, surface, above, host.measurer()));
+        let foot = Foot {
+            surface,
+            above,
+            measure: host.measurer(),
+        };
+        commands.extend(self.toasts.draw(window, foot));
         commands.extend(self.draw_palette(host, window, size));
         commands.extend(
             self.dialogs

@@ -20,12 +20,13 @@ use super::{
     AChart, AUTOSAVE_EVERY, DARK_MODE, Failures, OPEN, PIN, PLUGINS, POINTER, REDO, Saver, UNDO,
     installed_commands,
 };
+use crate::foot;
 use crate::picker::{PICKER_STATE, PINNED};
 use crate::test_support::{
     CATALOG_ID, FEED_ID, bars, catalog_wasm, feed_wasm, hand_empty_preferences,
 };
 use crate::test_support::{empty_folder, finish_loads, host_with_sample, line_wasm};
-use crate::toast::{Walk, toast_height};
+use crate::toast::Walk;
 use crate::trust::Shown;
 use crate::{bundled, charts, workspace};
 use achart_desktop::{CHART_TYPE_COMMAND, ChartWindow, ManagerRequest};
@@ -662,7 +663,7 @@ fn check_loading_clears_the_foot(app: &mut AChart, host: &mut Host, window: Wind
             })
             .expect("the Loading label")
     };
-    let notice = toast_height(&app.theme) + app.theme.length(LengthToken::SmallSpace);
+    let notice = foot::height(&app.theme) + app.theme.length(LengthToken::SmallSpace);
     assert!(
         (app.toast_above(host, window) - notice).abs() < 0.001,
         "above the label"
@@ -681,7 +682,7 @@ fn check_loading_clears_the_foot(app: &mut AChart, host: &mut Host, window: Wind
     );
     let raised = label_y(app, host);
     assert!(
-        // Both sit on whole pixels.
+        // Their panels sit on whole pixels, so up to half of one is lost.
         (plain - raised - status).abs() <= 0.5,
         "the label clears the status bar"
     );
@@ -1097,7 +1098,7 @@ fn the_toast_sits_above_a_notice() {
     let above = top_of(&mut app, &mut host, "Undone");
     assert!((notice - alone).abs() < 0.001, "the notice takes the foot");
     let theme = &app.theme;
-    let gap = toast_height(theme) + theme.length(LengthToken::SmallSpace);
+    let gap = foot::height(theme) + theme.length(LengthToken::SmallSpace);
     assert!((notice - above - gap).abs() < 0.001, "the toast clears it");
 }
 
@@ -2561,7 +2562,7 @@ fn toasts_and_notices_sit_above_the_status_bar_of_a_window_with_a_chart() {
     assert!((app.toast_above(&host, window) - status).abs() < 0.001);
 
     app.notices.show_until_taken_down(window, "Installing");
-    let notice = toast_height(&app.theme) + app.theme.length(LengthToken::SmallSpace);
+    let notice = foot::height(&app.theme) + app.theme.length(LengthToken::SmallSpace);
     assert!(
         (app.toast_above(&host, window) - (status + notice)).abs() < 0.001,
         "above the notice, which is above the status bar"

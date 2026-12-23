@@ -1,4 +1,4 @@
-//! The look of a panel the app floats over a window, such as the source picker or a toast. It is
+//! The look of a panel the app floats over a window, such as the source picker or a notice. It is
 //! the engine's own for menus and dialogs (engine ADR 0103): rounded corners, a soft shadow and a
 //! faint edge, on a surface that is lighter than the window in light mode too, unless the window is
 //! white.
@@ -6,7 +6,7 @@
 use achart_draw::theme::{ColorToken, LengthToken, Theme};
 use achart_draw::{Command, Dash, Length, Paint, Point, Rect, Stroke, raise, shadow};
 
-/// The step of the ladder of surfaces a menu, a picker or a toast is on, in both modes.
+/// The step of the ladder of surfaces a menu, a picker or a notice is on, in both modes.
 pub(crate) const POPOVER_STEP: u8 = 2;
 /// The step a screen over the window is on in dark mode, as the engine's trust screens are.
 pub(crate) const SCREEN_STEP: u8 = 1;

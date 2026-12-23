@@ -14,7 +14,7 @@ use achart_core::{NodeId, Settings, Timestamp, Walked};
 use achart_desktop::{
     FileStorage, Host, PLUGINS_FOLDER, PluginLoaded, Preferences, WindowKey, Windows, YourDefaults,
 };
-use achart_draw::text::{Measure, Metrics, Run};
+use achart_draw::text::{Boundary, Measure, Metrics, Run};
 use achart_draw::theme::ColorToken;
 use achart_draw::{Command, Paint, Rect};
 use achart_host::SettingsCodec;
@@ -815,14 +815,29 @@ pub(crate) struct HalfEm;
 
 impl Measure for HalfEm {
     fn measure(&self, run: &Run<'_>) -> Metrics {
-        // Test labels are far below where `f32` loses whole numbers.
-        #[expect(clippy::cast_precision_loss, reason = "a label of a few words")]
-        let characters = run.content.chars().count() as f32;
+        let boundaries = carets(run);
         Metrics {
-            advance: characters * run.size / 2.0,
+            advance: boundaries.last().map_or(0.0, |end| end.x),
             ascent: run.size * 0.8,
             descent: run.size * 0.2,
-            boundaries: Vec::new(),
+            boundaries,
         }
     }
+}
+
+/// The places a caret may stand in `run`, half its size apart. An accent that combines with the
+/// letter before it takes no width and no caret of its own.
+fn carets(run: &Run<'_>) -> Vec<Boundary> {
+    let is_accent = |character: char| ('\u{300}'..'\u{370}').contains(&character);
+    let starts = run.content.char_indices();
+    let starts = starts.filter(|&(_, character)| !is_accent(character));
+    let ends = [run.content.len()];
+    let offsets = starts.map(|(offset, _)| offset).chain(ends);
+    let mut x = -run.size / 2.0;
+    offsets
+        .map(|offset| {
+            x += run.size / 2.0;
+            Boundary { offset, x }
+        })
+        .collect()
 }

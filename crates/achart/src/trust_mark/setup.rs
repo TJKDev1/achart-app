@@ -42,11 +42,12 @@ pub(crate) const COLOR_PRESETS: [(&str, Color); 8] = [
     ("Slate", Color::rgb(71, 85, 105)),
 ];
 
-/// How many colours go in a row, and how wide each is with its name, in ems.
-const COLOR_COLUMNS: usize = 4;
+/// How wide a colour is with its name, in ems.
 const COLOR_EMS: f32 = 7.0;
 /// How wide the field for a symbol or colour of the user's own is, in ems.
 const FIELD_EMS: f32 = 6.5;
+/// The narrowest a body with presets and their field side by side is, in ems.
+const NARROW_EMS: f32 = 36.0;
 
 const SCROLL_KEY: Key = Key::named("trust_mark.setup.scroll");
 const SYMBOL_KEYS: Key = Key::named("trust_mark.setup.symbol");
@@ -176,7 +177,7 @@ impl TrustMarkSetup {
             measure,
             &mut commands,
         );
-        let tree = self.build_tree(self.layout.body.height, theme);
+        let tree = self.build_tree(size_of(self.layout.body), theme);
         let lengths = Lengths::from_theme(theme);
         let frame = self.ui.view(
             &tree,
@@ -215,7 +216,7 @@ impl TrustMarkSetup {
         measure: &dyn Measure,
     ) -> SetupOutcome {
         self.lay_out(theme, size, measure);
-        let tree = self.build_tree(self.layout.body.height, theme);
+        let tree = self.build_tree(size_of(self.layout.body), theme);
         let lengths = Lengths::from_theme(theme);
         let local = local_input(input, self.layout.body.x, self.layout.body.y);
         let response = self.ui.input(&tree, &local, &lengths, measure);
@@ -241,7 +242,7 @@ impl TrustMarkSetup {
         theme: &Theme,
         measure: &dyn Measure,
     ) -> SetupOutcome {
-        let tree = self.build_tree(self.layout.body.height, theme);
+        let tree = self.build_tree(size_of(self.layout.body), theme);
         let lengths = Lengths::from_theme(theme);
         let response = self.ui.text(&tree, event, &lengths, measure);
         self.cursor = to_cursor(response.cursor);
@@ -253,7 +254,7 @@ impl TrustMarkSetup {
         let preview = self.current_mark();
         let header = compute_header_height(preview.as_ref().ok(), theme, measure);
         let most = compute_layout(theme, size, header, f32::INFINITY);
-        let tree = self.build_tree(most.body.height, theme);
+        let tree = self.build_tree(size_of(most.body), theme);
         let area = Area {
             width: most.body.width,
             height: most.body.height,
@@ -290,30 +291,27 @@ impl TrustMarkSetup {
         SetupOutcome { saved, redraw }
     }
 
-    fn build_tree(&self, height: f32, theme: &Theme) -> Widget<'static, Message> {
+    /// The screen's widgets in a body of `width` and `height`.
+    fn build_tree(&self, (width, height): (f32, f32), theme: &Theme) -> Widget<'static, Message> {
+        let is_narrow = width < NARROW_EMS * theme.length(LengthToken::TextMd);
         let mark = self.current_mark();
         let problem = mark.as_ref().err().map(|problem| problem.label());
-        let mut foot = Vec::new();
-        if let Some(warning) = problem.or(self.save_error) {
-            foot.push(Widget::styled(warning, TextStyle::Warning));
-        }
-        foot.push(footer(problem.is_none()));
         Widget::Scroll(Scroll {
             key: SCROLL_KEY,
             height,
             child: Box::new(column(
                 Gap::Large,
                 vec![
-                    self.symbol_section(),
-                    self.colour_section(mark.as_ref().ok(), theme),
-                    column(Gap::Medium, foot),
+                    self.symbol_section(is_narrow),
+                    self.colour_section(mark.as_ref().ok(), theme, is_narrow),
+                    footer(problem.or(self.save_error), problem.is_none()),
                 ],
             )),
         })
     }
 
     /// The symbols to pick from, and at the end of their row a field for any other.
-    fn symbol_section(&self) -> Widget<'static, Message> {
+    fn symbol_section(&self, is_narrow: bool) -> Widget<'static, Message> {
         let chosen = SYMBOL_PRESETS.iter().position(|&one| one == self.symbol);
         let presets = Widget::Segmented(Choices {
             key: SYMBOL_KEYS,
@@ -327,11 +325,16 @@ impl TrustMarkSetup {
             })),
         });
         let field = text_field(SYMBOL_FIELD_KEY, &self.symbol, "Symbol", Message::Symbol);
-        section("Symbol", presets, field)
+        section("Symbol", presets, field, is_narrow)
     }
 
     /// The colours to pick from, with a tick on that of `mark`, and a field for any other.
-    fn colour_section(&self, mark: Option<&TrustMark>, theme: &Theme) -> Widget<'static, Message> {
+    fn colour_section(
+        &self,
+        mark: Option<&TrustMark>,
+        theme: &Theme,
+        is_narrow: bool,
+    ) -> Widget<'static, Message> {
         let children = COLOR_PRESETS
             .iter()
             .enumerate()
@@ -347,9 +350,10 @@ impl TrustMarkSetup {
                 })
             })
             .collect();
+        let columns = if is_narrow { 2 } else { 4 };
         let presets = Widget::Grid(Grid {
-            columns: COLOR_COLUMNS,
-            widths: vec![Track::Ems(COLOR_EMS); COLOR_COLUMNS],
+            columns,
+            widths: vec![Track::Ems(COLOR_EMS); columns],
             rows: RowHeight::Fit,
             gap: Gap::Small,
             children,
@@ -360,19 +364,26 @@ impl TrustMarkSetup {
             "Colour",
             Message::EditColor,
         );
-        section("Colour", presets, field)
+        section("Colour", presets, field, is_narrow)
     }
 }
 
-/// A group: its `name`, then `presets` with `field` at the end of their row.
+/// A group: its `name`, then `presets` with `field` at the end of their row, or under them if the
+/// screen `is_narrow`.
 fn section(
     name: &'static str,
     presets: Widget<'static, Message>,
     field: Widget<'static, Message>,
+    is_narrow: bool,
 ) -> Widget<'static, Message> {
+    let widths = if is_narrow {
+        vec![Track::Fill]
+    } else {
+        vec![Track::Fill, Track::Ems(FIELD_EMS)]
+    };
     let row = Widget::Grid(Grid {
-        columns: 2,
-        widths: vec![Track::Fill, Track::Ems(FIELD_EMS)],
+        columns: widths.len(),
+        widths,
         rows: RowHeight::Fit,
         gap: Gap::Medium,
         children: vec![presets, field],
@@ -382,6 +393,10 @@ fn section(
         Gap::Medium,
         vec![Widget::styled(name, TextStyle::Muted), row],
     )
+}
+
+fn size_of(rect: Rect) -> (f32, f32) {
+    (rect.width, rect.height)
 }
 
 fn column(gap: Gap, children: Vec<Widget<'static, Message>>) -> Widget<'static, Message> {
@@ -410,12 +425,15 @@ fn text_field(
     })
 }
 
-fn footer(enabled: bool) -> Widget<'static, Message> {
+/// Save at the right, off unless `enabled`, and `warning` on its line, so that one that comes or goes
+/// moves nothing.
+fn footer(warning: Option<&'static str>, enabled: bool) -> Widget<'static, Message> {
     Widget::Stack(Stack {
         axis: Axis::Row,
         gap: Gap::Small,
         padding: Gap::None,
         children: vec![
+            Widget::styled(warning.unwrap_or_default(), TextStyle::Warning),
             Widget::Fill,
             Widget::Button(Button {
                 icon: ButtonIcon::None,
@@ -449,10 +467,10 @@ fn compute_header_height(mark: Option<&TrustMark>, theme: &Theme, measure: &dyn 
     let size = theme.length(LengthToken::TextLg);
     let badge_pad = theme.length(LengthToken::SmallSpace);
     let heading_height = measure_heading(HEADING, size, measure).height();
-    let badge_height = mark.map_or(size, |mark| {
-        let symbol = measure_heading(mark.symbol(), size, measure);
-        badge_size(&symbol, size, badge_pad).1
-    });
+    // A header without a badge keeps its room, so the screen stays still while a colour is typed.
+    let symbol = mark.map_or(SYMBOL_PRESETS[0], TrustMark::symbol);
+    let symbol = measure_heading(symbol, size, measure);
+    let badge_height = badge_size(&symbol, size, badge_pad).1;
     badge_height.max(heading_height)
 }
 

@@ -26,6 +26,7 @@ use crate::app::{AChart, Saver};
 use crate::bundled::{self, CANDLES, SAMPLE_SOURCE, SAMPLE_SYMBOL, SHELL_DEFAULT};
 use crate::charts::{self, Picked};
 use crate::dialogs;
+use crate::foot::Foot;
 use crate::in_use::Access;
 use crate::in_use::InUse;
 use crate::installed;
@@ -754,12 +755,14 @@ fn notice_in(notices: &crate::notice::Notices, window: WindowKey) -> Option<Stri
     notices
         .draw(
             window,
-            Surface {
-                theme: &theme,
-                size,
+            Foot {
+                surface: Surface {
+                    theme: &theme,
+                    size,
+                },
+                above: 0.0,
+                measure: &HalfEm,
             },
-            0.0,
-            &HalfEm,
         )
         .into_iter()
         .find_map(|command| {

@@ -13,17 +13,15 @@ use std::collections::BTreeMap;
 use achart_chart::{Problem, SeriesInstances, SeriesProblem};
 use achart_core::{Graph, SchemaMismatch, SeriesId, Timestamp};
 use achart_desktop::WindowKey;
-use achart_draw::text::Measure;
+use achart_draw::Command;
 use achart_draw::theme::{ColorToken, LengthToken, WeightToken};
-use achart_draw::{Command, Point};
 use achart_series::Unfit;
 
 use crate::bundled::{VOLUME, series_title};
+use crate::foot::Foot;
 use crate::panel::{POPOVER_STEP, floating};
 use crate::picker::NOTICE_FOR;
-use crate::picker::draw::Surface;
 use crate::report;
-use crate::toast::{Line, above_foot, widest};
 
 /// A notice a window shows.
 #[derive(Debug)]
@@ -188,39 +186,20 @@ impl Notices {
         self.until_taken_down.remove(&window);
     }
 
-    /// The notice of `window`, drawn on `surface`: its label on a floating panel, centred above the
-    /// window's foot, raised `above` more to clear a status bar. Empty if it has none.
-    pub(crate) fn draw(
-        &self,
-        window: WindowKey,
-        surface: Surface<'_>,
-        above: f32,
-        measure: &dyn Measure,
-    ) -> Vec<Command> {
-        self.label(window).map_or_else(Vec::new, |label| {
-            Self::draw_label(label, surface, above, measure)
-        })
+    /// The notice of `window` at `foot`, or nothing if it has none.
+    pub(crate) fn draw(&self, window: WindowKey, foot: Foot<'_>) -> Vec<Command> {
+        self.label(window)
+            .map_or_else(Vec::new, |label| Self::draw_label(label, foot))
     }
 
-    /// `label` as a notice on `surface`, raised `above` more than a notice sits.
-    pub(crate) fn draw_label(
-        label: &str,
-        surface: Surface<'_>,
-        above: f32,
-        measure: &dyn Measure,
-    ) -> Vec<Command> {
-        let theme = surface.theme;
+    /// `label` as a notice at `foot`, on a floating panel.
+    pub(crate) fn draw_label(label: &str, foot: Foot<'_>) -> Vec<Command> {
+        let theme = foot.surface.theme;
         let padding = theme.length(LengthToken::LargeSpace);
-        let line = Line::new(label, WeightToken::Text, theme, measure)
-            .cut(widest(surface) - 2.0 * padding, measure);
-        let panel = above_foot(line.width + 2.0 * padding, surface, above);
-        let line = line.at(Point::new(panel.x + padding, panel.y), panel.height);
-        floating(
-            theme,
-            POPOVER_STEP,
-            panel,
-            vec![line.draw(ColorToken::Text)],
-        )
+        let line = foot.line(label, WeightToken::Text, foot.widest() - 2.0 * padding);
+        let panel = foot.place(line.width + 2.0 * padding);
+        let text = line.draw(panel.x + padding, panel, ColorToken::Text);
+        floating(theme, POPOVER_STEP, panel, vec![text])
     }
 }
 

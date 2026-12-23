@@ -62,7 +62,7 @@ fn tap(
 
 /// The groups of `setup`'s screen, in order.
 fn sections(setup: &TrustMarkSetup, theme: &Theme) -> Vec<Widget<'static, super::Message>> {
-    let Widget::Scroll(scroll) = setup.build_tree(400.0, theme) else {
+    let Widget::Scroll(scroll) = setup.build_tree((500.0, 400.0), theme) else {
         panic!("a scroll area");
     };
     let Widget::Stack(column) = *scroll.child else {
@@ -239,10 +239,10 @@ fn header_and_badge_geometry_match_theme_metrics() {
         compute_header_height(Some(&wide_mark), &theme, measure),
         badge_h.max(heading.height())
     ));
-    assert!(near(
-        compute_header_height(None, &theme, measure),
-        size.max(heading.height())
-    ));
+    assert!(
+        near(compute_header_height(None, &theme, measure), height),
+        "the badge keeps its room"
+    );
 
     let origin = Point::new(40.0, 60.0);
     let mut commands = Vec::new();
@@ -290,9 +290,35 @@ fn the_panel_is_as_high_as_what_it_holds() {
         (20.0..40.0).contains(&(foot - save.y)),
         "Save ends the panel"
     );
-    setup.symbol.clear();
-    drop(setup.draw(&theme, size, host.measurer()));
-    assert!(setup.layout.panel.height > height, "room for the warning");
+    // The labels line up with the header, whose badge starts at the panel's margin.
+    let symbol = find_text_origin(&drawn, "Symbol").unwrap();
+    let left = setup.layout.header_origin.x;
+    assert!((symbol.x - left).abs() < 0.5, "{} for {left}", symbol.x);
+    setup.color_text.push('!');
+    let warned = setup.draw(&theme, size, host.measurer());
+    let warning = find_text_origin(&warned, "Invalid colour").unwrap();
+    let still = find_text_origin(&warned, "Save trust mark").unwrap();
+    assert_eq!(still, save, "nothing moves while a colour is typed");
+    assert!((warning.y - still.y).abs() < 1.0, "on Save's line");
+}
+
+#[test]
+fn every_choice_shows_in_a_narrow_window() {
+    let dir = empty_folder("trust-mark-narrow");
+    let host = empty_host(&dir);
+    let theme = Theme::new(Mode::Dark);
+    let mut setup = TrustMarkSetup::new();
+    for width in [900, 480, 320] {
+        let size = LogicalSize::new(width, 700);
+        let drawn = setup.draw(&theme, size, host.measurer());
+        let panel = setup.layout.panel;
+        let names = COLOR_PRESETS.map(|(name, _)| name);
+        for label in SYMBOL_PRESETS.into_iter().skip(1).chain(names) {
+            let at = find_text_origin(&drawn, label).unwrap();
+            let right = panel.x + panel.width;
+            assert!(at.x > panel.x && at.x + 13.0 < right, "{label} at {width}");
+        }
+    }
 }
 
 #[test]
