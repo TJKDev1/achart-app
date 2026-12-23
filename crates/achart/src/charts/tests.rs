@@ -19,8 +19,8 @@ use achart_series::Unfit;
 use achart_view::{AxisMargins, AxisSide, Chart, Direction, LinkGroup, Place};
 
 use super::{
-    Bars, NotOpened, Picked, bars_of, bars_port, candles_of, feed_readers, name_charts, open,
-    open_window, place_missing_bars, show_bars, source_of, sources, volume_of, your_defaults,
+    Bars, NotOpened, OnShow, Picked, bars_of, bars_port, candles_of, feed_readers, name_charts,
+    open, open_window, place_missing_bars, show_bars, source_of, sources, volume_of, your_defaults,
 };
 use crate::bundled::{
     CANDLES, KRAKEN_HOSTS, KRAKEN_SOURCE, LINE, MOVING_AVERAGE, SAMPLE_SOURCE, SAMPLE_SYMBOL,
@@ -747,6 +747,36 @@ fn a_pick_of_what_a_chart_shows_already_leaves_its_split_and_the_history_alone()
     assert!(setup.open(&other_time).unwrap(), "another timeframe opens");
     assert_ne!(setup.shown(), Some(source));
     assert_eq!(drawn_by(&setup, split), Some(source));
+}
+
+#[test]
+fn a_chart_shows_the_same_only_if_bars_symbol_and_timeframe_all_match() {
+    let (setup, _, source) = setup_with_split("charts-on-show");
+    let on_show = || OnShow::of(setup.host.graph(), setup.chart);
+    let shown = on_show();
+    assert_eq!(shown.node, Some(source));
+    let elsewhere = OnShow {
+        node: Some(setup.sample),
+        ..on_show()
+    };
+    assert!(shown.is_same(&elsewhere), "from whichever node");
+    let others = [
+        OnShow {
+            description: None,
+            ..on_show()
+        },
+        OnShow {
+            symbol: "SYM002".into(),
+            ..on_show()
+        },
+        OnShow {
+            timeframe: "1w".into(),
+            ..on_show()
+        },
+    ];
+    for other in others {
+        assert!(!shown.is_same(&other), "{other:?}");
+    }
 }
 
 #[test]
