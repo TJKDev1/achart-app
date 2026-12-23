@@ -355,4 +355,7 @@ fn a_drag_of_the_chart_goes_on_over_the_toast() {
     assert_eq!(over, Pointed::Over, "the drag is over");
     let elsewhere = pointer(&mut toasts, PointerAction::Moved, beside);
     assert_eq!(elsewhere, Pointed::Passed);
+    assert_eq!(pointer(&mut toasts, press, label), Pointed::Taken);
+    let over = pointer(&mut toasts, PointerAction::Moved, label);
+    assert_eq!(over, Pointed::Over, "a press on the toast drags nothing");
 }

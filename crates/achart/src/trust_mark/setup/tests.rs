@@ -3,8 +3,8 @@ use achart_draw::input::{
     Button, Input, Modifiers, NamedKey, PointerAction, PointerEvent, TextEvent, TouchEvent,
     TouchPhase, WheelDelta, WheelEvent,
 };
-use achart_draw::text::Measure;
-use achart_draw::theme::{LengthToken, Mode, Theme};
+use achart_draw::text::{Measure, Metrics};
+use achart_draw::theme::{LengthToken, Mode, Theme, ThemeFile};
 use achart_draw::{Command, Paint, Point, Rect};
 
 use achart_ui::Widget;
@@ -235,6 +235,18 @@ fn header_and_badge_geometry_match_theme_metrics() {
     let one = measure_heading(SYMBOL_PRESETS[0], size, measure);
     let (width, height) = badge_size(&one, size, pad);
     assert!(near(width, height), "a square for one symbol");
+    // A badge half as wide again as it is high is a long one, which keeps its height.
+    let long = Metrics {
+        advance: 20.5,
+        ascent: 10.0,
+        descent: 2.0,
+        boundaries: Vec::new(),
+    };
+    let (width, height) = badge_size(&long, 15.0, 4.0);
+    assert!(
+        near(width, 28.5) && near(height, 19.0),
+        "{width} by {height}"
+    );
     assert!(near(
         compute_header_height(Some(&wide_mark), &theme, measure),
         badge_h.max(heading.height())
@@ -382,7 +394,9 @@ fn right_edges(commands: &[Command]) -> Vec<(f32, f32)> {
 
 #[test]
 fn layout_is_centred_and_clamped() {
-    let theme = Theme::new(Mode::Dark);
+    // A ring of the base's 2 px would hide a sum where a product belongs.
+    let file = ThemeFile::parse("ring", "width.focus = 3").unwrap();
+    let theme = file.theme(Mode::Dark).unwrap();
     let margin = theme.length(LengthToken::LargeSpace);
     let gap = theme.length(LengthToken::LargeSpace);
 

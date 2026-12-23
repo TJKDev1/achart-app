@@ -465,3 +465,19 @@ fn a_notice_rises_above_a_status_bar() {
     let want = 600.0 - theme.length(LengthToken::LargeSpace) - 21.0;
     assert!((bottom - want).abs() < 0.01, "{bottom} for {want}");
 }
+
+#[test]
+fn a_long_notice_is_cut_inside_its_padding() {
+    let theme = Theme::new(Mode::Dark);
+    let commands = Notices::draw_label(&"word ".repeat(60), foot(&theme, 0.0));
+    let panel = panel_of(&commands);
+    let Some(Command::Text { content, .. }) = commands.last() else {
+        panic!("the label last: {commands:?}");
+    };
+    assert!(content.ends_with('\u{2026}'), "{content}");
+    #[expect(clippy::cast_precision_loss, reason = "about 100 characters")]
+    let text = content.chars().count() as f32 * 6.0;
+    // 640 at most, with 16 of padding on both sides.
+    assert!((panel.width - text - 32.0).abs() < 0.01, "{panel:?}");
+    assert!(panel.width <= 640.0 && panel.width > 620.0, "{panel:?}");
+}

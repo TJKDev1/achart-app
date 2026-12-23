@@ -2436,6 +2436,8 @@ fn dark_mode_switches_the_mode_with_undo_and_shows_whether_it_is_dark() {
         "Undo puts back following the system"
     );
     assert_eq!(app.theme.mode(), Mode::Dark);
+    let drawn = app.draw(&mut host, window, size).unwrap();
+    assert!(has_text(&drawn, "Undone: light mode"), "what was undone");
 }
 
 #[test]
