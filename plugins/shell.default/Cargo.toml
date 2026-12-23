@@ -23,7 +23,7 @@ workspace = true
 [dependencies]
 achart-sdk.workspace = true
 # Keep Widget's variants the same in standalone Wasm builds and the desktop workspace.
-achart-ui = { workspace = true, features = ["row-parts"] }
+achart-ui = { workspace = true, features = ["decorations", "row-parts"] }
 
 [dev-dependencies]
 # Reads manifests and runs the plugin's wasm build.

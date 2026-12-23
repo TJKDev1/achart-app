@@ -24,6 +24,7 @@ use achart_host::manifest::{Manifest, Permission, Role, valid_id};
 use achart_host::settings_schema::SettingsSchema;
 use achart_host::shell::ToolPlugin;
 use achart_host::{Commands, read_manifest, read_settings_schema};
+use achart_ui::Icon;
 
 /// The id of the sample source, which a new workspace charts until the picker (#1) exists.
 pub(crate) const SAMPLE_SOURCE: &str = "src.sample";
@@ -124,6 +125,34 @@ pub(crate) fn table() -> Vec<Bundled> {
             required: false,
         },
     ]
+}
+
+/// The icon of the bundled plugin `id` in the plugin manager.
+pub(crate) fn icon(id: &str) -> Option<Icon> {
+    match id {
+        SAMPLE_SOURCE | KRAKEN_SOURCE => Some(Icon::SYMBOL),
+        CANDLES => Some(Icon::CANDLES),
+        LINE | MOVING_AVERAGE => Some(Icon::LINE),
+        VOLUME => Some(Icon::LAYERS),
+        SHELL_DEFAULT => Some(Icon::PANE),
+        TRENDLINE => Some(Icon::TREND_LINE),
+        _ => None,
+    }
+}
+
+/// What the bundled plugin `id` adds, in a few words for the plugin manager.
+pub(crate) fn summary(id: &str) -> &'static str {
+    match id {
+        SAMPLE_SOURCE => "Made-up bars",
+        KRAKEN_SOURCE => "Live crypto prices",
+        CANDLES => "Prices as candlesticks",
+        LINE => "Prices as a line",
+        VOLUME => "Volume under the price",
+        MOVING_AVERAGE => "Simple and exponential",
+        SHELL_DEFAULT => "Bars, tabs and panels",
+        TRENDLINE => "Lines between two points",
+        _ => "",
+    }
 }
 
 /// The prefix of the app's command that makes a tool plugin the active tool, which the plugin's

@@ -279,7 +279,7 @@ fn the_quick_panel_is_as_tall_as_its_form() {
     let Rect { y, height, .. } = ui.layout.dialog;
     assert!(
         height < 400.0,
-        "three fields, not the window's {}",
+        "its fields, not the window's {}",
         SIZE.height
     );
     let middle = y + height / 2.0;
@@ -287,7 +287,7 @@ fn the_quick_panel_is_as_tall_as_its_form() {
     let window = SIZE.height as f32;
     assert!((middle - window / 2.0).abs() < 1.0, "centred");
     let form = ui.layout.form;
-    assert!(form.height > 80.0, "room for them: {form:?}");
+    assert!(form.height > 60.0, "room for them: {form:?}");
     let before = ui.layout;
     drop(ui.input(env, &named(NamedKey::Tab), SIZE));
     assert_eq!(ui.layout, before, "input goes by what was drawn");

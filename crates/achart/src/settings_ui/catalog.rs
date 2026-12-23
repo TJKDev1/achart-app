@@ -763,7 +763,7 @@ fn why_entry(
 
 /// Value stored for `field` in `resolved`'s layer at `layer_index`, falling back to the resolved
 /// value if the layer wasn't applied.
-fn layer_field_value(resolved: &Resolved, layer_index: usize, field: &Field) -> Setting {
+pub(super) fn layer_field_value(resolved: &Resolved, layer_index: usize, field: &Field) -> Setting {
     resolved
         .layer(layer_index)
         .and_then(|layer| match &layer.values {

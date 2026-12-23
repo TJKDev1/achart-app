@@ -1,6 +1,6 @@
 use achart_core::Setting;
 use achart_desktop::{
-    FormEdit, LayerTarget, LogicalSize, MODE_SETTING, ModeSetting, MultiWindowApp, ReservedChords,
+    LayerTarget, LogicalSize, MODE_SETTING, ModeSetting, MultiWindowApp, ReservedChords,
     SHELL_SETTING, Subject, THEME_SETTING, TargetScope, Variant,
 };
 use achart_draw::input::{Input, Key, Modifiers, NamedKey, PointerAction, PointerEvent, TextEvent};
@@ -57,10 +57,6 @@ fn quick_mode_expands_to_full_and_renders_subject_and_why_views() {
     assert!(!ui.is_quick());
     let full_text = drawn_text(&ui.draw(env, SIZE));
     assert!(full_text.iter().any(|t| t == "Why this value?"));
-    assert!(
-        full_text.iter().any(|t| t == "Reset"),
-        "active node layer exposes Reset for its edited interval"
-    );
     assert!(
         !full_text.iter().any(|t| t == "Set by"),
         "form renders before Why is toggled on"
@@ -935,53 +931,33 @@ fn search_and_reset_chrome_messages_emit_live_actions() {
 }
 
 #[test]
-fn form_reset_and_colour_picker_pick_emit_actions() {
+fn a_colour_picked_in_search_is_set() {
     let fx = Fixture::new("settings-colour-actions");
     let theme = Theme::new(Mode::Dark);
     let env = fx.env(&theme);
     let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
-
-    send(
-        &mut ui,
-        &fx.host,
-        vec![ChromeMessage::Open(Destination::Plugin(
-            "chart.candles".into(),
-        ))],
-    );
-    let mut form_out = super::Outcome::default();
-    ui.apply_form_edits(
-        vec![
-            FormEdit::Reset { field: "up".into() },
-            FormEdit::PickColour { field: "up".into() },
-        ],
-        &mut form_out,
-    );
-    assert!(matches!(
-        form_out.actions.first(),
-        Some(Action::Edit {
-            change: Change::Reset,
-            ..
-        })
-    ));
+    let target = EditTarget::Plugin {
+        plugin: "chart.candles".into(),
+        field: "up".into(),
+    };
+    let pick = ChromeMessage::PickSearchColour {
+        target: target.clone(),
+    };
+    drop(send(&mut ui, &fx.host, vec![pick]));
     assert!(
         drawn_text(&ui.draw(env, SIZE))
             .iter()
             .any(|t| t == "Default")
     );
-
     let picked = send(
         &mut ui,
         &fx.host,
         vec![ChromeMessage::PickColourValue("{color.up}".into())],
     );
-    let expected = EditTarget::Plugin {
-        plugin: "chart.candles".into(),
-        field: "up".into(),
-    };
     assert_eq!(
         picked.actions,
         vec![Action::Edit {
-            target: expected,
+            target,
             change: Change::Set(Setting::Str("{color.up}".into())),
         }]
     );

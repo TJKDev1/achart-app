@@ -10,6 +10,7 @@
 pub(crate) mod appearance;
 pub(crate) mod catalog;
 mod layout;
+mod origin;
 pub(crate) mod pages;
 mod preview;
 pub(crate) mod search;
@@ -29,7 +30,7 @@ use achart_draw::theme::{LengthToken, Lengths, Theme};
 use achart_draw::{Command, Point, Rect};
 use achart_host::settings_schema::{FieldKind, SettingsSchema, ToSchema};
 use achart_host::{SettingsForm, View};
-use achart_ui::{Response, Roles, Ui, Widget};
+use achart_ui::{CardPlace, Response, Roles, Ui, Widget};
 use achart_view::Chart;
 
 use self::appearance::{AppChoices, app_fields};
@@ -41,12 +42,13 @@ use self::layout::{
     Layout, Shape, area_of, clipped_frame, contains, filled, frame_commands, local_input,
     on_popover, to_cursor, translate_text_area,
 };
+use self::origin::{Origin, OriginCard};
 use self::preview::Preview;
 use self::search::{Destination, search_fields};
 use self::views::{
-    ChromeMessage, FALLBACK_COLOUR_SETTING, HeaderMode, NavSection, SCOPE_MENU, SEARCH_FIELD,
-    bar_tree, changed_tree, colour_picker_tree, header_tree, preview_title, scopes_tree,
-    search_tree, sidebar_tree, why_tree,
+    ChromeMessage, FALLBACK_COLOUR_SETTING, HeaderMode, NavSection, ORIGIN_RESET, SCOPE_MENU,
+    SEARCH_FIELD, bar_tree, changed_tree, colour_picker_tree, header_tree, origin_tree,
+    preview_title, scopes_tree, search_tree, sidebar_tree, why_tree,
 };
 
 /// The name of the app's own page.
@@ -214,6 +216,8 @@ pub(crate) struct SettingsUi {
     changed_only: Option<ChangedIn>,
     /// Setting target whose inline colour picker is open, if any.
     colour_pick: Option<EditTarget>,
+    /// The card that says where a value was set, while it's open. It takes every event.
+    origin: Option<OriginCard>,
     /// Whether keyboard and IME text route to the engine [`SettingsScreen`] or the chrome.
     focus: Focus,
     screen: SettingsScreen,
@@ -283,6 +287,7 @@ impl SettingsUi {
             why_open: None,
             changed_only: None,
             colour_pick: None,
+            origin: None,
             screen: SettingsScreen::new(),
             bar_ui: Ui::new(),
             sidebar_ui: nav_ui(),
@@ -407,8 +412,67 @@ impl SettingsUi {
         if let Some(body_area) = self.draw_body(env, &lengths, &mut commands) {
             text_area = Some(body_area);
         }
+        self.draw_origin(env, &lengths, &mut commands);
         self.text_area = text_area;
         commands
+    }
+
+    /// Draws the card of a changed value over everything else. It closes once nothing
+    /// sets the value any more.
+    fn draw_origin(
+        &mut self,
+        env: SettingsEnv<'_>,
+        lengths: &Lengths,
+        commands: &mut Vec<Command>,
+    ) {
+        let origin = self.origin_of_card(env);
+        let window = self.layout.window;
+        let Some((open, origin)) = self.origin.as_mut().zip(origin) else {
+            self.origin = None;
+            return;
+        };
+        let place = CardPlace {
+            anchor: open.anchor,
+            room: window,
+        };
+        let tree = origin_tree(&origin);
+        let frame = open.card.view(&tree, place, lengths, env.host.measurer());
+        commands.extend(on_popover(env.theme, frame.commands));
+    }
+
+    /// What the open card says, or `None` if no card is open or its value is the default now.
+    fn origin_of_card(&mut self, env: SettingsEnv<'_>) -> Option<Origin> {
+        let field = self.origin.as_ref()?.field.clone();
+        let page = self.page.clone();
+        let of = |_: &mut SettingsScreen, context: &FormContext<'_>| {
+            let sections = &context.form.sections;
+            let mut entries = sections.iter().flat_map(|section| &section.entries);
+            let entry = entries.find(|entry| entry.field.name == field)?;
+            match &page {
+                Page::Plugin(plugin) => origin::of_defaults(plugin, entry),
+                Page::Subject { subject, .. } => {
+                    let stack = env.host.settings_stack(*subject).ok()?;
+                    origin::of_subject(env.host, *subject, (&stack, context.target), entry)
+                }
+                Page::App | Page::Changed => None,
+            }
+        };
+        self.with_form_context(env.host, env.preferences, of)
+            .flatten()
+    }
+
+    /// Gives `input` to the open card, or returns `None` if none is open.
+    fn origin_input(&mut self, env: SettingsEnv<'_>, input: &Input) -> Option<Outcome> {
+        let origin = self.origin_of_card(env)?;
+        let mut open = self.origin.take()?;
+        let lengths = Lengths::from_theme(env.theme);
+        let tree = origin_tree(&origin);
+        let heard = open.card.input(&tree, input, &lengths, env.host.measurer());
+        // Reset is the card's only control, and closes it.
+        if heard.closed.is_none() && heard.response.messages.is_empty() {
+            self.origin = Some(open);
+        }
+        Some(self.chrome_outcome(env.host, heard.response))
     }
 
     /// The dialog's shape: the Quick panel is as tall as its form needs, once that was drawn.
@@ -606,7 +670,8 @@ impl SettingsUi {
             let mut drawn = frame.commands;
             // An open dropdown's list comes after the form, on a surface of its own.
             let list = drawn.split_off(drawn.len().min(1));
-            self.popover = list.first().and_then(filled);
+            // A colour picker's shadow comes before what it fills.
+            self.popover = list.iter().find_map(filled);
             commands.extend(drawn);
             commands.extend(on_popover(env.theme, list));
             return (self.focus == Focus::Form)
@@ -649,6 +714,9 @@ impl SettingsUi {
         size: LogicalSize<u32>,
     ) -> Outcome {
         self.layout = Layout::compute(env.theme, size, self.shape(env));
+        if let Some(outcome) = self.origin_input(env, input) {
+            return outcome;
+        }
         if is_escape(input) && self.draft.take().is_some() {
             return Outcome::consumed(true);
         }
@@ -682,6 +750,15 @@ impl SettingsUi {
         if is_escape(input) && self.colour_pick.is_some() {
             self.colour_pick = None;
             return Outcome::consumed(true);
+        }
+        // The form's open list or colour picker hears of everything first: a press beside it only
+        // closes it.
+        if self.shows_form() && self.popover.is_some() {
+            let outcome = self.drive_form_input(env, input);
+            if outcome.used {
+                self.focus = Focus::Form;
+                return outcome;
+            }
         }
         if let Input::Pointer(event) = input
             && is_primary_press(input)
@@ -729,6 +806,10 @@ impl SettingsUi {
     /// Routes committed or preedit IME text to the focused field (engine form, active pane or
     /// sidebar search field).
     pub(crate) fn text(&mut self, env: SettingsEnv<'_>, event: &TextEvent) -> Outcome {
+        // The open card has no text field.
+        if self.origin.is_some() {
+            return Outcome::consumed(false);
+        }
         if self.shows_form() && self.focus == Focus::Form {
             let mut outcome = Outcome::default();
             let edits = self.with_form_context(env.host, env.preferences, |screen, context| {
@@ -1023,21 +1104,17 @@ impl SettingsUi {
                         outcome.redraw = true;
                     }
                 }
-                FormEdit::Reset { field } => {
-                    if let Some(target) = self.page_edit_target(field) {
-                        outcome.actions.push(Action::Edit {
-                            target,
-                            change: Change::Reset,
-                        });
-                        outcome.redraw = true;
+                FormEdit::Origin { field, anchor } => {
+                    let mut open = OriginCard::new(field, anchor);
+                    // A press shows no ring, as in the navigation.
+                    if self.by_key {
+                        open.card.ui_mut().set_focus(Some(ORIGIN_RESET));
                     }
+                    self.origin = Some(open);
+                    outcome.redraw = true;
                 }
                 // The page has its own control for whose values it changes.
                 FormEdit::Target(_) => {}
-                FormEdit::PickColour { field } => {
-                    self.colour_pick = self.page_edit_target(field);
-                    outcome.redraw = true;
-                }
                 FormEdit::Close => {
                     outcome.actions.push(Action::Close);
                     outcome.redraw = true;
@@ -1146,6 +1223,7 @@ impl SettingsUi {
         self.why = false;
         self.why_open = None;
         self.colour_pick = None;
+        self.origin = None;
         self.screen = SettingsScreen::new();
         self.screen.set_advanced(more);
     }

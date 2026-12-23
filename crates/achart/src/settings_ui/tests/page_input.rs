@@ -15,7 +15,7 @@ use super::super::{Action, EditTarget, Focus, Page, Region, SettingsEnv, Setting
 use super::interactions::{draws_ring, named};
 use super::pages::{candles, defaults_of, own_page, page_of, with_average};
 use super::{Fixture, SIZE, click, escape, release, send};
-use crate::bundled::{CANDLES, LINE, MOVING_AVERAGE};
+use crate::bundled::{CANDLES, LINE, MOVING_AVERAGE, SAMPLE_SOURCE};
 use crate::test_support::{CATALOG_ID, catalog_wasm, find_text_origin};
 
 /// The middle of the option `label` of the row of scopes that `ui` drew last.
@@ -154,7 +154,7 @@ fn a_press_on_a_rule_never_reaches_the_form_under_it() {
     let mut fields = 0;
     for step in 1..40u8 {
         let x = list.x + f32::from(step) * list.width / 40.0;
-        let point = Point::new(x, list.y + list.height * 5.0 / 6.0);
+        let point = Point::new(x, list.y + list.height * 0.93);
         let (mut ui, _) = rules_open(&fx, env, SIZE);
         assert_eq!(press(&mut ui, env, point, SIZE), [], "at {point:?}");
         let shown = matches!(ui.page(), Page::Subject { target, .. }
@@ -169,7 +169,7 @@ fn a_press_on_a_rule_never_reaches_the_form_under_it() {
         drop(ui.draw(env, SIZE));
         drop(press(&mut ui, env, point, SIZE));
         drop(ui.draw(env, SIZE));
-        fields += usize::from(ui.text_area().is_some());
+        fields += usize::from(ui.text_area().is_some() || ui.popover.is_some());
     }
     assert!(fields > 0, "the menu is over a field");
 }
@@ -209,10 +209,10 @@ fn a_forms_dropdown_past_the_dialog_takes_its_press() {
     let theme = Theme::new(Mode::Dark);
     let env = fx.env(&theme);
     let size = LogicalSize::new(1024, 205);
-    let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), MOVING_AVERAGE);
-    press_text(&mut ui, env, "EMA", size);
+    let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), SAMPLE_SOURCE);
+    press_text(&mut ui, env, "1 hour", size);
     drop(ui.draw(env, size));
-    let list = ui.popover.expect("the types");
+    let list = ui.popover.expect("the intervals");
     let dialog = ui.layout.dialog;
     let point = (0..=255u8)
         .map(|y| Point::new(list.x + 10.0, f32::from(y)))

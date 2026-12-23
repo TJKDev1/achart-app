@@ -10,12 +10,13 @@ use achart_draw::theme::ColorToken;
 use achart_host::settings_schema::{FieldKind, LineStyle, SettingsSchema, same_setting};
 use achart_ui::{
     Axis, Button, ButtonIcon, ButtonKind, CheckLook, Checkbox, Choices, FieldLook, Gap, Grid,
-    Handler, Icon, Key, List, Menu, MenuItem, MenuTrigger, NumberField, RowEnd, RowParts, Rows,
-    Scroll, Stack, Swatch, TextField, TextStyle, Widget,
+    Handler, Icon, Key, List, Menu, MenuItem, MenuTrigger, NumberField, RowEnd, RowHeight,
+    RowParts, Rows, Scroll, Stack, Swatch, TextField, TextStyle, Widget,
 };
 
 use super::appearance::shown_fields;
 use super::catalog::{ChangedGroups, ChangedIn, WhyEntry, WhySource};
+use super::origin::{Origin, OriginValue};
 use super::pages::Scopes;
 use super::search::{Destination, SearchHit, SearchResults};
 use super::{Action, Change, EditTarget};
@@ -54,6 +55,8 @@ const PANE_SCROLL: Key = Key::named("settings.pane.scroll");
 const CHANGED_FILTER: Key = Key::named("settings.changed.filter");
 const WHY_OPEN: Key = Key::named("settings.why.open");
 const WHY_RESET: Key = Key::named("settings.why.reset");
+pub(super) const ORIGIN_RESET: Key = Key::named("settings.origin.reset");
+const ORIGIN_COLOUR: Key = Key::named("settings.origin.colour");
 const CHANGED_RESET: Key = Key::named("settings.changed.reset");
 const SEARCH_CONTROL: Key = Key::named("settings.search.control");
 const SEARCH_OPEN: Key = Key::named("settings.search.open");
@@ -436,6 +439,8 @@ fn grid(
 ) -> Widget<'static, ChromeMessage> {
     Widget::Grid(Grid {
         columns,
+        widths: Vec::new(),
+        rows: RowHeight::Fit,
         gap: Gap::Large,
         children,
     })
@@ -542,6 +547,8 @@ pub(crate) fn search_tree(
     }
     let grid = Widget::Grid(Grid {
         columns: SEARCH_COLUMNS,
+        widths: Vec::new(),
+        rows: RowHeight::Fit,
         gap: Gap::Medium,
         children: cells,
     });
@@ -888,6 +895,50 @@ fn why_reset(index: usize, rank: usize, target: EditTarget) -> Widget<'static, C
         ButtonKind::Quiet,
         ChromeMessage::reset(target),
     )
+}
+
+/// The card a changed value's dot opens: where the value was set, the values it covers, and Reset.
+pub(crate) fn origin_tree(origin: &Origin) -> Widget<'static, ChromeMessage> {
+    let cells = origin.values.iter().flat_map(|value| {
+        let label = Widget::styled(value.label.clone(), TextStyle::Muted);
+        [label, origin_value(value)]
+    });
+    let mut parts = vec![
+        Widget::styled(origin.set.clone(), TextStyle::Strong),
+        Widget::Grid(Grid {
+            columns: 2,
+            widths: Vec::new(),
+            rows: RowHeight::Fit,
+            gap: Gap::Medium,
+            children: cells.collect(),
+        }),
+    ];
+    if let Some(target) = origin.reset.clone() {
+        let message = ChromeMessage::reset(target);
+        parts.push(Widget::Divider);
+        parts.push(button(ORIGIN_RESET, "Reset", ButtonKind::Quiet, message));
+    }
+    Widget::Stack(Stack {
+        axis: Axis::Column,
+        gap: Gap::Medium,
+        padding: Gap::None,
+        children: parts,
+    })
+}
+
+/// A value in the card, after a square of it if it's a colour.
+fn origin_value(value: &OriginValue) -> Widget<'static, ChromeMessage> {
+    let text = Widget::text(value.text.clone());
+    let Some(paint) = value.paint else {
+        return text;
+    };
+    let square = Widget::Swatch(Swatch {
+        key: ORIGIN_COLOUR,
+        paint,
+        label: "".into(),
+        on_press: None,
+    });
+    row(Gap::Small, vec![square, text])
 }
 
 /// Builds the inline colour picker view (`docs/SETTINGS.md` §10): default role first, then the

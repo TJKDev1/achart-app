@@ -10,7 +10,7 @@ use achart_host::manifest::{Manifest, Role};
 use achart_host::settings_schema::ToSchema;
 
 use super::{CONFIRM, module_of, removed_ids};
-use crate::bundled::{Bundled, LINE, granted, is_loaded};
+use crate::bundled::{self, Bundled, LINE, granted, is_loaded};
 use crate::picker;
 use crate::settings_ui::catalog::humanize_id;
 
@@ -328,6 +328,8 @@ pub(crate) fn bundled_rows(
             kind: kind(&manifest).into(),
             granted: granted(&manifest.permissions, &bundled.grants),
             state,
+            icon: bundled::icon(id),
+            summary: bundled::summary(id).into(),
             usage: words,
             effects: effects(subject),
             confirm: confirm(
