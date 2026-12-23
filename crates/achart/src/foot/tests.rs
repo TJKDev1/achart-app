@@ -43,8 +43,8 @@ fn a_line_that_fits_is_whole_and_a_longer_one_ends_in_an_ellipsis() {
 #[test]
 fn a_cut_never_ends_in_two_ellipses_or_splits_a_character() {
     assert_eq!(said("Wait\u{2026} more", 40.0), "Wait\u{2026}");
-    assert_eq!(said("Cafe\u{301}s are open", 30.0), "Cafe\u{301}\u{2026}");
-    assert_eq!(said("Caf\u{65}\u{301}s", 24.0), "Caf\u{2026}");
+    assert_eq!(said("Zoe\u{308}s chart", 24.0), "Zoe\u{308}\u{2026}");
+    assert_eq!(said("Zoe\u{308}s chart", 18.0), "Zo\u{2026}");
 }
 
 #[test]
