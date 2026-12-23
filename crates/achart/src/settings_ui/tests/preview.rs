@@ -15,6 +15,7 @@ use super::super::{Page, SettingsEnv, SettingsUi, SubjectOpen};
 use super::pages::{candles, own_page, with_average};
 use super::{Fixture, drawn_text, near, send};
 use crate::bundled::{CANDLES, LINE, MOVING_AVERAGE, SAMPLE_SOURCE};
+use crate::test_support::line_wasm;
 
 const WIDE: LogicalSize<u32> = LogicalSize::new(1400, 900);
 
@@ -126,6 +127,14 @@ fn the_pages_of_what_the_chart_draws_have_a_preview() {
 }
 
 #[test]
+fn a_plugin_that_draws_nothing_on_the_chart_has_no_preview() {
+    let mut fx = Fixture::new("preview-absent");
+    fx.host.load_series_plugin(&line_wasm()).unwrap();
+    assert!(draws_on(&fx.host, fx.chart, CANDLES));
+    assert!(!draws_on(&fx.host, fx.chart, LINE), "loaded, but not added");
+}
+
+#[test]
 fn the_quick_panel_has_no_preview() {
     let fx = Fixture::new("preview-quick");
     let subject = candles(&fx);
@@ -162,6 +171,24 @@ fn preview_of(drawn: &[Command], rect: Rect) -> Vec<Command> {
     drawn[start + 1..end].to_vec()
 }
 
+/// Checks that everything `commands` clip lies in `rect`.
+fn assert_inside(commands: &[Command], rect: Rect) {
+    let mut clips = 0;
+    for command in commands {
+        let Command::Clip {
+            offset, rect: clip, ..
+        } = command
+        else {
+            continue;
+        };
+        clips += 1;
+        let (left, top) = (clip.x + offset.x - rect.x, clip.y + offset.y - rect.y);
+        assert!(left >= 0.0 && left + clip.width <= rect.width, "{clip:?}");
+        assert!(top >= 0.0 && top + clip.height <= rect.height, "{clip:?}");
+    }
+    assert!(clips > 0, "a clipped plot");
+}
+
 #[test]
 fn the_preview_draws_the_newest_bars_and_leaves_the_windows_chart_alone() {
     let (mut fx, _, _) = with_average("preview-draws");
@@ -178,6 +205,7 @@ fn the_preview_draws_the_newest_bars_and_leaves_the_windows_chart_alone() {
     let (first, rect) = drawn(&mut fx);
     assert!(first.starts_with(&alone), "the window's chart is as it was");
     let preview = preview_of(&first, rect.unwrap());
+    assert_inside(&preview, rect.unwrap());
     // Each candle's wick is a line. The newest is half a bar before the room right of it.
     let gap = preview.iter().find_map(|command| {
         let Command::Clip { rect, commands, .. } = command else {
