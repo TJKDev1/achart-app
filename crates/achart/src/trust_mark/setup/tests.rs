@@ -7,7 +7,7 @@ use achart_draw::text::Measure;
 use achart_draw::theme::{LengthToken, Mode, Theme};
 use achart_draw::{Command, Paint, Point, Rect};
 
-use achart_ui::{ButtonKind, Widget};
+use achart_ui::Widget;
 
 use super::{
     COLOR_PRESETS, HEADING, MAX_PANEL_HEIGHT, MAX_PANEL_WIDTH, SYMBOL_PRESETS, SetupOutcome,
@@ -51,8 +51,48 @@ fn tap(
     size: LogicalSize<u32>,
     measure: &dyn Measure,
 ) -> SetupOutcome {
-    drop(setup.input(&click(point), theme, size, measure));
-    setup.input(&release(point), theme, size, measure)
+    // A segment acts on the press and a button on the release.
+    let pressed = setup.input(&click(point), theme, size, measure);
+    let released = setup.input(&release(point), theme, size, measure);
+    SetupOutcome {
+        saved: pressed.saved.or(released.saved),
+        redraw: pressed.redraw || released.redraw,
+    }
+}
+
+/// The groups of `setup`'s screen, in order.
+fn sections(setup: &TrustMarkSetup, theme: &Theme) -> Vec<Widget<'static, super::Message>> {
+    let Widget::Scroll(scroll) = setup.build_tree(400.0, theme) else {
+        panic!("a scroll area");
+    };
+    let Widget::Stack(column) = *scroll.child else {
+        panic!("a column");
+    };
+    column.children
+}
+
+/// What `section` offers to pick from.
+fn presets<'w>(
+    section: &'w Widget<'static, super::Message>,
+) -> &'w Widget<'static, super::Message> {
+    let Widget::Stack(group) = section else {
+        panic!("a group: {section:?}");
+    };
+    let Widget::Grid(row) = &group.children[1] else {
+        panic!("a row under the name: {group:?}");
+    };
+    &row.children[0]
+}
+
+#[test]
+fn a_symbol_of_the_users_own_marks_no_preset() {
+    let mut setup = TrustMarkSetup::new();
+    setup.symbol = "Z".into();
+    let sections = sections(&setup, &Theme::new(Mode::Dark));
+    let Widget::Segmented(symbols) = presets(&sections[0]) else {
+        panic!("the symbols: {sections:?}");
+    };
+    assert_eq!(symbols.selected, SYMBOL_PRESETS.len());
 }
 
 #[test]
@@ -91,25 +131,21 @@ fn preset_clicks_update_mark_and_confirm_returns_it() {
     let expected = TrustMark::new(SYMBOL_PRESETS[3], COLOR_PRESETS[1].1).unwrap();
     assert_eq!(setup.current_mark().unwrap(), expected);
 
-    // Selected symbol preset uses Secondary while unselected presets use Quiet.
-    let tree = setup.build_tree(400.0);
-    let Widget::Scroll(scroll) = &tree else {
-        panic!("expected Scroll");
+    let sections = sections(&setup, &theme);
+    let Widget::Segmented(symbols) = presets(&sections[0]) else {
+        panic!("the symbols: {sections:?}");
     };
-    let Widget::Stack(column) = scroll.child.as_ref() else {
-        panic!("expected Column");
+    assert_eq!(symbols.selected, 3);
+    let Widget::Grid(colours) = presets(&sections[1]) else {
+        panic!("the colours: {sections:?}");
     };
-    let Widget::Grid(grid) = &column.children[1] else {
-        panic!("expected symbol Grid");
-    };
-    assert!(matches!(
-        &grid.children[0],
-        Widget::Button(b) if b.kind == ButtonKind::Quiet
-    ));
-    assert!(matches!(
-        &grid.children[3],
-        Widget::Button(b) if b.kind == ButtonKind::Secondary
-    ));
+    let ticked: Vec<bool> = colours
+        .children
+        .iter()
+        .map(|tile| matches!(tile, Widget::SwatchTile(tile) if tile.tick.is_some()))
+        .collect();
+    let only_crimson: Vec<bool> = (0..COLOR_PRESETS.len()).map(|index| index == 1).collect();
+    assert_eq!(ticked, only_crimson);
 
     // Escape must not bypass or confirm first-start setup.
     assert!(
@@ -196,6 +232,9 @@ fn header_and_badge_geometry_match_theme_metrics() {
     let (badge_w, badge_h) = badge_size(&sym, size, pad);
     assert!(near(badge_h, sym.height().max(size) + pad));
     assert!(near(badge_w, sym.advance + 2.0 * pad));
+    let one = measure_heading(SYMBOL_PRESETS[0], size, measure);
+    let (width, height) = badge_size(&one, size, pad);
+    assert!(near(width, height), "a square for one symbol");
     assert!(near(
         compute_header_height(Some(&wide_mark), &theme, measure),
         badge_h.max(heading.height())

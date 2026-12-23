@@ -5,11 +5,12 @@ mod removal;
 mod settings;
 mod tools;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use achart_chart::ChartView;
-use achart_core::{ChartId, Timestamp, Walked};
+use achart_core::{ChartId, Graph, Timestamp, Walked};
 use achart_desktop::{
     Appearance, CHART_TYPE_COMMAND, ChartWindow, CommandRun, Cursor, DesktopError, Dialogs, Host,
     Keymap, LogicalSize, ModeSetting, MultiWindowApp, Owner, PluginLoaded, PreferencesUndoError,
@@ -17,7 +18,9 @@ use achart_desktop::{
     ThemeFiles, ThemeOptions, ThemeProblem, ThemeStack, WindowFrame, WindowKey, Windows,
     WorkspaceError, chord_from_text, palette_command,
 };
-use achart_draw::input::{Input, KeyEvent, KeyState, PointerAction, TextEvent, TouchPhase};
+use achart_draw::input::{
+    Input, KeyEvent, KeyState, PointerAction, PointerEvent, TextEvent, TouchPhase,
+};
 use achart_draw::text::Run;
 use achart_draw::theme::{FontToken, LengthToken, Mode, Theme, WeightToken};
 use achart_draw::{Command, Font, Weight};
@@ -792,8 +795,9 @@ impl AChart {
             self.trust_window()
         };
         if let Some(shown_in) = shown_in {
+            let revision = self.content_revision(host);
             self.toasts
-                .walked(shown_in, walk, self.content_revision(host));
+                .walked(shown_in, walk, walked_step(host.graph(), walk), revision);
         }
         true
     }
@@ -918,16 +922,17 @@ impl AChart {
         }
     }
 
-    /// Returns true if the active toast in `window` took the pointer event.
-    fn handle_toast_pointer(
+    /// Gives `input` to the toast in `window`, and makes the walk its button asks for. Returns what
+    /// the chart gets instead, or `None` if the toast took it.
+    fn past_toast<'i>(
         &mut self,
         host: &mut Host,
         window: WindowKey,
-        input: &Input,
+        input: &'i Input,
         size: LogicalSize<u32>,
-    ) -> bool {
+    ) -> Option<Cow<'i, Input>> {
         let Input::Pointer(event) = input else {
-            return false;
+            return Some(Cow::Borrowed(input));
         };
         let above = self.toast_above(host, window);
         let surface = Surface {
@@ -938,19 +943,21 @@ impl AChart {
             .toasts
             .pointer(window, event, (surface, above), host.measurer())
         {
-            Pointed::Passed => false,
-            Pointed::Taken => {
-                // Already redrawing here; drain the flag so the next input doesn't redraw twice.
-                let _changed = self.toasts.take_changed();
-                true
+            Pointed::Passed => return Some(Cow::Borrowed(input)),
+            Pointed::Over => {
+                return Some(Cow::Owned(Input::Pointer(PointerEvent {
+                    action: PointerAction::Left,
+                    ..*event
+                })));
             }
+            Pointed::Taken => {}
             Pointed::Pressed(walk) => {
                 self.walk(host, window, walk);
-                // Already redrawing here; drain the flag so the next input doesn't redraw twice.
-                let _changed = self.toasts.take_changed();
-                true
             }
         }
+        // The window redraws anyway; drain the flag so the next input doesn't redraw it again.
+        let _changed = self.toasts.take_changed();
+        None
     }
 
     /// The palette closes before the catalogs answer. The picker has its own status line.
@@ -1376,6 +1383,15 @@ impl AChart {
     }
 }
 
+/// The name of the step that `walk` just went through, unless the app made it to tidy up.
+fn walked_step(graph: &Graph, walk: Walk) -> Option<&str> {
+    let label = match walk {
+        Walk::Undo => graph.redo_label(),
+        Walk::Redo => graph.undo_label(),
+    };
+    label.filter(|&label| label != sources::TIDY)
+}
+
 impl MultiWindowApp for AChart {
     fn before_step(&mut self, host: &mut Host, now: Timestamp) -> Result<(), DesktopError> {
         // The app keeps no journal yet, so it drops each step's to keep memory flat.
@@ -1483,9 +1499,10 @@ impl MultiWindowApp for AChart {
         }
         // A toast whose step an edit has since followed walks nothing.
         self.toasts.follow(self.content_revision(host));
-        if self.handle_toast_pointer(host, window, input, size) {
+        let Some(input) = self.past_toast(host, window, input, size) else {
             return Ok(true);
-        }
+        };
+        let input = input.as_ref();
         // Reserved chords, the shell and charts see the event first; a bound keymap command runs
         // only when none of them used the key.
         self.latest_input = Some((window, size));

@@ -11,8 +11,8 @@ use achart_draw::text::{Measure, Metrics, Run};
 use achart_draw::theme::{ColorToken, FontToken, LengthToken, Lengths, Theme, WeightToken};
 use achart_draw::{Color, Command, Length, Paint, Point, Rect};
 use achart_ui::{
-    Area, Axis, Button, ButtonIcon, ButtonKind, FieldLook, Gap, Grid, Handler, Key, RowHeight,
-    Scroll, Stack, Swatch, TextField, TextStyle, Track, Ui, Widget,
+    Area, Axis, Button, ButtonIcon, ButtonKind, Choices, FieldLook, Gap, Grid, Handler, Key,
+    RowHeight, Scroll, Stack, SwatchTile, TextField, TextStyle, Track, Ui, Widget,
 };
 
 use super::{format_hex_color, parse_hex_color};
@@ -45,6 +45,8 @@ pub(crate) const COLOR_PRESETS: [(&str, Color); 8] = [
 /// How many colours go in a row, and how wide each is with its name, in ems.
 const COLOR_COLUMNS: usize = 4;
 const COLOR_EMS: f32 = 7.0;
+/// How wide the field for a symbol or colour of the user's own is, in ems.
+const FIELD_EMS: f32 = 6.5;
 
 const SCROLL_KEY: Key = Key::named("trust_mark.setup.scroll");
 const SYMBOL_KEYS: Key = Key::named("trust_mark.setup.symbol");
@@ -174,7 +176,7 @@ impl TrustMarkSetup {
             measure,
             &mut commands,
         );
-        let tree = self.build_tree(self.layout.body.height);
+        let tree = self.build_tree(self.layout.body.height, theme);
         let lengths = Lengths::from_theme(theme);
         let frame = self.ui.view(
             &tree,
@@ -213,7 +215,7 @@ impl TrustMarkSetup {
         measure: &dyn Measure,
     ) -> SetupOutcome {
         self.lay_out(theme, size, measure);
-        let tree = self.build_tree(self.layout.body.height);
+        let tree = self.build_tree(self.layout.body.height, theme);
         let lengths = Lengths::from_theme(theme);
         let local = local_input(input, self.layout.body.x, self.layout.body.y);
         let response = self.ui.input(&tree, &local, &lengths, measure);
@@ -239,7 +241,7 @@ impl TrustMarkSetup {
         theme: &Theme,
         measure: &dyn Measure,
     ) -> SetupOutcome {
-        let tree = self.build_tree(self.layout.body.height);
+        let tree = self.build_tree(self.layout.body.height, theme);
         let lengths = Lengths::from_theme(theme);
         let response = self.ui.text(&tree, event, &lengths, measure);
         self.cursor = to_cursor(response.cursor);
@@ -251,7 +253,7 @@ impl TrustMarkSetup {
         let preview = self.current_mark();
         let header = compute_header_height(preview.as_ref().ok(), theme, measure);
         let most = compute_layout(theme, size, header, f32::INFINITY);
-        let tree = self.build_tree(most.body.height);
+        let tree = self.build_tree(most.body.height, theme);
         let area = Area {
             width: most.body.width,
             height: most.body.height,
@@ -288,91 +290,107 @@ impl TrustMarkSetup {
         SetupOutcome { saved, redraw }
     }
 
-    fn build_tree(&self, height: f32) -> Widget<'static, Message> {
-        let problem = self.current_mark().err().map(MarkProblem::label);
-        let mut items = Vec::new();
-        self.append_symbol_section(&mut items);
-        self.append_colour_section(&mut items);
+    fn build_tree(&self, height: f32, theme: &Theme) -> Widget<'static, Message> {
+        let mark = self.current_mark();
+        let problem = mark.as_ref().err().map(|problem| problem.label());
+        let mut foot = Vec::new();
         if let Some(warning) = problem.or(self.save_error) {
-            items.push(Widget::styled(warning, TextStyle::Warning));
+            foot.push(Widget::styled(warning, TextStyle::Warning));
         }
-        items.push(footer(problem.is_none()));
+        foot.push(footer(problem.is_none()));
         Widget::Scroll(Scroll {
             key: SCROLL_KEY,
             height,
-            child: Box::new(Widget::Stack(Stack {
-                axis: Axis::Column,
-                gap: Gap::Medium,
-                padding: Gap::None,
-                children: items,
-            })),
+            child: Box::new(column(
+                Gap::Large,
+                vec![
+                    self.symbol_section(),
+                    self.colour_section(mark.as_ref().ok(), theme),
+                    column(Gap::Medium, foot),
+                ],
+            )),
         })
     }
 
-    fn append_symbol_section(&self, items: &mut Vec<Widget<'static, Message>>) {
-        // `TextField::label` is for assistive tech only, so the visible heading names the group.
-        items.push(Widget::styled("Symbol", TextStyle::Muted));
-        let children = SYMBOL_PRESETS
-            .iter()
-            .enumerate()
-            .map(|(index, &preset)| {
-                let kind = if self.symbol == preset {
-                    ButtonKind::Secondary
-                } else {
-                    ButtonKind::Quiet
-                };
-                Widget::Button(Button {
-                    icon: ButtonIcon::None,
-                    key: SYMBOL_KEYS.child(index as u64),
-                    label: preset.into(),
-                    kind,
-                    on_press: Some(Message::Symbol(preset.to_owned())),
-                })
-            })
-            .collect();
-        items.push(Widget::Grid(Grid {
-            columns: SYMBOL_PRESETS.len(),
-            widths: Vec::new(),
-            rows: RowHeight::Fit,
-            gap: Gap::Small,
-            children,
-        }));
-        items.push(text_field(
-            SYMBOL_FIELD_KEY,
-            &self.symbol,
-            "Symbol",
-            Message::Symbol,
-        ));
+    /// The symbols to pick from, and at the end of their row a field for any other.
+    fn symbol_section(&self) -> Widget<'static, Message> {
+        let chosen = SYMBOL_PRESETS.iter().position(|&one| one == self.symbol);
+        let presets = Widget::Segmented(Choices {
+            key: SYMBOL_KEYS,
+            options: SYMBOL_PRESETS.map(Into::into).into(),
+            selected: chosen.unwrap_or(SYMBOL_PRESETS.len()),
+            sends_shown: false,
+            label: "Symbol".into(),
+            on_select: Some(Handler::new(|index: usize| {
+                let picked = SYMBOL_PRESETS.get(index).copied();
+                Message::Symbol(picked.unwrap_or_default().to_owned())
+            })),
+        });
+        let field = text_field(SYMBOL_FIELD_KEY, &self.symbol, "Symbol", Message::Symbol);
+        section("Symbol", presets, field)
     }
 
-    fn append_colour_section(&self, items: &mut Vec<Widget<'static, Message>>) {
-        items.push(Widget::styled("Colour", TextStyle::Muted));
+    /// The colours to pick from, with a tick on that of `mark`, and a field for any other.
+    fn colour_section(&self, mark: Option<&TrustMark>, theme: &Theme) -> Widget<'static, Message> {
         let children = COLOR_PRESETS
             .iter()
             .enumerate()
-            .map(|(index, &(label, color))| {
-                Widget::Swatch(Swatch {
+            .map(|(index, &(name, color))| {
+                let chosen = mark.filter(|mark| mark.color() == color);
+                Widget::SwatchTile(SwatchTile {
                     key: COLOR_KEYS.child(index as u64),
                     paint: Paint::Color(color),
-                    label: label.into(),
-                    on_press: Some(Message::PickColor(color)),
+                    name: name.into(),
+                    shows_name: true,
+                    tick: chosen.map(|mark| Paint::Color(mark.ink(theme))),
+                    on_press: Message::PickColor(color),
                 })
             })
             .collect();
-        items.push(Widget::Grid(Grid {
+        let presets = Widget::Grid(Grid {
             columns: COLOR_COLUMNS,
             widths: vec![Track::Ems(COLOR_EMS); COLOR_COLUMNS],
             rows: RowHeight::Fit,
             gap: Gap::Small,
             children,
-        }));
-        items.push(text_field(
+        });
+        let field = text_field(
             COLOR_FIELD_KEY,
             &self.color_text,
             "Colour",
             Message::EditColor,
-        ));
+        );
+        section("Colour", presets, field)
     }
+}
+
+/// A group: its `name`, then `presets` with `field` at the end of their row.
+fn section(
+    name: &'static str,
+    presets: Widget<'static, Message>,
+    field: Widget<'static, Message>,
+) -> Widget<'static, Message> {
+    let row = Widget::Grid(Grid {
+        columns: 2,
+        widths: vec![Track::Fill, Track::Ems(FIELD_EMS)],
+        rows: RowHeight::Fit,
+        gap: Gap::Medium,
+        children: vec![presets, field],
+    });
+    // A text field's label is for screen readers only, so the heading names the group.
+    column(
+        Gap::Medium,
+        vec![Widget::styled(name, TextStyle::Muted), row],
+    )
+}
+
+fn column(gap: Gap, children: Vec<Widget<'static, Message>>) -> Widget<'static, Message> {
+    Widget::Stack(Stack {
+        axis: Axis::Column,
+        gap,
+        padding: Gap::None,
+        children,
+    })
 }
 
 fn text_field(
@@ -419,12 +437,12 @@ fn measure_heading(text: &str, size: f32, measure: &dyn Measure) -> Metrics {
     })
 }
 
-/// Badge `(width, height)` for `symbol`, matching the engine's private `mark_badge` layout on
-/// `PermissionPrompt` and `PluginManager` (shared helper for a second app waits on engine API).
+/// The badge's `(width, height)` for `symbol`: a square for one about as wide as high, as in the
+/// plugin manager's title, and wider for a long one.
 fn badge_size(symbol: &Metrics, size: f32, badge_pad: f32) -> (f32, f32) {
     let height = symbol.height().max(size) + badge_pad;
     let width = (symbol.advance + 2.0 * badge_pad).max(height);
-    (width, height)
+    (width, if width < 1.5 * height { width } else { height })
 }
 
 fn compute_header_height(mark: Option<&TrustMark>, theme: &Theme, measure: &dyn Measure) -> f32 {

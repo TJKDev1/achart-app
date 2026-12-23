@@ -871,14 +871,15 @@ notice and its toast. `Windows::walked` opens it again as a new window, though: 
 every bar, since viewports stay out of the history, and its theme layer and its charts' are gone
 (engine ADR 0066).
 
-**The toast.** After an undo the window where the key was pressed shows "Undone" with a Redo
-button, and after a redo "Redone" with Undo; the button walks the other way. One toast shows at a
+**The toast.** After an undo the window where the key was pressed shows "Undone: symbol changed" with
+a Redo button, and after a redo "Redone: …" with Undo; the button walks the other way. The words after
+the colon are the step's name in the graph's history, or what the toast of an app setting said. A
+step without a name shows "Undone" alone. A toast covers the chart, so the crosshair goes while the
+pointer is over it, but a drag that started on the chart goes on. One toast shows at a
 time, centred above the window's foot and above a series problem's notice, and goes after 6
 seconds of the pointer being elsewhere. A walk that fails shows "Couldn't undo" or "Couldn't
 redo" and reports the error in full. The toast keeps the graph's revision after its walk and
 goes as soon as the revision moves on, so its button never walks back an edit made after it.
-SETTINGS.md's toast names the action, as in "Undone: hollow up candles"; the history's steps
-carry no names yet, so the toast says only "Undone" until they do.
 
 Two of SETTINGS.md §10's toast rules wait: it pauses while focused, but the app has no keyboard
 focus outside the picker yet, and its button has no pressed state, since a press acts at once.

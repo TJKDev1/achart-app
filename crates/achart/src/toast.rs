@@ -73,8 +73,10 @@ struct Shown {
 /// What a pointer event did to the toast.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Pointed {
-    /// It isn't a press of the primary button on the toast, so the chart gets it too.
+    /// It isn't on the toast, or ends a drag that started elsewhere, so the chart gets it.
     Passed,
+    /// The pointer moved over the toast, which covers the chart, so the chart shows no crosshair.
+    Over,
     /// A press on the toast, outside its button, which the chart doesn't get.
     Taken,
     /// A press on the toast's button, which makes this walk.
@@ -87,17 +89,29 @@ pub(crate) struct Toasts {
     shown: Option<Shown>,
     /// Whether a toast came, went or changed since [`take_changed`](Self::take_changed).
     changed: bool,
+    /// Whether a press beside the toast is still held, whose moves the chart gets over it too.
+    is_dragging: bool,
 }
 
 impl Toasts {
-    /// Shows in `window` that `walk` went through, leaving the graph at `revision`: "Undone"
-    /// with a Redo button, or "Redone" with an Undo button.
-    pub(crate) fn walked(&mut self, window: WindowKey, walk: Walk, revision: u64) {
-        let label = match walk {
+    /// Shows in `window` that `walk` went through `step`, if it has a name, leaving the graph at
+    /// `revision`: "Undone: symbol changed" with a Redo button, or "Redone" with an Undo button.
+    pub(crate) fn walked(
+        &mut self,
+        window: WindowKey,
+        walk: Walk,
+        step: Option<&str>,
+        revision: u64,
+    ) {
+        let walked = match walk {
             Walk::Undo => "Undone",
             Walk::Redo => "Redone",
         };
-        self.show(window, label.into(), Some(walk.back()), revision);
+        let label = step.map_or_else(
+            || walked.to_owned(),
+            |step| format!("{walked}: {}", mid_sentence(step)),
+        );
+        self.show(window, label, Some(walk.back()), revision);
     }
 
     /// Shows in `window` that a live edit succeeded at `revision`, with an Undo button
@@ -174,8 +188,9 @@ impl Toasts {
     }
 
     /// Follows `event` in `window`, where the toast is drawn on `surface`, raised by `above`
-    /// pixels (see [`draw`](Self::draw)). A press of the
-    /// primary button on the toast is the toast's; every other event passes to the chart.
+    /// pixels (see [`draw`](Self::draw)). A press of the primary button on the toast is the
+    /// toast's, and so is a move over it, unless it drags the chart. Every other event passes to
+    /// the chart.
     pub(crate) fn pointer(
         &mut self,
         window: WindowKey,
@@ -197,6 +212,12 @@ impl Toasts {
             shown.hovered = hovered;
             shown.on_button = on_button;
             self.changed = true;
+        }
+        match event.action {
+            PointerAction::Pressed(_) if !hovered => self.is_dragging = true,
+            PointerAction::Released(_) => self.is_dragging = false,
+            PointerAction::Moved if hovered && !self.is_dragging => return Pointed::Over,
+            PointerAction::Pressed(_) | PointerAction::Moved | PointerAction::Left => {}
         }
         if !hovered || event.action != PointerAction::Pressed(Button::Primary) {
             return Pointed::Passed;
@@ -222,8 +243,7 @@ impl Toasts {
         };
         let theme = surface.theme;
         let place = Place::new(shown, surface, above, measure);
-        let accent = ColorToken::Accent;
-        let mut commands = filled(theme, place.toast, (accent.into(), accent));
+        let mut commands = filled(theme, place.toast, ColorToken::Accent.into());
         commands.push(place.label.draw(ColorToken::OnAccent));
         if let Some((rect, text)) = &place.button {
             if shown.on_button {
@@ -237,6 +257,18 @@ impl Toasts {
             commands.push(text.draw(ColorToken::OnAccent));
         }
         commands
+    }
+}
+
+/// `label` as it goes on after a colon: its first letter small, unless it starts an abbreviation
+/// such as `EMA`.
+fn mid_sentence(label: &str) -> String {
+    let mut letters = label.chars();
+    match (letters.next(), letters.clone().next()) {
+        (Some(first), Some(second)) if !second.is_uppercase() => {
+            first.to_lowercase().chain(letters).collect()
+        }
+        _ => label.to_owned(),
     }
 }
 
@@ -273,7 +305,7 @@ impl Place {
         });
         let after = button
             .as_ref()
-            .map_or(large, |(_, width)| gap + width + rim);
+            .map_or(large, |(_, width)| large + width + rim);
         let room = widest(surface) - large - after;
         let label = Line::new(&shown.label, WeightToken::Text, theme, measure).cut(room, measure);
         let toast = above_foot(large + label.width + after, surface, above);

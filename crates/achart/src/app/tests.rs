@@ -9,13 +9,12 @@ use achart_desktop::{
     NewChart, Owner, Platform, Preferences, ShellChoice, ShellEffect, WORKSPACE_FILE, WindowFrame,
     WindowKey, Windows, chord_label,
 };
-use achart_draw::Command;
-use achart_draw::Point;
 use achart_draw::input::{
     Button, Input, Key, KeyEvent, KeyState, Modifiers, NamedKey, PointerAction, PointerEvent,
     TextEvent, TouchEvent, TouchPhase,
 };
 use achart_draw::theme::{LengthToken, Mode, Theme};
+use achart_draw::{Command, Point};
 
 use super::{
     AChart, AUTOSAVE_EVERY, DARK_MODE, Failures, OPEN, PIN, PLUGINS, POINTER, REDO, Saver, UNDO,
@@ -1191,6 +1190,43 @@ fn the_pointer_moving_onto_the_toasts_button_draws_again() {
 }
 
 #[test]
+fn a_toast_covers_the_chart_so_no_crosshair_shows_under_it() {
+    let folder = empty_folder("toast-crosshair");
+    let (mut app, mut host) = app(&folder);
+    let window = app.windows.keys()[0];
+    for step in 0..3 {
+        app.before_step(&mut host, Timestamp(step)).unwrap();
+        host.step(Timestamp(step)).unwrap();
+    }
+    let revision = app.content_revision(&host);
+    app.toasts.walked(window, Walk::Undo, None, revision);
+    let size = LogicalSize::new(800, 600);
+    // A first draw gives the chart its size, which it needs to follow the pointer.
+    drop(app.draw(&mut host, window, size).unwrap());
+    let alone = app.draw(&mut host, window, size).unwrap();
+    let toast = alone.iter().rev().find_map(|command| {
+        let Command::Shadow { rect, .. } = command else {
+            return None;
+        };
+        Some(*rect)
+    });
+    let toast = toast.expect("a toast casts a shadow");
+    let mut draws_at = |point| {
+        let moved = Input::Pointer(PointerEvent {
+            action: PointerAction::Moved,
+            point,
+            modifiers: Modifiers::default(),
+        });
+        press(&mut app, &mut host, window, &moved);
+        app.draw(&mut host, window, size).unwrap()
+    };
+    let on_chart = draws_at(Point::new(300.0, 200.0));
+    assert_ne!(on_chart, alone, "the crosshair follows the pointer");
+    let on_toast = draws_at(Point::new(toast.x + 4.0, toast.y + 4.0));
+    assert_eq!(on_toast, alone, "the toast is over the chart");
+}
+
+#[test]
 fn an_undo_that_closes_the_pickers_window_closes_the_picker() {
     let folder = empty_folder("undo-picker");
     let (mut app, mut host) = app_with_catalog(&folder);
@@ -1619,7 +1655,7 @@ fn a_review_that_restarts_a_source_offers_to_undo_the_restart() {
     );
     assert!(press(&mut app, &mut host, window, &primary_key("z", false)));
     assert!(
-        draws_text(&mut app, &mut host, window, "Undone"),
+        draws_text(&mut app, &mut host, window, "Undone: restart test.catalog"),
         "Undo took back the restart"
     );
 }

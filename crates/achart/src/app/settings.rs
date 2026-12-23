@@ -90,9 +90,10 @@ impl AChart {
         size: LogicalSize<u32>,
     ) -> bool {
         self.toasts.follow(self.content_revision(host));
-        if self.handle_toast_pointer(host, window, input, size) {
+        let Some(input) = self.past_toast(host, window, input, size) else {
             return true;
-        }
+        };
+        let input = input.as_ref();
         let outcome = {
             let env = SettingsEnv::new(host, &self.theme, &self.app_choices);
             let Some(settings) = &mut self.settings else {
@@ -152,10 +153,11 @@ impl AChart {
         else {
             return false;
         };
+        let label = undo.label().to_owned();
         match preferences::of_mut(host).and_then(|preferences| undo.apply(preferences, walk)) {
             Ok(field) => {
                 self.refresh_after_app_edit(host, &field);
-                self.toasts.walked(window, walk, revision);
+                self.toasts.walked(window, walk, Some(&label), revision);
             }
             Err(error) => {
                 report(&format!("couldn't {}: {error}", walk.verb()));
@@ -254,14 +256,6 @@ impl AChart {
         }
         self.refresh_after_app_edit(host, field);
         let revision = self.content_revision(host);
-        self.pref_undo = Some(PrefUndo::new(
-            PrefSnapshot {
-                field: field.to_owned(),
-                before,
-                after,
-            },
-            revision,
-        ));
         let label = match (toast, &edit.change) {
             (Some(toast), _) => toast.to_owned(),
             (None, Change::Set(value)) if edit.field == MODE_SETTING => {
@@ -269,6 +263,15 @@ impl AChart {
             }
             (None, _) => toast_label(&edit.change, spec),
         };
+        self.pref_undo = Some(PrefUndo::new(
+            PrefSnapshot {
+                label: label.clone(),
+                field: field.to_owned(),
+                before,
+                after,
+            },
+            revision,
+        ));
         self.toasts.edited(window, label, revision);
     }
 

@@ -19,34 +19,27 @@ pub(crate) fn floating(
     rect: Rect,
     contents: Vec<Command>,
 ) -> Vec<Command> {
-    let colors = (Paint::Surface(0), ColorToken::Divider);
-    let mut commands = filled(theme, rect, colors);
+    let mut commands = filled(theme, rect, Paint::Surface(0));
+    let radius = theme.length(LengthToken::LargeRadius);
+    let mut edge = shadow::rounded_outline(rect, radius);
+    edge.extend(edge.first().copied());
+    commands.push(Command::Polyline {
+        stroke: Stroke {
+            color: Paint::Token(ColorToken::Divider),
+            width: Length::Token(LengthToken::ThinLineWidth),
+            dash: Dash::SOLID,
+        },
+        points: edge,
+    });
     commands.extend(contents);
     raise(&mut commands, theme.raised_step(dark_step));
     commands
 }
 
-/// The shadow, the fill and the edge of a panel at `rect`, in the two `colors`.
-pub(crate) fn filled(
-    theme: &Theme,
-    rect: Rect,
-    (fill, edge_color): (Paint, ColorToken),
-) -> Vec<Command> {
+/// A panel at `rect` filled with `color`, and its shadow.
+pub(crate) fn filled(theme: &Theme, rect: Rect, color: Paint) -> Vec<Command> {
     let radius = theme.length(LengthToken::LargeRadius);
-    let mut edge = shadow::rounded_outline(rect, radius);
-    edge.extend(edge.first().copied());
-    vec![
-        cast_shadow(rect, radius),
-        rounded(rect, radius, fill),
-        Command::Polyline {
-            stroke: Stroke {
-                color: Paint::Token(edge_color),
-                width: Length::Token(LengthToken::ThinLineWidth),
-                dash: Dash::SOLID,
-            },
-            points: edge,
-        },
-    ]
+    vec![cast_shadow(rect, radius), rounded(rect, radius, color)]
 }
 
 /// `rect` filled with `color`, its corners of `radius`.
