@@ -542,3 +542,12 @@ fn a_graph_edited_before_the_open_still_starts_without_a_repair() {
     assert_eq!(repaired, Repaired::default(), "no repair was open");
     assert!(host.graph().can_undo(), "the add is an ordinary step");
 }
+
+#[test]
+fn a_new_chart_shows_its_newest_bars_at_a_readable_width() {
+    let achart_view::ChartRange::Latest(latest) = new_chart().range else {
+        panic!("a new chart follows its newest bars");
+    };
+    assert!((latest.bar_width() - 7.5).abs() < f64::EPSILON);
+    assert!((latest.room() - 4.0).abs() < f64::EPSILON);
+}

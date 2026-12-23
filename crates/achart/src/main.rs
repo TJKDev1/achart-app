@@ -505,7 +505,7 @@ fn open_windows(
     bars: &Bars,
     dialogs: &mut Dialogs,
 ) -> Result<(Windows, bool), String> {
-    let mut windows = Windows::new(host.bus());
+    let mut windows = workspace::new_windows(host);
     let sample = started.source;
     windows
         .restore(host.graph(), &started.windows, |_, _, _| ChartView::new())

@@ -13,11 +13,11 @@ use std::path::{Path, PathBuf};
 
 use achart_core::{ChartId, Graph, NodeId, Repaired, SavedEdit};
 use achart_desktop::{
-    FileStorage, Host, Opened, PLUGINS_FOLDER, SavedWindow, WORKSPACE_FILE, WindowKey,
+    FileStorage, Host, Opened, PLUGINS_FOLDER, SavedWindow, WORKSPACE_FILE, WindowKey, Windows,
     WorkspaceError, layout_edit_windows,
 };
 use achart_host::SettingsCodec;
-use achart_view::{Beside, Chart, ChartLayout, ChartRange, Direction, PaneLayout, Place};
+use achart_view::{Beside, Chart, ChartLayout, ChartRange, Direction, Latest, PaneLayout, Place};
 
 use crate::bundled::SAMPLE_SOURCE;
 use crate::in_use::Access;
@@ -524,10 +524,30 @@ pub(crate) fn set_aside_damaged(
     }
 }
 
-/// A chart that shows every bar, with one pane and no link group yet.
+/// How wide a new chart draws each bar, in pixels: readable candles, about 140 of them in the
+/// final design's window.
+const BAR_WIDTH: f64 = 7.5;
+/// How many bars' room a new chart leaves right of the newest one.
+const BARS_OF_ROOM: f64 = 4.0;
+
+/// What a new chart shows, and one whose symbol or timeframe changes while it's on fixed times:
+/// its newest bars, which it follows (#116).
+pub(crate) fn starting_range() -> ChartRange {
+    // Both are finite and in range, so this never falls back.
+    Latest::new(BAR_WIDTH, BARS_OF_ROOM).map_or(ChartRange::All, ChartRange::Latest)
+}
+
+/// The windows of `host`, whose charts open on the [`starting_range`].
+pub(crate) fn new_windows(host: &Host) -> Windows {
+    let mut windows = Windows::new(host.bus());
+    windows.set_starting_range(starting_range());
+    windows
+}
+
+/// A chart on its newest bars, with one pane and no link group yet.
 pub(crate) fn new_chart() -> Chart {
     Chart {
-        range: ChartRange::All,
+        range: starting_range(),
         panes: PaneLayout::default(),
         link: None,
     }

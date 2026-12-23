@@ -470,7 +470,7 @@ fn a_line_drawn_over_the_volume_bars_is_on_the_price() {
     let [first, last] = ends[..] else {
         panic!("a line has two ends: {ends:?}");
     };
-    assert!((90.0..100.0).contains(&first), "{ends:?}");
+    assert!((100.0..115.0).contains(&first), "{ends:?}");
     assert!((0.0..2.0).contains(&(first - last)), "{ends:?}");
 }
 

@@ -500,6 +500,10 @@ such as an average of a volume the source lacks, starts over and shows nothing u
 setting fits it again. A line that reads a column its node doesn't give, as after a reset, goes back
 to the one it drew, or to the node's first.
 
+**What a chart shows.** A new chart opens on its newest bars, 7.5 px each with room for four at the
+right, and follows them (`workspace::starting_range`). So does one whose symbol or timeframe changes
+while it is on fixed times. A saved chart keeps the range it had. Home shows every bar.
+
 **Last values.** The engine marks each series' last value: a dashed line across the pane at the
 price, and a tag on the axis for it and for each average, in the line's colour. The app leaves both
 on and doesn't set the time left in a bar yet.

@@ -15,7 +15,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use achart_desktop::{Host, THEME_FILE, WORKSPACE_FILE, Windows};
+use achart_desktop::{Host, THEME_FILE, WORKSPACE_FILE};
 
 use crate::app::{AChart, Saver};
 use crate::in_use::{self, InUse};
@@ -641,7 +641,7 @@ impl AChart {
             "couldn't open {} again either: {again}",
             left.display()
         ));
-        self.windows = Windows::new(host.bus());
+        self.windows = workspace::new_windows(host);
         self.saver = None;
         false
     }
