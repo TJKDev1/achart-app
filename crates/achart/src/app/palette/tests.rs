@@ -1546,6 +1546,8 @@ fn a_workspace_with_averages_opens_again_with_and_without_the_plugin() {
 fn the_add_rows_are_the_indicators_not_the_sources() {
     let folder = empty_folder("palette-average-rows");
     let (mut app, mut host, window) = app_with_average(&folder);
+    let catalog = crate::test_support::catalog_wasm();
+    host.load_plugin(&catalog, &[]).unwrap();
     assert!(app.run_command(&mut host, window, PALETTE_ADD));
     let rows: Vec<_> = app
         .palette

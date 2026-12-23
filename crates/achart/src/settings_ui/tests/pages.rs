@@ -10,7 +10,9 @@ use achart_draw::theme::{Mode, Theme};
 use achart_draw::{Point, Rect};
 use achart_host::{SettingsCodec as _, View};
 
-use super::super::catalog::{changed_entries, default_target, plugin_schema, why_entries};
+use super::super::catalog::{
+    changed_entries, default_target, display_name, plugin_schema, why_entries,
+};
 use super::super::pages::{Scopes, nav_sections, scopes, views};
 use super::super::search::{Destination, search_fields};
 use super::super::views::ChromeMessage;
@@ -431,10 +433,18 @@ fn a_source_no_chart_owns_has_values_of_its_own_and_not_this_charts() {
 fn a_source_is_one_before_any_chart_uses_it() {
     let mut fx = Fixture::new("pages-kraken");
     fx.host.load_plugin(&kraken_wasm(), &[]).unwrap();
+    // Someone else's, which only its catalog tells from an indicator.
+    fx.host.load_plugin(&catalog_wasm(), &[]).unwrap();
     let sections = navigation(&fx, &Page::App);
     let (heading, sources) = &sections[4];
     assert_eq!(*heading, Some("Sources"));
-    assert!(sources.contains(&"Kraken".to_owned()), "{sections:?}");
+    let catalog = display_name(&fx.host, CATALOG_ID);
+    for source in ["Kraken", catalog.as_str()] {
+        assert!(
+            sources.contains(&source.to_owned()),
+            "{source}: {sections:?}"
+        );
+    }
 }
 
 #[test]

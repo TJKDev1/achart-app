@@ -228,6 +228,11 @@ pub(crate) fn sources(host: &Host) -> Vec<String> {
         .collect()
 }
 
+/// Whether the plugin `id` is a source: one with a catalog to pick from, or bundled as one.
+pub(crate) fn is_source(host: &Host, id: &str) -> bool {
+    bundled::SOURCES.contains(&id) || sources(host).iter().any(|source| source == id)
+}
+
 /// The plugins pinned in `preferences`, in pin order.
 pub(crate) fn read_pins(preferences: &Preferences) -> Vec<String> {
     let settings = preferences.app(&PICKER_STATE.to_schema());

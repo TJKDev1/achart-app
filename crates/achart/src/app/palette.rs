@@ -38,7 +38,7 @@ use self::intents::AppIntents;
 use super::{AChart, PALETTE_PIN, installed_commands, user_commands};
 use crate::bundled::{self, Bundled, LINE, MOVING_AVERAGE};
 use crate::installed;
-use crate::picker::Picker;
+use crate::picker::{Picker, is_source};
 use crate::removal::{PRICES_COMMAND, REMOVED_COMMAND};
 use crate::settings_ui::appearance::AppChoices;
 use crate::{charts, preferences, report, shell};
@@ -273,7 +273,7 @@ fn palette_sources(host: &Host, keymap: &Keymap, origins: &Origins) -> PaletteSo
     }
     sources
         .add_plugins
-        .retain(|plugin| !bundled::SOURCES.contains(&plugin.plugin_id.as_str()));
+        .retain(|plugin| !is_source(host, &plugin.plugin_id));
     for plugin in &mut sources.add_plugins {
         (plugin.bundled, plugin.installed_at) = origins.of(&plugin.plugin_id);
         if plugin.plugin_id == MOVING_AVERAGE {
