@@ -1018,11 +1018,18 @@ it.
 
 `settings_ui` draws AChart's settings screen over a window on top of the engine's
 `SettingsScreen` forms and `achart-ui` (SETTINGS.md, #16). The host-reserved `primary+,` chord
-(and the `settings` app command) opens Full mode with sidebar navigation across Search (with live
-in-place field controls and nearest-term suggestions), Changed, App, This chart (every series owned
-by the focused chart plus every node owned by it or feeding its series) and All charts (every
+(and the `settings` app command) opens Full mode with navigation across Search (with live
+in-place field controls and nearest-term suggestions), Changed, Appearance, This chart (every series
+owned by the focused chart plus every node owned by it or feeding its series) and All charts (every
 loaded plugin with a settings schema). `ShellEffect::OpenSettings` opens Quick mode for one object
 at `View::Primary` with an "All settings" switch to Full mode.
+
+`settings_ui::layout` places the dialog's parts: a bar with the title and Close, the navigation on
+`color.surface-1`, and the page on `color.background` in a column at most 680 px wide, under a
+header with its title. Each part has its own `achart-ui` `Ui`. Its colours are resolved for the
+surface it is on before they join the window's, since `color.selected-row` is a step above that
+surface. The navigation is one list per heading. It shows its focus ring only after a key, because a
+page's row already shows what a press did.
 
 Every page shows human-readable plugin names and scope labels. A moving average on a chart goes by
 its type and length, such as `EMA 20`, and its line as `EMA 20 line`. A preset scope shows the
@@ -1031,20 +1038,28 @@ built-in preset's label or the user file's name without its extension. App setti
 Settings, Search or Changed. A column setting offers the columns of what its node or series reads,
 on a page of your defaults those of the chart's bars; with no chart it is a text field. A text field
 commits on Enter, Done or losing the focus, and Escape drops what was typed, so a part-typed name
-never reaches a node. Changed enumerates every set layer across a chart's stack, including
-overridden values, so no non-default setting is hidden.
+never reaches a node. Changed goes through every set layer of a chart's stack, including those
+another covers, and leaves out a value the same as the one under it and what an average's line got
+when it was added: the column it draws, and the colour and dash that tell it apart (§17). Colours and columns go by name, such as `Series 2`.
 
-The App page and Search share controls. `settings_ui::appearance` turns the engine's text
-preferences into a dropdown for the seven bundled themes and switches for Clear signal, Red up
-and Projector. Mode offers System, Light and Dark. The command palette uses the same fields.
-Changed lists each stored preference once. A saved theme outside the bundle shows as Custom.
-Custom theme accepts a file name. Clearing a custom name restores AChart. Overlay order lists
-all names, including custom files and the legacy `color-blind` overlay, lowest first.
-Enter or Done commits a changed field as one edit. Another settings action discards the draft,
-so a partial name never changes the chart. Switching an overlay on appends it to
-the stack, and switching it off or resetting it removes just that name. Undo restores the whole
-list in order, including user overlays. The first appearance edit splits a legacy theme name
-into its theme, mode and overlays in one write.
+The Appearance page and Search share controls. `settings_ui::appearance` turns the engine's text
+preferences into choices by name and switches: Light or dark, Theme, and Clear signal, Red up and
+Projector under Adjustments. Theme offers the seven bundled themes and the user's own files that
+name a `base`; a saved theme whose file is gone stays a choice. Interface, the shell, shows once a
+second one is installed or it isn't the default; the palette always has it, with None for plain
+windows (§3). `AppChoices` reads the files and shells when Settings or the command palette opens
+and when the plugins change, not on each draw. The palette uses the same fields and also has the
+overlays' order, so `quiet grid on` still switches a user's own overlay.
+
+Changed lists each stored preference once, under Appearance, with "App" as its place, and each
+switch that is on in a row of its own beside one for the user's own overlays. A changed row on the
+Appearance page has a dot and no Reset, as in the approved design; Changed has the Reset.
+
+A text field on a plugin's page commits on Enter, Done or losing the focus, also to another page.
+Another settings action discards what was typed. Switching an overlay on appends it to the stack,
+and switching it off or resetting it removes just that name; clearing the order leaves the
+switches. Undo restores the whole list in order, including user overlays. The first appearance
+edit splits a legacy theme name into its theme, mode and overlays in one write.
 
 Search ranks fields across pages with the palette's `match_candidate` (engine ADR 0077). It passes
 the label, aliases and keywords, leaving the field's storage key out. An alias that matches

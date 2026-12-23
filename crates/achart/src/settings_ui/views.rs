@@ -1,19 +1,22 @@
 //! `achart-ui` widget trees for the Settings sidebar, header, Changed view, live Search results,
 //! "Why this value?" provenance and inline colour picker (`docs/SETTINGS.md` §2, §7, §10; #16).
 
-use achart_core::{ChartId, Setting};
-use achart_desktop::Preferences;
+use std::borrow::Cow;
+
+use achart_core::{ChartId, Setting, Settings};
 use achart_draw::Paint;
 use achart_draw::theme::ColorToken;
-use achart_host::settings_schema::{FieldKind, LineStyle, same_setting};
+use achart_host::settings_schema::{FieldKind, LineStyle, SettingsSchema, same_setting};
 use achart_ui::{
-    Axis, Button, ButtonIcon, ButtonKind, CheckLook, Checkbox, Choices, FieldLook, Gap, Handler,
-    Key, NumberField, Scroll, Stack, Swatch, TextField, TextStyle, Widget,
+    Axis, Button, ButtonIcon, ButtonKind, CheckLook, Checkbox, Choices, FieldLook, Gap, Grid,
+    Handler, Icon, Key, List, NumberField, RowEnd, RowParts, Rows, Scroll, Stack, Swatch,
+    TextField, TextStyle, Widget,
 };
 
-use super::catalog::{ChangedGroups, ChangedRow, ChartSubject, WhyEntry};
+use super::EditTarget;
+use super::appearance::shown_fields;
+use super::catalog::{ChangedGroups, ChangedIn, WhyEntry, WhySource};
 use super::search::{Destination, SearchHit, SearchResults};
-use super::{EditTarget, Page};
 
 /// Fallback colour token setting used when a colour field's default is unreadable.
 pub(crate) const FALLBACK_COLOUR_SETTING: &str = "{color.up}";
@@ -34,17 +37,17 @@ pub(crate) const PALETTE_SWATCHES: [(&str, ColorToken, &str); 10] = [
 
 // Widget keys for the sidebar, header and custom views.
 const SIDEBAR_SCROLL: Key = Key::named("settings.sidebar.scroll");
-const SEARCH_FIELD: Key = Key::named("settings.sidebar.search");
-const NAV_CHANGED: Key = Key::named("settings.nav.changed");
-const NAV_APP: Key = Key::named("settings.nav.app");
-const NAV_SUBJECTS: Key = Key::named("settings.nav.subject");
-const NAV_PLUGINS: Key = Key::named("settings.nav.plugin");
+pub(super) const SEARCH_FIELD: Key = Key::named("settings.sidebar.search");
+const NAV_SECTION: Key = Key::named("settings.nav");
 const CLOSE_BUTTON: Key = Key::named("settings.close");
 const ALL_SETTINGS_BUTTON: Key = Key::named("settings.all_settings");
 const VIEW_SWITCH: Key = Key::named("settings.view_switch");
 const RESET_CHART_BUTTON: Key = Key::named("settings.reset_chart");
 const SEARCH_CLEAR_BUTTON: Key = Key::named("settings.search.clear");
 const PANE_SCROLL: Key = Key::named("settings.pane.scroll");
+const CHANGED_FILTER: Key = Key::named("settings.changed.filter");
+const WHY_OPEN: Key = Key::named("settings.why.open");
+const WHY_RESET: Key = Key::named("settings.why.reset");
 const CHANGED_RESET: Key = Key::named("settings.changed.reset");
 const SEARCH_CONTROL: Key = Key::named("settings.search.control");
 const SEARCH_OPEN: Key = Key::named("settings.search.open");
@@ -52,6 +55,15 @@ const NEAREST_BUTTON: Key = Key::named("settings.search.nearest");
 const PICKER_CANCEL: Key = Key::named("settings.colour.cancel");
 const PICKER_DEFAULT: Key = Key::named("settings.colour.default");
 const PICKER_SWATCHES: Key = Key::named("settings.colour.swatch");
+
+/// Changed's columns: the setting, its value, the default, where it is set and Reset.
+const CHANGED_COLUMNS: usize = 5;
+/// What Changed can show, with its label.
+const CHANGED_FILTERS: [(Option<ChangedIn>, &str); 3] = [
+    (None, "All"),
+    (Some(ChangedIn::ThisChart), "This chart"),
+    (Some(ChangedIn::AllCharts), "All charts"),
+];
 
 /// Messages produced by the sidebar, header, Changed, Search, Why and colour-picker trees.
 #[derive(Clone, Debug, PartialEq)]
@@ -63,173 +75,166 @@ pub(crate) enum ChromeMessage {
     Open(Destination),
     ExpandFull,
     SetWhy(bool),
+    /// Opens the "Why this value?" row of a field, and closes the one that was open.
+    OpenWhy(Option<String>),
+    FilterChanged(Option<ChangedIn>),
     Reset(EditTarget),
     ResetChart(ChartId),
-    Draft { target: EditTarget, text: String },
-    EditSearch { target: EditTarget, value: Setting },
-    PickSearchColour { target: EditTarget },
+    Draft {
+        target: EditTarget,
+        text: String,
+    },
+    EditSearch {
+        target: EditTarget,
+        value: Setting,
+    },
+    PickSearchColour {
+        target: EditTarget,
+    },
     PickColourValue(String),
     CancelColour,
     Close,
 }
 
-/// Which mode the right-pane header renders.
+/// What the page's header holds beside its title.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HeaderMode {
-    /// Quick single-pane form with an "All settings" button.
-    Quick,
     /// Active search query with a Clear button.
     Search,
     /// Chart subject with Form / "Why this value?" switch.
     Subject { why: bool },
-    /// Changed view with an optional "Reset chart" button.
-    Changed { resettable_chart: Option<ChartId> },
-    /// Standard Full-mode page header (Close button only).
+    /// Changed view with its filter and an optional "Reset chart" button.
+    Changed {
+        only: Option<ChangedIn>,
+        resettable_chart: Option<ChartId>,
+    },
+    /// The title alone.
     Plain,
 }
 
-/// One loaded plugin listed under "All charts" in the sidebar.
-pub(crate) struct PluginEntry {
-    pub(crate) id: String,
-    pub(crate) name: String,
+/// One page in the navigation.
+#[derive(Debug)]
+pub(crate) struct NavItem {
+    pub(crate) label: String,
+    /// A number at the row's right end, such as how many settings changed.
+    pub(crate) count: Option<usize>,
+    /// Whether it is the page on show.
+    pub(crate) active: bool,
+    pub(crate) message: ChromeMessage,
 }
 
-/// Sidebar data borrowed while building the sidebar widget tree.
-pub(crate) struct SidebarData<'a> {
-    pub(crate) query: &'a str,
-    pub(crate) changed_count: usize,
-    pub(crate) page: &'a Page,
-    pub(crate) subjects: &'a [ChartSubject],
-    pub(crate) plugins: &'a [PluginEntry],
-    pub(crate) height: f32,
+/// Pages under one heading of the navigation.
+#[derive(Debug)]
+pub(crate) struct NavSection {
+    pub(crate) heading: Option<&'static str>,
+    pub(crate) items: Vec<NavItem>,
 }
 
-struct NavEntry {
-    label: String,
-    active: bool,
-    message: ChromeMessage,
-}
-
-/// Builds the Full-mode navigation sidebar tree (`Search`, `Changed`, `App`, `This chart`,
-/// `All charts`).
-pub(crate) fn sidebar_tree(data: &SidebarData<'_>) -> Widget<'static, ChromeMessage> {
-    let no_query = data.query.is_empty();
-    let changed_label = if data.changed_count == 0 {
-        "Changed".to_owned()
-    } else {
-        format!("Changed ({})", data.changed_count)
-    };
-    let mut items = vec![
-        Widget::styled("Settings", TextStyle::Heading),
-        Widget::TextField(TextField {
-            key: SEARCH_FIELD,
-            text: data.query.to_owned().into(),
-            label: "Search".into(),
-            placeholder: "Search".into(),
-            look: FieldLook::Box,
-            on_change: Some(Handler::new(ChromeMessage::Search)),
-            on_submit: None,
-        }),
-        nav_button(
-            NAV_CHANGED,
-            changed_label,
-            no_query && matches!(data.page, Page::Changed),
-            ChromeMessage::SelectChanged,
-        ),
-        nav_button(
-            NAV_APP,
-            "App",
-            no_query && matches!(data.page, Page::App),
-            ChromeMessage::Open(Destination::App),
-        ),
-    ];
-    append_nav_section(
-        &mut items,
-        "This chart",
-        NAV_SUBJECTS,
-        subject_nav_entries(data, no_query),
-    );
-    append_nav_section(
-        &mut items,
-        "All charts",
-        NAV_PLUGINS,
-        plugin_nav_entries(data, no_query),
-    );
-    scrolled(SIDEBAR_SCROLL, data.height, Gap::Small, items)
-}
-
-fn subject_nav_entries(data: &SidebarData<'_>, no_query: bool) -> Vec<NavEntry> {
-    data.subjects
-        .iter()
-        .map(|subject| {
-            let active = no_query
-                && matches!(
-                    data.page,
-                    Page::Subject { subject: shown, .. } if *shown == subject.subject
-                );
-            NavEntry {
-                label: subject.name.clone(),
-                active,
-                message: ChromeMessage::Open(Destination::Subject(subject.subject)),
-            }
-        })
-        .collect()
-}
-
-fn plugin_nav_entries(data: &SidebarData<'_>, no_query: bool) -> Vec<NavEntry> {
-    data.plugins
-        .iter()
-        .map(|plugin| {
-            let active = no_query && matches!(data.page, Page::Plugin(id) if id == &plugin.id);
-            NavEntry {
-                label: plugin.name.clone(),
-                active,
-                message: ChromeMessage::Open(Destination::Plugin(plugin.id.clone())),
-            }
-        })
-        .collect()
-}
-
-fn append_nav_section(
-    items: &mut Vec<Widget<'static, ChromeMessage>>,
-    heading: &'static str,
-    base_key: Key,
-    entries: Vec<NavEntry>,
-) {
-    if entries.is_empty() {
-        return;
+impl Rows for NavSection {
+    fn len(&self) -> usize {
+        self.items.len()
     }
-    items.push(Widget::Divider);
-    items.push(Widget::styled(heading, TextStyle::Muted));
-    for (index, entry) in entries.into_iter().enumerate() {
-        items.push(nav_button(
-            base_key.child(index as u64),
-            entry.label,
-            entry.active,
-            entry.message,
-        ));
+
+    fn row(&self, index: usize) -> Cow<'_, str> {
+        let item = self.items.get(index);
+        item.map_or(Cow::Borrowed(""), |item| item.label.as_str().into())
+    }
+
+    fn parts(&self, index: usize) -> RowParts<'_> {
+        let count = self.items.get(index).and_then(|item| item.count);
+        RowParts {
+            end: count
+                .map(|count| RowEnd::Text(count.to_string().into()))
+                .into_iter()
+                .collect(),
+            ..RowParts::default()
+        }
     }
 }
 
-/// Builds the top header bar inside the right pane (or Quick panel).
-pub(crate) fn header_tree(mode: HeaderMode) -> Widget<'static, ChromeMessage> {
-    let mut children: Vec<Widget<'static, ChromeMessage>> = Vec::new();
-    match mode {
-        HeaderMode::Quick => children.push(button(
+/// Builds the navigation: a search field, then `sections` in the `nav_height` under it.
+pub(crate) fn sidebar_tree<'a>(
+    query: &str,
+    sections: &'a [NavSection],
+    nav_height: f32,
+) -> Widget<'a, ChromeMessage> {
+    let mut items = Vec::new();
+    for (index, section) in sections.iter().enumerate() {
+        if section.items.is_empty() {
+            continue;
+        }
+        if let Some(heading) = section.heading {
+            // Padded as the rows are, so their words line up.
+            items.push(Widget::Stack(Stack {
+                axis: Axis::Row,
+                gap: Gap::None,
+                padding: Gap::Medium,
+                children: vec![Widget::styled(heading, TextStyle::Muted)],
+            }));
+        }
+        items.push(Widget::List(List {
+            key: NAV_SECTION.child(index as u64),
+            rows: section,
+            selected: section.items.iter().position(|item| item.active),
+            shown: section.items.len(),
+            label: section.heading.unwrap_or("Settings").into(),
+            on_select: Some(Handler::new(|index: usize| {
+                let item = section.items.get(index);
+                item.map_or(ChromeMessage::ClearSearch, |item| item.message.clone())
+            })),
+        }));
+    }
+    let search = Widget::TextField(TextField {
+        key: SEARCH_FIELD,
+        text: query.to_owned().into(),
+        label: "Search settings".into(),
+        placeholder: "Search settings".into(),
+        look: FieldLook::Box,
+        on_change: Some(Handler::new(ChromeMessage::Search)),
+        on_submit: None,
+    });
+    Widget::Stack(Stack {
+        axis: Axis::Column,
+        gap: Gap::Medium,
+        padding: Gap::None,
+        children: vec![
+            search,
+            scrolled(SIDEBAR_SCROLL, nav_height, Gap::None, items),
+        ],
+    })
+}
+
+/// Builds the dialog's bar: its title and Close, with "All settings" in the Quick panel.
+pub(crate) fn bar_tree(quick: bool) -> Widget<'static, ChromeMessage> {
+    let mut children = vec![Widget::styled("Settings", TextStyle::Strong), Widget::Fill];
+    if quick {
+        children.push(button(
             ALL_SETTINGS_BUTTON,
             "All settings",
-            ButtonKind::Secondary,
+            ButtonKind::Quiet,
             ChromeMessage::ExpandFull,
+        ));
+    }
+    children.push(Widget::Button(Button {
+        key: CLOSE_BUTTON,
+        label: "Close".into(),
+        icon: ButtonIcon::Only(Icon::CLOSE),
+        kind: ButtonKind::Quiet,
+        on_press: Some(ChromeMessage::Close),
+    }));
+    row(Gap::Small, children)
+}
+
+/// Builds a page's header: `title`, and what goes with `mode` at its right.
+pub(crate) fn header_tree(title: String, mode: HeaderMode) -> Widget<'static, ChromeMessage> {
+    let mut children = vec![Widget::styled(title, TextStyle::Heading), Widget::Fill];
+    match mode {
+        HeaderMode::Search => children.push(button(
+            SEARCH_CLEAR_BUTTON,
+            "Clear",
+            ButtonKind::Quiet,
+            ChromeMessage::ClearSearch,
         )),
-        HeaderMode::Search => {
-            children.push(Widget::styled("Search", TextStyle::Heading));
-            children.push(button(
-                SEARCH_CLEAR_BUTTON,
-                "Clear",
-                ButtonKind::Quiet,
-                ChromeMessage::ClearSearch,
-            ));
-        }
         HeaderMode::Subject { why } => children.push(Widget::Segmented(Choices {
             key: VIEW_SWITCH,
             options: vec!["Form".into(), "Why this value?".into()],
@@ -237,96 +242,106 @@ pub(crate) fn header_tree(mode: HeaderMode) -> Widget<'static, ChromeMessage> {
             label: "View".into(),
             on_select: Some(Handler::new(|index| ChromeMessage::SetWhy(index == 1))),
         })),
-        HeaderMode::Changed { resettable_chart } => {
-            children.push(Widget::styled("Changed", TextStyle::Heading));
+        HeaderMode::Changed {
+            only,
+            resettable_chart,
+        } => {
             if let Some(chart) = resettable_chart {
                 children.push(button(
                     RESET_CHART_BUTTON,
                     "Reset chart",
-                    ButtonKind::Secondary,
+                    ButtonKind::Quiet,
                     ChromeMessage::ResetChart(chart),
                 ));
             }
+            let options = CHANGED_FILTERS.map(|(_, label)| label.into()).into();
+            let selected = CHANGED_FILTERS
+                .iter()
+                .position(|(filter, _)| *filter == only);
+            children.push(Widget::Segmented(Choices {
+                key: CHANGED_FILTER,
+                options,
+                selected: selected.unwrap_or_default(),
+                label: "Show".into(),
+                on_select: Some(Handler::new(|index: usize| {
+                    let filter = CHANGED_FILTERS.get(index);
+                    ChromeMessage::FilterChanged(filter.and_then(|(only, _)| *only))
+                })),
+            }));
         }
         HeaderMode::Plain => {}
     }
-    children.push(Widget::Fill);
-    children.push(button(
-        CLOSE_BUTTON,
-        "Close",
-        ButtonKind::Quiet,
-        ChromeMessage::Close,
-    ));
     row(Gap::Small, children)
 }
 
-/// Builds the Changed view tree (`This chart`, `All charts`, `App`).
+/// Builds the Changed page: under each page's name its settings, with the value, the default,
+/// where the value is set and Reset, each in a column of its own.
 pub(crate) fn changed_tree(groups: &ChangedGroups, height: f32) -> Widget<'static, ChromeMessage> {
-    let mut items = Vec::new();
-    if groups.total() == 0 {
-        items.push(Widget::styled("No changed settings", TextStyle::Muted));
-    } else {
-        let sections = [
-            ("This chart", &groups.this_chart),
-            ("All charts", &groups.all_charts),
-            ("App", &groups.app),
-        ];
-        for (group_id, (heading, rows)) in sections.into_iter().enumerate() {
-            append_changed_group(&mut items, heading, rows, group_id as u64);
+    if groups.0.is_empty() {
+        let none = Widget::styled("No changed settings", TextStyle::Muted);
+        return scrolled(PANE_SCROLL, height, Gap::None, vec![none]);
+    }
+    let mut cells = Vec::new();
+    for (group_id, group) in groups.0.iter().enumerate() {
+        cells.push(Widget::styled(group.name.clone(), TextStyle::Strong));
+        cells.extend((1..CHANGED_COLUMNS).map(|_| blank()));
+        for (index, row) in group.rows.iter().enumerate() {
+            let key = CHANGED_RESET.child(group_id as u64).child(index as u64);
+            cells.extend([
+                Widget::text(row.label.clone()),
+                Widget::text(row.value.clone()),
+                Widget::styled(format!("Default {}", row.default), TextStyle::Muted),
+                Widget::styled(row.place.clone(), TextStyle::Muted),
+                row.reset
+                    .clone()
+                    .map_or_else(blank, |target| reset_cell(key, target)),
+            ]);
         }
     }
-    scrolled(PANE_SCROLL, height, Gap::Medium, items)
+    let grid = grid(CHANGED_COLUMNS, cells);
+    scrolled(PANE_SCROLL, height, Gap::None, vec![grid])
 }
 
-fn append_changed_group(
-    out: &mut Vec<Widget<'static, ChromeMessage>>,
-    heading: &'static str,
-    rows: &[ChangedRow],
-    group_id: u64,
-) {
-    if rows.is_empty() {
-        return;
-    }
-    out.push(Widget::styled(heading, TextStyle::Muted));
-    for (index, entry) in rows.iter().enumerate() {
-        let title = match &entry.scope_note {
-            Some(note) => format!("{} · {} ({note})", entry.owner_name, entry.field_label),
-            None => format!("{} · {}", entry.owner_name, entry.field_label),
-        };
-        let key = CHANGED_RESET.child(group_id).child(index as u64);
-        out.push(row(
-            Gap::Medium,
-            vec![
-                Widget::text(title),
-                Widget::Fill,
-                Widget::styled(entry.value_text.clone(), TextStyle::Muted),
-                button(
-                    key,
-                    "Reset",
-                    ButtonKind::Quiet,
-                    ChromeMessage::Reset(entry.reset.clone()),
-                ),
-            ],
-        ));
-    }
+/// Reset, at its own width in a grid's last column.
+fn reset_cell(key: Key, target: EditTarget) -> Widget<'static, ChromeMessage> {
+    let reset = button(
+        key,
+        "Reset",
+        ButtonKind::Quiet,
+        ChromeMessage::Reset(target),
+    );
+    row(Gap::None, vec![Widget::Fill, reset])
 }
 
-/// The App page shares its controls with Search so short choices stay segmented.
-pub(super) fn app_tree(
-    preferences: &Preferences,
-    height: f32,
-    draft: Option<&(EditTarget, String)>,
+fn grid(
+    columns: usize,
+    children: Vec<Widget<'static, ChromeMessage>>,
 ) -> Widget<'static, ChromeMessage> {
-    let (schema, values) = super::appearance::app_fields(preferences);
-    let mut items = Vec::new();
-    for group in schema.groups {
-        if group.fields.iter().any(|field| field.label != group.label) {
-            items.push(Widget::styled(group.label.clone(), TextStyle::Muted));
+    Widget::Grid(Grid {
+        columns,
+        gap: Gap::Large,
+        children,
+    })
+}
+
+/// Builds the Appearance page: a dot on what isn't the default, the label and the control, each
+/// in a column of its own. The controls are Search's.
+pub(super) fn app_tree(
+    (schema, values): (SettingsSchema, Settings),
+    height: f32,
+) -> Widget<'static, ChromeMessage> {
+    let mut cells = Vec::new();
+    for (index, group) in shown_fields(schema, &values).groups.into_iter().enumerate() {
+        // The page's title names the first group.
+        if index > 0 {
+            let heading = Widget::styled(group.label.clone(), TextStyle::Muted);
+            cells.extend([blank(), heading, blank()]);
         }
         for field in group.fields {
             let value = super::catalog::value_or_default(&field, &values);
+            let changed = !same_setting(&value, &field.default_value());
             let hit = SearchHit {
-                page_name: "App".into(),
+                page_name: super::APP_PAGE.into(),
                 group_label: group.label.clone(),
                 edit_target: EditTarget::App {
                     field: field.name.clone(),
@@ -337,25 +352,23 @@ pub(super) fn app_tree(
                 value,
                 columns: Vec::new(),
             };
-            let key = Key::named(&hit.field.name);
-            let changed = !same_setting(&hit.value, &hit.field.default_value());
-            let mut cells = vec![Widget::text(hit.field.label.clone())];
-            if changed {
-                cells.push(Widget::styled("•", TextStyle::Muted));
-            }
-            cells.extend([Widget::Fill, search_control(key, &hit, draft)]);
-            if changed {
-                cells.push(button(
-                    key.child(1),
-                    "Reset",
-                    ButtonKind::Quiet,
-                    ChromeMessage::Reset(hit.edit_target),
-                ));
-            }
-            items.push(row(Gap::Medium, cells));
+            cells.extend([
+                Widget::styled(if changed { "\u{2022}" } else { "" }, TextStyle::Muted),
+                Widget::text(hit.field.label.clone()),
+                // A row, so the control keeps its own width in the last column.
+                row(
+                    Gap::None,
+                    vec![search_control(Key::named(&hit.field.name), &hit, None)],
+                ),
+            ]);
         }
     }
-    scrolled(PANE_SCROLL, height, Gap::Small, items)
+    scrolled(PANE_SCROLL, height, Gap::None, vec![grid(3, cells)])
+}
+
+/// A cell of a grid with nothing in it.
+fn blank() -> Widget<'static, ChromeMessage> {
+    Widget::text("")
 }
 
 /// Builds live, editable Search results (`docs/SETTINGS.md` §7).
@@ -411,14 +424,6 @@ fn search_control(
     draft: Option<&(EditTarget, String)>,
 ) -> Widget<'static, ChromeMessage> {
     let target = hit.edit_target.clone();
-    if let EditTarget::App { field } = &target
-        && super::appearance::is_file_input(field)
-        && let Setting::Str(saved) = &hit.value
-    {
-        let pending = draft.filter(|(editing, _)| editing == &target);
-        let text = pending.map_or(saved, |(_, text)| text);
-        return draft_control(key, target, &hit.field.label, text, text.trim() != saved);
-    }
     match &hit.field.kind {
         FieldKind::Bool { .. } => Widget::Checkbox(Checkbox {
             key,
@@ -482,8 +487,8 @@ fn column_search_control(key: Key, hit: &SearchHit) -> Widget<'static, ChromeMes
     })
 }
 
-/// A text field that commits on Enter, Done or losing the focus, so a partial name never reaches the theme, a
-/// plugin or the Undo history.
+/// A text field that commits on Enter, Done or losing the focus, so a partial name never reaches
+/// a plugin or the Undo history.
 fn draft_control(
     key: Key,
     target: EditTarget,
@@ -664,55 +669,105 @@ fn line_style_label(style: LineStyle) -> &'static str {
     }
 }
 
-/// Builds the "Why this value?" provenance view tree (`docs/SETTINGS.md` §7).
+/// Builds the "Why this value?" page (`docs/SETTINGS.md` §7): each field's value and where it is
+/// set. The row of the field called `open` shows the values that one covers under it.
 pub(crate) fn why_tree(
-    title: &str,
     entries: &[WhyEntry],
+    open: Option<&str>,
     height: f32,
 ) -> Widget<'static, ChromeMessage> {
-    let mut items = vec![Widget::styled(title.to_owned(), TextStyle::Heading)];
     if entries.is_empty() {
-        items.push(Widget::styled("No settings", TextStyle::Muted));
+        let none = Widget::styled("No settings", TextStyle::Muted);
+        return scrolled(PANE_SCROLL, height, Gap::None, vec![none]);
     }
-    for entry in entries {
-        items.push(row(
-            Gap::Medium,
-            vec![
-                Widget::text(entry.field_label.clone()),
-                Widget::Fill,
-                Widget::styled(entry.resolved_value.clone(), TextStyle::Body),
-            ],
-        ));
-        for source in &entry.sources {
-            let text = if source.winner {
-                format!("● {} — {}", source.label, source.value_text)
-            } else {
-                format!("  {} — {}", source.label, source.value_text)
-            };
-            let style = if source.winner {
-                TextStyle::Body
-            } else {
-                TextStyle::Muted
-            };
-            items.push(Widget::styled(text, style));
+    let headings = ["Setting", "Value", "Set by", ""];
+    let mut cells: Vec<_> = headings
+        .map(|heading| Widget::styled(heading, TextStyle::Muted))
+        .into();
+    for (index, entry) in entries.iter().enumerate() {
+        let is_open = open == Some(entry.field.as_str());
+        cells.extend([
+            Widget::text(entry.label.clone()),
+            Widget::text(entry.winner.value.clone()),
+            Widget::text(entry.winner.place.clone()),
+        ]);
+        if entry.covered.is_empty() {
+            cells.push(blank());
+            continue;
         }
-        items.push(Widget::Divider);
+        let toggle = Widget::Button(Button {
+            key: WHY_OPEN.child(index as u64),
+            label: "Details".into(),
+            icon: ButtonIcon::Only(if is_open {
+                Icon::CHEVRON_DOWN
+            } else {
+                Icon::CHEVRON_RIGHT
+            }),
+            kind: ButtonKind::Quiet,
+            on_press: Some(ChromeMessage::OpenWhy(
+                (!is_open).then(|| entry.field.clone()),
+            )),
+        });
+        let mut end = vec![Widget::Fill];
+        if is_open && let Some(target) = &entry.winner.reset {
+            end.push(why_reset(index, 0, target.clone()));
+        }
+        end.push(toggle);
+        cells.push(row(Gap::Small, end));
+        if is_open {
+            for (rank, source) in entry.covered.iter().enumerate() {
+                cells.extend(covered_cells(index, rank + 1, source));
+            }
+        }
     }
-    scrolled(PANE_SCROLL, height, Gap::Small, items)
+    scrolled(
+        PANE_SCROLL,
+        height,
+        Gap::None,
+        vec![grid(headings.len(), cells)],
+    )
+}
+
+/// The row of a value that another covers.
+fn covered_cells(
+    index: usize,
+    rank: usize,
+    source: &WhySource,
+) -> [Widget<'static, ChromeMessage>; 4] {
+    let muted = |text: &str| Widget::styled(text.to_owned(), TextStyle::Muted);
+    let reset = source.reset.clone();
+    let reset = reset.map_or_else(blank, |target| {
+        row(
+            Gap::None,
+            vec![Widget::Fill, why_reset(index, rank, target)],
+        )
+    });
+    [blank(), muted(&source.value), muted(&source.place), reset]
+}
+
+/// Reset for the value `rank` down from the top of field `index`.
+fn why_reset(index: usize, rank: usize, target: EditTarget) -> Widget<'static, ChromeMessage> {
+    button(
+        WHY_RESET.child(index as u64).child(rank as u64),
+        "Reset",
+        ButtonKind::Quiet,
+        ChromeMessage::Reset(target),
+    )
 }
 
 /// Builds the inline colour picker view (`docs/SETTINGS.md` §10): default role first, then the
 /// theme's colour tokens.
 pub(crate) fn colour_picker_tree(
-    field_label: &str,
+    label: Option<String>,
     default_value: &str,
     height: f32,
 ) -> Widget<'static, ChromeMessage> {
     let fallback =
         Paint::from_setting(FALLBACK_COLOUR_SETTING).unwrap_or(Paint::Token(ColorToken::Up));
     let default_paint = Paint::from_setting(default_value).unwrap_or(fallback);
-    let mut items = vec![
-        Widget::styled(field_label.to_owned(), TextStyle::Heading),
+    let heading = label.map(|label| Widget::styled(label, TextStyle::Strong));
+    let mut items: Vec<_> = heading.into_iter().collect();
+    items.extend([
         Widget::Swatch(Swatch {
             key: PICKER_DEFAULT,
             paint: default_paint,
@@ -720,7 +775,7 @@ pub(crate) fn colour_picker_tree(
             on_press: Some(ChromeMessage::PickColourValue(default_value.to_owned())),
         }),
         Widget::Divider,
-    ];
+    ]);
     for (index, &(label, token, setting)) in PALETTE_SWATCHES.iter().enumerate() {
         items.push(Widget::Swatch(Swatch {
             key: PICKER_SWATCHES.child(index as u64),
@@ -753,26 +808,12 @@ fn button(
     })
 }
 
-fn nav_button(
-    key: Key,
-    label: impl Into<String>,
-    active: bool,
-    message: ChromeMessage,
-) -> Widget<'static, ChromeMessage> {
-    let kind = if active {
-        ButtonKind::Primary
-    } else {
-        ButtonKind::Quiet
-    };
-    button(key, label, kind, message)
-}
-
 fn scrolled(
     key: Key,
     height: f32,
     gap: Gap,
-    children: Vec<Widget<'static, ChromeMessage>>,
-) -> Widget<'static, ChromeMessage> {
+    children: Vec<Widget<'_, ChromeMessage>>,
+) -> Widget<'_, ChromeMessage> {
     Widget::Scroll(Scroll {
         key,
         height,

@@ -1,6 +1,6 @@
 //! What AChart does in its windows while it runs.
 
-mod palette;
+pub(crate) mod palette;
 mod removal;
 mod settings;
 mod tools;
@@ -39,6 +39,7 @@ use crate::removal::{
     sources,
 };
 use crate::report;
+use crate::settings_ui::appearance::AppChoices;
 use crate::settings_ui::undo::PrefUndo;
 use crate::settings_ui::{SettingsEnv, SettingsUi, SubjectOpen};
 use crate::shell;
@@ -68,6 +69,8 @@ pub(crate) struct AChart {
     /// Where the theme files are: `themes` and `theme.toml` beside the preferences, and the
     /// workspace's `theme.toml`.
     pub(crate) theme_files: ThemeFiles,
+    /// What the app's settings can be set to, as last read.
+    pub(crate) app_choices: AppChoices,
     /// The mode the system shows, which [`theme`](Self::theme) follows if the user picked
     /// `system`.
     pub(crate) system_mode: Mode,
@@ -377,6 +380,7 @@ impl AChart {
             windows,
             appearance: Appearance::default(),
             theme_files: ThemeFiles::beside(preferences::of(&host).path(), theme_folder),
+            app_choices: AppChoices::default(),
             system_mode: Mode::Dark,
             theme: Theme::new(Mode::Dark),
             theme_problems: Vec::new(),
@@ -425,6 +429,8 @@ impl AChart {
             &self.keymap,
             shell::RESERVED_COMMANDS,
         );
+        // The plugins changed, and with them perhaps the shells.
+        self.app_choices = AppChoices::read(host, &self.theme_files);
     }
 
     /// Whether a trust screen is open and drawn in `window`.
@@ -1501,6 +1507,7 @@ impl MultiWindowApp for AChart {
                 preferences: preferences::of(host),
                 host,
                 theme: &self.theme,
+                choices: &self.app_choices,
             };
             commands.extend(settings.draw(env, size));
         }

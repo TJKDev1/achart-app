@@ -18,23 +18,24 @@ use achart_draw::{Command, Dash, Length, Paint, Point, Rect, Stroke};
 use achart_host::settings_schema::{Choice, Field, FieldKind, Importance, Preset, ToSchema};
 
 use super::catalog::{
-    changed_entries, chart_reset_plan, chart_subjects, default_target, display_name,
-    format_setting, humanize_id, input_schema, non_default_settings, preset_label, scope_label,
-    why_entries,
+    ChangedIn, WhySource, changed_entries, chart_reset_plan, chart_subjects, default_target,
+    display_name, format_setting, humanize_id, input_schema, layer_reset, non_default_settings,
+    plugin_schema, preset_label, scope_label, why_entries,
 };
 use super::layout::{
-    Layout, MAX_FULL_WIDTH, MAX_QUICK_WIDTH, area_of, clipped_frame, contains, frame_commands,
-    inset, local_input, to_cursor, translate_commands, translate_text_area,
+    Layout, MAX_FULL_HEIGHT, MAX_FULL_WIDTH, MAX_PAGE_WIDTH, MAX_QUICK_WIDTH, area_of,
+    clipped_frame, contains, frame_commands, inset, local_input, to_cursor, translate_commands,
+    translate_text_area,
 };
 use super::search::{Destination, levenshtein, nearest_term, search_fields};
 use super::undo::{PrefSnapshot, PrefUndo, write_app_setting};
 use super::views::{ChromeMessage, PALETTE_SWATCHES};
 use super::{Action, EditTarget, Outcome, SettingsEnv, SettingsUi};
 use crate::app::AChart;
-use crate::bundled::{LINE, MOVING_AVERAGE, SAMPLE_SOURCE};
+use crate::bundled::{CANDLES, LINE, MOVING_AVERAGE, SAMPLE_SOURCE};
 use crate::charts::your_defaults;
 use crate::picker::{PICKER_STATE, PINNED};
-use crate::test_support::{empty_folder, line_wasm, moving_average_wasm};
+use crate::test_support::{empty_folder, line_wasm, moving_average_wasm, shell_wasm};
 use crate::toast::Walk;
 use crate::workspace;
 
@@ -73,6 +74,7 @@ impl Fixture {
             host: &self.host,
             preferences: self.preferences(),
             theme,
+            choices: &self.app.app_choices,
         }
     }
 
@@ -203,12 +205,19 @@ fn picker_pinned_and_unknown_app_keys_never_appear_in_changed_search_or_form() {
         .unwrap();
 
     let changed = changed_entries(&fx.host, fx.preferences(), Some(fx.chart));
-    assert_eq!(changed.app.len(), 1, "only declared Settings keys show");
-    assert_eq!(changed.app[0].field_label, "Mode");
-    assert_eq!(changed.app[0].value_text, "Light");
+    let [app] = &changed.only(ChangedIn::App).0[..] else {
+        panic!("one group for the app");
+    };
+    assert_eq!(app.name, "Appearance");
+    let [mode] = &app.rows[..] else {
+        panic!("only declared Settings keys show: {app:?}");
+    };
+    let shown = [&mode.label, &mode.value, &mode.default, &mode.place];
+    assert_eq!(shown, ["Light or dark", "Light", "System", "App"]);
 
+    let theme = Theme::new(Mode::Dark);
     for query in ["pin", "picker", "pinned", "secret", "kraken"] {
-        let found = search_fields(&fx.host, fx.preferences(), Some(fx.chart), query);
+        let found = search_fields(fx.env(&theme), Some(fx.chart), query);
         assert!(
             found
                 .hits
@@ -219,10 +228,9 @@ fn picker_pinned_and_unknown_app_keys_never_appear_in_changed_search_or_form() {
         );
     }
 
-    let theme = Theme::new(Mode::Dark);
     let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
     let text = drawn_text(&ui.draw(fx.env(&theme), SIZE));
-    for heading in ["Appearance", "Overlays"] {
+    for heading in ["Appearance", "Adjustments"] {
         assert!(
             text.iter().any(|line| line == heading),
             "App form missing {heading} heading: {text:?}"
@@ -328,23 +336,24 @@ fn scope_labels_match_settings_doc_and_avoid_engine_jargon() {
 #[test]
 fn search_finds_app_chart_and_plugin_fields_and_suggests_nearest_term() {
     let fx = Fixture::new("settings-search");
+    let theme = Theme::new(Mode::Dark);
     assert!(
-        search_fields(&fx.host, fx.preferences(), Some(fx.chart), "   ")
+        search_fields(fx.env(&theme), Some(fx.chart), "   ")
             .hits
             .is_empty()
     );
 
-    let mode = search_fields(&fx.host, fx.preferences(), Some(fx.chart), "mode");
+    let mode = search_fields(fx.env(&theme), Some(fx.chart), "mode");
     assert!(mode.hits.iter().any(|hit| {
         hit.destination == Destination::App
-            && hit.field.label == "Mode"
+            && hit.field.label == "Light or dark"
             && hit.edit_target
                 == EditTarget::App {
                     field: MODE_SETTING.into(),
                 }
     }));
 
-    let candles = search_fields(&fx.host, fx.preferences(), Some(fx.chart), "candles");
+    let candles = search_fields(fx.env(&theme), Some(fx.chart), "candles");
     assert!(
         candles
             .hits
@@ -358,11 +367,11 @@ fn search_finds_app_chart_and_plugin_fields_and_suggests_nearest_term() {
             .any(|hit| hit.destination == Destination::Plugin("chart.candles".into()))
     );
 
-    let typo = search_fields(&fx.host, fx.preferences(), Some(fx.chart), "theem");
+    let typo = search_fields(fx.env(&theme), Some(fx.chart), "theem");
     assert!(typo.hits.is_empty());
     assert_eq!(typo.nearest.as_deref(), Some("Theme"));
 
-    let nonsense = search_fields(&fx.host, fx.preferences(), Some(fx.chart), "zzzzzzzzzzzz");
+    let nonsense = search_fields(fx.env(&theme), Some(fx.chart), "zzzzzzzzzzzz");
     assert!(nonsense.hits.is_empty());
     assert_eq!(nonsense.nearest, None);
 
@@ -434,33 +443,10 @@ fn changed_view_lists_both_winning_and_overridden_layers_plus_app_and_all_charts
         changed_entries(&fx.host, fx.preferences(), Some(fx.chart)).total(),
         0
     );
-    assert!(
-        chart_subjects(&fx.host, fx.chart)
-            .iter()
-            .any(|s| s.subject == Subject::Node(fx.sample))
-    );
-    assert!(
-        chart_subjects(&fx.host, ChartId(999)).is_empty(),
-        "subjects for another chart never leak into this chart"
-    );
-
     fx.preferences_mut()
         .set_app_value(&crate::SETTINGS.to_schema(), MODE_SETTING, "light")
         .unwrap();
-    let schema = fx
-        .host
-        .settings_schemas()
-        .find(|&(id, _)| id == SAMPLE_SOURCE)
-        .unwrap()
-        .1
-        .clone();
-    let updated = fx
-        .preferences()
-        .plugin(SAMPLE_SOURCE, &schema)
-        .with("history", 250i64);
-    fx.preferences_mut()
-        .set_plugin(SAMPLE_SOURCE, &schema, updated)
-        .unwrap();
+    set_default_history(&mut fx, 250);
 
     // Set `history` on BOTH Defaults and Node layers so one overrides the other.
     let defaults = layer_target(SAMPLE_SOURCE, TargetScope::Defaults, Variant::All);
@@ -473,21 +459,307 @@ fn changed_view_lists_both_winning_and_overridden_layers_plus_app_and_all_charts
         .unwrap();
 
     let changed = changed_entries(&fx.host, fx.preferences(), Some(fx.chart));
-    assert_eq!((changed.app.len(), changed.all_charts.len()), (1, 1));
-    assert_eq!((changed.this_chart.len(), changed.total()), (2, 4));
-    let has_row = |val: &str, note: Option<&str>, target: &LayerTarget| {
-        changed.this_chart.iter().any(|row| {
-            row.value_text == val
-                && row.scope_note.as_deref() == note
-                && row.reset
-                    == EditTarget::Layer {
-                        target: target.clone(),
-                        field: "history".into(),
-                    }
+    let names: Vec<_> = changed.0.iter().map(|group| group.name.as_str()).collect();
+    assert_eq!(names, ["Appearance", "Sample"], "one group for each page");
+    assert_eq!(changed.total(), 4);
+    let places = |only| {
+        let rows = changed.clone().only(only).0;
+        let rows = rows.into_iter().flat_map(|group| group.rows);
+        rows.map(|row| (row.value, row.place, row.reset))
+            .collect::<Vec<_>>()
+    };
+    let in_layer = |target: &LayerTarget| {
+        Some(EditTarget::Layer {
+            target: target.clone(),
+            field: "history".into(),
         })
     };
-    assert!(has_row("200 bars", None, &node));
-    assert!(has_row("80 bars", Some("All charts"), &defaults));
+    let row = |value: &str, place: &str, reset| (value.to_owned(), place.to_owned(), reset);
+    assert_eq!(
+        places(ChangedIn::ThisChart),
+        [row("200 bars", "This chart", in_layer(&node))]
+    );
+    let preferences = EditTarget::Plugin {
+        plugin: SAMPLE_SOURCE.into(),
+        field: "history".into(),
+    };
+    assert_eq!(
+        places(ChangedIn::AllCharts),
+        [
+            row("80 bars", "All charts", in_layer(&defaults)),
+            row("250 bars", "All charts", Some(preferences)),
+        ],
+        "the workspace's copy of your defaults differs from the file's"
+    );
+}
+
+/// Sets your default for the sample's history to `bars`, in the preferences alone.
+fn set_default_history(fx: &mut Fixture, bars: i64) {
+    let schema = plugin_schema(&fx.host, SAMPLE_SOURCE).unwrap().clone();
+    let values = fx.preferences().plugin(SAMPLE_SOURCE, &schema);
+    let values = values.with("history", bars);
+    let preferences = fx.preferences_mut();
+    preferences
+        .set_plugin(SAMPLE_SOURCE, &schema, values)
+        .unwrap();
+}
+
+#[test]
+fn another_charts_subjects_never_show_on_this_one() {
+    let fx = Fixture::new("settings-other-chart");
+    let subjects = chart_subjects(&fx.host, fx.chart);
+    assert!(
+        subjects
+            .iter()
+            .any(|entry| entry.subject == Subject::Node(fx.sample))
+    );
+    assert!(chart_subjects(&fx.host, ChartId(999)).is_empty());
+}
+
+#[test]
+fn changed_lists_a_value_once_and_only_where_it_makes_a_difference() {
+    let mut fx = Fixture::new("settings-changed-once");
+    set_default_history(&mut fx, 250);
+    let defaults = layer_target(SAMPLE_SOURCE, TargetScope::Defaults, Variant::All);
+    let node = layer_target(SAMPLE_SOURCE, TargetScope::Node(fx.sample), Variant::All);
+    fx.host
+        .set_layer_value(&defaults, "history", Some(Setting::Int(250)))
+        .unwrap();
+    let changed = changed_entries(&fx.host, fx.preferences(), Some(fx.chart));
+    let all_charts = changed.only(ChangedIn::AllCharts).0;
+    assert_eq!(all_charts.len(), 1);
+    assert_eq!(all_charts[0].rows.len(), 1);
+    let preferences = EditTarget::Plugin {
+        plugin: SAMPLE_SOURCE.into(),
+        field: "history".into(),
+    };
+    assert_eq!(all_charts[0].rows[0].reset, Some(preferences));
+
+    // A value the same as the one it covers changes nothing.
+    fx.host
+        .set_layer_value(&node, "history", Some(Setting::Int(250)))
+        .unwrap();
+    let changed = changed_entries(&fx.host, fx.preferences(), Some(fx.chart));
+    assert!(
+        !changed.any_in(std::slice::from_ref(&node)),
+        "nothing to reset"
+    );
+    assert_eq!(changed.only(ChangedIn::ThisChart).0, []);
+    fx.host
+        .set_layer_value(&node, "history", Some(Setting::Int(90)))
+        .unwrap();
+    let changed = changed_entries(&fx.host, fx.preferences(), Some(fx.chart));
+    assert!(changed.any_in(std::slice::from_ref(&node)));
+    assert!(
+        !changed.any_in(&[defaults]),
+        "listed as your default instead"
+    );
+}
+
+#[test]
+fn changed_names_the_symbol_of_a_rule_that_reaches_other_charts() {
+    let mut fx = Fixture::new("settings-changed-rule");
+    fx.host.set_chart_symbol(fx.chart, "BTC".into()).unwrap();
+    let rule = layer_target(
+        CANDLES,
+        TargetScope::Defaults,
+        Variant::Symbol("BTC".into()),
+    );
+    fx.host
+        .set_layer_value(&rule, "up_body", Some(Setting::Str("#ff8800".into())))
+        .unwrap();
+    let changed = changed_entries(&fx.host, fx.preferences(), Some(fx.chart));
+    let groups = changed.only(ChangedIn::AllCharts).0;
+    let candles = groups.iter().find(|group| group.name == "Candles").unwrap();
+    let rows: Vec<_> = candles
+        .rows
+        .iter()
+        .map(|row| (&*row.place, &*row.value))
+        .collect();
+    assert_eq!(rows, [("BTC charts", "#ff8800")]);
+}
+
+/// What Changed lists for the app, as `label value`, with the field each Reset clears.
+fn changed_in_app(fx: &Fixture) -> Vec<(String, String)> {
+    let changed = changed_entries(&fx.host, fx.preferences(), None);
+    let rows = changed.only(ChangedIn::App).0;
+    let rows = rows.into_iter().flat_map(|group| group.rows);
+    rows.map(|row| {
+        let Some(EditTarget::App { field }) = row.reset else {
+            panic!("a setting of the app's: {row:?}");
+        };
+        (format!("{} {}", row.label, row.value), field)
+    })
+    .collect()
+}
+
+#[test]
+fn changed_lists_each_switch_that_is_on_and_your_own_overlays_apart() {
+    let mut fx = Fixture::new("settings-changed-overlays");
+    let schema = crate::SETTINGS.to_schema();
+    let mut set = |overlays: &str| {
+        fx.preferences_mut()
+            .set_app_value(&schema, achart_desktop::OVERLAYS_SETTING, overlays)
+            .unwrap();
+        changed_in_app(&fx)
+    };
+    let row = |words: &str, field: &str| (words.to_owned(), field.to_owned());
+    let switches = [row("Red up On", "red-up"), row("Projector On", "projector")];
+    assert_eq!(set("projector red-up"), switches);
+    let own = row("Overlay order Quiet grid, Big print", "overlays");
+    assert_eq!(
+        set("red-up quiet-grid big-print projector"),
+        [&switches[..], &[own]].concat()
+    );
+}
+
+#[test]
+fn a_chart_wide_value_sets_an_objects_own_apart_from_the_charts() {
+    let mut fx = Fixture::new("settings-changed-places");
+    fx.host.load_plugin(&moving_average_wasm(), &[]).unwrap();
+    fx.host.load_series_plugin(&line_wasm()).unwrap();
+    let longer = plugin_defaults(&fx).with("length", 50i64);
+    let average = add_average(&mut fx, &longer);
+    let places = |fx: &Fixture| {
+        let changed = changed_entries(&fx.host, fx.preferences(), Some(fx.chart));
+        let rows = changed.0.into_iter().flat_map(|group| group.rows);
+        rows.map(|row| (row.value, row.place)).collect::<Vec<_>>()
+    };
+    let at = |value: &str, place: &str| (value.to_owned(), place.to_owned());
+    assert_eq!(places(&fx), [at("50 bars", "This chart")]);
+
+    let chart = layer_target(MOVING_AVERAGE, TargetScope::Chart(fx.chart), Variant::All);
+    fx.host
+        .set_layer_value(&chart, "length", Some(Setting::Int(30)))
+        .unwrap();
+    assert_eq!(
+        places(&fx),
+        [at("50 bars", "This item"), at("30 bars", "This chart")]
+    );
+
+    // A second average of the same name has a group of its own.
+    let twin = add_average(&mut fx, &longer);
+    let changed = changed_entries(&fx.host, fx.preferences(), Some(fx.chart));
+    let groups: Vec<_> = changed
+        .0
+        .iter()
+        .map(|group| (&*group.name, group.subject))
+        .collect();
+    let group = |node| ("EMA 50", Some(Subject::Node(node)));
+    assert_eq!(groups, [group(average), group(twin)]);
+}
+
+#[test]
+fn a_changed_source_and_a_dashed_line_are_both_listed() {
+    let mut fx = Fixture::new("settings-changed-line");
+    fx.host.load_plugin(&moving_average_wasm(), &[]).unwrap();
+    fx.host.load_series_plugin(&line_wasm()).unwrap();
+    let high = plugin_defaults(&fx).with("source", "high");
+    let average = add_average(&mut fx, &high);
+    let mut series = fx.host.graph().series_in_order();
+    let reads =
+        |series: &achart_core::Series| series.inputs.iter().any(|port| port.node == average);
+    let (line, _) = series.find(|(_, series)| reads(series)).unwrap();
+    drop(series);
+    let own = layer_target(LINE, TargetScope::Series(line), Variant::All);
+    fx.host
+        .set_layer_value(&own, "line_style", Some(Setting::Str("dashed".into())))
+        .unwrap();
+    let mut changed = changed_of_average(&fx);
+    changed.sort();
+    assert_eq!(changed, ["Line style Dashed", "Source High"]);
+}
+
+#[test]
+fn a_presets_value_has_no_reset() {
+    let schema = crate::SETTINGS.to_schema();
+    let field = schema.field(MODE_SETTING).unwrap();
+    let id = achart_desktop::PresetId::User("slow".into());
+    let preset = TargetScope::Preset(NodeId::from_index(1), Box::new(id));
+    let preset = layer_target(SAMPLE_SOURCE, preset, Variant::All);
+    assert_eq!(layer_reset(&preset, field), None);
+    let chart = layer_target(SAMPLE_SOURCE, TargetScope::Chart(ChartId(1)), Variant::All);
+    assert!(layer_reset(&chart, field).is_some());
+}
+
+#[test]
+fn a_dropdown_may_open_anywhere_in_the_window() {
+    let theme = Theme::new(Mode::Dark);
+    let layout = Layout::compute(&theme, LogicalSize::new(1400, 900), false);
+    let (pane, room) = (layout.pane, layout.window_from_pane());
+    assert!(pane.x > 0.0 && pane.y > 0.0);
+    assert!(near(pane.x + room.x, 0.0) && near(pane.y + room.y, 0.0));
+    assert!(near(room.width, 1400.0) && near(room.height, 900.0));
+}
+
+#[test]
+fn changed_names_the_theme_and_the_shell() {
+    use achart_desktop::{SHELL_SETTING, THEME_SETTING};
+
+    let mut fx = Fixture::new("settings-changed-names");
+    fx.host.load_plugin(&shell_wasm(), &[]).unwrap();
+    let schema = crate::SETTINGS.to_schema();
+    for (field, value) in [(THEME_SETTING, "low-light"), (SHELL_SETTING, "")] {
+        let preferences = fx.preferences_mut();
+        preferences.set_app_value(&schema, field, value).unwrap();
+    }
+    let changed = changed_entries(&fx.host, fx.preferences(), Some(fx.chart));
+    let rows: Vec<_> = changed.0[0]
+        .rows
+        .iter()
+        .map(|row| [&*row.label, &*row.value, &*row.default])
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ["Theme", "Low light", "AChart"],
+            ["Interface", "None", "Workstation"],
+        ]
+    );
+}
+
+/// The settings of a chart's average and its line that Changed lists, as `label value`.
+fn changed_of_average(fx: &Fixture) -> Vec<String> {
+    let changed = changed_entries(&fx.host, fx.preferences(), Some(fx.chart));
+    let rows = changed.0.into_iter().flat_map(|group| group.rows);
+    rows.map(|row| format!("{} {}", row.label, row.value))
+        .collect()
+}
+
+#[test]
+fn a_new_average_lists_only_what_differs_from_the_default() {
+    let mut fx = Fixture::new("settings-changed-average");
+    fx.host.load_plugin(&moving_average_wasm(), &[]).unwrap();
+    fx.host.load_series_plugin(&line_wasm()).unwrap();
+    let same = plugin_defaults(&fx);
+    let _same = add_average(&mut fx, &same);
+    let _longer = add_average(&mut fx, &same.with("length", 50i64));
+    assert_eq!(
+        changed_of_average(&fx),
+        ["Length 50 bars"],
+        "nor the lines' column"
+    );
+}
+
+/// Adds a moving average with `inputs` to the fixture's chart, and returns its node.
+fn add_average(fx: &mut Fixture, inputs: &Settings) -> NodeId {
+    let defaults = your_defaults(&fx.host, MOVING_AVERAGE);
+    let add = AddToChart {
+        plugin: MOVING_AVERAGE,
+        inputs,
+        chart: fx.chart,
+        pane: PaneChoice::Price,
+        series: LINE,
+        your_defaults: defaults.as_your_defaults(),
+    };
+    let added = fx.app.windows.add_to_chart(&mut fx.host, &add);
+    added.unwrap().node
+}
+
+fn plugin_defaults(fx: &Fixture) -> Settings {
+    let mut schemas = fx.host.settings_schemas();
+    let (_, schema) = schemas.find(|(id, _)| *id == MOVING_AVERAGE).unwrap();
+    schema.defaults()
 }
 
 #[test]
@@ -576,19 +848,32 @@ fn why_view_lists_setters_topmost_first_with_winner_and_default() {
         .unwrap();
 
     let why = why_entries(&fx.host, Subject::Node(fx.sample));
-    let history = why
-        .iter()
-        .find(|entry| entry.resolved_value == "200 bars")
-        .expect("history entry");
-    assert_eq!(history.sources.len(), 3);
-    assert!(history.sources[0].winner);
-    assert_eq!(history.sources[0].value_text, "200 bars");
-    assert!(!history.sources[1].winner);
-    assert_eq!(history.sources[1].label, "All charts");
-    assert_eq!(history.sources[1].value_text, "80 bars");
-    assert!(!history.sources[2].winner);
-    assert_eq!(history.sources[2].label, "Default");
-    assert_eq!(history.sources[2].value_text, "500 bars");
+    let history = why.iter().find(|entry| entry.field == "history").unwrap();
+    let source = |place: &str, value: &str, target: Option<&LayerTarget>| WhySource {
+        place: place.into(),
+        value: value.into(),
+        reset: target.map(|target| EditTarget::Layer {
+            target: target.clone(),
+            field: "history".into(),
+        }),
+    };
+    assert_eq!(
+        history.winner,
+        source("This chart", "200 bars", Some(&node_target))
+    );
+    assert_eq!(
+        history.covered,
+        [
+            source("All charts", "80 bars", Some(&defaults_target)),
+            source("Default", "500 bars", None),
+        ]
+    );
+    let untouched = why.iter().find(|entry| entry.field != "history").unwrap();
+    assert_eq!(untouched.winner.place, "Default");
+    assert_eq!(
+        (&untouched.winner.reset, untouched.covered.len()),
+        (&None, 0)
+    );
 }
 
 #[test]
@@ -674,115 +959,290 @@ fn format_setting_covers_every_field_kind_and_unit() {
     }
 }
 
+#[test]
+fn theme_colours_line_styles_and_columns_go_by_name() {
+    let colour = FieldKind::Colour {
+        default: "{color.up}".into(),
+    };
+    let named = |kind: FieldKind, value: &str| {
+        format_setting(&field("x", "X", kind), &Setting::Str(value.into()))
+    };
+    assert_eq!(
+        named(colour.clone(), "{color.candle-up-body}"),
+        "Candle up body"
+    );
+    assert_eq!(named(colour.clone(), "{color.series-2}"), "Series 2");
+    assert_eq!(named(colour, "#ff8800"), "#ff8800");
+    let style = FieldKind::LineStyle {
+        default: "solid".into(),
+    };
+    assert_eq!(named(style.clone(), "{dash.series-1}"), "Series 1");
+    assert_eq!(named(style, "dashed"), "Dashed");
+    let column = FieldKind::Column {
+        default: "close".into(),
+        types: Vec::new(),
+    };
+    assert_eq!(named(column, "close"), "Close");
+}
+
+/// A window's size, and the dialog's in it.
 struct LayoutCase {
-    name: &'static str,
-    width: u16,
-    height: u16,
-    quick: bool,
-    dialog_w: f32,
-    rail_w: Option<f32>,
+    window: (u16, u16),
+    dialog: (f32, f32),
+    /// The navigation's width and the room beside a page, or `None` for the Quick panel.
+    page: Option<(f32, f32)>,
 }
 
 fn assert_layout_case(theme: &Theme, case: &LayoutCase) {
-    let margin = theme.length(LengthToken::LargeSpace);
+    let small = theme.length(LengthToken::SmallSpace);
     let pad = theme.length(LengthToken::MediumSpace);
-    let header_h = theme.length(LengthToken::TextMd) + 4.0 * pad;
-    let size = LogicalSize::new(u32::from(case.width), u32::from(case.height));
-    let layout = Layout::compute(theme, size, case.quick);
-    let expected_x = (f32::from(case.width) - case.dialog_w) / 2.0;
-    let expected_h = (f32::from(case.height) - 2.0 * margin).max(0.0);
-    let label = case.name;
-    assert!(near(layout.dialog.x, expected_x), "{label}");
-    assert!(near(layout.dialog.y, margin), "{label}");
-    assert!(near(layout.dialog.width, case.dialog_w), "{label}");
-    assert!(near(layout.dialog.height, expected_h), "{label}");
-    assert_eq!(
-        frame_commands(layout).len(),
-        if case.quick { 3 } else { 4 },
-        "{label}"
+    let margin = theme.length(LengthToken::LargeSpace);
+    let control = theme.length(LengthToken::ControlHeight);
+    let ring = theme.length(LengthToken::FocusWidth);
+    let (window, (width, height)) = (case.window, case.dialog);
+    let size = LogicalSize::new(window.0.into(), window.1.into());
+    let layout = Layout::compute(theme, size, case.page.is_none());
+    let same = |rect: Rect, expected: [f32; 4]| {
+        let found = [rect.x, rect.y, rect.width, rect.height];
+        let near = found.iter().zip(expected).all(|(&a, b)| near(a, b));
+        assert!(near, "{window:?}: {found:?} isn't {expected:?}");
+    };
+    let (x, y) = (
+        (f32::from(window.0) - width) / 2.0,
+        (f32::from(window.1) - height) / 2.0,
     );
-    let rail_w = case.rail_w.unwrap_or(0.0);
-    let right_x = layout.dialog.x + rail_w;
-    let right_w = (layout.dialog.width - rail_w).max(0.0);
-    assert!(near(layout.header.x, right_x + pad), "{label}");
-    assert!(near(layout.header.y, margin + pad), "{label}");
-    assert!(
-        near(layout.header.width, (right_w - 2.0 * pad).max(0.0)),
-        "{label}"
+    same(layout.dialog, [x, y, width, height]);
+    let bar = control + 2.0 * small;
+    same(layout.bar, [x, y, width, bar]);
+    same(
+        layout.bar_content,
+        [
+            x + margin,
+            y + small - ring,
+            width - margin - small,
+            control + 2.0 * ring,
+        ],
     );
-    assert!(
-        near(layout.header.height, (header_h - pad).max(0.0)),
-        "{label}"
-    );
-    assert!(near(layout.body.y, margin + header_h), "{label}");
-    assert!(
-        near(
-            layout.body.height,
-            (margin + expected_h - (margin + header_h)).max(0.0)
-        ),
-        "{label}"
-    );
-    if let Some(side) = layout.sidebar {
-        assert!(near(side.x, layout.dialog.x + pad), "{label}");
-        assert!(near(side.y, margin + pad), "{label}");
-        assert!(near(side.width, (rail_w - 2.0 * pad).max(0.0)), "{label}");
-        assert!(
-            near(side.height, (expected_h - 2.0 * pad).max(0.0)),
-            "{label}"
+    let Some((nav_width, beside)) = case.page else {
+        same(layout.body, [x, y + bar, width, height - bar]);
+        assert_eq!(layout.pane, inset(layout.body, margin));
+        assert_eq!(
+            (layout.nav, layout.sidebar, layout.header),
+            (None, None, None)
         );
-        assert!(near(layout.divider_x.unwrap(), right_x), "{label}");
+        return;
+    };
+    let nav = [x, y + bar, nav_width, height - bar];
+    same(layout.nav.unwrap(), nav);
+    let padded = [
+        nav[0] + pad,
+        nav[1] + pad,
+        nav_width - 2.0 * pad,
+        nav[3] - 2.0 * pad,
+    ];
+    same(layout.sidebar.unwrap(), padded);
+    let page_w = (width - nav_width - 2.0 * beside).min(MAX_PAGE_WIDTH);
+    let (page_x, header_y) = (x + nav_width + beside, y + bar + margin);
+    same(
+        layout.header.unwrap(),
+        [page_x, header_y - ring, page_w, control + 2.0 * ring],
+    );
+    let body_y = header_y + control + pad;
+    same(
+        layout.body,
+        [page_x, body_y, page_w, y + height - pad - body_y],
+    );
+    assert_eq!(layout.pane, layout.body);
+}
+
+#[test]
+fn the_dialog_fits_its_window_up_to_its_largest_size() {
+    // Sizes whose doubles and differences aren't also their sums and quotients.
+    let other = "version = 1\nwidth.focus = 3\nspace.small = 7\nspace.medium = 11\n";
+    let other = achart_draw::theme::ThemeFile::parse("other", other).unwrap();
+    let theme = Theme::new(Mode::Dark);
+    for theme in [theme.with(other.layer), theme] {
+        check_layouts(&theme);
+    }
+}
+
+fn check_layouts(theme: &Theme) {
+    let cases = [
+        (
+            (1400, 900),
+            (MAX_FULL_WIDTH, MAX_FULL_HEIGHT),
+            (232.0, 32.0),
+        ),
+        ((994, 600), (962.0, 568.0), (232.0, 25.0)),
+        ((732, 600), (700.0, 568.0), (196.0, 16.0)),
+        ((500, 400), (468.0, 368.0), (150.0, 16.0)),
+        ((332, 300), (300.0, 268.0), (135.0, 16.0)),
+    ];
+    for (window, dialog, page) in cases {
+        let case = LayoutCase {
+            window,
+            dialog,
+            page: Some(page),
+        };
+        assert_layout_case(theme, &case);
+    }
+    let quick = LayoutCase {
+        window: (1400, 900),
+        dialog: (MAX_QUICK_WIDTH, 868.0),
+        page: None,
+    };
+    assert_layout_case(theme, &quick);
+}
+
+#[test]
+fn a_window_too_small_for_the_dialog_gives_no_negative_size() {
+    let theme = Theme::new(Mode::Dark);
+    for quick in [false, true] {
+        let layout = Layout::compute(&theme, LogicalSize::new(20, 20), quick);
+        let rects = [layout.sidebar, layout.nav, layout.header, Some(layout.body)];
+        let rects = rects.into_iter().flatten();
+        for rect in rects.chain([layout.dialog, layout.bar, layout.bar_content]) {
+            assert!(rect.width >= 0.0 && rect.height >= 0.0, "{rect:?}");
+        }
+    }
+}
+
+/// The rectangle around everything `command` fills.
+fn filled_bounds(command: &Command) -> (Paint, [f32; 4]) {
+    let Command::FillTriangles { color, triangles } = command else {
+        panic!("expected a surface, got {command:?}");
+    };
+    let mut bounds = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    for point in triangles.iter().flatten() {
+        bounds[0] = bounds[0].min(point.x);
+        bounds[1] = bounds[1].min(point.y);
+        bounds[2] = bounds[2].max(point.x);
+        bounds[3] = bounds[3].max(point.y);
+    }
+    (*color, bounds)
+}
+
+/// Whether `command` fills `point`.
+fn fills(command: &Command, point: Point) -> bool {
+    let Command::FillTriangles { triangles, .. } = command else {
+        return false;
+    };
+    triangles.iter().any(|[a, b, c]| {
+        let side =
+            |p: &Point, q: &Point| (q.x - p.x) * (point.y - p.y) - (q.y - p.y) * (point.x - p.x);
+        let sides = [side(a, b), side(b, c), side(c, a)];
+        sides.iter().all(|&side| side > 0.0) || sides.iter().all(|&side| side < 0.0)
+    })
+}
+
+#[test]
+fn the_dialogs_surfaces_round_only_the_dialogs_own_corners() {
+    let theme = Theme::new(Mode::Dark);
+    let layout = Layout::compute(&theme, LogicalSize::new(1400, 900), false);
+    let commands = frame_commands(layout);
+    let [_, _, page, bar, nav, ..] = &commands[..] else {
+        panic!("expected a scrim, a shadow and three surfaces: {commands:?}");
+    };
+    let surfaces = [
+        (page, ColorToken::Background, layout.dialog, [true; 4]),
+        (
+            bar,
+            ColorToken::Chrome,
+            layout.bar,
+            [true, true, false, false],
+        ),
+        (
+            nav,
+            ColorToken::Surface1,
+            layout.nav.unwrap(),
+            [false, false, false, true],
+        ),
+    ];
+    for (command, color, rect, rounded) in surfaces {
+        let (paint, bounds) = filled_bounds(command);
+        assert_eq!(paint, Paint::Token(color));
+        let (right, bottom) = (rect.x + rect.width, rect.y + rect.height);
+        for (found, expected) in bounds.into_iter().zip([rect.x, rect.y, right, bottom]) {
+            assert!(near(found, expected), "{color:?}: {bounds:?}");
+        }
+        let inside = |x: f32, y: f32| fills(command, Point::new(x, y));
+        // Just inside each corner, off the diagonal the fill's triangles meet on.
+        let corners = [
+            inside(rect.x + 0.4, rect.y + 0.5),
+            inside(right - 0.4, rect.y + 0.5),
+            inside(right - 0.4, bottom - 0.5),
+            inside(rect.x + 0.4, bottom - 0.5),
+        ];
+        assert_eq!(corners.map(|filled| !filled), rounded, "{color:?}");
     }
 }
 
 #[test]
-fn layout_caps_clamps_and_geometry_helpers_are_exact() {
+fn lines_part_the_dialogs_surfaces_inside_a_closed_outline() {
     let theme = Theme::new(Mode::Dark);
-    let margin = theme.length(LengthToken::LargeSpace);
-    let cases = [
-        LayoutCase {
-            name: "wide full",
-            width: 1400,
-            height: 900,
-            quick: false,
-            dialog_w: MAX_FULL_WIDTH,
-            rail_w: Some(220.0),
-        },
-        LayoutCase {
-            name: "mid full",
-            width: 732,
-            height: 600,
-            quick: false,
-            dialog_w: 700.0,
-            rail_w: Some(700.0 * 0.28),
-        },
-        LayoutCase {
-            name: "narrow full",
-            width: 500,
-            height: 400,
-            quick: false,
-            dialog_w: 500.0 - 2.0 * margin,
-            rail_w: Some(150.0),
-        },
-        LayoutCase {
-            name: "tiny full",
-            width: 120,
-            height: 90,
-            quick: false,
-            dialog_w: 120.0 - 2.0 * margin,
-            rail_w: Some((120.0 - 2.0 * margin) * 0.45),
-        },
-        LayoutCase {
-            name: "wide quick",
-            width: 1400,
-            height: 900,
-            quick: true,
-            dialog_w: MAX_QUICK_WIDTH,
-            rail_w: None,
-        },
+    let layout = Layout::compute(&theme, LogicalSize::new(1400, 900), false);
+    let commands = frame_commands(layout);
+    let [
+        ..,
+        Command::Segments { segments, .. },
+        Command::Polyline { points, .. },
+    ] = &commands[..]
+    else {
+        panic!("expected lines and an outline last: {commands:?}");
+    };
+    let nav = layout.nav.unwrap();
+    let (foot, right) = (layout.bar.y + layout.bar.height, nav.x + nav.width);
+    let expected = [
+        [
+            layout.dialog.x,
+            foot,
+            layout.dialog.x + layout.dialog.width,
+            foot,
+        ],
+        [right, foot, right, layout.dialog.y + layout.dialog.height],
     ];
-    for case in &cases {
-        assert_layout_case(&theme, case);
+    assert_eq!(segments.len(), expected.len());
+    for ([from, to], line) in segments.iter().zip(expected) {
+        for (found, wanted) in [from.x, from.y, to.x, to.y].into_iter().zip(line) {
+            assert!(near(found, wanted), "{segments:?}");
+        }
     }
+    assert_eq!(points.first(), points.last(), "the outline closes");
+
+    let quick = Layout::compute(&theme, LogicalSize::new(1400, 900), true);
+    assert_eq!(
+        frame_commands(quick).len(),
+        commands.len() - 1,
+        "no navigation"
+    );
+}
+
+#[test]
+fn a_selected_page_is_filled_with_a_step_above_the_navigation() {
+    let fx = Fixture::new("settings-nav-fill");
+    let theme = Theme::new(Mode::Dark);
+    let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
+    let commands = ui.draw(fx.env(&theme), SIZE);
+    let selected = Paint::Token(ColorToken::SelectedRow);
+    let above = theme.paint(selected, 1);
+    assert_ne!(above, theme.paint(selected, 0), "relative to its surface");
+    let filled = commands.iter().any(|command| {
+        let Command::Clip { commands, .. } = command else {
+            return false;
+        };
+        holds_fill(commands, Paint::Color(above))
+    });
+    assert!(filled, "{commands:?}");
+}
+
+/// Whether `commands`, or those they clip, fill rectangles with `paint`.
+fn holds_fill(commands: &[Command], paint: Paint) -> bool {
+    commands.iter().any(|command| {
+        if let Command::Clip { commands, .. } = command {
+            return holds_fill(commands, paint);
+        }
+        matches!(command, Command::FillRects { color, .. } if *color == paint)
+    })
 }
 
 #[test]
@@ -809,7 +1269,7 @@ fn geometry_helpers_inset_clip_and_bounds_are_exact() {
         !contains(rect, Point::new(10.0, 70.0)),
         "bottom edge is exclusive"
     );
-    let clipped = clipped_frame(rect, Vec::new(), None);
+    let clipped = clipped_frame(&Theme::new(Mode::Dark), 0, rect, Vec::new(), None);
     assert_eq!(clipped.len(), 1);
 }
 
