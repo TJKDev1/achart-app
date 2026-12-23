@@ -14,6 +14,7 @@ use achart_host::settings_schema::{
 use achart_host::{LayerValues, Resolved, SettingsCodec as _};
 
 use super::EditTarget;
+use super::appearance::{AppChoices, app_fields};
 use crate::bundled::MOVING_AVERAGE;
 use crate::charts::bars_of;
 
@@ -425,8 +426,11 @@ pub(crate) fn changed_entries(
     let app_schema = crate::SETTINGS.to_schema();
     let saved = preferences.app(&app_schema);
     let app_values = super::appearance::current(&saved).write(saved);
+    // The same fields with their choices, which name a theme or a shell.
+    let (named, _) = app_fields(preferences, &AppChoices::without_files(host));
     for field in app_schema.fields() {
         if let Some(value) = changed_value(field, &app_values) {
+            let field = named.field(&field.name).unwrap_or(field);
             let reset = EditTarget::App {
                 field: field.name.clone(),
             };

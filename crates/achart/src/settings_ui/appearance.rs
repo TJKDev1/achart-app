@@ -72,15 +72,21 @@ impl AppChoices {
             listed.origin == ThemeOrigin::User
                 && listed.file.as_ref().is_ok_and(|file| file.base.is_some())
         });
-        let shells = host.installed_shells().into_iter();
         Self {
             themes: listed.map(|listed| listed.name).collect(),
-            shells: shells
-                .map(|id| {
-                    let name = display_name(host, &id);
-                    (id, name)
-                })
-                .collect(),
+            ..Self::without_files(host)
+        }
+    }
+
+    /// The choices less the user's own themes, which naming a saved value doesn't need.
+    pub(super) fn without_files(host: &Host) -> Self {
+        let shells = host.installed_shells().into_iter().map(|id| {
+            let name = display_name(host, &id);
+            (id, name)
+        });
+        Self {
+            themes: Vec::new(),
+            shells: shells.collect(),
         }
     }
 

@@ -35,7 +35,7 @@ use crate::app::AChart;
 use crate::bundled::{CANDLES, LINE, MOVING_AVERAGE, SAMPLE_SOURCE};
 use crate::charts::your_defaults;
 use crate::picker::{PICKER_STATE, PINNED};
-use crate::test_support::{empty_folder, line_wasm, moving_average_wasm};
+use crate::test_support::{empty_folder, line_wasm, moving_average_wasm, shell_wasm};
 use crate::toast::Walk;
 use crate::workspace;
 
@@ -575,6 +575,32 @@ fn changed_names_the_symbol_of_a_rule_that_reaches_other_charts() {
         .map(|row| (&*row.place, &*row.value))
         .collect();
     assert_eq!(rows, [("BTC charts", "#ff8800")]);
+}
+
+#[test]
+fn changed_names_the_theme_and_the_shell() {
+    use achart_desktop::{SHELL_SETTING, THEME_SETTING};
+
+    let mut fx = Fixture::new("settings-changed-names");
+    fx.host.load_plugin(&shell_wasm(), &[]).unwrap();
+    let schema = crate::SETTINGS.to_schema();
+    for (field, value) in [(THEME_SETTING, "low-light"), (SHELL_SETTING, "")] {
+        let preferences = fx.preferences_mut();
+        preferences.set_app_value(&schema, field, value).unwrap();
+    }
+    let changed = changed_entries(&fx.host, fx.preferences(), Some(fx.chart));
+    let rows: Vec<_> = changed.0[0]
+        .rows
+        .iter()
+        .map(|row| [&*row.label, &*row.value, &*row.default])
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ["Theme", "Low light", "AChart"],
+            ["Interface", "None", "Workstation"],
+        ]
+    );
 }
 
 /// The settings of a chart's average and its line that Changed lists, as `label value`.
