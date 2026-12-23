@@ -10,7 +10,7 @@ use achart_draw::input::{
 };
 use achart_ui::Ui;
 
-use super::{Focus, NOWHERE, Outcome, SettingsEnv, SettingsUi, pages};
+use super::{Action, Focus, NOWHERE, Outcome, SettingsEnv, SettingsUi, pages};
 
 /// Which way `input` moves the focus: `Some(true)` for Shift+Tab, or `None` for any other input.
 pub(super) fn direction(input: &Input) -> Option<bool> {
@@ -64,7 +64,8 @@ impl SettingsUi {
         if outcome.used && !is_left {
             return outcome;
         }
-        outcome.join(self.leave(env, self.focus));
+        // A lone field has nowhere inside its part to go, so only this sends what was typed in it.
+        outcome.actions.extend(self.leave(env, self.focus));
         let mut parts = self.parts(env);
         if back {
             parts.reverse();
@@ -73,11 +74,10 @@ impl SettingsUi {
         let here = parts.iter().position(|&part| part == self.focus);
         let (before, after) = parts.split_at(here.map_or(0, |here| here + 1));
         for &part in after.iter().chain(before) {
-            outcome.join(self.leave(env, part));
+            outcome.actions.extend(self.leave(env, part));
             let entered = self.drive_part(env, input, part);
-            let is_entered = entered.used;
-            outcome.join(entered);
-            if is_entered {
+            outcome.actions.extend(entered.actions);
+            if entered.used {
                 self.focus = part;
                 break;
             }
@@ -116,7 +116,7 @@ impl SettingsUi {
         let settle = elsewhere(PointerAction::Moved);
         drop(self.drive_form_input(env, &settle));
         let as_it_was = self.screen.clone();
-        drop(self.leave(env, Focus::Form));
+        let _typed = self.leave(env, Focus::Form);
         drop(self.drive_form_input(env, &settle));
         let had_focus = self.screen != as_it_was;
         drop(self.drive_form_input(env, input));
@@ -130,16 +130,16 @@ impl SettingsUi {
         (outcome, is_left)
     }
 
-    /// Takes the focus from the widgets of `part`, which sends what was typed in a field there.
-    fn leave(&mut self, env: SettingsEnv<'_>, part: Focus) -> Outcome {
-        let mut outcome = self.drive_part(env, &elsewhere(PRESS), part);
+    /// Takes the focus from the widgets of `part`, and returns the edits of what was typed there.
+    fn leave(&mut self, env: SettingsEnv<'_>, part: Focus) -> Vec<Action> {
+        let mut actions = self.drive_part(env, &elsewhere(PRESS), part).actions;
         if let Some(ui) = self.ui_of(part) {
             ui.set_focus(None);
         } else {
             // The first press only closes an open list.
-            outcome.join(self.drive_part(env, &elsewhere(PRESS), part));
+            actions.extend(self.drive_part(env, &elsewhere(PRESS), part).actions);
         }
-        outcome
+        actions
     }
 
     /// Gives `input` to `part` where it was last drawn.

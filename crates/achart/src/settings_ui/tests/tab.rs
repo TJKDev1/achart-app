@@ -2,11 +2,11 @@
 
 use achart_core::Setting;
 use achart_desktop::{LogicalSize, Subject, Variant};
-use achart_draw::Point;
 use achart_draw::input::{
     Input, KeyState, Modifiers, NamedKey, PointerAction, PointerEvent, TextEvent,
 };
 use achart_draw::theme::{Mode, Theme};
+use achart_draw::{Point, Rect};
 use achart_host::View;
 
 use super::super::catalog::default_target;
@@ -16,7 +16,7 @@ use super::super::views::ChromeMessage;
 use super::super::{Action, Change, Focus, Page, SettingsEnv, SettingsUi, SubjectOpen};
 use super::interactions::{draws_ring, named};
 use super::pages::{candles, with_average};
-use super::{Fixture, SIZE, drawn_text, key_press, send};
+use super::{Fixture, SIZE, click, drawn_text, key_press, send};
 use crate::bundled::{CANDLES, LINE, MOVING_AVERAGE, SAMPLE_SOURCE};
 use crate::test_support::{CATALOG_ID, catalog_wasm};
 
@@ -315,4 +315,31 @@ fn tab_stays_in_an_open_picker_and_closes_a_list() {
         }
     }
     assert!(opened > 0, "the interval's list");
+}
+
+#[test]
+fn a_press_in_the_bar_or_the_header_shows_no_ring() {
+    let fx = Fixture::new("tab-press");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
+    ui.open_destination(&fx.host, Destination::Subject(candles(&fx)));
+    drop(ui.draw(env, SIZE));
+    let (bar, header) = (ui.layout.bar_content, ui.layout.header);
+    let end_of = |part: Rect| Point::new(part.x + part.width - 14.0, part.y + part.height / 2.0);
+    // Held down, so Close doesn't close yet.
+    for (part, focus) in [(bar, Focus::Bar), (header, Focus::Header)] {
+        drop(ui.input(env, &click(end_of(part)), SIZE));
+        assert_eq!(ui.focus, focus);
+        let commands = ui.draw(env, SIZE);
+        assert!(!draws_ring(&theme, &commands), "{focus:?}");
+        // Any key shows it.
+        drop(ui.input(env, &named(NamedKey::Shift), SIZE));
+        assert!(draws_ring(&theme, &ui.draw(env, SIZE)), "{focus:?}");
+        ui.focus = Focus::Form;
+        assert!(
+            !draws_ring(&theme, &ui.draw(env, SIZE)),
+            "only with the focus"
+        );
+    }
 }

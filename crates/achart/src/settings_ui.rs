@@ -162,13 +162,6 @@ impl Outcome {
             used: true,
         }
     }
-
-    /// Adds what `next` did after this.
-    fn join(&mut self, next: Self) {
-        self.actions.extend(next.actions);
-        self.redraw |= next.redraw;
-        self.used |= next.used;
-    }
 }
 
 /// Which region of the Settings overlay owns keyboard and IME focus.
