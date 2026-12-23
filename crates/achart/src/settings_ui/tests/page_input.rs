@@ -3,18 +3,18 @@
 
 use achart_desktop::{LogicalSize, Subject, Variant, WindowKey};
 use achart_draw::input::{Input, NamedKey, PointerAction, PointerEvent, TextEvent};
-use achart_draw::theme::{ColorToken, Mode, Theme};
+use achart_draw::theme::{ColorToken, Lengths, Mode, Theme};
 use achart_draw::{Command, Paint, Point, Rect};
 use achart_host::View;
 
 use super::super::layout::{Layout, Shape, contains, filled};
 use super::super::pages::views;
 use super::super::search::Destination;
-use super::super::views::ChromeMessage;
-use super::super::{Action, Focus, Page, Region, SettingsEnv, SettingsUi, SubjectOpen};
+use super::super::views::{ChromeMessage, SCOPE_MENU};
+use super::super::{Action, Focus, Page, Region, SettingsEnv, SettingsUi, SubjectOpen, in_window};
 use super::interactions::{draws_ring, named};
 use super::pages::{candles, defaults_of, own_page, page_of, with_average};
-use super::{Fixture, SIZE, click, escape, release, send};
+use super::{Fixture, SIZE, click, escape, near, release, send};
 use crate::bundled::{CANDLES, LINE, MOVING_AVERAGE, SAMPLE_SOURCE};
 use crate::test_support::{CATALOG_ID, catalog_wasm, find_text_origin};
 
@@ -25,6 +25,20 @@ fn scope_option(ui: &mut SettingsUi, env: SettingsEnv<'_>, label: &str) -> Point
     let origin = find_text_origin(&commands, label).expect("the option");
     assert!(origin.y > scopes.y && origin.y < scopes.y + scopes.height);
     Point::new(origin.x + 4.0, origin.y - 4.0)
+}
+
+/// The middle of the button that opens the menu of rules, a chevron alone until one is chosen.
+fn rules_button(ui: &mut SettingsUi, env: SettingsEnv<'_>, size: LogicalSize<u32>) -> Point {
+    drop(ui.draw(env, size));
+    let lengths = Lengths::from_theme(env.theme);
+    let row = ui.build_scopes(env, &lengths).expect("the row of scopes");
+    let measure = env.host.measurer();
+    let button = ui.scopes_ui.rect_of(&row, SCOPE_MENU, &lengths, measure);
+    let button = in_window(button.expect("the menu"), ui.layout.scopes);
+    Point::new(
+        button.x + button.width / 2.0,
+        button.y + button.height / 2.0,
+    )
 }
 
 #[test]
@@ -43,7 +57,7 @@ fn the_row_of_scopes_takes_presses_then_arrow_keys() {
     assert_eq!(ui.page(), &Page::Plugin(CANDLES.into()));
 
     // The menu of rules opens over the form and takes the press there.
-    let menu = scope_option(&mut ui, env, "Symbol or time");
+    let menu = rules_button(&mut ui, env, SIZE);
     drop(ui.input(env, &click(menu), SIZE));
     drop(ui.input(env, &release(menu), SIZE));
     let commands = ui.draw(env, SIZE);
@@ -139,7 +153,8 @@ fn with_rules(name: &str) -> Fixture {
 fn rules_open(fx: &Fixture, env: SettingsEnv<'_>, size: LogicalSize<u32>) -> (SettingsUi, Rect) {
     let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), CANDLES);
     ui.open_destination(&fx.host, Destination::Subject(candles(fx)));
-    press_text(&mut ui, env, "Symbol or time", size);
+    let button = rules_button(&mut ui, env, size);
+    drop(press(&mut ui, env, button, size));
     drop(ui.draw(env, size));
     let list = ui.scopes_list.expect("the menu");
     (ui, list)
@@ -253,13 +268,14 @@ fn the_row_shows_only_where_it_has_something_to_say() {
     fx.host.load_plugin(&catalog_wasm(), &[]).unwrap();
     let theme = Theme::new(Mode::Dark);
     let env = fx.env(&theme);
-    for (plugin, has_row) in [(CANDLES, true), (CATALOG_ID, true), (LINE, false)] {
+    for (plugin, has_row) in [(CANDLES, true), (CATALOG_ID, false), (LINE, false)] {
         let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), plugin);
         let commands = ui.draw(env, SIZE);
         let line = ui.layout.scopes_rule(&theme);
         assert_eq!(commands.contains(&line), has_row, "{plugin}");
         let Layout { pane, form, .. } = ui.layout;
-        assert_eq!(ui.form_area(env), if has_row { form } else { pane });
+        let expected = if has_row { form } else { pane };
+        assert!(near(ui.form_area(env).y, expected.y), "{plugin}");
     }
 }
 
@@ -274,7 +290,7 @@ fn more_settings_stay_shown_on_the_pages_of_one_plugin() {
     assert!(!shows(&mut ui));
     ui.open_destination(&fx.host, Destination::Plugin(CATALOG_ID.into()));
     assert!(!shows(&mut ui), "not before they were");
-    press_text(&mut ui, env, "More settings", SIZE);
+    press_text(&mut ui, env, "More settings (1)", SIZE);
     assert!(shows(&mut ui));
     ui.open_destination(&fx.host, Destination::Plugin(CATALOG_ID.into()));
     assert!(shows(&mut ui), "the same plugin's");
@@ -285,6 +301,45 @@ fn more_settings_stay_shown_on_the_pages_of_one_plugin() {
     ui.screen.set_advanced(true);
     ui.open_destination(&fx.host, Destination::App);
     assert!(!ui.screen.advanced());
+}
+
+#[test]
+fn more_settings_is_right_under_the_form_and_takes_presses_and_keys() {
+    let mut fx = Fixture::new("pages-more-place");
+    fx.host.load_plugin(&catalog_wasm(), &[]).unwrap();
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), CATALOG_ID);
+    let commands = ui.draw(env, SIZE);
+    let closed = ui.more_at.expect("the button");
+    let last = find_text_origin(&commands, "More settings (1)").unwrap();
+    assert!(contains(closed, Point::new(last.x, last.y - 4.0)));
+    let form = ui.form_area(env);
+    assert!(closed.y > form.y && closed.y + closed.height <= form.y + form.height + 60.0);
+
+    press_text(&mut ui, env, "More settings (1)", SIZE);
+    let commands = ui.draw(env, SIZE);
+    assert!(!draws_ring(&theme, &commands), "a press shows no ring");
+    let open = ui.more_at.expect("the button");
+    assert!(open.y > closed.y, "under the field it shows");
+    assert!(find_text_origin(&commands, "Fewer settings").is_some());
+    assert_eq!(ui.focus, Focus::More);
+    drop(ui.input(env, &named(NamedKey::Space), SIZE));
+    assert!(draws_ring(&theme, &ui.draw(env, SIZE)), "a key does");
+    assert_eq!(ui.more_at, Some(closed));
+
+    // In a low window the form scrolls, and the button keeps its room under it.
+    let low = LogicalSize::new(1024, 240);
+    drop(ui.draw(env, low));
+    let (button, dialog) = (ui.more_at.unwrap(), ui.layout.dialog);
+    assert!(button.y + button.height <= dialog.y + dialog.height);
+
+    // A page without one leaves the keys to its form.
+    ui.open_destination(&fx.host, Destination::Plugin(SAMPLE_SOURCE.into()));
+    drop(ui.draw(env, SIZE));
+    assert_eq!(ui.more_at, None);
+    drop(ui.input(env, &named(NamedKey::Tab), SIZE));
+    assert_eq!(ui.focus, Focus::Form);
 }
 
 #[test]

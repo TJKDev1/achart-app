@@ -294,7 +294,8 @@ pub(crate) fn scope_label(target: &LayerTarget, has_chart: bool) -> String {
     }
 }
 
-fn defaults_label(variant: &Variant) -> String {
+/// The name of the charts your defaults for `variant` reach, such as "BTC 1h charts".
+pub(super) fn defaults_label(variant: &Variant) -> String {
     match variant {
         Variant::All => ALL_CHARTS.to_owned(),
         Variant::Symbol(symbol) => format!("{symbol} charts"),
@@ -320,7 +321,7 @@ pub(super) fn preset_label(name: &str, presets: &[Preset]) -> String {
 
 /// Whether `object` is a node no chart owns, a source that several charts may read: its values
 /// are never one chart's.
-fn is_shared(host: &Host, object: Subject) -> bool {
+pub(super) fn is_shared(host: &Host, object: Subject) -> bool {
     match object {
         Subject::Node(node) => !matches!(host.graph().owner(node), Some(Owner::Chart(_))),
         Subject::Series(_) => false,

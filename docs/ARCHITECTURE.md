@@ -1061,8 +1061,10 @@ page's row already shows what a press did.
 **A plugin's page** (`settings_ui::pages`) has the engine's form under the app's own header, which
 `SettingsScreen::draw_in` leaves to the app. The row under the title says whose values the page
 changes: This chart, which is the object's own values, All charts, which is your defaults, or a
-rule for the chart's symbol or timeframe. At its right Reset empties that layer as one undo step,
-and More settings shows the advanced fields of a plugin that has any. A plugin
+rule for the chart's symbol or timeframe. At its right Reset empties that layer as one undo step.
+The row leaves words out until it fits on one line, first the name after Reset, and it counts
+Reset's room also while Reset doesn't show, so nothing in it moves when a value changes. Under the
+form, More settings shows the advanced fields of a plugin that has any. A plugin
 with several objects on a chart, and any indicator, has a page for each of them under its own, which
 then changes all charts only. An indicator's object also has the line that draws it, as a view
 beside Form and "Why this value?". A source no chart owns says This source instead of This
@@ -1073,8 +1075,12 @@ typed there is sent before another page opens.
 
 A colour in the form opens the engine's own picker beside its field. The dot of a changed value
 sends `FormEdit::Origin`, for which the screen opens an `achart_ui::Card` (`settings_ui::origin`):
-where the value was set, the value, the next one it covers, the default and Reset, which takes the
-value out of the layer that set it. The card is drawn last and takes every event while it is open,
+where the value was set, the value, the next one it covers, the default, and what can be done with
+it. Reset takes the value out of the layer that set it. "Use on all charts" and "Only BTC charts"
+send an `Action::Move`: `AChart` sets the value in your defaults, or in their rule for the chart's
+symbol or its symbol and timeframe, then takes it out of the layer that had it, as one undo step.
+The card leaves out a place where another value would cover this one on the chart, and a rule for a
+source that several charts may read, which no rule reaches. The card is drawn last and takes every event while it is open,
 so Escape or a press outside closes the card and not Settings. While the picker or a list of the
 form is open, the form likewise hears of each input first. A colour in Search
 opens the same picker, an `achart_desktop::ColourPicker` that the screen holds and draws last, and
@@ -1092,7 +1098,9 @@ Every page shows human-readable plugin names and scope labels. A moving average 
 its type and length, such as `EMA 20`, and its line as `EMA 20 line`. A preset scope shows the
 built-in preset's label or the user file's name without its extension. App settings read only
 `SETTINGS`, so internal `[app]` keys in `preferences.toml` such as `picker.pinned` never appear in
-Settings, Search or Changed. A column setting offers the columns of what its node or series reads,
+Settings, Search or Changed. A search result whose place doesn't hold the value it shows, since
+the default or another place gives it, sets that value there when it is picked or entered again, as
+the engine's form does. A column setting offers the columns of what its node or series reads,
 on a page of your defaults those of the chart's bars; with no chart it is a text field. A text
 field commits on Enter, Done or losing the focus, and Escape drops what was typed, so a part-typed
 name never reaches a node. Changed goes through every set layer of a chart's stack, including those

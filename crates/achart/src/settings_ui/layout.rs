@@ -271,6 +271,18 @@ fn preview_width(room: f32) -> Option<f32> {
         .find(|width| room - width >= MIN_PAGE_WIDTH)
 }
 
+/// The line across a card that fills `rect` at `y`, from edge to edge, between what the card says
+/// and what it offers.
+pub(super) fn card_rule(theme: &Theme, rect: Rect, y: f32) -> Vec<Command> {
+    let ends = [rect.x, rect.x + rect.width].map(|x| Point::new(x, y));
+    let mut line = vec![Command::Segments {
+        stroke: thin(ColorToken::Divider),
+        segments: vec![ends],
+    }];
+    theme.resolve_tokens(&mut line, POPOVER_STEP);
+    line
+}
+
 /// The outline of `rect`, in the divider's colour.
 pub(super) fn frame_line(rect: Rect) -> Command {
     Command::StrokeRects {

@@ -38,16 +38,18 @@ use self::catalog::{
     input_schema, non_default_settings, plugin_schema, subject_title, why_entries,
 };
 use self::layout::{
-    Layout, Shape, area_of, clipped_frame, contains, filled, frame_commands, local_input,
-    to_cursor, translate_text_area,
+    Layout, Shape, area_of, card_rule, clipped_frame, contains, filled, frame_commands,
+    local_input, to_cursor, translate_text_area,
 };
+pub(crate) use self::origin::Move;
 use self::origin::{Origin, OriginCard};
+use self::pages::Scopes;
 use self::preview::Preview;
 use self::search::{Destination, SearchHit, search_fields};
 use self::views::{
-    ChromeMessage, HeaderMode, NavSection, ORIGIN_RESET, SCOPE_MENU, SEARCH_FIELD, bar_tree,
-    changed_tree, header_tree, origin_tree, preview_title, scopes_tree, search_control_key,
-    search_tree, sidebar_tree, why_tree,
+    ChromeMessage, HeaderMode, NavSection, SCOPE_MENU, SEARCH_FIELD, bar_tree, changed_tree,
+    first_action, header_tree, more_tree, origin_tree, preview_title, scopes_tree,
+    search_control_key, search_tree, sidebar_tree, why_tree,
 };
 
 /// The name of the app's own page.
@@ -107,6 +109,8 @@ pub(crate) enum Action {
         target: EditTarget,
         change: Change,
     },
+    /// Moves a value to other charts, from its dot's card.
+    Move(Move),
     ResetChart(ChartId),
     /// Empties a layer: every value a page changes.
     ResetLayer(LayerTarget),
@@ -167,6 +171,8 @@ enum Focus {
     Form,
     /// The row that says whose values a plugin's page changes.
     Scopes,
+    /// The button that shows the advanced fields.
+    More,
     Sidebar,
     Pane,
 }
@@ -188,6 +194,7 @@ enum Region {
     Sidebar(Rect),
     Header(Rect),
     Scopes(Rect),
+    More(Rect),
     FormBody,
     ViewBody(Rect),
     DialogPadding,
@@ -223,6 +230,7 @@ pub(crate) struct SettingsUi {
     sidebar_ui: Ui,
     header_ui: Ui,
     scopes_ui: Ui,
+    more_ui: Ui,
     /// The height the Quick panel's form took when last drawn, which the panel fits.
     form_height: Option<f32>,
     pane_ui: Ui,
@@ -236,6 +244,8 @@ pub(crate) struct SettingsUi {
     popover: Option<Rect>,
     /// Where the menu of rules is while it's open, in the window. It may reach past the dialog.
     scopes_list: Option<Rect>,
+    /// Where the button that shows the advanced fields was last drawn, under a form that has any.
+    more_at: Option<Rect>,
     /// Whether the last input was a key rather than a press. The navigation shows its focus ring
     /// only then: a page's row already shows what a press did.
     by_key: bool,
@@ -291,6 +301,7 @@ impl SettingsUi {
             sidebar_ui: nav_ui(),
             header_ui: Ui::new(),
             scopes_ui: Ui::new(),
+            more_ui: Ui::new(),
             form_height: None,
             pane_ui: Ui::new(),
             preview: None,
@@ -300,6 +311,7 @@ impl SettingsUi {
             text_area: None,
             popover: None,
             scopes_list: None,
+            more_at: None,
             by_key: false,
         }
     }
@@ -430,27 +442,45 @@ impl SettingsUi {
             return;
         };
         let place = CardPlace {
-            anchor: open.anchor,
+            anchor: under_row(open.anchor, lengths),
             room: window,
         };
         let tree = origin_tree(&origin);
-        let frame = open.card.view(&tree, place, lengths, env.host.measurer());
+        let measure = env.host.measurer();
+        if std::mem::take(&mut open.by_key) {
+            open.card.ui_mut().set_focus(first_action(&origin));
+        }
+        let frame = open.card.view(&tree, place, lengths, measure);
+        // The card draws its widgets in a clip of their own, and no line past its padding.
+        let widgets = frame.commands.iter().find_map(|command| {
+            let Command::Clip { offset, .. } = command else {
+                return None;
+            };
+            Some(offset.y)
+        });
+        let first = first_action(&origin)
+            .and_then(|key| open.card.ui_mut().rect_of(&tree, key, lengths, measure));
         commands.extend(frame.commands);
+        if let Some((top, first)) = widgets.zip(first) {
+            let y = (top + first.y - lengths.length(LengthToken::SmallSpace)).round();
+            commands.extend(card_rule(env.theme, frame.rect, y));
+        }
     }
 
     /// What the open card says, or `None` if no card is open or its value is the default now.
     fn origin_of_card(&mut self, env: SettingsEnv<'_>) -> Option<Origin> {
         let field = self.origin.as_ref()?.field.clone();
-        let page = self.page.clone();
+        let (page, chart) = (self.page.clone(), self.chart);
         let of = |_: &mut SettingsScreen, context: &FormContext<'_>| {
             let sections = &context.form.sections;
             let mut entries = sections.iter().flat_map(|section| &section.entries);
             let entry = entries.find(|entry| entry.field.name == field)?;
             match &page {
-                Page::Plugin(plugin) => origin::of_defaults(plugin, entry),
+                Page::Plugin(plugin) => origin::of_defaults(env.host, chart, plugin, entry),
                 Page::Subject { subject, .. } => {
                     let stack = env.host.settings_stack(*subject).ok()?;
-                    origin::of_subject(env.host, *subject, (&stack, context.target), entry)
+                    let of = (chart, *subject);
+                    origin::of_subject(env.host, of, (&stack, context.target), entry)
                 }
                 Page::App | Page::Changed => None,
             }
@@ -466,18 +496,18 @@ impl SettingsUi {
         let lengths = Lengths::from_theme(env.theme);
         let tree = origin_tree(&origin);
         let heard = open.card.input(&tree, input, &lengths, env.host.measurer());
-        // Reset is the card's only control, and closes it.
+        // Every action in the card closes it.
         if heard.closed.is_none() && heard.response.messages.is_empty() {
             self.origin = Some(open);
         }
         Some(self.chrome_outcome(env.host, heard.response))
     }
 
-    fn open_colour_pick(&mut self, target: EditTarget, value: &str, default: &str) {
+    fn open_colour_pick(&mut self, target: EditTarget, value: &str, default: &str, held: bool) {
         let picker = ColourPicker::new(PickerColours {
             value,
             default,
-            held: false,
+            held,
         });
         // The picker takes the release of the press that opened it.
         self.pane_ui.cancel_press();
@@ -677,20 +707,91 @@ impl SettingsUi {
         ));
     }
 
-    /// The row under a plugin page's title, if the page has one.
-    fn scopes(&self, env: SettingsEnv<'_>) -> Option<Widget<'static, ChromeMessage>> {
+    /// What the row under a plugin page's title holds, if the page has one.
+    fn scopes(&self, env: SettingsEnv<'_>) -> Option<Scopes> {
         let scopes = pages::scopes(env.host, env.preferences, self.chart, &self.page)?;
-        let is_empty = scopes.places.is_empty() && scopes.reset.is_none() && !scopes.has_more;
-        (!is_empty).then(|| scopes_tree(scopes, self.screen.advanced()))
+        let is_empty = scopes.places.is_empty() && scopes.reset.is_none();
+        (!is_empty).then_some(scopes)
     }
 
-    /// Where the form goes: under the row of scopes, or in its place.
+    /// The row under a plugin page's title, if the page has one.
+    fn build_scopes(
+        &self,
+        env: SettingsEnv<'_>,
+        lengths: &Lengths,
+    ) -> Option<Widget<'static, ChromeMessage>> {
+        let scopes = self.scopes(env)?;
+        let width = self.layout.scopes.width;
+        let measure = env.host.measurer();
+        Some(scopes_tree(&scopes, width, (lengths, measure)))
+    }
+
+    /// Where the form goes: under the row of scopes, or in its place, and over More settings.
     fn form_area(&self, env: SettingsEnv<'_>) -> Rect {
-        if self.scopes(env).is_some() {
+        let area = if self.scopes(env).is_some() {
             self.layout.form
         } else {
             self.layout.pane
+        };
+        if pages::advanced_fields(env.host, &self.page) == 0 {
+            return area;
         }
+        let taken = env.theme.length(LengthToken::MediumSpace)
+            + env.theme.length(LengthToken::ControlHeight);
+        Rect {
+            height: (area.height - taken).max(0.0),
+            ..area
+        }
+    }
+
+    /// Draws the button that shows the advanced fields, if the plugin has any, right under a form
+    /// that took `height`.
+    fn draw_more(
+        &mut self,
+        env: SettingsEnv<'_>,
+        height: f32,
+        lengths: &Lengths,
+        commands: &mut Vec<Command>,
+    ) {
+        let count = pages::advanced_fields(env.host, &self.page);
+        if count == 0 {
+            return;
+        }
+        let form = self.form_area(env);
+        let ring = lengths.length(LengthToken::FocusWidth);
+        // Under the labels, which the form's column of dots sets in.
+        let indent =
+            lengths.length(LengthToken::IconSize) + lengths.length(LengthToken::SmallSpace);
+        let at = Rect {
+            x: form.x + indent - ring,
+            y: form.y + height + lengths.length(LengthToken::MediumSpace) - ring,
+            width: (form.width - indent + ring).max(0.0),
+            height: lengths.length(LengthToken::ControlHeight) + 2.0 * ring,
+        };
+        self.more_at = Some(at);
+        let focused = self.focus == Focus::More && self.by_key;
+        let tree = more_tree(count, self.screen.advanced());
+        let measure = env.host.measurer();
+        let frame = self
+            .more_ui
+            .view(&tree, area_of(at, focused), lengths, measure);
+        commands.extend(clipped_frame(
+            env.theme,
+            0,
+            at,
+            frame.commands,
+            frame.popover,
+        ));
+    }
+
+    fn drive_more(&mut self, env: SettingsEnv<'_>, input: &Input, rect: Rect) -> Outcome {
+        let count = pages::advanced_fields(env.host, &self.page);
+        let tree = more_tree(count, self.screen.advanced());
+        let lengths = Lengths::from_theme(env.theme);
+        let local = local_input(input, rect.x, rect.y);
+        let measure = env.host.measurer();
+        let response = self.more_ui.input(&tree, &local, &lengths, measure);
+        self.chrome_outcome(env.host, response)
     }
 
     fn draw_scopes(
@@ -699,7 +800,7 @@ impl SettingsUi {
         lengths: &Lengths,
         commands: &mut Vec<Command>,
     ) {
-        let Some(tree) = self.scopes(env) else {
+        let Some(tree) = self.build_scopes(env, lengths) else {
             return;
         };
         let at = self.layout.scopes;
@@ -731,9 +832,12 @@ impl SettingsUi {
         let pane = self.pane();
         self.popover = None;
         self.scopes_list = None;
+        self.more_at = None;
         if pane == Pane::Form {
             self.draw_scopes(env, lengths, commands);
             let frame = self.draw_form(env)?;
+            // Under an open list of the form.
+            self.draw_more(env, frame.height, lengths, commands);
             // An open dropdown's list or colour picker comes after the form, and a picker's shadow
             // before what it fills. The engine has raised it onto a menu's surface.
             self.popover = frame.commands.iter().skip(1).find_map(filled);
@@ -928,6 +1032,7 @@ impl SettingsUi {
             self.focus = match region {
                 Region::FormBody => Focus::Form,
                 Region::Scopes(_) => Focus::Scopes,
+                Region::More(_) => Focus::More,
                 Region::ViewBody(_) => Focus::Pane,
                 Region::Bar(_) | Region::Sidebar(_) | Region::Header(_) | Region::DialogPadding => {
                     Focus::Sidebar
@@ -951,6 +1056,7 @@ impl SettingsUi {
             Region::Sidebar(rect) => self.drive_sidebar(env, input, rect),
             Region::Header(rect) => self.drive_header(env, input, rect),
             Region::Scopes(rect) => self.drive_scopes(env, input, rect),
+            Region::More(rect) => self.drive_more(env, input, rect),
             Region::FormBody => self.drive_form_input(env, input),
             Region::ViewBody(rect) => self.drive_pane(env, input, rect),
             // Clicks on padding inside the dialog frame stay trapped in the overlay.
@@ -990,6 +1096,9 @@ impl SettingsUi {
         if let Some(header) = at(header) {
             return Region::Header(header);
         }
+        if is_form && let Some(more) = self.more_at.and_then(at) {
+            return Region::More(more);
+        }
         // The form hears of every pointer that is nobody else's, so it can end a hover or a drag.
         if is_form {
             return if at(self.layout.dialog).is_some() {
@@ -1011,11 +1120,19 @@ impl SettingsUi {
                 Focus::Form
             };
         }
+        let more = self.more_at.filter(|_| self.shows_form());
+        if self.focus == Focus::More && more.is_none() {
+            self.focus = Focus::Form;
+        }
         // The form of an object that is gone uses no key, so Escape still closes Settings.
         let mut outcome = if self.shows_form() && self.focus == Focus::Form {
             self.drive_form_input(env, input)
         } else if self.shows_form() && self.focus == Focus::Scopes {
             self.drive_scopes(env, input, self.layout.scopes)
+        } else if self.focus == Focus::More
+            && let Some(at) = more
+        {
+            self.drive_more(env, input, at)
         } else if !self.shows_form() && self.focus == Focus::Pane {
             let area = self.layout.pane;
             self.drive_pane(env, input, area)
@@ -1068,10 +1185,10 @@ impl SettingsUi {
     }
 
     fn drive_scopes(&mut self, env: SettingsEnv<'_>, input: &Input, rect: Rect) -> Outcome {
-        let Some(tree) = self.scopes(env) else {
+        let lengths = Lengths::from_theme(env.theme);
+        let Some(tree) = self.build_scopes(env, &lengths) else {
             return Outcome::default();
         };
-        let lengths = Lengths::from_theme(env.theme);
         let local = local_input(input, rect.x, rect.y);
         let response = self
             .scopes_ui
@@ -1182,12 +1299,8 @@ impl SettingsUi {
                     }
                 }
                 FormEdit::Origin { field, anchor } => {
-                    let mut open = OriginCard::new(field, anchor);
                     // A press shows no ring, as in the navigation.
-                    if self.by_key {
-                        open.card.ui_mut().set_focus(Some(ORIGIN_RESET));
-                    }
-                    self.origin = Some(open);
+                    self.origin = Some(OriginCard::new(field, anchor, self.by_key));
                     outcome.redraw = true;
                 }
                 // The page has its own control for whose values it changes.
@@ -1274,7 +1387,8 @@ impl SettingsUi {
                     target,
                     value,
                     default,
-                } => self.open_colour_pick(target, &value, &default),
+                    held,
+                } => self.open_colour_pick(target, &value, &default, held),
                 ChromeMessage::Act(action) => outcome.actions.push(action),
             }
         }
@@ -1436,14 +1550,13 @@ fn nav_height(side: Rect, lengths: &Lengths) -> f32 {
     (side.height - field - gap - rings).max(0.0)
 }
 
-/// The colours a picker for `hit` shows. Search doesn't know whether the place the setting
-/// changes in holds the value itself, so picking it again always sets it there.
+/// The colours a picker for `hit` shows.
 fn picker_colours(hit: &SearchHit) -> Option<PickerColours<'_>> {
     let (value, default) = hit.colours()?;
     Some(PickerColours {
         value,
         default,
-        held: false,
+        held: hit.held,
     })
 }
 
@@ -1456,6 +1569,19 @@ fn ui_text_area(area: achart_ui::TextArea, origin: Rect) -> TextArea {
         origin.x,
         origin.y,
     )
+}
+
+/// Where the card of the dot in `dot` opens from: beside the dot, and as tall as its row, so the
+/// card is under the setting's name and leaves the whole row in sight.
+fn under_row(dot: Rect, lengths: &Lengths) -> Rect {
+    let small = lengths.length(LengthToken::SmallSpace);
+    let height = lengths.length(LengthToken::ControlHeight) + 2.0 * small;
+    Rect {
+        x: dot.x + dot.width + small,
+        y: dot.y + (dot.height - height) / 2.0,
+        width: 0.0,
+        height,
+    }
 }
 
 /// `rect`, in the pixels of the region `at`, in the window's.

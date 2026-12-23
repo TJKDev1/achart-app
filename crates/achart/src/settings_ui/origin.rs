@@ -1,8 +1,8 @@
-//! The card a changed value's dot opens: where the value was set, what it covers, and Reset
-//! (`docs/SETTINGS.md` §6).
+//! The card a changed value's dot opens: where the value was set, what it covers, Reset, and the
+//! charts it can be moved to (`docs/SETTINGS.md` §6).
 
-use achart_core::Setting;
-use achart_desktop::{Host, LayerTarget, Subject, TargetScope};
+use achart_core::{ChartId, Setting};
+use achart_desktop::{Host, LayerTarget, Subject, TargetScope, Variant};
 use achart_draw::{Paint, Rect};
 use achart_host::settings_schema::{Field, FieldKind};
 use achart_host::{FormEntry, Source};
@@ -10,8 +10,10 @@ use achart_ui::Card;
 
 use super::EditTarget;
 use super::catalog::{
-    ALL_CHARTS, format_setting, layer_field_value, layer_reset, named_stack_labels, own_place,
+    ALL_CHARTS, defaults_label, format_setting, layer_field_value, layer_reset, named_stack_labels,
+    own_place,
 };
+use super::pages::{rules_on, your_defaults};
 
 /// An open card.
 #[derive(Debug)]
@@ -21,14 +23,17 @@ pub(super) struct OriginCard {
     /// Where the dot is, in the window.
     pub(super) anchor: Rect,
     pub(super) card: Card,
+    /// Whether a key opened it, which gives its first action the focus once it is drawn.
+    pub(super) by_key: bool,
 }
 
 impl OriginCard {
-    pub(super) fn new(field: String, anchor: Rect) -> Self {
+    pub(super) fn new(field: String, anchor: Rect, by_key: bool) -> Self {
         Self {
             field,
             anchor,
             card: Card::new(),
+            by_key,
         }
     }
 }
@@ -42,6 +47,41 @@ pub(crate) struct Origin {
     pub(crate) values: Vec<OriginValue>,
     /// What Reset takes the value away from, or `None` if a preset set it.
     pub(crate) reset: Option<EditTarget>,
+    /// The places it can go instead, from the most charts to the fewest.
+    pub(crate) moves: Vec<Move>,
+}
+
+/// Moves a value to your defaults: those for all charts, or for a symbol, with or without a
+/// timeframe. The layer it was set in no longer holds it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Move {
+    pub(crate) from: LayerTarget,
+    /// Which of your defaults get it.
+    pub(crate) to: Variant,
+    pub(crate) field: String,
+    pub(crate) value: Setting,
+}
+
+impl Move {
+    /// What the card calls it, such as "Use on all charts" or "Only BTC 1h charts".
+    pub(super) fn label(&self) -> String {
+        match &self.to {
+            Variant::All => format!("Use on {}", lower_first(ALL_CHARTS)),
+            Variant::Symbol(_) | Variant::Timeframe(_) | Variant::Both { .. } => {
+                format!("Only {}", defaults_label(&self.to))
+            }
+        }
+    }
+
+    /// What its toast says, such as "Now on all charts" or "Now only BTC 1h charts".
+    pub(crate) fn toast(&self) -> String {
+        match &self.to {
+            Variant::All => format!("Now on {}", lower_first(ALL_CHARTS)),
+            Variant::Symbol(_) | Variant::Timeframe(_) | Variant::Both { .. } => {
+                format!("Now only {}", defaults_label(&self.to))
+            }
+        }
+    }
 }
 
 /// One value in a card.
@@ -68,12 +108,23 @@ impl OriginValue {
 }
 
 /// Where the value `entry` shows on the page of `plugin`'s values for every chart was set, or
-/// `None` if it's the default.
-pub(super) fn of_defaults(plugin: &str, entry: &FormEntry<'_>) -> Option<Origin> {
+/// `None` if it's the default. It can move to a rule for `chart`.
+pub(super) fn of_defaults(
+    host: &Host,
+    chart: Option<ChartId>,
+    plugin: &str,
+    entry: &FormEntry<'_>,
+) -> Option<Origin> {
     if !entry.own {
         return None;
     }
     let field = entry.field;
+    let moves = rules_on(host, chart, plugin).into_iter().map(|to| Move {
+        from: your_defaults(plugin),
+        to,
+        field: field.name.clone(),
+        value: entry.value.clone(),
+    });
     Some(Origin {
         set: set_for(ALL_CHARTS),
         values: vec![
@@ -84,14 +135,16 @@ pub(super) fn of_defaults(plugin: &str, entry: &FormEntry<'_>) -> Option<Origin>
             plugin: plugin.to_owned(),
             field: field.name.clone(),
         }),
+        moves: moves.collect(),
     })
 }
 
 /// Where the value `entry` shows on the page of `subject` was set, or `None` if it's the default.
-/// The page changes the layer at `target` of the subject's `stack`.
+/// The page changes the layer at `target` of the subject's `stack`. It can move to a rule for
+/// `chart`.
 pub(super) fn of_subject(
     host: &Host,
-    subject: Subject,
+    (chart, subject): (Option<ChartId>, Subject),
     (stack, target): (&[LayerTarget], usize),
     entry: &FormEntry<'_>,
 ) -> Option<Origin> {
@@ -115,6 +168,26 @@ pub(super) fn of_subject(
     }
     values.push(OriginValue::new("Default", field, &field.default_value()));
     let label = labels.get(index)?;
+    let moves = moves_from(layer, field, chart, host)
+        .into_iter()
+        .filter(|to| {
+            // Another value in between would cover it on this chart.
+            let place = stack
+                .iter()
+                .position(|below| below.scope == TargetScope::Defaults && below.variant == *to);
+            place.is_some_and(|place| {
+                !setters
+                    .iter()
+                    .any(|&setter| place < setter && setter < index)
+            })
+        })
+        .map(|to| Move {
+            from: layer.clone(),
+            to,
+            field: field.name.clone(),
+            value: value.clone(),
+        });
+    let moves = moves.collect();
     Some(Origin {
         set: match layer.scope {
             TargetScope::Defaults => set_for(label),
@@ -131,7 +204,36 @@ pub(super) fn of_subject(
         },
         values,
         reset: layer_reset(layer, field),
+        moves,
     })
+}
+
+/// Which of your defaults a value of `field` set in `layer` can move to: for all charts if it is
+/// set on this one, and the rules for `chart` unless it is in one already.
+fn moves_from(
+    layer: &LayerTarget,
+    field: &Field,
+    chart: Option<ChartId>,
+    host: &Host,
+) -> Vec<Variant> {
+    let everywhere = match layer.scope {
+        // A line's column is one of what it draws, which other lines don't have.
+        TargetScope::Series(_) if matches!(field.kind, FieldKind::Column { .. }) => {
+            return Vec::new();
+        }
+        TargetScope::Chart(_) | TargetScope::Node(_) | TargetScope::Series(_) => true,
+        TargetScope::Workspace => false,
+        TargetScope::Defaults if layer.variant == Variant::All => false,
+        TargetScope::Defaults | TargetScope::Window(_) | TargetScope::Preset(..) => {
+            return Vec::new();
+        }
+    };
+    let mut places = Vec::new();
+    if everywhere {
+        places.push(Variant::All);
+    }
+    places.extend(rules_on(host, chart, &layer.plugin));
+    places
 }
 
 /// "Set for" the charts `label` names: all of them, or those of a symbol or timeframe, whose name

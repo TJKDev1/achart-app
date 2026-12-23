@@ -6,17 +6,18 @@ use std::borrow::Cow;
 use achart_core::{ChartId, Setting, Settings};
 use achart_desktop::{LayerTarget, Subject, colour_label};
 use achart_draw::Paint;
-use achart_draw::theme::ColorToken;
+use achart_draw::text::Measure;
+use achart_draw::theme::{ColorToken, LengthToken, Lengths};
 use achart_host::settings_schema::{FieldKind, LineStyle, SettingsSchema, same_setting};
 use achart_ui::{
-    Axis, Button, ButtonIcon, ButtonKind, CheckLook, Checkbox, Choices, FieldLook, Gap, Grid,
+    Area, Axis, Button, ButtonIcon, ButtonKind, CheckLook, Checkbox, Choices, FieldLook, Gap, Grid,
     Handler, Icon, Key, List, Menu, MenuItem, MenuTrigger, NumberField, RowEnd, RowHeight,
-    RowParts, Rows, Scroll, Stack, Swatch, SwatchField, TextField, TextStyle, Widget,
+    RowParts, Rows, Scroll, Stack, Swatch, SwatchField, TextField, TextStyle, Track, Ui, Widget,
 };
 
 use super::appearance::shown_fields;
 use super::catalog::{ChangedGroups, ChangedIn, WhyEntry, WhySource};
-use super::origin::{Origin, OriginValue};
+use super::origin::{Move, Origin, OriginValue};
 use super::pages::Scopes;
 use super::search::{Destination, SearchHit, SearchResults};
 use super::{Action, Change, EditTarget};
@@ -39,6 +40,7 @@ const CHANGED_FILTER: Key = Key::named("settings.changed.filter");
 const WHY_OPEN: Key = Key::named("settings.why.open");
 const WHY_RESET: Key = Key::named("settings.why.reset");
 pub(super) const ORIGIN_RESET: Key = Key::named("settings.origin.reset");
+const ORIGIN_MOVE: Key = Key::named("settings.origin.move");
 const ORIGIN_COLOUR: Key = Key::named("settings.origin.colour");
 const CHANGED_RESET: Key = Key::named("settings.changed.reset");
 const SEARCH_CONTROL: Key = Key::named("settings.search.control");
@@ -86,6 +88,8 @@ pub(crate) enum ChromeMessage {
         target: EditTarget,
         value: String,
         default: String,
+        /// Whether the place it changes holds the value.
+        held: bool,
     },
     /// Asks the app for an action and changes nothing in the screen itself.
     Act(Action),
@@ -311,13 +315,80 @@ fn choose(
     })
 }
 
-/// Builds the row under a page's title: whose values it changes, and at the right Reset and
-/// the advanced fields' switch, showing them if `more`.
-pub(super) fn scopes_tree(scopes: Scopes, more: bool) -> Widget<'static, ChromeMessage> {
+/// How the row of scopes saves width, each step after the one before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Tight {
+    /// It shows everything.
+    No,
+    /// Reset doesn't say what it resets.
+    ShortReset,
+    /// The words before the places go too.
+    NoLead,
+}
+
+/// Builds the row under a page's title: whose values it changes, and at the right Reset.
+///
+/// It leaves words out until the rest fits `width` on one line. Room for Reset counts also while
+/// it doesn't show, so nothing else in the row changes when it comes.
+pub(super) fn scopes_tree(
+    scopes: &Scopes,
+    width: f32,
+    sizes: (&Lengths, &dyn Measure),
+) -> Widget<'static, ChromeMessage> {
+    let fits = |tight: &Tight| {
+        let reset = Some((scopes.name.as_str(), ChromeMessage::ClearSearch));
+        width_asked(scopes_row(scopes, reset, *tight), RESET_PAGE, sizes) <= width
+    };
+    let tight = [Tight::No, Tight::ShortReset].into_iter().find(fits);
+    let reset = scopes.reset.as_ref().map(|(name, target)| {
+        let reset = Action::ResetLayer(target.clone());
+        (name.as_str(), ChromeMessage::Act(reset))
+    });
+    let children = scopes_row(scopes, reset, tight.unwrap_or(Tight::NoLead));
+    row(Gap::Small, children)
+}
+
+/// The width a row of `children` asks for, the last of which is the control `last`.
+fn width_asked(
+    mut children: Vec<Widget<'static, ChromeMessage>>,
+    last: Key,
+    (lengths, measure): (&Lengths, &dyn Measure),
+) -> f32 {
+    // Wider than any window, so no text gives up width.
+    const WIDE: f32 = 100_000.0;
+    for child in &mut children {
+        if matches!(child, Widget::Fill) {
+            // Takes no width, but keeps the gaps on both its sides.
+            *child = blank();
+        }
+    }
+    let area = Area {
+        width: WIDE,
+        height: WIDE,
+        focused: false,
+    };
+    let (tree, mut ui) = (row(Gap::Small, children), Ui::new());
+    drop(ui.view(&tree, area, lengths, measure));
+    let end = ui.rect_of(&tree, last, lengths, measure);
+    // A ring's reach at the right, as the control's place has at the left, and a pixel for
+    // rounding.
+    let ring = lengths.length(LengthToken::FocusWidth);
+    end.map_or(WIDE, |end| end.x + end.width + ring + 1.0)
+}
+
+/// The widgets of the row of scopes, as `tight` as it has to be, with `reset`'s name and what it
+/// sends if it shows.
+fn scopes_row(
+    scopes: &Scopes,
+    reset: Option<(&str, ChromeMessage)>,
+    tight: Tight,
+) -> Vec<Widget<'static, ChromeMessage>> {
     let mut children = Vec::new();
     if !scopes.places.is_empty() {
-        let (labels, messages) = scopes.places.into_iter().unzip();
-        children.push(Widget::styled("Change for", TextStyle::Muted));
+        let (labels, messages) = scopes.places.iter().cloned().unzip();
+        if tight < Tight::NoLead {
+            children.push(Widget::styled("Change for", TextStyle::Muted));
+        }
         children.push(choose(
             SCOPE_SWITCH,
             "Change for",
@@ -327,21 +398,19 @@ pub(super) fn scopes_tree(scopes: Scopes, more: bool) -> Widget<'static, ChromeM
         ));
     }
     if !scopes.rules.is_empty() {
-        let is_rule = scopes.rule.is_some();
-        let items = scopes.rules.into_iter();
+        let items = scopes.rules.iter().cloned();
+        // A chevron alone beside the places, until a rule is chosen.
+        let kind = if scopes.rule.is_some() {
+            ButtonKind::On
+        } else {
+            ButtonKind::Quiet
+        };
         children.push(Widget::Menu(Menu {
             key: SCOPE_MENU,
             label: "Symbol and timeframe".into(),
             trigger: MenuTrigger::Button {
-                label: scopes
-                    .rule
-                    .unwrap_or_else(|| "Symbol or time".to_owned())
-                    .into(),
-                kind: if is_rule {
-                    ButtonKind::On
-                } else {
-                    ButtonKind::Quiet
-                },
+                label: scopes.rule.clone().unwrap_or_default().into(),
+                kind,
             },
             items: items
                 .map(|(label, message)| MenuItem::action(label, message))
@@ -349,32 +418,32 @@ pub(super) fn scopes_tree(scopes: Scopes, more: bool) -> Widget<'static, ChromeM
         }));
     }
     children.push(Widget::Fill);
-    if let Some((name, target)) = scopes.reset {
-        children.push(button(
-            RESET_PAGE,
-            format!("Reset {name}"),
-            ButtonKind::Quiet,
-            ChromeMessage::Act(Action::ResetLayer(target)),
-        ));
+    if let Some((name, message)) = reset {
+        let label = if tight < Tight::ShortReset {
+            format!("Reset {name}")
+        } else {
+            "Reset".to_owned()
+        };
+        children.push(button(RESET_PAGE, label, ButtonKind::Quiet, message));
     }
-    // At the far right, so it stays under the pointer as Reset comes and goes.
-    if scopes.has_more {
-        let (label, kind) = (
-            "More settings",
-            if more {
-                ButtonKind::On
-            } else {
-                ButtonKind::Off
-            },
-        );
-        children.push(button(
-            MORE_SWITCH,
-            label,
-            kind,
-            ChromeMessage::ShowMore(!more),
-        ));
-    }
-    row(Gap::Small, children)
+    children
+}
+
+/// Builds the button under a form that shows its `count` advanced fields, or hides them while they
+/// are `shown`.
+pub(super) fn more_tree(count: usize, shown: bool) -> Widget<'static, ChromeMessage> {
+    let (label, icon) = if shown {
+        ("Fewer settings".to_owned(), Icon::CHEVRON_DOWN)
+    } else {
+        (format!("More settings ({count})"), Icon::CHEVRON_RIGHT)
+    };
+    Widget::Button(Button {
+        key: MORE_SWITCH,
+        label: label.into(),
+        icon: ButtonIcon::Before(icon),
+        kind: ButtonKind::Quiet,
+        on_press: Some(ChromeMessage::ShowMore(!shown)),
+    })
 }
 
 /// Builds the Changed page: under each page's name its settings, with the value, the default,
@@ -455,6 +524,7 @@ pub(super) fn app_tree(
                 destination: Destination::App,
                 field,
                 value,
+                held: true,
                 columns: Vec::new(),
             };
             cells.extend([
@@ -597,7 +667,7 @@ fn search_control(
             };
             let pending = draft.filter(|(editing, _)| editing == &target);
             let text = pending.map_or(saved, |(_, text)| text);
-            draft_control(key, target, &hit.field.label, text, text != saved)
+            draft_control(key, hit, text, text != saved)
         }
     }
 }
@@ -614,7 +684,7 @@ fn column_search_control(key: Key, hit: &SearchHit) -> Widget<'static, ChromeMes
         key,
         options: columns.iter().map(|column| column.clone().into()).collect(),
         selected,
-        sends_shown: false,
+        sends_shown: !hit.held,
         label: hit.field.label.clone().into(),
         on_select: Some(Handler::new(move |index: usize| {
             ChromeMessage::set(
@@ -629,23 +699,23 @@ fn column_search_control(key: Key, hit: &SearchHit) -> Widget<'static, ChromeMes
 /// a plugin or the Undo history.
 fn draft_control(
     key: Key,
-    target: EditTarget,
-    label: &str,
+    hit: &SearchHit,
     text: &str,
     changed: bool,
 ) -> Widget<'static, ChromeMessage> {
+    let target = hit.edit_target.clone();
     let submit = ChromeMessage::set(target.clone(), Setting::Str(text.to_owned()));
     let input = Widget::TextField(TextField {
         key,
         text: text.to_owned().into(),
-        label: label.to_owned().into(),
+        label: hit.field.label.clone().into(),
         placeholder: "".into(),
         look: FieldLook::Box,
         on_change: Some(Handler::new(move |text| ChromeMessage::Draft {
             target: target.clone(),
             text,
         })),
-        on_submit: changed.then(|| submit.clone()),
+        on_submit: (changed || !hit.held).then(|| submit.clone()),
     });
     if changed {
         row(
@@ -676,7 +746,7 @@ fn int_search_control(
     Widget::NumberField(NumberField {
         key,
         value: value_f,
-        sends_shown: false,
+        sends_shown: !hit.held,
         min: min_f,
         max: max_f,
         step: step_f,
@@ -707,7 +777,7 @@ fn f64_search_control(
     Widget::NumberField(NumberField {
         key,
         value,
-        sends_shown: false,
+        sends_shown: !hit.held,
         min,
         max,
         step,
@@ -734,7 +804,7 @@ fn choice_search_control(
         key,
         options: options.iter().map(|opt| opt.label.clone().into()).collect(),
         selected,
-        sends_shown: false,
+        sends_shown: !hit.held,
         label: hit.field.label.clone().into(),
         on_select: Some(Handler::new(move |index: usize| {
             let value = values.get(index).cloned().unwrap_or_default();
@@ -761,7 +831,7 @@ fn line_style_search_control(key: Key, hit: &SearchHit) -> Widget<'static, Chrom
             .map(|&style| line_style_label(style).into())
             .collect(),
         selected,
-        sends_shown: false,
+        sends_shown: !hit.held,
         label: hit.field.label.clone().into(),
         on_select: Some(Handler::new(move |index: usize| {
             let style = LineStyle::ALL
@@ -786,6 +856,7 @@ fn colour_search_control(key: Key, hit: &SearchHit) -> Widget<'static, ChromeMes
             target: hit.edit_target.clone(),
             value: value.to_owned(),
             default: default.to_owned(),
+            held: hit.held,
         }),
     })
 }
@@ -889,33 +960,64 @@ fn why_reset(index: usize, rank: usize, target: EditTarget) -> Widget<'static, C
     )
 }
 
-/// The card a changed value's dot opens: where the value was set, the values it covers, and Reset.
+/// How wide the card's text is at least, in multiples of the text size, which makes the card
+/// 264 pixels wide.
+const ORIGIN_EMS: f32 = 17.85;
+
+/// The card a changed value's dot opens: where the value was set, the values it covers, then what
+/// can be done with it, one action under another.
 pub(crate) fn origin_tree(origin: &Origin) -> Widget<'static, ChromeMessage> {
+    let nothing = || row(Gap::None, Vec::new());
     let cells = origin.values.iter().flat_map(|value| {
         let label = Widget::styled(value.label.clone(), TextStyle::Muted);
-        [label, origin_value(value)]
+        // The empty column sets the values further from their labels than the rows are apart.
+        [label, nothing(), origin_value(value)]
     });
-    let mut parts = vec![
-        Widget::styled(origin.set.clone(), TextStyle::Strong),
-        Widget::Grid(Grid {
-            columns: 2,
-            widths: Vec::new(),
-            rows: RowHeight::Fit,
-            gap: Gap::Medium,
-            children: cells.collect(),
-        }),
-    ];
-    if let Some(target) = origin.reset.clone() {
-        let message = ChromeMessage::reset(target);
-        parts.push(Widget::Divider);
-        parts.push(button(ORIGIN_RESET, "Reset", ButtonKind::Quiet, message));
+    let values = Widget::Grid(Grid {
+        columns: 3,
+        widths: vec![Track::Fit, Track::Length(LengthToken::SmallSpace)],
+        rows: RowHeight::Fit,
+        gap: Gap::Small,
+        children: cells.collect(),
+    });
+    let set = Widget::styled(origin.set.clone(), TextStyle::Strong);
+    // Starts where the words of the buttons under it do.
+    let mut parts = vec![Widget::Grid(Grid {
+        columns: 2,
+        widths: vec![
+            Track::Length(LengthToken::MediumSpace),
+            Track::Ems(ORIGIN_EMS),
+        ],
+        rows: RowHeight::Fit,
+        gap: Gap::None,
+        children: vec![nothing(), column(Gap::Medium, vec![set, values])],
+    })];
+    let actions = origin_actions(origin);
+    if !actions.is_empty() {
+        parts.push(column(Gap::None, actions));
     }
-    Widget::Stack(Stack {
-        axis: Axis::Column,
-        gap: Gap::Medium,
-        padding: Gap::None,
-        children: parts,
-    })
+    // The screen draws a line from edge to edge in this gap.
+    column(Gap::Large, parts)
+}
+
+/// The first of the card's actions, if it has any.
+pub(super) fn first_action(origin: &Origin) -> Option<Key> {
+    let moves = (!origin.moves.is_empty()).then(|| ORIGIN_MOVE.child(0));
+    origin.reset.as_ref().map(|_| ORIGIN_RESET).or(moves)
+}
+
+/// What the card offers: Reset, unless a preset set the value, then the charts to move it to.
+fn origin_actions(origin: &Origin) -> Vec<Widget<'static, ChromeMessage>> {
+    let action = |key, label, message| button(key, label, ButtonKind::Quiet, message);
+    let reset = origin.reset.clone().map(|target| {
+        let message = ChromeMessage::reset(target);
+        action(ORIGIN_RESET, "Reset".to_owned(), message)
+    });
+    let moves = origin.moves.iter().enumerate().map(|(index, to)| {
+        let message = ChromeMessage::Act(Action::Move(Move::clone(to)));
+        action(ORIGIN_MOVE.child(index as u64), to.label(), message)
+    });
+    reset.into_iter().chain(moves).collect()
 }
 
 /// A value in the card, after a square of it if it's a colour.
@@ -963,6 +1065,18 @@ fn scrolled(
             padding: Gap::None,
             children,
         })),
+    })
+}
+
+fn column(
+    gap: Gap,
+    children: Vec<Widget<'static, ChromeMessage>>,
+) -> Widget<'static, ChromeMessage> {
+    Widget::Stack(Stack {
+        axis: Axis::Column,
+        gap,
+        padding: Gap::None,
+        children,
     })
 }
 

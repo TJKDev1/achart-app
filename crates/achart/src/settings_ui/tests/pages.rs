@@ -13,7 +13,7 @@ use achart_host::{SettingsCodec as _, View};
 use super::super::catalog::{
     changed_entries, default_target, display_name, plugin_schema, why_entries,
 };
-use super::super::pages::{Scopes, nav_sections, scopes, views};
+use super::super::pages::{Scopes, advanced_fields, nav_sections, scopes, views};
 use super::super::search::{Destination, search_fields};
 use super::super::views::ChromeMessage;
 use super::super::{Action, Page, SettingsUi, SubjectOpen};
@@ -164,7 +164,6 @@ fn a_page_changes_this_chart_all_charts_or_a_rule_for_its_symbol() {
     assert_eq!((averages.places, averages.rules), (Vec::new(), Vec::new()));
     let one = scopes_of(&fx, &own_page(&fx, Subject::Node(average)));
     assert_eq!(one.places[1].1, open_plugin(MOVING_AVERAGE));
-    assert!(!one.has_more);
     for page in [Page::App, Page::Changed] {
         assert_eq!(scopes(&fx.host, fx.preferences(), None, &page), None);
     }
@@ -503,7 +502,7 @@ fn only_the_full_page_has_more_settings() {
     let defaults = defaults.as_your_defaults();
     let node = fx.host.add_node(CATALOG_ID, settings, defaults).unwrap();
     let full = own_page(&fx, Subject::Node(node));
-    assert!(scopes_of(&fx, &full).has_more);
+    assert_eq!(advanced_fields(&fx.host, &full), 1);
     let Page::Subject {
         subject, target, ..
     } = full
@@ -515,5 +514,8 @@ fn only_the_full_page_has_more_settings() {
         target,
         view: View::Primary,
     };
-    assert!(!scopes_of(&fx, &quick).has_more);
+    assert_eq!(advanced_fields(&fx.host, &quick), 0);
+    let plugin = |id: &str| advanced_fields(&fx.host, &Page::Plugin(id.into()));
+    assert_eq!((plugin(CATALOG_ID), plugin(CANDLES)), (1, 6));
+    assert_eq!(advanced_fields(&fx.host, &Page::App), 0);
 }

@@ -1,9 +1,11 @@
 use achart_core::{ChartId, Setting};
-use achart_desktop::{LayerTarget, TargetScope, Variant};
+use achart_desktop::{Host, LayerTarget, TargetScope, Variant};
 use achart_draw::Paint;
-use achart_draw::theme::ColorToken;
+use achart_draw::theme::{ColorToken, Lengths, Mode, Theme};
 use achart_host::settings_schema::{Choice, FieldKind};
-use achart_ui::{ButtonIcon, ButtonKind, CheckLook, Icon, MenuItem, MenuTrigger, RowEnd, Widget};
+use achart_ui::{
+    Area, ButtonIcon, ButtonKind, CheckLook, Icon, MenuItem, MenuTrigger, RowEnd, Ui, Widget,
+};
 
 use super::super::appearance::{AppChoices, app_fields};
 use super::super::catalog::{
@@ -13,10 +15,10 @@ use super::super::pages::Scopes;
 use super::super::search::{Destination, SearchHit, SearchResults};
 use super::super::views::{
     ChromeMessage, HeaderMode, NavItem, NavSection, app_tree, bar_tree, changed_tree, header_tree,
-    scopes_tree, search_tree, sidebar_tree, why_tree,
+    more_tree, scopes_tree, search_tree, sidebar_tree, why_tree,
 };
 use super::super::{Action, EditTarget};
-use super::field;
+use super::{Fixture, drawn_text, field};
 
 fn unwrap_column<'a>(widget: &'a Widget<'a, ChromeMessage>) -> &'a [Widget<'a, ChromeMessage>] {
     let Widget::Scroll(scroll) = widget else {
@@ -35,6 +37,7 @@ fn hit(name: &str, kind: FieldKind, value: Setting) -> SearchHit {
         group_label: "Group".into(),
         field: field(name, name, kind),
         value,
+        held: true,
         columns: Vec::new(),
         edit_target: EditTarget::App { field: name.into() },
         destination: Destination::App,
@@ -54,6 +57,52 @@ fn controls<'a>(tree: &'a Widget<'a, ChromeMessage>) -> Vec<&'a Widget<'a, Chrom
         }
     }
     controls
+}
+
+/// Whether each kind of control sends the value it shows.
+fn send_shown(held: bool) -> Vec<bool> {
+    let mut hits = all_kind_hits();
+    let column = FieldKind::Column {
+        default: "close".into(),
+        types: Vec::new(),
+    };
+    hits.push(SearchHit {
+        columns: vec!["close".into()],
+        ..hit("column", column, Setting::Str("close".into()))
+    });
+    for hit in &mut hits {
+        hit.held = held;
+    }
+    let results = SearchResults {
+        hits,
+        nearest: None,
+    };
+    let tree = search_tree(&results, 400.0, None);
+    // A switch only changes, so it isn't one of them.
+    let sends = controls(&tree).into_iter().filter_map(|control| {
+        if let Widget::NumberField(field) = control {
+            Some(field.sends_shown)
+        } else if let Widget::Segmented(choices) | Widget::Dropdown(choices) = control {
+            Some(choices.sends_shown)
+        } else if let Widget::TextField(field) = control {
+            Some(field.on_submit.is_some())
+        } else if let Widget::SwatchField(field) = control {
+            let press = field.on_press.as_ref();
+            Some(matches!(
+                press,
+                Some(ChromeMessage::PickColour { held: false, .. })
+            ))
+        } else {
+            None
+        }
+    });
+    sends.collect()
+}
+
+#[test]
+fn a_result_sends_the_value_it_shows_unless_its_place_holds_it() {
+    assert_eq!(send_shown(true), [false; 8]);
+    assert_eq!(send_shown(false), [true; 8]);
 }
 
 fn test_int_and_f64_controls(rows: &[&Widget<'_, ChromeMessage>]) {
@@ -206,7 +255,13 @@ fn search_tree_builds_live_controls_for_every_field_kind() {
     };
     assert_eq!(swatch.paint, Paint::Token(ColorToken::Down));
     assert_eq!((&*swatch.name, &*swatch.label), ("Down", "col"));
-    let Some(ChromeMessage::PickColour { target, value, .. }) = &swatch.on_press else {
+    let Some(ChromeMessage::PickColour {
+        target,
+        value,
+        held: true,
+        ..
+    }) = &swatch.on_press
+    else {
         panic!("expected PickColour");
     };
     assert_eq!(
@@ -476,13 +531,94 @@ fn sample_scopes() -> Scopes {
         rules: vec![("BTC charts".to_owned(), ChromeMessage::ClearSearch)],
         rule: None,
         reset: None,
-        has_more: false,
+        name: "Candles".to_owned(),
     }
+}
+
+/// The row of `scopes` in `width`, with its text measured by `host`.
+fn scopes_in(host: &Host, scopes: &Scopes, width: f32) -> Widget<'static, ChromeMessage> {
+    let lengths = Lengths::from_theme(&Theme::new(Mode::Dark));
+    scopes_tree(scopes, width, (&lengths, host.measurer()))
+}
+
+/// Room for any row of scopes.
+const WIDE: f32 = 2000.0;
+
+/// The words in a row.
+fn words_in(row: &Widget<'_, ChromeMessage>) -> Vec<String> {
+    let words = cells(row).iter().filter_map(|cell| {
+        if let Widget::Text(text) = cell {
+            Some(text.content.to_string())
+        } else if let Widget::Button(button) = cell {
+            Some(button.label.to_string())
+        } else if let Widget::Segmented(places) = cell {
+            Some(places.options.join(" | "))
+        } else {
+            None
+        }
+    });
+    words.collect()
+}
+
+#[test]
+fn a_narrow_row_of_scopes_leaves_words_out_and_never_wraps() {
+    let host = Fixture::new("scopes-narrow").host;
+    let target = LayerTarget {
+        plugin: "chart.candles".into(),
+        scope: TargetScope::Defaults,
+        variant: Variant::All,
+    };
+    let unset = sample_scopes();
+    let set = Scopes {
+        reset: Some((unset.name.clone(), target)),
+        ..unset.clone()
+    };
+    let places = "This chart | All charts";
+    let steps = [
+        vec!["Change for", places, "Reset Candles"],
+        vec!["Change for", places, "Reset"],
+        vec![places, "Reset"],
+    ];
+    let lengths = Lengths::from_theme(&Theme::new(Mode::Dark));
+    let mut seen = Vec::new();
+    for width in (300u16..=900).rev() {
+        let width = f32::from(width);
+        let row = scopes_in(&host, &set, width);
+        let words = words_in(&row);
+        // Reset takes its room before it shows, so what's beside it stays as it is.
+        let mut without = words.clone();
+        without.retain(|word| !word.starts_with("Reset"));
+        assert_eq!(words_in(&scopes_in(&host, &unset, width)), without);
+
+        let area = Area {
+            width,
+            height: 100.0,
+            focused: false,
+        };
+        let frame = Ui::new().view(&row, area, &lengths, host.measurer());
+        let lines = drawn_text(&frame.commands);
+        for text in &words {
+            let is_whole = lines.contains(text) || text == places;
+            assert!(is_whole, "{text} wraps in {width}: {lines:?}");
+        }
+        if seen.last() != Some(&words) {
+            seen.push(words);
+        }
+    }
+    assert_eq!(seen, steps);
+
+    let long = Scopes {
+        name: "Volume weighted average price bands".to_owned(),
+        ..unset
+    };
+    let row = scopes_in(&host, &long, 700.0);
+    assert_eq!(words_in(&row), ["Change for", places]);
 }
 
 #[test]
 fn the_row_of_scopes_holds_places_rules_and_what_resets_them() {
-    let row = scopes_tree(sample_scopes(), false);
+    let host = Fixture::new("scopes-row").host;
+    let row = scopes_in(&host, &sample_scopes(), WIDE);
     let [
         _,
         Widget::Segmented(places),
@@ -495,7 +631,7 @@ fn the_row_of_scopes_holds_places_rules_and_what_resets_them() {
     assert_eq!((places.selected, places.options.len()), (0, 2));
     assert!(matches!(
         &rules.trigger,
-        MenuTrigger::Button { label, kind: ButtonKind::Quiet } if label == "Symbol or time"
+        MenuTrigger::Button { label, kind: ButtonKind::Quiet } if label.is_empty()
     ));
     assert!(matches!(
         &rules.items[..],
@@ -511,26 +647,16 @@ fn the_row_of_scopes_holds_places_rules_and_what_resets_them() {
         rule: Some("BTC charts".to_owned()),
         shown: 2,
         reset: Some(("Candles".to_owned(), target.clone())),
-        has_more: true,
         ..sample_scopes()
     };
-    let row = scopes_tree(on_rule, true);
-    let [
-        ..,
-        Widget::Menu(rules),
-        Widget::Fill,
-        Widget::Button(reset),
-        Widget::Button(more),
-    ] = cells(&row)
-    else {
-        panic!("expected More settings and Reset at the right: {row:?}");
+    let row = scopes_in(&host, &on_rule, WIDE);
+    let [.., Widget::Menu(rules), Widget::Fill, Widget::Button(reset)] = cells(&row) else {
+        panic!("expected Reset at the right: {row:?}");
     };
     assert!(matches!(
         &rules.trigger,
         MenuTrigger::Button { label, kind: ButtonKind::On } if label == "BTC charts"
     ));
-    assert_eq!(more.kind, ButtonKind::On);
-    assert_eq!(more.on_press, Some(ChromeMessage::ShowMore(false)));
     assert_eq!(reset.label, "Reset Candles");
     assert_eq!(
         reset.on_press,
@@ -539,19 +665,18 @@ fn the_row_of_scopes_holds_places_rules_and_what_resets_them() {
 }
 
 #[test]
-fn a_plugin_with_one_scope_can_still_show_its_advanced_fields() {
-    let nothing_else = Scopes {
-        places: Vec::new(),
-        rules: Vec::new(),
-        has_more: true,
-        ..sample_scopes()
-    };
-    let row = scopes_tree(nothing_else, false);
-    let [Widget::Fill, Widget::Button(more)] = cells(&row) else {
-        panic!("expected More settings alone: {row:?}");
-    };
-    assert_eq!(more.kind, ButtonKind::Off);
-    assert_eq!(more.on_press, Some(ChromeMessage::ShowMore(true)));
+fn the_button_under_a_form_counts_what_it_shows() {
+    for (shown, label, icon) in [
+        (false, "More settings (6)", Icon::CHEVRON_RIGHT),
+        (true, "Fewer settings", Icon::CHEVRON_DOWN),
+    ] {
+        let Widget::Button(more) = more_tree(6, shown) else {
+            panic!("a button");
+        };
+        assert_eq!(more.label, label);
+        assert_eq!(more.icon, ButtonIcon::Before(icon));
+        assert_eq!(more.on_press, Some(ChromeMessage::ShowMore(!shown)));
+    }
 }
 
 #[test]

@@ -1,19 +1,20 @@
 //! Tests of the card a changed value's dot opens.
 
 use achart_core::Setting;
-use achart_desktop::{Host, Subject, TargetScope, Variant};
+use achart_desktop::{Host, LayerTarget, MultiWindowApp, PresetId, Subject, TargetScope, Variant};
 use achart_draw::input::{NamedKey, TextEvent};
-use achart_draw::theme::{ColorToken, Mode, Theme, ThemeFile};
-use achart_draw::{Color, Command, Paint, Point};
+use achart_draw::theme::{ColorToken, LengthToken, Mode, Theme, ThemeFile};
+use achart_draw::{Color, Command, Paint, Point, Rect};
 
 use super::super::layout::contains;
+use super::super::pages::rules_on;
 use super::super::search::Destination;
-use super::super::views::ChromeMessage;
-use super::super::{Action, Change, EditTarget, Focus, SettingsEnv, SettingsUi};
+use super::super::views::{ChromeMessage, first_action};
+use super::super::{Action, Change, EditTarget, Focus, Move, SettingsEnv, SettingsUi};
 use super::interactions::{draws_ring, named};
 use super::pages::{candles, defaults_of, with_average};
-use super::{Fixture, SIZE, click, drawn_text, escape, release, send};
-use crate::bundled::{CANDLES, MOVING_AVERAGE};
+use super::{Fixture, SIZE, click, drawn_text, escape, near, release, send};
+use crate::bundled::{CANDLES, LINE, MOVING_AVERAGE, SAMPLE_SOURCE};
 use crate::test_support::find_text_origin;
 
 /// Where the dot of the field `label` is, before its label.
@@ -84,7 +85,9 @@ fn a_dot_says_where_its_value_was_set_and_resets_it() {
             "50 bars",
             "Default",
             "20 bars",
-            "Reset"
+            "Reset",
+            "Use on all charts",
+            "Only BTC charts"
         ]
     );
     let reset = find_text_origin(&ui.draw(env, SIZE), "Reset").unwrap();
@@ -184,7 +187,8 @@ fn a_value_another_covers_has_a_card_of_its_own() {
             "100 bars",
             "Default",
             "20 bars",
-            "Reset"
+            "Reset",
+            "Only BTC charts"
         ],
         "not the average's own 50"
     );
@@ -299,4 +303,259 @@ fn a_dots_card_and_a_colours_picker_are_on_the_surface_of_menus() {
         assert_eq!(press(&mut ui, env, field), []);
         assert_eq!(card_surface(&ui.draw(env, SIZE), &theme), menu, "{mode:?}");
     }
+}
+
+fn btc() -> Variant {
+    Variant::Symbol("BTC".into())
+}
+
+fn btc_1h() -> Variant {
+    Variant::Both {
+        symbol: "BTC".into(),
+        timeframe: "1h".into(),
+    }
+}
+
+/// The card's actions that move the value of `field` on the page `ui` shows.
+fn moves(ui: &mut SettingsUi, env: SettingsEnv<'_>, field: &str) -> Vec<Move> {
+    ui.origin = Some(super::super::OriginCard::new(
+        field.into(),
+        ui.layout.pane,
+        false,
+    ));
+    let origin = ui.origin_of_card(env).expect("a changed value");
+    ui.origin = None;
+    origin.moves
+}
+
+fn labels(moves: &[Move]) -> Vec<String> {
+    moves.iter().map(Move::label).collect()
+}
+
+/// The value the layer `target` holds for `field`.
+fn held(host: &Host, target: &LayerTarget, field: &str) -> Option<Setting> {
+    let values = host.settings_layer(target).unwrap();
+    let Some(achart_host::LayerValues::Applied(values)) = values else {
+        return None;
+    };
+    values.get(field).cloned()
+}
+
+/// The preferences file as it is on disk.
+fn file(fx: &Fixture) -> String {
+    std::fs::read_to_string(fx.preferences().path()).unwrap_or_default()
+}
+
+fn toast_shows(fx: &mut Fixture, label: &str) -> bool {
+    let commands = fx.app.draw(&mut fx.host, fx.window, SIZE).unwrap();
+    drawn_text(&commands).iter().any(|text| text == label)
+}
+
+fn own_layer(node: achart_core::NodeId) -> LayerTarget {
+    LayerTarget {
+        plugin: MOVING_AVERAGE.into(),
+        scope: TargetScope::Node(node),
+        variant: Variant::All,
+    }
+}
+
+#[test]
+fn use_on_all_charts_moves_a_value_to_your_defaults_in_one_step() {
+    let (mut fx, node, _) = with_average("origin-everywhere");
+    let theme = Theme::new(Mode::Dark);
+    let mut ui = average_page(&fx, node);
+    drop(open(&mut ui, fx.env(&theme), "Length"));
+    let shown = ui.draw(fx.env(&theme), SIZE);
+    let at = find_text_origin(&shown, "Use on all charts").unwrap();
+    let actions = press(&mut ui, fx.env(&theme), Point::new(at.x + 4.0, at.y - 4.0));
+    assert!(matches!(&actions[..], [Action::Move(_)]), "{actions:?}");
+    assert!(ui.origin.is_none(), "closed");
+
+    let (own, everywhere) = (own_layer(node), defaults_of(MOVING_AVERAGE, Variant::All));
+    let fifty = Some(Setting::Int(50));
+    let places = |fx: &Fixture| [&own, &everywhere].map(|at| held(&fx.host, at, "length"));
+    assert_eq!(places(&fx), [fifty.clone(), None]);
+    fx.app
+        .apply_settings_actions(&mut fx.host, fx.window, actions);
+    assert_eq!(places(&fx), [None, fifty.clone()]);
+    assert!(file(&fx).contains("length = 50"), "{}", file(&fx));
+    assert_eq!(fx.host.graph().undo_label(), Some("Length 50 bars"));
+    assert!(toast_shows(&mut fx, "Now on all charts"));
+    assert!(toast_shows(&mut fx, "Undo"));
+
+    drop(fx.host.undo_with_preferences().unwrap());
+    assert_eq!(places(&fx), [fifty, None], "one step back");
+    assert!(!file(&fx).contains("length"), "{}", file(&fx));
+}
+
+#[test]
+fn a_value_for_all_charts_narrows_to_the_charts_symbol_and_timeframe() {
+    let (mut fx, ..) = with_average("origin-narrow");
+    fx.host.set_chart_timeframe(fx.chart, "1h".into()).unwrap();
+    set_for_all(&mut fx.host, CANDLES, "hollow", Setting::Bool(true));
+    let theme = Theme::new(Mode::Dark);
+    let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), CANDLES);
+    let offered = moves(&mut ui, fx.env(&theme), "hollow");
+    assert_eq!(labels(&offered), ["Only BTC charts", "Only BTC 1h charts"]);
+
+    let narrow = Action::Move(offered[1].clone());
+    fx.app
+        .apply_settings_actions(&mut fx.host, fx.window, vec![narrow]);
+    let everywhere = defaults_of(CANDLES, Variant::All);
+    assert_eq!(held(&fx.host, &everywhere, "hollow"), None);
+    let on = Some(Setting::Bool(true));
+    let rule = defaults_of(CANDLES, btc_1h());
+    assert_eq!(held(&fx.host, &rule, "hollow"), on);
+    assert_eq!(file(&fx).matches("hollow = true").count(), 1);
+    assert!(toast_shows(&mut fx, "Now only BTC 1h charts"));
+
+    // It is as narrow as the card makes it.
+    ui.open_destination(&fx.host, Destination::Subject(candles(&fx)));
+    let said = open(&mut ui, fx.env(&theme), "Hollow up candles");
+    assert_eq!(said.first().unwrap(), "Set for BTC 1h charts");
+    assert_eq!(said.last().unwrap(), "Reset");
+}
+
+#[test]
+fn a_chart_value_moves_only_where_it_still_applies_here() {
+    let (mut fx, node, _) = with_average("origin-between");
+    fx.host.set_chart_timeframe(fx.chart, "1h".into()).unwrap();
+    let theme = Theme::new(Mode::Dark);
+    let mut ui = average_page(&fx, node);
+    let everything = ["Use on all charts", "Only BTC charts", "Only BTC 1h charts"];
+    let offered = moves(&mut ui, fx.env(&theme), "length");
+    assert_eq!(labels(&offered), everything);
+    // The rule's own value would cover one set for all charts.
+    let nine = [("length", Some(Setting::Int(9)))];
+    fx.host
+        .set_your_defaults(MOVING_AVERAGE, &btc(), &nine)
+        .unwrap();
+    let offered = moves(&mut ui, fx.env(&theme), "length");
+    assert_eq!(labels(&offered), everything[1..]);
+}
+
+#[test]
+fn a_rule_reaches_only_what_belongs_to_a_chart() {
+    let (mut fx, _, line) = with_average("origin-rules");
+    let on = |fx: &Fixture, plugin: &str| rules_on(&fx.host, Some(fx.chart), plugin);
+    for plugin in [CANDLES, LINE, MOVING_AVERAGE] {
+        assert_eq!(on(&fx, plugin), [btc()], "{plugin}");
+    }
+    assert_eq!(on(&fx, SAMPLE_SOURCE), [], "every chart may read it");
+    assert_eq!(rules_on(&fx.host, None, CANDLES), []);
+
+    let own = LayerTarget {
+        plugin: LINE.into(),
+        scope: TargetScope::Series(line),
+        variant: Variant::All,
+    };
+    let red = Some(Setting::Str("#ff0000".into()));
+    fx.host.set_layer_value(&own, "color", red).unwrap();
+    let theme = Theme::new(Mode::Dark);
+    let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
+    ui.open_destination(&fx.host, Destination::Subject(Subject::Series(line)));
+    assert_eq!(
+        moves(&mut ui, fx.env(&theme), "column"),
+        [],
+        "its average's"
+    );
+    assert_eq!(moves(&mut ui, fx.env(&theme), "color").len(), 2);
+
+    fx.host.set_chart_symbol(fx.chart, String::new()).unwrap();
+    assert_eq!(on(&fx, CANDLES), []);
+}
+
+#[test]
+fn a_move_that_fails_changes_nothing() {
+    let (mut fx, node, _) = with_average("origin-fails");
+    // A preset's copy can't be edited, so the value can't be taken from there.
+    let preset = PresetId::User("Night".into());
+    let from = LayerTarget {
+        scope: TargetScope::Preset(node, Box::new(preset)),
+        ..own_layer(node)
+    };
+    let to_defaults = |from: LayerTarget, field: &str| {
+        Action::Move(Move {
+            from,
+            to: Variant::All,
+            field: field.into(),
+            value: Setting::Int(50),
+        })
+    };
+    let everywhere = defaults_of(MOVING_AVERAGE, Variant::All);
+    let own = own_layer(node);
+    for action in [to_defaults(from, "length"), to_defaults(own, "no-such")] {
+        fx.app
+            .apply_settings_actions(&mut fx.host, fx.window, vec![action]);
+        assert_eq!(held(&fx.host, &everywhere, "length"), None);
+        assert!(!file(&fx).contains("no-such") && !file(&fx).contains("length"));
+        assert!(!toast_shows(&mut fx, "Now on all charts"));
+    }
+}
+
+/// The rectangle of the card drawn last in `commands`, from its shadow, and the line across it.
+fn card_and_line(commands: &[Command]) -> (Rect, [Point; 2]) {
+    let shadow = commands.iter().rev().find_map(|command| {
+        let Command::Shadow { rect, .. } = command else {
+            return None;
+        };
+        Some(*rect)
+    });
+    let Some(Command::Segments { segments, .. }) = commands.last() else {
+        panic!("the line comes last");
+    };
+    (shadow.expect("a card"), segments[0])
+}
+
+#[test]
+fn a_card_is_as_wide_as_designed_with_a_line_from_edge_to_edge() {
+    let (fx, node, _) = with_average("origin-look");
+    let file = ThemeFile::parse("sizes", "space.medium = 8\nspace.large = 16\n").unwrap();
+    let theme = file.theme(Mode::Dark).unwrap();
+    let env = fx.env(&theme);
+    let mut ui = average_page(&fx, node);
+    let pressed = dot(&mut ui, env, "Length");
+    drop(open(&mut ui, env, "Length"));
+    let commands = ui.draw(env, SIZE);
+    let (card, line) = card_and_line(&commands);
+    let text = theme.length(LengthToken::TextMd);
+    let wide = (17.85 * text).round() + 8.0 + 24.0;
+    assert!((card.width - wide).abs() < 0.1, "{card:?}");
+    let [from, to] = line;
+    assert!(near(from.x, card.x) && near(to.x, card.x + card.width));
+    assert!(near(from.y, to.y));
+    // Between the values and the actions, nearer to those.
+    let baseline = |text: &str| find_text_origin(&commands, text).unwrap().y;
+    let (above, below) = (baseline("20 bars"), baseline("Use on all charts"));
+    assert!(above < line[0].y && line[0].y < baseline("Reset"));
+    assert!(line[0].y - above > 8.0 && baseline("Reset") < below);
+
+    // Under the setting's name, with its whole row in sight.
+    let name = find_text_origin(&commands, "Length").unwrap();
+    assert!((card.x - name.x).abs() < 1.0, "{card:?} under {name:?}");
+    let row = theme.length(LengthToken::ControlHeight) / 2.0;
+    let gap = card.y - pressed.y;
+    assert!(gap > row && gap < 2.0 * row + 8.0, "{gap}");
+}
+
+#[test]
+fn a_presets_value_has_no_actions_and_no_line() {
+    let origin = super::super::Origin {
+        set: "Set by preset \"Fast\"".into(),
+        values: Vec::new(),
+        reset: None,
+        moves: Vec::new(),
+    };
+    assert_eq!(first_action(&origin), None);
+    let to = Move {
+        from: defaults_of(CANDLES, Variant::All),
+        to: btc(),
+        field: "hollow".into(),
+        value: Setting::Bool(true),
+    };
+    let moved = super::super::Origin {
+        moves: vec![to],
+        ..origin
+    };
+    assert!(first_action(&moved).is_some());
 }

@@ -1350,3 +1350,36 @@ fn live_layer_edits_and_reset_update_resolved_settings() {
         Some(500)
     );
 }
+
+#[test]
+fn a_result_knows_whether_its_place_holds_the_value() {
+    let mut fx = Fixture::new("settings-search-held");
+    let everywhere = |value: Option<Setting>| [("hollow", value)];
+    let held = |fx: &Fixture| -> Vec<(&'static str, bool)> {
+        let theme = Theme::new(Mode::Dark);
+        let found = search_fields(fx.env(&theme), Some(fx.chart), "hollow up candles");
+        let hits = found.hits.iter().filter(|hit| hit.field.name == "hollow");
+        hits.map(|hit| (hit.place, hit.held)).collect()
+    };
+    let (here, all) = ("This chart", "All charts");
+    assert_eq!(held(&fx), [(here, false), (all, false)], "the default");
+    let on = Setting::Bool(true);
+    let host = &mut fx.host;
+    host.set_your_defaults("chart.candles", &Variant::All, &everywhere(Some(on)))
+        .unwrap();
+    assert_eq!(held(&fx), [(here, false), (all, true)]);
+    let candles = super::pages::candles(&fx);
+    let stack = fx.host.settings_stack(candles).unwrap();
+    let own = default_target(&stack, candles).unwrap();
+    let off = Some(Setting::Bool(false));
+    fx.host.set_layer_value(&own, "hollow", off).unwrap();
+    assert_eq!(held(&fx), [(here, true), (all, true)]);
+
+    let theme = Theme::new(Mode::Dark);
+    let app = search_fields(fx.env(&theme), None, "theme");
+    let app = app
+        .hits
+        .iter()
+        .find(|hit| hit.destination == Destination::App);
+    assert!(app.unwrap().held, "setting it again changes nothing");
+}

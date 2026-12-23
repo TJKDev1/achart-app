@@ -10,8 +10,8 @@ use achart_palette::{AliasContext, MatchCandidate, MatchScore, match_candidate};
 
 use super::appearance::{app_fields, shown_fields};
 use super::catalog::{
-    ALL_CHARTS, bars_schema, chart_subjects, default_target, display_name, input_schema, own_place,
-    plugin_schema, value_or_default,
+    ALL_CHARTS, bars_schema, changed_value, chart_subjects, default_target, display_name,
+    input_schema, own_place, plugin_schema, value_or_default,
 };
 use super::{EditTarget, SettingsEnv};
 
@@ -34,6 +34,9 @@ pub(crate) struct SearchHit {
     pub(crate) group_label: String,
     pub(crate) field: Field,
     pub(crate) value: Setting,
+    /// Whether the place a change applies to holds the value, so that setting it again changes
+    /// nothing. Otherwise another place or the default gives it.
+    pub(crate) held: bool,
     /// The columns a column field can name, or none if what it reads isn't known.
     pub(crate) columns: Vec<String>,
     pub(crate) edit_target: EditTarget,
@@ -92,6 +95,8 @@ pub(crate) fn search_fields(
             values: &app_values,
             page_name: super::APP_PAGE,
             place: "",
+            // Setting an app setting to what it shows changes nothing.
+            is_held: &|_| true,
             input: None,
             destination: &Destination::App,
         },
@@ -114,6 +119,8 @@ pub(crate) fn search_fields(
                 values: &values,
                 page_name: &page_name,
                 place: ALL_CHARTS,
+                // The preferences don't tell a default the user set from one they didn't.
+                is_held: &|field| changed_value(field, &values).is_some(),
                 input: bars_schema(host, chart),
                 destination: &destination,
             },
@@ -141,6 +148,7 @@ fn scan_chart_subjects(host: &Host, chart: ChartId, collector: &mut SearchCollec
         let Some(target) = default_target(&stack, subject.subject) else {
             continue;
         };
+        let own = stack.iter().position(|layer| *layer == target);
         let destination = Destination::Subject(subject.subject);
         collector.scan(
             &ScanPage {
@@ -148,6 +156,7 @@ fn scan_chart_subjects(host: &Host, chart: ChartId, collector: &mut SearchCollec
                 values: &resolved.settings,
                 page_name: &subject.name,
                 place: own_place(host, subject.subject),
+                is_held: &|field| resolved.setters(&field.name).first().copied() == own,
                 input: input_schema(host, subject.subject),
                 destination: &destination,
             },
@@ -164,6 +173,8 @@ struct ScanPage<'a> {
     values: &'a Settings,
     page_name: &'a str,
     place: &'static str,
+    /// Whether the place holds the value it shows for a field.
+    is_held: &'a dyn Fn(&Field) -> bool,
     /// What the page's subject reads, if known.
     input: Option<&'a Schema>,
     destination: &'a Destination,
@@ -249,6 +260,7 @@ impl<'a> SearchCollector<'a> {
                     group_label: group.label.clone(),
                     field: field.clone(),
                     value,
+                    held: (page.is_held)(field),
                     columns: columns_for(field, page.input),
                     edit_target: make_target(field),
                     destination: page.destination.clone(),
