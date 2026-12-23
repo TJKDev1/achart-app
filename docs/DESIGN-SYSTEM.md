@@ -170,6 +170,10 @@ Print sets `color.last-price-up` and `color.last-price-down` so the last-price t
 bar's direction. How wide a candle body is, 0.7 of the bar spacing by default, is a setting of the
 candle series, not a theme token, because it decides where the series puts the bodies.
 
+AChart's light mode doesn't darken each surface step. Its panels have the tint and its menus,
+cards, dialogs and search are white, so it sets `color.selected-row` and `color.track` to a wash of
+`{knob.ink}`, which shows on both.
+
 `color.grid` stays faint, near 1.1:1 against the background in most themes, so the lines don't
 compete with the candles. Print's dots cover a quarter of each line and take a stronger colour.
 
