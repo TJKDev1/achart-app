@@ -162,8 +162,8 @@ them next to `color.up`, `color.down` and `color.accent`.
 | Host-only | `color.live`, `color.paper` |
 
 The candle tokens default to `color.up` and `color.down`, so most themes set two colours and the
-candles follow. Graphite sets the volume tokens to the same two at 28% opacity, so volume stays
-behind the price and follows Red up. Print uses its text ink instead, at 20% for rising bars and
+candles follow. Graphite sets the volume tokens to the same two at 28% opacity, so the
+candles show through the bars drawn over them, and volume follows Red up. Print uses its text ink instead, at 20% for rising bars and
 45% for falling ones. Print and Stone set the candle tokens themselves, and Print sets
 `color.last-price-up` and `color.last-price-down` so the last-price tag shows the last bar's
 direction. How wide a candle body is, 0.7 of the bar spacing by default, is a setting of the candle

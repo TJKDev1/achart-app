@@ -556,8 +556,8 @@ such as `New York UTC−5`. The app keeps its toasts and notices above the statu
 chart the shell draws a top-left price readout and moves the chart's legend below it through the
 Charts item; split views have no readout, since `WindowView` gives no per-pane rectangles. The
 readout writes the symbol, the source's name and the timeframe, then the price, which is the close
-of candles (engine ADR 0065), and its change and change in percent in `color.up-text`, `color.down-text` or `color.text-muted` as it rose, fell or
-stayed. The bars are sized from `size.control`, the height `achart-ui` draws its controls at, and
+of candles (engine ADR 0065), and its change and change in percent in `color.up-text`,
+`color.down-text` or `color.text-muted` as it rose, fell or stayed. The bars are sized from `size.control`, the height `achart-ui` draws its controls at, and
 icons from `size.icon`. Restore on a chart whose plugin is gone opens the plugin manager, since the
 app has no restore flow yet.
 
@@ -1106,7 +1106,8 @@ same way. The rows are built when the box opens, with the ones `app/palette/rows
   chart shows has none.
 - **Settings** are the app's (`crate::SETTINGS`), your defaults for each loaded plugin with
   settings, as All charts lists them, and each series' and node's on the chart the box opened
-  over, the ones the settings screen's This chart lists, with their values now. Setting one
+  over, the ones the settings screen's This chart lists, with their values now. A column setting
+  is a choice of the columns its input has, so a phrase can't set one that doesn't exist. Setting one
   goes through the settings screen's edit (§16), with its Undo toast: your defaults through
   `Host::set_your_defaults`, a series' or a node's in its own layer. Open in settings opens the
   settings screen on the app, the series, the node or the plugin's defaults.

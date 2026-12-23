@@ -465,8 +465,30 @@ fn a_line_drawn_over_the_volume_bars_is_on_the_price() {
     assert_eq!(volume.pane, price.pane, "volume shares the price pane");
     assert_ne!(volume.axis, price.axis);
     assert_eq!(line.placement.pane, price.pane);
-    // Without an axis of its own a drawing is on the pane's first, the price's.
-    assert_eq!(line.placement.axis.unwrap_or(price.axis), price.axis);
+    // The ends are 20 pixels apart: under a point of price, and hundreds of volume.
+    let ends = saved_values(&line.state);
+    let [first, last] = ends[..] else {
+        panic!("a line has two ends: {ends:?}");
+    };
+    assert!((90.0..100.0).contains(&first), "{ends:?}");
+    assert!((0.0..2.0).contains(&(first - last)), "{ends:?}");
+}
+
+/// The values of the two ends that `state`, a trend line's, holds: each a MessagePack `f64`.
+fn saved_values(state: &[u8]) -> Vec<f64> {
+    const F64: u8 = 0xcb;
+    let mut values = Vec::new();
+    let mut rest = state;
+    while let Some((&marker, after)) = rest.split_first() {
+        rest = after;
+        if marker == F64
+            && let Some((bytes, after)) = after.split_first_chunk()
+        {
+            values.push(f64::from_be_bytes(*bytes));
+            rest = after;
+        }
+    }
+    values
 }
 
 #[test]
