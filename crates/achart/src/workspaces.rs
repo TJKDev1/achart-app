@@ -686,6 +686,7 @@ impl AChart {
     pub(crate) fn save_leaving(&mut self, host: &mut Host) -> Result<(), String> {
         // The palette shows this workspace's charts, and its preview mustn't be saved.
         self.close_palette(host);
+        self.keep_drawn_sources(host);
         let Some(saver) = &mut self.saver else {
             return Ok(());
         };

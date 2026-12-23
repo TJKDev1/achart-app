@@ -14,8 +14,8 @@ use std::collections::BTreeMap;
 
 use achart_chart::ChartView;
 use achart_core::{
-    AxisId, ChartId, ColumnType, Graph, NodeId, OutputPort, Owner, PaneId, Placement, Schema,
-    Series, SeriesId, Walked,
+    AxisId, ChartId, ColumnType, Graph, InputPort, NodeId, OutputPort, Owner, PaneId, Placement,
+    Schema, Series, SeriesId, Walked,
 };
 use achart_desktop::{
     EntryError, Host, NewChart, OpenEntry, Preferences, SavedDefaults, WindowKey, Windows,
@@ -33,7 +33,8 @@ use crate::{preferences, workspace};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Bars {
     pub(crate) candles: StartingSettings,
-    /// `None` if the volume plugin didn't load at the start, when a new workspace's chart shows no volume.
+    /// `None` if the volume plugin didn't load at the start, when a new workspace's chart shows
+    /// no volume.
     volume: Option<StartingSettings>,
 }
 
@@ -111,8 +112,9 @@ pub(crate) fn sources(graph: &Graph) -> Vec<NodeId> {
 /// The series that draws the prices of the graph's chart `chart`, which owns it: its candles, or
 /// the line it shows in their place once the user picks that chart type. A line that draws an
 /// added plugin's column, such as a moving average, isn't one. While a line's source is removed
-/// with its plugin nothing here tells what it read, so then the chart's first such line counts:
-/// its price series comes before any average.
+/// with its plugin nothing here tells what it read, so then the chart's first such line counts.
+/// That assumes each chart has a price series, which comes before any average. No screen removes
+/// one today; once one does, check here that the missing node isn't an average's.
 pub(crate) fn candles_of(graph: &Graph, chart: ChartId) -> Option<(SeriesId, &Series)> {
     // Whether the node the series reads is a source, or `None` if the graph lacks the node.
     let reads_a_source = |series: &Series| {
@@ -232,6 +234,22 @@ pub(crate) fn show_bars(
     source: NodeId,
 ) -> Result<(), String> {
     let input = bars_port(graph, source);
+    show_output(graph, bars, chart, layout, input)
+}
+
+/// As [`show_bars`], for the output `input`. Its node may be missing with its plugin, and the
+/// chart then draws once the plugin is back.
+///
+/// # Errors
+///
+/// As [`show_bars`].
+pub(crate) fn show_output(
+    graph: &mut Graph,
+    bars: &Bars,
+    chart: ChartId,
+    layout: &Chart,
+    input: OutputPort,
+) -> Result<(), String> {
     if let Some((id, volume)) = volume_of(graph, chart) {
         let volume = volume.clone();
         read_from(graph, id, volume, input)?;
@@ -273,6 +291,41 @@ pub(crate) fn bars_of(graph: &Graph, chart: ChartId) -> Option<OutputPort> {
     candles_of(graph, chart)?.1.inputs.first().copied()
 }
 
+/// The output that `input` was wired to when its node, or the one it reads, was last built, if the
+/// host keeps the wire because one of them isn't now.
+fn kept_wire(host: &Host, input: InputPort) -> Option<OutputPort> {
+    host.unconnected()
+        .iter()
+        .map(|wire| wire.connection)
+        .find(|wire| wire.to == input)
+        .map(|wire| wire.from)
+}
+
+/// Whether `input`, of a node of `chart`, lacks its data only until a plugin is back: the host
+/// keeps its wire to a node whose plugin isn't loaded. It doesn't wait for a source the chart has
+/// moved on from: one the chart owns, or the shared sample, that isn't what it draws now.
+pub(crate) fn waits(host: &Host, chart: ChartId, input: InputPort) -> bool {
+    let Some(from) = kept_wire(host, input) else {
+        return false;
+    };
+    let Some(entry) = host
+        .unbuilt_nodes()
+        .iter()
+        .find(|entry| entry.node.id == from.node)
+    else {
+        return false;
+    };
+    let drawn = bars_of(host.graph(), chart).is_some_and(|bars| bars.node == from.node);
+    let reads = host
+        .unconnected()
+        .iter()
+        .any(|wire| wire.connection.to.node == from.node);
+    let others = entry
+        .owner
+        .is_some_and(|owner| owner != Owner::Chart(chart));
+    drawn || reads || others
+}
+
 /// Feeds the bars the candles of `chart` draw to the first input of each of its nodes if nothing
 /// feeds it, and to each input that `moved_from` feeds, the bars they drew before. A moving
 /// average follows its chart to another source this way, and reads again once its column is one
@@ -293,8 +346,10 @@ pub(crate) fn feed_readers(host: &mut Host, chart: ChartId, moved_from: Option<O
             let input = node.input(index);
             let feeding = wires.iter().find(|wire| wire.to == input);
             let from = feeding.map(|wire| wire.from);
-            // Another input may be meant to stay open, so only the first is filled.
-            let unwired = from.is_none() && index == 0;
+            // Another input may be meant to stay open, so only the first is filled, unless it
+            // waits for another source than the one the chart just left.
+            let left = || kept_wire(host, input).is_some_and(|kept| Some(kept) == moved_from);
+            let unwired = from.is_none() && index == 0 && (left() || !waits(host, chart, input));
             if unwired || (from.is_some() && from == moved_from && from != Some(bars)) {
                 unfed.push(input);
             }

@@ -490,15 +490,13 @@ fn open_windows(
     windows
         .restore(host.graph(), &started.windows, |_, _, _| ChartView::new())
         .map_err(|error| error.to_string())?;
-    // Before the clean-up, which keeps a source that an average still reads.
-    let refed = removal::sources::feed_all_moved(host);
-    let replaced = removal::sources::drop_all_replaced(host);
+    let tidied = removal::sources::tidy(host, &[]);
     let as_saved = if windows.keys().is_empty() {
         charts::open_window(host, &mut windows, bars, sample)?;
         false
     } else {
         let placed = charts::place_missing_bars(host, &mut windows, bars, sample)?;
-        started.as_saved && [placed, refed, replaced] == [0; 3]
+        started.as_saved && placed == 0 && !tidied
     };
     // A workspace saved before charts took their source's symbol has charts with none. Naming
     // them in the repair drops the saved undo steps that touched them.

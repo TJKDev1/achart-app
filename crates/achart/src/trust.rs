@@ -5,7 +5,7 @@
 //! from [`Host::trust_mark`]; the app draws setup itself. A screen covers every window and takes
 //! their input while it's open, so nothing around it can be clicked.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use achart_desktop::{
@@ -37,6 +37,9 @@ pub(crate) struct Trust {
     /// What the user asked the manager to do with a bundled plugin, until
     /// [`take_bundled_request`](Self::take_bundled_request) asks.
     bundled_request: Option<ManagerRequest>,
+    /// The removed plugins whose source couldn't be handed to another chart, so it isn't tried
+    /// at every step.
+    stuck: BTreeSet<String>,
     /// The size of the window the screen was last drawn in, which text events don't carry.
     size: LogicalSize<u32>,
     pub(crate) shown: Option<Shown>,
@@ -131,6 +134,7 @@ impl Trust {
             bundled: table,
             modules: PathBuf::new(),
             bundled_request: None,
+            stuck: BTreeSet::new(),
             size: LogicalSize::new(0, 0),
             shown: None,
             began: None,
@@ -151,6 +155,16 @@ impl Trust {
     /// The folder of the bundled plugins' modules.
     pub(crate) fn modules(&self) -> &Path {
         &self.modules
+    }
+
+    /// Whether to try handing over a source of the removed plugin `id`: not again after one failed.
+    pub(crate) fn try_hand_over(&mut self, id: &str) -> bool {
+        self.stuck.insert(id.to_owned())
+    }
+
+    /// A source of `id` was handed over, so the next may be too.
+    pub(crate) fn handed_over(&mut self, id: &str) {
+        self.stuck.remove(id);
     }
 
     /// The bundled plugins.

@@ -20,6 +20,7 @@ use achart_host::{Command, read_manifest};
 use crate::bundled::{
     self, Bundled, Loaded, LoadedPlugin, is_loaded, load_one, loaded_tools, modules,
 };
+use crate::charts::candles_of;
 use crate::installed::is_bundled;
 use crate::settings_ui::catalog::display_name;
 
@@ -65,6 +66,10 @@ pub(crate) const GROUP: StaticGroup = StaticGroup::inputs("Plugins", &CONFIRM_FI
 /// a required plugin is removed. Its title is the mark's text, such as "Candles removed".
 /// `shell.default` looks for this id.
 pub(crate) const REMOVED_COMMAND: &str = "plugins.removed";
+/// The app's command listed only while a chart has lost its prices with a removed plugin, required
+/// or not ([`lost_prices`]). It does nothing: `shell.default` looks for this id, since its readout
+/// would show another series' value, such as volume, as the price.
+pub(crate) const PRICES_COMMAND: &str = "plugins.prices-removed";
 /// The prefix of the app's command that restores a removed plugin, which the plugin's id
 /// follows, as in `plugins.restore.chart.candles`.
 pub(crate) const RESTORE_COMMAND: &str = "plugins.restore.";
@@ -126,10 +131,11 @@ fn save_removed(preferences: &mut Preferences, ids: &[String]) -> Result<(), Pre
 ///
 /// Each removed one is loaded first and unloaded at once, before the workspace opens. It gets no
 /// node, catalog, shell or host call; loading a series plugin binds it once with its default
-/// settings, to learn whether it's a chart type. That tells the host its name, which a chart without it shows beside Restore,
-/// and gives the app the candles' settings schema, which a chart's series needs even while the
-/// candles are removed. [`Loaded`] counts it as loaded: a required plugin whose module is
-/// missing or broken stops the app whether or not the user removed it.
+/// settings, to learn whether it's a chart type. That tells the host its name, which a chart
+/// without it shows beside Restore, and gives the app the candles' settings schema, which a
+/// chart's series needs even while the candles are removed. [`Loaded`] counts it as loaded: a
+/// required plugin whose module is missing or broken stops the app whether or not the user removed
+/// it.
 pub(crate) fn load(host: &mut Host, folder: &Path, table: &[Bundled]) -> Loaded {
     let removed = host.preferences().map(removed_ids).unwrap_or_default();
     let mut left_out = Loaded::default();
@@ -218,10 +224,25 @@ pub(crate) fn is_removal(host: &Host, problem: &SeriesProblem) -> bool {
     matches!(&problem.kind, Problem::UnknownKind(kind) if host.removed_plugins().contains_key(kind))
 }
 
-/// The app's command to restore each removed plugin, for the palette, the keymap and the shell.
+/// The app's command to restore each removed plugin, for the palette and the keymap. A shell isn't
+/// told of them, since a plugin mustn't bring another back ([`crate::app::AChart`] refuses it).
 pub(crate) fn restore_commands(host: &Host) -> impl Iterator<Item = Command> {
     removed(host)
         .map(|(id, name)| Command::new(format!("{RESTORE_COMMAND}{id}"), format!("Restore {name}")))
+}
+
+/// Whether a chart's prices are drawn by a series whose plugin the user removed.
+pub(crate) fn lost_prices(host: &Host) -> bool {
+    let graph = host.graph();
+    graph
+        .charts()
+        .filter_map(|(chart, _)| candles_of(graph, chart))
+        .any(|(_, series)| host.removed_plugins().contains_key(&series.kind))
+}
+
+/// The app's [`PRICES_COMMAND`] while a chart has lost its prices, or `None`.
+pub(crate) fn prices_command(host: &Host) -> Option<Command> {
+    lost_prices(host).then(|| Command::new(PRICES_COMMAND, "Prices removed"))
 }
 
 /// The app's [`REMOVED_COMMAND`] while a required plugin of `table` is removed, or `None`.

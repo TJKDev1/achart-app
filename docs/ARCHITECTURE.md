@@ -68,7 +68,8 @@ copy engine code or reach into its private modules.
    hold it (§15).
 5. Open the windows the workspace saved, or one window with a new chart if it saved none. Each
    chart draws candles of the source an entry opened on it (§12), or of the sample source
-   (§11), or nothing if it has neither. What steps 4 and 5 add goes in one repair, outside the undo history (§7).
+   (§11), or nothing if it has neither. What steps 4 and 5 add goes in one repair, outside the
+   undo history (§7).
 6. Load `trust-mark.toml` from the data folder into `Host::set_trust_mark`, or open first-start
    trust mark setup if missing or unreadable (§6).
 7. Set the host-reserved chords (`primary+s` to save, `primary+,` to open settings, the engine's
@@ -185,8 +186,8 @@ It gets no permissions whatever its row says, since the host refuses every call 
 each series plugin's, which a new series of it starts from.
 
 A tool plugin loads with `Host::load_tool_plugin`, as a kind of drawing, and gets no permissions
-either (engine ADR 0048). The host doesn't keep its manifest, so the plugin manager reads it from the
-module.
+either (engine ADR 0048). The host doesn't keep its manifest, so the plugin manager reads it from
+the module.
 
 Plugins the user installs go through the permission prompt instead, and live elsewhere (§6).
 
@@ -206,15 +207,25 @@ Neither a removal nor a restore needs a restart (`app/removal.rs`):
   if it came back. The load runs on the main thread, and the app has no module cache yet (#133),
   so the windows stall while the module compiles.
 
-Neither is an undo step, and Undo in the manager's toast is a restore. A restore can add steps of
-its own, though. Restoring Sample in a workspace that started without it adds its node, and candles
-for the charts that had no source, as "Sample restored". A source the user no longer wants is
-removed (`removal/sources.rs`), since it would keep its feed unseen: one whose chart or window
-closed while the plugin was removed, unless another chart draws it and takes it over, and one its
-chart replaced with another source. A moving average whose chart changed source while the average or
-the source was removed is wired to what the chart draws now, rather than to the source it read
-before. Opening a workspace does both too, in the repair (§7), because the plugin may have been
-restored in another workspace. A removed tool's drawings stay in the workspace, hidden.
+Neither is an undo step, and Undo in the manager's toast is a restore. While a plugin is removed:
+
+- A split draws what its parent draws, so both come back with the source. Only a new window falls
+  back to the sample.
+- An indicator that reads a node of the plugin waits for it, unless its own chart moved on to
+  another source.
+- If the chart that owns a source closes and another chart draws it, that chart takes it over, as
+  when a window closes with the plugin loaded. The host can't change a kept node's owner, so the
+  app loads the plugin for a moment, with no permissions and no step meanwhile
+  (`AChart::keep_drawn_sources`).
+
+A restore then tidies up (`removal/sources.rs`), since a source keeps its feed even where no chart
+shows it. In one step it gives each source without an owner to the chart that draws it, or removes
+it, points each chart's indicators at what the chart draws now, and removes a source its chart
+replaced meanwhile. The user didn't make that step, so undo and redo walk it with the one before it,
+and an undo tidies up again. Opening a workspace tidies up in its repair (§7), because the plugin
+may have been restored in another workspace. Restoring Sample also gives candles to each chart that
+opened without a source, as the step "Sample restored". A removed tool's drawings stay in the
+workspace, hidden.
 
 At the start `removal::load` loads each removed plugin and unloads it before the workspace opens,
 so the host knows its name and the app the settings schemas of its series. A removed plugin gets no
@@ -225,11 +236,12 @@ opens something on it. A new chart gets no volume without a source or with volum
 
 The user can restore a plugin from a chart that can't draw without it, from the palette
 (`plugins.restore.<id>`), or in the manager, which its shortcut and the host bar's Plugins button
-open even with no shell. While a required plugin is removed the app also lists the command
-`plugins.removed`, titled such as "Candles removed". `shell.default` shows it as a mark in the status
-bar that opens the manager. The app sets that command on while any chart has lost its
-prices with a removed plugin, and the shell's readout then shows no number, since the engine would
-give another series' value, such as volume.
+open even with no shell. A shell isn't told of the restore commands and can't run them, since it
+would bring back the plugin's permissions without the user. While a required plugin is removed the
+app also lists the command `plugins.removed`, titled such as "Candles removed". `shell.default`
+shows it as a mark in the status bar that opens the manager. While any chart has lost its prices
+with a removed plugin, required or not, the app lists `plugins.prices-removed` too. The shell's
+readout then shows no number, since the engine would give another series' value, such as volume.
 
 ## 6. Installed plugins and the trust screens
 

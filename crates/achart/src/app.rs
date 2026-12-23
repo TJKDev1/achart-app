@@ -34,7 +34,8 @@ use crate::picker::{self, Picker, Response};
 use crate::preferences;
 use crate::recent::Recent;
 use crate::removal::{
-    REMOVED_COMMAND, RESTORE_COMMAND, is_removal, mark_command, restore_commands,
+    REMOVED_COMMAND, RESTORE_COMMAND, is_removal, mark_command, prices_command, restore_commands,
+    sources,
 };
 use crate::report;
 use crate::settings_ui::undo::PrefUndo;
@@ -258,15 +259,23 @@ pub(crate) fn commands() -> Commands {
 
 /// Every command the app offers with the plugins loaded in `host`: its own [`commands`], one for
 /// each chart type (`Host::chart_type_commands`) and those of the drawing tools
-/// ([`tools::add_commands`]). The keymap, the palette and the shell's Installed all take this list.
-/// With a bundled plugin removed it also has the command that restores it, and the status bar's
-/// mark if it is required ([`removal`](crate::removal)).
+/// ([`tools::add_commands`]). The shell's Installed takes this list.
+/// With plugins removed it also has the status bar's mark and the command that says a chart lost
+/// its prices ([`removal`](crate::removal)).
 pub(crate) fn installed_commands(host: &Host) -> Commands {
     let mut app = commands();
     app.commands.extend(host.chart_type_commands());
     tools::add_commands(&mut app, host);
-    app.commands.extend(restore_commands(host));
     app.commands.extend(mark_command(host, &bundled::table()));
+    app.commands.extend(prices_command(host));
+    app
+}
+
+/// The [`installed_commands`] and those that restore a removed plugin, which only the user may run,
+/// so the keymap and the palette have them and a shell doesn't.
+pub(crate) fn user_commands(host: &Host) -> Commands {
+    let mut app = installed_commands(host);
+    app.commands.extend(restore_commands(host));
     app
 }
 
@@ -405,13 +414,16 @@ impl AChart {
     /// Builds the keymap again from the app's commands, those of the plugins loaded on `host`,
     /// and the user's changes, and updates any running shell's `Installed` snapshot.
     pub(crate) fn rebuild_keymap(&mut self, host: &mut Host) {
-        let app_commands = installed_commands(host);
         self.keymap = Keymap::new(
-            &app_commands,
+            &user_commands(host),
             &host.bus().commands(),
             preferences::of(host).keys(),
         );
-        host.shell_installed(&app_commands, &self.keymap, shell::RESERVED_COMMANDS);
+        host.shell_installed(
+            &installed_commands(host),
+            &self.keymap,
+            shell::RESERVED_COMMANDS,
+        );
     }
 
     /// Whether a trust screen is open and drawn in `window`.
@@ -485,6 +497,11 @@ impl AChart {
             }
             // The host already updated the chart in the graph; redraw to reflect it.
             ShellEffect::SymbolChanged(_) | ShellEffect::TimeframeChanged { .. } => true,
+            // Only the user brings back what they removed, and its permissions with it.
+            ShellEffect::RunCommand { command, .. } if command.starts_with(RESTORE_COMMAND) => {
+                report("a shell can't restore a plugin");
+                false
+            }
             ShellEffect::RunCommand {
                 window, command, ..
             } => self.run_command(host, window, &command),
@@ -586,8 +603,9 @@ impl AChart {
         }
     }
 
-    /// Gives a newly opened or split chart candles from `from`'s source or the sample source, and
-    /// that source's symbol ([`charts::name_charts`]).
+    /// Gives a new chart candles: of what `from` draws if it was split from there, even while the
+    /// plugin of that source is removed, or else of the sample source. Names it after the source
+    /// ([`charts::name_charts`]).
     fn attach_candles(
         &self,
         host: &mut Host,
@@ -602,13 +620,16 @@ impl AChart {
         else {
             return;
         };
-        let source = from
-            .and_then(|parent| charts::source_of(host.graph(), parent))
-            .or_else(|| workspace::sample_node(host));
-        let Some(source) = source else {
+        let graph = host.graph();
+        // Never the sample for a split: it would show made-up prices under the chart's symbol.
+        let input = match from {
+            Some(parent) => charts::bars_of(graph, parent),
+            None => workspace::sample_node(host).map(|sample| charts::bars_port(graph, sample)),
+        };
+        let Some(input) = input else {
             return;
         };
-        if let Err(error) = charts::show_bars(host.graph_mut(), &self.bars, chart, &layout, source)
+        if let Err(error) = charts::show_output(host.graph_mut(), &self.bars, chart, &layout, input)
         {
             report(&format!("couldn't place candles on new chart: {error}"));
             return;
@@ -716,18 +737,16 @@ impl AChart {
             return true;
         }
         let before = self.windows.keys();
-        let walked = match walk_once(host, walk) {
-            Ok(walked) => walked,
+        let live = sources::live(host);
+        let tidied = match self.walk_with_tidying(host, walk) {
+            Ok(Some(tidied)) => tidied,
+            Ok(None) => return false,
             Err(error) => {
                 report(&format!("couldn't {}: {error}", walk.verb()));
                 self.toasts.failed(window, walk, revision);
                 return true;
             }
         };
-        let Walked::Step { app_edits, .. } = walked else {
-            return false;
-        };
-        self.lay_out(host, &app_edits);
         if self.windows.keys().is_empty() {
             match walk_once(host, walk.back()) {
                 Ok(Walked::Step { app_edits, .. }) => self.lay_out(host, &app_edits),
@@ -736,6 +755,11 @@ impl AChart {
             }
             self.forget_gone(host, &before);
             return true;
+        }
+        if tidied && walk == Walk::Undo {
+            // What the restore put right is as it was before, but the plugin is still back.
+            let back: Vec<_> = sources::live(host).difference(&live).copied().collect();
+            let _tidied = sources::tidy(host, &back);
         }
         self.forget_gone(host, &before);
         let shown_in = if self.windows.window(window).is_some() {
@@ -747,6 +771,49 @@ impl AChart {
             self.toasts.walked(shown_in, walk, host.graph().revision());
         }
         true
+    }
+
+    /// Walks one of the user's steps, with the steps in which a restore tidied up after it
+    /// ([`sources::TIDY`]), and lays the windows out again. Says whether it walked any of those, or
+    /// `None` if there was no step of the user's to walk, which leaves the graph as it was.
+    fn walk_with_tidying(
+        &mut self,
+        host: &mut Host,
+        walk: Walk,
+    ) -> Result<Option<bool>, PreferencesUndoError> {
+        let is_tidying = |host: &Host| {
+            let graph = host.graph();
+            let label = match walk {
+                Walk::Undo => graph.undo_label(),
+                Walk::Redo => graph.redo_label(),
+            };
+            label == Some(sources::TIDY)
+        };
+        let mut tidied = 0;
+        while walk == Walk::Undo && is_tidying(host) {
+            self.walk_step(host, walk)?;
+            tidied += 1;
+        }
+        if !self.walk_step(host, walk)? {
+            for _ in 0..tidied {
+                self.walk_step(host, walk.back())?;
+            }
+            return Ok(None);
+        }
+        while walk == Walk::Redo && is_tidying(host) {
+            self.walk_step(host, walk)?;
+            tidied += 1;
+        }
+        Ok(Some(tidied > 0))
+    }
+
+    /// Walks one step and lays the windows out again. Returns `false` with none to walk.
+    fn walk_step(&mut self, host: &mut Host, walk: Walk) -> Result<bool, PreferencesUndoError> {
+        let Walked::Step { app_edits, .. } = walk_once(host, walk)? else {
+            return Ok(false);
+        };
+        self.lay_out(host, &app_edits);
+        Ok(true)
     }
 
     /// Lays the windows out again after an undo or a redo that walked `app_edits`.
@@ -889,14 +956,12 @@ impl AChart {
 
     /// Tells the host whether each of the app's [`TOGGLES`] is on. `pin` follows whether the
     /// picker's current tab is pinned, and has no state while the picker is closed;
-    /// `dark-mode` follows the theme's mode. The status bar's mark is on while a chart has lost its
-    /// prices with a removed plugin, so the shell shows no number for one. The host resends the commands only when a state
+    /// `dark-mode` follows the theme's mode. The host resends the commands only when a state
     /// changes.
     pub(crate) fn sync_toggles(&self, host: &mut Host) {
         let pinned = self.picker.as_ref().and_then(Picker::source_pinned);
         let dark = Some(self.theme.mode() == Mode::Dark);
-        let lost = Some(removal::lost_prices(host));
-        for (command, state) in [(PIN, pinned), (DARK_MODE, dark), (REMOVED_COMMAND, lost)] {
+        for (command, state) in [(PIN, pinned), (DARK_MODE, dark)] {
             if host.command_state(None, command) != state {
                 host.set_app_command_state(command, state);
             }
@@ -948,9 +1013,14 @@ impl AChart {
     }
 
     /// Closes `window`. The graph's window goes with it, with its charts and the sources and
-    /// series they own, so the sources stop; one undo would open it again.
+    /// series they own, so the sources stop; one undo would open it again. A source that a chart
+    /// in another window draws too becomes that chart's.
     fn close(&mut self, host: &mut Host, window: WindowKey) {
+        let closing = self.windows.shown_charts(window);
+        host.graph_mut().begin_group();
+        sources::hand_over(host.graph_mut(), &closing);
         self.windows.close(host, window);
+        host.graph_mut().end_group();
         self.notices.close(window);
         self.toasts.close(window);
     }
@@ -1237,7 +1307,9 @@ impl MultiWindowApp for AChart {
             picker.step(host, now);
         }
         self.step_palette(host, now);
+        self.keep_drawn_sources(host);
         self.sync_toggles(host);
+        self.sync_prices(host);
         self.sync_chart_type(host);
         self.notices.step(now, host.graph(), host.series());
         self.toasts.step(now, host.graph().revision());
@@ -1499,6 +1571,7 @@ impl MultiWindowApp for AChart {
         } else {
             self.before_outside_edit(host);
         }
+        self.keep_drawn_sources(host);
         if self.picker_in(window) {
             self.close_picker(host);
         }

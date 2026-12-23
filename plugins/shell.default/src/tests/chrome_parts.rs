@@ -1076,12 +1076,8 @@ fn the_readout_shows_no_price_once_what_draws_it_is_removed() {
         assert!(shows(&view.charts[0].symbol), "the symbol stays");
         shows("1,499")
     };
-    let marked = |on| {
-        let mut installed = with_mark();
-        installed.commands[0].on = on;
-        installed
-    };
+    let lost = installed_command(None, "plugins.prices-removed", None);
     assert!(readout(Installed::default()), "nothing is removed");
-    assert!(readout(marked(None)) && readout(marked(Some(false))));
-    assert!(!readout(marked(Some(true))), "it may be the volume");
+    assert!(readout(with_mark()), "a chart still has its prices");
+    assert!(!readout(with_commands(vec![lost])), "it may be the volume");
 }

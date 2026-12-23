@@ -6,20 +6,12 @@ use achart_desktop::{Host, ManagerRequest, ShellChoice, UnloadError, WindowKey};
 use achart_host::settings_schema::ToSchema;
 
 use super::AChart;
-use crate::bundled::{SAMPLE_SOURCE, is_loaded};
+use crate::bundled::{Bundled, SAMPLE_SOURCE, is_loaded};
 use crate::installed::is_bundled;
+use crate::removal::PRICES_COMMAND;
 use crate::removal::rows::Usage;
 use crate::removal::sources;
 use crate::{charts, preferences, removal, report, shell, workspace};
-
-/// Whether a chart's prices are drawn by a series whose plugin the user removed.
-pub(super) fn lost_prices(host: &Host) -> bool {
-    let graph = host.graph();
-    graph
-        .charts()
-        .filter_map(|(chart, _)| charts::candles_of(graph, chart))
-        .any(|(_, series)| host.removed_plugins().contains_key(&series.kind))
-}
 
 impl AChart {
     /// Carries out what the user asked the plugin manager, open in `window`, to do with the
@@ -72,7 +64,6 @@ impl AChart {
             Ok(_) | Err(UnloadError::NotLoaded(_)) => {
                 report(&format!("removed {id}"));
                 self.rebuild_keymap(host);
-                self.sync_toggles(host);
                 self.trust.refresh_bundled(host, (!used).then_some(id));
             }
             Err(reason) => {
@@ -114,7 +105,6 @@ impl AChart {
         // Its catalog may have a tab now, and the picker behind the manager lists the old ones.
         self.close_picker(host);
         self.rebuild_keymap(host);
-        self.sync_toggles(host);
         self.start_restored_shell(host, ids);
         if let Some(message) = failed {
             self.close_manager_with(window, &message);
@@ -139,9 +129,7 @@ impl AChart {
             // The app has the settings schemas from the start, for the removed plugins too.
             let _schema =
                 removal::load_by_id(host, self.trust.modules(), self.trust.bundled(), id)?;
-            sources::settle_orphans(host, &orphans);
-            let _refed = sources::feed_all_moved(host);
-            let _replaced = sources::drop_all_replaced(host);
+            let _tidied = sources::tidy(host, &orphans);
             if id == SAMPLE_SOURCE {
                 self.give_charts_sample(host)?;
             }
@@ -151,23 +139,78 @@ impl AChart {
             .map_err(|error| error.to_string())
     }
 
-    /// Gives a workspace that started without the sample source its node, and the charts that
-    /// have had no source since their candles, as the start does, in one undo step. Most
-    /// workspaces have the node already, and the host built it again outside the history.
+    /// Gives the charts that opened with no source while the sample was removed its candles, as the
+    /// start does, in one undo step. A workspace that started without the sample gets its node
+    /// too; others keep theirs, which the host built again outside the history.
     fn give_charts_sample(&mut self, host: &mut Host) -> Result<(), String> {
-        if workspace::sample_node(host).is_some() {
-            return Ok(());
-        }
         host.graph_mut().begin_group_with_label("Sample restored");
-        let given = workspace::add_sample(host)
-            .map_err(|error| error.to_string())
-            .and_then(|sample| {
-                charts::place_missing_bars(host, &mut self.windows, &self.bars, Some(sample))?;
-                let all: Vec<_> = host.graph().charts().map(|(chart, _)| chart).collect();
-                charts::name_charts(host, &all)
-            });
+        let sample = workspace::sample_node(host).map_or_else(
+            || workspace::add_sample(host).map_err(|error| error.to_string()),
+            Ok,
+        );
+        let given = sample.and_then(|sample| {
+            charts::place_missing_bars(host, &mut self.windows, &self.bars, Some(sample))?;
+            let all: Vec<_> = host.graph().charts().map(|(chart, _)| chart).collect();
+            charts::name_charts(host, &all)
+        });
         host.graph_mut().end_group();
         given.map(|_| ())
+    }
+
+    /// Tells the shell again what it may show if a chart lost its prices with a removed plugin, or
+    /// got them back, as after an undo.
+    pub(super) fn sync_prices(&mut self, host: &mut Host) {
+        let lost = removal::lost_prices(host);
+        if lost != (host.command_state(None, PRICES_COMMAND) == Some(true)) {
+            host.set_app_command_state(PRICES_COMMAND, lost.then_some(true));
+            self.rebuild_keymap(host);
+        }
+    }
+
+    /// Hands a removed plugin's source whose chart closed to another chart that draws it, such as
+    /// a split, so the next save keeps it.
+    ///
+    /// The host can't change the owner of a node it only keeps, so the plugin loads for a moment,
+    /// with no permissions, and no step runs meanwhile. A source that doesn't build that way
+    /// stays as it is, and isn't tried again.
+    pub(crate) fn keep_drawn_sources(&mut self, host: &mut Host) {
+        // An edit would join the palette's preview, which the user may take back.
+        if self.palette.layer.is_previewing() {
+            return;
+        }
+        for id in sources::drawn_orphans(host) {
+            let table = self.trust.bundled();
+            if is_loaded(host, &id) || !is_bundled(&id, table) || !self.trust.try_hand_over(&id) {
+                continue;
+            }
+            let ungranted: Vec<_> = self
+                .trust
+                .bundled()
+                .iter()
+                .map(|plugin| Bundled {
+                    grants: Vec::new(),
+                    ..plugin.clone()
+                })
+                .collect();
+            let orphans = sources::orphans(host, &id);
+            let loaded = removal::load_by_id(host, self.trust.modules(), &ungranted, &id);
+            if loaded.is_ok() {
+                host.graph_mut().begin_group_with_label(sources::TIDY);
+                let _settled = sources::settle(host, &orphans);
+                host.graph_mut().end_group();
+            }
+            let unloaded = loaded.and_then(|_| {
+                host.unload_plugin_keeping(&id)
+                    .map_err(|error| error.to_string())
+            });
+            match unloaded {
+                Ok(_) if !sources::drawn_orphans(host).contains(&id) => {
+                    self.trust.handed_over(&id);
+                }
+                Ok(_) => report(&format!("couldn't keep a source of {id} for a chart")),
+                Err(error) => report(&format!("couldn't hand over a source of {id}: {error}")),
+            }
+        }
     }
 
     /// Starts the configured shell again if it's among the restored plugins `ids` and no shell

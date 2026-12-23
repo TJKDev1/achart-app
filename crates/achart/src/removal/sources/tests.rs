@@ -6,12 +6,12 @@ use achart_core::{
 };
 use achart_desktop::Host;
 
-use super::{drop_all_replaced, drop_replaced, orphans};
+use super::{drop_all_replaced, drop_replaced, feed_all_moved, hand_over, orphans, settle};
 use crate::app::tests::app;
 use crate::bundled::{KRAKEN_SOURCE, SAMPLE_SOURCE};
-use crate::charts::{candles_of, open_window, show_bars};
-use crate::test_support::{add_kraken, empty_folder, full_app, host_with_sample};
-use crate::workspace::add_sample;
+use crate::charts::{candles_of, feed_readers, open_window, show_bars};
+use crate::test_support::{add_kraken, empty_folder, full_app, host_with_sample, kraken_wasm};
+use crate::workspace::{add_sample, sample_node};
 
 /// A node with one output of closes unless it `reads` one, as an alert would.
 #[derive(Debug)]
@@ -150,4 +150,73 @@ fn a_node_is_an_orphan_only_once_its_owner_is_gone() {
     assert_eq!(orphans(&host, KRAKEN_SOURCE), nodes[2..]);
     assert!(!orphans(&host, KRAKEN_SOURCE).contains(&shared));
     assert!(orphans(&host, SAMPLE_SOURCE).is_empty());
+}
+
+#[test]
+fn an_average_of_another_charts_source_keeps_it() {
+    let folder = empty_folder("sources-cross-chart");
+    let (mut app, mut host, window) = full_app(&folder);
+    let chart = app.windows.window(window).unwrap().focus().unwrap();
+    let other = open_window(&mut host, &mut app.windows, &app.bars, None).unwrap();
+    let other = app.windows.window(other).unwrap().focus().unwrap();
+    let theirs = add_kraken(&mut host);
+    let owner = Some(Owner::Chart(other));
+    host.graph_mut().set_owner(theirs, owner).unwrap();
+    let reader = add(&mut host, chart, true);
+    let graph = host.graph_mut();
+    graph.connect(theirs.output(0), reader.input(0)).unwrap();
+    assert_eq!(feed_all_moved(&mut host), 0, "it was picked on purpose");
+    let from = |host: &Host| {
+        let wires = host.graph().connections(reader);
+        wires.first().map(|wire| wire.from.node)
+    };
+    assert_eq!(from(&host), Some(theirs));
+
+    host.unload_plugin_keeping(KRAKEN_SOURCE).unwrap();
+    assert_eq!(from(&host), None);
+    assert_eq!(feed_all_moved(&mut host), 0, "it waits for the plugin");
+    feed_readers(&mut host, chart, None);
+    assert_eq!(from(&host), None, "an edit elsewhere doesn't rewire it");
+    host.load_plugin(&kraken_wasm(), &[]).unwrap();
+    assert_eq!(from(&host), Some(theirs), "back as it was");
+}
+
+#[test]
+fn an_unowned_source_goes_to_the_chart_that_reads_it_or_goes() {
+    let folder = empty_folder("sources-settle");
+    let (app, mut host, window) = full_app(&folder);
+    let layout = app.windows.window(window).unwrap().layout().unwrap();
+    let (chart, layout) = layout.charts()[0];
+    let [drawn, read, unread] = [(); 3].map(|()| add_kraken(&mut host));
+    show_bars(host.graph_mut(), &app.bars, chart, layout, drawn).unwrap();
+    let reader = add(&mut host, chart, true);
+    let graph = host.graph_mut();
+    graph.connect(read.output(0), reader.input(0)).unwrap();
+    assert_eq!(settle(&mut host, &[]), 3, "the sample has no catalog");
+    let graph = host.graph();
+    assert_eq!(graph.owner(drawn), Some(Owner::Chart(chart)));
+    assert_eq!(graph.owner(read), Some(Owner::Chart(chart)));
+    assert!(graph.description(unread).is_none(), "no screen shows it");
+    let sample = sample_node(&host).unwrap();
+    assert_eq!(host.graph().owner(sample), None);
+    assert_eq!(settle(&mut host, &[sample]), 1, "one asked for goes too");
+}
+
+#[test]
+fn only_a_chart_that_stays_takes_a_source_over() {
+    let folder = empty_folder("sources-hand-over");
+    let (mut app, mut host, window) = full_app(&folder);
+    let sample = sample_node(&host).unwrap();
+    let other = open_window(&mut host, &mut app.windows, &app.bars, sample).unwrap();
+    let [first, second] =
+        [window, other].map(|window| app.windows.window(window).unwrap().focus().unwrap());
+    let own = |host: &mut Host| {
+        let owner = Some(Owner::Chart(first));
+        host.graph_mut().set_owner(sample, owner).unwrap();
+    };
+    own(&mut host);
+    hand_over(host.graph_mut(), &[first, second]);
+    assert_eq!(host.graph().owner(sample), Some(Owner::Chart(first)));
+    hand_over(host.graph_mut(), &[first]);
+    assert_eq!(host.graph().owner(sample), Some(Owner::Chart(second)));
 }
