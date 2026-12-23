@@ -17,7 +17,7 @@ use achart_desktop::{
     WorkspaceError, layout_edit_windows,
 };
 use achart_host::SettingsCodec;
-use achart_view::{Beside, Chart, ChartLayout, Direction, PaneLayout, Place};
+use achart_view::{Beside, Chart, ChartLayout, ChartRange, Direction, PaneLayout, Place};
 
 use crate::bundled::SAMPLE_SOURCE;
 use crate::in_use::Access;
@@ -278,6 +278,12 @@ fn repair(
                 "left out a node the plugins can't build: {unbuilt:?}"
             ));
         }
+        if let Some(folder) = &opened.missing_stores {
+            report(&format!(
+                "the plugins' saved data isn't at {}, so they start without it",
+                folder.display()
+            ));
+        }
         windows = opened.windows;
         relaid = show_unshown(host.graph(), &mut windows, &opened.unshown);
     }
@@ -359,7 +365,9 @@ pub(crate) fn is_damaged(error: &WorkspaceError) -> bool {
     match error {
         WorkspaceError::Io { error, .. } => error.kind() == io::ErrorKind::InvalidData,
         WorkspaceError::Read(_) | WorkspaceError::Load(_) => true,
-        WorkspaceError::Newer { .. } | WorkspaceError::Windows(_) => false,
+        WorkspaceError::Newer { .. } | WorkspaceError::Windows(_) | WorkspaceError::Previewing => {
+            false
+        }
     }
 }
 
@@ -519,7 +527,7 @@ pub(crate) fn set_aside_damaged(
 /// A chart that shows every bar, with one pane and no link group yet.
 pub(crate) fn new_chart() -> Chart {
     Chart {
-        viewport: None,
+        range: ChartRange::All,
         panes: PaneLayout::default(),
         link: None,
     }

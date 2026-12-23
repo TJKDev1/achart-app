@@ -450,6 +450,7 @@ impl AChart {
         }
         let theme = self.theme_files.workspace.clone();
         let mut saver = Saver::unsaved(folder.clone());
+        saver.content_is(self.content_revision(host));
         if let Err(error) = saver.save(host, &self.windows) {
             // The host moves its stores to the copy only once every file is in place, the
             // copy's `workspace.json` last (engine ADR 0055). Before that the folder holds
@@ -686,6 +687,7 @@ impl AChart {
     pub(crate) fn save_leaving(&mut self, host: &mut Host) -> Result<(), String> {
         // The palette shows this workspace's charts, and its preview mustn't be saved.
         self.close_palette(host);
+        self.prepare_save(host);
         let Some(saver) = &mut self.saver else {
             return Ok(());
         };

@@ -15,11 +15,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use achart_core::{ChartId, Settings, Timestamp};
 use achart_desktop::{
-    ChartWindow, CommandRun, History, Host, Keymap, LogicalSize, PaletteAction, PaletteAdd,
-    PaletteAddError, PaletteAdded, PaletteContext, PaletteEffect, PaletteKeys, PaletteLayer,
-    PaletteLayerResponse, PalettePlan, PaletteProviders, PaletteRow, PaletteSources, PlanSources,
-    Platform, PrimaryModifier, ProvidersContext, ProvidersTick, QueryContext, ReservedAction,
-    Scope, Sensitivity, Sources, ThemeFiles, WindowKey, Windows, run_palette_command,
+    ChartWindow, CommandRun, DesktopError, History, Host, Keymap, LogicalSize, PaletteAction,
+    PaletteAdd, PaletteAddError, PaletteAdded, PaletteContext, PaletteEffect, PaletteKeys,
+    PaletteLayer, PaletteLayerResponse, PalettePlan, PaletteProviders, PaletteRow, PaletteSources,
+    PlanSources, Platform, PrimaryModifier, ProvidersContext, ProvidersTick, QueryContext,
+    ReservedAction, Scope, Sensitivity, Sources, ThemeFiles, WindowKey, Windows,
+    run_palette_command,
 };
 use achart_draw::input::{
     Input, KeyEvent, KeyState, PointerAction, PointerEvent, TextEvent, TouchEvent, TouchPhase,
@@ -29,7 +30,7 @@ use achart_draw::theme::Theme;
 use achart_draw::{Command, Rect};
 use achart_host::palette::PanePlace;
 use achart_palette::{
-    CatalogEntry, ChartNodeSnapshot, ChartSnapshot, KeyEdit, KeyFeedback, SymbolQuote,
+    CatalogEntry, ChartNodeSnapshot, ChartSnapshot, InputAlias, KeyEdit, KeyFeedback, SymbolQuote,
     SymbolSource, Workspace,
 };
 
@@ -48,9 +49,10 @@ const MODULE_FILE: &str = "plugin.wasm";
 /// The series an added node's columns are drawn with: a line.
 const ADD_SERIES: PaletteAdd<'static> = PaletteAdd { series: LINE };
 
-/// What else traders type for the moving average. `SMA` isn't here: `sma 50` would add an
-/// exponential average, the default type, since an alias can't choose a setting's value.
-const MOVING_AVERAGE_ALIASES: [&str; 2] = ["MA", "EMA"];
+/// What else traders type for the moving average.
+const MOVING_AVERAGE_ALIASES: [&str; 1] = ["MA"];
+/// The averages traders name by their type, each with the `type` it sets.
+const MOVING_AVERAGE_TYPES: [(&str, &str); 2] = [("SMA", "sma"), ("EMA", "ema")];
 
 /// The palette and what its rows are built from.
 #[derive(Debug)]
@@ -67,6 +69,8 @@ pub(crate) struct AppPalette {
     taken_at: Option<(u64, Option<ChartId>)>,
     /// Whether the box changed since the windows last drew.
     redraw: bool,
+    /// How the last step went, until a preview whose node failed in it is taken back.
+    pub(crate) stepped: Result<(), DesktopError>,
     /// The selected row before the latest event; if that event ran it, the history records it.
     picked: Option<PaletteRow>,
 }
@@ -170,6 +174,7 @@ impl AppPalette {
             plans: PlanSources::default(),
             taken_at: None,
             redraw: false,
+            stepped: Ok(()),
             picked: None,
         }
     }
@@ -267,6 +272,11 @@ fn palette_sources(host: &Host, keymap: &Keymap, origins: &Origins) -> PaletteSo
         (plugin.bundled, plugin.installed_at) = origins.of(&plugin.plugin_id);
         if plugin.plugin_id == MOVING_AVERAGE {
             plugin.aliases = MOVING_AVERAGE_ALIASES.map(str::to_owned).to_vec();
+            let types = MOVING_AVERAGE_TYPES.map(|(alias, value)| InputAlias {
+                alias: alias.to_owned(),
+                inputs: Settings::new().with("type", value),
+            });
+            plugin.input_aliases = types.into();
         }
     }
     sources
@@ -489,6 +499,17 @@ impl AChart {
         take_back_preview(&mut self.palette.layer, &mut self.windows, host);
     }
 
+    /// Takes the palette's preview back if its node failed in the last step, and leaves the box
+    /// open.
+    pub(super) fn drop_failed_preview(&mut self, host: &mut Host) {
+        let stepped = std::mem::replace(&mut self.palette.stepped, Ok(()));
+        let layer = &mut self.palette.layer;
+        match layer.after_step(&mut self.windows, host, &stepped) {
+            Ok(took_back) => self.palette.redraw |= took_back,
+            Err(error) => report(&format!("couldn't take back a failed preview: {error}")),
+        }
+    }
+
     /// Applies the crosshairs and linked symbols the bus delivered. Before the first symbol that
     /// changes a chart, the hook takes back the palette's preview. Returns whether the windows
     /// draw again, counting a preview taken back, which [`Windows::receive`]'s answer leaves out.
@@ -697,6 +718,7 @@ impl AChart {
             | PaletteEffect::Rebind(_)
             | PaletteEffect::DisableSearchAsYouType { .. }
             | PaletteEffect::UpdatePreview { .. }
+            | PaletteEffect::PreviewRow { .. }
             | PaletteEffect::AbandonPreview
             | PaletteEffect::RunPlan { .. }
             | PaletteEffect::SubmitAsk { .. } => {}
@@ -743,6 +765,8 @@ impl AChart {
         Some(match added {
             Ok(PaletteAdded::Added(_)) => self.show_undo_toast(host, window),
             Ok(PaletteAdded::Previewed(_) | PaletteAdded::Abandoned) => true,
+            // Its plugin could reach outside the graph, so the row shows nothing until picked.
+            Ok(PaletteAdded::NotPreviewed) => false,
             Err(error) => {
                 report(&format!("couldn't add from the palette: {error}"));
                 true
@@ -879,7 +903,8 @@ impl AChart {
     pub(super) fn show_undo_toast(&mut self, host: &Host, window: WindowKey) -> bool {
         let graph = host.graph();
         if let Some(label) = graph.undo_label() {
-            self.toasts.edited(window, label, graph.revision());
+            self.toasts
+                .edited(window, label, self.content_revision(host));
         }
         true
     }

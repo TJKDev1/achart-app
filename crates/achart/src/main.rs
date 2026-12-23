@@ -844,10 +844,16 @@ fn workspace_folder(given: &Path) -> Result<PathBuf, String> {
 
 /// Whether `folder` holds anything but what a workspace keeps beside `workspace.json`, a
 /// crashed first save's `*.partial` files, and the files systems leave in any folder, such as
-/// `.DS_Store`. What a workspace keeps is `theme.toml` and a `plugins` folder of plugins' stores
-/// ([`holds_only_stores`]). A folder that can't be read counts as holding some.
+/// `.DS_Store`. What a workspace keeps is `theme.toml`, the lock its saves hold and folders of
+/// plugins' stores ([`is_stores_folder`], [`holds_only_stores`]). A folder that can't be read counts as holding some.
 fn holds_other_files(folder: &Path) -> bool {
-    const IGNORED: [&str; 4] = [THEME_FILE, ".DS_Store", "Thumbs.db", "desktop.ini"];
+    const IGNORED: [&str; 5] = [
+        THEME_FILE,
+        ".workspace.lock",
+        ".DS_Store",
+        "Thumbs.db",
+        "desktop.ini",
+    ];
     let Ok(entries) = fs::read_dir(folder) else {
         return true;
     };
@@ -855,7 +861,7 @@ fn holds_other_files(folder: &Path) -> bool {
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             return true;
         };
-        if name == PLUGINS_FOLDER {
+        if is_stores_folder(&name) {
             return !holds_only_stores(&entry.path());
         }
         !(IGNORED.contains(&name.as_str()) || name.ends_with(PARTIAL))
@@ -865,9 +871,16 @@ fn holds_other_files(folder: &Path) -> bool {
 /// The ending of a file a save writes before it renames it into place.
 const PARTIAL: &str = ".partial";
 
-/// Whether `plugins`, a workspace's `plugins` folder, holds nothing but plugins' stores: folders
+/// Whether a workspace's stores can be in a folder called `name`: `plugins`, or `stores-` and a
+/// number, which a save from elsewhere makes (engine ADR 0096).
+fn is_stores_folder(name: &str) -> bool {
+    let number = name.strip_prefix("stores-");
+    name == PLUGINS_FOLDER || number.is_some_and(|number| number.parse::<u32>().is_ok())
+}
+
+/// Whether `plugins`, a workspace's stores folder, holds nothing but plugins' stores: folders
 /// named after a plugin id ([`valid_id`]) that hold nothing but a `store` file or a
-/// `store.partial` one. Another program's `plugins` folder doesn't, and neither does a link.
+/// `store.partial` one, beside the `in use` file a run holds while it uses them. Another program's `plugins` folder doesn't, and neither does a link.
 fn holds_only_stores(plugins: &Path) -> bool {
     let is_store = |entry: fs::DirEntry| {
         let name = entry.file_name();
@@ -878,7 +891,11 @@ fn holds_only_stores(plugins: &Path) -> bool {
         return false;
     };
     entries.flatten().all(|entry| {
-        let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        let kind = entry.file_type();
+        if entry.file_name() == "in use" {
+            return kind.is_ok_and(|kind| kind.is_file());
+        }
+        let is_folder = kind.is_ok_and(|kind| kind.is_dir());
         let named = entry.file_name().to_str().is_some_and(valid_id);
         is_folder
             && named

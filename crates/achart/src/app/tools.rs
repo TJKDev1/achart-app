@@ -75,8 +75,8 @@ impl AChart {
         before: usize,
     ) {
         if is_delete(input) && drawing_count(host) < before {
-            self.toasts
-                .edited(window, "Drawing removed", host.graph().revision());
+            let revision = self.content_revision(host);
+            self.toasts.edited(window, "Drawing removed", revision);
         }
     }
 }

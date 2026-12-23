@@ -1044,6 +1044,109 @@ fn each_average_takes_the_next_series_colour_in_its_adds_undo_step() {
 }
 
 #[test]
+fn an_average_named_by_its_type_is_of_that_type() {
+    let folder = empty_folder("palette-average-types");
+    let (mut app, mut host, window) = app_with_average(&folder);
+    for query in ["sma 50", "ema 10"] {
+        add(&mut app, &mut host, window, query);
+    }
+    let average = |line: &SeriesId| {
+        let graph = host.graph();
+        let node = graph.series(*line).unwrap().inputs[0].node;
+        subject_title(&host, Subject::Node(node))
+    };
+    let averages: Vec<_> = lines(&app, &host, window).iter().map(average).collect();
+    assert_eq!(averages, ["SMA 50", "EMA 10"]);
+}
+
+/// Steps `app` a second at a time from `from` until the selected Add row shows on the chart.
+fn rest_on_row(app: &mut AChart, host: &mut Host, from: i64) {
+    for second in from..from + 5 {
+        app.before_step(host, Timestamp(second * 1_000_000_000))
+            .unwrap();
+    }
+    assert!(app.palette.layer.is_previewing(), "the row shows");
+}
+
+#[test]
+fn a_row_that_only_showed_changes_nothing_to_save_or_undo() {
+    let folder = empty_folder("palette-row-preview");
+    let (mut app, mut host, window) = app_with_average(&folder);
+    let theme = EditTarget::App {
+        field: achart_desktop::THEME_SETTING.into(),
+    };
+    let stone = Change::Set(Setting::Str("stone".into()));
+    let edit = Action::Edit {
+        target: theme,
+        change: stone,
+    };
+    app.apply_settings_actions(&mut host, window, vec![edit]);
+    let before = app.content_revision(&host);
+    let drawn = lines(&app, &host, window).len();
+
+    assert!(app.run_command(&mut host, window, PALETTE_ADD));
+    app.text(&mut host, window, TextEvent::Commit("ema 20".into()))
+        .unwrap();
+    rest_on_row(&mut app, &mut host, 1);
+    assert_eq!(lines(&app, &host, window).len(), drawn + 1);
+    assert_ne!(host.graph().revision(), before, "the graph did change");
+    assert_eq!(app.content_revision(&host), before);
+
+    app.close_palette(&mut host);
+    assert_eq!(lines(&app, &host, window).len(), drawn);
+    assert_eq!(app.content_revision(&host), before);
+    app.run_command(&mut host, window, crate::app::UNDO);
+    assert_eq!(
+        app.appearance.theme,
+        bundled::DEFAULT_THEME,
+        "Undo still works"
+    );
+}
+
+#[test]
+fn a_save_takes_back_a_row_that_shows() {
+    let folder = empty_folder("palette-row-save");
+    let (mut app, mut host, window) = app_with_average(&folder);
+    app.saver = Some(crate::app::Saver::unsaved(folder.join("saved")));
+    fs::create_dir_all(folder.join("saved")).unwrap();
+    assert!(app.run_command(&mut host, window, PALETTE_ADD));
+    app.text(&mut host, window, TextEvent::Commit("ema 20".into()))
+        .unwrap();
+    rest_on_row(&mut app, &mut host, 1);
+    app.save_leaving(&mut host).unwrap();
+    assert!(folder.join("saved").join(WORKSPACE_FILE).is_file());
+    assert!(!app.palette.layer.is_previewing());
+    assert!(lines(&app, &host, window).is_empty());
+}
+
+#[test]
+fn a_preview_whose_node_fails_is_taken_back_after_the_step() {
+    let folder = empty_folder("palette-failed-preview");
+    let (mut app, mut host, window) = app_with_add(&folder);
+    let before = previewing(&mut app, &mut host, window);
+    app.delivered(&mut host).unwrap();
+    assert!(app.palette.layer.is_previewing(), "a step that went well");
+
+    let node = host
+        .graph()
+        .descriptions()
+        .filter(|(_, description)| description.kind == PROVIDER_ID)
+        .map(|(node, _)| node)
+        .last()
+        .unwrap();
+    let error = achart_core::RunError::Node {
+        node,
+        error: NodeError {
+            message: "no rows".into(),
+        },
+    };
+    app.step_failed(achart_desktop::DesktopError::Step(vec![error]))
+        .unwrap();
+    assert!(app.delivered(&mut host).unwrap(), "the windows draw again");
+    taken_back(&app, &host, before);
+}
+
+#[test]
 fn colours_the_app_gives_lines_arent_changes() {
     let folder = empty_folder("palette-average-unchanged");
     let (mut app, mut host, window) = app_with_average(&folder);

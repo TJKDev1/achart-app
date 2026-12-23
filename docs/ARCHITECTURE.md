@@ -147,8 +147,12 @@ Inside it:
     └── <name>                a named workspace; the first is `default` (§15)
         ├── workspace.json    the graph and the windows, with each chart's layout
         ├── theme.toml        the workspace's changes to the theme, if it has any
-        └── plugins/<id>/     what each plugin stored
+        └── plugins/<id>/     what each plugin stored, or stores-<number>/<id>/ after a copy
 ```
+
+`workspace.json` names the folder of the stores (engine ADR 0096). A copy of a workspace, and a new
+one that replaces a damaged one, have theirs in `stores-1`. If the folder it names is gone, the app
+reports that and the plugins start without their data.
 
 ## 5. Bundled plugins
 
@@ -1067,7 +1071,9 @@ which a chart opens with a symbol. The host doesn't know which plugins are bundl
 installed, so the app marks them: a plugin of the bundled table (§5) is bundled and sorts first, and
 one the user installed was installed when its folder was made, or else when its `plugin.wasm` last
 changed (§6). One whose times can't be read sorts last. It marks the search and Ask providers the
-same way. The rows are built when the box opens, with the ones `app/palette/rows.rs` adds:
+same way. `ind.ma` also goes by
+`MA`, and by `SMA` and `EMA`, which set its type too, so `sma 50` adds a simple average of 50 bars.
+The rows are built when the box opens, with the ones `app/palette/rows.rs` adds:
 
 - **Symbols** come from the source picker's catalogs, run by a `Picker` alone
   (`Picker::catalogs_only`), so the palette and the picker share their sources, pins, pages and the
@@ -1122,7 +1128,9 @@ same way. The rows are built when the box opens, with the ones `app/palette/rows
 **Running a row.** A command row runs through `run_palette_command`: the app's own commands as a key
 would run them, a plugin's on the bus and the shell's in the shell. An Add row goes through
 `PaletteLayer::apply_add`. A contained plugin's form previews its node in an undo group the host
-leaves open, and replaces the node as the values change. Add closes the group, so the add is one
+leaves open, and replaces the node as the values change. The selected Add row previews the same way
+once the selection rests on it, if its plugin can do nothing outside the graph. A preview whose node
+fails in a step is taken back after it (`PaletteLayer::after_step`). Add closes the group, so the add is one
 undo step, which the Undo toast names. Each `f64` column of the node's outputs is drawn by
 `chart.line`, in the series colour that the fewest others on the chart use, with that colour's dash
 (`app/palette/series_style.rs`). Both become the line's own values in the add's undo step, unless
@@ -1147,7 +1155,11 @@ the palette, so the edit doesn't join the preview's undo group (`before_outside_
 
 A workspace switch, a duplicate or a new workspace close the box, as a trust screen does. A
 click in another window, a toast's button or a menu among them, closes the box, which takes the
-preview back. While the box is open, the undo chord in its window takes the preview back and
+preview back. Each save takes it back first (`AChart::prepare_save`), since the host refuses to
+write one. A preview moves the graph's revision, so what asks whether the workspace changed goes by
+`AChart::content_revision`, which doesn't count previews: the autosave, a fallback run that is kept
+only once the user changes it, the Undo toasts and the undo of an app setting. While the box is
+open, the undo chord in its window takes the preview back and
 does nothing else. An autosave due during a preview waits for it to end, and the first step
 after saves, so a preview is never written to the workspace.
 

@@ -72,7 +72,8 @@ fn a_saved_workspace_opens_with_its_source_and_chart() {
     hand_empty_preferences(&mut host, &folder);
     let first = open(&mut host, &folder, Access::Free, Location::Named).unwrap();
     let mut chart = new_chart();
-    chart.viewport = Some(Viewport::new(Timestamp(10), Timestamp(20)).unwrap());
+    chart.range =
+        achart_view::ChartRange::Fixed(Viewport::new(Timestamp(10), Timestamp(20)).unwrap());
     let window = WindowId(3);
     assert!(host.graph_mut().add_window(window));
     let state = ChartState {
@@ -332,7 +333,7 @@ fn a_damaged_workspace_is_set_aside_with_its_stores_and_a_new_one_starts() {
     run_catalog(&mut host);
     host.save_workspace(&folder, &[]).unwrap();
     assert!(folder.join(WORKSPACE_FILE).is_file(), "the new one saved");
-    let store = store_at(&folder.join(PLUGINS_FOLDER).join(CATALOG_ID).join("store"));
+    let store = store_at(&folder.join("stores-1").join(CATALOG_ID).join("store"));
     assert_eq!(
         store.get("updates").map(String::as_str),
         Some("2"),
