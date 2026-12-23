@@ -26,6 +26,7 @@ use super::{AChart, Origins, RowInputs};
 use crate::charts::source_of;
 use crate::picker::{self, Picker};
 use crate::recent::same_folder;
+use crate::settings_ui::appearance::{AppChoices, app_fields};
 use crate::settings_ui::catalog::{chart_subjects, display_name};
 use crate::settings_ui::{Action as SettingsAction, Change, EditTarget, SubjectOpen};
 use crate::{in_use, preferences, report, workspaces};
@@ -34,9 +35,14 @@ use crate::{in_use, preferences, report, workspaces};
 /// as the settings screen's All charts lists them, and the settings of each series and node on
 /// the chart `chart`, each with its value now. A series or node whose form doesn't build, such
 /// as one of a newer version, adds nothing.
-pub(super) fn add_settings(sources: &mut PaletteSources, host: &Host, chart: Option<ChartId>) {
+pub(super) fn add_settings(
+    sources: &mut PaletteSources,
+    host: &Host,
+    choices: &AppChoices,
+    chart: Option<ChartId>,
+) {
     let preferences = preferences::of(host);
-    let (schema, values) = crate::settings_ui::appearance::app_fields(preferences);
+    let (schema, values) = app_fields(preferences, choices);
     sources.add_settings(
         &SettingsForm::new(&schema, &values, None),
         &SettingTarget::App,

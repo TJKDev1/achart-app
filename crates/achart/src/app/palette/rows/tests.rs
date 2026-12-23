@@ -279,7 +279,12 @@ fn settings_without_a_chart_are_the_apps_and_your_defaults() {
     let folder = empty_folder("palette-settings-no-chart");
     let (_app, host) = app(&folder);
     let mut sources = achart_desktop::PaletteSources::default();
-    super::add_settings(&mut sources, &host, None);
+    super::add_settings(
+        &mut sources,
+        &host,
+        &crate::settings_ui::appearance::AppChoices::default(),
+        None,
+    );
     assert!(
         sources
             .settings

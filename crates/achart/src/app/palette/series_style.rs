@@ -128,6 +128,15 @@ pub(crate) fn restyle(host: &mut Host, chart: ChartId) {
     style(host, chart, &lines);
 }
 
+/// Whether `color` and `line_style`, a series' own values, are a pair that [`style`] gives an
+/// added line, rather than ones the user chose.
+pub(crate) fn is_given_pair(color: &str, line_style: &str) -> bool {
+    (2..=COLOURS).any(|number| {
+        color == format!("{{color.series-{number}}}")
+            && line_style == format!("{{dash.series-{number}}}")
+    })
+}
+
 /// The series on `chart`, in order.
 pub(super) fn series_on(host: &Host, chart: ChartId) -> Vec<SeriesId> {
     let graph = host.graph();

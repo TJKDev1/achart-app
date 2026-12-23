@@ -12,10 +12,13 @@ use crate::preferences;
 use crate::{SETTINGS, report};
 
 /// The app's shell setting field, defaulting to AChart's bundled Workstation shell.
-const SHELL_FIELDS: [StaticField; 1] = [shell_field(SHELL_DEFAULT).with_keywords(&["layout"])];
+const SHELL_FIELDS: [StaticField; 1] = [StaticField {
+    label: "Interface",
+    ..shell_field(SHELL_DEFAULT).with_keywords(&["layout", "shell"])
+}];
 
 /// The settings group for choosing the active shell plugin.
-pub(crate) const GROUP: StaticGroup = StaticGroup::inputs("Shell", &SHELL_FIELDS);
+pub(crate) const GROUP: StaticGroup = StaticGroup::inputs("Interface", &SHELL_FIELDS);
 
 /// App command ids withheld from shells; empty today because save, settings and the escape hatch
 /// live in [`ReservedChords`].

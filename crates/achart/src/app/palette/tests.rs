@@ -26,9 +26,9 @@ use super::{MODULE_FILE, Origins, run_plan_command, take_back_preview};
 use crate::app::tests::{app, press, primary_key};
 use crate::app::{AChart, AUTOSAVE_EVERY, PALETTE_ADD, PLUGINS, installed_commands};
 use crate::bundled::MOVING_AVERAGE;
-use crate::settings_ui::catalog::{input_schema, subject_title};
+use crate::settings_ui::catalog::{changed_entries, input_schema, subject_title};
 use crate::settings_ui::search::{Destination, search_fields};
-use crate::settings_ui::{Action, Change, EditTarget, SettingsUi};
+use crate::settings_ui::{Action, Change, EditTarget, SettingsEnv, SettingsUi};
 use crate::test_support::{
     PROVIDER_ID, SEARCH_ID, bars_with_volume, empty_folder, line_wasm, moving_average_wasm,
     named_key_press, provider_wasm, redo, search_wasm, shell_wasm, undo, volume_wasm,
@@ -1043,6 +1043,36 @@ fn each_average_takes_the_next_series_colour_in_its_adds_undo_step() {
 }
 
 #[test]
+fn colours_the_app_gives_lines_arent_changes() {
+    let folder = empty_folder("palette-average-unchanged");
+    let (mut app, mut host, window) = app_with_average(&folder);
+    let chart = chart_of(&app, window);
+    let changed = |host: &Host| {
+        let preferences = crate::preferences::of(host);
+        let groups = changed_entries(host, preferences, Some(chart)).0;
+        let rows = groups.into_iter().flat_map(|group| group.rows);
+        rows.map(|row| format!("{} {}", row.label, row.value))
+            .collect::<Vec<_>>()
+    };
+    for query in ["ema 20", "ema 50"] {
+        add(&mut app, &mut host, window, query);
+    }
+    assert_eq!(changed(&host), ["Length 50 bars"]);
+    app.apply_settings_actions(&mut host, window, vec![Action::ResetChart(chart)]);
+    assert_eq!(changed(&host), Vec::<String>::new());
+
+    // One the user picks is.
+    let own = LayerTarget {
+        plugin: bundled::LINE.into(),
+        scope: TargetScope::Series(lines(&app, &host, window)[1]),
+        variant: Variant::All,
+    };
+    let picked = Some(Setting::from("{color.series-5}"));
+    host.set_layer_value(&own, "color", picked).unwrap();
+    assert_eq!(changed(&host), ["Colour Series 5", "Line style Series 2"]);
+}
+
+#[test]
 fn an_add_whose_values_the_preview_doesnt_show_is_one_step_with_its_colour() {
     let folder = empty_folder("palette-average-late");
     let (mut app, mut host, window) = app_with_average(&folder);
@@ -1385,6 +1415,10 @@ fn a_chart_reset_keeps_the_column_of_each_line_of_a_node_with_two() {
         };
         host.graph_mut().add_series(band).unwrap();
     }
+    // Which of a node's two columns a line draws is the user's choice.
+    let changed = changed_entries(&host, crate::preferences::of(&host), Some(chart));
+    let mut rows = changed.0.iter().flat_map(|group| &group.rows);
+    assert!(rows.any(|row| row.value == "Lower"), "{changed:?}");
     app.apply_settings_actions(&mut host, window, vec![Action::ResetChart(chart)]);
     let drawn: Vec<String> = line_styles(&app, &host, window)
         .into_iter()
@@ -1400,8 +1434,13 @@ fn source_offers_the_bars_columns_in_search_and_on_both_pages() {
     add(&mut app, &mut host, window, "ema 20");
     let bars = ["open", "high", "low", "close", "volume"];
     let chart = chart_of(&app, window);
-    let preferences = crate::preferences::of(&host);
-    let results = search_fields(&host, preferences, Some(chart), "source");
+    let env = SettingsEnv {
+        host: &host,
+        preferences: crate::preferences::of(&host),
+        theme: &app.theme,
+        choices: &app.app_choices,
+    };
+    let results = search_fields(env, Some(chart), "source");
     let columns_of = |page: &str| {
         let hit = results.hits.iter().find(|hit| hit.page_name == page);
         hit.unwrap().columns.clone()

@@ -6,19 +6,19 @@ use std::convert::Infallible;
 use achart_core::{ChartId, Setting, Settings};
 use achart_desktop::{
     ChartWindow, Host, LayerTarget, LogicalSize, MODE_SETTING, OVERLAYS_SETTING, Owner,
-    SHELL_SETTING, THEME_SETTING, Variant, WindowKey,
+    SHELL_SETTING, THEME_SETTING, TargetScope, Variant, WindowKey,
 };
 use achart_draw::input::{Input, TextEvent};
 use achart_draw::theme::Mode;
-use achart_host::settings_schema::ToSchema;
+use achart_host::settings_schema::{Field, FieldKind, SettingsSchema, ToSchema};
 
 use super::palette::series_style;
 use super::{AChart, REDO, UNDO};
 use crate::charts;
 use crate::preferences;
 use crate::report;
-use crate::settings_ui::appearance;
-use crate::settings_ui::catalog::{chart_reset_plan, plugin_schema};
+use crate::settings_ui::appearance::{self, AppChoices};
+use crate::settings_ui::catalog::{chart_reset_plan, format_setting, plugin_schema};
 use crate::settings_ui::undo::{PrefSnapshot, PrefUndo, write_app_setting};
 use crate::settings_ui::{
     Action as SettingsAction, Change, EditTarget, SettingsEnv, SettingsUi, SubjectOpen,
@@ -47,6 +47,7 @@ impl AChart {
     /// Opens the full Settings screen in `window`, closing any open source picker first.
     pub(crate) fn open_settings_full(&mut self, host: &mut Host, window: WindowKey) -> bool {
         self.close_picker(host);
+        self.app_choices = AppChoices::read(host, &self.theme_files);
         let chart = self.windows.window(window).and_then(ChartWindow::focus);
         self.settings = Some(SettingsUi::open_full(window, chart));
         true
@@ -60,6 +61,7 @@ impl AChart {
         plugin: &str,
     ) -> bool {
         self.close_picker(host);
+        self.app_choices = AppChoices::read(host, &self.theme_files);
         let chart = self.windows.window(window).and_then(ChartWindow::focus);
         self.settings = Some(SettingsUi::open_plugin(window, chart, plugin));
         true
@@ -69,6 +71,7 @@ impl AChart {
     /// (`ShellEffect::OpenSettings`).
     pub(crate) fn open_settings_node(&mut self, host: &mut Host, open: SubjectOpen) -> bool {
         self.close_picker(host);
+        self.app_choices = AppChoices::read(host, &self.theme_files);
         let chart = self
             .windows
             .window(open.window)
@@ -94,6 +97,7 @@ impl AChart {
                 preferences: preferences::of(host),
                 host,
                 theme: &self.theme,
+                choices: &self.app_choices,
             };
             let Some(settings) = &mut self.settings else {
                 return false;
@@ -130,6 +134,7 @@ impl AChart {
                 preferences: preferences::of(host),
                 host,
                 theme: &self.theme,
+                choices: &self.app_choices,
             };
             let Some(settings) = &mut self.settings else {
                 return false;
@@ -231,7 +236,7 @@ impl AChart {
         edit: &FieldEdit<'_>,
         toast: Option<&str>,
     ) {
-        let (schema, values) = appearance::app_fields(preferences::of(host));
+        let (schema, values) = appearance::app_fields(preferences::of(host), &self.app_choices);
         let Some(spec) = schema.field(edit.field) else {
             return;
         };
@@ -265,7 +270,13 @@ impl AChart {
             },
             revision,
         ));
-        let label = toast.map_or_else(|| toast_label(&edit.change, &spec.label), str::to_owned);
+        let label = match (toast, &edit.change) {
+            (Some(toast), _) => toast.to_owned(),
+            (None, Change::Set(value)) if edit.field == MODE_SETTING => {
+                format!("{} mode", format_setting(spec, value))
+            }
+            (None, _) => toast_label(&edit.change, spec),
+        };
         self.toasts.edited(window, label, revision);
     }
 
@@ -317,10 +328,8 @@ impl AChart {
         plugin: &str,
         edit: &FieldEdit<'_>,
     ) {
-        let Some(label) = plugin_schema(host, plugin)
-            .and_then(|schema| schema.field(edit.field))
-            .map(|spec| spec.label.clone())
-        else {
+        let field = plugin_schema(host, plugin).and_then(|schema| schema.field(edit.field));
+        let Some(label) = field.map(|field| toast_label(&edit.change, field)) else {
             return;
         };
         let value = match &edit.change {
@@ -335,7 +344,7 @@ impl AChart {
             report(&format!("couldn't save `{plugin}` defaults: {error}"));
             return;
         }
-        self.edited_graph(host, window, before, toast_label(&edit.change, &label));
+        self.edited_graph(host, window, before, label);
     }
 
     fn apply_layer_edit(
@@ -345,25 +354,33 @@ impl AChart {
         target: &LayerTarget,
         edit: &FieldEdit<'_>,
     ) {
-        let field_label = plugin_schema(host, &target.plugin)
-            .and_then(|schema| schema.field(edit.field))
-            .map_or_else(|| edit.field.to_owned(), |spec| spec.label.clone());
+        let field = plugin_schema(host, &target.plugin).and_then(|schema| schema.field(edit.field));
+        let label = field.map_or_else(
+            || edit.field.to_owned(),
+            |field| toast_label(&edit.change, field),
+        );
         let next = match &edit.change {
             Change::Set(value) => Some(value.clone()),
             Change::Reset => None,
         };
         let before = host.graph().revision();
-        let made = edit_and_feed(host, |host| host.set_layer_value(target, edit.field, next));
+        let made = edit_and_feed(host, |host| {
+            // Your defaults are in the preferences file as well as the workspace's copy, for
+            // every chart or for a symbol or timeframe.
+            if target.scope == TargetScope::Defaults {
+                let edit = [(edit.field, next)];
+                return host
+                    .set_your_defaults(&target.plugin, &target.variant, &edit)
+                    .map_err(|error| error.to_string());
+            }
+            host.set_layer_value(target, edit.field, next)
+                .map_err(|error| error.to_string())
+        });
         if let Err(error) = made {
             report(&format!("couldn't update `{}`: {error}", edit.field));
             return;
         }
-        self.edited_graph(
-            host,
-            window,
-            before,
-            toast_label(&edit.change, &field_label),
-        );
+        self.edited_graph(host, window, before, label);
     }
 
     /// Shows the Undo toast `label` for a live edit that the graph's history took as a step,
@@ -392,7 +409,7 @@ impl AChart {
         host.graph_mut().begin_group_with_label("Chart reset");
         let Ok(()) = edit_and_feed(host, |host| {
             for target in &plan.targets {
-                match host.set_settings_layer(target, &Settings::new()) {
+                match reset_layer(host, target) {
                     Ok(()) => any = true,
                     Err(error) => report(&format!("couldn't reset {target}: {error}")),
                 }
@@ -411,6 +428,25 @@ impl AChart {
             self.toasts.edited(window, label, host.graph().revision());
         }
     }
+}
+
+/// Removes every value of the layer `target`, a rule of your defaults from the preferences file
+/// too.
+fn reset_layer(host: &mut Host, target: &LayerTarget) -> Result<(), String> {
+    if target.scope != TargetScope::Defaults {
+        return host
+            .set_settings_layer(target, &Settings::new())
+            .map_err(|error| error.to_string());
+    }
+    let schema = plugin_schema(host, &target.plugin).cloned();
+    let names: Vec<String> = schema
+        .iter()
+        .flat_map(SettingsSchema::fields)
+        .map(|field| field.name.clone())
+        .collect();
+    let edits: Vec<_> = names.iter().map(|name| (name.as_str(), None)).collect();
+    host.set_your_defaults(&target.plugin, &target.variant, &edits)
+        .map_err(|error| error.to_string())
 }
 
 /// Makes `edit` as one undo step, then feeds every chart's nodes that it left without an input
@@ -436,9 +472,36 @@ fn edit_and_feed<E>(
     made
 }
 
-fn toast_label(change: &Change, field_label: &str) -> String {
-    match change {
-        Change::Set(_) => format!("Updated {field_label}"),
-        Change::Reset => format!("Reset {field_label}"),
+/// What an edit of `field` did, such as `Length 21 bars` or `Red up on`.
+fn toast_label(change: &Change, field: &Field) -> String {
+    let value = match change {
+        Change::Set(value) => format_setting(field, value),
+        Change::Reset => return format!("Reset {}", field.label),
+    };
+    if matches!(field.kind, FieldKind::Bool { .. }) {
+        format!("{} {}", field.label, value.to_lowercase())
+    } else {
+        format!("{} {value}", field.label)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use achart_core::Setting;
+
+    use super::{Change, toast_label};
+    use crate::settings_ui::appearance::{AppChoices, app_fields};
+
+    #[test]
+    fn a_toast_says_the_new_value() {
+        let preferences = achart_desktop::Preferences::empty(std::path::Path::new("unsaved"));
+        let (schema, _) = app_fields(&preferences, &AppChoices::default());
+        let label = |field: &str, value: Setting| {
+            toast_label(&Change::Set(value), schema.field(field).unwrap())
+        };
+        assert_eq!(label("theme", Setting::Str("stone".into())), "Theme Stone");
+        assert_eq!(label("red-up", Setting::Bool(true)), "Red up on");
+        let theme = schema.field("theme").unwrap();
+        assert_eq!(toast_label(&Change::Reset, theme), "Reset Theme");
     }
 }

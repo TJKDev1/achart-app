@@ -53,6 +53,7 @@ use crate::data_folder::{System, data_folder};
 use crate::in_use::{Access, InUse, Unclaimed};
 use crate::notice::Notices;
 use crate::recent::{RECENT_FILE, Recent};
+use crate::settings_ui::appearance::AppChoices;
 use crate::toast::Toasts;
 use crate::trust::Trust;
 use crate::unsaved::Unsaved;
@@ -99,7 +100,10 @@ const APPEARANCE_FIELDS: [StaticField; 3] = {
     [
         theme.with_aliases(&["colour scheme", "color scheme"]),
         overlays.with_keywords(&["preset"]),
-        mode.with_keywords(&["light", "dark", "system", "colour scheme", "color scheme"]),
+        StaticField {
+            label: "Light or dark",
+            ..mode.with_keywords(&["mode", "system", "colour scheme", "color scheme"])
+        },
     ]
 };
 const APPEARANCE_GROUP: StaticGroup = StaticGroup::inputs("Appearance", &APPEARANCE_FIELDS);
@@ -171,6 +175,7 @@ fn prepare(reports: &mut Vec<String>) -> Result<Launch, Box<dyn Error>> {
         windows,
         appearance: opened_theme.appearance,
         theme_files: opened_theme.theme_files,
+        app_choices: AppChoices::default(),
         system_mode: SYSTEM_MODE_AT_START,
         theme: opened_theme.theme,
         theme_problems: opened_theme.problems,
