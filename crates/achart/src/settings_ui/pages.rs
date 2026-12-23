@@ -334,7 +334,8 @@ pub(super) fn your_defaults(plugin: &str) -> LayerTarget {
 }
 
 /// The rules a value of `plugin` can be narrowed to from `chart`: for its symbol, then for its
-/// symbol and timeframe. None reach a source that several charts may read.
+/// symbol and timeframe. A rule reaches only what a chart owns, so there are none for a source that
+/// several charts may read, or for a plugin that isn't drawn on charts, such as a panel.
 pub(super) fn rules_on(host: &Host, chart: Option<ChartId>, plugin: &str) -> Vec<Variant> {
     let Some((chart, state)) = chart.and_then(|chart| Some((chart, host.graph().chart(chart)?)))
     else {
@@ -343,7 +344,7 @@ pub(super) fn rules_on(host: &Host, chart: Option<ChartId>, plugin: &str) -> Vec
     let objects = chart_subjects(host, chart);
     let object = objects.iter().find(|object| object.plugin == plugin);
     let reaches = object.map_or_else(
-        || Group::of(host, plugin) != Group::Sources,
+        || matches!(Group::of(host, plugin), Group::Chart | Group::Indicators),
         |object| !is_shared(host, object.subject),
     );
     let (symbol, timeframe) = (&state.symbol, &state.timeframe);
@@ -358,6 +359,26 @@ pub(super) fn rules_on(host: &Host, chart: Option<ChartId>, plugin: &str) -> Vec
         });
     }
     rules
+}
+
+/// The page that changes your defaults for `rule` of `plugin`, which is on one of its objects on
+/// `chart`, or `None` if the chart has none.
+pub(super) fn rule_page(
+    host: &Host,
+    chart: Option<ChartId>,
+    plugin: &str,
+    rule: Variant,
+) -> Option<Page> {
+    let objects = chart_subjects(host, chart?);
+    let object = objects.into_iter().find(|object| object.plugin == plugin)?;
+    Some(Page::Subject {
+        subject: object.subject,
+        target: LayerTarget {
+            variant: rule,
+            ..your_defaults(plugin)
+        },
+        view: View::Full,
+    })
 }
 
 /// The rules for a symbol or timeframe among `stack`, the layers of `object`, by name.

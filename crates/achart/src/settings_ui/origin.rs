@@ -1,19 +1,23 @@
 //! The card a changed value's dot opens: where the value was set, what it covers, Reset, and the
 //! charts it can be moved to (`docs/SETTINGS.md` §6).
 
-use achart_core::{ChartId, Setting};
-use achart_desktop::{Host, LayerTarget, Subject, TargetScope, Variant};
-use achart_draw::{Paint, Rect};
+use achart_core::{ChartId, Owner, Setting};
+use achart_desktop::{FormWithoutNode, Host, LayerTarget, Subject, TargetScope, Variant};
+use achart_draw::text::Measure;
+use achart_draw::theme::{LengthToken, Lengths, Theme};
+use achart_draw::{Command, Paint, Rect};
 use achart_host::settings_schema::{Field, FieldKind};
-use achart_host::{FormEntry, Source};
-use achart_ui::Card;
+use achart_host::{FormEntry, Resolved, Source, View};
+use achart_ui::{Card, CardPlace};
 
 use super::EditTarget;
 use super::catalog::{
     ALL_CHARTS, defaults_label, format_setting, layer_field_value, layer_reset, named_stack_labels,
     own_place,
 };
+use super::layout::card_rule;
 use super::pages::{rules_on, your_defaults};
+use super::views::{first_action, origin_tree};
 
 /// An open card.
 #[derive(Debug)]
@@ -35,6 +39,56 @@ impl OriginCard {
             card: Card::new(),
             by_key,
         }
+    }
+
+    /// Draws the card, which says `origin`, inside `room`, with a line across it before its
+    /// actions if it has any.
+    pub(super) fn draw(
+        &mut self,
+        origin: &Origin,
+        room: Rect,
+        theme: &Theme,
+        (lengths, measure): (&Lengths, &dyn Measure),
+    ) -> Vec<Command> {
+        let first = first_action(origin);
+        if std::mem::take(&mut self.by_key) {
+            self.card.ui_mut().set_focus(first);
+        }
+        let place = CardPlace {
+            anchor: under_row(self.anchor, lengths),
+            room,
+        };
+        let tree = origin_tree(origin);
+        let frame = self.card.view(&tree, place, lengths, measure);
+        let first = first.and_then(|key| self.card.ui_mut().rect_of(&tree, key, lengths, measure));
+        // The engine's card has no line past its padding, and says where its widgets start only in
+        // the first clip among its commands, which holds them.
+        let widgets = frame.commands.iter().find_map(|command| {
+            let Command::Clip { offset, .. } = command else {
+                return None;
+            };
+            Some(offset.y)
+        });
+        let line = widgets.zip(first).map(|(top, first)| {
+            let above = lengths.length(LengthToken::SmallSpace);
+            card_rule(theme, frame.rect, (top + first.y - above).round())
+        });
+        let mut commands = frame.commands;
+        commands.extend(line.into_iter().flatten());
+        commands
+    }
+}
+
+/// Where the card of the dot in `dot` opens from: beside the dot, and as tall as its row, so the
+/// card is under the setting's name and leaves the whole row in sight.
+fn under_row(dot: Rect, lengths: &Lengths) -> Rect {
+    let small = lengths.length(LengthToken::SmallSpace);
+    let height = lengths.length(LengthToken::ControlHeight) + 2.0 * small;
+    Rect {
+        x: dot.x + dot.width + small,
+        y: dot.y + (dot.height - height) / 2.0,
+        width: 0.0,
+        height,
     }
 }
 
@@ -107,6 +161,41 @@ impl OriginValue {
     }
 }
 
+/// The layers a card reads a value from: those of a stack, from the bottom, and what they set.
+struct Layers<'a> {
+    stack: &'a [LayerTarget],
+    resolved: &'a Resolved,
+}
+
+impl Layers<'_> {
+    /// Whether a value of `field` can go from the layer at `from` to your defaults for `to` with
+    /// nothing else changing: the place is one of these layers, so something here reads it, no
+    /// rule loses a value of its own, and no other value covers the moved one on this chart.
+    fn can_move(&self, field: &Field, from: usize, to: &Variant) -> bool {
+        let is_rule = |index: usize| self.stack.get(index).is_some_and(is_rule);
+        let is_place =
+            |layer: &LayerTarget| layer.scope == TargetScope::Defaults && layer.variant == *to;
+        let Some(place) = self.stack.iter().position(is_place) else {
+            return false;
+        };
+        let mut setters = self.resolved.setters(&field.name).iter().copied();
+        if place < from {
+            // Only your default for all charts may give way, as "Use on all charts" says.
+            !setters.any(|setter| {
+                (place < setter && setter < from) || (setter == place && is_rule(place))
+            })
+        } else {
+            // A rule for this chart already takes the place of the value for all charts.
+            !setters.any(is_rule)
+        }
+    }
+}
+
+/// Whether `layer` is a rule of your defaults for a symbol or timeframe.
+fn is_rule(layer: &LayerTarget) -> bool {
+    layer.scope == TargetScope::Defaults && layer.variant != Variant::All
+}
+
 /// Where the value `entry` shows on the page of `plugin`'s values for every chart was set, or
 /// `None` if it's the default. It can move to a rule for `chart`.
 pub(super) fn of_defaults(
@@ -119,12 +208,6 @@ pub(super) fn of_defaults(
         return None;
     }
     let field = entry.field;
-    let moves = rules_on(host, chart, plugin).into_iter().map(|to| Move {
-        from: your_defaults(plugin),
-        to,
-        field: field.name.clone(),
-        value: entry.value.clone(),
-    });
     Some(Origin {
         set: set_for(ALL_CHARTS),
         values: vec![
@@ -135,19 +218,73 @@ pub(super) fn of_defaults(
             plugin: plugin.to_owned(),
             field: field.name.clone(),
         }),
-        moves: moves.collect(),
+        moves: chart.map_or_else(Vec::new, |chart| {
+            narrowed(host, chart, plugin, field, &entry.value)
+        }),
     })
 }
 
-/// Where the value `entry` shows on the page of `subject` was set, or `None` if it's the default.
-/// The page changes the layer at `target` of the subject's `stack`. It can move to a rule for
-/// `chart`.
-pub(super) fn of_subject(
+/// The moves of `value`, your default of `field` for all charts, to a rule for `chart`. The plugin
+/// may have nothing on the chart, so the rules are those a new object of it would have there.
+fn narrowed(
     host: &Host,
-    (chart, subject): (Option<ChartId>, Subject),
-    (stack, target): (&[LayerTarget], usize),
-    entry: &FormEntry<'_>,
-) -> Option<Origin> {
+    chart: ChartId,
+    plugin: &str,
+    field: &Field,
+    value: &Setting,
+) -> Vec<Move> {
+    let from = your_defaults(plugin);
+    let saved = crate::charts::your_defaults(host, plugin);
+    let request = FormWithoutNode {
+        plugin,
+        owner: Some(Owner::Chart(chart)),
+        your_defaults: saved.as_your_defaults(),
+        target: &from,
+    };
+    let Ok(form) = host.form_without_node(&request, View::Full, None) else {
+        return Vec::new();
+    };
+    let layers = Layers {
+        stack: &form.stack,
+        resolved: &form.resolved,
+    };
+    let Some(index) = form.stack.iter().position(|layer| *layer == from) else {
+        return Vec::new();
+    };
+    let rules = rules_on(host, Some(chart), plugin).into_iter();
+    rules
+        .filter(|to| layers.can_move(field, index, to))
+        .map(|to| Move {
+            from: from.clone(),
+            to,
+            field: field.name.clone(),
+            value: value.clone(),
+        })
+        .collect()
+}
+
+/// The page of an object, whose values a card is about.
+#[derive(Clone, Copy)]
+pub(super) struct ObjectPage<'a> {
+    pub(super) host: &'a Host,
+    /// The chart Settings is about, whose symbol and timeframe a value can narrow to.
+    pub(super) chart: Option<ChartId>,
+    pub(super) subject: Subject,
+    /// The subject's layers, from the bottom.
+    pub(super) stack: &'a [LayerTarget],
+    /// The index in `stack` of the layer the page changes.
+    pub(super) target: usize,
+}
+
+/// Where the value `entry` shows on `page` was set, or `None` if it's the default.
+pub(super) fn of_subject(page: ObjectPage<'_>, entry: &FormEntry<'_>) -> Option<Origin> {
+    let ObjectPage {
+        host,
+        chart,
+        subject,
+        stack,
+        target,
+    } = page;
     let index = match entry.source {
         _ if entry.own => target,
         Source::Layer(index) => index,
@@ -168,26 +305,20 @@ pub(super) fn of_subject(
     }
     values.push(OriginValue::new("Default", field, &field.default_value()));
     let label = labels.get(index)?;
-    let moves = moves_from(layer, field, chart, host)
+    let layers = Layers {
+        stack,
+        resolved: &resolved,
+    };
+    let moves = places_for(layer, field, rules_on(host, chart, &layer.plugin))
         .into_iter()
-        .filter(|to| {
-            // Another value in between would cover it on this chart.
-            let place = stack
-                .iter()
-                .position(|below| below.scope == TargetScope::Defaults && below.variant == *to);
-            place.is_some_and(|place| {
-                !setters
-                    .iter()
-                    .any(|&setter| place < setter && setter < index)
-            })
-        })
+        .filter(|to| layers.can_move(field, index, to))
         .map(|to| Move {
             from: layer.clone(),
             to,
             field: field.name.clone(),
             value: value.clone(),
-        });
-    let moves = moves.collect();
+        })
+        .collect();
     Some(Origin {
         set: match layer.scope {
             TargetScope::Defaults => set_for(label),
@@ -208,32 +339,25 @@ pub(super) fn of_subject(
     })
 }
 
-/// Which of your defaults a value of `field` set in `layer` can move to: for all charts if it is
-/// set on this one, and the rules for `chart` unless it is in one already.
-fn moves_from(
-    layer: &LayerTarget,
-    field: &Field,
-    chart: Option<ChartId>,
-    host: &Host,
-) -> Vec<Variant> {
-    let everywhere = match layer.scope {
-        // A line's column is one of what it draws, which other lines don't have.
-        TargetScope::Series(_) if matches!(field.kind, FieldKind::Column { .. }) => {
-            return Vec::new();
+/// Which of your defaults the card offers for a value of `field` set in `layer`, where `rules` are
+/// those for the chart. A value of this chart can go to all charts or to a rule, and one for all
+/// charts or for the workspace to a rule. The rest stay where they are:
+///
+/// - a line's column is one of what it draws, which other lines don't have;
+/// - a rule is already as narrow as the card makes a value;
+/// - a preset's value goes with its preset, and no screen sets a window's.
+fn places_for(layer: &LayerTarget, field: &Field, rules: Vec<Variant>) -> Vec<Variant> {
+    let is_column = matches!(field.kind, FieldKind::Column { .. });
+    match layer.scope {
+        TargetScope::Series(_) if is_column => Vec::new(),
+        TargetScope::Chart(_) | TargetScope::Node(_) | TargetScope::Series(_) => {
+            let everywhere = std::iter::once(Variant::All);
+            everywhere.chain(rules).collect()
         }
-        TargetScope::Chart(_) | TargetScope::Node(_) | TargetScope::Series(_) => true,
-        TargetScope::Workspace => false,
-        TargetScope::Defaults if layer.variant == Variant::All => false,
-        TargetScope::Defaults | TargetScope::Window(_) | TargetScope::Preset(..) => {
-            return Vec::new();
-        }
-    };
-    let mut places = Vec::new();
-    if everywhere {
-        places.push(Variant::All);
+        TargetScope::Defaults if layer.variant != Variant::All => Vec::new(),
+        TargetScope::Defaults | TargetScope::Workspace => rules,
+        TargetScope::Window(_) | TargetScope::Preset(..) => Vec::new(),
     }
-    places.extend(rules_on(host, chart, &layer.plugin));
-    places
 }
 
 /// "Set for" the charts `label` names: all of them, or those of a symbol or timeframe, whose name
@@ -256,7 +380,30 @@ fn lower_first(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use achart_draw::theme::{Mode, ThemeFile};
+
     use super::*;
+
+    #[test]
+    fn a_card_opens_from_the_end_of_the_dot_and_the_height_of_its_row() {
+        // Sizes that no two sums or products share.
+        let text = "space.small = 5\nsize.control = 31\n";
+        let file = ThemeFile::parse("sizes", text).unwrap();
+        let lengths = Lengths::from_theme(&file.theme(Mode::Dark).unwrap());
+        let dot = Rect {
+            x: 100.0,
+            y: 200.0,
+            width: 17.0,
+            height: 19.0,
+        };
+        let expected = Rect {
+            x: 122.0,
+            y: 189.0,
+            width: 0.0,
+            height: 41.0,
+        };
+        assert_eq!(under_row(dot, &lengths), expected);
+    }
 
     #[test]
     fn a_symbol_keeps_its_capitals() {

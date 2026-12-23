@@ -3,7 +3,7 @@
 
 use achart_desktop::{LogicalSize, Subject, Variant, WindowKey};
 use achart_draw::input::{Input, NamedKey, PointerAction, PointerEvent, TextEvent};
-use achart_draw::theme::{ColorToken, Lengths, Mode, Theme};
+use achart_draw::theme::{ColorToken, LengthToken, Lengths, Mode, Theme, ThemeFile};
 use achart_draw::{Command, Paint, Point, Rect};
 use achart_host::View;
 
@@ -314,8 +314,6 @@ fn more_settings_is_right_under_the_form_and_takes_presses_and_keys() {
     let closed = ui.more_at.expect("the button");
     let last = find_text_origin(&commands, "More settings (1)").unwrap();
     assert!(contains(closed, Point::new(last.x, last.y - 4.0)));
-    let form = ui.form_area(env);
-    assert!(closed.y > form.y && closed.y + closed.height <= form.y + form.height + 60.0);
 
     press_text(&mut ui, env, "More settings (1)", SIZE);
     let commands = ui.draw(env, SIZE);
@@ -340,6 +338,74 @@ fn more_settings_is_right_under_the_form_and_takes_presses_and_keys() {
     assert_eq!(ui.more_at, None);
     drop(ui.input(env, &named(NamedKey::Tab), SIZE));
     assert_eq!(ui.focus, Focus::Form);
+}
+
+#[test]
+fn more_settings_starts_under_the_labels_and_keeps_its_room() {
+    let mut fx = Fixture::new("pages-more-exact");
+    fx.host.load_plugin(&catalog_wasm(), &[]).unwrap();
+    // Sizes that no two sums or products share.
+    let text =
+        "space.small = 5\nspace.medium = 9\nwidth.focus = 3\nsize.icon = 17\nsize.control = 31\n";
+    let theme = ThemeFile::parse("sizes", text).unwrap();
+    let theme = theme.theme(Mode::Dark).unwrap();
+    let env = fx.env(&theme);
+    let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), CATALOG_ID);
+    drop(ui.draw(env, SIZE));
+    let pane = ui.layout.pane;
+    let form = ui.form_area(env);
+    assert_eq!(
+        form,
+        Rect {
+            height: pane.height - 40.0,
+            ..pane
+        }
+    );
+    let height = ui.draw_form(env).unwrap().height;
+    let expected = Rect {
+        x: form.x + 10.0,
+        y: form.y + height + 6.0,
+        width: form.width - 10.0,
+        height: 37.0,
+    };
+    let more = ui.more_at.unwrap();
+    let pairs = [
+        (more.x, expected.x),
+        (more.y, expected.y),
+        (more.width, expected.width),
+        (more.height, expected.height),
+    ];
+    assert!(
+        pairs.iter().all(|&(at, wanted)| near(at, wanted)),
+        "{pairs:?}"
+    );
+}
+
+#[test]
+fn the_menu_of_rules_is_on_the_track_of_the_places() {
+    let (fx, ..) = with_average("pages-track");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), CANDLES);
+    let commands = ui.draw(env, SIZE);
+    let middle = rules_button(&mut ui, env, SIZE);
+    let is_track = |color: &Paint| *color == theme.color(ColorToken::Track).into();
+    let ends: Vec<Rect> = commands
+        .iter()
+        .filter(
+            |command| matches!(command, Command::FillTriangles { color, .. } if is_track(color)),
+        )
+        .filter_map(filled)
+        .collect();
+    let [end] = ends[..] else {
+        panic!("one end of the track: {ends:?}");
+    };
+    assert!(contains(end, middle), "{end:?} under {middle:?}");
+    // As tall as the switch, whose round corners it fills up.
+    assert!(near(end.height, theme.length(LengthToken::ControlHeight)));
+    let radius = theme.length(LengthToken::SmallRadius);
+    let button = 2.0 * (middle.x - end.x - radius);
+    assert!(near(end.width, button + radius), "{end:?}");
 }
 
 #[test]

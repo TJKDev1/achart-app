@@ -10,6 +10,7 @@ use achart_desktop::{
 };
 use achart_draw::input::{Input, TextEvent};
 use achart_draw::theme::Mode;
+use achart_host::LayerValues;
 use achart_host::settings_schema::{Field, FieldKind, SettingsSchema, ToSchema};
 
 use super::palette::series_style;
@@ -216,7 +217,7 @@ impl AChart {
                     },
                 ),
             },
-            SettingsAction::Move(to) => self.move_value(host, window, &to),
+            SettingsAction::Move(moved) => self.move_value(host, window, &moved),
             SettingsAction::ResetChart(chart) => self.reset_chart_settings(host, window, chart),
             SettingsAction::ResetLayer(target) => self.reset_page(host, window, &target),
         }
@@ -373,6 +374,7 @@ impl AChart {
     }
 
     /// Moves a value from the layer that holds it to your defaults, as one undo step with a toast.
+    /// If part of it fails, everything stays as it was, the steps to undo and redo included.
     fn move_value(&mut self, host: &mut Host, window: WindowKey, moved: &Move) {
         let Move {
             from,
@@ -390,23 +392,30 @@ impl AChart {
             scope: TargetScope::Defaults,
             variant: to.clone(),
         };
+        let held = value_in(host, &target, field);
         let before = self.content_revision(host);
         host.graph_mut().begin_group_with_label(label);
-        // Set there first, so a value that can't be saved stays where it is.
         let made = edit_and_feed(host, |host| {
             set_in_layer(host, &target, field, Some(value.clone()))?;
-            set_in_layer(host, from, field, None)
+            set_in_layer(host, from, field, None).inspect_err(|_| {
+                // Taking the group back doesn't take back the preferences file.
+                if let Err(error) = set_in_layer(host, &target, field, held) {
+                    report(&format!("couldn't put `{field}` back: {error}"));
+                }
+            })
         });
-        host.graph_mut().end_group();
         if let Err(error) = made {
             report(&format!("couldn't move `{field}`: {error}"));
-            // It is in both places now if only the second edit failed.
-            if self.content_revision(host) != before
-                && let Err(error) = host.undo_with_preferences()
-            {
-                report(&format!("couldn't take back `{field}`: {error}"));
+            charts::abandon(host, &mut self.windows);
+            let after = self.content_revision(host);
+            if let Some(undo) = &mut self.pref_undo {
+                undo.follow(before, after);
             }
             return;
+        }
+        host.graph_mut().end_group();
+        if let Some(settings) = &mut self.settings {
+            settings.follow_move(host, moved);
         }
         self.edited_graph(host, window, before, moved.toast());
     }
@@ -476,6 +485,14 @@ impl AChart {
             let revision = self.content_revision(host);
             self.toasts.edited(window, label, revision);
         }
+    }
+}
+
+/// The value `field` has in the layer `target`, if it holds one.
+fn value_in(host: &Host, target: &LayerTarget, field: &str) -> Option<Setting> {
+    match host.settings_layer(target) {
+        Ok(Some(LayerValues::Applied(values))) => values.get(field).cloned(),
+        Ok(Some(LayerValues::Newer(_) | LayerValues::Unreadable) | None) | Err(_) => None,
     }
 }
 

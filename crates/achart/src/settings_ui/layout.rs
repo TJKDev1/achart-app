@@ -283,6 +283,41 @@ pub(super) fn card_rule(theme: &Theme, rect: Rect, y: f32) -> Vec<Command> {
     line
 }
 
+/// The track of the switch in `switch` drawn on to the end of `button` right after it, so the two
+/// read as one control. The switch's own track has round corners there, which this fills up.
+pub(super) fn track_end(theme: &Theme, switch: Rect, button: Rect) -> Vec<Command> {
+    let radius = theme.length(LengthToken::SmallRadius);
+    let after = switch.x + switch.width;
+    let end = Rect {
+        x: after,
+        width: button.x + button.width - after,
+        ..switch
+    };
+    let rounded = outline(end, [0.0, radius, radius, 0.0]);
+    let mut triangles = rounded
+        .first()
+        .map_or_else(Vec::new, |&from| shadow::fan(from, &rounded));
+    let round = shadow::rounded_outline(switch, radius);
+    let arc = round.len() / 4;
+    let (top, foot) = (switch.y, switch.y + switch.height);
+    for (corner, y) in [(1, top), (2, foot)] {
+        let corner_arc: Vec<Point> = round.iter().copied().skip(corner * arc).take(arc).collect();
+        let edges = corner_arc.windows(2);
+        triangles.extend(edges.filter_map(|edge| {
+            let [from, to] = edge else {
+                return None;
+            };
+            Some([Point::new(after, y), *from, *to])
+        }));
+    }
+    let mut commands = vec![Command::FillTriangles {
+        color: Paint::Token(ColorToken::Track),
+        triangles,
+    }];
+    theme.resolve_tokens(&mut commands, Theme::BACKGROUND_STEP);
+    commands
+}
+
 /// The outline of `rect`, in the divider's colour.
 pub(super) fn frame_line(rect: Rect) -> Command {
     Command::StrokeRects {

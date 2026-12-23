@@ -1,10 +1,11 @@
 use achart_core::{ChartId, Setting};
 use achart_desktop::{Host, LayerTarget, TargetScope, Variant};
 use achart_draw::Paint;
-use achart_draw::theme::{ColorToken, Lengths, Mode, Theme};
+use achart_draw::theme::{ColorToken, Lengths, Mode, Theme, ThemeFile};
 use achart_host::settings_schema::{Choice, FieldKind};
 use achart_ui::{
-    Area, ButtonIcon, ButtonKind, CheckLook, Icon, MenuItem, MenuTrigger, RowEnd, Ui, Widget,
+    Area, ButtonIcon, ButtonKind, CheckLook, Icon, Menu, MenuItem, MenuTrigger, RowEnd, TextStyle,
+    Ui, Widget,
 };
 
 use super::super::appearance::{AppChoices, app_fields};
@@ -14,8 +15,8 @@ use super::super::catalog::{
 use super::super::pages::Scopes;
 use super::super::search::{Destination, SearchHit, SearchResults};
 use super::super::views::{
-    ChromeMessage, HeaderMode, NavItem, NavSection, app_tree, bar_tree, changed_tree, header_tree,
-    more_tree, scopes_tree, search_tree, sidebar_tree, why_tree,
+    ChromeMessage, HeaderMode, NavItem, NavSection, RESET_PAGE, SCOPE_MENU, app_tree, bar_tree,
+    changed_tree, header_tree, more_tree, scopes_tree, search_tree, sidebar_tree, why_tree,
 };
 use super::super::{Action, EditTarget};
 use super::{Fixture, drawn_text, field};
@@ -283,6 +284,7 @@ fn search_tree_builds_live_controls_for_every_field_kind() {
                 field: "txt".into(),
             },
             text: "next".into(),
+            changed: true,
         },
         "typing changes nothing until Enter or Done"
     );
@@ -429,7 +431,8 @@ fn check_typed_control(rows: &[&Widget<'_, ChromeMessage>]) {
         input.on_change.as_ref().unwrap().message(text.clone()),
         ChromeMessage::Draft {
             target: target.clone(),
-            text: text.clone()
+            text: text.clone(),
+            changed: true,
         }
     );
     let results = SearchResults {
@@ -544,75 +547,166 @@ fn scopes_in(host: &Host, scopes: &Scopes, width: f32) -> Widget<'static, Chrome
 /// Room for any row of scopes.
 const WIDE: f32 = 2000.0;
 
-/// The words in a row.
-fn words_in(row: &Widget<'_, ChromeMessage>) -> Vec<String> {
-    let words = cells(row).iter().filter_map(|cell| {
-        if let Widget::Text(text) = cell {
-            Some(text.content.to_string())
-        } else if let Widget::Button(button) = cell {
-            Some(button.label.to_string())
-        } else if let Widget::Segmented(places) = cell {
-            Some(places.options.join(" | "))
+/// The widgets of a row of scopes, with those that stand side by side as one control on their own.
+fn parts_in<'a>(row: &'a Widget<'a, ChromeMessage>) -> Vec<&'a Widget<'a, ChromeMessage>> {
+    let mut parts = Vec::new();
+    for cell in cells(row) {
+        if let Widget::Stack(control) = cell {
+            parts.extend(&control.children);
         } else {
-            None
+            parts.push(cell);
         }
-    });
-    words.collect()
+    }
+    parts
 }
 
-#[test]
-fn a_narrow_row_of_scopes_leaves_words_out_and_never_wraps() {
-    let host = Fixture::new("scopes-narrow").host;
+/// The words in a row, each option of its switch on its own.
+fn words_in(row: &Widget<'_, ChromeMessage>) -> Vec<String> {
+    let mut words = Vec::new();
+    for part in parts_in(row) {
+        if let Widget::Text(text) = part {
+            words.push(text.content.to_string());
+        } else if let Widget::Button(button) = part {
+            words.push(button.label.to_string());
+        } else if let Widget::Segmented(places) = part {
+            words.extend(places.options.iter().map(ToString::to_string));
+        }
+    }
+    words
+}
+
+/// `scopes` with Reset showing.
+fn with_reset(scopes: Scopes) -> Scopes {
     let target = LayerTarget {
         plugin: "chart.candles".into(),
         scope: TargetScope::Defaults,
         variant: Variant::All,
     };
-    let unset = sample_scopes();
-    let set = Scopes {
-        reset: Some((unset.name.clone(), target)),
-        ..unset.clone()
-    };
-    let places = "This chart | All charts";
-    let steps = [
-        vec!["Change for", places, "Reset Candles"],
-        vec!["Change for", places, "Reset"],
-        vec![places, "Reset"],
-    ];
+    Scopes {
+        reset: Some((scopes.name.clone(), target)),
+        ..scopes
+    }
+}
+
+/// `scopes` with the rule called `name` chosen.
+fn on_rule(name: &str) -> Scopes {
+    Scopes {
+        rules: vec![(name.to_owned(), ChromeMessage::ClearSearch)],
+        rule: Some(name.to_owned()),
+        shown: 2,
+        ..sample_scopes()
+    }
+}
+
+/// The words of the row of `unset` in each width of `widths`, from the widest, less those the same
+/// as in the width before. Every word is whole, on one line and inside the row.
+fn words_by_width(host: &Host, unset: &Scopes, widths: std::ops::Range<u16>) -> Vec<Vec<String>> {
+    let set = with_reset(unset.clone());
     let lengths = Lengths::from_theme(&Theme::new(Mode::Dark));
-    let mut seen = Vec::new();
-    for width in (300u16..=900).rev() {
-        let width = f32::from(width);
-        let row = scopes_in(&host, &set, width);
+    let mut seen: Vec<Vec<String>> = Vec::new();
+    for width in widths.rev().map(f32::from) {
+        let row = scopes_in(host, &set, width);
         let words = words_in(&row);
         // Reset takes its room before it shows, so what's beside it stays as it is.
         let mut without = words.clone();
         without.retain(|word| !word.starts_with("Reset"));
-        assert_eq!(words_in(&scopes_in(&host, &unset, width)), without);
+        assert_eq!(words_in(&scopes_in(host, unset, width)), without);
 
         let area = Area {
             width,
             height: 100.0,
             focused: false,
         };
-        let frame = Ui::new().view(&row, area, &lengths, host.measurer());
+        let mut ui = Ui::new();
+        let frame = ui.view(&row, area, &lengths, host.measurer());
         let lines = drawn_text(&frame.commands);
-        for text in &words {
-            let is_whole = lines.contains(text) || text == places;
-            assert!(is_whole, "{text} wraps in {width}: {lines:?}");
+        for word in &words {
+            assert!(lines.contains(word), "{word} wraps in {width}: {lines:?}");
         }
+        let reset = ui.rect_of(&row, RESET_PAGE, &lengths, host.measurer());
+        let reset = reset.unwrap();
+        assert!(
+            reset.x + reset.width <= width,
+            "clipped in {width}: {words:?}"
+        );
         if seen.last() != Some(&words) {
             seen.push(words);
         }
     }
+    seen
+}
+
+#[test]
+fn a_narrow_row_of_scopes_leaves_words_out_and_never_wraps() {
+    let host = Fixture::new("scopes-narrow").host;
+    let seen = words_by_width(&host, &sample_scopes(), 270..900);
+    let steps: [&[&str]; 3] = [
+        &["Change for", "This chart", "All charts", "Reset Candles"],
+        &["Change for", "This chart", "All charts", "Reset"],
+        &["This chart", "All charts", "Reset"],
+    ];
     assert_eq!(seen, steps);
 
     let long = Scopes {
         name: "Volume weighted average price bands".to_owned(),
-        ..unset
+        ..sample_scopes()
     };
     let row = scopes_in(&host, &long, 700.0);
-    assert_eq!(words_in(&row), ["Change for", places]);
+    assert_eq!(words_in(&row), ["Change for", "This chart", "All charts"]);
+}
+
+#[test]
+fn a_long_rule_is_cut_once_nothing_else_can_go() {
+    let host = Fixture::new("scopes-long-rule").host;
+    let seen = words_by_width(&host, &on_rule("1000PEPEUSDT 15m charts"), 330..1000);
+    let places = ["This chart", "All charts"];
+    let whole = |words: &Vec<String>| words.contains(&"1000PEPEUSDT 15m charts".to_owned());
+    // The words around it go first, as beside a short one.
+    assert!(seen[..3].iter().all(whole) && !seen[3..].iter().any(whole));
+    assert_eq!(seen[2][..2], places);
+    let last = seen.last().unwrap();
+    assert_eq!(last[..2], places);
+    assert!(
+        last[2].starts_with("100") && last[2].ends_with('\u{2026}'),
+        "{last:?}"
+    );
+    // One character at a time.
+    let lengths: Vec<_> = seen[3..]
+        .iter()
+        .map(|words| words[2].chars().count())
+        .collect();
+    assert!(
+        lengths.windows(2).all(|pair| pair[1] + 1 == pair[0]),
+        "{lengths:?}"
+    );
+}
+
+#[test]
+fn a_row_gives_way_only_when_it_has_to() {
+    let host = Fixture::new("scopes-exact").host;
+    // Sizes that no two sums or products share.
+    let text = "space.small = 5\nspace.medium = 9\nwidth.focus = 3\n";
+    let theme = ThemeFile::parse("sizes", text).unwrap();
+    let lengths = Lengths::from_theme(&theme.theme(Mode::Dark).unwrap());
+    let scopes = with_reset(sample_scopes());
+    let sizes = (&lengths, host.measurer());
+    let is_whole = |width: f32| {
+        let row = scopes_tree(&scopes, width, sizes);
+        words_in(&row).contains(&"Reset Candles".to_owned())
+    };
+    let least = (300u16..900).map(f32::from).find(|&width| is_whole(width));
+    let area = Area {
+        width: least.unwrap(),
+        height: 100.0,
+        focused: false,
+    };
+    let (row, mut ui) = (scopes_tree(&scopes, area.width, sizes), Ui::new());
+    drop(ui.view(&row, area, &lengths, host.measurer()));
+    let mut place = |key| ui.rect_of(&row, key, &lengths, host.measurer()).unwrap();
+    let (menu, reset) = (place(SCOPE_MENU), place(RESET_PAGE));
+    // What is left between the two, besides the gap on each side of it.
+    let spare = reset.x - (menu.x + menu.width) - 18.0;
+    assert!((0.0..=2.0).contains(&spare), "{spare} spare in {area:?}");
 }
 
 #[test]
@@ -624,44 +718,50 @@ fn the_row_of_scopes_holds_places_rules_and_what_resets_them() {
         Widget::Segmented(places),
         Widget::Menu(rules),
         Widget::Fill,
-    ] = cells(&row)
+    ] = parts_in(&row)[..]
     else {
         panic!("expected places and a menu: {row:?}");
     };
     assert_eq!((places.selected, places.options.len()), (0, 2));
-    assert!(matches!(
-        &rules.trigger,
-        MenuTrigger::Button { label, kind: ButtonKind::Quiet } if label.is_empty()
-    ));
+    let is_chevron = |rules: &Menu<'_, ChromeMessage>| {
+        matches!(
+            &rules.trigger,
+            MenuTrigger::Button { label, kind: ButtonKind::Quiet } if label.is_empty()
+        )
+    };
+    assert!(is_chevron(rules));
     assert!(matches!(
         &rules.items[..],
         [MenuItem::Action(rule)] if rule.on_select == Some(ChromeMessage::ClearSearch)
     ));
 
-    let target = LayerTarget {
-        plugin: "chart.candles".into(),
-        scope: TargetScope::Defaults,
-        variant: Variant::Symbol("BTC".into()),
-    };
-    let on_rule = Scopes {
-        rule: Some("BTC charts".to_owned()),
-        shown: 2,
-        reset: Some(("Candles".to_owned(), target.clone())),
-        ..sample_scopes()
-    };
-    let row = scopes_in(&host, &on_rule, WIDE);
-    let [.., Widget::Menu(rules), Widget::Fill, Widget::Button(reset)] = cells(&row) else {
+    // A chosen rule is one of the places, so it looks as chosen as they do.
+    let set = with_reset(on_rule("BTC charts"));
+    let row = scopes_in(&host, &set, WIDE);
+    let [
+        _,
+        Widget::Segmented(places),
+        Widget::Menu(rules),
+        Widget::Fill,
+        Widget::Button(reset),
+    ] = parts_in(&row)[..]
+    else {
         panic!("expected Reset at the right: {row:?}");
     };
-    assert!(matches!(
-        &rules.trigger,
-        MenuTrigger::Button { label, kind: ButtonKind::On } if label == "BTC charts"
-    ));
-    assert_eq!(reset.label, "Reset Candles");
+    assert_eq!(places.options, ["This chart", "All charts", "BTC charts"]);
+    assert_eq!(places.selected, 2);
+    let on_select = places.on_select.as_ref().unwrap();
+    assert_eq!(on_select.message(1), ChromeMessage::SetWhy(true));
     assert_eq!(
-        reset.on_press,
-        Some(ChromeMessage::Act(Action::ResetLayer(target)))
+        on_select.message(2),
+        ChromeMessage::ClearSearch,
+        "the rule's"
     );
+    assert!(is_chevron(rules));
+    assert_eq!(reset.label, "Reset Candles");
+    let (_, target) = set.reset.clone().unwrap();
+    let resets = ChromeMessage::Act(Action::ResetLayer(target));
+    assert_eq!(reset.on_press, Some(resets));
 }
 
 #[test]
@@ -706,13 +806,14 @@ fn the_navigation_lists_pages_under_headings_with_counts_at_the_right() {
         panic!("expected a search field and the pages: {tree:?}");
     };
     assert_eq!(search.text, "que");
-    let [Widget::List(changed), heading, Widget::List(plugins)] = unwrap_column(nav) else {
+    let [Widget::List(changed), space, heading, Widget::List(plugins)] = unwrap_column(nav) else {
         panic!("a section with no pages shows no heading: {nav:?}");
     };
     assert!(matches!(
-        &cells(heading)[0],
-        Widget::Text(text) if text.content == "All charts"
+        &cells(heading)[1],
+        Widget::Text(text) if text.content == "All charts" && text.style == TextStyle::SmallStrong
     ));
+    assert!(cells(space).is_empty(), "room above the heading");
     assert_eq!((changed.shown, changed.selected), (1, None));
     assert_eq!(changed.rows.parts(0).end, [RowEnd::Text("3".into())]);
     assert_eq!((plugins.shown, plugins.selected), (2, Some(1)));

@@ -3,19 +3,20 @@
 use achart_core::Setting;
 use achart_desktop::{Host, LayerTarget, MultiWindowApp, PresetId, Subject, TargetScope, Variant};
 use achart_draw::input::{NamedKey, TextEvent};
-use achart_draw::theme::{ColorToken, LengthToken, Mode, Theme, ThemeFile};
+use achart_draw::theme::{ColorToken, LengthToken, Lengths, Mode, Theme, ThemeFile};
 use achart_draw::{Color, Command, Paint, Point, Rect};
 
 use super::super::layout::contains;
+use super::super::origin::{Origin, OriginCard};
 use super::super::pages::rules_on;
 use super::super::search::Destination;
-use super::super::views::{ChromeMessage, first_action};
+use super::super::views::ChromeMessage;
 use super::super::{Action, Change, EditTarget, Focus, Move, SettingsEnv, SettingsUi};
 use super::interactions::{draws_ring, named};
-use super::pages::{candles, defaults_of, with_average};
+use super::pages::{candles, defaults_of, page_of, with_average};
 use super::{Fixture, SIZE, click, drawn_text, escape, near, release, send};
-use crate::bundled::{CANDLES, LINE, MOVING_AVERAGE, SAMPLE_SOURCE};
-use crate::test_support::find_text_origin;
+use crate::bundled::{CANDLES, KRAKEN_SOURCE, LINE, MOVING_AVERAGE, SAMPLE_SOURCE, SHELL_DEFAULT};
+use crate::test_support::{find_text_origin, kraken_wasm, shell_wasm};
 
 /// Where the dot of the field `label` is, before its label.
 fn dot(ui: &mut SettingsUi, env: SettingsEnv<'_>, label: &str) -> Point {
@@ -318,11 +319,7 @@ fn btc_1h() -> Variant {
 
 /// The card's actions that move the value of `field` on the page `ui` shows.
 fn moves(ui: &mut SettingsUi, env: SettingsEnv<'_>, field: &str) -> Vec<Move> {
-    ui.origin = Some(super::super::OriginCard::new(
-        field.into(),
-        ui.layout.pane,
-        false,
-    ));
+    ui.origin = Some(OriginCard::new(field.into(), ui.layout.pane, false));
     let origin = ui.origin_of_card(env).expect("a changed value");
     ui.origin = None;
     origin.moves
@@ -416,22 +413,83 @@ fn a_value_for_all_charts_narrows_to_the_charts_symbol_and_timeframe() {
     assert_eq!(said.last().unwrap(), "Reset");
 }
 
+/// Sets the length of averages in the rule `variant`.
+fn rule(fx: &mut Fixture, variant: &Variant, length: Option<i64>) {
+    let edit = [("length", length.map(Setting::Int))];
+    fx.host
+        .set_your_defaults(MOVING_AVERAGE, variant, &edit)
+        .unwrap();
+}
+
 #[test]
-fn a_chart_value_moves_only_where_it_still_applies_here() {
+fn a_value_moves_only_where_it_changes_nothing_else() {
     let (mut fx, node, _) = with_average("origin-between");
     fx.host.set_chart_timeframe(fx.chart, "1h".into()).unwrap();
+    set_for_all(&mut fx.host, MOVING_AVERAGE, "length", Setting::Int(100));
     let theme = Theme::new(Mode::Dark);
-    let mut ui = average_page(&fx, node);
-    let everything = ["Use on all charts", "Only BTC charts", "Only BTC 1h charts"];
-    let offered = moves(&mut ui, fx.env(&theme), "length");
-    assert_eq!(labels(&offered), everything);
-    // The rule's own value would cover one set for all charts.
-    let nine = [("length", Some(Setting::Int(9)))];
-    fx.host
-        .set_your_defaults(MOVING_AVERAGE, &btc(), &nine)
-        .unwrap();
-    let offered = moves(&mut ui, fx.env(&theme), "length");
-    assert_eq!(labels(&offered), everything[1..]);
+    let (all, btc_charts, both) = ("Use on all charts", "Only BTC charts", "Only BTC 1h charts");
+    let hourly = Variant::Timeframe("1h".into());
+    // The rule that holds 9, then where the average's own 50 and the 100 for all charts may go.
+    let cases: [(Option<Variant>, &[&str], &[&str]); 4] = [
+        (None, &[all, btc_charts, both], &[btc_charts, both]),
+        // It would cover a 50 for all charts here, and lose its 9 to another for BTC.
+        (Some(btc()), &[both], &[]),
+        (Some(btc_1h()), &[], &[]),
+        (Some(hourly), &[btc_charts, both], &[]),
+    ];
+    for (held, own, everywhere) in cases {
+        if let Some(variant) = &held {
+            rule(&mut fx, variant, Some(9));
+        }
+        let mut ui = average_page(&fx, node);
+        assert_eq!(
+            labels(&moves(&mut ui, fx.env(&theme), "length")),
+            own,
+            "{held:?}"
+        );
+        let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), MOVING_AVERAGE);
+        let offered = moves(&mut ui, fx.env(&theme), "length");
+        assert_eq!(labels(&offered), everywhere, "{held:?}");
+        if let Some(variant) = &held {
+            rule(&mut fx, variant, None);
+        }
+    }
+}
+
+#[test]
+fn a_page_for_all_charts_follows_its_value_to_a_rule() {
+    let (mut fx, node, _) = with_average("origin-follow");
+    set_for_all(&mut fx.host, CANDLES, "hollow", Setting::Bool(true));
+    fx.app
+        .open_settings_plugin(&mut fx.host, fx.window, CANDLES);
+    let to_btc = |plugin: &str, field: &str, value| {
+        Action::Move(Move {
+            from: defaults_of(plugin, Variant::All),
+            to: btc(),
+            field: field.into(),
+            value,
+        })
+    };
+    let narrow = to_btc(CANDLES, "hollow", Setting::Bool(true));
+    fx.app
+        .apply_settings_actions(&mut fx.host, fx.window, vec![narrow]);
+    let page = |fx: &Fixture| fx.app.settings.as_ref().unwrap().page().clone();
+    let expected = page_of(candles(&fx), defaults_of(CANDLES, btc()));
+    assert_eq!(page(&fx), expected, "where the value is now");
+
+    // A value of this chart leaves the page as it is: it shows the value it now inherits.
+    let settings = fx.app.settings.as_mut().unwrap();
+    settings.open_destination(&fx.host, Destination::Subject(Subject::Node(node)));
+    let before = page(&fx);
+    let own = Action::Move(Move {
+        from: own_layer(node),
+        to: btc(),
+        field: "length".into(),
+        value: Setting::Int(50),
+    });
+    fx.app
+        .apply_settings_actions(&mut fx.host, fx.window, vec![own]);
+    assert_eq!(page(&fx), before);
 }
 
 #[test]
@@ -442,6 +500,12 @@ fn a_rule_reaches_only_what_belongs_to_a_chart() {
         assert_eq!(on(&fx, plugin), [btc()], "{plugin}");
     }
     assert_eq!(on(&fx, SAMPLE_SOURCE), [], "every chart may read it");
+    // Two that aren't on the chart: a source, and a plugin that isn't drawn on charts.
+    fx.host.load_plugin(&kraken_wasm(), &[]).unwrap();
+    fx.host.load_plugin(&shell_wasm(), &[]).unwrap();
+    for plugin in [KRAKEN_SOURCE, SHELL_DEFAULT] {
+        assert_eq!(on(&fx, plugin), [], "{plugin}");
+    }
     assert_eq!(rules_on(&fx.host, None, CANDLES), []);
 
     let own = LayerTarget {
@@ -465,32 +529,116 @@ fn a_rule_reaches_only_what_belongs_to_a_chart() {
     assert_eq!(on(&fx, CANDLES), []);
 }
 
+/// Moves the average's length to your defaults for all charts, from the layer `from`.
+fn move_length(fx: &mut Fixture, from: LayerTarget) {
+    let moved = Action::Move(Move {
+        from,
+        to: Variant::All,
+        field: "length".into(),
+        value: Setting::Int(50),
+    });
+    fx.app
+        .apply_settings_actions(&mut fx.host, fx.window, vec![moved]);
+}
+
+/// What a failed move must leave as it was: the steps to undo and redo, and the length in the
+/// average's own layer and in your defaults.
+fn around_a_move(
+    fx: &Fixture,
+    node: achart_core::NodeId,
+) -> impl PartialEq + std::fmt::Debug + use<> {
+    let graph = fx.host.graph();
+    let everywhere = defaults_of(MOVING_AVERAGE, Variant::All);
+    (
+        graph.undo_label().map(str::to_owned),
+        graph.redo_label().map(str::to_owned),
+        held(&fx.host, &own_layer(node), "length"),
+        held(&fx.host, &everywhere, "length"),
+        held(&fx.host, &defaults_of(CANDLES, Variant::All), "hollow"),
+    )
+}
+
+/// Makes a step that isn't the move's, and one after it that is undone.
+fn earlier_steps(fx: &mut Fixture) {
+    for label in ["Earlier", "Undone"] {
+        fx.host.graph_mut().begin_group_with_label(label);
+        let on = Setting::Bool(label == "Earlier");
+        set_for_all(&mut fx.host, CANDLES, "hollow", on);
+        fx.host.graph_mut().end_group();
+    }
+    drop(fx.host.undo_with_preferences().unwrap());
+    assert_eq!(fx.host.graph().undo_label(), Some("Earlier"));
+    assert_eq!(fx.host.graph().redo_label(), Some("Undone"));
+}
+
 #[test]
-fn a_move_that_fails_changes_nothing() {
-    let (mut fx, node, _) = with_average("origin-fails");
+fn a_move_that_cant_write_the_file_leaves_earlier_steps_alone() {
+    let (mut fx, node, _) = with_average("origin-unwritable");
+    earlier_steps(&mut fx);
+    let before = around_a_move(&fx, node);
+    let broken = "this isn't = = TOML";
+    std::fs::write(fx.preferences().path(), broken).unwrap();
+    move_length(&mut fx, own_layer(node));
+    assert_eq!(around_a_move(&fx, node), before);
+    assert_eq!(file(&fx), broken);
+    assert!(!toast_shows(&mut fx, "Now on all charts"));
+}
+
+#[test]
+fn a_move_that_fails_halfway_is_taken_back_whole() {
+    let (mut fx, node, _) = with_average("origin-halfway");
+    set_for_all(&mut fx.host, MOVING_AVERAGE, "length", Setting::Int(100));
+    earlier_steps(&mut fx);
+    let (before, saved) = (around_a_move(&fx, node), file(&fx));
     // A preset's copy can't be edited, so the value can't be taken from there.
     let preset = PresetId::User("Night".into());
     let from = LayerTarget {
         scope: TargetScope::Preset(node, Box::new(preset)),
         ..own_layer(node)
     };
-    let to_defaults = |from: LayerTarget, field: &str| {
-        Action::Move(Move {
-            from,
-            to: Variant::All,
-            field: field.into(),
-            value: Setting::Int(50),
-        })
+    move_length(&mut fx, from);
+    assert_eq!(around_a_move(&fx, node), before);
+    assert_eq!(file(&fx), saved, "your default is the 100 it was");
+    assert!(!toast_shows(&mut fx, "Now on all charts"));
+}
+
+#[test]
+fn a_failed_move_leaves_an_app_setting_the_step_to_undo() {
+    let (mut fx, node, _) = with_average("origin-app-undo");
+    let mode = EditTarget::App {
+        field: achart_desktop::MODE_SETTING.into(),
     };
-    let everywhere = defaults_of(MOVING_AVERAGE, Variant::All);
-    let own = own_layer(node);
-    for action in [to_defaults(from, "length"), to_defaults(own, "no-such")] {
-        fx.app
-            .apply_settings_actions(&mut fx.host, fx.window, vec![action]);
-        assert_eq!(held(&fx.host, &everywhere, "length"), None);
-        assert!(!file(&fx).contains("no-such") && !file(&fx).contains("length"));
-        assert!(!toast_shows(&mut fx, "Now on all charts"));
-    }
+    let edit = Action::Edit {
+        target: mode,
+        change: Change::Set(Setting::Str("light".into())),
+    };
+    fx.app.open_settings_full(&mut fx.host, fx.window);
+    fx.app
+        .apply_settings_actions(&mut fx.host, fx.window, vec![edit]);
+    assert_eq!(fx.app.theme.mode(), Mode::Light);
+    let whole = file(&fx);
+    std::fs::write(fx.preferences().path(), "= broken").unwrap();
+    move_length(&mut fx, own_layer(node));
+    std::fs::write(fx.preferences().path(), whole).unwrap();
+    let undo = super::undo_key();
+    assert!(fx.app.input(&mut fx.host, fx.window, &undo, SIZE).unwrap());
+    assert_eq!(fx.app.theme.mode(), Mode::Dark);
+}
+
+#[test]
+fn a_move_of_a_setting_the_plugin_lacks_does_nothing() {
+    let (mut fx, node, _) = with_average("origin-unknown");
+    let revision = fx.host.graph().revision();
+    let unknown = Action::Move(Move {
+        from: own_layer(node),
+        to: Variant::All,
+        field: "no-such".into(),
+        value: Setting::Int(50),
+    });
+    fx.app
+        .apply_settings_actions(&mut fx.host, fx.window, vec![unknown]);
+    assert_eq!(fx.host.graph().revision(), revision);
+    assert!(!file(&fx).contains("no-such"));
 }
 
 /// The rectangle of the card drawn last in `commands`, from its shadow, and the line across it.
@@ -540,22 +688,37 @@ fn a_card_is_as_wide_as_designed_with_a_line_from_edge_to_edge() {
 
 #[test]
 fn a_presets_value_has_no_actions_and_no_line() {
-    let origin = super::super::Origin {
+    let fx = Fixture::new("origin-preset");
+    let theme = Theme::new(Mode::Dark);
+    let lengths = Lengths::from_theme(&theme);
+    let mut preset = Origin {
         set: "Set by preset \"Fast\"".into(),
         values: Vec::new(),
         reset: None,
         moves: Vec::new(),
     };
-    assert_eq!(first_action(&origin), None);
-    let to = Move {
+    let draw = |origin: &Origin| {
+        let room = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 800.0,
+            height: 600.0,
+        };
+        let mut card = OriginCard::new("hollow".into(), room, true);
+        let commands = card.draw(origin, room, &theme, (&lengths, fx.host.measurer()));
+        (commands, card.card.ui().focus())
+    };
+    let is_line = |command: Option<&Command>| matches!(command, Some(Command::Segments { .. }));
+    let (commands, focus) = draw(&preset);
+    assert_eq!(drawn_text(&commands), ["Set by preset \"Fast\""]);
+    assert!(!is_line(commands.last()) && focus.is_none());
+
+    preset.moves.push(Move {
         from: defaults_of(CANDLES, Variant::All),
         to: btc(),
         field: "hollow".into(),
         value: Setting::Bool(true),
-    };
-    let moved = super::super::Origin {
-        moves: vec![to],
-        ..origin
-    };
-    assert!(first_action(&moved).is_some());
+    });
+    let (commands, focus) = draw(&preset);
+    assert!(is_line(commands.last()) && focus.is_some());
 }

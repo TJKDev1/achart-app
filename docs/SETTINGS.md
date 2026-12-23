@@ -39,8 +39,8 @@ edited, and nested pickers open beside it. The quick panel docks on the right in
 layouts without a dock, such as Focus, it opens in its own column beside the chart and never
 covers a series. Enter in a popover confirms, closes it and returns focus to the object.
 
-An advanced field the user has set shows in the full view even with the switch off, so a set
-value is never hidden.
+An advanced field the user has set shows in the full view also while "More settings" is closed, so
+a set value is never hidden. The engine's form doesn't do that yet (§12).
 
 ## 3. Where the settings open
 
@@ -117,9 +117,11 @@ Typing the default value keeps the dot, since the value is now pinned; Reset rem
 
 Hovering or focusing the dot opens its card: where the value is set, "Default 14 bars", then one
 vertical list of actions: Reset, "Use on all charts", "Only BTC-PERP charts", "Only BTC-PERP 1h
-charts". "Use on all charts" moves the value up: it sets All charts and removes it from this
-chart, in one step. An action isn't offered where another value would cover the moved one on this
-chart. In the legend the dot sits raised after the name and its card lists what
+charts". "Use on all charts" moves the value up: it sets All charts and removes it from this chart,
+in one step. From the page for All charts, the page goes on to the rule that has the value now. An
+action is offered only where it changes nothing else: something here reads the place, no rule loses
+a value of its own, and no other value covers the moved one on this chart. The column a line draws
+stays with the line. In the legend the dot sits raised after the name and its card lists what
 changed on that line.
 
 ### Presets
@@ -285,6 +287,9 @@ the rule.
   undoable edit across both.
 - **The mode the settings open in.** ADR 0064's Open settings call takes a target and a view, not
   dialog, full screen or window.
+- **Notes under a field.** "Set for BTC-PERP 15m charts: 9 bars · Edit there" (§5) goes between the
+  form's rows, and an app can't put one there.
+- **Set advanced fields.** The form hides them with the other advanced fields (§2).
 - **Inspect.** ADR 0062 tells the form which layer set a value, but nothing maps a pixel to the
   setting and token that drew it.
 

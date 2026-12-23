@@ -29,10 +29,10 @@ const NAV_SECTION: Key = Key::named("settings.nav");
 const CLOSE_BUTTON: Key = Key::named("settings.close");
 const ALL_SETTINGS_BUTTON: Key = Key::named("settings.all_settings");
 const VIEW_SWITCH: Key = Key::named("settings.view_switch");
-const SCOPE_SWITCH: Key = Key::named("settings.scope");
+pub(super) const SCOPE_SWITCH: Key = Key::named("settings.scope");
 pub(super) const SCOPE_MENU: Key = Key::named("settings.scope.rule");
 const MORE_SWITCH: Key = Key::named("settings.more");
-const RESET_PAGE: Key = Key::named("settings.reset");
+pub(super) const RESET_PAGE: Key = Key::named("settings.reset");
 const RESET_CHART_BUTTON: Key = Key::named("settings.reset_chart");
 const SEARCH_CLEAR_BUTTON: Key = Key::named("settings.search.clear");
 const PANE_SCROLL: Key = Key::named("settings.pane.scroll");
@@ -79,9 +79,12 @@ pub(crate) enum ChromeMessage {
     },
     /// Shows or hides the advanced fields.
     ShowMore(bool),
+    /// Text typed into a field that hasn't been sent.
     Draft {
         target: EditTarget,
         text: String,
+        /// Whether it isn't the saved text, so leaving the field sends it.
+        changed: bool,
     },
     /// Opens the colour picker for a setting in Search.
     PickColour {
@@ -178,13 +181,7 @@ pub(crate) fn sidebar_tree<'a>(
             continue;
         }
         if let Some(heading) = section.heading {
-            // Padded as the rows are, so their words line up.
-            items.push(Widget::Stack(Stack {
-                axis: Axis::Row,
-                gap: Gap::None,
-                padding: Gap::Medium,
-                children: vec![Widget::styled(heading, TextStyle::Muted)],
-            }));
+            items.extend(nav_heading(heading));
         }
         items.push(Widget::List(List {
             key: NAV_SECTION.child(index as u64),
@@ -216,6 +213,25 @@ pub(crate) fn sidebar_tree<'a>(
             scrolled(SIDEBAR_SCROLL, nav_height, Gap::None, items),
         ],
     })
+}
+
+/// A heading of the navigation, smaller than the pages under it and three times as far from the
+/// ones above. Its words line up with theirs.
+fn nav_heading(heading: &'static str) -> [Widget<'static, ChromeMessage>; 2] {
+    let padded = |children| {
+        Widget::Stack(Stack {
+            axis: Axis::Row,
+            gap: Gap::Small,
+            padding: Gap::Small,
+            children,
+        })
+    };
+    // The first has no width but its gap, which with the padding is a row's own padding.
+    let words = vec![
+        row(Gap::None, Vec::new()),
+        Widget::styled(heading, TextStyle::SmallStrong),
+    ];
+    [padded(Vec::new()), padded(words)]
 }
 
 /// Builds the dialog's bar: its title and Close, with "All settings" in the Quick panel.
@@ -315,37 +331,73 @@ fn choose(
     })
 }
 
-/// How the row of scopes saves width, each step after the one before it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Tight {
-    /// It shows everything.
-    No,
-    /// Reset doesn't say what it resets.
-    ShortReset,
-    /// The words before the places go too.
-    NoLead,
+/// How the row of scopes saves width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Tight {
+    /// Whether Reset says what it resets.
+    names_reset: bool,
+    /// Whether the words before the places show.
+    has_lead: bool,
+    /// How many characters of a chosen rule's name show.
+    rule: usize,
+}
+
+impl Tight {
+    /// The fewest characters of a rule's name that still tell it from another.
+    const LEAST_RULE: usize = 3;
+
+    /// Every way to draw the row of `scopes`, from the widest to the tightest.
+    fn steps(scopes: &Scopes) -> impl Iterator<Item = Self> {
+        let whole = scopes.rule.as_ref().map_or(0, |rule| rule.chars().count());
+        let step = move |names_reset, has_lead| Self {
+            names_reset,
+            has_lead,
+            rule: whole,
+        };
+        let words = [step(true, true), step(false, true), step(false, false)];
+        let cuts = (Self::LEAST_RULE..whole).rev().map(|rule| Self {
+            names_reset: false,
+            has_lead: false,
+            rule,
+        });
+        words.into_iter().chain(cuts)
+    }
+
+    /// `rule`, the name of a chosen one, cut to the characters that show.
+    fn cut(self, rule: &str) -> String {
+        if rule.chars().count() <= self.rule {
+            return rule.to_owned();
+        }
+        let mut cut: String = rule.chars().take(self.rule).collect();
+        cut.push('\u{2026}');
+        cut
+    }
 }
 
 /// Builds the row under a page's title: whose values it changes, and at the right Reset.
 ///
-/// It leaves words out until the rest fits `width` on one line. Room for Reset counts also while
-/// it doesn't show, so nothing else in the row changes when it comes.
+/// It leaves words out, and in the end cuts a chosen rule's name, until the rest fits `width` on
+/// one line. Room for Reset counts also while it doesn't show, so nothing else in the row changes
+/// when it comes.
 pub(super) fn scopes_tree(
     scopes: &Scopes,
     width: f32,
     sizes: (&Lengths, &dyn Measure),
 ) -> Widget<'static, ChromeMessage> {
     let fits = |tight: &Tight| {
+        // Only measured, so any message will do.
         let reset = Some((scopes.name.as_str(), ChromeMessage::ClearSearch));
         width_asked(scopes_row(scopes, reset, *tight), RESET_PAGE, sizes) <= width
     };
-    let tight = [Tight::No, Tight::ShortReset].into_iter().find(fits);
+    let tight = Tight::steps(scopes)
+        .find(fits)
+        .or_else(|| Tight::steps(scopes).last());
     let reset = scopes.reset.as_ref().map(|(name, target)| {
         let reset = Action::ResetLayer(target.clone());
         (name.as_str(), ChromeMessage::Act(reset))
     });
-    let children = scopes_row(scopes, reset, tight.unwrap_or(Tight::NoLead));
-    row(Gap::Small, children)
+    let children = tight.map_or_else(Vec::new, |tight| scopes_row(scopes, reset, tight));
+    row(Gap::Medium, children)
 }
 
 /// The width a row of `children` asks for, the last of which is the control `last`.
@@ -367,7 +419,7 @@ fn width_asked(
         height: WIDE,
         focused: false,
     };
-    let (tree, mut ui) = (row(Gap::Small, children), Ui::new());
+    let (tree, mut ui) = (row(Gap::Medium, children), Ui::new());
     drop(ui.view(&tree, area, lengths, measure));
     let end = ui.rect_of(&tree, last, lengths, measure);
     // A ring's reach at the right, as the control's place has at the left, and a pixel for
@@ -384,42 +436,33 @@ fn scopes_row(
     tight: Tight,
 ) -> Vec<Widget<'static, ChromeMessage>> {
     let mut children = Vec::new();
+    let mut control = Vec::new();
     if !scopes.places.is_empty() {
-        let (labels, messages) = scopes.places.iter().cloned().unzip();
-        if tight < Tight::NoLead {
-            children.push(Widget::styled("Change for", TextStyle::Muted));
+        if tight.has_lead {
+            children.push(Widget::styled("Change for", TextStyle::Small));
         }
-        children.push(choose(
-            SCOPE_SWITCH,
-            "Change for",
-            labels,
-            messages,
-            scopes.shown,
-        ));
+        control.push(places_switch(scopes, tight));
     }
     if !scopes.rules.is_empty() {
         let items = scopes.rules.iter().cloned();
-        // A chevron alone beside the places, until a rule is chosen.
-        let kind = if scopes.rule.is_some() {
-            ButtonKind::On
-        } else {
-            ButtonKind::Quiet
-        };
-        children.push(Widget::Menu(Menu {
+        // A chevron alone: the switch beside it names the rule once one is chosen.
+        control.push(Widget::Menu(Menu {
             key: SCOPE_MENU,
             label: "Symbol and timeframe".into(),
             trigger: MenuTrigger::Button {
-                label: scopes.rule.clone().unwrap_or_default().into(),
-                kind,
+                label: "".into(),
+                kind: ButtonKind::Quiet,
             },
             items: items
                 .map(|(label, message)| MenuItem::action(label, message))
                 .collect(),
         }));
     }
+    // Side by side, so the two read as one control.
+    children.push(row(Gap::None, control));
     children.push(Widget::Fill);
     if let Some((name, message)) = reset {
-        let label = if tight < Tight::ShortReset {
+        let label = if tight.names_reset {
             format!("Reset {name}")
         } else {
             "Reset".to_owned()
@@ -427,6 +470,23 @@ fn scopes_row(
         children.push(button(RESET_PAGE, label, ButtonKind::Quiet, message));
     }
     children
+}
+
+/// The switch between the places of `scopes`, with the rule after them once one is chosen.
+fn places_switch(scopes: &Scopes, tight: Tight) -> Widget<'static, ChromeMessage> {
+    let places = scopes.places.iter().cloned();
+    let (mut labels, mut messages): (Vec<_>, Vec<_>) = places
+        .map(|(label, message)| (Cow::Borrowed(label), message))
+        .unzip();
+    let chosen = scopes.rule.as_ref().and_then(|name| {
+        let mut rules = scopes.rules.iter();
+        rules.find(|(label, _)| label == name)
+    });
+    if let Some((label, message)) = chosen {
+        labels.push(tight.cut(label).into());
+        messages.push(message.clone());
+    }
+    choose(SCOPE_SWITCH, "Change for", labels, messages, scopes.shown)
 }
 
 /// Builds the button under a form that shows its `count` advanced fields, or hides them while they
@@ -667,7 +727,7 @@ fn search_control(
             };
             let pending = draft.filter(|(editing, _)| editing == &target);
             let text = pending.map_or(saved, |(_, text)| text);
-            draft_control(key, hit, text, text != saved)
+            draft_control(key, hit, text, saved)
         }
     }
 }
@@ -701,9 +761,10 @@ fn draft_control(
     key: Key,
     hit: &SearchHit,
     text: &str,
-    changed: bool,
+    saved: &str,
 ) -> Widget<'static, ChromeMessage> {
     let target = hit.edit_target.clone();
+    let (changed, saved) = (text != saved, saved.to_owned());
     let submit = ChromeMessage::set(target.clone(), Setting::Str(text.to_owned()));
     let input = Widget::TextField(TextField {
         key,
@@ -713,6 +774,7 @@ fn draft_control(
         look: FieldLook::Box,
         on_change: Some(Handler::new(move |text| ChromeMessage::Draft {
             target: target.clone(),
+            changed: text != saved,
             text,
         })),
         on_submit: (changed || !hit.held).then(|| submit.clone()),
@@ -1013,9 +1075,9 @@ fn origin_actions(origin: &Origin) -> Vec<Widget<'static, ChromeMessage>> {
         let message = ChromeMessage::reset(target);
         action(ORIGIN_RESET, "Reset".to_owned(), message)
     });
-    let moves = origin.moves.iter().enumerate().map(|(index, to)| {
-        let message = ChromeMessage::Act(Action::Move(Move::clone(to)));
-        action(ORIGIN_MOVE.child(index as u64), to.label(), message)
+    let moves = origin.moves.iter().enumerate().map(|(index, moved)| {
+        let message = ChromeMessage::Act(Action::Move(Move::clone(moved)));
+        action(ORIGIN_MOVE.child(index as u64), moved.label(), message)
     });
     reset.into_iter().chain(moves).collect()
 }

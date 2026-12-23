@@ -682,6 +682,22 @@ fn escape_drops_typed_text_and_leaving_the_field_applies_it() {
 }
 
 #[test]
+fn text_typed_and_deleted_again_is_no_edit() {
+    let fx = typing_fixture("settings-draft-same");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let mut ui = typing_in_source(&fx, &theme);
+    assert!(ui.draft.is_some());
+    // The saved text again, which the `x` took the place of.
+    drop(ui.input(env, &named(NamedKey::Backspace), SIZE));
+    drop(ui.text(env, &TextEvent::Commit("close".into())));
+    drop(ui.draw(env, SIZE));
+    assert_eq!(ui.draft, None);
+    let left = ui.input(env, &named(NamedKey::Tab), SIZE);
+    assert_eq!(left.actions, [], "the place still inherits it");
+}
+
+#[test]
 fn moving_the_pointer_over_the_pane_leaves_typed_text_unapplied() {
     let fx = typing_fixture("settings-draft-hover");
     let theme = Theme::new(Mode::Dark);

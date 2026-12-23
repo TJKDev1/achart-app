@@ -21,7 +21,8 @@ use achart_chart::{ChartError, ChartView};
 use achart_core::{ChartId, Setting};
 use achart_desktop::{
     ColourPicker, Cursor, FormContext, FormEdit, FormFrame, Host, LayerTarget, LogicalSize,
-    PickerColours, PickerResponse, Preferences, SettingsScreen, Subject, TextArea, WindowKey,
+    PickerColours, PickerResponse, Preferences, SettingsScreen, Subject, TextArea, Variant,
+    WindowKey,
 };
 use achart_draw::input::{
     Button, Input, Key, KeyState, Modifiers, NamedKey, PointerAction, PointerEvent, TextEvent,
@@ -38,17 +39,17 @@ use self::catalog::{
     input_schema, non_default_settings, plugin_schema, subject_title, why_entries,
 };
 use self::layout::{
-    Layout, Shape, area_of, card_rule, clipped_frame, contains, filled, frame_commands,
-    local_input, to_cursor, translate_text_area,
+    Layout, Shape, area_of, clipped_frame, contains, filled, frame_commands, local_input,
+    to_cursor, track_end, translate_text_area,
 };
 pub(crate) use self::origin::Move;
-use self::origin::{Origin, OriginCard};
+use self::origin::{ObjectPage, Origin, OriginCard};
 use self::pages::Scopes;
 use self::preview::Preview;
 use self::search::{Destination, SearchHit, search_fields};
 use self::views::{
-    ChromeMessage, HeaderMode, NavSection, SCOPE_MENU, SEARCH_FIELD, bar_tree, changed_tree,
-    first_action, header_tree, more_tree, origin_tree, preview_title, scopes_tree,
+    ChromeMessage, HeaderMode, NavSection, SCOPE_MENU, SCOPE_SWITCH, SEARCH_FIELD, bar_tree,
+    changed_tree, header_tree, more_tree, origin_tree, preview_title, scopes_tree,
     search_control_key, search_tree, sidebar_tree, why_tree,
 };
 
@@ -436,35 +437,12 @@ impl SettingsUi {
         commands: &mut Vec<Command>,
     ) {
         let origin = self.origin_of_card(env);
-        let window = self.layout.window;
         let Some((open, origin)) = self.origin.as_mut().zip(origin) else {
             self.origin = None;
             return;
         };
-        let place = CardPlace {
-            anchor: under_row(open.anchor, lengths),
-            room: window,
-        };
-        let tree = origin_tree(&origin);
         let measure = env.host.measurer();
-        if std::mem::take(&mut open.by_key) {
-            open.card.ui_mut().set_focus(first_action(&origin));
-        }
-        let frame = open.card.view(&tree, place, lengths, measure);
-        // The card draws its widgets in a clip of their own, and no line past its padding.
-        let widgets = frame.commands.iter().find_map(|command| {
-            let Command::Clip { offset, .. } = command else {
-                return None;
-            };
-            Some(offset.y)
-        });
-        let first = first_action(&origin)
-            .and_then(|key| open.card.ui_mut().rect_of(&tree, key, lengths, measure));
-        commands.extend(frame.commands);
-        if let Some((top, first)) = widgets.zip(first) {
-            let y = (top + first.y - lengths.length(LengthToken::SmallSpace)).round();
-            commands.extend(card_rule(env.theme, frame.rect, y));
-        }
+        commands.extend(open.draw(&origin, self.layout.window, env.theme, (lengths, measure)));
     }
 
     /// What the open card says, or `None` if no card is open or its value is the default now.
@@ -479,8 +457,14 @@ impl SettingsUi {
                 Page::Plugin(plugin) => origin::of_defaults(env.host, chart, plugin, entry),
                 Page::Subject { subject, .. } => {
                     let stack = env.host.settings_stack(*subject).ok()?;
-                    let of = (chart, *subject);
-                    origin::of_subject(env.host, of, (&stack, context.target), entry)
+                    let page = ObjectPage {
+                        host: env.host,
+                        chart,
+                        subject: *subject,
+                        stack: &stack,
+                        target: context.target,
+                    };
+                    origin::of_subject(page, entry)
                 }
                 Page::App | Page::Changed => None,
             }
@@ -759,9 +743,11 @@ impl SettingsUi {
         }
         let form = self.form_area(env);
         let ring = lengths.length(LengthToken::FocusWidth);
-        // Under the labels, which the form's column of dots sets in.
-        let indent =
-            lengths.length(LengthToken::IconSize) + lengths.length(LengthToken::SmallSpace);
+        // Its padding starts before the labels, which the form's column of dots sets in, so its
+        // chevron is under them.
+        let indent = lengths.length(LengthToken::IconSize)
+            + lengths.length(LengthToken::SmallSpace)
+            - lengths.length(LengthToken::MediumSpace);
         let at = Rect {
             x: form.x + indent - ring,
             y: form.y + height + lengths.length(LengthToken::MediumSpace) - ring,
@@ -814,6 +800,14 @@ impl SettingsUi {
             .view(&tree, area_of(at, focused), lengths, env.host.measurer());
         self.scopes_list = frame.popover.as_ref().map(|list| in_window(list.rect, at));
         commands.push(self.layout.scopes_rule(env.theme));
+        let mut place = |key| {
+            self.scopes_ui
+                .rect_of(&tree, key, lengths, env.host.measurer())
+        };
+        if let Some((switch, menu)) = place(SCOPE_SWITCH).zip(place(SCOPE_MENU)) {
+            let (switch, menu) = (in_window(switch, at), in_window(menu, at));
+            commands.extend(track_end(env.theme, switch, menu));
+        }
         commands.extend(clipped_frame(
             env.theme,
             0,
@@ -1350,7 +1344,11 @@ impl SettingsUi {
             }
             self.draft = None;
             match message {
-                ChromeMessage::Draft { target, text } => self.draft = Some((target, text)),
+                ChromeMessage::Draft {
+                    target,
+                    text,
+                    changed,
+                } => self.draft = changed.then_some((target, text)),
                 ChromeMessage::Search(query) => {
                     self.query = query;
                     self.colour_pick = None;
@@ -1391,6 +1389,19 @@ impl SettingsUi {
                 } => self.open_colour_pick(target, &value, &default, held),
                 ChromeMessage::Act(action) => outcome.actions.push(action),
             }
+        }
+    }
+
+    /// Opens the page of the rule that `moved` put a value in, if the page changed your defaults for
+    /// all charts. They no longer hold the value, so there it would look lost.
+    pub(crate) fn follow_move(&mut self, host: &Host, moved: &Move) {
+        let was_here = matches!(&self.page, Page::Plugin(plugin) if *plugin == moved.from.plugin);
+        if was_here
+            && moved.to != Variant::All
+            && let Some(page) =
+                pages::rule_page(host, self.chart, &moved.from.plugin, moved.to.clone())
+        {
+            self.switch_page(page);
         }
     }
 
@@ -1569,19 +1580,6 @@ fn ui_text_area(area: achart_ui::TextArea, origin: Rect) -> TextArea {
         origin.x,
         origin.y,
     )
-}
-
-/// Where the card of the dot in `dot` opens from: beside the dot, and as tall as its row, so the
-/// card is under the setting's name and leaves the whole row in sight.
-fn under_row(dot: Rect, lengths: &Lengths) -> Rect {
-    let small = lengths.length(LengthToken::SmallSpace);
-    let height = lengths.length(LengthToken::ControlHeight) + 2.0 * small;
-    Rect {
-        x: dot.x + dot.width + small,
-        y: dot.y + (dot.height - height) / 2.0,
-        width: 0.0,
-        height,
-    }
 }
 
 /// `rect`, in the pixels of the region `at`, in the window's.
