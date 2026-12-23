@@ -235,18 +235,6 @@ fn header_and_badge_geometry_match_theme_metrics() {
     let one = measure_heading(SYMBOL_PRESETS[0], size, measure);
     let (width, height) = badge_size(&one, size, pad);
     assert!(near(width, height), "a square for one symbol");
-    // A badge half as wide again as it is high is a long one, which keeps its height.
-    let long = Metrics {
-        advance: 20.5,
-        ascent: 10.0,
-        descent: 2.0,
-        boundaries: Vec::new(),
-    };
-    let (width, height) = badge_size(&long, 15.0, 4.0);
-    assert!(
-        near(width, 28.5) && near(height, 19.0),
-        "{width} by {height}"
-    );
     assert!(near(
         compute_header_height(Some(&wide_mark), &theme, measure),
         badge_h.max(heading.height())
@@ -390,6 +378,30 @@ fn right_edges(commands: &[Command]) -> Vec<(f32, f32)> {
             edges
         })
         .collect()
+}
+
+#[test]
+fn a_badge_is_square_until_its_symbol_is_long() {
+    let symbol = |advance| Metrics {
+        advance,
+        ascent: 10.0,
+        descent: 2.0,
+        boundaries: Vec::new(),
+    };
+    // Text of 15 with 4 around it is 19 high, and a badge from 28.5 wide keeps that height.
+    for (advance, expected) in [
+        (5.0, (19.0, 19.0)),
+        (12.0, (20.0, 20.0)),
+        (20.4, (28.4, 28.4)),
+        (20.5, (28.5, 19.0)),
+        (40.0, (48.0, 19.0)),
+    ] {
+        let (width, height) = badge_size(&symbol(advance), 15.0, 4.0);
+        assert!(
+            near(width, expected.0) && near(height, expected.1),
+            "{advance}: {width} by {height}"
+        );
+    }
 }
 
 #[test]
