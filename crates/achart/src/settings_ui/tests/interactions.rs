@@ -11,7 +11,7 @@ use achart_host::settings_schema::FieldKind;
 
 use super::super::appearance::{app_fields, shown_fields};
 use super::super::catalog::{ChangedIn, default_target, plugin_schema, stack_labels};
-use super::super::layout::{Layout, contains};
+use super::super::layout::{Layout, Shape, contains};
 use super::super::search::Destination;
 use super::super::views::ChromeMessage;
 use super::super::{
@@ -196,7 +196,7 @@ fn outside_padding_and_header_pointer_events_route_accurately() {
     let env = fx.env(&theme);
     let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
     drop(ui.draw(env, SIZE));
-    let layout = Layout::compute(&theme, SIZE, false);
+    let layout = Layout::compute(&theme, SIZE, Shape::Full);
 
     // Hovering outside the dialog must not close Settings; primary click does.
     let moved_outside = Input::Pointer(PointerEvent {
@@ -250,7 +250,7 @@ fn a_page_shows_its_focus_ring_for_keys_and_not_for_presses() {
     let env = fx.env(&theme);
     let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
     drop(ui.draw(env, SIZE));
-    let side = Layout::compute(&theme, SIZE, false).sidebar.unwrap();
+    let side = Layout::compute(&theme, SIZE, Shape::Full).sidebar.unwrap();
     let page = Point::new(side.x + 20.0, side.y + 50.0);
     drop(ui.input(env, &click(page), SIZE));
     drop(ui.input(env, &release(page), SIZE));
@@ -274,7 +274,7 @@ fn a_page_title_sits_at_one_height_with_and_without_controls_beside_it() {
     let theme = Theme::new(Mode::Dark);
     let env = fx.env(&theme);
     let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
-    let header = Layout::compute(&theme, SIZE, false).header.unwrap();
+    let header = Layout::compute(&theme, SIZE, Shape::Full).header;
     let mut title_y = |destination, title: &str| {
         ui.open_destination(&fx.host, destination);
         let commands = ui.draw(env, SIZE);
@@ -306,7 +306,7 @@ fn a_page_title_sits_at_one_height_with_and_without_controls_beside_it() {
 /// Opens the Theme menu in a window of `size`, and returns where its last row is.
 fn last_theme_row(ui: &mut SettingsUi, env: SettingsEnv<'_>, size: LogicalSize<u32>) -> Point {
     drop(ui.draw(env, size));
-    let pane = Layout::compute(env.theme, size, false).pane;
+    let pane = Layout::compute(env.theme, size, Shape::Full).pane;
     let theme = Point::new(pane.x + 140.0, pane.y + 60.0);
     drop(ui.input(env, &click(theme), size));
     drop(ui.input(env, &release(theme), size));
@@ -323,13 +323,13 @@ fn a_menu_that_reaches_past_the_dialog_still_takes_the_press() {
     let size = LogicalSize::new(640, 300);
     let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
     let last = last_theme_row(&mut ui, env, size);
-    let layout = Layout::compute(&theme, size, false);
+    let layout = Layout::compute(&theme, size, Shape::Full);
     assert!(
         !contains(layout.pane, last),
         "{last:?} in {:?}",
         layout.pane
     );
-    assert_eq!(ui.region_at(last), Region::ViewBody(layout.pane));
+    assert_eq!(ui.region_at(env, last), Region::ViewBody(layout.pane));
     let picked = Action::Edit {
         target: EditTarget::App {
             field: THEME_SETTING.into(),
@@ -444,15 +444,20 @@ fn your_defaults_and_rules_reset_in_the_preferences_too() {
 fn a_press_in_a_form_goes_to_the_form() {
     let fx = Fixture::new("settings-form-region");
     let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
     let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
-    drop(ui.draw(fx.env(&theme), SIZE));
-    let layout = Layout::compute(&theme, SIZE, false);
-    let inside = Point::new(layout.body.x + 5.0, layout.body.y + 5.0);
-    let beside = Point::new(layout.body.x - 5.0, layout.body.y + 5.0);
-    assert_eq!(ui.region_at(inside), Region::ViewBody(layout.pane));
+    drop(ui.draw(env, SIZE));
+    let layout = Layout::compute(&theme, SIZE, Shape::Full);
+    let inside = Point::new(layout.pane.x + 5.0, layout.pane.y + 5.0);
+    let beside = Point::new(layout.form.x - 5.0, layout.form.y + 5.0);
+    assert_eq!(ui.region_at(env, inside), Region::ViewBody(layout.pane));
     ui.open_destination(&fx.host, Destination::Plugin(SAMPLE_SOURCE.into()));
-    assert_eq!(ui.region_at(inside), Region::FormBody);
-    assert_eq!(ui.region_at(beside), Region::DialogPadding);
+    assert_eq!(ui.region_at(env, inside), Region::Scopes(layout.scopes));
+    let inside = Point::new(layout.form.x + 5.0, layout.form.y + 5.0);
+    assert_eq!(ui.region_at(env, inside), Region::FormBody);
+    assert_eq!(ui.region_at(env, beside), Region::FormBody, "nobody else's");
+    let outside = Point::new(1.0, 1.0);
+    assert_eq!(ui.region_at(env, outside), Region::DialogPadding);
 }
 
 #[test]
@@ -485,7 +490,7 @@ fn the_ring_stays_while_the_pointer_moves_and_goes_on_a_press() {
     let env = fx.env(&theme);
     let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
     drop(ui.draw(env, SIZE));
-    let side = Layout::compute(&theme, SIZE, false).sidebar.unwrap();
+    let side = Layout::compute(&theme, SIZE, Shape::Full).sidebar.unwrap();
     let page = Point::new(side.x + 20.0, side.y + 50.0);
     drop(ui.input(env, &click(page), SIZE));
     drop(ui.input(env, &named(NamedKey::ArrowDown), SIZE));
@@ -514,10 +519,16 @@ fn the_navigation_marks_only_the_page_on_show_and_counts_changes() {
             .collect::<Vec<_>>()
     };
     let subject = Destination::Subject(Subject::Node(fx.sample));
-    let plugin = Destination::Plugin("chart.candles".into());
-    for page in [Destination::App, subject, plugin] {
-        ui.open_destination(&fx.host, page.clone());
-        assert_eq!(active(&ui, &fx), [ChromeMessage::Open(page)]);
+    let sample = Destination::Plugin(SAMPLE_SOURCE.into());
+    let candles = Destination::Plugin("chart.candles".into());
+    let pages = [
+        (Destination::App, Destination::App),
+        (subject, sample),
+        (candles.clone(), candles),
+    ];
+    for (page, entry) in pages {
+        ui.open_destination(&fx.host, page);
+        assert_eq!(active(&ui, &fx), [ChromeMessage::Open(entry)]);
     }
     send(&mut ui, &fx.host, vec![ChromeMessage::Search("up".into())]);
     assert_eq!(active(&ui, &fx), [], "a search is on no page");
@@ -576,7 +587,7 @@ fn typing_in_source(fx: &Fixture, theme: &Theme) -> SettingsUi {
     let query = ChromeMessage::Search("source".into());
     send(&mut ui, &fx.host, vec![query]);
     drop(ui.draw(env, SIZE));
-    let body = Layout::compute(theme, SIZE, false).body;
+    let body = Layout::compute(theme, SIZE, Shape::Full).pane;
     let point = Point::new(body.x + 60.0, body.y + 40.0);
     drop(ui.input(env, &click(point), SIZE));
     drop(ui.input(env, &release(point), SIZE));
@@ -594,7 +605,7 @@ fn sets_source(action: &Action) -> bool {
     } if plugin == MOVING_AVERAGE && field == "source" && source.contains('x'))
 }
 
-fn named(key: NamedKey) -> Input {
+pub(super) fn named(key: NamedKey) -> Input {
     key_press(Key::Named(key), Key::Named(key), Modifiers::default())
 }
 
@@ -615,7 +626,7 @@ fn escape_drops_typed_text_and_leaving_the_field_applies_it() {
             .is_empty()
     );
 
-    let layout = Layout::compute(&theme, SIZE, false);
+    let layout = Layout::compute(&theme, SIZE, Shape::Full);
     let side = layout.sidebar.unwrap();
     let search = click(Point::new(side.x + 20.0, side.y + 14.0));
     // The first page under the search field, which opens on the press.
@@ -642,7 +653,7 @@ fn moving_the_pointer_over_the_pane_leaves_typed_text_unapplied() {
     let env = fx.env(&theme);
     let mut ui = typing_in_source(&fx, &theme);
     let typed = ui.draft.clone();
-    let body = Layout::compute(&theme, SIZE, false).body;
+    let body = Layout::compute(&theme, SIZE, Shape::Full).pane;
     let moved = Input::Pointer(PointerEvent {
         action: PointerAction::Moved,
         point: Point::new(body.x + 60.0, body.y + 60.0),
@@ -674,7 +685,7 @@ fn sidebar_search_pane_and_form_route_ime_and_keys() {
     let env = fx.env(&theme);
     let mut ui = SettingsUi::open_full(fx.window, None);
     drop(ui.draw(env, SIZE));
-    let layout = Layout::compute(&theme, SIZE, false);
+    let layout = Layout::compute(&theme, SIZE, Shape::Full);
     let side = layout.sidebar.unwrap();
 
     // Clicking the sidebar Search field focuses it for IME text and incremental typing/backspace.
@@ -698,7 +709,7 @@ fn sidebar_search_pane_and_form_route_ime_and_keys() {
     );
 
     // Clicking a live Search text field routes keyboard and IME input to the non-form body pane.
-    let view_pt = Point::new(layout.body.x + 60.0, layout.body.y + 40.0);
+    let view_pt = Point::new(layout.pane.x + 60.0, layout.pane.y + 40.0);
     drop(ui.input(env, &click(view_pt), SIZE));
     drop(ui.input(env, &release(view_pt), SIZE));
     let tab = |mods| key_press(Key::Named(NamedKey::Tab), Key::Named(NamedKey::Tab), mods);
@@ -714,8 +725,8 @@ fn sidebar_search_pane_and_form_route_ime_and_keys() {
     send(&mut ui, &fx.host, vec![ChromeMessage::ClearSearch]);
     drop(ui.draw(env, SIZE));
     let body_pt = Point::new(
-        layout.body.x + 120.0,
-        layout.body.y + layout.body.height - 20.0,
+        layout.pane.x + 120.0,
+        layout.pane.y + layout.pane.height - 20.0,
     );
     drop(ui.input(env, &click(body_pt), SIZE));
     drop(ui.input(env, &release(body_pt), SIZE));
@@ -792,12 +803,12 @@ fn search_and_reset_chrome_messages_emit_live_actions() {
     let edit = send(
         &mut ui,
         &fx.host,
-        vec![ChromeMessage::EditSearch {
-            target: EditTarget::App {
+        vec![ChromeMessage::set(
+            EditTarget::App {
                 field: MODE_SETTING.into(),
             },
-            value: Setting::Str("dark".into()),
-        }],
+            Setting::Str("dark".into()),
+        )],
     );
     assert_eq!(
         edit.actions,
@@ -813,9 +824,9 @@ fn search_and_reset_chrome_messages_emit_live_actions() {
         &mut ui,
         &fx.host,
         vec![
-            ChromeMessage::Reset(candles_up.clone()),
-            ChromeMessage::ResetChart(fx.chart),
-            ChromeMessage::Close,
+            ChromeMessage::reset(candles_up.clone()),
+            ChromeMessage::Act(Action::ResetChart(fx.chart)),
+            ChromeMessage::Act(Action::Close),
         ],
     );
     assert_eq!(
@@ -847,7 +858,6 @@ fn form_reset_and_colour_picker_pick_emit_actions() {
     );
     let mut form_out = super::Outcome::default();
     ui.apply_form_edits(
-        &fx.host,
         vec![
             FormEdit::Reset { field: "up".into() },
             FormEdit::PickColour { field: "up".into() },
@@ -963,7 +973,9 @@ fn node_settings_open_closes_picker_routes_text_and_respects_trust_precedence() 
             .text(&mut fx.host, fx.window, TextEvent::Commit(String::new()))
             .unwrap()
     );
-    let side = Layout::compute(&fx.app.theme, SIZE, false).sidebar.unwrap();
+    let side = Layout::compute(&fx.app.theme, SIZE, Shape::Full)
+        .sidebar
+        .unwrap();
     let search_pt = Point::new(side.x + 20.0, side.y + 14.0);
     assert!(
         fx.app
@@ -1018,7 +1030,7 @@ fn settings_input_redraws_on_toast_expiry_alone() {
     fx.host
         .set_layer_value(&node_target, "history", Some(Setting::Int(222)))
         .unwrap();
-    let layout = Layout::compute(&fx.app.theme, SIZE, false);
+    let layout = Layout::compute(&fx.app.theme, SIZE, Shape::Full);
     let pad_click = click(Point::new(layout.dialog.x + 2.0, layout.dialog.y + 2.0));
     assert!(
         fx.app

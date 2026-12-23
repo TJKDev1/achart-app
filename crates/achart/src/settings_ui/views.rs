@@ -4,19 +4,21 @@
 use std::borrow::Cow;
 
 use achart_core::{ChartId, Setting, Settings};
+use achart_desktop::{LayerTarget, Subject};
 use achart_draw::Paint;
 use achart_draw::theme::ColorToken;
 use achart_host::settings_schema::{FieldKind, LineStyle, SettingsSchema, same_setting};
 use achart_ui::{
     Axis, Button, ButtonIcon, ButtonKind, CheckLook, Checkbox, Choices, FieldLook, Gap, Grid,
-    Handler, Icon, Key, List, NumberField, RowEnd, RowParts, Rows, Scroll, Stack, Swatch,
-    TextField, TextStyle, Widget,
+    Handler, Icon, Key, List, Menu, MenuItem, MenuTrigger, NumberField, RowEnd, RowParts, Rows,
+    Scroll, Stack, Swatch, TextField, TextStyle, Widget,
 };
 
-use super::EditTarget;
 use super::appearance::shown_fields;
 use super::catalog::{ChangedGroups, ChangedIn, WhyEntry, WhySource};
+use super::pages::Scopes;
 use super::search::{Destination, SearchHit, SearchResults};
+use super::{Action, Change, EditTarget};
 
 /// Fallback colour token setting used when a colour field's default is unreadable.
 pub(crate) const FALLBACK_COLOUR_SETTING: &str = "{color.up}";
@@ -42,6 +44,10 @@ const NAV_SECTION: Key = Key::named("settings.nav");
 const CLOSE_BUTTON: Key = Key::named("settings.close");
 const ALL_SETTINGS_BUTTON: Key = Key::named("settings.all_settings");
 const VIEW_SWITCH: Key = Key::named("settings.view_switch");
+const SCOPE_SWITCH: Key = Key::named("settings.scope");
+pub(super) const SCOPE_MENU: Key = Key::named("settings.scope.rule");
+const MORE_SWITCH: Key = Key::named("settings.more");
+const RESET_PAGE: Key = Key::named("settings.reset");
 const RESET_CHART_BUTTON: Key = Key::named("settings.reset_chart");
 const SEARCH_CLEAR_BUTTON: Key = Key::named("settings.search.clear");
 const PANE_SCROLL: Key = Key::named("settings.pane.scroll");
@@ -78,31 +84,47 @@ pub(crate) enum ChromeMessage {
     /// Opens the "Why this value?" row of a field, and closes the one that was open.
     OpenWhy(Option<String>),
     FilterChanged(Option<ChangedIn>),
-    Reset(EditTarget),
-    ResetChart(ChartId),
+    /// Changes `target`, a rule for a symbol or timeframe, on the page of `subject`.
+    ChangeFor {
+        subject: Subject,
+        target: LayerTarget,
+    },
+    /// Shows or hides the advanced fields.
+    ShowMore(bool),
     Draft {
         target: EditTarget,
         text: String,
-    },
-    EditSearch {
-        target: EditTarget,
-        value: Setting,
     },
     PickSearchColour {
         target: EditTarget,
     },
     PickColourValue(String),
     CancelColour,
-    Close,
+    /// Asks the app for an action and changes nothing in the screen itself.
+    Act(Action),
+}
+
+impl ChromeMessage {
+    /// Sets `target` to `value`.
+    pub(super) fn set(target: EditTarget, value: Setting) -> Self {
+        let change = Change::Set(value);
+        Self::Act(Action::Edit { target, change })
+    }
+
+    /// Takes `target`'s value away.
+    pub(super) fn reset(target: EditTarget) -> Self {
+        let change = Change::Reset;
+        Self::Act(Action::Edit { target, change })
+    }
 }
 
 /// What the page's header holds beside its title.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum HeaderMode {
     /// Active search query with a Clear button.
     Search,
-    /// Chart subject with Form / "Why this value?" switch.
-    Subject { why: bool },
+    /// An object's views, each with what choosing it does, and the index of the one on show.
+    Views(Vec<(String, ChromeMessage)>, usize),
     /// Changed view with its filter and an optional "Reset chart" button.
     Changed {
         only: Option<ChangedIn>,
@@ -220,7 +242,7 @@ pub(crate) fn bar_tree(quick: bool) -> Widget<'static, ChromeMessage> {
         label: "Close".into(),
         icon: ButtonIcon::Only(Icon::CLOSE),
         kind: ButtonKind::Quiet,
-        on_press: Some(ChromeMessage::Close),
+        on_press: Some(ChromeMessage::Act(Action::Close)),
     }));
     row(Gap::Small, children)
 }
@@ -235,13 +257,10 @@ pub(crate) fn header_tree(title: String, mode: HeaderMode) -> Widget<'static, Ch
             ButtonKind::Quiet,
             ChromeMessage::ClearSearch,
         )),
-        HeaderMode::Subject { why } => children.push(Widget::Segmented(Choices {
-            key: VIEW_SWITCH,
-            options: vec!["Form".into(), "Why this value?".into()],
-            selected: usize::from(why),
-            label: "View".into(),
-            on_select: Some(Handler::new(|index| ChromeMessage::SetWhy(index == 1))),
-        })),
+        HeaderMode::Views(views, selected) => {
+            let (labels, messages): (Vec<_>, Vec<_>) = views.into_iter().unzip();
+            children.push(choose(VIEW_SWITCH, "View", labels, messages, selected));
+        }
         HeaderMode::Changed {
             only,
             resettable_chart,
@@ -251,7 +270,7 @@ pub(crate) fn header_tree(title: String, mode: HeaderMode) -> Widget<'static, Ch
                     RESET_CHART_BUTTON,
                     "Reset chart",
                     ButtonKind::Quiet,
-                    ChromeMessage::ResetChart(chart),
+                    ChromeMessage::Act(Action::ResetChart(chart)),
                 ));
             }
             let options = CHANGED_FILTERS.map(|(_, label)| label.into()).into();
@@ -270,6 +289,88 @@ pub(crate) fn header_tree(title: String, mode: HeaderMode) -> Widget<'static, Ch
             }));
         }
         HeaderMode::Plain => {}
+    }
+    row(Gap::Small, children)
+}
+
+/// Two or more options side by side, each sending its message.
+fn choose(
+    key: Key,
+    label: &'static str,
+    options: Vec<impl Into<Cow<'static, str>>>,
+    messages: Vec<ChromeMessage>,
+    selected: usize,
+) -> Widget<'static, ChromeMessage> {
+    Widget::Segmented(Choices {
+        key,
+        options: options.into_iter().map(Into::into).collect(),
+        selected,
+        label: label.into(),
+        on_select: Some(Handler::new(move |index: usize| {
+            let message = messages.get(index).cloned();
+            message.unwrap_or(ChromeMessage::ClearSearch)
+        })),
+    })
+}
+
+/// Builds the row under a page's title: whose values it changes, and at the right the advanced
+/// fields' switch, showing them if `more`, and Reset.
+pub(super) fn scopes_tree(scopes: Scopes, more: bool) -> Widget<'static, ChromeMessage> {
+    let mut children = Vec::new();
+    if !scopes.places.is_empty() {
+        let (labels, messages) = scopes.places.into_iter().unzip();
+        children.push(Widget::styled("Change for", TextStyle::Muted));
+        children.push(choose(
+            SCOPE_SWITCH,
+            "Change for",
+            labels,
+            messages,
+            scopes.shown,
+        ));
+    }
+    if !scopes.rules.is_empty() {
+        let is_rule = scopes.rule.is_some();
+        let items = scopes.rules.into_iter();
+        children.push(Widget::Menu(Menu {
+            key: SCOPE_MENU,
+            label: "Symbol and timeframe".into(),
+            trigger: MenuTrigger::Button {
+                label: scopes.rule.unwrap_or_else(|| "Symbol".to_owned()).into(),
+                kind: if is_rule {
+                    ButtonKind::On
+                } else {
+                    ButtonKind::Quiet
+                },
+            },
+            items: items
+                .map(|(label, message)| MenuItem::action(label, message))
+                .collect(),
+        }));
+    }
+    children.push(Widget::Fill);
+    if scopes.has_more {
+        let (label, kind) = (
+            "More settings",
+            if more {
+                ButtonKind::On
+            } else {
+                ButtonKind::Off
+            },
+        );
+        children.push(button(
+            MORE_SWITCH,
+            label,
+            kind,
+            ChromeMessage::ShowMore(!more),
+        ));
+    }
+    if let Some((name, target)) = scopes.reset {
+        children.push(button(
+            RESET_PAGE,
+            format!("Reset {name}"),
+            ButtonKind::Quiet,
+            ChromeMessage::Act(Action::ResetLayer(target)),
+        ));
     }
     row(Gap::Small, children)
 }
@@ -308,7 +409,7 @@ fn reset_cell(key: Key, target: EditTarget) -> Widget<'static, ChromeMessage> {
         key,
         "Reset",
         ButtonKind::Quiet,
-        ChromeMessage::Reset(target),
+        ChromeMessage::reset(target),
     );
     row(Gap::None, vec![Widget::Fill, reset])
 }
@@ -430,9 +531,8 @@ fn search_control(
             label: "".into(),
             checked: hit.value == Setting::Bool(true),
             look: CheckLook::Switch,
-            on_toggle: Some(Handler::new(move |on| ChromeMessage::EditSearch {
-                target: target.clone(),
-                value: Setting::Bool(on),
+            on_toggle: Some(Handler::new(move |on| {
+                ChromeMessage::set(target.clone(), Setting::Bool(on))
             })),
         }),
         FieldKind::Int {
@@ -479,10 +579,10 @@ fn column_search_control(key: Key, hit: &SearchHit) -> Widget<'static, ChromeMes
         selected,
         label: hit.field.label.clone().into(),
         on_select: Some(Handler::new(move |index: usize| {
-            ChromeMessage::EditSearch {
-                target: target.clone(),
-                value: Setting::Str(columns.get(index).cloned().unwrap_or_default()),
-            }
+            ChromeMessage::set(
+                target.clone(),
+                Setting::Str(columns.get(index).cloned().unwrap_or_default()),
+            )
         })),
     })
 }
@@ -496,10 +596,7 @@ fn draft_control(
     text: &str,
     changed: bool,
 ) -> Widget<'static, ChromeMessage> {
-    let submit = ChromeMessage::EditSearch {
-        target: target.clone(),
-        value: Setting::Str(text.to_owned()),
-    };
+    let submit = ChromeMessage::set(target.clone(), Setting::Str(text.to_owned()));
     let input = Widget::TextField(TextField {
         key,
         text: text.to_owned().into(),
@@ -552,10 +649,7 @@ fn int_search_control(
                 reason = "step is integer and clamped to min..=max"
             )]
             let clamped = (next.round() as i64).clamp(min, max);
-            ChromeMessage::EditSearch {
-                target: target.clone(),
-                value: Setting::Int(clamped),
-            }
+            ChromeMessage::set(target.clone(), Setting::Int(clamped))
         })),
     })
 }
@@ -579,9 +673,8 @@ fn f64_search_control(
         step,
         unit: unit.to_owned().into(),
         label: hit.field.label.clone().into(),
-        on_change: Some(Handler::new(move |next: f64| ChromeMessage::EditSearch {
-            target: target.clone(),
-            value: Setting::F64(next),
+        on_change: Some(Handler::new(move |next: f64| {
+            ChromeMessage::set(target.clone(), Setting::F64(next))
         })),
     })
 }
@@ -604,10 +697,7 @@ fn choice_search_control(
         label: hit.field.label.clone().into(),
         on_select: Some(Handler::new(move |index: usize| {
             let value = values.get(index).cloned().unwrap_or_default();
-            ChromeMessage::EditSearch {
-                target: target.clone(),
-                value: Setting::Str(value),
-            }
+            ChromeMessage::set(target.clone(), Setting::Str(value))
         })),
     };
     if (2..=4).contains(&options.len()) {
@@ -636,10 +726,7 @@ fn line_style_search_control(key: Key, hit: &SearchHit) -> Widget<'static, Chrom
                 .get(index)
                 .copied()
                 .unwrap_or(LineStyle::Solid);
-            ChromeMessage::EditSearch {
-                target: target.clone(),
-                value: Setting::Str(style.name().to_owned()),
-            }
+            ChromeMessage::set(target.clone(), Setting::Str(style.name().to_owned()))
         })),
     })
 }
@@ -751,23 +838,20 @@ fn why_reset(index: usize, rank: usize, target: EditTarget) -> Widget<'static, C
         WHY_RESET.child(index as u64).child(rank as u64),
         "Reset",
         ButtonKind::Quiet,
-        ChromeMessage::Reset(target),
+        ChromeMessage::reset(target),
     )
 }
 
 /// Builds the inline colour picker view (`docs/SETTINGS.md` §10): default role first, then the
 /// theme's colour tokens.
 pub(crate) fn colour_picker_tree(
-    label: Option<String>,
     default_value: &str,
     height: f32,
 ) -> Widget<'static, ChromeMessage> {
     let fallback =
         Paint::from_setting(FALLBACK_COLOUR_SETTING).unwrap_or(Paint::Token(ColorToken::Up));
     let default_paint = Paint::from_setting(default_value).unwrap_or(fallback);
-    let heading = label.map(|label| Widget::styled(label, TextStyle::Strong));
-    let mut items: Vec<_> = heading.into_iter().collect();
-    items.extend([
+    let mut items = vec![
         Widget::Swatch(Swatch {
             key: PICKER_DEFAULT,
             paint: default_paint,
@@ -775,7 +859,7 @@ pub(crate) fn colour_picker_tree(
             on_press: Some(ChromeMessage::PickColourValue(default_value.to_owned())),
         }),
         Widget::Divider,
-    ]);
+    ];
     for (index, &(label, token, setting)) in PALETTE_SWATCHES.iter().enumerate() {
         items.push(Widget::Swatch(Swatch {
             key: PICKER_SWATCHES.child(index as u64),
