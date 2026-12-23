@@ -1043,19 +1043,16 @@ fn pressing_the_removed_mark_runs_the_apps_command() {
         node: None,
     };
     assert_eq!(shell.actions.calls.len(), 1);
-    for phase in [TouchPhase::Started, TouchPhase::Ended] {
+    for (phase, runs) in [(TouchPhase::Started, 2), (TouchPhase::Ended, 2)] {
         let touch = Event::Input(Input::Touch(TouchEvent {
             finger: 1,
             phase,
             point: inside,
         }));
         send(&mut shell, touch, &lengths);
+        assert_eq!(shell.actions.calls.len(), runs, "only as it lands");
     }
-    assert_eq!(
-        shell.actions.calls,
-        [run.clone(), run],
-        "one more, as it lands"
-    );
+    assert_eq!(shell.actions.calls, [run.clone(), run]);
 
     shell.installed(Installed::default()).unwrap();
     shell.view(&view, &lengths, &FixedMeasure).unwrap();

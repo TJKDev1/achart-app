@@ -150,7 +150,7 @@ fn prepare(reports: &mut Vec<String>) -> Result<Launch, Box<dyn Error>> {
     let mut host = host_with_preferences(&data, &stores)?;
     let installs = installed::folder_in(&data);
     let exe = env::current_exe()?;
-    let bars = load_bars(&mut host, &exe, &installs, &bundled::table(), reports)?;
+    let bars = load_plugins_and_bars(&mut host, &exe, &installs, reports)?;
     let mut dialogs = Dialogs::new();
     let (started, mut windows, as_saved) = start(&mut host, &mut opening, &bars, &mut dialogs)?;
     dialogs::startup_reports(&mut dialogs, reports);
@@ -255,14 +255,20 @@ fn remove_untouched(data: &Path, folder: &Path) -> io::Result<()> {
 /// # Errors
 ///
 /// If a plugin the app needs didn't load, or the candles have no settings schema.
-fn load_bars(
+fn load_plugins_and_bars(
     host: &mut Host,
     exe: &Path,
     installs: &PluginFolder,
-    table: &[Bundled],
     reports: &mut Vec<String>,
 ) -> Result<Bars, Box<dyn Error>> {
-    let loaded = load_plugins(host, &bundled::folder_beside(exe), installs, table, reports)?;
+    let table = bundled::table();
+    let loaded = load_plugins(
+        host,
+        &bundled::folder_beside(exe),
+        installs,
+        &table,
+        reports,
+    )?;
     let candles = loaded
         .series_schema(CANDLES)
         .ok_or_else(|| format!("{CANDLES} has no settings schema"))?;
@@ -484,13 +490,15 @@ fn open_windows(
     windows
         .restore(host.graph(), &started.windows, |_, _, _| ChartView::new())
         .map_err(|error| error.to_string())?;
+    // Before the clean-up, which keeps a source that an average still reads.
+    let refed = removal::sources::feed_all_moved(host);
     let replaced = removal::sources::drop_all_replaced(host);
     let as_saved = if windows.keys().is_empty() {
         charts::open_window(host, &mut windows, bars, sample)?;
         false
     } else {
         let placed = charts::place_missing_bars(host, &mut windows, bars, sample)?;
-        started.as_saved && placed == 0 && replaced == 0
+        started.as_saved && [placed, refed, replaced] == [0; 3]
     };
     // A workspace saved before charts took their source's symbol has charts with none. Naming
     // them in the repair drops the saved undo steps that touched them.

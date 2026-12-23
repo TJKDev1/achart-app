@@ -4,12 +4,17 @@
 //! one per open time and remembers what changed since the chart last heard, so an update sends
 //! the smallest changes: an append for a new bar, an update of the last row while a bar forms,
 //! and a revise only when an older bar changed.
+//!
+//! [`Bars`] also declares how many decimals the columns show, once a history says how many
+//! Kraken writes. The engine takes new column metadata only with a reset, so a change of
+//! decimals sends the bars whole.
 
 use achart_sdk::core::{
-    Change, Column, ColumnSpec, ColumnType, ColumnValues, Dataset, NodeError, Schema, Timestamp,
+    Change, Column, ColumnMeta, ColumnSpec, ColumnType, ColumnValues, Dataset, NodeError,
+    Precision, Schema, Timestamp,
 };
 
-use crate::kraken::Bar;
+use crate::kraken::{Bar, Ohlc};
 
 /// The engine's bar schema, which the app's charts and indicators read: keyed by `time`, when
 /// each bar opens.
@@ -36,8 +41,12 @@ pub(crate) struct Bars {
     sent: usize,
     /// The first row that changed since then, if one did.
     first_changed: Option<usize>,
-    /// Whether the bars were replaced whole since then.
+    /// Whether the bars were replaced whole since then, or the decimals changed.
     replaced: bool,
+    /// What the price columns declare: Auto until a history says.
+    price_precision: Precision,
+    /// What the volume column declares: Auto until a history has a trade.
+    volume_precision: Precision,
 }
 
 impl Bars {
@@ -88,6 +97,26 @@ impl Bars {
         self.replaced = true;
     }
 
+    /// Declares the decimals `ohlc` gives. Prices show all that Kraken writes. Volumes show
+    /// what [`volume_decimals`] picks from the first history with trades and then keep it, so
+    /// a reconnect's short history doesn't change them.
+    pub(crate) fn set_decimals(&mut self, ohlc: &Ohlc) {
+        let Some(written) = ohlc.decimals else {
+            return;
+        };
+        let price = Precision::Decimals(written.price);
+        let volume = match self.volume_precision {
+            Precision::Auto => volume_decimals(&ohlc.bars, written.volume)
+                .map_or(Precision::Auto, Precision::Decimals),
+            known @ (Precision::Decimals(_) | Precision::Step(_)) => known,
+        };
+        if (price, volume) != (self.price_precision, self.volume_precision) {
+            self.price_precision = price;
+            self.volume_precision = volume;
+            self.replaced = true;
+        }
+    }
+
     /// The changes since they were last taken, oldest first, which bring a dataset of the bars
     /// then up to the bars now. `reset` asks for the bars whole, as a node starting over must
     /// send them.
@@ -132,24 +161,48 @@ impl Bars {
     /// The bars in `range` as a dataset of [`bars_schema`].
     fn rows(&self, range: core::ops::Range<usize>) -> Result<Dataset, NodeError> {
         let bars = self.list.get(range).unwrap_or_default();
-        let column = |name, value: fn(&Bar) -> f64| {
-            Column::new(name, ColumnValues::F64(bars.iter().map(value).collect()))
+        let column = |name, precision, value: fn(&Bar) -> f64| {
+            Column::new(name, ColumnValues::F64(bars.iter().map(value).collect())).with_meta(
+                ColumnMeta {
+                    precision,
+                    ..ColumnMeta::default()
+                },
+            )
         };
         let columns = vec![
             Column::new(
                 "time",
                 ColumnValues::Timestamp(bars.iter().map(|bar| bar.time).collect()),
             ),
-            column("open", |bar| bar.open),
-            column("high", |bar| bar.high),
-            column("low", |bar| bar.low),
-            column("close", |bar| bar.close),
-            column("volume", |bar| bar.volume),
+            column("open", self.price_precision, |bar| bar.open),
+            column("high", self.price_precision, |bar| bar.high),
+            column("low", self.price_precision, |bar| bar.low),
+            column("close", self.price_precision, |bar| bar.close),
+            column("volume", self.volume_precision, |bar| bar.volume),
         ];
         Dataset::new(columns, Some("time")).map_err(|problem| NodeError {
             message: format!("the bars aren't a dataset: {problem}"),
         })
     }
+}
+
+/// The decimals that show the median volume of the `bars` that traded with four significant
+/// digits, and at most `written`: none for thousands of DOGE, one for 167.4 BTC. Kraken writes
+/// volumes with 5 or 8 decimals, too long to read in a legend. `None` if no bar traded.
+fn volume_decimals(bars: &[Bar], written: u8) -> Option<u8> {
+    let mut traded: Vec<f64> = bars
+        .iter()
+        .map(|bar| bar.volume)
+        .filter(|&volume| volume > 0.0)
+        .collect();
+    traded.sort_unstable_by(f64::total_cmp);
+    let mut scaled = *traded.get(traded.len() / 2)?;
+    let mut decimals = 0;
+    while scaled < 1_000.0 && decimals < written {
+        scaled *= 10.0;
+        decimals += 1;
+    }
+    Some(decimals)
 }
 
 #[cfg(test)]

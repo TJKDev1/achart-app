@@ -23,9 +23,7 @@ use super::{
     FixedMeasure, RAIL, Recorded, Recorder, click, near, pointer_event, sample_chart, sample_view,
     send, setup_context_shell, single_chart_view, two_chart_view,
 };
-use crate::chrome::{
-    Message, Tab, dock_header_tree, draw_strip, link_label, panel_title, rail_tree,
-};
+use crate::chrome::{Message, Tab, dock_header_tree, draw_strip, link_label, panel_title};
 use crate::context::{self, ContextMenu, MenuView};
 use crate::layout::{
     DockGeometry, Geometry, Metrics, Strip, Wanted, contains, local_point, text_width,
@@ -151,7 +149,13 @@ fn metrics_derive_exact_dimensions_from_theme_tokens() {
     // One `size.control` control, `space.medium` above and below it and the 2 px divider.
     assert!(near(metrics.top_bar_h, 26.0 + 16.0 + 2.0));
     assert!(near(metrics.dock_header_h, 26.0 + 8.0 + 2.0));
-    assert!(near(metrics.rail_w, widest + 16.0 + 8.0 + 2.0));
+    // The label and `space.medium` on each side, a focus ring's 3 and `space.small` around it.
+    assert!(near(metrics.rail_w, widest + 16.0 + 6.0 + 8.0 + 2.0));
+    let icons = Metrics::of(&lengths, &FixedMeasure, &[]);
+    assert!(
+        near(icons.rail_w, 26.0 + 6.0 + 8.0 + 2.0),
+        "a square button"
+    );
     assert!(near(metrics.dock_w, 234.0));
     assert!(near(metrics.min_chart_w, 208.0));
 }
@@ -462,11 +466,6 @@ fn chrome_helpers_and_empty_view_trees_use_fallback_labels_and_disable_actions()
         title: String::new(),
     };
     assert_eq!(panel_title(&unnamed), "panel.x");
-
-    let Widget::Stack(tool) = rail_tree(&[]) else {
-        panic!("expected stack");
-    };
-    assert!(tool.children.is_empty(), "no tools, no rail buttons");
 
     let one_panel_view = sample_view(0, vec![], vec![unnamed.clone()], KeyboardTarget::Shell);
     let Widget::Stack(dock_one) = dock_header_tree(&one_panel_view, &unnamed) else {

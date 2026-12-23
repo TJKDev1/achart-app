@@ -10,7 +10,7 @@ use achart_host::manifest::{Manifest, Role};
 use achart_host::settings_schema::ToSchema;
 
 use super::{CONFIRM, module_of, removed_ids};
-use crate::bundled::{Bundled, LINE, granted};
+use crate::bundled::{Bundled, LINE, granted, is_loaded};
 use crate::picker;
 use crate::settings_ui::catalog::humanize_id;
 
@@ -19,10 +19,12 @@ use crate::settings_ui::catalog::humanize_id;
 pub(crate) struct Usage {
     /// How many charts the workspace has.
     pub(crate) all_charts: usize,
-    /// How many of them draw with the plugin, read its data or hold a drawing of it.
+    /// How many of them draw with the plugin or read its data.
     pub(crate) charts: usize,
     /// How many of those draw nothing without it.
     pub(crate) emptied: usize,
+    /// How many drawings of it the charts hold.
+    pub(crate) drawings: usize,
     /// How many windows show a panel of it.
     pub(crate) windows: usize,
     /// Whether it is the running shell.
@@ -38,6 +40,10 @@ impl Usage {
                 .windows()
                 .filter(|&window| owns(graph, Owner::Window(window), id))
                 .count(),
+            drawings: graph
+                .drawings()
+                .filter(|(_, drawing)| drawing.tool == id)
+                .count(),
             shell: host.shell() == Some(id),
             ..Self::default()
         };
@@ -45,10 +51,7 @@ impl Usage {
             usage.all_charts += 1;
             let series: Vec<&Series> = series_on(graph, chart).collect();
             let draws = series.iter().any(|series| needs(graph, series, id));
-            let holds = graph
-                .drawings()
-                .any(|(_, drawing)| drawing.tool == id && drawing.placement.chart == chart);
-            if !draws && !holds && !owns(graph, Owner::Chart(chart), id) {
+            if !draws && !owns(graph, Owner::Chart(chart), id) {
                 continue;
             }
             usage.charts += 1;
@@ -65,7 +68,7 @@ impl Usage {
 
     /// Whether the workspace uses the plugin.
     pub(crate) fn is_used(self) -> bool {
-        self.shell || self.charts > 0 || self.windows > 0
+        self.shell || self.charts > 0 || self.windows > 0 || self.drawings > 0
     }
 
     /// The usage in a few words, such as "4 charts".
@@ -76,6 +79,8 @@ impl Usage {
             count(self.windows, "window")
         } else if self.charts > 0 {
             count(self.charts, "chart")
+        } else if self.drawings > 0 {
+            count(self.drawings, "drawing")
         } else {
             "Not used".into()
         }
@@ -208,6 +213,10 @@ fn effects(subject: Subject<'_>) -> Vec<String> {
             lines.push(format!("{name} leaves {}", count(kept, "chart")));
         }
     }
+    if usage.drawings > 0 {
+        let hide = if usage.drawings == 1 { "hides" } else { "hide" };
+        lines.push(format!("{} {hide}", count(usage.drawings, "drawing")));
+    }
     if usage.windows > 0 {
         lines.push(format!("{name} leaves {}", count(usage.windows, "window")));
     }
@@ -288,7 +297,8 @@ pub(crate) fn bundled_rows(
         let is_removed = removed.iter().any(|other| other == id);
         let manifest = match host.manifest(id) {
             Some(manifest) => manifest.clone(),
-            None if is_removed => module_of(folder, id).ok()?.1,
+            // The host doesn't keep a drawing tool's manifest.
+            None if is_removed || is_loaded(host, id) => module_of(folder, id).ok()?.1,
             None => return None,
         };
         let name = name_of(&manifest);

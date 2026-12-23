@@ -86,6 +86,14 @@ fn the_lines_say_what_stops_working() {
         lines(Role::Panel, false, windows(2)),
         ["X leaves 2 windows"]
     );
+    let drawn = |drawings| Usage {
+        drawings,
+        ..Usage::default()
+    };
+    assert_eq!(lines(Role::Tool, false, drawn(1)), ["1 drawing hides"]);
+    assert_eq!(lines(Role::Tool, false, drawn(3)), ["3 drawings hide"]);
+    assert_eq!(drawn(3).words(), "3 drawings");
+    assert!(drawn(1).is_used());
     let chrome = [
         "Top bar, tabs and panels go",
         "Price readout and status bar go",
@@ -165,7 +173,7 @@ fn each_row_says_how_the_workspace_uses_its_plugin() {
     let (mut app, mut host, _) = full_app(&folder);
     let sample = workspace::sample_node(&host).unwrap();
     open_window(&mut host, &mut app.windows, &app.bars, sample).unwrap();
-    let listed = rows(&host, &folder);
+    let listed = rows(&host, &folder.join("bundled"));
     let brief: Vec<_> = listed
         .iter()
         .map(|row| {
@@ -192,9 +200,14 @@ fn each_row_says_how_the_workspace_uses_its_plugin() {
         ),
         ("Volume, Series, Not used, Not used", ConfirmLevel::None),
         (
+            "Moving average, Indicator, Not used, Not used",
+            ConfirmLevel::None,
+        ),
+        (
             "Workstation, Layout, All windows, Top bar, tabs and panels go",
             ConfirmLevel::TypeName,
         ),
+        ("Trend line, Tool, Not used, Not used", ConfirmLevel::None),
     ];
     assert_eq!(
         brief,
@@ -381,7 +394,11 @@ fn panels_drawings_and_undrawn_nodes_count_as_use() {
             .add_owned(Box::new(closes), node(kind), owner)
             .unwrap();
     }
-    assert_eq!(Usage::of(&host, "tool.line"), charts(1, 0, 2));
+    let drawings = Usage {
+        drawings: 1,
+        ..charts(0, 0, 2)
+    };
+    assert_eq!(Usage::of(&host, "tool.line"), drawings);
     assert_eq!(Usage::of(&host, "ind.hidden"), charts(1, 0, 2));
     let panel = Usage {
         windows: 1,

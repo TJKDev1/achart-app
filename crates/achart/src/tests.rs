@@ -16,10 +16,11 @@ use achart_host::catalog::{Entry, EntryKind};
 use achart_view::{Beside, ChartLayout, Direction, Place, Viewport};
 
 use super::{
-    Args, ICONS, Opening, Pick, add_recent, app, args, clean_up, host_with_preferences, load_bars,
-    load_plugins, new_host, open_recent, open_theme, open_trust, open_windows, release_unsaved,
-    remove_untouched, saver_for, start, start_notices, stores_before_open, theme_folder,
-    unopened_message, window_icon, window_options, workspace_folder,
+    Args, ICONS, Opening, Pick, add_recent, app, args, clean_up, host_with_preferences,
+    load_plugins, load_plugins_and_bars, new_host, open_recent, open_theme, open_trust,
+    open_windows, release_unsaved, remove_untouched, saver_for, start, start_notices,
+    stores_before_open, theme_folder, unopened_message, window_icon, window_options,
+    workspace_folder,
 };
 use crate::app::{AChart, Saver};
 use crate::bundled::{self, CANDLES, SAMPLE_SOURCE, SAMPLE_SYMBOL, SHELL_DEFAULT};
@@ -582,11 +583,12 @@ fn each_chord_parses_and_the_workspace_commands_come_unbound() {
             app::PIN,
             app::PALETTE,
             app::PALETTE_COMMANDS,
+            app::PALETTE_PIN,
         ]
     );
     assert_eq!(
         commands.commands.len(),
-        17,
+        18,
         "nine without a chord: three workspace commands, five palette scopes and the dark mode \
          switch"
     );
@@ -1336,11 +1338,10 @@ fn a_new_workspaces_chart_gets_volume_when_its_plugin_is_loaded() {
     let loaded = || {
         let mut host = empty_host(&folder);
         hand_empty_preferences(&mut host, &folder);
-        load_bars(
+        load_plugins_and_bars(
             &mut host,
             &folder.join("achart"),
             &installed::folder_in(&folder),
-            &bundled::table(),
             &mut Vec::new(),
         )
         .unwrap()

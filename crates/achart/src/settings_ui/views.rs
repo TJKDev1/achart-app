@@ -65,7 +65,7 @@ pub(crate) enum ChromeMessage {
     SetWhy(bool),
     Reset(EditTarget),
     ResetChart(ChartId),
-    DraftFile { target: EditTarget, text: String },
+    Draft { target: EditTarget, text: String },
     EditSearch { target: EditTarget, value: Setting },
     PickSearchColour { target: EditTarget },
     PickColourValue(String),
@@ -335,6 +335,7 @@ pub(super) fn app_tree(
                 value_text: super::catalog::format_setting(&field, &value),
                 field,
                 value,
+                columns: Vec::new(),
             };
             let key = Key::named(&hit.field.name);
             let changed = !same_setting(&hit.value, &hit.field.default_value());
@@ -416,7 +417,7 @@ fn search_control(
     {
         let pending = draft.filter(|(editing, _)| editing == &target);
         let text = pending.map_or(saved, |(_, text)| text);
-        return file_control(key, target, &hit.field.label, text, text.trim() != saved);
+        return draft_control(key, target, &hit.field.label, text, text.trim() != saved);
     }
     match &hit.field.kind {
         FieldKind::Bool { .. } => Widget::Checkbox(Checkbox {
@@ -446,29 +447,44 @@ fn search_control(
         FieldKind::Choice { options, .. } => choice_search_control(key, hit, options),
         FieldKind::LineStyle { .. } => line_style_search_control(key, hit),
         FieldKind::Colour { .. } => colour_search_control(key, hit),
+        FieldKind::Column { .. } if !hit.columns.is_empty() => column_search_control(key, hit),
         FieldKind::Text { .. } | FieldKind::Column { .. } => {
-            let text = match &hit.value {
-                Setting::Str(value) => value.clone(),
-                Setting::Bool(_) | Setting::Int(_) | Setting::F64(_) => String::new(),
+            let saved = match &hit.value {
+                Setting::Str(value) => value.as_str(),
+                Setting::Bool(_) | Setting::Int(_) | Setting::F64(_) => "",
             };
-            Widget::TextField(TextField {
-                key,
-                text: text.into(),
-                label: hit.field.label.clone().into(),
-                placeholder: "".into(),
-                look: FieldLook::Box,
-                on_change: Some(Handler::new(move |value| ChromeMessage::EditSearch {
-                    target: target.clone(),
-                    value: Setting::Str(value),
-                })),
-                on_submit: None,
-            })
+            let pending = draft.filter(|(editing, _)| editing == &target);
+            let text = pending.map_or(saved, |(_, text)| text);
+            draft_control(key, target, &hit.field.label, text, text != saved)
         }
     }
 }
 
-/// Keep partial file names out of the running theme and its single Undo snapshot.
-fn file_control(
+/// A dropdown of the columns a column field can name.
+fn column_search_control(key: Key, hit: &SearchHit) -> Widget<'static, ChromeMessage> {
+    let target = hit.edit_target.clone();
+    let columns = hit.columns.clone();
+    let selected = columns
+        .iter()
+        .position(|column| matches!(&hit.value, Setting::Str(held) if held == column))
+        .unwrap_or(columns.len());
+    Widget::Dropdown(Choices {
+        key,
+        options: columns.iter().map(|column| column.clone().into()).collect(),
+        selected,
+        label: hit.field.label.clone().into(),
+        on_select: Some(Handler::new(move |index: usize| {
+            ChromeMessage::EditSearch {
+                target: target.clone(),
+                value: Setting::Str(columns.get(index).cloned().unwrap_or_default()),
+            }
+        })),
+    })
+}
+
+/// A text field that commits on Enter, Done or losing the focus, so a partial name never reaches the theme, a
+/// plugin or the Undo history.
+fn draft_control(
     key: Key,
     target: EditTarget,
     label: &str,
@@ -485,7 +501,7 @@ fn file_control(
         label: label.to_owned().into(),
         placeholder: "".into(),
         look: FieldLook::Box,
-        on_change: Some(Handler::new(move |text| ChromeMessage::DraftFile {
+        on_change: Some(Handler::new(move |text| ChromeMessage::Draft {
             target: target.clone(),
             text,
         })),

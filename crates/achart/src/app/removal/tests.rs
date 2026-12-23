@@ -1,24 +1,29 @@
 use std::fs;
 
-use achart_core::{ChartId, NodeId, Owner, Settings};
+use achart_core::{
+    ChartId, Drawing, DrawingPlacement, NodeId, Owner, Placement, Series, Timestamp,
+};
 use achart_desktop::{
     BundledState, Host, LogicalSize, ManagerRequest, MultiWindowApp, ShellChoice, ShellEffect,
-    WindowKey, YourDefaults,
+    WindowKey,
 };
 use achart_draw::input::{
     Button, Input, Modifiers, NamedKey, PointerAction, PointerEvent, TextEvent,
 };
 use achart_draw::{Command, Point};
-use achart_host::SettingsCodec as _;
 use achart_host::settings_schema::ToSchema;
 
 use crate::app::tests::{press, primary_key};
 use crate::app::{AChart, PLUGINS, installed_commands};
-use crate::bundled::{self, CANDLES, KRAKEN_SOURCE, LINE, SAMPLE_SOURCE, SHELL_DEFAULT};
+use crate::bundled::{
+    self, CANDLES, KRAKEN_SOURCE, LINE, MOVING_AVERAGE, SAMPLE_SOURCE, SHELL_DEFAULT, TRENDLINE,
+    is_loaded,
+};
+use crate::removal::rows::Usage;
 use crate::removal::{self, REMOVED_COMMAND};
 use crate::test_support::{
-    CATALOG_ID, PROVIDER_ID, app_without, catalog_wasm, empty_folder, full_app, named_key_press,
-    provider_wasm, user_wasm,
+    CATALOG_ID, PROVIDER_ID, add_kraken, add_plugin_node, app_without, catalog_wasm, empty_folder,
+    full_app, named_key_press, provider_wasm, user_wasm,
 };
 use crate::trust::{Shown, Trust};
 use crate::{charts, preferences, workspace};
@@ -95,7 +100,7 @@ fn is_removed(host: &Host, id: &str) -> bool {
     let listed = removal::removed_ids(preferences::of(host))
         .iter()
         .any(|removed| removed == id);
-    assert_eq!(listed, host.manifest(id).is_none(), "{id}'s list and host");
+    assert_eq!(listed, !is_loaded(host, id), "{id}'s list and host");
     listed
 }
 
@@ -474,20 +479,6 @@ fn draw_kraken(app: &AChart, host: &mut Host, window: WindowKey, chart: ChartId)
     node
 }
 
-fn add_kraken(host: &mut Host) -> NodeId {
-    let (_, schema) = host
-        .settings_schemas()
-        .find(|&(id, _)| id == KRAKEN_SOURCE)
-        .unwrap();
-    let settings = schema.defaults().encode().unwrap();
-    let none = YourDefaults {
-        version: schema.version,
-        values: &Settings::new(),
-        variants: &[],
-    };
-    host.add_node(KRAKEN_SOURCE, settings, none).unwrap()
-}
-
 fn chart_in(app: &AChart, window: WindowKey) -> ChartId {
     app.windows.window(window).unwrap().focus().unwrap()
 }
@@ -562,4 +553,251 @@ fn a_new_type_for_a_chart_without_its_candles_says_why_not() {
     remove(&mut app, &mut host, window, CANDLES);
     assert!(app.run_command(&mut host, window, "chart.type.chart.line"));
     assert!(app.notices.shows(window));
+}
+
+/// Adds a moving average of what `chart` draws, with the line that draws it, as Indicators does.
+fn add_average(host: &mut Host, chart: ChartId) -> NodeId {
+    let node = add_plugin_node(host, MOVING_AVERAGE);
+    let graph = host.graph_mut();
+    graph.set_owner(node, Some(Owner::Chart(chart))).unwrap();
+    let (_, candles) = charts::candles_of(graph, chart).unwrap();
+    let Placement { pane, axis, .. } = candles.placements[0];
+    let line = Series {
+        kind: LINE.into(),
+        settings: Vec::new(),
+        settings_version: None,
+        inputs: vec![node.output(0)],
+        owner: Some(Owner::Chart(chart)),
+        placements: vec![Placement { chart, pane, axis }],
+    };
+    graph.add_series(line).unwrap();
+    charts::feed_readers(host, chart, None);
+    node
+}
+
+/// Whether the average `node` reads what `chart` draws and has values of it after a step.
+fn is_fed(host: &mut Host, chart: ChartId, node: NodeId, minute: i64) -> bool {
+    let bars = charts::bars_of(host.graph(), chart).unwrap();
+    let wires = host.graph().connections(node);
+    let reads = wires
+        .iter()
+        .any(|wire| wire.from == bars && wire.to == node.input(0));
+    host.graph_mut().wake(bars.node);
+    host.step(Timestamp(minute * 60_000_000_000)).unwrap();
+    let rows = host
+        .graph()
+        .output(node.output(0))
+        .map(|data| data.row_count());
+    reads && rows.is_some_and(|rows| rows > 0)
+}
+
+/// Draws `node` on the chart of `window`, whose indicators follow it, as opening an entry does.
+fn move_to(app: &AChart, host: &mut Host, window: WindowKey, node: NodeId) {
+    let chart = chart_in(app, window);
+    let before = charts::bars_of(host.graph(), chart);
+    let graph = host.graph_mut();
+    graph.set_owner(node, Some(Owner::Chart(chart))).unwrap();
+    let layout = app.windows.window(window).unwrap().layout().unwrap();
+    let layout = layout.chart(chart).unwrap();
+    charts::show_bars(graph, &app.bars, chart, layout, node).unwrap();
+    charts::feed_readers(host, chart, before);
+}
+
+#[test]
+fn an_average_comes_back_fed_after_it_or_its_source_was_removed() {
+    let folder = empty_folder("restore-average");
+    let (mut app, mut host, window) = full_app(&folder);
+    let chart = chart_in(&app, window);
+    let average = add_average(&mut host, chart);
+    assert!(is_fed(&mut host, chart, average, 1));
+    assert_eq!(Usage::of(&host, MOVING_AVERAGE).charts, 1);
+    let label = host.graph().undo_label().map(str::to_owned);
+    for (minute, id) in [(2, MOVING_AVERAGE), (3, SAMPLE_SOURCE), (4, LINE)] {
+        remove(&mut app, &mut host, window, id);
+        assert_eq!(
+            host.graph().series_in_order().count(),
+            2,
+            "{id}: the line stays"
+        );
+        restore(&mut app, &mut host, window, id);
+        assert!(is_fed(&mut host, chart, average, minute), "{id} is back");
+    }
+    assert_eq!(host.graph().undo_label(), label.as_deref(), "no undo steps");
+}
+
+#[test]
+fn an_average_restored_after_its_chart_moved_reads_what_the_chart_draws() {
+    let folder = empty_folder("restore-average-moved");
+    let (mut app, mut host, window) = full_app(&folder);
+    let chart = chart_in(&app, window);
+    let average = add_average(&mut host, chart);
+    remove(&mut app, &mut host, window, MOVING_AVERAGE);
+    let other = workspace::add_sample(&mut host).unwrap();
+    move_to(&app, &mut host, window, other);
+    restore(&mut app, &mut host, window, MOVING_AVERAGE);
+    assert!(is_fed(&mut host, chart, average, 1), "not the first sample");
+    let wires = host.graph().connections(average);
+    assert_eq!(wires.len(), 1);
+    assert_eq!(wires[0].from.node, other);
+}
+
+#[test]
+fn an_averages_old_wire_doesnt_keep_a_replaced_source() {
+    for order in [
+        [KRAKEN_SOURCE, MOVING_AVERAGE],
+        [MOVING_AVERAGE, KRAKEN_SOURCE],
+    ] {
+        let folder = empty_folder("restore-average-both");
+        let (mut app, mut host, window) = full_app(&folder);
+        let chart = chart_in(&app, window);
+        let kraken = add_kraken(&mut host);
+        move_to(&app, &mut host, window, kraken);
+        let average = add_average(&mut host, chart);
+        for id in order {
+            remove(&mut app, &mut host, window, id);
+        }
+        let other = workspace::add_sample(&mut host).unwrap();
+        move_to(&app, &mut host, window, other);
+        for id in order {
+            restore(&mut app, &mut host, window, id);
+        }
+        assert!(!is_live(&host, kraken), "{order:?}: no feed left behind");
+        assert!(is_fed(&mut host, chart, average, 1), "{order:?}");
+    }
+}
+
+#[test]
+fn an_average_that_followed_its_chart_lets_the_old_source_go() {
+    let folder = empty_folder("restore-average-followed");
+    let (mut app, mut host, window) = full_app(&folder);
+    let chart = chart_in(&app, window);
+    let kraken = add_kraken(&mut host);
+    move_to(&app, &mut host, window, kraken);
+    let average = add_average(&mut host, chart);
+    remove(&mut app, &mut host, window, KRAKEN_SOURCE);
+    let other = workspace::add_sample(&mut host).unwrap();
+    move_to(&app, &mut host, window, other);
+    assert!(is_fed(&mut host, chart, average, 1), "it follows meanwhile");
+    restore(&mut app, &mut host, window, KRAKEN_SOURCE);
+    assert!(!is_live(&host, kraken));
+    assert!(is_fed(&mut host, chart, average, 2));
+}
+
+#[test]
+fn a_workspace_opens_with_its_averages_on_what_its_charts_draw() {
+    let folder = empty_folder("restore-average-elsewhere");
+    let (mut app, mut host, window) = full_app(&folder);
+    let average = {
+        let chart = chart_in(&app, window);
+        add_average(&mut host, chart)
+    };
+    remove(&mut app, &mut host, window, MOVING_AVERAGE);
+    let other = workspace::add_sample(&mut host).unwrap();
+    move_to(&app, &mut host, window, other);
+    app.new_workspace(&mut host, "other").unwrap();
+    let window = app.windows.keys()[0];
+    restore(&mut app, &mut host, window, MOVING_AVERAGE);
+    app.open_folder(&mut host, &folder).unwrap();
+    let chart = chart_in(&app, app.windows.keys()[0]);
+    assert!(is_fed(&mut host, chart, average, 1));
+    assert_eq!(host.graph().connections(average)[0].from.node, other);
+}
+
+#[test]
+fn averages_and_drawings_come_back_after_a_restart_without_their_plugins() {
+    let folder = empty_folder("restore-average-restart");
+    let (mut app, mut host, window) = full_app(&folder);
+    let chart = chart_in(&app, window);
+    let average = add_average(&mut host, chart);
+    let (_, candles) = charts::candles_of(host.graph(), chart).unwrap();
+    let placement = DrawingPlacement {
+        chart,
+        pane: candles.placements[0].pane,
+        axis: None,
+    };
+    let drawing = Drawing {
+        tool: TRENDLINE.into(),
+        state: Vec::new(),
+        placement,
+    };
+    host.graph_mut().add_drawing(drawing.clone()).unwrap();
+    host.set_active_tool(Some(TRENDLINE)).unwrap();
+    app.run_command(&mut host, window, PLUGINS);
+    click_in_row(&mut app, &mut host, window, "Trend line", "Remove");
+    assert!(draws(&mut app, &mut host, window, "1 drawing hides"));
+    click_in_row(&mut app, &mut host, window, "Trend line", "Remove");
+    assert!(is_removed(&host, TRENDLINE));
+    assert!(draws(&mut app, &mut host, window, "Removed Trend line"));
+    assert_eq!(host.active_tool(), None, "nothing to draw with");
+    let tools = |host: &Host| {
+        let commands = installed_commands(host).commands;
+        commands
+            .iter()
+            .any(|command| command.id == "tool.use.tool.trendline")
+    };
+    assert!(!tools(&host));
+    remove(&mut app, &mut host, window, MOVING_AVERAGE);
+    app.save_leaving(&mut host).unwrap();
+    drop((app, host));
+
+    let (mut app, mut host, window) = app_without(&folder, &[MOVING_AVERAGE, TRENDLINE]);
+    assert!(is_removed(&host, TRENDLINE) && is_removed(&host, MOVING_AVERAGE));
+    assert_eq!(host.graph().drawings().next().unwrap().1, &drawing);
+    app.run_command(&mut host, window, "plugins.restore.tool.trendline");
+    assert!(draws(&mut app, &mut host, window, "Trend line restored"));
+    assert!(tools(&host), "its button and key are back");
+    restore(&mut app, &mut host, window, MOVING_AVERAGE);
+    let chart = chart_in(&app, window);
+    assert!(is_fed(&mut host, chart, average, 1));
+    let names = removal::restore_commands(&host).count();
+    assert_eq!(names, 0, "nothing left to restore");
+}
+
+#[test]
+fn a_workspace_changed_by_the_start_is_saved_again() {
+    let folder = empty_folder("start-as-saved");
+    let (mut app, mut host, window) = full_app(&folder);
+    let chart = chart_in(&app, window);
+    app.save_leaving(&mut host).unwrap();
+    let mut started = |change: &dyn Fn(&mut Host, ChartId)| {
+        host.open_workspace(&folder).unwrap();
+        change(&mut host, chart);
+        let case = folder.join("case");
+        host.save_workspace(&case, &app.windows.saved()).unwrap();
+        let mut opening = crate::Opening::chosen(&case, workspace::Location::Elsewhere);
+        let bars = crate::test_support::bars();
+        let mut dialogs = achart_desktop::Dialogs::new();
+        crate::start(&mut host, &mut opening, &bars, &mut dialogs)
+            .unwrap()
+            .2
+    };
+    assert!(started(&|_, _| {}), "as it was saved");
+    let candles = |host: &Host, chart| charts::candles_of(host.graph(), chart).unwrap().0;
+    let placed = started(&|host, chart| {
+        let id = candles(host, chart);
+        host.graph_mut().remove_series(id);
+    });
+    assert!(!placed, "a chart got candles");
+    let refed = started(&|host, chart| {
+        let average = add_average(host, chart);
+        host.graph_mut().disconnect(average.input(0));
+    });
+    assert!(!refed, "an average got its bars");
+    let replaced = started(&|host, chart| {
+        for draws in [false, true] {
+            let node = add_kraken(host);
+            let graph = host.graph_mut();
+            graph.set_owner(node, Some(Owner::Chart(chart))).unwrap();
+            if draws {
+                let (id, series) = charts::candles_of(graph, chart).unwrap();
+                let inputs = vec![node.output(0)];
+                let series = Series {
+                    inputs,
+                    ..series.clone()
+                };
+                graph.set_series(id, series).unwrap();
+            }
+        }
+    });
+    assert!(!replaced, "a replaced source went");
 }

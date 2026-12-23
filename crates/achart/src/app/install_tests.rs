@@ -17,7 +17,7 @@ use super::tests::app;
 use crate::picker::{NOTICE_FOR, Picker};
 use crate::test_support::{
     CATALOG_ID, FEED_ID, SECOND_CATALOG_ID, broken_feed_wasm, catalog_wasm, commanded_feed_wasm,
-    empty_folder, feed_wasm, finish_loads, second_catalog_wasm,
+    empty_folder, feed_wasm, finish_loads, second_catalog_wasm, tool_feed_wasm,
 };
 use crate::trust::Shown;
 use crate::workspace;
@@ -35,6 +35,12 @@ fn draws_text(app: &mut AChart, host: &mut Host, window: WindowKey, text: &str) 
 /// Opens the install prompt for `wasm`, approves it and carries the decision out at the next
 /// input in `window`, as the user would.
 fn install(app: &mut AChart, host: &mut Host, folder: &Path, window: WindowKey, wasm: &[u8]) {
+    approve(app, host, folder, window, wasm);
+    assert!(app.trust.installs_in(window), "the install started");
+}
+
+/// Approves the prompt for `wasm` in `window`, whatever its install then does.
+fn approve(app: &mut AChart, host: &mut Host, folder: &Path, window: WindowKey, wasm: &[u8]) {
     let file = folder.join("plugin.wasm");
     fs::write(&file, wasm).unwrap();
     app.trust.start_install(host, &file).unwrap();
@@ -43,7 +49,6 @@ fn install(app: &mut AChart, host: &mut Host, folder: &Path, window: WindowKey, 
     };
     prompt.approve();
     move_pointer(app, host, window);
-    assert!(app.trust.installs_in(window), "the install started");
 }
 
 /// Moves the pointer in `window`, which carries out what the user decided in a prompt there.
@@ -98,6 +103,41 @@ fn an_install_that_doesnt_compile_says_so() {
 }
 
 #[test]
+fn an_installed_tool_joins_the_keymap_and_says_installed() {
+    let folder = empty_folder("app-install-tool");
+    let (mut app, mut host) = app(&folder);
+    let window = app.windows.keys()[0];
+    let command = crate::bundled::tool_command(FEED_ID).unwrap();
+    let key = achart_desktop::chord_from_text("primary+j").unwrap();
+    let mut keys = host.preferences().unwrap().keys().clone();
+    keys.set(
+        key,
+        Some(achart_desktop::CommandRef {
+            owner: achart_desktop::Owner::App,
+            command: command.clone(),
+        }),
+    );
+    host.preferences_mut().unwrap().set_keys(keys).unwrap();
+    app.rebuild_keymap(&mut host);
+    let bound = |app: &AChart| {
+        app.keymap
+            .bindings()
+            .iter()
+            .any(|binding| binding.command.command == command)
+    };
+    assert!(!bound(&app), "no such command yet");
+    approve(&mut app, &mut host, &folder, window, &tool_feed_wasm());
+    assert!(draws_text(&mut app, &mut host, window, "Installed"));
+    assert!(bound(&app), "the user's key runs it at once");
+
+    let mut broken = tool_feed_wasm();
+    broken.extend_from_slice(&[1, 1, 0]);
+    host.unload_plugin(FEED_ID).unwrap();
+    approve(&mut app, &mut host, &folder, window, &broken);
+    assert!(draws_text(&mut app, &mut host, window, "Install failed"));
+}
+
+#[test]
 fn a_second_install_while_the_first_compiles_takes_its_place() {
     let folder = empty_folder("app-install-twice");
     let (mut app, mut host) = app(&folder);
@@ -117,15 +157,20 @@ fn installing_shows_until_the_last_install_in_the_window_ends() {
     let window = app.windows.keys()[0];
     install(&mut app, &mut host, &folder, window, &feed_wasm());
     install(&mut app, &mut host, &folder, window, &catalog_wasm());
-    assert!(finish(&mut app, &mut host), "one ends");
+    // Both may compile by the same step, so take both results and give the app one at a time.
+    let [first, second] = <[_; 2]>::try_from(finish_loads(&mut host, 2)).unwrap();
+    assert!(app.plugin_loaded(&mut host, first).unwrap(), "one ends");
     assert!(draws_text(&mut app, &mut host, window, "Installed"));
     app.before_step(&mut host, Timestamp(0)).unwrap();
     app.before_step(&mut host, Timestamp(NOTICE_FOR)).unwrap();
     assert!(
         draws_text(&mut app, &mut host, window, "Installing"),
-        "the other still compiles"
+        "the other hasn't ended"
     );
-    assert!(finish(&mut app, &mut host), "the other ends");
+    assert!(
+        app.plugin_loaded(&mut host, second).unwrap(),
+        "the other ends"
+    );
     app.before_step(&mut host, Timestamp(NOTICE_FOR + 1))
         .unwrap();
     app.before_step(&mut host, Timestamp(2 * NOTICE_FOR + 1))

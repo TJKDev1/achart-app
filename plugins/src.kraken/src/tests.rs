@@ -7,7 +7,8 @@ use achart_host_wasmtime::testing::{
     TestCatalog, TestHost, check_entry, plugin_catalog_in, plugin_node_in, read_settings_schema,
 };
 use achart_sdk::core::{
-    ColumnSpec, ColumnType, ColumnValues, Graph, Node, NodeDescription, NodeId, Timestamp,
+    ColumnSpec, ColumnType, ColumnValues, Graph, Node, NodeDescription, NodeId, Precision,
+    Timestamp,
 };
 use achart_sdk::host::source::ConnectionState;
 use achart_sdk::host::{ErrorKind, HostError};
@@ -166,6 +167,12 @@ impl Run {
             .collect()
     }
 
+    /// The precision column `name` declares.
+    fn precision(&self, name: &str) -> Precision {
+        let output = self.graph.output(self.node.output(0)).expect("an output");
+        output.column(name).unwrap().meta.precision
+    }
+
     /// Breaks the newest connection, as a network failure does.
     fn break_feed(&self) {
         let mut net = self.host.net.borrow_mut();
@@ -274,6 +281,42 @@ fn it_loads_the_history_then_follows_the_forming_bar() {
     assert_eq!(run.closes().len(), 4, "a new bar appended");
     assert_eq!(run.closes().last(), Some(&(1_794_607_200, 68_401.5)));
     assert_eq!(run.requests().len(), 1, "the feed alone, no more requests");
+}
+
+#[test]
+fn the_history_gives_the_columns_their_decimals() {
+    let mut run = live_run();
+    assert_eq!(run.requests(), [HISTORY_URL], "no request of their own");
+    // From here an append with other metadata would fail the step.
+    run.text(0, &feed_bar("2026-11-13T22:00:00.000000000Z", 47_942.0));
+    run.settle(3_600);
+    assert_eq!(run.closes().last(), Some(&(TEN_PM, 47_942.0)));
+    for name in ["open", "high", "low", "close"] {
+        assert_eq!(run.precision(name), Precision::Decimals(1), "{name}");
+    }
+    assert_eq!(
+        run.precision("volume"),
+        Precision::Decimals(1),
+        "167.4 rather than 167.44154039"
+    );
+}
+
+#[test]
+fn bars_from_the_feed_get_their_decimals_once_the_history_comes() {
+    // No response is set, so the first history request fails.
+    let mut run = Run::new(TestHost::default(), &defaults());
+    run.settle(0);
+    run.subscribe(0);
+    run.text(0, &feed_bar("2026-11-13T21:00:00.000000000Z", 47_942.0));
+    run.settle(0);
+    assert_eq!(run.closes(), [(NINE_PM, 47_942.0)]);
+    assert_eq!(run.precision("close"), Precision::Auto);
+
+    run.host.net.borrow_mut().respond(HISTORY_URL, ok(OHLC));
+    run.settle(2);
+    assert_eq!(run.closes().len(), 3);
+    assert_eq!(run.closes().last(), Some(&(NINE_PM, 47_942.0)));
+    assert_eq!(run.precision("close"), Precision::Decimals(1));
 }
 
 #[test]

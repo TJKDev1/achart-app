@@ -15,11 +15,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use achart_core::{ChartId, Settings, Timestamp};
 use achart_desktop::{
-    ChartWindow, CommandRun, History, Host, Keymap, LogicalSize, NoIntents, PaletteAction,
-    PaletteAdd, PaletteAdded, PaletteContext, PaletteEffect, PaletteKeys, PaletteLayer,
+    ChartWindow, CommandRun, History, Host, Keymap, LogicalSize, PaletteAction, PaletteAdd,
+    PaletteAddError, PaletteAdded, PaletteContext, PaletteEffect, PaletteKeys, PaletteLayer,
     PaletteLayerResponse, PalettePlan, PaletteProviders, PaletteRow, PaletteSources, PlanSources,
     Platform, PrimaryModifier, ProvidersContext, ProvidersTick, QueryContext, ReservedAction,
-    Scope, Sensitivity, Sources, WindowKey, Windows, run_palette_command,
+    Scope, Sensitivity, Sources, ThemeFiles, WindowKey, Windows, run_palette_command,
 };
 use achart_draw::input::{
     Input, KeyEvent, KeyState, PointerAction, PointerEvent, TextEvent, TouchEvent, TouchPhase,
@@ -27,16 +27,19 @@ use achart_draw::input::{
 use achart_draw::text::Measure;
 use achart_draw::theme::Theme;
 use achart_draw::{Command, Rect};
+use achart_host::palette::PanePlace;
 use achart_palette::{
-    CatalogEntry, ChartNodeSnapshot, ChartSnapshot, KeyEdit, KeyFeedback, Workspace,
+    CatalogEntry, ChartNodeSnapshot, ChartSnapshot, KeyEdit, KeyFeedback, SymbolQuote,
+    SymbolSource, Workspace,
 };
 
-use super::{AChart, commands, installed_commands};
-use crate::bundled::{self, Bundled, LINE};
+use self::intents::AppIntents;
+use super::{AChart, PALETTE_PIN, installed_commands};
+use crate::bundled::{self, Bundled, LINE, MOVING_AVERAGE};
 use crate::installed;
 use crate::picker::Picker;
-use crate::removal::restore_commands;
-use crate::{preferences, report, shell};
+use crate::removal::REMOVED_COMMAND;
+use crate::{charts, preferences, report, shell};
 
 /// The file of an installed plugin's module in its folder, as `docs/ARCHITECTURE.md` §4 lays the
 /// data folder out.
@@ -44,6 +47,10 @@ const MODULE_FILE: &str = "plugin.wasm";
 
 /// The series an added node's columns are drawn with: a line.
 const ADD_SERIES: PaletteAdd<'static> = PaletteAdd { series: LINE };
+
+/// What else traders type for the moving average. `SMA` isn't here: `sma 50` would add an
+/// exponential average, the default type, since an alias can't choose a setting's value.
+const MOVING_AVERAGE_ALIASES: [&str; 2] = ["MA", "EMA"];
 
 /// The palette and what its rows are built from.
 #[derive(Debug)]
@@ -81,8 +88,14 @@ pub(crate) struct RowInputs {
     pub(crate) catalogs: Option<Picker>,
     /// The entries the catalogs listed for the query.
     pub(crate) symbols: Vec<CatalogEntry>,
+    /// The quotes of the symbols that an open chart shows, from its bars.
+    pub(crate) quotes: Vec<SymbolQuote>,
+    /// The sources the symbols' tabs show, with their pins, as the source picker orders them.
+    pub(crate) symbol_tabs: Vec<SymbolSource>,
     /// The workspaces a row opens.
     pub(crate) workspaces: Vec<Workspace>,
+    /// The overlays a phrase lies on the theme or takes off, by their file names.
+    pub(crate) overlays: Vec<String>,
 }
 
 impl RowInputs {
@@ -92,6 +105,8 @@ impl RowInputs {
         let chart = self.chart.as_ref();
         Sources {
             catalog_entries: &self.symbols,
+            quotes: &self.quotes,
+            symbol_tabs: &self.symbol_tabs,
             workspaces: &self.workspaces,
             chart_symbol: chart.map(|chart| chart.symbol.as_str()),
             chart_timeframe: chart.map(|chart| chart.timeframe.as_str()),
@@ -103,9 +118,13 @@ impl RowInputs {
     /// Runs `f` with what the rows are built from at `now`.
     fn query<R>(&self, now: Timestamp, f: impl FnOnce(&QueryContext<'_>) -> R) -> R {
         let sources = self.query_sources();
+        let intents = AppIntents {
+            sources: &sources,
+            overlays: &self.overlays,
+        };
         f(&QueryContext {
             sources: &sources,
-            intents: &NoIntents,
+            intents: &intents,
             history: &self.history,
             now,
         })
@@ -143,7 +162,10 @@ impl AppPalette {
                 now: Timestamp(0),
                 catalogs: None,
                 symbols: Vec::new(),
+                quotes: Vec::new(),
+                symbol_tabs: Vec::new(),
                 workspaces: Vec::new(),
+                overlays: Vec::new(),
             },
             plans: PlanSources::default(),
             taken_at: None,
@@ -205,6 +227,18 @@ impl Origins {
     }
 }
 
+/// The overlays in `files`: the theme files that name no `base`, so lie on any theme, such as
+/// Red up (`docs/DESIGN-SYSTEM.md` §1). A file that doesn't read isn't one.
+fn overlays(files: &ThemeFiles) -> Vec<String> {
+    files
+        .list()
+        .themes
+        .into_iter()
+        .filter(|listed| listed.file.as_ref().is_ok_and(|file| file.base.is_none()))
+        .map(|listed| listed.name)
+        .collect()
+}
+
 /// `time` in nanoseconds since 1970, if it's after it and fits.
 fn nanos_since_epoch(time: SystemTime) -> Option<i64> {
     let since = time.duration_since(UNIX_EPOCH).ok()?;
@@ -214,17 +248,27 @@ fn nanos_since_epoch(time: SystemTime) -> Option<i64> {
 /// The palette's rows from the commands of the app and of the plugins loaded in `host`, each
 /// marked bundled or with when it was installed, as `origins` says.
 fn palette_sources(host: &Host, keymap: &Keymap, origins: &Origins) -> PaletteSources {
-    let mut app = commands();
-    app.commands.extend(restore_commands(host));
-    let mut sources = PaletteSources::commands(host, &app, keymap, Platform::current());
+    let mut sources =
+        PaletteSources::commands(host, &installed_commands(host), keymap, Platform::current());
+    // The pin's chord works in the symbols' tabs; as a row it would have no tab to pin. The
+    // status bar's mark is titled with what is removed, and Restore rows say what to do about it.
+    sources.app_commands.retain(|command| {
+        command.command.id != PALETTE_PIN && command.command.id != REMOVED_COMMAND
+    });
     for command in &mut sources.plugin_commands {
         (command.bundled, command.installed_at) = origins.of(&command.plugin_id);
     }
     for plugin in &mut sources.series_plugins {
         (plugin.bundled, plugin.installed_at) = origins.of(&plugin.plugin_id);
     }
+    sources
+        .add_plugins
+        .retain(|plugin| !bundled::SOURCES.contains(&plugin.plugin_id.as_str()));
     for plugin in &mut sources.add_plugins {
         (plugin.bundled, plugin.installed_at) = origins.of(&plugin.plugin_id);
+        if plugin.plugin_id == MOVING_AVERAGE {
+            plugin.aliases = MOVING_AVERAGE_ALIASES.map(str::to_owned).to_vec();
+        }
     }
     sources
 }
@@ -348,6 +392,8 @@ impl AChart {
             .palette_mut()
             .set_locked_commands(vec![super::SETTINGS_CMD.into()]);
         self.palette.inputs.workspaces = self.palette_workspaces();
+        self.palette.inputs.overlays = overlays(&self.theme_files);
+        self.palette.inputs.symbol_tabs = self.palette_symbol_tabs(host, window);
         for (plugin, error) in self.palette.inputs.providers.open(host) {
             report(&format!("{plugin} didn't start for the palette: {error}"));
         }
@@ -416,7 +462,7 @@ impl AChart {
         }
         self.palette.taken_at = now;
         self.palette.inputs.chart = chart_snapshot(host, &self.windows, window);
-        self.palette.plans = PlanSources::gather(host, &commands(), chart);
+        self.palette.plans = PlanSources::gather(host, &installed_commands(host), chart);
     }
 
     /// Closes the palette if it's open, taking back its preview. A trust screen opening
@@ -640,15 +686,18 @@ impl AChart {
                 self.ask_catalogs(host, window, *scope, query);
             }
             PaletteEffect::Close => self.close_catalogs(host),
+            // The tab is the palette's own; this asks the catalogs it reaches again.
+            PaletteEffect::SymbolSearchChanged(_) => {
+                let palette = self.palette.layer.palette();
+                let (scope, query) = (palette.scope(), palette.query().to_owned());
+                self.ask_catalogs(host, window, scope, &query);
+            }
+            PaletteEffect::TogglePin { plugin } => self.toggle_palette_pin(host, window, plugin),
             PaletteEffect::Activate(_)
             | PaletteEffect::Rebind(_)
             | PaletteEffect::DisableSearchAsYouType { .. }
             | PaletteEffect::UpdatePreview { .. }
             | PaletteEffect::AbandonPreview
-            // The app passes no symbol tabs, so every search reaches the same catalogs and no
-            // tab has a pin to toggle.
-            | PaletteEffect::SymbolSearchChanged(_)
-            | PaletteEffect::TogglePin { .. }
             | PaletteEffect::RunPlan { .. }
             | PaletteEffect::SubmitAsk { .. } => {}
         }
@@ -681,10 +730,16 @@ impl AChart {
         window: WindowKey,
         effect: &PaletteEffect,
     ) -> Option<bool> {
-        let added = self
-            .palette
-            .layer
-            .apply_add(&mut self.windows, host, effect, &ADD_SERIES)?;
+        let added = if let PaletteEffect::Activate(PaletteAction::AddPlugin {
+            plugin,
+            inputs,
+            place,
+        }) = effect
+        {
+            self.commit_add(host, effect, (plugin, inputs, *place))?
+        } else {
+            self.apply_styled_add(host, effect)?
+        };
         Some(match added {
             Ok(PaletteAdded::Added(_)) => self.show_undo_toast(host, window),
             Ok(PaletteAdded::Previewed(_) | PaletteAdded::Abandoned) => true,
@@ -695,6 +750,60 @@ impl AChart {
         })
     }
 
+    /// Adds the node of `effect`, an Add of `plugin` with `inputs` at `place`, with its lines'
+    /// colours, as one undo step.
+    fn commit_add(
+        &mut self,
+        host: &mut Host,
+        effect: &PaletteEffect,
+        (plugin, inputs, place): (&str, &Settings, PanePlace),
+    ) -> Option<Result<PaletteAdded, PaletteAddError>> {
+        if self.palette.layer.is_previewing() {
+            // Enter can commit a value the preview doesn't show yet. Showing it first puts it,
+            // and its lines' colours, in the preview's undo group.
+            let preview = PaletteEffect::UpdatePreview {
+                plugin: plugin.to_owned(),
+                inputs: inputs.clone(),
+                place,
+            };
+            let _shown = self.apply_styled_add(host, &preview);
+        }
+        // Not the same check again: a preview the engine refused closed its group.
+        if self.palette.layer.is_previewing() {
+            return self.apply_styled_add(host, effect);
+        }
+        let name = host
+            .manifest(plugin)
+            .map_or(plugin, |manifest| manifest.display_name());
+        let label = format!("Add {name}");
+        host.graph_mut().begin_group_with_label(label);
+        let added = self.apply_styled_add(host, effect);
+        host.graph_mut().end_group();
+        added
+    }
+
+    /// Applies `effect` if it's an Add's, and gives the lines it added their colours
+    /// ([`series_style`]).
+    ///
+    /// A preview leaves its undo group open, so the colours land in it. An add with no preview
+    /// closes its own, so the caller opens one around this call, or the colours would be a step
+    /// of their own. An add that commits a preview needs none: its lines got their colours when
+    /// the preview showed them, and nothing is left to set.
+    fn apply_styled_add(
+        &mut self,
+        host: &mut Host,
+        effect: &PaletteEffect,
+    ) -> Option<Result<PaletteAdded, PaletteAddError>> {
+        let applied = self
+            .palette
+            .layer
+            .apply_add(&mut self.windows, host, effect, &ADD_SERIES)?;
+        if let Ok(PaletteAdded::Previewed(added) | PaletteAdded::Added(added)) = &applied {
+            series_style::style(host, added.placement.chart, &added.series);
+        }
+        Some(applied)
+    }
+
     /// Runs `effect` if it's a plan, as one undo step whose Undo toast shows in `window`.
     /// Returns `None` for any other effect.
     fn plan_effect(
@@ -703,20 +812,36 @@ impl AChart {
         window: WindowKey,
         effect: &PaletteEffect,
     ) -> Option<bool> {
-        let app = commands();
+        let PaletteEffect::RunPlan { undo_title, .. } = effect else {
+            return None;
+        };
+        let app = installed_commands(host);
         let mut run = run_plan_command;
         let mut plan = PalettePlan {
             add: ADD_SERIES,
             app: &app,
             run_app_command: &mut run,
         };
+        // The plan takes an open preview back, which this group would otherwise land in.
+        self.before_outside_edit(host);
+        let chart = self.windows.window(window).and_then(ChartWindow::focus);
+        let before = chart.map(|chart| series_style::series_on(host, chart));
+        host.graph_mut().begin_group_with_label(undo_title.as_str());
         let ran = self
             .palette
             .layer
-            .apply_plan(&mut self.windows, host, effect, &mut plan)?;
+            .apply_plan(&mut self.windows, host, effect, &mut plan);
+        if let (Some(chart), Some(before), Some(Ok(_))) = (chart, before, &ran) {
+            let mut added = series_style::series_on(host, chart);
+            added.retain(|id| !before.contains(id));
+            series_style::style(host, chart, &added);
+            // A Set step can name a column that the node's source lacks.
+            charts::feed_readers(host, chart, None);
+        }
+        host.graph_mut().end_group();
         // A failed plan's take-back gives back the app edits that aren't the windows'; the app
         // makes none of its own, so there's nothing more to apply.
-        Some(match ran {
+        Some(match ran? {
             Ok(_) => self.show_undo_toast(host, window),
             Err(error) => {
                 report(&format!("the plan didn't run: {error}"));
@@ -791,6 +916,9 @@ impl AChart {
     }
 }
 
+mod intents;
+mod quotes;
 mod rows;
+pub(crate) mod series_style;
 #[cfg(test)]
 mod tests;

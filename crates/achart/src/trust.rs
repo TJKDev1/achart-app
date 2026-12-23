@@ -19,7 +19,7 @@ use achart_draw::theme::Theme;
 use achart_draw::{Command, Rect};
 use achart_host::manifest::Permission;
 
-use crate::bundled::Bundled;
+use crate::bundled::{Bundled, is_loaded, is_tool, tool_problem};
 use crate::installed::is_bundled;
 use crate::removal::rows::bundled_rows;
 use crate::report;
@@ -55,6 +55,9 @@ pub(crate) struct Trust {
     regranted: Option<(String, Regranted)>,
     /// The plugin the user removed, until [`take_removed`](Self::take_removed) asks.
     removed: Option<Removal>,
+    /// How the last install of a drawing tool ended, `true` if the tool loaded, until
+    /// [`take_tool_loaded`](Self::take_tool_loaded) asks. `None` if none ended since.
+    tool_loaded: Option<bool>,
     manager_message: Option<&'static str>,
 }
 
@@ -135,6 +138,7 @@ impl Trust {
             cancelled: None,
             regranted: None,
             removed: None,
+            tool_loaded: None,
             manager_message: None,
         }
     }
@@ -174,7 +178,8 @@ impl Trust {
     ///
     /// # Errors
     ///
-    /// Why the file can't be installed: it doesn't read, or the app bundles a plugin with its id.
+    /// Why the file can't be installed: it doesn't read, the app bundles a plugin with its id, or
+    /// it's a drawing tool the app can't run ([`tool_problem`]).
     pub(crate) fn start_install(&mut self, host: &Host, path: &Path) -> Result<(), String> {
         let cant =
             |error: &dyn std::fmt::Display| format!("can't install {}: {error}", path.display());
@@ -184,6 +189,9 @@ impl Trust {
             return Err(cant(&format!(
                 "the app bundles a plugin with the id `{id}`"
             )));
+        }
+        if let Some(problem) = tool_problem(file.manifest()) {
+            return Err(cant(&problem));
         }
         let replaces = self
             .installs
@@ -505,7 +513,7 @@ impl Trust {
             report(&format!("couldn't install {}: {error}", manifest.id));
             return;
         }
-        if host.manifest(&manifest.id).is_some() {
+        if is_loaded(host, &manifest.id) {
             // Unloading the old version would remove its nodes from the workspace.
             report(&format!(
                 "installed {} {}; it runs from the next start",
@@ -513,7 +521,35 @@ impl Trust {
             ));
             return;
         }
+        if is_tool(manifest) {
+            self.load_tool(host, &manifest.id, file.wasm());
+            return;
+        }
         self.begin(host, &manifest.id, file.wasm(), &approval.approved);
+    }
+
+    /// Loads the installed drawing tool `id` in `wasm`. The host compiles a tool on the event
+    /// loop only, so the windows wait for it. A load of an earlier file of the same id that still
+    /// compiles stops.
+    fn load_tool(&mut self, host: &mut Host, id: &str, wasm: &[u8]) {
+        let _was_compiling = host.cancel_load(id);
+        self.cancelled = self.installing.remove(id).flatten();
+        match host.load_tool_plugin(wasm) {
+            Ok(id) => {
+                report(&format!("installed {id}"));
+                self.tool_loaded = Some(true);
+            }
+            Err(error) => {
+                report(&format!("installed {id}, but it didn't load: {error}"));
+                self.tool_loaded = Some(false);
+            }
+        }
+    }
+
+    /// How the install of a drawing tool since the last call ended, `true` if the tool loaded, or
+    /// `None` if no tool was installed.
+    pub(crate) fn take_tool_loaded(&mut self) -> Option<bool> {
+        self.tool_loaded.take()
     }
 
     /// Starts loading the plugin `id` in `wasm` with `approved` on a worker, so the windows

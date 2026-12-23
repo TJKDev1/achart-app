@@ -34,6 +34,7 @@ color.selected-row-down = "mix({color.down}, {color.on-accent}, 0.25)"
 [dark]
 knob.canvas = "#0c0c0b"
 knob.ink = "#f4f4f1"
+color.grid = "mix({knob.canvas}, {knob.ink}, 0.10 * {knob.contrast})"
 color.up = "#3dd68c"
 color.down = "#ff6b66"
 color.neutral = "#9a9a94"

@@ -12,16 +12,18 @@
 //!
 //! A series plugin, such as [`CANDLES`], loads as a kind of series rather than of node. It gets
 //! no permissions whatever its row says: the host refuses every call a series makes (engine
-//! ADR 0065).
+//! ADR 0065). A tool plugin, such as [`TRENDLINE`], loads as a kind of drawing, and gets none
+//! either (engine ADR 0048).
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use achart_desktop::{Host, THEMES_FOLDER};
-use achart_host::manifest::{Permission, Role};
+use achart_desktop::{Host, Keymap, THEMES_FOLDER};
+use achart_host::manifest::{Manifest, Permission, Role, valid_id};
 use achart_host::settings_schema::SettingsSchema;
-use achart_host::{read_manifest, read_settings_schema};
+use achart_host::shell::ToolPlugin;
+use achart_host::{Commands, read_manifest, read_settings_schema};
 
 /// The id of the sample source, which a new workspace charts until the picker (#1) exists.
 pub(crate) const SAMPLE_SOURCE: &str = "src.sample";
@@ -29,6 +31,9 @@ pub(crate) const SAMPLE_SOURCE: &str = "src.sample";
 pub(crate) const SAMPLE_SYMBOL: &str = "SAMPLE";
 /// The id of the Kraken source, which reads Kraken's public market data.
 pub(crate) const KRAKEN_SOURCE: &str = "src.kraken";
+/// The bundled sources of bars. A chart opens one with a symbol, so the palette doesn't offer to
+/// add one as it adds an indicator.
+pub(crate) const SOURCES: [&str; 2] = [SAMPLE_SOURCE, KRAKEN_SOURCE];
 /// The hosts the Kraken source may reach: Kraken's REST API and its WebSocket.
 pub(crate) const KRAKEN_HOSTS: [&str; 2] = ["api.kraken.com", "ws.kraken.com"];
 /// The id of the candles, the series every chart draws its source's bars with.
@@ -37,6 +42,10 @@ pub(crate) const CANDLES: &str = "chart.candles";
 pub(crate) const LINE: &str = "chart.line";
 /// The id of the volume bars a new workspace's chart shows under its price.
 pub(crate) const VOLUME: &str = "chart.volume";
+/// The id of the moving average, an indicator the palette adds to a chart.
+pub(crate) const MOVING_AVERAGE: &str = "ind.ma";
+/// The id of the trend line, a drawing tool.
+pub(crate) const TRENDLINE: &str = "tool.trendline";
 /// The bundled theme the app starts with and maps `default` to when preferences omit or reset
 /// the theme (DESIGN-SYSTEM §2).
 pub(crate) const DEFAULT_THEME: &str = "achart";
@@ -98,13 +107,69 @@ pub(crate) fn table() -> Vec<Bundled> {
             grants: Vec::new(),
             required: false,
         },
+        Bundled {
+            id: MOVING_AVERAGE,
+            grants: Vec::new(),
+            required: false,
+        },
         // Without its default shell a window has only the host's bar.
         Bundled {
             id: SHELL_DEFAULT,
             grants: Vec::new(),
             required: true,
         },
+        Bundled {
+            id: TRENDLINE,
+            grants: Vec::new(),
+            required: false,
+        },
     ]
+}
+
+/// The prefix of the app's command that makes a tool plugin the active tool, which the plugin's
+/// id follows, as in `tool.use.tool.trendline`.
+const TOOL_USE_COMMAND: &str = "tool.use.";
+
+/// The id of the app's command that makes the tool plugin `plugin` the active tool, or `None` if
+/// `plugin` is so long that no command can be named after it: a shell refuses a list of commands
+/// that holds an invalid id.
+pub(crate) fn tool_command(plugin: &str) -> Option<String> {
+    Some(format!("{TOOL_USE_COMMAND}{plugin}")).filter(|id| valid_id(id))
+}
+
+/// The tool plugin that the app's command `command` makes the active tool, if it's such a command.
+pub(crate) fn tool_of_command(command: &str) -> Option<&str> {
+    command.strip_prefix(TOOL_USE_COMMAND)
+}
+
+/// Whether `manifest` is a drawing tool's, which the host loads as a kind of drawing rather
+/// than of node and gives no permissions (engine ADR 0048).
+pub(crate) fn is_tool(manifest: &Manifest) -> bool {
+    manifest.roles.contains(&Role::Tool)
+}
+
+/// Why the app can't run the tool plugin of `manifest`, or `None` if it can or it isn't a tool.
+pub(crate) fn tool_problem(manifest: &Manifest) -> Option<&'static str> {
+    if !is_tool(manifest) {
+        None
+    } else if manifest.roles.len() > 1 {
+        Some("a drawing tool can't have another role")
+    } else if tool_command(&manifest.id).is_none() {
+        Some("its id is too long for a drawing tool")
+    } else {
+        None
+    }
+}
+
+/// The tool plugins loaded in `host`, which doesn't keep their manifests.
+pub(crate) fn loaded_tools(host: &Host) -> Vec<ToolPlugin> {
+    host.installed(&Commands::default(), &Keymap::default(), &[])
+        .tools
+}
+
+/// Whether a plugin with the id `id` runs, a drawing tool or any other kind.
+pub(crate) fn is_loaded(host: &Host, id: &str) -> bool {
+    host.manifest(id).is_some() || loaded_tools(host).iter().any(|tool| tool.plugin == id)
 }
 
 /// The folder beside the executable at `exe` that holds the bundled plugins.
@@ -140,6 +205,16 @@ impl Loaded {
         self.problems.push(LoadProblem { summary, detail });
     }
 
+    pub(crate) fn add(&mut self, plugin: LoadedPlugin) {
+        match plugin {
+            LoadedPlugin::Other(id) => self.ids.push(id),
+            LoadedPlugin::Series(id, schema) => {
+                self.ids.push(id.clone());
+                self.series.push((id, schema));
+            }
+        }
+    }
+
     /// The settings schema of the series plugin `id`, if it loaded.
     pub(crate) fn series_schema(&self, id: &str) -> Option<&SettingsSchema> {
         self.series
@@ -156,6 +231,14 @@ impl Loaded {
             .map(|plugin| plugin.id)
             .collect()
     }
+}
+
+/// A plugin [`load_one`] loaded.
+pub(crate) enum LoadedPlugin {
+    /// A series plugin, by its id, with its settings schema.
+    Series(String, SettingsSchema),
+    /// Any other plugin, by its id.
+    Other(String),
 }
 
 /// Loads each module in `folder` whose plugin is in `table` into `host`, with the permissions
@@ -182,12 +265,7 @@ pub(crate) fn load(host: &mut Host, folder: &Path, table: &[Bundled]) -> Loaded 
             continue;
         }
         match load_one(host, &path, table) {
-            Ok((id, series)) => {
-                if let Some(schema) = series {
-                    loaded.series.push((id.clone(), schema));
-                }
-                loaded.ids.push(id);
-            }
+            Ok(plugin) => loaded.add(plugin),
             Err(problem) => loaded.problem(
                 format!(
                     "Couldn't load {}",
@@ -241,13 +319,12 @@ fn is_removed(host: &Host, path: &Path) -> bool {
             .is_some_and(|manifest| host.removed_plugins().contains_key(&manifest.id))
 }
 
-/// Loads the module at `path` if `table` lists its plugin, and returns the plugin's id, with its
-/// settings schema if it's a series plugin.
+/// Loads the module at `path` if `table` lists its plugin, and returns what it loaded.
 pub(crate) fn load_one(
     host: &mut Host,
     path: &Path,
     table: &[Bundled],
-) -> Result<(String, Option<SettingsSchema>), String> {
+) -> Result<LoadedPlugin, String> {
     let wasm = fs::read(path).map_err(|error| error.to_string())?;
     let manifest = read_manifest(&wasm).map_err(|error| error.to_string())?;
     let bundled = table
@@ -261,13 +338,19 @@ pub(crate) fn load_one(
         let id = host
             .load_series_plugin(&wasm)
             .map_err(|error| error.to_string())?;
-        return Ok((id, Some(schema)));
+        return Ok(LoadedPlugin::Series(id, schema));
+    }
+    if is_tool(&manifest) {
+        return host
+            .load_tool_plugin(&wasm)
+            .map(LoadedPlugin::Other)
+            .map_err(|error| error.to_string());
     }
     let approved = granted(&manifest.permissions, &bundled.grants);
     let id = host
         .load_plugin(&wasm, &approved)
         .map_err(|error| error.to_string())?;
-    Ok((id, None))
+    Ok(LoadedPlugin::Other(id))
 }
 
 #[cfg(test)]

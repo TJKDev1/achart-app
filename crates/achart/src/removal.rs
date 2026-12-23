@@ -17,8 +17,11 @@ use achart_host::settings_schema::{
 };
 use achart_host::{Command, read_manifest};
 
-use crate::bundled::{self, Bundled, Loaded, load_one, modules};
+use crate::bundled::{
+    self, Bundled, Loaded, LoadedPlugin, is_loaded, load_one, loaded_tools, modules,
+};
 use crate::installed::is_bundled;
+use crate::settings_ui::catalog::display_name;
 
 pub(crate) mod rows;
 pub(crate) mod sources;
@@ -180,7 +183,24 @@ pub(crate) fn load_by_id(
     id: &str,
 ) -> Result<Option<SettingsSchema>, String> {
     let (path, _) = module_of(folder, id)?;
-    load_one(host, &path, table).map(|(_, schema)| schema)
+    match load_one(host, &path, table)? {
+        LoadedPlugin::Series(_, schema) => Ok(Some(schema)),
+        LoadedPlugin::Other(_) => Ok(None),
+    }
+}
+
+/// The name of the plugin `id` as people read it, whether `host` runs it or the user removed it.
+pub(crate) fn name_of(host: &Host, id: &str) -> String {
+    let tool = || {
+        loaded_tools(host)
+            .into_iter()
+            .find(|tool| tool.plugin == id)
+    };
+    host.removed_plugins()
+        .get(id)
+        .cloned()
+        .or_else(|| tool().map(|tool| tool.name))
+        .unwrap_or_else(|| display_name(host, id))
 }
 
 /// The removed plugins `host` runs without, by id, each with its name.
@@ -188,7 +208,7 @@ fn removed(host: &Host) -> impl Iterator<Item = (&str, &str)> {
     // The host lists one that is back until each of its nodes is.
     host.removed_plugins()
         .iter()
-        .filter(|(id, _)| host.manifest(id).is_none())
+        .filter(|(id, _)| !is_loaded(host, id))
         .map(|(id, name)| (id.as_str(), name.as_str()))
 }
 

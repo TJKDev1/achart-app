@@ -6,11 +6,10 @@ use achart_desktop::{Host, ManagerRequest, ShellChoice, UnloadError, WindowKey};
 use achart_host::settings_schema::ToSchema;
 
 use super::AChart;
-use crate::bundled::SAMPLE_SOURCE;
+use crate::bundled::{SAMPLE_SOURCE, is_loaded};
 use crate::installed::is_bundled;
 use crate::removal::rows::Usage;
 use crate::removal::sources;
-use crate::settings_ui::catalog::display_name;
 use crate::{charts, preferences, removal, report, shell, workspace};
 
 impl AChart {
@@ -46,7 +45,7 @@ impl AChart {
         if !is_bundled(id, self.trust.bundled()) {
             return;
         }
-        let name = display_name(host, id);
+        let name = removal::name_of(host, id);
         let used = Usage::of(host, id).is_used();
         if let Err(error) =
             preferences::of_mut(host).and_then(|preferences| removal::add_removed(preferences, id))
@@ -93,12 +92,11 @@ impl AChart {
             match self.restore_one(host, id) {
                 Ok(()) => {
                     report(&format!("restored {id}"));
-                    restored = Some(format!("{} restored", display_name(host, id)));
+                    restored = Some(format!("{} restored", removal::name_of(host, id)));
                 }
                 Err(error) => {
                     report(&format!("couldn't restore {id}: {error}"));
-                    let name = host.removed_plugins().get(id.as_str()).cloned();
-                    let name = name.unwrap_or_else(|| display_name(host, id));
+                    let name = removal::name_of(host, id);
                     failed = Some(format!("Couldn't restore {name}"));
                 }
             }
@@ -124,14 +122,15 @@ impl AChart {
     /// If it doesn't load, which leaves it removed, or the list can't be saved, which removes it
     /// again at the next start.
     fn restore_one(&mut self, host: &mut Host, id: &str) -> Result<(), String> {
-        if host.manifest(id).is_none() {
+        if !is_loaded(host, id) {
             // Building them again loses which of them a closed chart owned.
             let orphans = sources::orphans(host, id);
             // The app has the settings schemas from the start, for the removed plugins too.
             let _schema =
                 removal::load_by_id(host, self.trust.modules(), self.trust.bundled(), id)?;
             sources::settle_orphans(host, &orphans);
-            let _replaced = sources::drop_replaced(host, id);
+            let _refed = sources::feed_all_moved(host);
+            let _replaced = sources::drop_all_replaced(host);
             if id == SAMPLE_SOURCE {
                 self.give_charts_sample(host)?;
             }
@@ -167,7 +166,7 @@ impl AChart {
             ShellChoice::from_settings(&preferences::of(host).app(&crate::SETTINGS.to_schema()));
         let came_back = ids
             .iter()
-            .any(|id| choice == ShellChoice::Plugin(id.clone()) && host.manifest(id).is_some());
+            .any(|id| choice == ShellChoice::Plugin(id.clone()) && is_loaded(host, id));
         if came_back && host.shell().is_none() {
             shell::start(host, &self.theme, &self.keymap);
         }

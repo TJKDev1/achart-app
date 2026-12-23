@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime};
 
 use achart_chart::ChartView;
-use achart_core::{Settings, Timestamp, Walked};
+use achart_core::{NodeId, Settings, Timestamp, Walked};
 use achart_desktop::{
     FileStorage, Host, PLUGINS_FOLDER, PluginLoaded, Preferences, WindowKey, Windows, YourDefaults,
 };
@@ -121,6 +121,16 @@ pub(crate) fn volume_wasm() -> Vec<u8> {
     achart_host_wasmtime::build_plugin!("achart-plugin-chart-volume").unwrap()
 }
 
+/// The moving average's wasm build.
+pub(crate) fn moving_average_wasm() -> Vec<u8> {
+    achart_host_wasmtime::build_plugin!("achart-plugin-ind-ma").unwrap()
+}
+
+/// The trend line's wasm build.
+pub(crate) fn trendline_wasm() -> Vec<u8> {
+    achart_host_wasmtime::build_plugin!("achart-plugin-tool-trendline").unwrap()
+}
+
 /// The default shell's wasm build.
 pub(crate) fn shell_wasm() -> Vec<u8> {
     achart_host_wasmtime::build_plugin!("achart-plugin-shell-default").unwrap()
@@ -137,6 +147,8 @@ pub(crate) fn bundled_folder(folder: &Path) -> PathBuf {
         ("chart.candles", candles_wasm()),
         ("chart.line", line_wasm()),
         ("chart.volume", volume_wasm()),
+        ("ind.ma", moving_average_wasm()),
+        ("tool.trendline", trendline_wasm()),
         ("shell.default", shell_wasm()),
     ] {
         fs::write(modules.join(format!("{id}.wasm")), wasm).unwrap();
@@ -161,6 +173,26 @@ pub(crate) fn app_without(folder: &Path, without: &[&str]) -> (AChart, Host, Win
     app.start_shell(&mut host);
     let window = app.windows.keys()[0];
     (app, host, window)
+}
+
+/// Adds a node of the loaded plugin `id` with its default settings and no owner.
+pub(crate) fn add_plugin_node(host: &mut Host, id: &str) -> NodeId {
+    let (_, schema) = host
+        .settings_schemas()
+        .find(|&(other, _)| other == id)
+        .unwrap();
+    let settings = schema.defaults().encode().unwrap();
+    let none = YourDefaults {
+        version: schema.version,
+        values: &Settings::new(),
+        variants: &[],
+    };
+    host.add_node(id, settings, none).unwrap()
+}
+
+/// Adds a node of Kraken's source, as [`add_plugin_node`].
+pub(crate) fn add_kraken(host: &mut Host) -> NodeId {
+    add_plugin_node(host, crate::bundled::KRAKEN_SOURCE)
 }
 
 /// Candles with their plugin's default settings.
@@ -379,19 +411,61 @@ pub(crate) fn commanded_feed_wasm() -> Vec<u8> {
 
 /// The feed as a drawing tool, which isn't a graph node, so the host won't begin loading it.
 pub(crate) fn tool_feed_wasm() -> Vec<u8> {
+    const TOOL: StaticManifest = feed_with_role(&[Role::Tool]);
+    const LEN: usize = TOOL.encoded_len();
+    with_sections(
+        &sample_wasm(),
+        &[(manifest::SECTION, TOOL.encode::<LEN>().unwrap().to_vec())],
+    )
+}
+
+/// The id of [`long_id_tool_wasm`]: 64 bytes, as long as a plugin's id may be.
+pub(crate) const LONG_TOOL_ID: &str =
+    "test.a-drawing-tool-whose-id-is-as-long-as-the-engine-lets-it-be";
+
+/// A drawing tool with the longest id a plugin may have.
+pub(crate) fn long_id_tool_wasm() -> Vec<u8> {
     const TOOL: StaticManifest = StaticManifest {
-        id: FEED_ID,
-        name: None,
-        icon: None,
-        version: "1.0.0",
-        roles: &[Role::Tool],
-        permissions: &[],
+        id: LONG_TOOL_ID,
+        ..feed_with_role(&[Role::Tool])
     };
     const LEN: usize = TOOL.encoded_len();
     with_sections(
         &sample_wasm(),
         &[(manifest::SECTION, TOOL.encode::<LEN>().unwrap().to_vec())],
     )
+}
+
+/// The feed as both a drawing tool and a node.
+pub(crate) fn tool_and_node_feed_wasm() -> Vec<u8> {
+    const BOTH: StaticManifest = feed_with_role(&[Role::Tool, Role::Compute]);
+    const LEN: usize = BOTH.encoded_len();
+    with_sections(
+        &sample_wasm(),
+        &[(manifest::SECTION, BOTH.encode::<LEN>().unwrap().to_vec())],
+    )
+}
+
+/// The feed as a series, which isn't a graph node either, and which an install can't load.
+pub(crate) fn series_feed_wasm() -> Vec<u8> {
+    const SERIES: StaticManifest = feed_with_role(&[Role::Series]);
+    const LEN: usize = SERIES.encoded_len();
+    with_sections(
+        &sample_wasm(),
+        &[(manifest::SECTION, SERIES.encode::<LEN>().unwrap().to_vec())],
+    )
+}
+
+/// The feed's manifest with `roles` and no permissions.
+const fn feed_with_role(roles: &'static [Role]) -> StaticManifest {
+    StaticManifest {
+        id: FEED_ID,
+        name: None,
+        icon: None,
+        version: "1.0.0",
+        roles,
+        permissions: &[],
+    }
 }
 
 /// The feed's next version, which also asks to notify.

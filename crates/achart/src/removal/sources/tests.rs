@@ -2,15 +2,15 @@ use std::fmt::Debug;
 
 use achart_core::{
     Change, ChartId, ColumnSpec, ColumnType, Context, Input, Node, NodeDescription, NodeError,
-    NodeId, Owner, Schema,
+    NodeId, Owner, Schema, WindowId,
 };
 use achart_desktop::Host;
 
-use super::{drop_all_replaced, drop_replaced};
+use super::{drop_all_replaced, drop_replaced, orphans};
 use crate::app::tests::app;
-use crate::bundled::SAMPLE_SOURCE;
-use crate::charts::{candles_of, show_bars};
-use crate::test_support::{empty_folder, host_with_sample};
+use crate::bundled::{KRAKEN_SOURCE, SAMPLE_SOURCE};
+use crate::charts::{candles_of, open_window, show_bars};
+use crate::test_support::{add_kraken, empty_folder, full_app, host_with_sample};
 use crate::workspace::add_sample;
 
 /// A node with one output of closes unless it `reads` one, as an alert would.
@@ -119,4 +119,35 @@ fn a_source_read_by_a_node_whose_plugin_is_missing_stays() {
     assert_eq!(host.unconnected().len(), 1, "no plugin builds the reader");
     assert!(host.graph().connections(source).is_empty());
     assert_eq!(drop_replaced(&mut host, SAMPLE_SOURCE), 0);
+}
+
+#[test]
+fn a_node_is_an_orphan_only_once_its_owner_is_gone() {
+    let folder = empty_folder("sources-orphans");
+    let (mut app, mut host, window) = full_app(&folder);
+    let chart = app.windows.window(window).unwrap().focus().unwrap();
+    let other = open_window(&mut host, &mut app.windows, &app.bars, None).unwrap();
+    let other_chart = app.windows.window(other).unwrap().focus().unwrap();
+    let owners = [
+        Owner::Chart(chart),
+        Owner::Window(WindowId(window.0)),
+        Owner::Chart(other_chart),
+        Owner::Window(WindowId(other.0)),
+    ];
+    let nodes = owners.map(|owner| {
+        let node = add_kraken(&mut host);
+        host.graph_mut().set_owner(node, Some(owner)).unwrap();
+        node
+    });
+    let shared = add_kraken(&mut host);
+    host.unload_plugin_keeping(KRAKEN_SOURCE).unwrap();
+    assert_eq!(host.unbuilt_nodes().len(), 5);
+    assert!(
+        orphans(&host, KRAKEN_SOURCE).is_empty(),
+        "every owner is there"
+    );
+    app.windows.close(&mut host, other);
+    assert_eq!(orphans(&host, KRAKEN_SOURCE), nodes[2..]);
+    assert!(!orphans(&host, KRAKEN_SOURCE).contains(&shared));
+    assert!(orphans(&host, SAMPLE_SOURCE).is_empty());
 }

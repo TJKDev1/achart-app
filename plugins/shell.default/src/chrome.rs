@@ -1,6 +1,6 @@
 //! `achart-ui` chrome widget trees and the corner price readout for `shell.default`.
 //!
-//! The top bar, the left drawing-tools rail and the right dock header build on `achart-ui`
+//! The top bar and the right dock header build on `achart-ui`
 //! widgets so every bundled theme and overlay restyles them through tokens. The top bar holds the
 //! symbol, the timeframes, Indicators and the link menu at the left, and Search, Layout and
 //! Settings at the right. A control shows only when what it runs exists, and the left group
@@ -45,9 +45,6 @@ const ALL_TIMEFRAMES: [&str; 6] = ["1m", "5m", "15m", "1h", "4h", "1d"];
 /// The prefix of the app's chart-type commands, which the series kind follows, as in
 /// `chart.type.chart.line` (the engine's `CHART_TYPE_COMMAND`).
 pub(crate) const CHART_TYPE_PREFIX: &str = "chart.type.";
-/// The prefix of the app's command that makes a tool plugin the active tool, which the plugin's
-/// id follows, as in `tool.use.tool.trend-line`.
-pub(crate) const TOOL_USE_PREFIX: &str = "tool.use.";
 /// The app's command that switches between light and dark, on while dark.
 pub(crate) const DARK_MODE_COMMAND: &str = "dark-mode";
 /// The app's command that opens the plugin manager, listed only while a plugin the app needs is
@@ -118,42 +115,6 @@ impl CommandRef {
     }
 }
 
-/// One drawing tool in the left rail: a tool plugin `Installed` lists.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Tool {
-    /// The tool plugin's id.
-    pub(crate) plugin: String,
-    /// Its name, or its id without one.
-    pub(crate) label: String,
-    /// What pressing it runs: the app's `tool.use.<plugin>`, which makes it the active tool, or
-    /// `None` while the app doesn't offer that.
-    pub(crate) command: Option<CommandRef>,
-    /// Whether it is the active tool, which the rail shows as on.
-    pub(crate) active: bool,
-}
-
-/// The drawing tools `installed` offers: its tool plugins, in its order. The rail hides while
-/// this is empty.
-pub(crate) fn tools(installed: &Installed) -> Vec<Tool> {
-    installed
-        .tools
-        .iter()
-        .map(|tool| Tool {
-            plugin: tool.plugin.clone(),
-            label: if tool.name.is_empty() {
-                tool.plugin.clone()
-            } else {
-                tool.name.clone()
-            },
-            command: {
-                let id = format!("{TOOL_USE_PREFIX}{}", tool.plugin);
-                has_app_command(installed, &id).then(|| CommandRef::app(&id))
-            },
-            active: installed.is_active_tool(&tool.plugin),
-        })
-        .collect()
-}
-
 /// The app's command `id` in `installed`, unless the app hid it.
 pub(crate) fn app_command<'a>(installed: &'a Installed, id: &str) -> Option<&'a InstalledCommand> {
     installed.commands.iter().find(|command| {
@@ -202,6 +163,8 @@ pub(crate) enum Message {
     Search,
     /// Run a command of the app or of a plugin.
     Run(CommandRef),
+    /// Make no drawing tool active, so the pointer selects and moves.
+    UsePointer,
     /// Pick `All` or isolate one chart tab in the window.
     SelectTab(Tab),
     SetTimeframe(&'static str),
@@ -516,35 +479,8 @@ pub(crate) fn natural_width(widget: &Widget<'_, Message>, fit: Fit<'_>) -> f32 {
 }
 
 /// `count` as a float, for multiplying a gap.
-fn float(count: usize) -> f32 {
+pub(crate) fn float(count: usize) -> f32 {
     u16::try_from(count).map_or(f32::from(u16::MAX), f32::from)
-}
-
-/// Builds the left rail: one button per drawing tool, in a column, the active tool's shown as
-/// on. A tool the app offers no command for is greyed.
-pub(crate) fn rail_tree(tools: &[Tool]) -> Widget<'static, Message> {
-    let children = tools
-        .iter()
-        .map(|tool| {
-            Widget::Button(Button {
-                key: Key::named(&format!("tool:{}", tool.plugin)),
-                label: Cow::Owned(tool.label.clone()),
-                icon: ButtonIcon::None,
-                kind: if tool.active {
-                    ButtonKind::On
-                } else {
-                    ButtonKind::Quiet
-                },
-                on_press: tool.command.clone().map(Message::Run),
-            })
-        })
-        .collect();
-    Widget::Stack(Stack {
-        axis: Axis::Column,
-        gap: Gap::Small,
-        padding: Gap::None,
-        children,
-    })
 }
 
 /// Builds the right panel dock header widget tree for `active` inside `view`.

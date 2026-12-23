@@ -1,9 +1,12 @@
 //! The sources a restored plugin brings back that no chart wants any more. A live source keeps
 //! its feed, so one the user can't see or remove mustn't come back (#74).
 
+use std::collections::BTreeSet;
+
 use achart_core::{ChartId, Graph, NodeId, Owner};
 use achart_desktop::Host;
 
+use crate::charts::{bars_of, feed_readers};
 use crate::picker;
 
 /// Whether `graph` still has the chart or window `owner`.
@@ -62,7 +65,7 @@ fn drawn_on(graph: &Graph, node: NodeId) -> Option<ChartId> {
 }
 
 /// Whether a series or another node reads `node`, counting the wires `host` keeps for nodes
-/// whose plugin is missing.
+/// whose plugin is missing. A kept wire to an input that something else feeds by now is stale.
 fn is_read(host: &Host, node: NodeId) -> bool {
     let graph = host.graph();
     let drawn = graph
@@ -73,7 +76,12 @@ fn is_read(host: &Host, node: NodeId) -> bool {
         || host
             .unconnected()
             .iter()
-            .any(|wire| wire.connection.from.node == node)
+            .map(|wire| wire.connection)
+            .filter(|wire| wire.from.node == node)
+            .any(|wire| {
+                let feeds = graph.connections(wire.to.node);
+                !feeds.iter().any(|other| other.to == wire.to)
+            })
 }
 
 /// Removes each source of the plugin `id` that its chart replaced while the plugin was removed, in
@@ -108,13 +116,66 @@ pub(crate) fn drop_replaced(host: &mut Host, id: &str) -> usize {
     replaced.len()
 }
 
-/// [`drop_replaced`] for every plugin with a catalog, when a workspace opens: one of them may have
-/// been restored while another workspace was open. Returns how many sources went.
+/// [`drop_replaced`] for every plugin with a catalog, after a restore and when a workspace opens:
+/// a plugin may have been restored while another workspace was open. Returns how many sources
+/// went.
 pub(crate) fn drop_all_replaced(host: &mut Host) -> usize {
     picker::sources(host)
         .iter()
         .map(|id| drop_replaced(host, id))
         .sum()
+}
+
+/// Points the nodes of each chart, such as its moving averages, at the bars the chart draws, if they
+/// lack an input or read a source the chart has moved on from, in one undo step. Returns on how
+/// many charts it did.
+///
+/// A chart feeds its nodes when it changes source ([`feed_readers`]), but not those whose plugin
+/// is removed then: a restore wires them to the source they read before, whose values belong to
+/// another symbol. A source another chart owns was picked on purpose, so a node that reads one
+/// keeps it.
+pub(crate) fn feed_all_moved(host: &mut Host) -> usize {
+    let graph = host.graph();
+    let is_source = |node: NodeId| graph.inputs(node).is_some_and(<[_]>::is_empty);
+    let mut moved = Vec::new();
+    for (chart, _) in graph.charts() {
+        let Some(bars) = bars_of(graph, chart).filter(|bars| is_source(bars.node)) else {
+            continue;
+        };
+        let owner = Owner::Chart(chart);
+        let (mut unfed, mut before) = (false, BTreeSet::new());
+        for node in graph.owned_by(owner).into_iter().filter(|&n| !is_source(n)) {
+            let wires: Vec<_> = graph
+                .connections(node)
+                .into_iter()
+                .filter(|wire| wire.to.node == node)
+                .collect();
+            let could_read = graph
+                .inputs(node)
+                .and_then(<[_]>::first)
+                .zip(graph.output_schema(bars));
+            unfed |= !wires.iter().any(|wire| wire.to == node.input(0))
+                && could_read.is_some_and(|(wants, has)| has.satisfies(wants).is_ok());
+            before.extend(wires.iter().map(|wire| wire.from).filter(|from| {
+                from.node != bars.node
+                    && is_source(from.node)
+                    && graph.owner(from.node).is_none_or(|of| of == owner)
+            }));
+        }
+        if unfed || !before.is_empty() {
+            moved.push((chart, before));
+        }
+    }
+    host.graph_mut()
+        .begin_group_with_label("Indicators reconnected");
+    for (chart, before) in &moved {
+        feed_readers(host, *chart, None);
+        for &from in before {
+            feed_readers(host, *chart, Some(from));
+        }
+    }
+    host.graph_mut().end_group();
+    moved.len()
 }
 
 #[cfg(test)]

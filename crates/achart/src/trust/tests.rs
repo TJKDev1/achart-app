@@ -11,13 +11,14 @@ use achart_draw::theme::{Mode, Theme};
 use achart_draw::{Color, Command, Paint, Rect};
 use achart_host::manifest::Permission;
 
-use super::{Ended, Origin, Shown, Trust};
+use super::{Ended, Origin, RemovalOutcome, Shown, Trust};
 use crate::bundled;
 use crate::installed::{self, approved};
 use crate::test_support::{
     CATALOG_ID, FEED_ID, PROVIDER_ID, broken_feed_wasm, catalog_wasm, empty_folder, feed_wasm,
-    finish_loads, host_with_sample, kraken_wasm, named_key_press, provider_wasm, sample_wasm,
-    shell_wasm, tool_feed_wasm, user_wasm, volume_wasm,
+    finish_loads, host_with_sample, kraken_wasm, long_id_tool_wasm, moving_average_wasm,
+    named_key_press, provider_wasm, sample_wasm, series_feed_wasm, shell_wasm,
+    tool_and_node_feed_wasm, tool_feed_wasm, trendline_wasm, user_wasm, volume_wasm,
 };
 use crate::trust_mark;
 
@@ -171,6 +172,7 @@ fn the_manager_lists_the_bundled_plugins_that_loaded_and_asks_the_app_to_change_
     host.load_plugin(&kraken_wasm(), &grants).unwrap();
     host.load_plugin(&shell_wasm(), &[]).unwrap();
     host.load_series_plugin(&volume_wasm()).unwrap();
+    host.load_plugin(&moving_average_wasm(), &[]).unwrap();
     trust.open_manager(&host).unwrap();
     let Some(Shown::Manager(manager)) = &trust.shown else {
         panic!("the manager is open");
@@ -194,6 +196,7 @@ fn the_manager_lists_the_bundled_plugins_that_loaded_and_asks_the_app_to_change_
             (bundled::KRAKEN_SOURCE, "Data", false, 2),
             (bundled::CANDLES, "Series", true, 0),
             (bundled::VOLUME, "Series", false, 0),
+            (bundled::MOVING_AVERAGE, "Indicator", false, 0),
             (bundled::SHELL_DEFAULT, "Layout", true, 0),
         ],
         "loaded plugins in table order, with their grants; line was not loaded"
@@ -655,7 +658,7 @@ fn a_plugin_that_cant_start_loading_ends_its_install_at_once() {
     let (mut host, mut trust, file) = setup(&folder);
     approve_install(&mut host, &mut trust, &file);
     trust.take_began(WindowKey(2));
-    fs::write(&file, tool_feed_wasm()).unwrap();
+    fs::write(&file, series_feed_wasm()).unwrap();
     approve_install(&mut host, &mut trust, &file);
     assert!(!host.is_compiling(FEED_ID), "the first stopped");
     assert_eq!(trust.take_began(WindowKey(2)), None, "nothing compiles");
@@ -665,6 +668,100 @@ fn a_plugin_that_cant_start_loading_ends_its_install_at_once() {
         "the window that showed the first hears of it"
     );
     assert!(!trust.installs_in(WindowKey(2)));
+}
+
+#[test]
+fn the_manager_lists_a_bundled_tool_that_loaded_by_its_name() {
+    let folder = empty_folder("manager-tool");
+    let (mut host, trust, _) = setup(&folder);
+    host.load_tool_plugin(&trendline_wasm()).unwrap();
+    let manifest = achart_host::read_manifest(&trendline_wasm()).unwrap();
+    let mut trust = trust.with_modules(crate::test_support::bundled_folder(&folder));
+    trust.open_manager(&host).unwrap();
+    let Some(Shown::Manager(manager)) = &trust.shown else {
+        panic!("the manager is open");
+    };
+    let row = manager.bundled().last().unwrap();
+    assert_eq!(row.id, bundled::TRENDLINE);
+    assert_eq!(row.name, "Trend line");
+    assert_eq!(row.kind, "Tool");
+    assert_eq!(row.version, manifest.version);
+    assert!(!row.required && row.granted.is_empty());
+}
+
+#[test]
+fn an_installed_tool_loads_at_once_and_unloads_when_removed() {
+    let folder = empty_folder("install-tool");
+    let (mut host, mut trust, file) = setup(&folder);
+    approve_install(&mut host, &mut trust, &file);
+    trust.take_began(WindowKey(2));
+    fs::write(&file, tool_feed_wasm()).unwrap();
+    approve_install(&mut host, &mut trust, &file);
+    assert_eq!(
+        trust.take_cancelled(),
+        Some(WindowKey(2)),
+        "the earlier file with its id stopped compiling"
+    );
+    assert!(host.finish_loads().is_empty());
+    assert_eq!(trust.take_tool_loaded(), Some(true));
+    assert_eq!(trust.take_tool_loaded(), None, "once");
+    host.set_active_tool(Some(FEED_ID)).unwrap();
+
+    approve_install(&mut host, &mut trust, &file);
+    assert_eq!(
+        trust.take_tool_loaded(),
+        None,
+        "one that runs already keeps its module until the next start"
+    );
+
+    trust.open_manager(&host).unwrap();
+    trust.request(&mut host, ManagerRequest::Remove(FEED_ID.into()));
+    assert_eq!(host.active_tool(), None);
+    assert!(host.set_active_tool(Some(FEED_ID)).is_err(), "it's gone");
+    assert_eq!(
+        trust.take_removed().unwrap().outcome,
+        RemovalOutcome::Stopped
+    );
+}
+
+#[test]
+fn a_plugin_that_replaces_a_running_tool_waits_for_the_next_start() {
+    let folder = empty_folder("install-over-tool");
+    let (mut host, mut trust, file) = setup(&folder);
+    host.load_tool_plugin(&tool_feed_wasm()).unwrap();
+    approve_install(&mut host, &mut trust, &file);
+    assert!(!host.is_compiling(FEED_ID), "the tool runs under its id");
+    assert_eq!(trust.take_began(WindowKey(1)), None);
+    assert!(stored(&folder).is_some(), "installed for the next start");
+    host.set_active_tool(Some(FEED_ID)).unwrap();
+}
+
+#[test]
+fn a_tool_the_app_cant_run_isnt_installed() {
+    let folder = empty_folder("install-bad-tool");
+    let (host, mut trust, file) = setup(&folder);
+    for (wasm, reason) in [
+        (long_id_tool_wasm(), "too long"),
+        (tool_and_node_feed_wasm(), "another role"),
+    ] {
+        fs::write(&file, wasm).unwrap();
+        let error = trust.start_install(&host, &file).unwrap_err();
+        assert!(error.contains(reason), "{error}");
+        assert!(!trust.is_open(), "no prompt to approve it in");
+    }
+}
+
+#[test]
+fn a_tool_that_doesnt_compile_ends_its_install_as_failed() {
+    let folder = empty_folder("install-broken-tool");
+    let (mut host, mut trust, file) = setup(&folder);
+    let mut broken = tool_feed_wasm();
+    // Section 1 (types) again, 1 byte long, holding 0 types.
+    broken.extend_from_slice(&[1, 1, 0]);
+    fs::write(&file, broken).unwrap();
+    approve_install(&mut host, &mut trust, &file);
+    assert_eq!(trust.take_tool_loaded(), Some(false));
+    assert!(stored(&folder).is_some(), "the install stays for review");
 }
 
 #[test]

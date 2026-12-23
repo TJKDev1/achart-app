@@ -7,8 +7,8 @@
 //! source the chart owns, or the sample source's if it owns none. Opening an entry gives the
 //! chart such a source, or loads the entry in the one it has, and points its candles at it.
 //!
-//! A new workspace's chart also gets a series of the bundled `chart.volume`, in a short pane under
-//! the price, which reads the same bars as the candles.
+//! A new workspace's chart also gets a series of the bundled `chart.volume` at the foot of the
+//! price's pane, on a hidden axis of its own, which reads the same bars as the candles.
 
 use std::collections::BTreeMap;
 
@@ -23,9 +23,9 @@ use achart_desktop::{
 use achart_host::SettingsCodec as _;
 use achart_host::catalog::{Entry, EntryKind};
 use achart_host::settings_schema::SettingsSchema;
-use achart_view::{AxisSide, Chart, PaneLayout, YAxis};
+use achart_view::{AxisMargins, AxisSide, Chart, YAxis};
 
-use crate::bundled::{CANDLES, SAMPLE_SOURCE, SAMPLE_SYMBOL, VOLUME};
+use crate::bundled::{CANDLES, LINE, SAMPLE_SOURCE, SAMPLE_SYMBOL, VOLUME};
 use crate::{preferences, workspace};
 
 /// How the charts draw their source's bars: every chart with a series of [`CANDLES`], and a new
@@ -108,21 +108,36 @@ pub(crate) fn sources(graph: &Graph) -> Vec<NodeId> {
         .collect()
 }
 
-/// The candles the graph's chart `chart` owns, if it has them.
+/// The series that draws the prices of the graph's chart `chart`, which owns it: its candles, or
+/// the line it shows in their place once the user picks that chart type. A line that draws an
+/// added plugin's column, such as a moving average, isn't one. While a line's source is removed
+/// with its plugin nothing here tells what it read, so then the chart's first such line counts:
+/// its price series comes before any average.
 pub(crate) fn candles_of(graph: &Graph, chart: ChartId) -> Option<(SeriesId, &Series)> {
-    series_of(graph, chart, CANDLES)
+    // Whether the node the series reads is a source, or `None` if the graph lacks the node.
+    let reads_a_source = |series: &Series| {
+        let output = series.inputs.first()?;
+        graph.inputs(output.node).map(<[_]>::is_empty)
+    };
+    let owned = || {
+        graph
+            .series_in_order()
+            .filter(|(_, series)| series.owner == Some(Owner::Chart(chart)))
+    };
+    owned()
+        .find(|(_, series)| {
+            series.kind == CANDLES || (series.kind == LINE && reads_a_source(series) == Some(true))
+        })
+        .or_else(|| {
+            owned().find(|(_, series)| series.kind == LINE && reads_a_source(series).is_none())
+        })
 }
 
 /// The volume bars the graph's chart `chart` owns, if it has them.
 pub(crate) fn volume_of(graph: &Graph, chart: ChartId) -> Option<(SeriesId, &Series)> {
-    series_of(graph, chart, VOLUME)
-}
-
-/// The first series of `kind` the graph's chart `chart` owns.
-fn series_of<'a>(graph: &'a Graph, chart: ChartId, kind: &str) -> Option<(SeriesId, &'a Series)> {
     graph
         .series_in_order()
-        .find(|(_, series)| series.kind == kind && series.owner == Some(Owner::Chart(chart)))
+        .find(|(_, series)| series.kind == VOLUME && series.owner == Some(Owner::Chart(chart)))
 }
 
 /// Gives each of `charts` that has no symbol the symbol of the source its candles draw, so the
@@ -253,6 +268,54 @@ fn add_series(
         .map_err(|error| error.to_string())
 }
 
+/// The output the candles of the graph's chart `chart` draw, if it has them.
+pub(crate) fn bars_of(graph: &Graph, chart: ChartId) -> Option<OutputPort> {
+    candles_of(graph, chart)?.1.inputs.first().copied()
+}
+
+/// Feeds the bars the candles of `chart` draw to the first input of each of its nodes if nothing
+/// feeds it, and to each input that `moved_from` feeds, the bars they drew before. A moving
+/// average follows its chart to another source this way, and reads again once its column is one
+/// the source has. The candles and the volume are series, not nodes: [`show_bars`] moves those.
+///
+/// A node the bars can't feed, such as an average of a column they lack, is left without an input
+/// and started over, so it shows nothing rather than another symbol's values. The caller holds
+/// the edit's undo group open.
+pub(crate) fn feed_readers(host: &mut Host, chart: ChartId, moved_from: Option<OutputPort>) {
+    let graph = host.graph();
+    let Some(bars) = bars_of(graph, chart) else {
+        return;
+    };
+    let mut unfed = Vec::new();
+    for node in graph.owned_by(Owner::Chart(chart)) {
+        let wires = graph.connections(node);
+        for index in 0..graph.inputs(node).map_or(0, <[_]>::len) {
+            let input = node.input(index);
+            let feeding = wires.iter().find(|wire| wire.to == input);
+            let from = feeding.map(|wire| wire.from);
+            // Another input may be meant to stay open, so only the first is filled.
+            let unwired = from.is_none() && index == 0;
+            if unwired || (from.is_some() && from == moved_from && from != Some(bars)) {
+                unfed.push(input);
+            }
+        }
+    }
+    for input in unfed {
+        let _before = host.graph_mut().disconnect(input);
+        let Err(error) = host.graph_mut().connect(bars, input) else {
+            continue;
+        };
+        if host.graph().output(input.node.output(0)).is_none() {
+            continue;
+        }
+        crate::report(&format!("a node of {chart} can't read its bars: {error}"));
+        let cleared = host.with_factory(|graph, factory| graph.restart(input.node, factory));
+        if let Err(error) = cleared {
+            crate::report(&format!("couldn't clear its old values: {error}"));
+        }
+    }
+}
+
 /// Makes series `id`, which is `series`, read `input` alone, if it doesn't already.
 fn read_from(
     graph: &mut Graph,
@@ -269,24 +332,33 @@ fn read_from(
         .map_err(|error| error.to_string())
 }
 
-/// The volume pane's height as a share of the panes above it, which makes it a fifth of the
-/// chart.
-const VOLUME_HEIGHT: f64 = 0.25;
+/// Keeps volume in the lowest fifth of the price's pane.
+const VOLUME_MARGINS: AxisMargins = AxisMargins {
+    top: 0.8,
+    bottom: 0.0,
+};
 
-/// Adds a pane for volume at the foot of `panes`, on an axis without labels, and returns the
-/// pane and the axis.
+/// Adds an axis for volume at the foot of the price's pane, without labels, and returns the pane
+/// and the axis.
 ///
-/// The bars belong in the foot of the price pane, on an axis of their own. The engine's axes
-/// have no margins yet, so there they would cover the candles.
-fn add_volume_pane(panes: &mut PaneLayout) -> Result<(PaneId, AxisId), String> {
-    let above: f64 = panes.panes().iter().map(|pane| pane.height).sum();
-    let (pane, id) = panes
-        .add_pane(usize::MAX, above * VOLUME_HEIGHT)
+/// It goes after the pane's other axes, since the first is the price's ([`main_pane`]).
+fn add_volume_axis(chart: &mut Chart) -> Result<(PaneId, AxisId), String> {
+    let (pane, _) = main_pane(chart).ok_or("the chart has no pane")?;
+    let id = chart
+        .panes
+        .add_axis(pane, AxisSide::Hidden)
         .map_err(|error| error.to_string())?;
-    let axis = panes.axis(id).copied().ok_or("the new pane has no axis")?;
-    let side = AxisSide::Hidden;
-    panes
-        .set_axis(YAxis { side, ..axis })
+    let axis = chart
+        .panes
+        .axis(id)
+        .copied()
+        .ok_or("the new axis is gone")?;
+    chart
+        .panes
+        .set_axis(YAxis {
+            margins: VOLUME_MARGINS,
+            ..axis
+        })
         .map_err(|error| error.to_string())?;
     Ok((pane, id))
 }
@@ -307,10 +379,10 @@ pub(crate) fn open_window(
 ) -> Result<WindowKey, String> {
     let sample = sample.into();
     let mut chart = workspace::new_chart();
-    // Without a source, or with volume removed, its pane would stay empty.
+    // Without a source, or with volume removed, nothing would use its axis.
     let volume = match &bars.volume {
         Some(start) if sample.is_some() && host.manifest(VOLUME).is_some() => {
-            Some((start, add_volume_pane(&mut chart.panes)?))
+            Some((start, add_volume_axis(&mut chart)?))
         }
         Some(_) | None => None,
     };
@@ -331,6 +403,8 @@ pub(crate) fn open_window(
             };
             let graph = host.graph_mut();
             show_bars(graph, bars, chart, &layout, sample)?;
+            // After the candles, because the corner readout and the first legend row are those
+            // of the pane's first series.
             if let Some((start, (pane, axis))) = volume {
                 let placement = Placement { chart, pane, axis };
                 add_series(graph, VOLUME, start, bars_port(graph, sample), placement)?;
@@ -612,6 +686,7 @@ fn load(host: &mut Host, windows: &Windows, bars: &Bars, picked: &Picked) -> Res
         .filter(|_| host.graph().chart(chart).is_some())
         .ok_or(NotOpened::NoChart)?;
     let yours = your_defaults(host, &picked.plugin);
+    let before = bars_of(host.graph(), chart);
     let opened = host
         .open_entry(&OpenEntry {
             plugin: &picked.plugin,
@@ -625,6 +700,7 @@ fn load(host: &mut Host, windows: &Windows, bars: &Bars, picked: &Picked) -> Res
         })
         .map_err(NotOpened::Entry)?;
     show_bars(host.graph_mut(), bars, chart, layout, opened.node).map_err(NotOpened::Graph)?;
+    feed_readers(host, chart, before);
     name_charts(host, &[chart]).map_err(NotOpened::Graph)?;
     Ok(())
 }

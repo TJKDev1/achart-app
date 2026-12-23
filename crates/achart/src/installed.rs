@@ -9,7 +9,7 @@ use std::path::Path;
 
 use achart_desktop::{Host, PluginFolder};
 
-use crate::bundled::{Bundled, Loaded};
+use crate::bundled::{Bundled, Loaded, is_tool, tool_problem};
 
 /// The folder in the data folder that holds the installed plugins.
 pub(crate) const FOLDER: &str = "plugins";
@@ -65,13 +65,15 @@ fn load_one(
             return;
         }
     };
-    if is_bundled(&entry.id, table) {
+    let refused = if is_bundled(&entry.id, table) {
+        Some(("Already bundled", "the app bundles a plugin with that id"))
+    } else {
+        tool_problem(plugin.file.manifest()).map(|problem| ("Can't run", problem))
+    };
+    if let Some((summary, problem)) = refused {
         loaded.problem(
-            format!("Already bundled: {}", entry.id),
-            format!(
-                "skipped the installed {}: the app bundles a plugin with that id",
-                entry.id
-            ),
+            format!("{summary}: {}", entry.id),
+            format!("skipped the installed {}: {problem}", entry.id),
         );
         return;
     }
@@ -96,7 +98,13 @@ fn load_one(
             ),
         );
     }
-    match host.load_plugin(plugin.file.wasm(), &approval.approved) {
+    let wasm = plugin.file.wasm();
+    let result = if is_tool(plugin.file.manifest()) {
+        host.load_tool_plugin(wasm)
+    } else {
+        host.load_plugin(wasm, &approval.approved)
+    };
+    match result {
         Ok(id) => loaded.ids.push(id),
         Err(error) => loaded.problem(
             format!("Couldn't load {}", entry.id),
