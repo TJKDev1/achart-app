@@ -1,8 +1,8 @@
 use achart_sdk::core::Timestamp;
 
 use super::{
-    Bar, INTERVALS, Interval, MAX_PAIR_BYTES, Message, Pair, Refusal, ohlc_url, pair_name,
-    parse_asset_pairs, parse_message, parse_ohlc, rfc3339, subscribe_message, v2_symbol,
+    Bar, Decimals, INTERVALS, Interval, MAX_PAIR_BYTES, Message, Pair, Refusal, ohlc_url,
+    pair_name, parse_asset_pairs, parse_message, parse_ohlc, rfc3339, subscribe_message, v2_symbol,
 };
 
 const OHLC: &str = include_str!("../fixtures/ohlc.json");
@@ -25,7 +25,7 @@ fn seconds(seconds: i64) -> Timestamp {
 
 #[test]
 fn the_ohlc_answer_gives_bars_dated_when_they_open() {
-    let bars = parse_ohlc(200, OHLC.as_bytes()).unwrap();
+    let bars = parse_ohlc(200, OHLC.as_bytes()).unwrap().bars;
     assert_eq!(bars.len(), 3);
     assert_eq!(
         bars[0],
@@ -40,6 +40,37 @@ fn the_ohlc_answer_gives_bars_dated_when_they_open() {
         "the volume, not the vwap, and the time in nanoseconds"
     );
     assert_eq!(bars[2].time, seconds(1_794_603_600), "oldest first");
+}
+
+#[test]
+fn the_ohlc_answer_says_how_many_decimals_the_pair_has() {
+    let decimals = |rows: &str| {
+        let answer = format!(r#"{{"error":[],"result":{{"A/B":[{rows}],"last":1}}}}"#);
+        parse_ohlc(200, answer.as_bytes()).unwrap().decimals
+    };
+    let written = |price, volume| Some(Decimals { price, volume });
+    let cases = [
+        (
+            "trailing zeros count, and the vwap doesn't",
+            r#"[1,"47942.0","47942.0","47942.0","47942.0","47942.123","2.00000000",1]"#,
+            written(1, 8),
+        ),
+        (
+            "whole prices",
+            r#"[1,"7271438","7271438","7271438","7271438","7271438","0.05568",1]"#,
+            written(0, 5),
+        ),
+        (
+            "the most of any bar",
+            r#"[1,"1","1","1","1.25","1","1.5",1],[2,"1","1","1","1.5","1","1.125",1]"#,
+            written(2, 3),
+        ),
+        ("no bars", "", None),
+        ("numbers don't tell", "[1,1.5,1.5,1.5,1.5,1.5,1.5,1]", None),
+    ];
+    for (case, rows, expected) in cases {
+        assert_eq!(decimals(rows), expected, "{case}");
+    }
 }
 
 #[test]

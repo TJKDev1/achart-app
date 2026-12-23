@@ -50,9 +50,17 @@ feed has sent since.
 
 Kraken writes REST prices as decimal strings and WebSocket prices as JSON numbers. Each value
 becomes the `f64` nearest to the decimal Kraken sent, through Rust's correctly rounded parser.
-That keeps 15 significant digits exactly: Kraken's prices carry at most 10 decimals and its
+That keeps 15 significant digits exactly: Kraken's prices carry at most 11 decimals and its
 volumes 8, so a value such as `167.44154039` comes through whole, and a longer one loses only
 its digits past the 15th.
+
+The REST history writes every price with all of the pair's decimals, `47942.0` for BTC/USD, so
+the node counts them there and declares them on its price columns. That takes no setting and no
+extra request. Volumes have 5 or 8 decimals, too many to read, so the volume column declares as
+many as show a typical volume with four significant digits: none for millions of DOGE, one for
+hundreds of BTC. The typical volume is the median of the first history's bars that traded. A bar
+with far less volume than that can show as 0. Until the history comes, the feed's bars show as
+many decimals as each value needs.
 
 ## The catalog
 

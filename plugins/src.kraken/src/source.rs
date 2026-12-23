@@ -36,7 +36,7 @@ use achart_sdk::host::{ErrorKind, HostError, HttpResponse, LogLevel, SocketEvent
 use crate::backoff::{AFTER_CLOSE, AFTER_THROTTLE, Backoff, HELD};
 use crate::bars::{Bars, bars_schema};
 use crate::kraken::{
-    self, Bar, Interval, Message, Refusal, WS_URL, ohlc_url, parse_message, parse_ohlc,
+    self, Bar, Interval, Message, Ohlc, Refusal, WS_URL, ohlc_url, parse_message, parse_ohlc,
     subscribe_message,
 };
 
@@ -156,15 +156,15 @@ impl KrakenSource {
             return;
         };
         self.history.request = None;
-        let bars = match answer {
+        let ohlc = match answer {
             Ok(response) => parse_ohlc(response.status, &response.body),
             Err(error) => Err(Self::host_refusal(&error, kraken::REST_HOST)),
         };
-        match bars {
-            Ok(bars) => {
+        match ohlc {
+            Ok(ohlc) => {
                 self.history.wanted = false;
                 self.history.backoff.succeeded();
-                self.take_history(&bars);
+                self.take_history(&ohlc);
             }
             Err(Refusal::Permanent(message)) => self.fatal = Some(message),
             Err(refusal) => {
@@ -179,9 +179,11 @@ impl KrakenSource {
 
     /// Merges the history's bars older than the feed's newest. If a gap lies between the bar
     /// the node resumes from and the history, the history replaces the bars up to that one, and
-    /// the feed's bars since stay.
-    fn take_history(&mut self, history: &[Bar]) {
-        let history: Vec<Bar> = history
+    /// the feed's bars since stay. The history also says how many decimals the chart shows.
+    fn take_history(&mut self, ohlc: &Ohlc) {
+        self.bars.set_decimals(ohlc);
+        let history: Vec<Bar> = ohlc
+            .bars
             .iter()
             .filter(|bar| self.feed_newest.is_none_or(|newest| bar.time < newest))
             .copied()
