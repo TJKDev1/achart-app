@@ -3,8 +3,8 @@
 use achart_core::Setting;
 use achart_desktop::{Host, Subject, TargetScope, Variant};
 use achart_draw::input::{NamedKey, TextEvent};
-use achart_draw::theme::{Mode, Theme};
-use achart_draw::{Command, Paint, Point};
+use achart_draw::theme::{ColorToken, Mode, Theme};
+use achart_draw::{Color, Command, Paint, Point};
 
 use super::super::layout::contains;
 use super::super::search::Destination;
@@ -36,6 +36,18 @@ fn open(ui: &mut SettingsUi, env: SettingsEnv<'_>, label: &str) -> Vec<String> {
     let point = dot(ui, env, label);
     assert_eq!(press(ui, env, point), []);
     drawn_text(&ui.draw(env, SIZE)).split_off(before)
+}
+
+/// The colour under the card drawn last in `commands`, as a window draws it in `theme`.
+pub(super) fn card_surface(commands: &[Command], theme: &Theme) -> Color {
+    let is_shadow = |command: &Command| matches!(command, Command::Shadow { .. });
+    let shadow = commands.iter().rposition(is_shadow).expect("a card");
+    match &commands[shadow + 1] {
+        Command::FillTriangles { color, .. } | Command::FillRects { color, .. } => {
+            theme.paint(*color, Theme::BACKGROUND_STEP)
+        }
+        other => panic!("a card's surface follows its shadow: {other:?}"),
+    }
 }
 
 fn average_page(fx: &Fixture, node: achart_core::NodeId) -> SettingsUi {
@@ -258,4 +270,26 @@ fn a_press_beside_the_colour_picker_closes_only_the_picker() {
     assert_eq!(press(&mut ui, env, outside), [], "Settings stays open");
     drop(ui.draw(env, SIZE));
     assert_eq!(ui.popover, None);
+}
+
+#[test]
+fn a_dots_card_and_a_colours_picker_are_on_the_surface_of_menus() {
+    let mut fx = Fixture::new("origin-surface");
+    set_for_all(&mut fx.host, CANDLES, "hollow", Setting::Bool(true));
+    for mode in [Mode::Dark, Mode::Light] {
+        let theme = Theme::new(mode);
+        let env = fx.env(&theme);
+        let page = || SettingsUi::open_plugin(fx.window, Some(fx.chart), CANDLES);
+        let menu = theme.color(ColorToken::Surface2);
+
+        let mut ui = page();
+        drop(open(&mut ui, env, "Hollow up candles"));
+        assert_eq!(card_surface(&ui.draw(env, SIZE), &theme), menu, "{mode:?}");
+
+        let mut ui = page();
+        let label = dot(&mut ui, env, "Up");
+        let field = Point::new(ui.form_area(env).x + 240.0, label.y);
+        assert_eq!(press(&mut ui, env, field), []);
+        assert_eq!(card_surface(&ui.draw(env, SIZE), &theme), menu, "{mode:?}");
+    }
 }

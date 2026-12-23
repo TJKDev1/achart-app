@@ -6,7 +6,7 @@ use achart_draw::theme::{ColorToken, LengthToken, Theme};
 use achart_draw::{Command, Dash, Length, Paint, Point, Rect, Stroke, shadow};
 use achart_ui::{Area, Popover};
 
-use crate::panel::cast_shadow;
+use crate::panel::{POPOVER_STEP, cast_shadow};
 
 /// The dialog's largest size in Full mode.
 pub(crate) const MAX_FULL_WIDTH: f32 = 1160.0;
@@ -374,7 +374,7 @@ pub(crate) fn inset(rect: Rect, pad: f32) -> Rect {
 }
 
 /// Wraps `commands`, which `theme` draws on surface step `step`, in a clip positioned at `rect`,
-/// followed by any unclipped `popover`, on step 2. Colours such as a selected row's are relative
+/// followed by any unclipped `popover`, on the step of menus. Colours such as a selected row's are relative
 /// to the surface under them, and the window resolves whatever is left as on the background.
 pub(crate) fn clipped_frame(
     theme: &Theme,
@@ -395,16 +395,11 @@ pub(crate) fn clipped_frame(
         commands,
     }];
     if let Some(popover) = popover {
-        let list = on_popover(theme, popover.commands);
+        let mut list = popover.commands;
+        theme.resolve_tokens(&mut list, POPOVER_STEP);
         out.extend(translate_commands(list, rect.x, rect.y));
     }
     out
-}
-
-/// `commands`, an open list's, in the colours `theme` has on its surface, step 2.
-pub(crate) fn on_popover(theme: &Theme, mut commands: Vec<Command>) -> Vec<Command> {
-    theme.resolve_tokens(&mut commands, 2);
-    commands
 }
 
 /// Converts an `achart-ui` cursor to a desktop [`Cursor`].
