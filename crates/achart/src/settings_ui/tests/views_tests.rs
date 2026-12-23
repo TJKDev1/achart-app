@@ -1,19 +1,21 @@
 use achart_core::{ChartId, Setting};
+use achart_desktop::{LayerTarget, TargetScope, Variant};
 use achart_draw::Paint;
 use achart_draw::theme::ColorToken;
 use achart_host::settings_schema::{Choice, FieldKind};
-use achart_ui::{ButtonIcon, CheckLook, Icon, RowEnd, Widget};
+use achart_ui::{ButtonIcon, ButtonKind, CheckLook, Icon, MenuItem, MenuTrigger, RowEnd, Widget};
 
-use super::super::EditTarget;
 use super::super::appearance::{AppChoices, app_fields};
 use super::super::catalog::{
     ChangedGroup, ChangedGroups, ChangedIn, ChangedRow, WhyEntry, WhySource,
 };
+use super::super::pages::Scopes;
 use super::super::search::{Destination, SearchHit, SearchResults};
 use super::super::views::{
     ChromeMessage, HeaderMode, NavItem, NavSection, app_tree, bar_tree, changed_tree,
-    colour_picker_tree, header_tree, search_tree, sidebar_tree, why_tree,
+    colour_picker_tree, header_tree, scopes_tree, search_tree, sidebar_tree, why_tree,
 };
+use super::super::{Action, EditTarget};
 use super::field;
 
 fn unwrap_column<'a>(widget: &'a Widget<'a, ChromeMessage>) -> &'a [Widget<'a, ChromeMessage>] {
@@ -55,17 +57,11 @@ fn test_int_and_f64_controls(rows: &[Widget<'_, ChromeMessage>]) {
     let cb = int_nf.on_change.as_ref().unwrap();
     assert_eq!(
         cb.message(-10.0),
-        ChromeMessage::EditSearch {
-            target: EditTarget::App { field: "i".into() },
-            value: Setting::Int(1),
-        }
+        ChromeMessage::set(EditTarget::App { field: "i".into() }, Setting::Int(1))
     );
     assert_eq!(
         cb.message(99.6),
-        ChromeMessage::EditSearch {
-            target: EditTarget::App { field: "i".into() },
-            value: Setting::Int(10),
-        }
+        ChromeMessage::set(EditTarget::App { field: "i".into() }, Setting::Int(10))
     );
 
     let Widget::NumberField(f64_nf) = control_of(&rows[2]) else {
@@ -74,10 +70,7 @@ fn test_int_and_f64_controls(rows: &[Widget<'_, ChromeMessage>]) {
     assert!((f64_nf.value - 1.5).abs() < 1e-6);
     assert_eq!(
         f64_nf.on_change.as_ref().unwrap().message(2.25),
-        ChromeMessage::EditSearch {
-            target: EditTarget::App { field: "f".into() },
-            value: Setting::F64(2.25),
-        }
+        ChromeMessage::set(EditTarget::App { field: "f".into() }, Setting::F64(2.25))
     );
 }
 
@@ -88,10 +81,10 @@ fn test_choice_and_style_controls(rows: &[Widget<'_, ChromeMessage>]) {
     assert_eq!(seg.selected, 1);
     assert_eq!(
         seg.on_select.as_ref().unwrap().message(0),
-        ChromeMessage::EditSearch {
-            target: EditTarget::App { field: "c2".into() },
-            value: Setting::Str("a".into()),
-        }
+        ChromeMessage::set(
+            EditTarget::App { field: "c2".into() },
+            Setting::Str("a".into())
+        )
     );
     assert!(matches!(control_of(&rows[4]), Widget::Dropdown(_)));
 
@@ -105,10 +98,10 @@ fn test_choice_and_style_controls(rows: &[Widget<'_, ChromeMessage>]) {
     for (idx, expected) in [(0, "solid"), (1, "dashed"), (2, "dotted"), (9, "solid")] {
         assert_eq!(
             line_cb.message(idx),
-            ChromeMessage::EditSearch {
-                target: EditTarget::App { field: "ls".into() },
-                value: Setting::Str(expected.into()),
-            }
+            ChromeMessage::set(
+                EditTarget::App { field: "ls".into() },
+                Setting::Str(expected.into())
+            )
         );
     }
 }
@@ -194,10 +187,7 @@ fn search_tree_builds_live_controls_for_every_field_kind() {
     assert!(cb.checked && cb.look == CheckLook::Switch);
     assert_eq!(
         cb.on_toggle.as_ref().unwrap().message(false),
-        ChromeMessage::EditSearch {
-            target: EditTarget::App { field: "b".into() },
-            value: Setting::Bool(false),
-        }
+        ChromeMessage::set(EditTarget::App { field: "b".into() }, Setting::Bool(false))
     );
     test_int_and_f64_controls(rows);
     test_choice_and_style_controls(rows);
@@ -255,12 +245,12 @@ fn a_column_field_offers_the_columns_it_can_name() {
         assert_eq!(choices.selected, selected, "{value}");
         assert_eq!(
             choices.on_select.as_ref().unwrap().message(1),
-            ChromeMessage::EditSearch {
-                target: EditTarget::App {
+            ChromeMessage::set(
+                EditTarget::App {
                     field: "source".into(),
                 },
-                value: Setting::Str("close".into()),
-            }
+                Setting::Str("close".into())
+            )
         );
     }
 }
@@ -312,10 +302,7 @@ fn check_typed_control(rows: &[Widget<'_, ChromeMessage>]) {
     let Widget::Button(done) = &controls.children[1] else {
         panic!("expected Done");
     };
-    let submit = Some(ChromeMessage::EditSearch {
-        target,
-        value: Setting::Str(text),
-    });
+    let submit = Some(ChromeMessage::set(target, Setting::Str(text)));
     assert_eq!(input.on_submit, submit);
     assert_eq!(done.on_press, submit);
 }
@@ -336,7 +323,7 @@ fn the_bar_holds_close_as_an_icon_and_quick_mode_leads_to_all_settings() {
     };
     assert!(matches!(title, Widget::Text(text) if text.content == "Settings"));
     assert_eq!(close.icon, ButtonIcon::Only(Icon::CLOSE));
-    assert_eq!(close.on_press, Some(ChromeMessage::Close));
+    assert_eq!(close.on_press, Some(ChromeMessage::Act(Action::Close)));
     let quick = bar_tree(true);
     assert!(matches!(
         &cells(&quick)[2],
@@ -351,11 +338,15 @@ fn a_pages_header_has_its_title_and_what_the_page_can_do() {
     assert!(matches!(&cells(&plain)[0], Widget::Text(text) if text.content == "Page"));
     assert_eq!(cells(&plain).len(), 2, "the title and the room after it");
 
-    let subject = header(HeaderMode::Subject { why: true });
+    let views = [
+        ("Form".to_owned(), ChromeMessage::SetWhy(false)),
+        ("Why this value?".to_owned(), ChromeMessage::SetWhy(true)),
+    ];
+    let subject = header(HeaderMode::Views(views.to_vec(), 1));
     let Widget::Segmented(view) = &cells(&subject)[2] else {
         panic!("expected a view switch: {subject:?}");
     };
-    assert_eq!(view.selected, 1);
+    assert_eq!((view.options.len(), view.selected), (2, 1));
     let on_select = view.on_select.as_ref().unwrap();
     assert_eq!(on_select.message(0), ChromeMessage::SetWhy(false));
     assert_eq!(on_select.message(1), ChromeMessage::SetWhy(true));
@@ -368,7 +359,10 @@ fn a_pages_header_has_its_title_and_what_the_page_can_do() {
     let [_, _, Widget::Button(reset), Widget::Segmented(filter)] = cells(&changed) else {
         panic!("expected Reset chart and the filter: {changed:?}");
     };
-    assert_eq!(reset.on_press, Some(ChromeMessage::ResetChart(chart)));
+    assert_eq!(
+        reset.on_press,
+        Some(ChromeMessage::Act(Action::ResetChart(chart)))
+    );
     assert_eq!(filter.options, ["All", "This chart", "All charts"]);
     assert_eq!(filter.selected, 2);
     let picked = [0, 1, 2].map(|index| filter.on_select.as_ref().unwrap().message(index));
@@ -384,6 +378,95 @@ fn a_pages_header_has_its_title_and_what_the_page_can_do() {
         &cells(&search)[2],
         Widget::Button(clear) if clear.on_press == Some(ChromeMessage::ClearSearch)
     ));
+}
+
+/// Whose values a page changes, at the first of two places, with a rule to choose.
+fn sample_scopes() -> Scopes {
+    Scopes {
+        places: vec![
+            ("This chart", ChromeMessage::SetWhy(false)),
+            ("All charts", ChromeMessage::SetWhy(true)),
+        ],
+        shown: 0,
+        rules: vec![("BTC charts".to_owned(), ChromeMessage::ClearSearch)],
+        rule: None,
+        reset: None,
+        has_more: false,
+    }
+}
+
+#[test]
+fn the_row_of_scopes_holds_places_rules_and_what_resets_them() {
+    let row = scopes_tree(sample_scopes(), false);
+    let [
+        _,
+        Widget::Segmented(places),
+        Widget::Menu(rules),
+        Widget::Fill,
+    ] = cells(&row)
+    else {
+        panic!("expected places and a menu: {row:?}");
+    };
+    assert_eq!((places.selected, places.options.len()), (0, 2));
+    assert!(matches!(
+        &rules.trigger,
+        MenuTrigger::Button { label, kind: ButtonKind::Quiet } if label == "Symbol or time"
+    ));
+    assert!(matches!(
+        &rules.items[..],
+        [MenuItem::Action(rule)] if rule.on_select == Some(ChromeMessage::ClearSearch)
+    ));
+
+    let target = LayerTarget {
+        plugin: "chart.candles".into(),
+        scope: TargetScope::Defaults,
+        variant: Variant::Symbol("BTC".into()),
+    };
+    let on_rule = Scopes {
+        rule: Some("BTC charts".to_owned()),
+        shown: 2,
+        reset: Some(("Candles".to_owned(), target.clone())),
+        has_more: true,
+        ..sample_scopes()
+    };
+    let row = scopes_tree(on_rule, true);
+    let [
+        ..,
+        Widget::Menu(rules),
+        Widget::Fill,
+        Widget::Button(reset),
+        Widget::Button(more),
+    ] = cells(&row)
+    else {
+        panic!("expected More settings and Reset at the right: {row:?}");
+    };
+    assert!(matches!(
+        &rules.trigger,
+        MenuTrigger::Button { label, kind: ButtonKind::On } if label == "BTC charts"
+    ));
+    assert_eq!(more.kind, ButtonKind::On);
+    assert_eq!(more.on_press, Some(ChromeMessage::ShowMore(false)));
+    assert_eq!(reset.label, "Reset Candles");
+    assert_eq!(
+        reset.on_press,
+        Some(ChromeMessage::Act(Action::ResetLayer(target)))
+    );
+}
+
+#[test]
+fn a_plugin_with_one_scope_can_still_show_its_advanced_fields() {
+    let nothing_else = Scopes {
+        places: Vec::new(),
+        rules: Vec::new(),
+        has_more: true,
+        ..sample_scopes()
+    };
+    let row = scopes_tree(nothing_else, false);
+    let [Widget::Fill, Widget::Button(more)] = cells(&row) else {
+        panic!("expected More settings alone: {row:?}");
+    };
+    assert_eq!(more.kind, ButtonKind::Off);
+    assert_eq!(more.on_press, Some(ChromeMessage::ShowMore(true)));
 }
 
 #[test]
@@ -566,7 +649,7 @@ fn changed_lists_each_value_beside_its_default_and_where_it_is_set() {
     let expected = ["Light or dark", "Length", "Type"];
     assert_eq!(
         targets,
-        expected.map(|label| Some(ChromeMessage::Reset(app_field(label))))
+        expected.map(|label| Some(ChromeMessage::reset(app_field(label))))
     );
     assert_ne!(resets[0].key, resets[1].key);
     assert_ne!(resets[1].key, resets[2].key);
@@ -637,10 +720,10 @@ fn why_opens_a_row_to_the_values_it_covers() {
     let [top, details, below] = grid_buttons(&open)[..] else {
         panic!("a Reset for each value set, and Details");
     };
-    assert_eq!(top.on_press, Some(ChromeMessage::Reset(app_field("top"))));
+    assert_eq!(top.on_press, Some(ChromeMessage::reset(app_field("top"))));
     assert_eq!(
         below.on_press,
-        Some(ChromeMessage::Reset(app_field("below")))
+        Some(ChromeMessage::reset(app_field("below")))
     );
     assert_ne!(top.key, below.key);
     assert_eq!(details.icon, ButtonIcon::Only(Icon::CHEVRON_DOWN));
@@ -652,8 +735,6 @@ fn why_opens_a_row_to_the_values_it_covers() {
 
 #[test]
 fn the_colour_picker_offers_the_default_and_the_themes_colours() {
-    let picker = colour_picker_tree(None, "{color.up}", 400.0);
+    let picker = colour_picker_tree("{color.up}", 400.0);
     assert!(unwrap_column(&picker).len() >= 12);
-    let named = colour_picker_tree(Some("Up body".into()), "{color.up}", 400.0);
-    assert_eq!(words(&unwrap_column(&named)[0]), "Up body");
 }

@@ -1,0 +1,402 @@
+//! Tests of what presses and keys do on a plugin's page: in the row that says whose values it
+//! changes, in the lists over its form, and where the focus goes.
+
+use achart_desktop::{LogicalSize, Subject, Variant, WindowKey};
+use achart_draw::input::{Input, NamedKey, PointerAction, PointerEvent, TextEvent};
+use achart_draw::theme::{ColorToken, Mode, Theme};
+use achart_draw::{Command, Paint, Point, Rect};
+use achart_host::View;
+
+use super::super::layout::{Layout, Shape, contains, filled};
+use super::super::pages::views;
+use super::super::search::Destination;
+use super::super::views::ChromeMessage;
+use super::super::{Action, EditTarget, Focus, Page, Region, SettingsEnv, SettingsUi, SubjectOpen};
+use super::interactions::{draws_ring, named};
+use super::pages::{candles, defaults_of, own_page, page_of, with_average};
+use super::{Fixture, SIZE, click, escape, release, send};
+use crate::bundled::{CANDLES, LINE, MOVING_AVERAGE};
+use crate::test_support::{CATALOG_ID, catalog_wasm, find_text_origin};
+
+/// The middle of the option `label` of the row of scopes that `ui` drew last.
+fn scope_option(ui: &mut SettingsUi, env: SettingsEnv<'_>, label: &str) -> Point {
+    let commands = ui.draw(env, SIZE);
+    let scopes = Layout::compute(env.theme, SIZE, Shape::Full).scopes;
+    let origin = find_text_origin(&commands, label).expect("the option");
+    assert!(origin.y > scopes.y && origin.y < scopes.y + scopes.height);
+    Point::new(origin.x + 4.0, origin.y - 4.0)
+}
+
+#[test]
+fn the_row_of_scopes_takes_presses_then_arrow_keys() {
+    let (fx, ..) = with_average("pages-scopes-input");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), CANDLES);
+    let here = scope_option(&mut ui, env, "This chart");
+    drop(ui.input(env, &click(here), SIZE));
+    drop(ui.input(env, &release(here), SIZE));
+    let candles = candles(&fx);
+    assert_eq!(ui.page(), &own_page(&fx, candles));
+    drop(ui.draw(env, SIZE));
+    drop(ui.input(env, &named(NamedKey::ArrowRight), SIZE));
+    assert_eq!(ui.page(), &Page::Plugin(CANDLES.into()));
+
+    // The menu of rules opens over the form and takes the press there.
+    let menu = scope_option(&mut ui, env, "Symbol or time");
+    drop(ui.input(env, &click(menu), SIZE));
+    drop(ui.input(env, &release(menu), SIZE));
+    let commands = ui.draw(env, SIZE);
+    let rule = find_text_origin(&commands, "BTC charts").expect("the rule");
+    let rule = Point::new(rule.x + 4.0, rule.y - 4.0);
+    drop(ui.input(env, &click(rule), SIZE));
+    drop(ui.input(env, &release(rule), SIZE));
+    let btc = defaults_of(CANDLES, Variant::Symbol("BTC".into()));
+    assert_eq!(ui.page(), &page_of(candles, btc));
+    drop(ui.draw(env, SIZE));
+    assert_eq!(ui.scopes_list, None, "closed");
+}
+
+/// The moving averages' page with a number being typed as their length.
+fn typing_length(fx: &Fixture, env: SettingsEnv<'_>) -> SettingsUi {
+    let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), MOVING_AVERAGE);
+    let commands = ui.draw(env, SIZE);
+    let length = find_text_origin(&commands, "20").expect("the length");
+    let field = Point::new(length.x + 4.0, length.y - 4.0);
+    drop(ui.input(env, &click(field), SIZE));
+    drop(ui.input(env, &release(field), SIZE));
+    drop(ui.draw(env, SIZE));
+    let typed = TextEvent::Commit("1".into());
+    assert!(ui.text(env, &typed).redraw);
+    ui
+}
+
+#[test]
+fn a_value_typed_in_a_form_is_sent_when_leaving_it() {
+    let (fx, ..) = with_average("pages-typed");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let mut ui = typing_length(&fx, env);
+    let side = Layout::compute(&theme, SIZE, Shape::Full).sidebar.unwrap();
+    let changed = Point::new(side.x + 20.0, side.y + 50.0);
+    let moved = Input::Pointer(PointerEvent {
+        action: PointerAction::Moved,
+        point: changed,
+        modifiers: achart_draw::input::Modifiers::default(),
+    });
+    assert_eq!(ui.input(env, &moved, SIZE).actions, [], "still typing");
+    let actions = ui.input(env, &click(changed), SIZE).actions;
+    assert!(
+        matches!(&actions[..], [Action::Edit { .. }]),
+        "the length: {actions:?}"
+    );
+    assert_eq!(ui.page(), &Page::Changed);
+
+    let mut ui = typing_length(&fx, env);
+    let outside = Point::new(1.0, 1.0);
+    let actions = ui.input(env, &click(outside), SIZE).actions;
+    assert!(
+        matches!(&actions[..], [Action::Edit { .. }, Action::Close]),
+        "the length, then closed: {actions:?}"
+    );
+
+    // The bar's title does nothing itself, but the field that was left is drawn again.
+    let mut ui = typing_length(&fx, env);
+    let bar = ui.layout.bar_content;
+    let title = Point::new(bar.x + 2.0, bar.y + bar.height / 2.0);
+    let outcome = ui.input(env, &click(title), SIZE);
+    assert!(outcome.redraw);
+    assert_eq!(outcome.actions.len(), 1);
+}
+
+/// Presses and releases at `point`, and returns the actions of the press.
+fn press(
+    ui: &mut SettingsUi,
+    env: SettingsEnv<'_>,
+    point: Point,
+    size: LogicalSize<u32>,
+) -> Vec<Action> {
+    let actions = ui.input(env, &click(point), size).actions;
+    drop(ui.input(env, &release(point), size));
+    actions
+}
+
+/// Presses the text `label` in a window of `size`.
+fn press_text(ui: &mut SettingsUi, env: SettingsEnv<'_>, label: &str, size: LogicalSize<u32>) {
+    let at = find_text_origin(&ui.draw(env, size), label).expect(label);
+    drop(press(ui, env, Point::new(at.x + 4.0, at.y - 4.0), size));
+}
+
+/// [`with_average`]'s fixture on 1h bars, which gives its candles three rules.
+fn with_rules(name: &str) -> Fixture {
+    let (mut fx, ..) = with_average(name);
+    let hourly = fx.host.set_chart_timeframe(fx.chart, "1h".into());
+    hourly.unwrap();
+    fx
+}
+
+/// The page of the candles' own values with the menu of rules open, and the menu's place.
+fn rules_open(fx: &Fixture, env: SettingsEnv<'_>, size: LogicalSize<u32>) -> (SettingsUi, Rect) {
+    let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), CANDLES);
+    ui.open_destination(&fx.host, Destination::Subject(candles(fx)));
+    press_text(&mut ui, env, "Symbol or time", size);
+    drop(ui.draw(env, size));
+    let list = ui.scopes_list.expect("the menu");
+    (ui, list)
+}
+
+#[test]
+fn a_press_on_a_rule_never_reaches_the_form_under_it() {
+    let fx = with_rules("pages-rule-over-form");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let (_, list) = rules_open(&fx, env, SIZE);
+    let mut steppers = 0;
+    for step in 1..40u8 {
+        let x = list.x + f32::from(step) * list.width / 40.0;
+        let point = Point::new(x, list.y + list.height * 5.0 / 6.0);
+        let (mut ui, _) = rules_open(&fx, env, SIZE);
+        assert_eq!(press(&mut ui, env, point, SIZE), [], "at {point:?}");
+        let shown = matches!(ui.page(), Page::Subject { target, .. }
+            if matches!(target.variant, Variant::Both { .. }));
+        assert!(shown, "the last rule's: {:?}", ui.page());
+
+        // Without the menu, some of them press a field, once.
+        let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), CANDLES);
+        ui.open_destination(&fx.host, Destination::Subject(candles(&fx)));
+        drop(ui.draw(env, SIZE));
+        let actions = press(&mut ui, env, point, SIZE);
+        assert!(actions.len() <= 1, "{actions:?}");
+        steppers += actions.len();
+    }
+    assert!(steppers > 0, "the menu is over a stepper");
+}
+
+#[test]
+fn a_menu_of_rules_past_the_dialog_takes_its_press() {
+    let fx = with_rules("pages-rules-low");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    // With no room under the row, the menu opens above it.
+    let (ui, list) = rules_open(&fx, env, LogicalSize::new(1024, 150));
+    assert!(list.y >= 0.0 && list.y + list.height <= ui.layout.scopes.y + 5.0);
+
+    let low = LogicalSize::new(1024, 205);
+    let (mut ui, list) = rules_open(&fx, env, low);
+    assert!(list.y > ui.layout.scopes.y && list.y + list.height <= 205.0);
+    let dialog = ui.layout.dialog;
+    let on_list = (0..205u8)
+        .map(|y| Point::new(list.x + list.width / 2.0, f32::from(y)))
+        .filter(|&point| contains(list, point) && !contains(dialog, point));
+    let past: Vec<_> = on_list.collect();
+    assert!(!past.is_empty(), "{list:?} past {dialog:?}");
+    for point in past {
+        let actions = ui.input(env, &click(point), low).actions;
+        assert_eq!(actions, [], "Settings stays open");
+    }
+    // Back on a page without the menu, the same press closes it.
+    drop(ui.input(env, &named(NamedKey::Escape), low));
+    ui.open_destination(&fx.host, Destination::App);
+    drop(ui.draw(env, low));
+    assert_eq!(ui.scopes_list, None);
+}
+
+#[test]
+fn a_forms_dropdown_past_the_dialog_takes_its_press() {
+    let (fx, ..) = with_average("pages-form-dropdown");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let size = LogicalSize::new(1024, 205);
+    let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), MOVING_AVERAGE);
+    press_text(&mut ui, env, "EMA", size);
+    drop(ui.draw(env, size));
+    let list = ui.popover.expect("the types");
+    let dialog = ui.layout.dialog;
+    let point = (0..=255u8)
+        .map(|y| Point::new(list.x + 10.0, f32::from(y)))
+        .find(|&point| contains(list, point) && !contains(dialog, point))
+        .unwrap_or_else(|| panic!("{list:?} past {dialog:?}"));
+    assert_eq!(ui.region_at(env, point), Region::FormBody);
+    let actions = press(&mut ui, env, point, size);
+    assert!(!actions.contains(&Action::Close), "{actions:?}");
+}
+
+#[test]
+fn why_and_back_keeps_whose_values_the_page_changes() {
+    let (fx, average, _) = with_average("pages-why-back");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let average = Subject::Node(average);
+    let btc = defaults_of(MOVING_AVERAGE, Variant::Symbol("BTC".into()));
+    let rule = page_of(average, btc.clone());
+    let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
+    let change = ChromeMessage::ChangeFor {
+        subject: average,
+        target: btc,
+    };
+    send(&mut ui, &fx.host, vec![change, ChromeMessage::SetWhy(true)]);
+    drop(ui.draw(env, SIZE));
+    // The row's place belongs to the table there.
+    let row = ui.layout.scopes;
+    let on_row = Point::new(row.x + 5.0, row.y + 10.0);
+    assert_eq!(ui.region_at(env, on_row), Region::ViewBody(ui.layout.pane));
+    let (views, _) = views(&fx.host, Some(fx.chart), average, true);
+    send(&mut ui, &fx.host, vec![views[0].1.clone()]);
+    assert_eq!((ui.page(), ui.why), (&rule, false));
+}
+
+#[test]
+fn the_row_shows_only_where_it_has_something_to_say() {
+    let (mut fx, ..) = with_average("pages-row");
+    fx.host.load_plugin(&catalog_wasm(), &[]).unwrap();
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    for (plugin, has_row) in [(CANDLES, true), (CATALOG_ID, true), (LINE, false)] {
+        let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), plugin);
+        let commands = ui.draw(env, SIZE);
+        let line = ui.layout.scopes_rule(&theme);
+        assert_eq!(commands.contains(&line), has_row, "{plugin}");
+        let Layout { pane, form, .. } = ui.layout;
+        assert_eq!(ui.form_area(env), if has_row { form } else { pane });
+    }
+}
+
+#[test]
+fn more_settings_stay_shown_on_the_pages_of_one_plugin() {
+    let (mut fx, ..) = with_average("pages-more-stays");
+    fx.host.load_plugin(&catalog_wasm(), &[]).unwrap();
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), CATALOG_ID);
+    let shows = |ui: &mut SettingsUi| find_text_origin(&ui.draw(env, SIZE), "Retries").is_some();
+    assert!(!shows(&mut ui));
+    ui.open_destination(&fx.host, Destination::Plugin(CATALOG_ID.into()));
+    assert!(!shows(&mut ui), "not before they were");
+    press_text(&mut ui, env, "More settings", SIZE);
+    assert!(shows(&mut ui));
+    ui.open_destination(&fx.host, Destination::Plugin(CATALOG_ID.into()));
+    assert!(shows(&mut ui), "the same plugin's");
+    ui.open_destination(&fx.host, Destination::Plugin(CANDLES.into()));
+    ui.open_destination(&fx.host, Destination::Plugin(CATALOG_ID.into()));
+    assert!(!shows(&mut ui), "after another's");
+    // Two pages about no plugin don't count as one.
+    ui.screen.set_advanced(true);
+    ui.open_destination(&fx.host, Destination::App);
+    assert!(!ui.screen.advanced());
+}
+
+#[test]
+fn the_row_shows_a_ring_for_keys_and_leaves_them_when_it_goes() {
+    let (fx, average, _) = with_average("pages-row-keys");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), CANDLES);
+    press_text(&mut ui, env, "All charts", SIZE);
+    assert!(!draws_ring(&theme, &ui.draw(env, SIZE)));
+    drop(ui.input(env, &named(NamedKey::ArrowLeft), SIZE));
+    assert_eq!(ui.page(), &own_page(&fx, candles(&fx)));
+    assert!(draws_ring(&theme, &ui.draw(env, SIZE)));
+
+    // Keys in the colour picker are the picker's.
+    let page = ui.page().clone();
+    let target = EditTarget::Plugin {
+        plugin: CANDLES.into(),
+        field: "up_body".into(),
+    };
+    send(
+        &mut ui,
+        &fx.host,
+        vec![ChromeMessage::PickSearchColour { target }],
+    );
+    drop(ui.draw(env, SIZE));
+    drop(ui.input(env, &named(NamedKey::ArrowRight), SIZE));
+    assert_eq!(ui.page(), &page);
+
+    // An average's page for all charts has no row, so the keys go to the navigation.
+    ui.open_destination(&fx.host, Destination::Subject(Subject::Node(average)));
+    press_text(&mut ui, env, "All charts", SIZE);
+    assert_eq!(ui.page(), &Page::Plugin(MOVING_AVERAGE.into()));
+    assert_eq!(ui.focus, Focus::Scopes);
+    drop(ui.input(env, &named(NamedKey::Tab), SIZE));
+    assert_eq!(ui.focus, Focus::Sidebar);
+}
+
+#[test]
+fn escape_closes_the_page_of_an_object_that_is_gone() {
+    let (mut fx, average, _) = with_average("pages-gone");
+    let subject = Subject::Node(average);
+    let Page::Subject { target, .. } = own_page(&fx, subject) else {
+        panic!("a subject's page");
+    };
+    let open = |view, window: WindowKey| SubjectOpen {
+        window,
+        subject,
+        target: target.clone(),
+        view,
+    };
+    let _walked = fx.host.undo().unwrap();
+    assert!(fx.host.graph().description(average).is_none());
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    for view in [View::Primary, View::Full] {
+        let mut ui = SettingsUi::open_subject(open(view, fx.window), Some(fx.chart));
+        drop(ui.draw(env, SIZE));
+        // Nor does its row take keys. The Quick panel has no navigation to take them.
+        ui.focus = Focus::Scopes;
+        drop(ui.input(env, &named(NamedKey::Tab), SIZE));
+        let is_quick = view == View::Primary;
+        let focus = if is_quick {
+            Focus::Form
+        } else {
+            Focus::Sidebar
+        };
+        assert_eq!(ui.focus, focus);
+        let actions = ui.input(env, &escape(), SIZE).actions;
+        assert_eq!(actions, [Action::Close], "{view:?}");
+    }
+}
+
+#[test]
+fn what_triangles_fill_reaches_from_the_first_edge_to_the_last() {
+    let triangles = vec![
+        [
+            Point::new(10.0, 20.0),
+            Point::new(40.0, 20.0),
+            Point::new(10.0, 90.0),
+        ],
+        [
+            Point::new(40.0, 20.0),
+            Point::new(40.0, 90.0),
+            Point::new(10.0, 90.0),
+        ],
+    ];
+    let around = filled(&Command::FillTriangles {
+        color: Paint::Token(ColorToken::Up),
+        triangles,
+    });
+    let expected = Rect {
+        x: 10.0,
+        y: 20.0,
+        width: 30.0,
+        height: 70.0,
+    };
+    assert_eq!(around, Some(expected));
+}
+
+#[test]
+fn a_field_of_a_plugins_form_says_where_typed_text_goes() {
+    let (fx, ..) = with_average("pages-form-text-area");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), CANDLES);
+    drop(ui.draw(env, SIZE));
+    assert!(ui.text_area().is_none(), "nothing has the focus yet");
+    press_text(&mut ui, env, "0.70", SIZE);
+    assert_eq!(ui.focus, Focus::Form);
+    drop(ui.draw(env, SIZE));
+    let area = ui.text_area().expect("the body width's");
+    assert!(contains(
+        ui.layout.form,
+        Point::new(area.field.x, area.field.y)
+    ));
+}

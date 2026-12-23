@@ -1,4 +1,6 @@
 mod interactions;
+mod page_input;
+mod pages;
 mod views_tests;
 
 use std::collections::BTreeSet;
@@ -23,7 +25,7 @@ use super::catalog::{
     plugin_schema, preset_label, scope_label, why_entries,
 };
 use super::layout::{
-    Layout, MAX_FULL_HEIGHT, MAX_FULL_WIDTH, MAX_PAGE_WIDTH, MAX_QUICK_WIDTH, area_of,
+    Layout, MAX_FULL_HEIGHT, MAX_FULL_WIDTH, MAX_PAGE_WIDTH, MAX_QUICK_WIDTH, Shape, area_of,
     clipped_frame, contains, frame_commands, inset, local_input, to_cursor, translate_commands,
     translate_text_area,
 };
@@ -477,7 +479,7 @@ fn changed_view_lists_both_winning_and_overridden_layers_plus_app_and_all_charts
     let row = |value: &str, place: &str, reset| (value.to_owned(), place.to_owned(), reset);
     assert_eq!(
         places(ChangedIn::ThisChart),
-        [row("200 bars", "This chart", in_layer(&node))]
+        [row("200 bars", "This source", in_layer(&node))]
     );
     let preferences = EditTarget::Plugin {
         plugin: SAMPLE_SOURCE.into(),
@@ -685,8 +687,8 @@ fn a_presets_value_has_no_reset() {
 #[test]
 fn a_dropdown_may_open_anywhere_in_the_window() {
     let theme = Theme::new(Mode::Dark);
-    let layout = Layout::compute(&theme, LogicalSize::new(1400, 900), false);
-    let (pane, room) = (layout.pane, layout.window_from_pane());
+    let layout = Layout::compute(&theme, LogicalSize::new(1400, 900), Shape::Full);
+    let (pane, room) = (layout.pane, layout.window_from(layout.pane));
     assert!(pane.x > 0.0 && pane.y > 0.0);
     assert!(near(pane.x + room.x, 0.0) && near(pane.y + room.y, 0.0));
     assert!(near(room.width, 1400.0) && near(room.height, 900.0));
@@ -859,7 +861,7 @@ fn why_view_lists_setters_topmost_first_with_winner_and_default() {
     };
     assert_eq!(
         history.winner,
-        source("This chart", "200 bars", Some(&node_target))
+        source("This source", "200 bars", Some(&node_target))
     );
     assert_eq!(
         history.covered,
@@ -993,6 +995,25 @@ struct LayoutCase {
     page: Option<(f32, f32)>,
 }
 
+/// The line between the scopes and the form is as wide as the page, midway between them.
+fn assert_rule(theme: &Theme, layout: &Layout) {
+    let Command::Segments { segments, .. } = layout.scopes_rule(theme) else {
+        panic!("a line");
+    };
+    let [[from, to]] = segments[..] else {
+        panic!("one line: {segments:?}");
+    };
+    let form = layout.form;
+    let rule = form.y - theme.length(LengthToken::MediumSpace);
+    let ends = [
+        (from.x, form.x),
+        (from.y, rule),
+        (to.x, form.x + form.width),
+        (to.y, rule),
+    ];
+    assert!(ends.iter().all(|&(found, wanted)| near(found, wanted)));
+}
+
 fn assert_layout_case(theme: &Theme, case: &LayoutCase) {
     let small = theme.length(LengthToken::SmallSpace);
     let pad = theme.length(LengthToken::MediumSpace);
@@ -1001,7 +1022,12 @@ fn assert_layout_case(theme: &Theme, case: &LayoutCase) {
     let ring = theme.length(LengthToken::FocusWidth);
     let (window, (width, height)) = (case.window, case.dialog);
     let size = LogicalSize::new(window.0.into(), window.1.into());
-    let layout = Layout::compute(theme, size, case.page.is_none());
+    let shape = if case.page.is_some() {
+        Shape::Full
+    } else {
+        Shape::Quick { height: None }
+    };
+    let layout = Layout::compute(theme, size, shape);
     let same = |rect: Rect, expected: [f32; 4]| {
         let found = [rect.x, rect.y, rect.width, rect.height];
         let near = found.iter().zip(expected).all(|(&a, b)| near(a, b));
@@ -1023,36 +1049,31 @@ fn assert_layout_case(theme: &Theme, case: &LayoutCase) {
             control + 2.0 * ring,
         ],
     );
-    let Some((nav_width, beside)) = case.page else {
-        same(layout.body, [x, y + bar, width, height - bar]);
-        assert_eq!(layout.pane, inset(layout.body, margin));
-        assert_eq!(
-            (layout.nav, layout.sidebar, layout.header),
-            (None, None, None)
-        );
-        return;
-    };
+    let (nav_width, beside) = case.page.unwrap_or((0.0, 16.0));
     let nav = [x, y + bar, nav_width, height - bar];
-    same(layout.nav.unwrap(), nav);
-    let padded = [
-        nav[0] + pad,
-        nav[1] + pad,
-        nav_width - 2.0 * pad,
-        nav[3] - 2.0 * pad,
-    ];
-    same(layout.sidebar.unwrap(), padded);
+    if case.page.is_some() {
+        same(layout.nav.unwrap(), nav);
+        assert_eq!(layout.sidebar, Some(inset(layout.nav.unwrap(), pad)));
+    } else {
+        assert_eq!((layout.nav, layout.sidebar), (None, None));
+    }
     let page_w = (width - nav_width - 2.0 * beside).min(MAX_PAGE_WIDTH);
     let (page_x, header_y) = (x + nav_width + beside, y + bar + margin);
+    let row = control + 2.0 * ring;
+    same(layout.header, [page_x, header_y - ring, page_w, row]);
+    let foot = y + height - pad;
+    let below = header_y + control + pad;
     same(
-        layout.header.unwrap(),
-        [page_x, header_y - ring, page_w, control + 2.0 * ring],
+        layout.pane,
+        [page_x, below, page_w, (foot - below).max(0.0)],
     );
-    let body_y = header_y + control + pad;
+    same(layout.scopes, [page_x, below - ring, page_w, row]);
+    let form_y = below + control + 2.0 * pad;
     same(
-        layout.body,
-        [page_x, body_y, page_w, y + height - pad - body_y],
+        layout.form,
+        [page_x, form_y, page_w, (foot - form_y).max(0.0)],
     );
-    assert_eq!(layout.pane, layout.body);
+    assert_rule(theme, &layout);
 }
 
 #[test]
@@ -1097,11 +1118,18 @@ fn check_layouts(theme: &Theme) {
 #[test]
 fn a_window_too_small_for_the_dialog_gives_no_negative_size() {
     let theme = Theme::new(Mode::Dark);
-    for quick in [false, true] {
-        let layout = Layout::compute(&theme, LogicalSize::new(20, 20), quick);
-        let rects = [layout.sidebar, layout.nav, layout.header, Some(layout.body)];
+    for shape in [Shape::Full, Shape::Quick { height: None }] {
+        let layout = Layout::compute(&theme, LogicalSize::new(20, 20), shape);
+        let rects = [layout.sidebar, layout.nav];
         let rects = rects.into_iter().flatten();
-        for rect in rects.chain([layout.dialog, layout.bar, layout.bar_content]) {
+        let shown = [
+            layout.dialog,
+            layout.bar,
+            layout.bar_content,
+            layout.pane,
+            layout.form,
+        ];
+        for rect in rects.chain(shown).chain([layout.header, layout.scopes]) {
             assert!(rect.width >= 0.0 && rect.height >= 0.0, "{rect:?}");
         }
     }
@@ -1138,7 +1166,7 @@ fn fills(command: &Command, point: Point) -> bool {
 #[test]
 fn the_dialogs_surfaces_round_only_the_dialogs_own_corners() {
     let theme = Theme::new(Mode::Dark);
-    let layout = Layout::compute(&theme, LogicalSize::new(1400, 900), false);
+    let layout = Layout::compute(&theme, LogicalSize::new(1400, 900), Shape::Full);
     let commands = frame_commands(layout);
     let [_, _, page, bar, nav, ..] = &commands[..] else {
         panic!("expected a scrim, a shadow and three surfaces: {commands:?}");
@@ -1180,7 +1208,7 @@ fn the_dialogs_surfaces_round_only_the_dialogs_own_corners() {
 #[test]
 fn lines_part_the_dialogs_surfaces_inside_a_closed_outline() {
     let theme = Theme::new(Mode::Dark);
-    let layout = Layout::compute(&theme, LogicalSize::new(1400, 900), false);
+    let layout = Layout::compute(&theme, LogicalSize::new(1400, 900), Shape::Full);
     let commands = frame_commands(layout);
     let [
         ..,
@@ -1209,7 +1237,11 @@ fn lines_part_the_dialogs_surfaces_inside_a_closed_outline() {
     }
     assert_eq!(points.first(), points.last(), "the outline closes");
 
-    let quick = Layout::compute(&theme, LogicalSize::new(1400, 900), true);
+    let quick = Layout::compute(
+        &theme,
+        LogicalSize::new(1400, 900),
+        Shape::Quick { height: None },
+    );
     assert_eq!(
         frame_commands(quick).len(),
         commands.len() - 1,

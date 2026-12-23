@@ -1,0 +1,420 @@
+//! What each page of Settings is about: how the navigation groups plugins, which of a chart's
+//! objects belong to a plugin's page, and whose values a page can change (`docs/SETTINGS.md` §5).
+
+use achart_core::{ChartId, Settings};
+use achart_desktop::{Host, LayerTarget, Preferences, Subject, TargetScope, Variant};
+use achart_host::manifest::Role;
+use achart_host::settings_schema::{Importance, SettingsSchema};
+use achart_host::{LayerValues, View};
+
+use super::catalog::{
+    ChartSubject, SHARED_PLACE, chart_subjects, default_target, display_name, format_setting,
+    given_again, non_default_settings, own_place, plugin_schema, scope_label, subject_plugin,
+    subject_title,
+};
+use super::search::Destination;
+use super::views::{ChromeMessage, NavItem, NavSection};
+use super::{APP_PAGE, Page};
+use crate::bundled::SOURCES;
+
+/// The navigation's headings for plugins, in order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Group {
+    /// What draws a chart's prices and volume.
+    Chart,
+    Indicators,
+    Sources,
+    Other,
+}
+
+impl Group {
+    const ALL: [(Self, &'static str); 4] = [
+        (Self::Chart, "Chart"),
+        (Self::Indicators, "Indicators"),
+        (Self::Sources, "Sources"),
+        (Self::Other, "Other"),
+    ];
+
+    /// The group of the plugin `id`. A compute plugin that reads nothing is a source.
+    fn of(host: &Host, id: &str) -> Self {
+        let roles = host
+            .manifest(id)
+            .map_or(&[][..], |manifest| &manifest.roles);
+        if roles.contains(&Role::Series) {
+            return Self::Chart;
+        }
+        if !roles.contains(&Role::Compute) {
+            return Self::Other;
+        }
+        let graph = host.graph();
+        let reads_nothing = graph.descriptions().any(|(node, description)| {
+            description.kind == id && graph.inputs(node).is_some_and(<[_]>::is_empty)
+        });
+        if SOURCES.contains(&id) || reads_nothing {
+            Self::Sources
+        } else {
+            Self::Indicators
+        }
+    }
+}
+
+/// The node whose column the series `subject` draws, such as the average of its line, or `None`
+/// for a node, or a series that draws a source.
+fn drawn_node(host: &Host, subject: Subject) -> Option<Subject> {
+    let Subject::Series(series) = subject else {
+        return None;
+    };
+    let graph = host.graph();
+    let node = graph.series(series)?.inputs.first()?.node;
+    let is_source = graph.inputs(node).is_none_or(<[_]>::is_empty);
+    (!is_source).then_some(Subject::Node(node))
+}
+
+/// The object a page about `subject` is of: the node a line draws, or `subject` itself.
+pub(super) fn object_of(host: &Host, subject: Subject) -> Subject {
+    drawn_node(host, subject).unwrap_or(subject)
+}
+
+/// The objects of `chart` with settings, less the lines that draw another's column, which share
+/// its page.
+fn objects(host: &Host, chart: Option<ChartId>) -> Vec<ChartSubject> {
+    let mut objects = chart.map_or_else(Vec::new, |chart| chart_subjects(host, chart));
+    objects.retain(|object| drawn_node(host, object.subject).is_none());
+    objects
+}
+
+/// Whether each of the `count` objects of a plugin in `group` on a chart has a page of its own,
+/// under the plugin's. Otherwise the plugin's page is also its one object's.
+fn has_own_pages(group: Group, count: usize) -> bool {
+    group == Group::Indicators || count > 1
+}
+
+/// The one object of `plugin` on `chart`, which its page changes for This chart, or `None` if its
+/// objects have pages of their own.
+fn object_on(host: &Host, chart: Option<ChartId>, plugin: &str) -> Option<Subject> {
+    let mut objects = objects(host, chart);
+    objects.retain(|object| object.plugin == plugin);
+    if has_own_pages(Group::of(host, plugin), objects.len()) {
+        return None;
+    }
+    objects.first().map(|object| object.subject)
+}
+
+/// The navigation: Changed with `changed` as its count, Appearance, then each plugin with
+/// settings under its group. Objects with pages of their own are indented under their plugin.
+pub(super) fn nav_sections(
+    host: &Host,
+    chart: Option<ChartId>,
+    page: &Page,
+    changed: usize,
+) -> Vec<NavSection> {
+    let mut sections = vec![
+        NavSection {
+            heading: None,
+            items: vec![NavItem {
+                label: "Changed".to_owned(),
+                count: Some(changed).filter(|&count| count > 0),
+                active: *page == Page::Changed,
+                message: ChromeMessage::SelectChanged,
+            }],
+        },
+        NavSection {
+            heading: Some("App"),
+            items: vec![nav_item(
+                APP_PAGE.to_owned(),
+                *page == Page::App,
+                Destination::App,
+            )],
+        },
+    ];
+    sections.extend(plugin_sections(host, chart, page));
+    sections
+}
+
+/// The plugins' part of the navigation.
+fn plugin_sections(host: &Host, chart: Option<ChartId>, page: &Page) -> Vec<NavSection> {
+    let mut sections = Vec::new();
+    let shown = match page {
+        Page::Subject { subject, .. } => Some(object_of(host, *subject)),
+        Page::App | Page::Changed | Page::Plugin(_) => None,
+    };
+    let objects = objects(host, chart);
+    for (group, heading) in Group::ALL {
+        let mut items = Vec::new();
+        for (id, _) in host.settings_schemas() {
+            if Group::of(host, id) != group {
+                continue;
+            }
+            let of_plugin = objects.iter().filter(|object| object.plugin == id);
+            let is_shown = |object: &ChartSubject| shown == Some(object.subject);
+            let own_pages = has_own_pages(group, of_plugin.clone().count());
+            let active = matches!(page, Page::Plugin(shown) if shown == id)
+                || (!own_pages && of_plugin.clone().any(is_shown));
+            items.push(nav_item(
+                display_name(host, id),
+                active,
+                Destination::Plugin(id.to_owned()),
+            ));
+            if own_pages {
+                items.extend(of_plugin.map(|object| {
+                    nav_item(
+                        format!("\u{2003}{}", object.name),
+                        is_shown(object),
+                        Destination::Subject(object.subject),
+                    )
+                }));
+            }
+        }
+        sections.push(NavSection {
+            heading: Some(heading),
+            items,
+        });
+    }
+    sections
+}
+
+/// A page in the navigation that opens `destination`.
+fn nav_item(label: String, active: bool, destination: Destination) -> NavItem {
+    NavItem {
+        label,
+        count: None,
+        active,
+        message: ChromeMessage::Open(destination),
+    }
+}
+
+/// The views a page about `subject` switches between, each with what choosing it does, and the
+/// index of the one on show: its form, the form of each line that draws it, and "Why this
+/// value?". Back from there to `subject`'s own form, the page still changes the same values.
+pub(super) fn views(
+    host: &Host,
+    chart: Option<ChartId>,
+    subject: Subject,
+    why: bool,
+) -> (Vec<(String, ChromeMessage)>, usize) {
+    let object = object_of(host, subject);
+    let subjects = chart.map_or_else(Vec::new, |chart| chart_subjects(host, chart));
+    let lines: Vec<_> = subjects
+        .iter()
+        .map(|line| line.subject)
+        .filter(|&line| drawn_node(host, line) == Some(object))
+        .collect();
+    let open = |object| {
+        if object == subject {
+            ChromeMessage::SetWhy(false)
+        } else {
+            ChromeMessage::Open(Destination::Subject(object))
+        }
+    };
+    let mut views = vec![("Form".to_owned(), open(object))];
+    for &line in &lines {
+        let label = match lines[..] {
+            [_] => None,
+            _ => column_of(host, line),
+        };
+        views.push((label.unwrap_or_else(|| "Line".to_owned()), open(line)));
+    }
+    let shown = lines.iter().position(|&line| line == subject);
+    let shown = if why {
+        views.len()
+    } else {
+        shown.map_or(0, |line| line + 1)
+    };
+    views.push(("Why this value?".to_owned(), ChromeMessage::SetWhy(true)));
+    (views, shown)
+}
+
+/// The name of the column the line `subject` draws.
+fn column_of(host: &Host, subject: Subject) -> Option<String> {
+    let schema = plugin_schema(host, &subject_plugin(host, subject)?)?;
+    let field = schema.field("column")?;
+    let resolved = host.resolve_settings(subject).ok()?;
+    Some(format_setting(field, resolved.settings.get("column")?))
+}
+
+/// Whose values a page changes, and what else it can do to them: the row under its title.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Scopes {
+    /// This chart, or This source for one that several charts may read, and All charts, with the
+    /// page of each, if there is more than one.
+    pub(super) places: Vec<(&'static str, ChromeMessage)>,
+    /// The index in `places` of the one the page changes. One past the end for a rule.
+    pub(super) shown: usize,
+    /// The rules for the chart's symbol and timeframe, and the name of the one the page changes.
+    pub(super) rules: Vec<(String, ChromeMessage)>,
+    pub(super) rule: Option<String>,
+    /// The layer Reset empties, with the name of what it resets, unless it's empty already.
+    pub(super) reset: Option<(String, LayerTarget)>,
+    /// Whether the plugin has advanced fields to show.
+    pub(super) has_more: bool,
+}
+
+/// `own_name`, such as This chart, and All charts for `object`, of `plugin`, whose layers are
+/// `stack`: the page of each.
+/// The Quick panel stays one, on the same object.
+fn places_of(
+    page: &Page,
+    plugin: &str,
+    object: Subject,
+    own_name: &'static str,
+    stack: &[LayerTarget],
+) -> Vec<(&'static str, ChromeMessage)> {
+    let is_quick = matches!(
+        page,
+        Page::Subject {
+            view: View::Primary,
+            ..
+        }
+    );
+    let own = default_target(stack, object).filter(|_| is_quick);
+    let (here, everywhere) = if let Some(own) = own {
+        let change = |target| ChromeMessage::ChangeFor {
+            subject: object,
+            target,
+        };
+        (change(own), change(your_defaults(plugin)))
+    } else {
+        let everywhere = Destination::Plugin(plugin.to_owned());
+        (
+            ChromeMessage::Open(Destination::Subject(object)),
+            ChromeMessage::Open(everywhere),
+        )
+    };
+    vec![(own_name, here), ("All charts", everywhere)]
+}
+
+/// The layer of your defaults for `plugin`, on every chart.
+fn your_defaults(plugin: &str) -> LayerTarget {
+    LayerTarget {
+        plugin: plugin.to_owned(),
+        scope: TargetScope::Defaults,
+        variant: Variant::All,
+    }
+}
+
+/// The rules for a symbol or timeframe among `stack`, the layers of `object`, by name.
+fn rules_of(object: Subject, stack: Vec<LayerTarget>) -> Vec<(String, ChromeMessage)> {
+    let is_rule =
+        |layer: &LayerTarget| layer.scope == TargetScope::Defaults && layer.variant != Variant::All;
+    let rules = stack.into_iter().filter(is_rule).map(|layer| {
+        let label = scope_label(&layer, false);
+        let change = ChromeMessage::ChangeFor {
+            subject: object,
+            target: layer,
+        };
+        (label, change)
+    });
+    rules.collect()
+}
+
+/// The name of what resetting `target` resets. An average's own values go by its name, such as
+/// EMA 20.
+pub(crate) fn reset_name(host: &Host, target: &LayerTarget) -> String {
+    match target.scope {
+        TargetScope::Node(node) => subject_title(host, Subject::Node(node)),
+        TargetScope::Defaults
+        | TargetScope::Workspace
+        | TargetScope::Window(_)
+        | TargetScope::Chart(_)
+        | TargetScope::Preset(..)
+        | TargetScope::Series(_) => display_name(host, &target.plugin),
+    }
+}
+
+/// The scopes of `page`, or `None` for one that changes the app's own settings.
+pub(super) fn scopes(
+    host: &Host,
+    preferences: &Preferences,
+    chart: Option<ChartId>,
+    page: &Page,
+) -> Option<Scopes> {
+    let (plugin, object, target) = match page {
+        Page::App | Page::Changed => return None,
+        Page::Plugin(id) => {
+            let object = object_on(host, chart, id);
+            (id.clone(), object, your_defaults(id))
+        }
+        Page::Subject {
+            subject, target, ..
+        } => (
+            subject_plugin(host, *subject)?,
+            Some(*subject),
+            target.clone(),
+        ),
+    };
+    let schema = plugin_schema(host, &plugin)?;
+    let mut places = Vec::new();
+    let mut rules = Vec::new();
+    if let Some(object) = object {
+        let stack = host.settings_stack(object).unwrap_or_default();
+        let own_name = own_place(host, object);
+        // Without values of its own, a shared source is as your defaults make it.
+        let has_own = own_name != SHARED_PLACE
+            || matches!(page, Page::Subject { .. })
+            || default_target(&stack, object)
+                .is_some_and(|own| has_values(host, preferences, schema, &own));
+        if has_own {
+            places = places_of(page, &plugin, object, own_name, &stack);
+        }
+        rules = rules_of(object, stack);
+    }
+    let (shown, rule) = match (&target.scope, &target.variant) {
+        (TargetScope::Defaults, Variant::All) => (1, None),
+        (TargetScope::Defaults, _) => (places.len(), Some(scope_label(&target, false))),
+        _ => (0, None),
+    };
+    let is_set = has_values(host, preferences, schema, &target);
+    // The Quick panel has only the main fields.
+    let is_quick = matches!(
+        page,
+        Page::Subject {
+            view: View::Primary,
+            ..
+        }
+    );
+    let has_advanced = schema
+        .fields()
+        .any(|field| field.importance == Importance::Advanced);
+    Some(Scopes {
+        places,
+        shown,
+        rules,
+        rule,
+        reset: is_set.then(|| (reset_name(host, &target), target)),
+        has_more: has_advanced && !is_quick,
+    })
+}
+
+/// Whether the layer `target` of the plugin with `schema` holds a value to reset, in the
+/// preferences file or the graph. What the app gives an average's line comes back after a reset,
+/// so it doesn't count.
+fn has_values(
+    host: &Host,
+    preferences: &Preferences,
+    schema: &SettingsSchema,
+    target: &LayerTarget,
+) -> bool {
+    let saved = preferences.plugin(&target.plugin, schema);
+    let in_file = target.scope == TargetScope::Defaults
+        && target.variant == Variant::All
+        && non_default_settings(schema, &saved) != Settings::new();
+    let in_graph = match host.settings_layer(target) {
+        Ok(Some(LayerValues::Applied(values))) => {
+            let line = match target.scope {
+                TargetScope::Series(series) => Some(Subject::Series(series)),
+                TargetScope::Defaults
+                | TargetScope::Workspace
+                | TargetScope::Window(_)
+                | TargetScope::Chart(_)
+                | TargetScope::Preset(..)
+                | TargetScope::Node(_) => None,
+            };
+            let line = line.filter(|&line| drawn_node(host, line).is_some());
+            let given = line.map_or_else(Vec::new, |line| given_again(host, line, schema));
+            let mut fields = schema.fields();
+            fields.any(|field| values.get(&field.name).is_some() && !given.contains(&field.name))
+        }
+        Ok(Some(LayerValues::Newer(_) | LayerValues::Unreadable) | None) | Err(_) => false,
+    };
+    in_file || in_graph
+}

@@ -317,7 +317,29 @@ pub(super) fn preset_label(name: &str, presets: &[Preset]) -> String {
     }
 }
 
-/// Prefer the schema's display label over a built-in preset's internal name.
+/// Whether `object` is a node no chart owns, a source that several charts may read: its values
+/// are never one chart's.
+fn is_shared(host: &Host, object: Subject) -> bool {
+    match object {
+        Subject::Node(node) => !matches!(host.graph().owner(node), Some(Owner::Chart(_))),
+        Subject::Series(_) => false,
+    }
+}
+
+/// What to call the place of `object`'s own values.
+pub(super) fn own_place(host: &Host, object: Subject) -> &'static str {
+    if is_shared(host, object) {
+        SHARED_PLACE
+    } else {
+        "This chart"
+    }
+}
+
+/// The name of the place of a shared source's own values.
+pub(super) const SHARED_PLACE: &str = "This source";
+
+/// The labels of `stack`'s layers, with a shared source's own as [`SHARED_PLACE`] and a built-in
+/// preset by the schema's display label over its internal name.
 pub(crate) fn named_stack_labels(host: &Host, stack: &[LayerTarget]) -> Vec<String> {
     let mut labels = stack_labels(stack);
     for (target, label) in stack.iter().zip(&mut labels) {
@@ -326,6 +348,10 @@ pub(crate) fn named_stack_labels(host: &Host, stack: &[LayerTarget]) -> Vec<Stri
             && let Some(schema) = plugin_schema(host, &target.plugin)
         {
             *label = preset_label(name, &schema.presets);
+        }
+        // A node a chart owns has a layer for the chart below its own, and is "This item".
+        if let TargetScope::Node(_) = target.scope {
+            *label = label.replacen("This chart", SHARED_PLACE, 1);
         }
     }
     labels
@@ -569,7 +595,7 @@ fn collect_chart_changed(
                     .into_iter()
                     .any(|layer| matches!(layer.scope, TargetScope::Chart(_)));
                 let place = labels.get(index).filter(|_| !is_own || has_charts);
-                let place = place.map_or("This chart", String::as_str);
+                let place = place.map_or(own_place(host, subject.subject), String::as_str);
                 let applies = if target.scope == TargetScope::Defaults {
                     ChangedIn::AllCharts
                 } else {
@@ -639,6 +665,13 @@ fn given_to_line(
         )
         .map(|field| field.name.clone())
         .collect();
+    given.extend(given_look(schema, stack, resolved));
+    given
+}
+
+/// The colour and dash of an object of the plugin with `schema`, whose layers are `stack`, while
+/// its own are a pair the app gives a line ([`is_given_pair`]).
+fn given_look(schema: &SettingsSchema, stack: &[LayerTarget], resolved: &Resolved) -> Vec<String> {
     let own = stack.iter().position(is_own_layer);
     let own_text = |name: &str| {
         let field = schema.field(name)?;
@@ -649,11 +682,26 @@ fn given_to_line(
         }
     };
     let look = ["color", "line_style"];
-    if let [Some(color), Some(dash)] = look.map(own_text)
-        && is_given_pair(&color, &dash)
-    {
-        given.extend(look.map(str::to_owned));
+    match look.map(own_text) {
+        [Some(color), Some(dash)] if is_given_pair(&color, &dash) => {
+            look.map(str::to_owned).to_vec()
+        }
+        [_, _] => Vec::new(),
     }
+}
+
+/// The settings among the own values of the line `subject` that a reset gives it again: its
+/// column, whichever it is, and the colour and dash the app gave it.
+pub(super) fn given_again(host: &Host, subject: Subject, schema: &SettingsSchema) -> Vec<String> {
+    let (Ok(stack), Ok(resolved)) = (host.settings_stack(subject), host.resolve_settings(subject))
+    else {
+        return Vec::new();
+    };
+    let columns = schema
+        .fields()
+        .filter(|field| matches!(field.kind, FieldKind::Column { .. }));
+    let mut given: Vec<_> = columns.map(|field| field.name.clone()).collect();
+    given.extend(given_look(schema, &stack, &resolved));
     given
 }
 

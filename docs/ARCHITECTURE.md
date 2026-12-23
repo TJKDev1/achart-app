@@ -1037,13 +1037,13 @@ it.
 
 ## 16. Settings screen
 
-`settings_ui` draws AChart's settings screen over a window on top of the engine's
-`SettingsScreen` forms and `achart-ui` (SETTINGS.md, #16). The host-reserved `primary+,` chord
-(and the `settings` app command) opens Full mode with navigation across Search (with live
-in-place field controls and nearest-term suggestions), Changed, Appearance, This chart (every series
-owned by the focused chart plus every node owned by it or feeding its series) and All charts (every
-loaded plugin with a settings schema). `ShellEffect::OpenSettings` opens Quick mode for one object
-at `View::Primary` with an "All settings" switch to Full mode.
+`settings_ui` draws AChart's settings screen over a window on top of the engine's `SettingsScreen`
+forms and `achart-ui` (SETTINGS.md, #16). The host-reserved `primary+,` chord (and the `settings`
+app command) opens Full mode with navigation across Search (with live in-place field controls and
+nearest-term suggestions), Changed, Appearance and a page for each loaded plugin with settings,
+grouped as Chart, Indicators, Sources and Other. A chart's indicators are indented under their
+plugin. `ShellEffect::OpenSettings` opens Quick mode for one object at `View::Primary` with an "All
+settings" switch to Full mode.
 
 `settings_ui::layout` places the dialog's parts: a bar with the title and Close, the navigation on
 `color.surface-1`, and the page on `color.background` in a column at most 680 px wide, under a
@@ -1052,16 +1052,30 @@ surface it is on before they join the window's, since `color.selected-row` is a 
 surface. The navigation is one list per heading. It shows its focus ring only after a key, because a
 page's row already shows what a press did.
 
+**A plugin's page** (`settings_ui::pages`) has the engine's form under the app's own header, which
+`SettingsScreen::draw_in` leaves to the app. The row under the title says whose values the page
+changes: This chart, which is the object's own values, All charts, which is your defaults, or a
+rule for the chart's symbol or timeframe. At its right Reset empties that layer as one undo step,
+and More settings shows the advanced fields of a plugin that has any. A plugin
+with several objects on a chart, and any indicator, has a page for each of them under its own, which
+then changes all charts only. An indicator's object also has the line that draws it, as a view
+beside Form and "Why this value?". A source no chart owns says This source instead of This
+chart, since every chart that reads it shares its values, and its plugin's page leads there only
+while it has some. The Quick panel is the same page of one object without
+the navigation, as tall as its form. A press outside the form reaches the form first, so a number
+typed there is sent before another page opens.
+
 Every page shows human-readable plugin names and scope labels. A moving average on a chart goes by
 its type and length, such as `EMA 20`, and its line as `EMA 20 line`. A preset scope shows the
 built-in preset's label or the user file's name without its extension. App settings read only
 `SETTINGS`, so internal `[app]` keys in `preferences.toml` such as `picker.pinned` never appear in
 Settings, Search or Changed. A column setting offers the columns of what its node or series reads,
-on a page of your defaults those of the chart's bars; with no chart it is a text field. A text field
-commits on Enter, Done or losing the focus, and Escape drops what was typed, so a part-typed name
-never reaches a node. Changed goes through every set layer of a chart's stack, including those
+on a page of your defaults those of the chart's bars; with no chart it is a text field. A text
+field commits on Enter, Done or losing the focus, and Escape drops what was typed, so a part-typed
+name never reaches a node. Changed goes through every set layer of a chart's stack, including those
 another covers, and leaves out a value the same as the one under it and what an average's line got
-when it was added: the column it draws, and the colour and dash that tell it apart (§17). Colours and columns go by name, such as `Series 2`.
+when it was added: the column it draws, and the colour and dash that tell it apart (§17). Colours
+and columns go by name, such as `Series 2`.
 
 The Appearance page and Search share controls. `settings_ui::appearance` turns the engine's text
 preferences into choices by name and switches: Light or dark, Theme, and Clear signal, Red up and

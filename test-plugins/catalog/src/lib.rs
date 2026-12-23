@@ -39,6 +39,7 @@ const SETTINGS: SettingsSchema = SettingsSchema::new(&[Group::inputs(
     &[
         Field::text("symbol", "Symbol", "SYM000"),
         Field::int("minutes", "Minutes", 1, 1..=1440, 1),
+        Field::int("retries", "Retries", 3, 0..=9, 1).advanced(),
     ],
 )]);
 

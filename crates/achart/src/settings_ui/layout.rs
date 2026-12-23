@@ -29,6 +29,15 @@ const EMPTY: Rect = Rect {
     height: 0.0,
 };
 
+/// Which of its two shapes the dialog has.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Shape {
+    /// With the navigation beside the page.
+    Full,
+    /// The page of one object alone, at most `height` tall, which is what its form needs.
+    Quick { height: Option<f32> },
+}
+
 /// Regions of the Settings overlay in window pixels, recomputed on draw and input.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Layout {
@@ -44,13 +53,14 @@ pub(crate) struct Layout {
     pub(crate) nav: Option<Rect>,
     /// The padded area inside [`nav`](Self::nav).
     pub(crate) sidebar: Option<Rect>,
-    /// The page's title and buttons, above [`body`](Self::body). `None` in Quick mode.
-    pub(crate) header: Option<Rect>,
-    /// Main content area, where `SettingsScreen` draws a form.
-    pub(crate) body: Rect,
-    /// The part of [`body`](Self::body) the app's own pages draw in. A form keeps its own margin,
-    /// so only the Quick panel, whose body reaches the dialog's edges, has these apart.
+    /// The page's title and buttons.
+    pub(crate) header: Rect,
+    /// The row under the title that says whose values a plugin's page changes.
+    pub(crate) scopes: Rect,
+    /// Where a page's content goes: under the header.
     pub(crate) pane: Rect,
+    /// Where a plugin's form goes: under [`scopes`](Self::scopes).
+    pub(crate) form: Rect,
     /// The radius of the dialog's corners, 0 for square ones.
     radius: f32,
 }
@@ -64,9 +74,10 @@ impl Default for Layout {
             bar_content: EMPTY,
             nav: None,
             sidebar: None,
-            header: None,
-            body: EMPTY,
+            header: EMPTY,
+            scopes: EMPTY,
             pane: EMPTY,
+            form: EMPTY,
             radius: 0.0,
         }
     }
@@ -75,7 +86,7 @@ impl Default for Layout {
 impl Layout {
     /// Computes the dialog's regions for a window of `size` in `theme`.
     #[must_use]
-    pub(crate) fn compute(theme: &Theme, size: LogicalSize<u32>, quick: bool) -> Self {
+    pub(crate) fn compute(theme: &Theme, size: LogicalSize<u32>, shape: Shape) -> Self {
         let small = theme.length(LengthToken::SmallSpace);
         let margin = theme.length(LengthToken::LargeSpace);
         // `achart-ui` insets what it draws by a focus ring's reach.
@@ -88,10 +99,9 @@ impl Layout {
             height: win_h,
             ..EMPTY
         };
-        let (max_w, max_h) = if quick {
-            (MAX_QUICK_WIDTH, f32::INFINITY)
-        } else {
-            (MAX_FULL_WIDTH, MAX_FULL_HEIGHT)
+        let (max_w, max_h) = match shape {
+            Shape::Full => (MAX_FULL_WIDTH, MAX_FULL_HEIGHT),
+            Shape::Quick { height } => (MAX_QUICK_WIDTH, height.unwrap_or(f32::INFINITY)),
         };
         let width = (win_w - 2.0 * margin).clamp(0.0, max_w);
         let height = (win_h - 2.0 * margin).clamp(0.0, max_h);
@@ -123,26 +133,29 @@ impl Layout {
             bar_content,
             nav: None,
             sidebar: None,
-            header: None,
-            body: under_bar,
-            pane: inset(under_bar, margin),
+            header: EMPTY,
+            scopes: EMPTY,
+            pane: under_bar,
+            form: EMPTY,
             radius: theme.length(LengthToken::LargeRadius),
         };
-        if quick {
-            return framed;
-        }
-        framed.with_page(theme)
+        framed.with_page(theme, shape == Shape::Full)
     }
 
-    /// This layout with the navigation and a page's column in place of its whole body.
-    fn with_page(self, theme: &Theme) -> Self {
+    /// This layout with a page's column in place of everything under the bar, beside the
+    /// navigation if `has_nav`.
+    fn with_page(self, theme: &Theme, has_nav: bool) -> Self {
         let pad = theme.length(LengthToken::MediumSpace);
         let margin = theme.length(LengthToken::LargeSpace);
         let ring = theme.length(LengthToken::FocusWidth);
-        let under_bar = self.body;
-        let nav_width = (under_bar.width * SIDEBAR_RATIO)
-            .clamp(MIN_SIDEBAR_WIDTH, SIDEBAR_WIDTH)
-            .min(under_bar.width * MAX_SIDEBAR_RATIO);
+        let under_bar = self.pane;
+        let nav_width = if has_nav {
+            (under_bar.width * SIDEBAR_RATIO)
+                .clamp(MIN_SIDEBAR_WIDTH, SIDEBAR_WIDTH)
+                .min(under_bar.width * MAX_SIDEBAR_RATIO)
+        } else {
+            0.0
+        };
         let nav = Rect {
             width: nav_width,
             ..under_bar
@@ -156,44 +169,50 @@ impl Layout {
             width: (room - 2.0 * beside).clamp(0.0, MAX_PAGE_WIDTH),
             height: theme.length(LengthToken::ControlHeight) + 2.0 * ring,
         };
-        let top = header.y + header.height + pad - ring;
         let foot = under_bar.y + under_bar.height - pad;
-        let body = Rect {
+        let below = |top: f32| Rect {
             y: top,
             height: (foot - top).max(0.0),
             ..header
         };
+        let under_header = header.y + header.height;
+        let scopes = Rect {
+            y: under_header + pad - 2.0 * ring,
+            ..header
+        };
         Self {
-            nav: Some(nav),
-            sidebar: Some(inset(nav, pad)),
-            header: Some(header),
-            body,
-            pane: body,
+            nav: has_nav.then_some(nav),
+            sidebar: has_nav.then(|| inset(nav, pad)),
+            header,
+            scopes,
+            pane: below(under_header + pad - ring),
+            // Twice the gap, with a line in its middle.
+            form: below(scopes.y + scopes.height + 2.0 * pad - ring),
             ..self
         }
     }
 
-    /// The window in the pixels of [`pane`](Self::pane), where a dropdown may open.
-    pub(crate) fn window_from_pane(self) -> Rect {
-        Rect {
-            x: self.window.x - self.pane.x,
-            y: self.window.y - self.pane.y,
-            ..self.window
+    /// The line between a page's scopes and its form.
+    pub(crate) fn scopes_rule(self, theme: &Theme) -> Command {
+        let y = self.form.y - theme.length(LengthToken::MediumSpace);
+        let (left, right) = (self.form.x, self.form.x + self.form.width);
+        Command::Segments {
+            stroke: Stroke {
+                color: Paint::Token(ColorToken::Divider),
+                width: Length::Token(LengthToken::ThinLineWidth),
+                dash: Dash::SOLID,
+            },
+            segments: vec![[Point::new(left, y), Point::new(right, y)]],
         }
     }
 
-    /// Logical size of [`body`](Self::body) for [`achart_desktop::SettingsScreen::draw`].
-    #[must_use]
-    pub(crate) fn body_size(self) -> LogicalSize<u32> {
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "non-negative window dimensions fit in u32"
-        )]
-        LogicalSize::new(
-            self.body.width.max(0.0).round() as u32,
-            self.body.height.max(0.0).round() as u32,
-        )
+    /// The window in the pixels of the region `at`, where its lists may open.
+    pub(crate) fn window_from(self, at: Rect) -> Rect {
+        Rect {
+            x: self.window.x - at.x,
+            y: self.window.y - at.y,
+            ..self.window
+        }
     }
 }
 
@@ -308,11 +327,17 @@ pub(crate) fn clipped_frame(
         },
         commands,
     }];
-    if let Some(mut popover) = popover {
-        theme.resolve_tokens(&mut popover.commands, 2);
-        out.extend(translate_commands(popover.commands, rect.x, rect.y));
+    if let Some(popover) = popover {
+        let list = on_popover(theme, popover.commands);
+        out.extend(translate_commands(list, rect.x, rect.y));
     }
     out
+}
+
+/// `commands`, an open list's, in the colours `theme` has on its surface, step 2.
+pub(crate) fn on_popover(theme: &Theme, mut commands: Vec<Command>) -> Vec<Command> {
+    theme.resolve_tokens(&mut commands, 2);
+    commands
 }
 
 /// Converts an `achart-ui` cursor to a desktop [`Cursor`].
@@ -374,6 +399,33 @@ pub(crate) fn local_input(input: &Input, dx: f32, dy: f32) -> Input {
         }),
         Input::Key(ref event) => Input::Key(event.clone()),
     }
+}
+
+/// The rectangle around what `command` fills, if it is a fill.
+pub(crate) fn filled(command: &Command) -> Option<Rect> {
+    let points: Vec<Point> = match command {
+        Command::FillRects { rects, .. } => return rects.first().copied(),
+        Command::FillTriangles { triangles, .. } => triangles.iter().flatten().copied().collect(),
+        Command::Shadow { .. }
+        | Command::Segments { .. }
+        | Command::Polyline { .. }
+        | Command::StrokeRects { .. }
+        | Command::Text { .. }
+        | Command::Clip { .. } => return None,
+    };
+    let first = *points.first()?;
+    let (least, most) = points.iter().fold((first, first), |(least, most), point| {
+        (
+            Point::new(least.x.min(point.x), least.y.min(point.y)),
+            Point::new(most.x.max(point.x), most.y.max(point.y)),
+        )
+    });
+    Some(Rect {
+        x: least.x,
+        y: least.y,
+        width: most.x - least.x,
+        height: most.y - least.y,
+    })
 }
 
 /// Shifts an IME [`TextArea`] from pane-local coordinates into window pixels.
