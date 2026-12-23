@@ -294,7 +294,7 @@ fn a_search_with_no_results_offers_another() {
 }
 
 #[test]
-fn a_searchs_header_says_how_many_results_it_has() {
+fn the_header_of_a_search_says_how_many_results_it_has() {
     for (count, words) in [(0, ""), (1, "1 result"), (12, "12 results")] {
         let header = header_tree("Page".into(), HeaderMode::Search(count));
         let [

@@ -606,7 +606,7 @@ fn a_search_keeps_each_pages_results_together() {
 }
 
 #[test]
-fn a_searchs_title_is_the_query_and_a_long_one_is_cut() {
+fn the_title_of_a_search_is_the_query_and_a_long_one_is_cut() {
     assert_eq!(search_title(" up "), "\u{201c}up\u{201d}");
     let fits = "é".repeat(32);
     assert_eq!(search_title(&fits), format!("\u{201c}{fits}\u{201d}"));
