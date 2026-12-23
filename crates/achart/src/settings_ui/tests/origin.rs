@@ -677,11 +677,14 @@ fn a_card_is_as_wide_as_designed_with_a_line_from_edge_to_edge() {
     let (above, below) = (baseline("20 bars"), baseline("Use on all charts"));
     assert!(above < line[0].y && line[0].y < baseline("Reset"));
     assert!(line[0].y - above > 8.0 && baseline("Reset") < below);
+    // Clear of the first action's fill, which is as tall as a control round its label.
+    let row = theme.length(LengthToken::ControlHeight) / 2.0;
+    let top = baseline("Reset") - 0.35 * text - row;
+    assert!(line[0].y < top - 2.0, "{line:?} over a fill at {top}");
 
     // Under the setting's name, with its whole row in sight.
     let name = find_text_origin(&commands, "Length").unwrap();
     assert!((card.x - name.x).abs() < 1.0, "{card:?} under {name:?}");
-    let row = theme.length(LengthToken::ControlHeight) / 2.0;
     let gap = card.y - pressed.y;
     assert!(gap > row && gap < 2.0 * row + 8.0, "{gap}");
 }
