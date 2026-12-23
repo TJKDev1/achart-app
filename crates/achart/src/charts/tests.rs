@@ -23,12 +23,12 @@ use super::{
     open, open_window, place_missing_bars, show_bars, source_of, sources, volume_of, your_defaults,
 };
 use crate::bundled::{
-    CANDLES, KRAKEN_HOSTS, KRAKEN_SOURCE, LINE, MOVING_AVERAGE, SAMPLE_SOURCE, SAMPLE_SYMBOL,
-    VOLUME,
+    CANDLES, KRAKEN_HOSTS, KRAKEN_SOURCE, LINE, MOVING_AVERAGE, OSCILLATOR, RSI, SAMPLE_SOURCE,
+    SAMPLE_SYMBOL, VOLUME,
 };
 use crate::test_support::{
     CATALOG_ID, bars, bars_with_volume, empty_folder, hand_empty_preferences, host_with_catalog,
-    kraken_wasm, line_wasm, moving_average_wasm, undo, volume_wasm,
+    kraken_wasm, line_wasm, moving_average_wasm, oscillator_wasm, rsi_wasm, undo, volume_wasm,
 };
 use crate::workspace;
 
@@ -332,6 +332,35 @@ fn a_charts_averages_follow_its_candles_to_a_new_source() {
     undo(&mut setup.host, &mut setup.windows);
     let graph = setup.host.graph();
     assert_eq!(feeding(graph, average), Some(setup.sample), "in one step");
+}
+
+#[test]
+fn a_charts_rsi_follows_its_candles_and_keeps_its_pane() {
+    let mut setup = setup("charts-rsi");
+    setup.host.load_plugin(&rsi_wasm(), &[]).unwrap();
+    setup.host.load_series_plugin(&oscillator_wasm()).unwrap();
+    let defaults = your_defaults(&setup.host, RSI);
+    let add = AddToChart {
+        plugin: RSI,
+        inputs: &Settings::new(),
+        chart: setup.chart,
+        pane: PaneChoice::New,
+        series: OSCILLATOR,
+        your_defaults: defaults.as_your_defaults(),
+    };
+    let added = setup.windows.add_to_chart(&mut setup.host, &add).unwrap();
+    let picked = setup.picked(entry("SYM042"), None);
+    setup.open(&picked).unwrap();
+    let graph = setup.host.graph();
+    assert_eq!(feeding(graph, added.node), setup.shown());
+    let line = graph.series(added.series[0]).unwrap();
+    assert_eq!(line.placements, [added.placement]);
+    undo(&mut setup.host, &mut setup.windows);
+    assert_eq!(
+        feeding(setup.host.graph(), added.node),
+        Some(setup.sample),
+        "in one step"
+    );
 }
 
 /// Adds an average that reads the column of the average `first`, and returns its node.

@@ -126,16 +126,16 @@ impl Node for RelativeStrength {
         };
         let (times, column) = time_and_source(input.dataset, &self.source)?;
         let sent = self.values.len();
-        let changed = if context.starting_over() {
+        let first_changed = if context.starting_over() {
             None
         } else {
             first_changed_row(sent, input.changes)
         };
-        let first = changed.unwrap_or(0).min(times.len());
+        let first = first_changed.unwrap_or(0).min(times.len());
         self.work_out_from(first, column);
         let rows = self.rows_from(first, times, &column.column.meta)?;
         let sent_end = std::mem::replace(&mut self.sent_end, SentEnd::of_times(times));
-        let changes = if changed.is_some() {
+        let changes = if first_changed.is_some() {
             changes_from_row(first, sent, rows, sent_end)
         } else {
             vec![Change::Reset(rows)]

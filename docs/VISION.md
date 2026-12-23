@@ -19,11 +19,11 @@ instruction budget a plugin gets per call; it stops when the budget runs out.
 
 ## 2. Feature list
 
-What v1 covers, as the first-party plugins that provide it. Most rows are still plans: the
-Milestone column says when each is due (§9), and only `src.sample`, `src.kraken`, the first
-of the `src.<exchange>` row, `chart.candles`, `chart.volume`, `chart.line` as a plain line, `ind.ma`
-without its weighted average and `tool.trendline` without rays and horizontal lines exist today. The
-role is the engine's plugin role (engine DESIGN §6.1).
+What v1 covers, as the first-party plugins that provide it. Most rows are still plans: the Milestone
+column says when each is due (§9), and only `src.sample`, `src.kraken`, the first of the
+`src.<exchange>` row, `chart.candles`, `chart.volume`, `chart.line` as a plain line,
+`chart.oscillator`, `ind.rsi`, `ind.ma` without its weighted average and `tool.trendline` without
+rays and horizontal lines exist today. The role is the engine's plugin role (engine DESIGN §6.1).
 
 The Levels column lists the customization levels of §4 at which a user changes that plugin.
 Every plugin also follows the app's preferences, such as time zone and number format, and can
@@ -36,6 +36,7 @@ belongs to the plugin, such as candle colours, and never shows level 6.
 | `shell.default` | shell | The window's whole layout: Workstation, Focus, Native and Grid, toolbars, docking, the TA and Trade modes | A1 | 0, 1, 2, 3 |
 | `chart.candles` | series | Candles with their own body, wick and border colours, hollow or filled | A1 | 0, 1, 2, 4 |
 | `chart.line` | series | Line, area and step series, and other symbols compared on one chart in percent | A1 | 1, 2, 4 |
+| `chart.oscillator` | series | A line between two levels on an axis from 0 to 100, for RSI and others like it | A2 | 1, 2, 4 |
 | `chart.volume` | series | Volume bars under the price, coloured by direction | A1 | 1, 2 |
 | `chart.vrvp` | series | Volume profile of the visible range, with its point of control and value area | A2 | 1, 2 |
 | `ind.ma` | compute | Simple, exponential and weighted moving averages | A2 | 1, 2, 4, 5 |

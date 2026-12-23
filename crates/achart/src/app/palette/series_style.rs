@@ -1,16 +1,17 @@
 //! The colour and the line style of the series an Add draws a plugin's columns with.
 //!
 //! The rule: a new line takes the series colour (`color.series-1` to `-8`) that the fewest other
-//! series on its chart use, the first of those, with the dash the theme pairs with it. So two
-//! averages on one chart look apart (`docs/DESIGN-SYSTEM.md` §3). The engine's add gives every
+//! series in its pane use, the first of those, with the dash the theme pairs with it. So two
+//! averages over one price look apart, and an RSI in a pane of its own starts with the first again
+//! (`docs/DESIGN-SYSTEM.md` §3). The engine's add gives every
 //! line the same defaults (TJKDev1/achartengine#847), so the app sets both as the series' own
 //! values, in the add's undo step.
 
-use achart_core::{ChartId, ColumnType, SeriesId, Setting, Settings};
+use achart_core::{ChartId, ColumnType, PaneId, SeriesId, Setting, Settings};
 use achart_desktop::{Host, LayerTarget, StackError, TargetScope, Variant};
 use achart_host::SettingsCodec as _;
 
-use crate::bundled::LINE;
+use crate::bundled::{LINE, OSCILLATOR};
 use crate::report;
 
 /// How many series colours a theme has.
@@ -20,6 +21,11 @@ const DEFAULT_COLOUR: &str = "{color.line}";
 /// The line style a line starts with, which pairs with [`DEFAULT_COLOUR`].
 const DEFAULT_DASH: &str = "{dash.series-1}";
 
+/// Whether a series of `kind` draws an added plugin's column as a line.
+pub(crate) fn is_line(kind: &str) -> bool {
+    matches!(kind, LINE | OSCILLATOR)
+}
+
 /// Gives each of `added`, new series on `chart`, its colour and dash. One that isn't the line's
 /// default stays, since the user chose it for every line. A failure is reported: the line still
 /// draws, in the line's own colour.
@@ -27,7 +33,7 @@ pub(super) fn style(host: &mut Host, chart: ChartId, added: &[SeriesId]) {
     for (index, &id) in added.iter().enumerate() {
         // The lines after this one have no colour of their own yet.
         let uncoloured = added.get(index..).unwrap_or_default();
-        let number = next_colour(&colours_on(host, chart, uncoloured));
+        let number = next_colour(&colours_beside(host, chart, id, uncoloured));
         if let Err(error) = set_colour(host, id, number) {
             report(&format!("couldn't colour {id}: {error}"));
         }
@@ -64,7 +70,7 @@ fn added_lines(host: &Host, chart: ChartId) -> Vec<SeriesId> {
     let graph = host.graph();
     let mut lines = series_on(host, chart);
     lines.retain(|&id| {
-        let line = graph.series(id).filter(|series| series.kind == LINE);
+        let line = graph.series(id).filter(|series| is_line(&series.kind));
         let output = line.and_then(|line| line.inputs.first());
         output
             .and_then(|output| graph.inputs(output.node))
@@ -147,12 +153,29 @@ pub(super) fn series_on(host: &Host, chart: ChartId) -> Vec<SeriesId> {
         .collect()
 }
 
-/// The numbers of the series colours that the series on `chart` other than `except` use.
-fn colours_on(host: &Host, chart: ChartId, except: &[SeriesId]) -> Vec<usize> {
+/// The numbers of the series colours that the series in a pane of `chart` with `line`, other than
+/// `except`, use.
+fn colours_beside(host: &Host, chart: ChartId, line: SeriesId, except: &[SeriesId]) -> Vec<usize> {
+    let panes = panes_of(host, chart, line);
     series_on(host, chart)
         .into_iter()
         .filter(|id| !except.contains(id))
+        .filter(|&id| {
+            panes_of(host, chart, id)
+                .iter()
+                .any(|pane| panes.contains(pane))
+        })
         .filter_map(|id| colour_number(&setting_of(host, id, "color")?))
+        .collect()
+}
+
+/// The panes of `chart` that show the series `id`.
+fn panes_of(host: &Host, chart: ChartId, id: SeriesId) -> Vec<PaneId> {
+    let series = host.graph().series(id);
+    let placements = series.into_iter().flat_map(|series| &series.placements);
+    placements
+        .filter(|at| at.chart == chart)
+        .map(|at| at.pane)
         .collect()
 }
 

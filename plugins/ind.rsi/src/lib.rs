@@ -1,7 +1,7 @@
 //! `ind.rsi`: the relative strength index of one column, such as the close.
 //!
-//! The maths is `achart-indicator-maths`, which ChartScript's `rsi` runs too, so both give the
-//! same values. The node draws nothing itself. The app shows its output with a `chart.oscillator`
+//! The maths is `achart-indicator-maths`, which `ChartScript`'s `rsi` runs too, so both give
+//! the same values. The node draws nothing itself. The app shows its output with a `chart.oscillator`
 //! series in a pane of its own, which holds the colour and the overbought and oversold levels.
 //!
 //! The output has `time` and `rsi`, keyed by `time`.

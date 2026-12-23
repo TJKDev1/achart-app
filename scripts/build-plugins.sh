@@ -41,6 +41,9 @@ budget_for() {
     # About 10% above its 59,286 bytes when the budget was set. It holds the engine's histogram
     # and the SDK's series exports, and no node.
     chart.volume) echo 65000 ;;
+    # About 10% above its 58,746 bytes when the budget was set. It holds the engine's line and the
+    # SDK's series exports, and no node.
+    chart.oscillator) echo 65000 ;;
     # About 10% above its 180,286 bytes when the budget was set. It carries `achart-ui`'s widget
     # library for the Workstation top bar, toolbar rail and dock headers, plus the SDK's shell
     # exports.
@@ -54,7 +57,7 @@ budget_for() {
 # The cargo profile of plugin $1.
 profile_for() {
   case $1 in
-    chart.candles | chart.line | chart.volume) echo plugin-series ;;
+    chart.candles | chart.line | chart.oscillator | chart.volume) echo plugin-series ;;
     *) echo plugin ;;
   esac
 }

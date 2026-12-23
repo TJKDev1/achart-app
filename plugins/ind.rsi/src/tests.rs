@@ -13,8 +13,8 @@ use crate::{SETTINGS, relative_strength};
 /// Fuel for each request: the desktop host's `FUEL_PER_REQUEST`.
 const FUEL: u64 = 100_000_000;
 
-/// The closes of a worked example of a 14-bar index that is widely used to check one, from
-/// StockCharts' ChartSchool.
+/// The closes of a worked example of a 14-bar index that is widely used to check one, from the
+/// `ChartSchool` pages of `StockCharts`.
 const CLOSES: [f64; 20] = [
     44.3389, 44.0902, 44.1497, 43.6124, 44.3278, 44.8264, 45.0955, 45.4245, 45.8433, 46.0826,
     45.8931, 46.0328, 45.6140, 46.2820, 46.2820, 46.0028, 46.0328, 46.4116, 46.2222, 45.6439,
@@ -54,7 +54,7 @@ fn closes(first: i64, values: &[f64]) -> Dataset {
     rows("close", first, &values)
 }
 
-/// The index of `values` that the maths ChartScript runs gives, a row at a time.
+/// The index of `values` that the maths `ChartScript` runs gives, a row at a time.
 fn by_the_maths(length: u32, values: &[Option<f64>]) -> Vec<Option<f64>> {
     let mut rsi = Rsi::new(length).unwrap();
     values.iter().map(|&value| rsi.push(value)).collect()
@@ -96,7 +96,7 @@ fn the_index_has_the_values_of_a_known_example() {
         assert!((value - expected).abs() < 0.006, "{value} for {expected}");
     }
     let maths = by_the_maths(14, &CLOSES.map(Some));
-    assert_eq!(index, maths, "to the bit, as ChartScript's");
+    assert_eq!(index, maths, "to the bit, as a script's");
 }
 
 #[test]

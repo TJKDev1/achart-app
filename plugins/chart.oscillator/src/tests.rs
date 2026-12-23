@@ -93,7 +93,12 @@ fn the_levels_move_and_may_cross() {
             .with("overbought", i64::from(overbought))
             .with("oversold", i64::from(oversold));
         let (band, lines) = levels(&settings);
-        assert_eq!([band.y, band.height], [40.0, 110.0], "80 to 25");
+        let expected = Rect {
+            y: 40.0,
+            height: 110.0,
+            ..band
+        };
+        assert_eq!(band, expected, "80 to 25");
         let places = lines.iter().map(|[from, _]| from.y).collect::<Vec<_>>();
         let expected = [overbought, oversold].map(|level: u8| 200.0 - 2.0 * f32::from(level));
         assert_eq!(places, expected);
