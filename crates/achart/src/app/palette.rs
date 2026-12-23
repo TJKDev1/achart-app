@@ -431,6 +431,7 @@ impl AChart {
         let chart = self.windows.window(window).and_then(ChartWindow::focus);
         let mut sources = palette_sources(host, &self.keymap, origins);
         rows::add_settings(&mut sources, host, &self.app_choices, chart);
+        rows::choose_add_columns(&mut sources, host, chart);
         self.palette.inputs.commands = sources;
     }
 

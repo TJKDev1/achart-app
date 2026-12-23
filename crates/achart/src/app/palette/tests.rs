@@ -1280,6 +1280,32 @@ fn a_phrase_sets_an_averages_source_only_to_a_column_it_can_read() {
 }
 
 #[test]
+fn a_phrase_adds_an_average_only_of_a_column_the_chart_has() {
+    let folder = empty_folder("palette-average-add-column");
+    let (mut app, mut host, window) = app_with_average(&folder);
+    for query in ["ema 20 clo", "sma 50 btc"] {
+        add(&mut app, &mut host, window, query);
+        app.close_palette(&mut host);
+        assert_eq!(lines(&app, &host, window), [], "{query}");
+        app.open_palette(&mut host, window, None, None);
+        app.text(&mut host, window, TextEvent::Commit(query.into()))
+            .unwrap();
+        let rows = app.palette.layer.palette().rows();
+        let adds = rows.iter().filter(|row| {
+            matches!(&row.action, PaletteAction::AddPlugin { plugin, .. } if plugin == MOVING_AVERAGE)
+        });
+        assert_eq!(adds.count(), 0, "{query}");
+        app.close_palette(&mut host);
+    }
+    add(&mut app, &mut host, window, "ema 20 high");
+    let line = lines(&app, &host, window)[0];
+    let average = host.graph().series(line).unwrap().inputs[0].node;
+    let settings = &host.graph().description(average).unwrap().settings;
+    let settings = Settings::decode(settings).unwrap();
+    assert_eq!(settings.str("source"), Ok("high"));
+}
+
+#[test]
 fn a_column_setting_offers_its_inputs_columns_and_stays_text_with_none() {
     let folder = empty_folder("palette-average-choices");
     let (app, host, window) = app_with_average(&folder);
