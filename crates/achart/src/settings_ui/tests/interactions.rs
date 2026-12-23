@@ -51,6 +51,7 @@ fn quick_mode_expands_to_full_and_renders_subject_and_why_views() {
     assert!(quick_text.iter().any(|t| t == "All settings"));
     assert!(quick_text.iter().any(|t| t == "Sample"));
     assert!(quick_text.iter().any(|t| t == "1 day"));
+    assert!(!quick_text.iter().any(|t| t == "Why this value?"));
 
     send(&mut ui, &fx.host, vec![ChromeMessage::ExpandFull]);
     assert!(!ui.is_quick());

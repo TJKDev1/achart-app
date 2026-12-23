@@ -51,7 +51,10 @@ const APP_PAGE: &str = "Appearance";
 /// for the bundled fonts, so the navigation under it is never too tall for its room.
 const FIELD_LINE: f32 = 1.5;
 /// A point that is on no part of any window.
-const NOWHERE: Point = Point { x: -1e6, y: -1e6 };
+const NOWHERE: Point = Point {
+    x: f32::MIN,
+    y: f32::MIN,
+};
 
 /// Which page the Settings screen currently shows.
 #[derive(Clone, Debug, PartialEq, Eq)]

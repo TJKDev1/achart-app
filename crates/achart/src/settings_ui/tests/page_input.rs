@@ -3,11 +3,11 @@
 
 use achart_desktop::{LogicalSize, Subject, Variant, WindowKey};
 use achart_draw::input::{Input, NamedKey, PointerAction, PointerEvent, TextEvent};
-use achart_draw::theme::{Mode, Theme};
-use achart_draw::{Point, Rect};
+use achart_draw::theme::{ColorToken, Mode, Theme};
+use achart_draw::{Command, Paint, Point, Rect};
 use achart_host::View;
 
-use super::super::layout::{Layout, Shape, contains};
+use super::super::layout::{Layout, Shape, contains, filled};
 use super::super::pages::views;
 use super::super::search::Destination;
 use super::super::views::ChromeMessage;
@@ -354,4 +354,49 @@ fn escape_closes_the_page_of_an_object_that_is_gone() {
         let actions = ui.input(env, &escape(), SIZE).actions;
         assert_eq!(actions, [Action::Close], "{view:?}");
     }
+}
+
+#[test]
+fn what_triangles_fill_reaches_from_the_first_edge_to_the_last() {
+    let triangles = vec![
+        [
+            Point::new(10.0, 20.0),
+            Point::new(40.0, 20.0),
+            Point::new(10.0, 90.0),
+        ],
+        [
+            Point::new(40.0, 20.0),
+            Point::new(40.0, 90.0),
+            Point::new(10.0, 90.0),
+        ],
+    ];
+    let around = filled(&Command::FillTriangles {
+        color: Paint::Token(ColorToken::Up),
+        triangles,
+    });
+    let expected = Rect {
+        x: 10.0,
+        y: 20.0,
+        width: 30.0,
+        height: 70.0,
+    };
+    assert_eq!(around, Some(expected));
+}
+
+#[test]
+fn a_field_of_a_plugins_form_says_where_typed_text_goes() {
+    let (fx, ..) = with_average("pages-form-text-area");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), CANDLES);
+    drop(ui.draw(env, SIZE));
+    assert!(ui.text_area().is_none(), "nothing has the focus yet");
+    press_text(&mut ui, env, "0.70", SIZE);
+    assert_eq!(ui.focus, Focus::Form);
+    drop(ui.draw(env, SIZE));
+    let area = ui.text_area().expect("the body width's");
+    assert!(contains(
+        ui.layout.form,
+        Point::new(area.field.x, area.field.y)
+    ));
 }
