@@ -67,6 +67,7 @@ mod dialogs;
 mod in_use;
 mod installed;
 mod notice;
+mod panel;
 mod picker;
 mod preferences;
 mod recent;

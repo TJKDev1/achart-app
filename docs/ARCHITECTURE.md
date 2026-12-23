@@ -220,17 +220,16 @@ Neither is an undo step, and Undo in the manager's toast is a restore. While a p
 - An indicator waits for the plugin of the source its chart draws, or of another indicator it
   reads. It doesn't wait for a source its chart no longer draws.
 - An edit that closes a window or opens an entry on a chart changes what those charts own as if
-  the plugin were there. When a window closes, a source that a chart in another window draws
-  becomes that chart's. When an entry opens on the chart that owns a source, the source goes, and a
-  split that drew it moves to the new one, though it keeps its symbol (#147). A chart's
-  indicators follow it to its new source. The host can't edit a node it only keeps, so the app loads
+  the plugin were there. When a chart closes, a source that another chart draws becomes that
+  chart's. When an entry opens on a chart, a split that isn't linked to it keeps its symbol and the
+  source it draws, and the chart gets a source of its own. A chart's indicators follow it to its
+  new source. The host can't edit a node it only keeps, so the app loads
   the plugin for the edit alone, with no permissions and no step meanwhile (`AChart::with_kept`). All
   of it is in the user's own undo step. A plugin that a loaded one needs stays out, since the host
   wouldn't unload it again.
 - The engine closes a pane for the shell without asking the app. So right after the shell's call
   the app takes that close back and makes it again, as one step, with the plugin loaded for it
-  (`AChart::keep_closed`). A chart that still draws the pane's source takes it over. With the plugin
-  loaded the engine's close stands, and the source goes with its pane (#143).
+  (`AChart::keep_closed`). With the plugin loaded the engine's close stands.
 
 So a restore usually has nothing to put right, and undo and redo walk only the user's steps. A
 restore still tidies up what such an edit couldn't, because the plugin didn't load for it
@@ -699,8 +698,8 @@ as a problem, and `run_windows` ends each frame once every window drew.
 **Problems.** A series that can't start, bind, read its outputs or draw, or that runs over its
 budget, is a problem the series instances keep until the app takes them, after each window
 draws. The whole message goes to stderr. Each window that shows the series, by the charts it is
-placed on, shows a few words on a raised surface at its foot, such as "Candles failed" or "Data
-doesn't fit", in the theme's surface, border and text tokens (DESIGN-SYSTEM §4). A bundled
+placed on, shows a few words on a floating panel (`panel.rs`) at its foot, such as "Candles failed"
+or "Data doesn't fit". A bundled
 series goes by its name, and any other by "Series" until manifests carry a name for people
 (engine #444). A problem that lasts until the series' kind, settings or outputs change (it
 can't start, its kind is missing, Bind fails, or its outputs don't fit) stays until the series

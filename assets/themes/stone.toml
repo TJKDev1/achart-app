@@ -16,10 +16,9 @@ color.selected-option = "{surface+1}"
 [light]
 knob.canvas = "#f5f2ec"
 knob.ink = "#2a2620"
-# Raised from Graphite's 0.72 and 0.58 so the warm canvas keeps AA contrast on surface-4.
+# Raised from Graphite's 0.72 so the warm canvas keeps AA contrast on surface-4.
 color.text-muted = "mix({knob.canvas}, {knob.ink}, 0.78 * {knob.contrast})"
 color.text-faint = "mix({color.text-muted}, {knob.canvas}, 0.14)"
-color.border = "mix({knob.canvas}, {knob.ink}, 0.64 * {knob.contrast})"
 color.up = "#056b5d"
 color.down = "#8a2c14"
 color.neutral = "#5c5448"

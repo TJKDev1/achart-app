@@ -549,6 +549,8 @@ impl AChart {
                     view,
                 },
             ),
+            // A panel shows what its own plugin draws, so the app has nothing to add to it.
+            ShellEffect::PanelOpened { .. } | ShellEffect::PanelClosed { .. } => false,
             // The in-app install flow isn't wired yet.
             ShellEffect::Install => false,
         }
@@ -1069,14 +1071,10 @@ impl AChart {
     }
 
     /// Closes `window`. The graph's window goes with it, with its charts and the sources and
-    /// series they own, so the sources stop; one undo would open it again. A source that a chart
-    /// in another window draws too becomes that chart's.
+    /// series they own, so the sources stop; one undo would open it again. The engine gives a
+    /// source that a chart in another window draws too to that chart.
     fn close(&mut self, host: &mut Host, window: WindowKey) {
-        let closing = self.windows.shown_charts(window);
-        host.graph_mut().begin_group();
-        sources::hand_over(host.graph_mut(), &closing);
         self.windows.close(host, window);
-        host.graph_mut().end_group();
         self.notices.close(window);
         self.toasts.close(window);
     }

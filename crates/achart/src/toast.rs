@@ -9,8 +9,9 @@ use achart_core::Timestamp;
 use achart_desktop::WindowKey;
 use achart_draw::input::{Button, PointerAction, PointerEvent};
 use achart_draw::theme::{ColorToken, FontToken, LengthToken, Theme, WeightToken};
-use achart_draw::{Command, Dash, Length, Paint, Point, Rect, Stroke};
+use achart_draw::{Command, Length, Paint, Point, Rect};
 
+use crate::panel::{POPOVER_STEP, floating, on_step};
 use crate::picker::draw::{Surface, contains, fill, text_width};
 
 /// How long a toast shows, in nanoseconds of the time the pointer isn't over it: six seconds.
@@ -214,43 +215,22 @@ impl Toasts {
         };
         let theme = surface.theme;
         let place = Place::new(shown, surface, above);
-        let Rect {
-            x,
-            y,
-            width,
-            height,
-        } = place.toast;
-        let (right, bottom) = (x + width, y + height);
-        let corner = Point::new(x, y);
+        let bottom = place.toast.y + place.toast.height;
         let text_y = baseline(bottom, place.padding, theme);
         let button = shown.button.zip(place.button);
-        let mut commands = vec![fill(place.toast, ColorToken::Surface2)];
+        let mut commands = floating(theme, place.toast);
         if let Some((_, rect)) = button
             && shown.on_button
         {
             commands.push(fill(rect, ColorToken::Hover));
         }
-        commands.push(Command::Polyline {
-            stroke: Stroke {
-                color: Paint::Token(ColorToken::Border),
-                width: Length::Token(LengthToken::ThinLineWidth),
-                dash: Dash::SOLID,
-            },
-            points: vec![
-                corner,
-                Point::new(right, y),
-                Point::new(right, bottom),
-                Point::new(x, bottom),
-                corner,
-            ],
-        });
-        let origin = Point::new(x + place.padding, text_y);
+        let origin = Point::new(place.toast.x + place.padding, text_y);
         commands.push(text(&shown.label, origin, WeightToken::Text));
         if let Some((walk, rect)) = button {
             let origin = Point::new(rect.x + place.padding, text_y);
             commands.push(text(walk.button(), origin, WeightToken::Strong));
         }
-        commands
+        on_step(theme, POPOVER_STEP, commands)
     }
 }
 

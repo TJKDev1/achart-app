@@ -10,11 +10,12 @@ use crate::charts::{bars_of, feed_readers, waits};
 use crate::picker;
 use crate::removal::removed;
 
-/// Whether `graph` still has the chart or window `owner`.
+/// Whether `graph` still has the chart, window or node `owner`.
 fn exists(graph: &Graph, owner: Owner) -> bool {
     match owner {
         Owner::Chart(chart) => graph.chart(chart).is_some(),
         Owner::Window(window) => graph.windows().any(|other| other == window),
+        Owner::Node(node) => graph.description(node).is_some(),
     }
 }
 
@@ -22,8 +23,8 @@ fn exists(graph: &Graph, owner: Owner) -> bool {
 /// step, so undo and redo walk it with the one before it.
 pub(crate) const TIDY: &str = "Restore tidied up";
 
-/// The nodes `host` keeps of the plugin `id` whose chart or window closed while the plugin was
-/// removed. Building them again leaves them with no owner, so this has to be asked before the
+/// The nodes `host` keeps of the plugin `id` whose chart, window or panel closed while the plugin
+/// was removed. Building them again leaves them with no owner, so this has to be asked before the
 /// plugin loads.
 pub(crate) fn orphans(host: &Host, id: &str) -> Vec<NodeId> {
     host.unbuilt_nodes()
@@ -72,16 +73,18 @@ pub(crate) fn owns_kept(host: &Host, charts: &[ChartId]) -> bool {
 }
 
 /// The sources from a catalog that `host` runs for a chart, or for no owner, although nothing
-/// reads them, so no screen shows that their feed is open. A window shows the nodes it owns.
+/// reads them, so no screen shows that their feed is open. A window and a panel show the nodes they own.
 pub(crate) fn unread(host: &Host) -> BTreeSet<NodeId> {
     let catalogs = picker::sources(host);
     let graph = host.graph();
     let is_source = |node: NodeId| graph.inputs(node).is_some_and(<[_]>::is_empty);
+    let is_shown =
+        |node: NodeId| matches!(graph.owner(node), Some(Owner::Window(_) | Owner::Node(_)));
     graph
         .descriptions()
         .filter(|(_, description)| catalogs.contains(&description.kind))
         .map(|(node, _)| node)
-        .filter(|&node| is_source(node) && !matches!(graph.owner(node), Some(Owner::Window(_))))
+        .filter(|&node| is_source(node) && !is_shown(node))
         .filter(|&node| !is_read(host, node))
         .collect()
 }
@@ -139,21 +142,6 @@ pub(crate) fn settle(host: &mut Host, orphans: &[NodeId]) -> usize {
     lost.len()
 }
 
-/// Gives each source of the charts of `closing`, which are about to close, to a chart that stays
-/// and draws it, such as a split of its chart. The caller holds the close's undo group open.
-pub(crate) fn hand_over(graph: &mut Graph, closing: &[ChartId]) {
-    let owned: Vec<NodeId> = closing
-        .iter()
-        .flat_map(|&chart| graph.owned_by(Owner::Chart(chart)))
-        .collect();
-    for node in owned {
-        let heir = readers_of(graph, node).find(|chart| !closing.contains(chart));
-        if let Some(heir) = heir {
-            let _owned = graph.set_owner(node, Some(Owner::Chart(heir)));
-        }
-    }
-}
-
 /// The charts that show a series that reads `node`, in the order of the series.
 fn readers_of(graph: &Graph, node: NodeId) -> impl Iterator<Item = ChartId> {
     graph
@@ -171,7 +159,7 @@ fn reader_of(graph: &Graph, node: NodeId) -> Option<ChartId> {
             .filter(|wire| wire.from.node == node)
             .find_map(|wire| match graph.owner(wire.to.node)? {
                 Owner::Chart(chart) => Some(chart),
-                Owner::Window(_) => None,
+                Owner::Window(_) | Owner::Node(_) => None,
             })
     })
 }

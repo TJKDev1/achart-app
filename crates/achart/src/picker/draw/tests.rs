@@ -8,6 +8,8 @@ use super::{
     Drawn, Hit, MAX_ROWS, Surface, cut, cut_start, draw, first_tab, row_height, rows_that_fit,
     text_width, top_for,
 };
+use crate::panel::POPOVER_STEP;
+use crate::panel::tests::{panel_of, token_of};
 use crate::picker::{Row, Shown, Tab, View};
 
 fn theme() -> Theme {
@@ -60,7 +62,7 @@ fn texts(commands: &[Command]) -> Vec<(String, ColorToken, WeightToken)> {
         .flat_map(|command| match command {
             Command::Text {
                 content,
-                color: Paint::Token(color),
+                color: Paint::Raised(color, POPOVER_STEP),
                 weight: Weight::Token(weight),
                 ..
             } => vec![(content.clone(), *color, *weight)],
@@ -82,7 +84,7 @@ fn fills(commands: &[Command], color: ColorToken) -> Vec<Rect> {
         .iter()
         .filter_map(|command| {
             let Command::FillRects {
-                color: Paint::Token(token),
+                color: Paint::Raised(token, POPOVER_STEP),
                 rects,
             } = command
             else {
@@ -148,6 +150,20 @@ fn the_highlighted_row_reads_as_selected_and_an_invalid_one_faint() {
         find("SYM001"),
         Some((ColorToken::SelectedRowText, WeightToken::Text))
     );
+    let details: Vec<_> = texts
+        .iter()
+        .filter(|(content, _, _)| content == "Test exchange")
+        .map(|&(_, color, _)| color)
+        .collect();
+    assert_eq!(
+        details,
+        [
+            ColorToken::TextMuted,
+            ColorToken::SelectedRowText,
+            ColorToken::TextMuted
+        ],
+        "readable on a row filled with ink too"
+    );
     assert_eq!(
         find("BAD"),
         Some((ColorToken::TextFaint, WeightToken::Text))
@@ -201,7 +217,6 @@ fn the_highlighted_row_is_filled_and_marked() {
     let inside = Point::new(highlighted.x + 1.0, highlighted.y + 1.0);
     assert_eq!(drawn.hit(inside), Some(Hit::Row(1)));
     assert_eq!(drawn.hit(Point::new(0.0, 0.0)), None, "outside");
-    assert_eq!(fills(&drawn.commands, ColorToken::Surface2).len(), 1);
     assert_eq!(fills(&drawn.commands, ColorToken::Track).len(), 1);
 }
 
@@ -631,7 +646,7 @@ fn a_tab_that_just_fits_is_drawn() {
 }
 
 #[test]
-fn the_track_spans_the_tabs_and_the_panel_is_outlined() {
+fn the_track_spans_the_tabs_and_the_panel_holds_every_row() {
     let drawn = laid_out();
     let tab_width = 12.0 * 7.2 + 16.0;
     let track = fills(&drawn.commands, ColorToken::Track);
@@ -645,23 +660,13 @@ fn the_track_spans_the_tabs_and_the_panel_is_outlined() {
         height: 26.0,
     };
     assert!(near_rect(*track, both), "{track:?}");
-    let outline = drawn.commands.iter().find_map(|command| {
-        let Command::Polyline { stroke, points } = command else {
-            return None;
-        };
-        (stroke.color == Paint::Token(ColorToken::Border)).then_some(points.clone())
-    });
-    let (left, top, right, bottom) = (120.0, 100.0, 680.0, 100.0 + 84.0 + 12.0 * 26.0 + 42.0);
-    assert_eq!(
-        outline,
-        Some(vec![
-            Point::new(left, top),
-            Point::new(right, top),
-            Point::new(right, bottom),
-            Point::new(left, bottom),
-            Point::new(left, top),
-        ])
-    );
+    let panel = Rect {
+        x: 120.0,
+        y: 100.0,
+        width: 560.0,
+        height: 84.0 + 12.0 * 26.0 + 42.0,
+    };
+    assert_eq!(panel_of(&drawn.commands), panel);
     // Below the last row is the picker, not the row.
     assert_eq!(drawn.hit(Point::new(130.0, 236.0)), Some(Hit::Panel));
     assert_eq!(drawn.hit(Point::new(130.0, 235.9)), Some(Hit::Row(1)));
@@ -676,7 +681,9 @@ fn only_the_chosen_timeframe_of_the_highlighted_row_stands_out() {
         .filter(|(content, _, _)| content == "1m")
         .map(|(_, color, weight)| (color, weight))
         .collect();
-    assert_eq!(ones, [(ColorToken::TextMuted, WeightToken::Text); 3]);
+    let muted = (ColorToken::TextMuted, WeightToken::Text);
+    let highlighted = (ColorToken::SelectedRowText, WeightToken::Text);
+    assert_eq!(ones, [muted, highlighted, muted]);
 }
 
 #[test]
@@ -689,7 +696,7 @@ fn the_field_has_the_focus_ring_and_rows_have_rules_between() {
             let Command::Polyline { stroke, points } = command else {
                 return None;
             };
-            let (Paint::Token(color), Length::Token(width)) = (stroke.color, stroke.width) else {
+            let (Some(color), Length::Token(width)) = (token_of(stroke.color), stroke.width) else {
                 return None;
             };
             Some((color, width, points.len()))
@@ -710,7 +717,7 @@ fn the_field_has_the_focus_ring_and_rows_have_rules_between() {
         let Command::Polyline { stroke, points } = command else {
             return None;
         };
-        (stroke.color == Paint::Token(ColorToken::ListRule)).then_some(points.clone())
+        (token_of(stroke.color) == Some(ColorToken::ListRule)).then_some(points.clone())
     });
     assert_eq!(
         rule,

@@ -33,10 +33,9 @@ knob.canvas = "#f8f4ea"
 knob.ink = "#1a1814"
 # Dots cover a quarter of the line, so they take more ink than a solid grid.
 color.grid = "mix({knob.canvas}, {knob.ink}, 0.18 * {knob.contrast})"
-# Raised from Graphite's 0.72 and 0.58 so the warm paper canvas keeps AA contrast on surface-4.
+# Raised from Graphite's 0.72 so the warm paper canvas keeps AA contrast on surface-4.
 color.text-muted = "mix({knob.canvas}, {knob.ink}, 0.74 * {knob.contrast})"
 color.text-faint = "mix({color.text-muted}, {knob.canvas}, 0.14)"
-color.border = "mix({knob.canvas}, {knob.ink}, 0.60 * {knob.contrast})"
 color.up = "#17693f"
 color.down = "#a8281e"
 color.neutral = "#58534a"

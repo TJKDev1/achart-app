@@ -6,6 +6,8 @@ use achart_draw::theme::{ColorToken, LengthToken, Theme};
 use achart_draw::{Command, Dash, Length, Paint, Point, Rect, Stroke, shadow};
 use achart_ui::{Area, Popover};
 
+use crate::panel::cast_shadow;
+
 /// The dialog's largest size in Full mode.
 pub(crate) const MAX_FULL_WIDTH: f32 = 1160.0;
 pub(crate) const MAX_FULL_HEIGHT: f32 = 820.0;
@@ -293,13 +295,7 @@ pub(crate) fn frame_commands(layout: Layout) -> Vec<Command> {
     let corners = |top: f32, bottom_left: f32| [top, top, 0.0, bottom_left];
     let mut commands = vec![
         fill(layout.window, ColorToken::Scrim),
-        Command::Shadow {
-            rect: layout.dialog,
-            radius: Length::Pixels(radius),
-            color: Paint::Token(ColorToken::Shadow),
-            offset: Length::Token(LengthToken::ShadowOffset),
-            blur: Length::Token(LengthToken::ShadowBlur),
-        },
+        cast_shadow(layout.dialog, radius),
         surface(layout.dialog, [radius; 4], ColorToken::Background),
         surface(layout.bar, corners(radius, 0.0), ColorToken::Chrome),
     ];
@@ -329,7 +325,7 @@ pub(crate) fn frame_commands(layout: Layout) -> Vec<Command> {
     let mut outline = outline(layout.dialog, [radius; 4]);
     outline.extend(outline.first().copied());
     commands.push(Command::Polyline {
-        stroke: thin(ColorToken::Border),
+        stroke: thin(ColorToken::Divider),
         points: outline,
     });
     commands

@@ -10,6 +10,7 @@ use achart_series::Unfit;
 
 use super::{Notices, label};
 use crate::bundled::{CANDLES, LINE, VOLUME};
+use crate::panel::tests::panel_of;
 use crate::picker::NOTICE_FOR;
 
 fn problem(series: SeriesId, kind: Problem) -> SeriesProblem {
@@ -352,15 +353,13 @@ fn the_notice_sits_centred_above_the_windows_foot_around_its_label() {
     let theme = Theme::new(Mode::Dark);
     let commands = notices.draw(window, &theme, LogicalSize::new(800, 600), 0.0);
     let [
-        Command::FillRects { rects, .. },
-        Command::Polyline { points, .. },
+        Command::Shadow { rect, .. },
+        Command::FillTriangles { .. },
+        Command::Polyline { .. },
         Command::Text { origin, .. },
     ] = &commands[..]
     else {
-        panic!("a surface, its border and the label: {commands:?}");
-    };
-    let [rect] = rects[..] else {
-        panic!("one surface: {rects:?}");
+        panic!("a panel and the label: {commands:?}");
     };
     let font = theme.length(LengthToken::TextMd);
     let padding = theme.length(LengthToken::MediumSpace);
@@ -388,15 +387,6 @@ fn the_notice_sits_centred_above_the_windows_foot_around_its_label() {
     for (got, want, what) in checks {
         assert!((got - want).abs() < 0.01, "{what}: {got} for {want}");
     }
-    let corners = [
-        (rect.x, rect.y),
-        (rect.x + rect.width, rect.y),
-        (rect.x + rect.width, rect.y + rect.height),
-        (rect.x, rect.y + rect.height),
-        (rect.x, rect.y),
-    ];
-    let drawn: Vec<(f32, f32)> = points.iter().map(|point| (point.x, point.y)).collect();
-    assert_eq!(drawn, corners, "the border goes round the surface");
 }
 
 #[test]
@@ -466,10 +456,8 @@ fn a_notice_rises_above_a_status_bar() {
     notices.show_until_taken_down(window, "Installing");
     let theme = Theme::new(Mode::Dark);
     let commands = notices.draw(window, &theme, LogicalSize::new(800, 600), 21.0);
-    let Some(Command::FillRects { rects, .. }) = commands.first() else {
-        panic!("a surface first: {commands:?}");
-    };
-    let bottom = rects[0].y + rects[0].height;
+    let panel = panel_of(&commands);
+    let bottom = panel.y + panel.height;
     let want = 600.0 - theme.length(LengthToken::LargeSpace) - 21.0;
     assert!((bottom - want).abs() < 0.01, "{bottom} for {want}");
 }

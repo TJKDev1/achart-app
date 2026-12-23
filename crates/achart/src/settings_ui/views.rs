@@ -277,6 +277,7 @@ pub(crate) fn header_tree(title: String, mode: HeaderMode) -> Widget<'static, Ch
                 key: CHANGED_FILTER,
                 options,
                 selected: selected.unwrap_or_default(),
+                sends_shown: false,
                 label: "Show".into(),
                 on_select: Some(Handler::new(|index: usize| {
                     let filter = CHANGED_FILTERS.get(index);
@@ -301,6 +302,7 @@ fn choose(
         key,
         options: options.into_iter().map(Into::into).collect(),
         selected,
+        sends_shown: false,
         label: label.into(),
         on_select: Some(Handler::new(move |index: usize| {
             let message = messages.get(index).cloned();
@@ -612,6 +614,7 @@ fn column_search_control(key: Key, hit: &SearchHit) -> Widget<'static, ChromeMes
         key,
         options: columns.iter().map(|column| column.clone().into()).collect(),
         selected,
+        sends_shown: false,
         label: hit.field.label.clone().into(),
         on_select: Some(Handler::new(move |index: usize| {
             ChromeMessage::set(
@@ -673,6 +676,7 @@ fn int_search_control(
     Widget::NumberField(NumberField {
         key,
         value: value_f,
+        sends_shown: false,
         min: min_f,
         max: max_f,
         step: step_f,
@@ -703,6 +707,7 @@ fn f64_search_control(
     Widget::NumberField(NumberField {
         key,
         value,
+        sends_shown: false,
         min,
         max,
         step,
@@ -729,6 +734,7 @@ fn choice_search_control(
         key,
         options: options.iter().map(|opt| opt.label.clone().into()).collect(),
         selected,
+        sends_shown: false,
         label: hit.field.label.clone().into(),
         on_select: Some(Handler::new(move |index: usize| {
             let value = values.get(index).cloned().unwrap_or_default();
@@ -755,6 +761,7 @@ fn line_style_search_control(key: Key, hit: &SearchHit) -> Widget<'static, Chrom
             .map(|&style| line_style_label(style).into())
             .collect(),
         selected,
+        sends_shown: false,
         label: hit.field.label.clone().into(),
         on_select: Some(Handler::new(move |index: usize| {
             let style = LineStyle::ALL

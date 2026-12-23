@@ -239,7 +239,7 @@ pub(crate) fn input_schema(host: &Host, subject: Subject) -> Option<&Schema> {
                 graph.inputs(node)?.first()?;
                 match graph.owner(node)? {
                     Owner::Chart(chart) => bars_of(graph, chart),
-                    Owner::Window(_) => None,
+                    Owner::Window(_) | Owner::Node(_) => None,
                 }
             })
         }
