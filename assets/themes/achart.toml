@@ -10,6 +10,14 @@ base = "graphite"
 [light]
 knob.canvas = "#f3f9fa"
 knob.ink = "#121718"
+# Menus, cards, dialogs and search are white sheets on the tinted panels, so selected rows and
+# tracks are washes of ink instead of a darker step.
+color.surface-2 = "mix(#ffffff, {knob.ink}, 0.015 * {knob.contrast})"
+color.surface-3 = "#ffffff"
+color.surface-4 = "mix({knob.canvas}, {knob.ink}, 0.04 * {knob.contrast})"
+color.palette-surface = "{color.surface-3}"
+color.selected-row = "alpha({knob.ink}, 0.08)"
+color.track = "alpha({knob.ink}, 0.07)"
 color.up = "#1e6f38"
 color.down = "#b62538"
 color.neutral = "#576366"
