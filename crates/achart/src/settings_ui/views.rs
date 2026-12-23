@@ -15,7 +15,7 @@ use achart_ui::{
 
 use super::EditTarget;
 use super::appearance::shown_fields;
-use super::catalog::{ChangedGroups, ChangedRow, WhyEntry};
+use super::catalog::{ChangedGroups, ChangedIn, WhyEntry, WhySource};
 use super::search::{Destination, SearchHit, SearchResults};
 
 /// Fallback colour token setting used when a colour field's default is unreadable.
@@ -45,6 +45,9 @@ const VIEW_SWITCH: Key = Key::named("settings.view_switch");
 const RESET_CHART_BUTTON: Key = Key::named("settings.reset_chart");
 const SEARCH_CLEAR_BUTTON: Key = Key::named("settings.search.clear");
 const PANE_SCROLL: Key = Key::named("settings.pane.scroll");
+const CHANGED_FILTER: Key = Key::named("settings.changed.filter");
+const WHY_OPEN: Key = Key::named("settings.why.open");
+const WHY_RESET: Key = Key::named("settings.why.reset");
 const CHANGED_RESET: Key = Key::named("settings.changed.reset");
 const SEARCH_CONTROL: Key = Key::named("settings.search.control");
 const SEARCH_OPEN: Key = Key::named("settings.search.open");
@@ -52,6 +55,15 @@ const NEAREST_BUTTON: Key = Key::named("settings.search.nearest");
 const PICKER_CANCEL: Key = Key::named("settings.colour.cancel");
 const PICKER_DEFAULT: Key = Key::named("settings.colour.default");
 const PICKER_SWATCHES: Key = Key::named("settings.colour.swatch");
+
+/// Changed's columns: the setting, its value, the default, where it is set and Reset.
+const CHANGED_COLUMNS: usize = 5;
+/// What Changed can show, with its label.
+const CHANGED_FILTERS: [(Option<ChangedIn>, &str); 3] = [
+    (None, "All"),
+    (Some(ChangedIn::ThisChart), "This chart"),
+    (Some(ChangedIn::AllCharts), "All charts"),
+];
 
 /// Messages produced by the sidebar, header, Changed, Search, Why and colour-picker trees.
 #[derive(Clone, Debug, PartialEq)]
@@ -63,11 +75,22 @@ pub(crate) enum ChromeMessage {
     Open(Destination),
     ExpandFull,
     SetWhy(bool),
+    /// Opens the "Why this value?" row of a field, and closes the one that was open.
+    OpenWhy(Option<String>),
+    FilterChanged(Option<ChangedIn>),
     Reset(EditTarget),
     ResetChart(ChartId),
-    Draft { target: EditTarget, text: String },
-    EditSearch { target: EditTarget, value: Setting },
-    PickSearchColour { target: EditTarget },
+    Draft {
+        target: EditTarget,
+        text: String,
+    },
+    EditSearch {
+        target: EditTarget,
+        value: Setting,
+    },
+    PickSearchColour {
+        target: EditTarget,
+    },
     PickColourValue(String),
     CancelColour,
     Close,
@@ -80,8 +103,11 @@ pub(crate) enum HeaderMode {
     Search,
     /// Chart subject with Form / "Why this value?" switch.
     Subject { why: bool },
-    /// Changed view with an optional "Reset chart" button.
-    Changed { resettable_chart: Option<ChartId> },
+    /// Changed view with its filter and an optional "Reset chart" button.
+    Changed {
+        only: Option<ChangedIn>,
+        resettable_chart: Option<ChartId>,
+    },
     /// The title alone.
     Plain,
 }
@@ -217,70 +243,86 @@ pub(crate) fn header_tree(title: String, mode: HeaderMode) -> Widget<'static, Ch
             on_select: Some(Handler::new(|index| ChromeMessage::SetWhy(index == 1))),
         })),
         HeaderMode::Changed {
-            resettable_chart: Some(chart),
-        } => children.push(button(
-            RESET_CHART_BUTTON,
-            "Reset chart",
-            ButtonKind::Secondary,
-            ChromeMessage::ResetChart(chart),
-        )),
-        HeaderMode::Changed {
-            resettable_chart: None,
+            only,
+            resettable_chart,
+        } => {
+            if let Some(chart) = resettable_chart {
+                children.push(button(
+                    RESET_CHART_BUTTON,
+                    "Reset chart",
+                    ButtonKind::Quiet,
+                    ChromeMessage::ResetChart(chart),
+                ));
+            }
+            let options = CHANGED_FILTERS.map(|(_, label)| label.into()).into();
+            let selected = CHANGED_FILTERS
+                .iter()
+                .position(|(filter, _)| *filter == only);
+            children.push(Widget::Segmented(Choices {
+                key: CHANGED_FILTER,
+                options,
+                selected: selected.unwrap_or_default(),
+                label: "Show".into(),
+                on_select: Some(Handler::new(|index: usize| {
+                    let filter = CHANGED_FILTERS.get(index);
+                    ChromeMessage::FilterChanged(filter.and_then(|(only, _)| *only))
+                })),
+            }));
         }
-        | HeaderMode::Plain => {}
+        HeaderMode::Plain => {}
     }
     row(Gap::Small, children)
 }
 
-/// Builds the Changed view tree (`This chart`, `All charts`, `App`).
+/// Builds the Changed page: under each page's name its settings, with the value, the default,
+/// where the value is set and Reset, each in a column of its own.
 pub(crate) fn changed_tree(groups: &ChangedGroups, height: f32) -> Widget<'static, ChromeMessage> {
-    let mut items = Vec::new();
-    if groups.total() == 0 {
-        items.push(Widget::styled("No changed settings", TextStyle::Muted));
-    } else {
-        let sections = [
-            ("This chart", &groups.this_chart),
-            ("All charts", &groups.all_charts),
-            ("App", &groups.app),
-        ];
-        for (group_id, (heading, rows)) in sections.into_iter().enumerate() {
-            append_changed_group(&mut items, heading, rows, group_id as u64);
+    if groups.0.is_empty() {
+        let none = Widget::styled("No changed settings", TextStyle::Muted);
+        return scrolled(PANE_SCROLL, height, Gap::None, vec![none]);
+    }
+    let mut cells = Vec::new();
+    for (group_id, group) in groups.0.iter().enumerate() {
+        if group_id > 0 {
+            cells.extend((0..CHANGED_COLUMNS).map(|_| blank()));
+        }
+        cells.push(Widget::styled(group.name.clone(), TextStyle::Strong));
+        cells.extend((1..CHANGED_COLUMNS).map(|_| blank()));
+        for (index, row) in group.rows.iter().enumerate() {
+            let key = CHANGED_RESET.child(group_id as u64).child(index as u64);
+            cells.extend([
+                Widget::text(row.label.clone()),
+                Widget::text(row.value.clone()),
+                Widget::styled(format!("Default {}", row.default), TextStyle::Muted),
+                Widget::styled(row.place.clone(), TextStyle::Muted),
+                reset_cell(key, row.reset.clone()),
+            ]);
         }
     }
-    scrolled(PANE_SCROLL, height, Gap::Medium, items)
+    let grid = grid(CHANGED_COLUMNS, cells);
+    scrolled(PANE_SCROLL, height, Gap::None, vec![grid])
 }
 
-fn append_changed_group(
-    out: &mut Vec<Widget<'static, ChromeMessage>>,
-    heading: &'static str,
-    rows: &[ChangedRow],
-    group_id: u64,
-) {
-    if rows.is_empty() {
-        return;
-    }
-    out.push(Widget::styled(heading, TextStyle::Muted));
-    for (index, entry) in rows.iter().enumerate() {
-        let title = match &entry.scope_note {
-            Some(note) => format!("{} · {} ({note})", entry.owner_name, entry.field_label),
-            None => format!("{} · {}", entry.owner_name, entry.field_label),
-        };
-        let key = CHANGED_RESET.child(group_id).child(index as u64);
-        out.push(row(
-            Gap::Medium,
-            vec![
-                Widget::text(title),
-                Widget::Fill,
-                Widget::styled(entry.value_text.clone(), TextStyle::Muted),
-                button(
-                    key,
-                    "Reset",
-                    ButtonKind::Quiet,
-                    ChromeMessage::Reset(entry.reset.clone()),
-                ),
-            ],
-        ));
-    }
+/// Reset, at its own width in a grid's last column.
+fn reset_cell(key: Key, target: EditTarget) -> Widget<'static, ChromeMessage> {
+    let reset = button(
+        key,
+        "Reset",
+        ButtonKind::Quiet,
+        ChromeMessage::Reset(target),
+    );
+    row(Gap::None, vec![Widget::Fill, reset])
+}
+
+fn grid(
+    columns: usize,
+    children: Vec<Widget<'static, ChromeMessage>>,
+) -> Widget<'static, ChromeMessage> {
+    Widget::Grid(Grid {
+        columns,
+        gap: Gap::Medium,
+        children,
+    })
 }
 
 /// Builds the Appearance page: a dot on what isn't the default, the label and the control, each
@@ -323,12 +365,7 @@ pub(super) fn app_tree(
             ]);
         }
     }
-    let grid = Widget::Grid(Grid {
-        columns: 3,
-        gap: Gap::Medium,
-        children: cells,
-    });
-    scrolled(PANE_SCROLL, height, Gap::None, vec![grid])
+    scrolled(PANE_SCROLL, height, Gap::None, vec![grid(3, cells)])
 }
 
 /// A cell of a grid with nothing in it.
@@ -634,37 +671,90 @@ fn line_style_label(style: LineStyle) -> &'static str {
     }
 }
 
-/// Builds the "Why this value?" provenance view tree (`docs/SETTINGS.md` §7).
-pub(crate) fn why_tree(entries: &[WhyEntry], height: f32) -> Widget<'static, ChromeMessage> {
-    let mut items = Vec::new();
+/// Builds the "Why this value?" page (`docs/SETTINGS.md` §7): each field's value and where it is
+/// set. The row of the field called `open` shows the values that one covers under it.
+pub(crate) fn why_tree(
+    entries: &[WhyEntry],
+    open: Option<&str>,
+    height: f32,
+) -> Widget<'static, ChromeMessage> {
     if entries.is_empty() {
-        items.push(Widget::styled("No settings", TextStyle::Muted));
+        let none = Widget::styled("No settings", TextStyle::Muted);
+        return scrolled(PANE_SCROLL, height, Gap::None, vec![none]);
     }
-    for entry in entries {
-        items.push(row(
-            Gap::Medium,
-            vec![
-                Widget::text(entry.field_label.clone()),
-                Widget::Fill,
-                Widget::styled(entry.resolved_value.clone(), TextStyle::Body),
-            ],
-        ));
-        for source in &entry.sources {
-            let text = if source.winner {
-                format!("● {} — {}", source.label, source.value_text)
-            } else {
-                format!("  {} — {}", source.label, source.value_text)
-            };
-            let style = if source.winner {
-                TextStyle::Body
-            } else {
-                TextStyle::Muted
-            };
-            items.push(Widget::styled(text, style));
+    let headings = ["Setting", "Value", "Set by", ""];
+    let mut cells: Vec<_> = headings
+        .map(|heading| Widget::styled(heading, TextStyle::Muted))
+        .into();
+    for (index, entry) in entries.iter().enumerate() {
+        let is_open = open == Some(entry.field.as_str());
+        cells.extend([
+            Widget::text(entry.label.clone()),
+            Widget::text(entry.winner.value.clone()),
+            Widget::text(entry.winner.place.clone()),
+        ]);
+        if entry.covered.is_empty() {
+            cells.push(blank());
+            continue;
         }
-        items.push(Widget::Divider);
+        let toggle = Widget::Button(Button {
+            key: WHY_OPEN.child(index as u64),
+            label: "Details".into(),
+            icon: ButtonIcon::Only(if is_open {
+                Icon::CHEVRON_DOWN
+            } else {
+                Icon::CHEVRON_RIGHT
+            }),
+            kind: ButtonKind::Quiet,
+            on_press: Some(ChromeMessage::OpenWhy(
+                (!is_open).then(|| entry.field.clone()),
+            )),
+        });
+        let mut end = vec![Widget::Fill];
+        if is_open && let Some(target) = &entry.winner.reset {
+            end.push(why_reset(index, 0, target.clone()));
+        }
+        end.push(toggle);
+        cells.push(row(Gap::Small, end));
+        if is_open {
+            for (rank, source) in entry.covered.iter().enumerate() {
+                cells.extend(covered_cells(index, rank + 1, source));
+            }
+        }
     }
-    scrolled(PANE_SCROLL, height, Gap::Small, items)
+    scrolled(
+        PANE_SCROLL,
+        height,
+        Gap::None,
+        vec![grid(headings.len(), cells)],
+    )
+}
+
+/// The row of a value that another covers.
+fn covered_cells(
+    index: usize,
+    rank: usize,
+    source: &WhySource,
+) -> [Widget<'static, ChromeMessage>; 4] {
+    let muted = |text: &str| Widget::styled(text.to_owned(), TextStyle::Muted);
+    let reset = source.reset.clone();
+    let reset = reset.map_or_else(blank, |target| {
+        row(
+            Gap::None,
+            vec![Widget::Fill, why_reset(index, rank, target)],
+        )
+    });
+    [blank(), muted(&source.value), muted(&source.place), reset]
+}
+
+/// Reset for the value `rank` down from the top of field `index`.
+fn why_reset(index: usize, rank: usize, target: EditTarget) -> Widget<'static, ChromeMessage> {
+    button(
+        WHY_RESET.child(index as u64).child(rank as u64),
+        "Reset",
+        ButtonKind::Quiet,
+        ChromeMessage::Reset(target),
+    )
 }
 
 /// Builds the inline colour picker view (`docs/SETTINGS.md` §10): default role first, then the

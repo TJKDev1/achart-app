@@ -154,9 +154,12 @@ pub(crate) fn app_fields(
 /// overlays' order, which the switches set, and a choice with nothing else to choose.
 pub(super) fn shown_fields(mut schema: SettingsSchema) -> SettingsSchema {
     for group in &mut schema.groups {
-        group.fields.retain(|field| match &field.kind {
-            FieldKind::Choice { options, .. } => options.len() > 1,
-            _ => field.name != OVERLAYS_SETTING,
+        group.fields.retain(|field| {
+            if let FieldKind::Choice { options, .. } = &field.kind {
+                options.len() > 1
+            } else {
+                field.name != OVERLAYS_SETTING
+            }
         });
     }
     schema.groups.retain(|group| !group.fields.is_empty());

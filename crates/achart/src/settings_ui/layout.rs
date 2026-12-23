@@ -73,7 +73,6 @@ impl Layout {
     #[must_use]
     pub(crate) fn compute(theme: &Theme, size: LogicalSize<u32>, quick: bool) -> Self {
         let small = theme.length(LengthToken::SmallSpace);
-        let pad = theme.length(LengthToken::MediumSpace);
         let margin = theme.length(LengthToken::LargeSpace);
         // `achart-ui` insets what it draws by a focus ring's reach.
         let ring = theme.length(LengthToken::FocusWidth);
@@ -113,7 +112,6 @@ impl Layout {
             height: height - bar.height,
             ..dialog
         };
-        let radius = theme.length(LengthToken::LargeRadius);
         let framed = Self {
             window,
             dialog,
@@ -123,31 +121,41 @@ impl Layout {
             sidebar: None,
             header: None,
             body: under_bar,
-            radius,
+            radius: theme.length(LengthToken::LargeRadius),
         };
         if quick {
             return framed;
         }
-        let nav_w = (width * SIDEBAR_RATIO)
+        framed.with_page(theme)
+    }
+
+    /// This layout with the navigation and a page's column in place of its whole body.
+    fn with_page(self, theme: &Theme) -> Self {
+        let pad = theme.length(LengthToken::MediumSpace);
+        let margin = theme.length(LengthToken::LargeSpace);
+        let ring = theme.length(LengthToken::FocusWidth);
+        let under_bar = self.body;
+        let nav_width = (under_bar.width * SIDEBAR_RATIO)
             .clamp(MIN_SIDEBAR_WIDTH, SIDEBAR_WIDTH)
-            .min(width * MAX_SIDEBAR_RATIO);
+            .min(under_bar.width * MAX_SIDEBAR_RATIO);
         let nav = Rect {
-            width: nav_w,
+            width: nav_width,
             ..under_bar
         };
         // Twice the margin beside a page at its widest, less where that would squeeze it.
-        let page_room = width - nav_w;
-        let side = ((page_room - MAX_PAGE_WIDTH) / 2.0).clamp(margin, 2.0 * margin);
+        let room = under_bar.width - nav_width;
+        let beside = ((room - MAX_PAGE_WIDTH) / 2.0).clamp(margin, 2.0 * margin);
         let header = Rect {
-            x: nav.x + nav_w + side,
+            x: nav.x + nav_width + beside,
             y: under_bar.y + margin - ring,
-            width: (page_room - 2.0 * side).clamp(0.0, MAX_PAGE_WIDTH),
-            height: control,
+            width: (room - 2.0 * beside).clamp(0.0, MAX_PAGE_WIDTH),
+            height: theme.length(LengthToken::ControlHeight) + 2.0 * ring,
         };
-        let body_top = header.y + header.height + pad - ring;
+        let top = header.y + header.height + pad - ring;
+        let foot = under_bar.y + under_bar.height - pad;
         let body = Rect {
-            y: body_top,
-            height: (dialog.y + height - pad - body_top).max(0.0),
+            y: top,
+            height: (foot - top).max(0.0),
             ..header
         };
         Self {
@@ -155,7 +163,7 @@ impl Layout {
             sidebar: Some(inset(nav, pad)),
             header: Some(header),
             body,
-            ..framed
+            ..self
         }
     }
 

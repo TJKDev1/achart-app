@@ -155,13 +155,16 @@ letters appear in order with gaps. These matches rank above keywords, followed b
 the page name, group or help. Each result shows its scope and can be edited in place. With
 no results, search suggests the nearest term.
 
-**Changed** lists every value that isn't a default, grouped by This chart, All charts and App,
-each with its dot and Reset. "This chart" includes the symbol and timeframe rules that apply here
-("1 more applies here · BTC-PERP 1h"), and Changed also lists hidden buttons. The light or dark
-choice is a setting like any other and shows here.
+**Changed** lists every value that isn't a default, grouped by page (Appearance, Candles, EMA 50),
+each with the default, where it is set and Reset. A filter shows all of them, This chart or All
+charts; the last includes the symbol and timeframe rules that apply here ("BTC-PERP 1h charts").
+Changed also lists hidden buttons. The light or dark choice is a setting like any other and shows
+here. A value the same as the one it covers changes nothing and isn't listed: an average added as
+`EMA 20` keeps its length even where 20 is the default.
 
-**Why this value?** is the page's advanced view. For each field it shows the value and every layer
-that holds one, topmost first, with the winner marked (ADR 0062's `Resolved::setters`).
+**Why this value?** is the page's advanced view: a table of each field's value and where it is set.
+A row opens to the values that one covers, the next to apply first, each with Reset (ADR 0062's
+`Resolved::setters`).
 
 **Inspect.** Right-click any pixel, or press Shift+F10 or Menu on a focused object. The card names the
 object, the setting and the token that drew it. Actions, in order: "Change for this chart", "Edit
@@ -254,7 +257,7 @@ The nouns we keep: **Preset** (values for one plugin), **Layout** (windows and c
 | Opening | Open settings as: Last used, Dialog, Full screen, Window |
 | Chrome | Hide this button, Show, Hidden buttons |
 | Inspect | Change for this chart, Edit theme, Show in settings |
-| Toasts | Applied Fast, Chart reset, Imported Scalper, Undone: hollow up candles |
+| Toasts | Length 21 bars, Red up on, Dark mode, Applied Fast, Chart reset, Imported Scalper, Undone: hollow up candles |
 | Import | Get VWAP bands, 2 security settings left out |
 | Update | RSI updated · Smoothing reset to Wilder, Restore, OK |
 | Appearance | Light or dark |

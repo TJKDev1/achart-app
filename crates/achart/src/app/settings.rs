@@ -10,7 +10,7 @@ use achart_desktop::{
 };
 use achart_draw::input::{Input, TextEvent};
 use achart_draw::theme::Mode;
-use achart_host::settings_schema::ToSchema;
+use achart_host::settings_schema::{Field, FieldKind, ToSchema};
 
 use super::palette::series_style;
 use super::{AChart, REDO, UNDO};
@@ -18,7 +18,7 @@ use crate::charts;
 use crate::preferences;
 use crate::report;
 use crate::settings_ui::appearance::{self, AppChoices};
-use crate::settings_ui::catalog::{chart_reset_plan, plugin_schema};
+use crate::settings_ui::catalog::{chart_reset_plan, format_setting, plugin_schema};
 use crate::settings_ui::undo::{PrefSnapshot, PrefUndo, write_app_setting};
 use crate::settings_ui::{
     Action as SettingsAction, Change, EditTarget, SettingsEnv, SettingsUi, SubjectOpen,
@@ -270,7 +270,7 @@ impl AChart {
             },
             revision,
         ));
-        let label = toast.map_or_else(|| toast_label(&edit.change, &spec.label), str::to_owned);
+        let label = toast.map_or_else(|| toast_label(&edit.change, spec), str::to_owned);
         self.toasts.edited(window, label, revision);
     }
 
@@ -322,10 +322,8 @@ impl AChart {
         plugin: &str,
         edit: &FieldEdit<'_>,
     ) {
-        let Some(label) = plugin_schema(host, plugin)
-            .and_then(|schema| schema.field(edit.field))
-            .map(|spec| spec.label.clone())
-        else {
+        let field = plugin_schema(host, plugin).and_then(|schema| schema.field(edit.field));
+        let Some(label) = field.map(|field| toast_label(&edit.change, field)) else {
             return;
         };
         let value = match &edit.change {
@@ -340,7 +338,7 @@ impl AChart {
             report(&format!("couldn't save `{plugin}` defaults: {error}"));
             return;
         }
-        self.edited_graph(host, window, before, toast_label(&edit.change, &label));
+        self.edited_graph(host, window, before, label);
     }
 
     fn apply_layer_edit(
@@ -350,9 +348,11 @@ impl AChart {
         target: &LayerTarget,
         edit: &FieldEdit<'_>,
     ) {
-        let field_label = plugin_schema(host, &target.plugin)
-            .and_then(|schema| schema.field(edit.field))
-            .map_or_else(|| edit.field.to_owned(), |spec| spec.label.clone());
+        let field = plugin_schema(host, &target.plugin).and_then(|schema| schema.field(edit.field));
+        let label = field.map_or_else(
+            || edit.field.to_owned(),
+            |field| toast_label(&edit.change, field),
+        );
         let next = match &edit.change {
             Change::Set(value) => Some(value.clone()),
             Change::Reset => None,
@@ -363,12 +363,7 @@ impl AChart {
             report(&format!("couldn't update `{}`: {error}", edit.field));
             return;
         }
-        self.edited_graph(
-            host,
-            window,
-            before,
-            toast_label(&edit.change, &field_label),
-        );
+        self.edited_graph(host, window, before, label);
     }
 
     /// Shows the Undo toast `label` for a live edit that the graph's history took as a step,
@@ -441,9 +436,39 @@ fn edit_and_feed<E>(
     made
 }
 
-fn toast_label(change: &Change, field_label: &str) -> String {
-    match change {
-        Change::Set(_) => format!("Updated {field_label}"),
-        Change::Reset => format!("Reset {field_label}"),
+/// What an edit of `field` did, such as `Length 21 bars`, `Red up on` or `Dark mode`.
+fn toast_label(change: &Change, field: &Field) -> String {
+    let value = match change {
+        Change::Set(value) => format_setting(field, value),
+        Change::Reset => return format!("Reset {}", field.label),
+    };
+    if field.name == MODE_SETTING {
+        format!("{value} mode")
+    } else if matches!(field.kind, FieldKind::Bool { .. }) {
+        format!("{} {}", field.label, value.to_lowercase())
+    } else {
+        format!("{} {value}", field.label)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use achart_core::Setting;
+
+    use super::{Change, toast_label};
+    use crate::settings_ui::appearance::{AppChoices, app_fields};
+
+    #[test]
+    fn a_toast_says_the_new_value() {
+        let preferences = achart_desktop::Preferences::empty(std::path::Path::new("unsaved"));
+        let (schema, _) = app_fields(&preferences, &AppChoices::default());
+        let label = |field: &str, value: Setting| {
+            toast_label(&Change::Set(value), schema.field(field).unwrap())
+        };
+        assert_eq!(label("mode", Setting::Str("dark".into())), "Dark mode");
+        assert_eq!(label("theme", Setting::Str("stone".into())), "Theme Stone");
+        assert_eq!(label("red-up", Setting::Bool(true)), "Red up on");
+        let theme = schema.field("theme").unwrap();
+        assert_eq!(toast_label(&Change::Reset, theme), "Reset Theme");
     }
 }

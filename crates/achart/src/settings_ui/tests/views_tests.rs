@@ -2,11 +2,13 @@ use achart_core::{ChartId, Setting};
 use achart_draw::Paint;
 use achart_draw::theme::ColorToken;
 use achart_host::settings_schema::{Choice, FieldKind};
-use achart_ui::{ButtonIcon, CheckLook, Icon, RowEnd, TextStyle, Widget};
+use achart_ui::{ButtonIcon, CheckLook, Icon, RowEnd, Widget};
 
 use super::super::EditTarget;
 use super::super::appearance::{AppChoices, app_fields};
-use super::super::catalog::{ChangedGroups, ChangedRow, WhyEntry, WhySource};
+use super::super::catalog::{
+    ChangedGroup, ChangedGroups, ChangedIn, ChangedRow, WhyEntry, WhySource,
+};
 use super::super::search::{Destination, SearchHit, SearchResults};
 use super::super::views::{
     ChromeMessage, HeaderMode, NavItem, NavSection, app_tree, bar_tree, changed_tree,
@@ -360,16 +362,23 @@ fn a_pages_header_has_its_title_and_what_the_page_can_do() {
 
     let chart = ChartId(42);
     let changed = header(HeaderMode::Changed {
+        only: Some(ChangedIn::AllCharts),
         resettable_chart: Some(chart),
     });
-    assert!(matches!(
-        &cells(&changed)[2],
-        Widget::Button(reset) if reset.on_press == Some(ChromeMessage::ResetChart(chart))
-    ));
+    let [_, _, Widget::Button(reset), Widget::Segmented(filter)] = cells(&changed) else {
+        panic!("expected Reset chart and the filter: {changed:?}");
+    };
+    assert_eq!(reset.on_press, Some(ChromeMessage::ResetChart(chart)));
+    assert_eq!(filter.options, ["All", "This chart", "All charts"]);
+    assert_eq!(filter.selected, 2);
+    let picked = [0, 1, 2].map(|index| filter.on_select.as_ref().unwrap().message(index));
+    let filters = [None, Some(ChangedIn::ThisChart), Some(ChangedIn::AllCharts)];
+    assert_eq!(picked, filters.map(ChromeMessage::FilterChanged));
     let unchanged = header(HeaderMode::Changed {
+        only: None,
         resettable_chart: None,
     });
-    assert_eq!(cells(&unchanged).len(), 2);
+    assert!(matches!(&cells(&unchanged)[2], Widget::Segmented(all) if all.selected == 0));
     let search = header(HeaderMode::Search);
     assert!(matches!(
         &cells(&search)[2],
@@ -435,19 +444,8 @@ fn the_appearance_page_puts_a_dot_label_and_control_in_columns() {
         panic!("expected one grid: {tree:?}");
     };
     assert_eq!(grid.columns, 3);
-    let words = |widget: &Widget<'_, ChromeMessage>| match widget {
-        Widget::Text(text) => text.content.to_string(),
-        _ => String::new(),
-    };
-    let rows: Vec<_> = grid
-        .children
-        .chunks(3)
-        .map(|row| (words(&row[0]), words(&row[1])))
-        .collect();
-    let rows: Vec<_> = rows
-        .iter()
-        .map(|(dot, label)| (dot.as_str(), label.as_str()))
-        .collect();
+    let rows = grid_rows(&tree);
+    let rows: Vec<_> = rows.iter().map(|row| (&*row[0], &*row[1])).collect();
     assert_eq!(
         rows,
         [
@@ -466,55 +464,193 @@ fn the_appearance_page_puts_a_dot_label_and_control_in_columns() {
     assert_eq!(mode.selected, 2, "dark");
 }
 
+/// The text of `widget`, a button's label in brackets.
+fn words(widget: &Widget<'_, ChromeMessage>) -> String {
+    if let Widget::Text(text) = widget {
+        text.content.to_string()
+    } else if let Widget::Button(button) = widget {
+        format!("[{}]", button.label)
+    } else if let Widget::Stack(stack) = widget {
+        stack.children.iter().map(words).collect()
+    } else {
+        String::new()
+    }
+}
+
+/// The words of each row of the page's one grid.
+fn grid_rows(tree: &Widget<'_, ChromeMessage>) -> Vec<Vec<String>> {
+    let [Widget::Grid(grid)] = unwrap_column(tree) else {
+        panic!("expected one grid: {tree:?}");
+    };
+    let rows = grid.children.chunks(grid.columns);
+    rows.map(|row| row.iter().map(words).collect()).collect()
+}
+
+/// The buttons of the page's one grid, in order.
+fn grid_buttons<'a>(
+    tree: &'a Widget<'a, ChromeMessage>,
+) -> Vec<&'a achart_ui::Button<'a, ChromeMessage>> {
+    let [Widget::Grid(grid)] = unwrap_column(tree) else {
+        panic!("expected one grid: {tree:?}");
+    };
+    let mut buttons = Vec::new();
+    for cell in &grid.children {
+        let Widget::Stack(stack) = cell else {
+            continue;
+        };
+        for widget in &stack.children {
+            if let Widget::Button(button) = widget {
+                buttons.push(button);
+            }
+        }
+    }
+    buttons
+}
+
+fn app_field(field: &str) -> EditTarget {
+    EditTarget::App {
+        field: field.into(),
+    }
+}
+
 #[test]
-fn changed_why_and_colour_picker_trees_emit_expected_widgets() {
-    let changed = changed_tree(
-        &ChangedGroups {
-            this_chart: vec![ChangedRow {
-                owner_name: "Sample".into(),
-                field_label: "History".into(),
-                value_text: "200 bars".into(),
-                scope_note: Some("BTC".into()),
-                reset: EditTarget::App { field: "a".into() },
-            }],
-            all_charts: Vec::new(),
-            app: vec![ChangedRow {
-                owner_name: "App".into(),
-                field_label: "Mode".into(),
-                value_text: "Dark".into(),
-                scope_note: None,
-                reset: EditTarget::App { field: "b".into() },
-            }],
+fn changed_lists_each_value_beside_its_default_and_where_it_is_set() {
+    let row = |label: &str, value: &str, default: &str, place: &str| ChangedRow {
+        label: label.into(),
+        value: value.into(),
+        default: default.into(),
+        place: place.into(),
+        applies: ChangedIn::ThisChart,
+        reset: app_field(label),
+    };
+    let groups = ChangedGroups(vec![
+        ChangedGroup {
+            name: "Appearance".into(),
+            rows: vec![row("Light or dark", "Dark", "System", "App")],
         },
-        400.0,
-    );
-    assert_eq!(unwrap_column(&changed).len(), 4);
-
-    let empty_why = why_tree(&[], 400.0);
-    assert_eq!(unwrap_column(&empty_why).len(), 1);
-    let non_empty_why = why_tree(
-        &[WhyEntry {
-            field_label: "History".into(),
-            resolved_value: "200 bars".into(),
-            sources: vec![
-                WhySource {
-                    label: "This chart".into(),
-                    value_text: "200 bars".into(),
-                    winner: true,
-                },
-                WhySource {
-                    label: "Default".into(),
-                    value_text: "500 bars".into(),
-                    winner: false,
-                },
+        ChangedGroup {
+            name: "EMA 50".into(),
+            rows: vec![
+                row("Length", "50 bars", "20 bars", "This chart"),
+                row("Type", "SMA", "EMA", "BTC charts"),
             ],
-        }],
-        400.0,
+        },
+    ]);
+    let tree = changed_tree(&groups, 400.0);
+    assert_eq!(
+        grid_rows(&tree),
+        [
+            ["Appearance", "", "", "", ""],
+            ["Light or dark", "Dark", "Default System", "App", "[Reset]"],
+            ["", "", "", "", ""],
+            ["EMA 50", "", "", "", ""],
+            [
+                "Length",
+                "50 bars",
+                "Default 20 bars",
+                "This chart",
+                "[Reset]"
+            ],
+            ["Type", "SMA", "Default EMA", "BTC charts", "[Reset]"],
+        ]
     );
-    let why_items = unwrap_column(&non_empty_why);
-    assert!(matches!(&why_items[1], Widget::Text(t) if t.style == TextStyle::Body));
-    assert!(matches!(&why_items[2], Widget::Text(t) if t.style == TextStyle::Muted));
+    let resets = grid_buttons(&tree);
+    let targets: Vec<_> = resets
+        .iter()
+        .map(|button| button.on_press.clone())
+        .collect();
+    let expected = ["Light or dark", "Length", "Type"];
+    assert_eq!(
+        targets,
+        expected.map(|label| Some(ChromeMessage::Reset(app_field(label))))
+    );
+    let keys: std::collections::BTreeSet<_> = resets
+        .iter()
+        .map(|button| format!("{:?}", button.key))
+        .collect();
+    assert_eq!(keys.len(), 3);
 
+    let empty = changed_tree(&ChangedGroups::default(), 400.0);
+    assert!(matches!(
+        unwrap_column(&empty),
+        [Widget::Text(text)] if text.content == "No changed settings"
+    ));
+}
+
+/// Length, which this chart sets over your default, and Type at its default.
+fn why_length_and_type() -> [WhyEntry; 2] {
+    let source = |place: &str, value: &str, reset: Option<&str>| WhySource {
+        place: place.into(),
+        value: value.into(),
+        reset: reset.map(app_field),
+    };
+    [
+        WhyEntry {
+            field: "length".into(),
+            label: "Length".into(),
+            winner: source("This chart", "50 bars", Some("top")),
+            covered: vec![
+                source("All charts", "30 bars", Some("below")),
+                source("Default", "20 bars", None),
+            ],
+        },
+        WhyEntry {
+            field: "type".into(),
+            label: "Type".into(),
+            winner: source("Default", "EMA", None),
+            covered: Vec::new(),
+        },
+    ]
+}
+
+#[test]
+fn why_opens_a_row_to_the_values_it_covers() {
+    let entries = why_length_and_type();
+    let closed = why_tree(&entries, None, 400.0);
+    assert_eq!(
+        grid_rows(&closed),
+        [
+            ["Setting", "Value", "Set by", ""],
+            ["Length", "50 bars", "This chart", "[Details]"],
+            ["Type", "EMA", "Default", ""],
+        ]
+    );
+    let [details] = grid_buttons(&closed)[..] else {
+        panic!("only a row that covers others opens");
+    };
+    assert_eq!(details.icon, ButtonIcon::Only(Icon::CHEVRON_RIGHT));
+    let press = |field: Option<&str>| ChromeMessage::OpenWhy(field.map(str::to_owned));
+    assert_eq!(details.on_press, Some(press(Some("length"))));
+
+    let open = why_tree(&entries, Some("length"), 400.0);
+    assert_eq!(
+        grid_rows(&open),
+        [
+            ["Setting", "Value", "Set by", ""],
+            ["Length", "50 bars", "This chart", "[Reset][Details]"],
+            ["", "30 bars", "All charts", "[Reset]"],
+            ["", "20 bars", "Default", ""],
+            ["Type", "EMA", "Default", ""],
+        ]
+    );
+    let [top, details, below] = grid_buttons(&open)[..] else {
+        panic!("a Reset for each value set, and Details");
+    };
+    assert_eq!(top.on_press, Some(ChromeMessage::Reset(app_field("top"))));
+    assert_eq!(
+        below.on_press,
+        Some(ChromeMessage::Reset(app_field("below")))
+    );
+    assert_ne!(top.key, below.key);
+    assert_eq!(details.icon, ButtonIcon::Only(Icon::CHEVRON_DOWN));
+    assert_eq!(details.on_press, Some(press(None)));
+
+    let empty = why_tree(&[], None, 400.0);
+    assert!(matches!(unwrap_column(&empty), [Widget::Text(_)]));
+}
+
+#[test]
+fn the_colour_picker_offers_the_default_and_the_themes_colours() {
     let picker = colour_picker_tree("Up", "{color.up}", 400.0);
     assert!(unwrap_column(&picker).len() >= 13);
 }

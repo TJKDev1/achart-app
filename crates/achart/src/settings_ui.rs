@@ -28,9 +28,9 @@ use achart_ui::{Response, Roles, Ui, Widget};
 
 use self::appearance::{AppChoices, app_fields};
 use self::catalog::{
-    bars_schema, changed_entries, chart_reset_plan, chart_subjects, default_target, display_name,
-    input_schema, named_stack_labels, non_default_settings, plugin_schema, subject_title,
-    why_entries,
+    ChangedIn, bars_schema, changed_entries, chart_reset_plan, chart_subjects, default_target,
+    display_name, input_schema, named_stack_labels, non_default_settings, plugin_schema,
+    subject_title, why_entries,
 };
 use self::layout::{
     Layout, area_of, clipped_frame, contains, frame_commands, local_input, to_cursor,
@@ -164,6 +164,10 @@ pub(crate) struct SettingsUi {
     draft: Option<(EditTarget, String)>,
     /// Whether a chart subject shows "Why this value?" instead of its form.
     why: bool,
+    /// The field whose "Why this value?" row is open, if any.
+    why_open: Option<String>,
+    /// What Changed shows, or `None` for everything.
+    changed_only: Option<ChangedIn>,
     /// Setting target whose inline colour picker is open, if any.
     colour_pick: Option<EditTarget>,
     /// Whether keyboard and IME text route to the engine [`SettingsScreen`] or the chrome.
@@ -222,6 +226,8 @@ impl SettingsUi {
             query: String::new(),
             draft: None,
             why: false,
+            why_open: None,
+            changed_only: None,
             colour_pick: None,
             screen: SettingsScreen::new(),
             bar_ui: Ui::new(),
@@ -813,6 +819,8 @@ impl SettingsUi {
                     self.why = why;
                     self.colour_pick = None;
                 }
+                ChromeMessage::OpenWhy(field) => self.why_open = field,
+                ChromeMessage::FilterChanged(only) => self.changed_only = only,
                 ChromeMessage::Reset(target) => outcome.actions.push(Action::Edit {
                     target,
                     change: Change::Reset,
@@ -851,6 +859,7 @@ impl SettingsUi {
         self.page = page;
         self.query.clear();
         self.why = false;
+        self.why_open = None;
         self.colour_pick = None;
         self.screen = SettingsScreen::new();
     }
@@ -929,6 +938,7 @@ impl SettingsUi {
         let mode = match pane {
             Pane::Search => HeaderMode::Search,
             Pane::Changed => HeaderMode::Changed {
+                only: self.changed_only,
                 resettable_chart: self
                     .chart
                     .filter(|&chart| !chart_reset_plan(host, chart).targets.is_empty()),
@@ -972,9 +982,16 @@ impl SettingsUi {
             }
             Pane::Changed | Pane::Form => {
                 let groups = changed_entries(host, preferences, self.chart);
+                let groups = match self.changed_only {
+                    Some(only) => groups.only(only),
+                    None => groups,
+                };
                 changed_tree(&groups, height)
             }
-            Pane::Why(subject) => why_tree(&why_entries(host, *subject), height),
+            Pane::Why(subject) => {
+                let entries = why_entries(host, *subject);
+                why_tree(&entries, self.why_open.as_deref(), height)
+            }
         }
     }
 }

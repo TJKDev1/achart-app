@@ -10,7 +10,7 @@ use achart_host::View;
 use achart_host::settings_schema::FieldKind;
 
 use super::super::appearance::{app_fields, shown_fields};
-use super::super::catalog::{default_target, stack_labels};
+use super::super::catalog::{ChangedIn, default_target, stack_labels};
 use super::super::layout::Layout;
 use super::super::search::Destination;
 use super::super::views::ChromeMessage;
@@ -60,14 +60,14 @@ fn quick_mode_expands_to_full_and_renders_subject_and_why_views() {
         "active node layer exposes Reset for its edited interval"
     );
     assert!(
-        !full_text.iter().any(|t| t.starts_with('●')),
+        !full_text.iter().any(|t| t == "Set by"),
         "form renders before Why is toggled on"
     );
     assert!(full_text.iter().any(|t| t == "1 day"));
 
     send(&mut ui, &fx.host, vec![ChromeMessage::SetWhy(true)]);
     let why_text = drawn_text(&ui.draw(env, SIZE));
-    assert!(why_text.iter().any(|t| t.starts_with('●')));
+    assert!(why_text.iter().any(|t| t == "Set by"));
 
     // Navigating via Open(Destination::Subject) switches back to the Full subject page.
     send(
@@ -144,6 +144,51 @@ fn changed_and_search_views_render_empty_hits_and_nearest_suggestion() {
 }
 
 #[test]
+fn changed_shows_what_its_filter_says_and_why_opens_one_row() {
+    let mut fx = Fixture::new("settings-changed-filter");
+    let theme = Theme::new(Mode::Dark);
+    edit_app(
+        &mut fx,
+        MODE_SETTING,
+        Change::Set(Setting::Str("dark".into())),
+    );
+    let node = LayerTarget {
+        plugin: SAMPLE_SOURCE.into(),
+        scope: TargetScope::Node(fx.sample),
+        variant: Variant::All,
+    };
+    fx.host
+        .set_layer_value(&node, "history", Some(Setting::Int(222)))
+        .unwrap();
+    let env = fx.env(&theme);
+    let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
+    send(&mut ui, &fx.host, vec![ChromeMessage::SelectChanged]);
+    let mut shown = |only| {
+        send(&mut ui, &fx.host, vec![ChromeMessage::FilterChanged(only)]);
+        let text = drawn_text(&ui.draw(env, SIZE));
+        ["Light or dark", "222 bars"].map(|words| text.iter().any(|line| line == words))
+    };
+    assert_eq!(shown(None), [true, true]);
+    assert_eq!(shown(Some(ChangedIn::ThisChart)), [false, true]);
+    assert_eq!(shown(Some(ChangedIn::AllCharts)), [false, false]);
+
+    ui.open_destination(&fx.host, Destination::Subject(Subject::Node(fx.sample)));
+    send(&mut ui, &fx.host, vec![ChromeMessage::SetWhy(true)]);
+    let covered = |ui: &mut SettingsUi| {
+        let text = drawn_text(&ui.draw(env, SIZE));
+        assert!(text.iter().any(|line| line == "222 bars"));
+        text.iter().any(|line| line == "500 bars")
+    };
+    assert!(!covered(&mut ui));
+    let open = ChromeMessage::OpenWhy(Some("history".into()));
+    send(&mut ui, &fx.host, vec![open]);
+    assert!(covered(&mut ui), "the default it covers");
+    ui.open_destination(&fx.host, Destination::Subject(Subject::Node(fx.sample)));
+    send(&mut ui, &fx.host, vec![ChromeMessage::SetWhy(true)]);
+    assert!(!covered(&mut ui), "closed on a page opened afresh");
+}
+
+#[test]
 fn outside_padding_and_header_pointer_events_route_accurately() {
     let fx = Fixture::new("settings-pointer-frame");
     let theme = Theme::new(Mode::Dark);
@@ -185,12 +230,15 @@ fn outside_padding_and_header_pointer_events_route_accurately() {
 /// region's commands are once drawn.
 fn draws_ring(theme: &Theme, commands: &[Command]) -> bool {
     let ring = Length::Pixels(theme.length(LengthToken::FocusWidth));
-    commands.iter().any(|command| match command {
-        Command::Clip { commands, .. } => draws_ring(theme, commands),
-        Command::StrokeRects { stroke, .. } | Command::Polyline { stroke, .. } => {
-            stroke.width == ring
+    commands.iter().any(|command| {
+        if let Command::Clip { commands, .. } = command {
+            return draws_ring(theme, commands);
         }
-        _ => false,
+        matches!(
+            command,
+            Command::StrokeRects { stroke, .. } | Command::Polyline { stroke, .. }
+                if stroke.width == ring
+        )
     })
 }
 
@@ -229,18 +277,23 @@ fn a_page_title_sits_at_one_height_with_and_without_controls_beside_it() {
     let mut title_y = |destination, title: &str| {
         ui.open_destination(&fx.host, destination);
         let commands = ui.draw(env, SIZE);
-        let clip = commands.iter().find_map(|command| match command {
-            Command::Clip {
+        let clip = commands.iter().find_map(|command| {
+            let Command::Clip {
                 offset, commands, ..
-            } if near(offset.x, header.x) && drawn_text(commands).iter().any(|t| t == title) => {
-                Some((offset.y, commands))
-            }
-            _ => None,
+            } = command
+            else {
+                return None;
+            };
+            let is_header =
+                near(offset.x, header.x) && drawn_text(commands).contains(&title.into());
+            is_header.then_some((offset.y, commands))
         });
         let (top, commands) = clip.expect("the header");
-        let origin = commands.iter().find_map(|command| match command {
-            Command::Text { origin, .. } => Some(origin.y),
-            _ => None,
+        let origin = commands.iter().find_map(|command| {
+            let Command::Text { origin, .. } = command else {
+                return None;
+            };
+            Some(origin.y)
         });
         top + origin.unwrap()
     };
@@ -376,12 +429,7 @@ fn sidebar_search_pane_and_form_route_ime_and_keys() {
     );
     assert!(ui.text(env, &TextEvent::Commit("sour".into())).redraw);
     assert!(ui.text(env, &TextEvent::Commit("cex".into())).redraw);
-    let backspace = key_press(
-        Key::Named(NamedKey::Backspace),
-        Key::Named(NamedKey::Backspace),
-        Modifiers::default(),
-    );
-    assert!(ui.input(env, &backspace, SIZE).used);
+    assert!(ui.input(env, &named(NamedKey::Backspace), SIZE).used);
     assert!(
         drawn_text(&ui.draw(env, SIZE))
             .iter()
@@ -412,18 +460,16 @@ fn sidebar_search_pane_and_form_route_ime_and_keys() {
     drop(ui.input(env, &click(body_pt), SIZE));
     drop(ui.input(env, &release(body_pt), SIZE));
     drop(ui.input(env, &tab(Modifiers::SHIFT), SIZE));
-    let space = key_press(
-        Key::Named(NamedKey::Space),
-        Key::Named(NamedKey::Space),
-        Modifiers::default(),
-    );
     let toggled = Action::Edit {
         target: EditTarget::App {
             field: "projector".into(),
         },
         change: Change::Set(Setting::Bool(true)),
     };
-    assert_eq!(ui.input(env, &space, SIZE).actions, [toggled]);
+    assert_eq!(
+        ui.input(env, &named(NamedKey::Space), SIZE).actions,
+        [toggled]
+    );
 }
 
 #[test]
@@ -751,7 +797,7 @@ fn live_app_theme_edits_show_toasts_and_support_undo_redo() {
     assert!(
         drawn_text(&fx.app.draw(&mut fx.host, fx.window, SIZE).unwrap())
             .iter()
-            .any(|t| t == "Updated Light or dark")
+            .any(|t| t == "Light mode")
     );
 
     assert!(
@@ -1015,7 +1061,7 @@ fn a_default_changed_after_an_app_setting_is_the_one_undo_takes_back() {
     edit(&mut fx, history_field(), Setting::Int(250));
     edit_mode_to_light(&mut fx);
     edit(&mut fx, history_field(), Setting::Int(500));
-    assert!(toast_shows(&mut fx, "Updated Initial bars"));
+    assert!(toast_shows(&mut fx, "Initial bars 500 bars"));
     press_times(&mut fx, &undo_key(), 1);
     assert_eq!(saved_history(&fx), Some(250), "Undo took back the default");
     assert_eq!(fx.app.theme.mode(), Mode::Light, "and left the mode");
@@ -1027,13 +1073,10 @@ fn a_default_set_to_the_value_it_holds_leaves_undo_to_the_app_setting() {
     fx.app.open_settings_full(&mut fx.host, fx.window);
     edit(&mut fx, history_field(), Setting::Int(250));
     edit_mode_to_light(&mut fx);
-    assert!(toast_shows(&mut fx, "Updated Light or dark"));
+    assert!(toast_shows(&mut fx, "Light mode"));
     edit(&mut fx, history_field(), Setting::Int(250));
-    assert!(
-        toast_shows(&mut fx, "Updated Light or dark"),
-        "no Undo toast"
-    );
-    assert!(!toast_shows(&mut fx, "Updated Initial bars"));
+    assert!(toast_shows(&mut fx, "Light mode"), "no Undo toast");
+    assert!(!toast_shows(&mut fx, "Initial bars 250 bars"));
     press_times(&mut fx, &undo_key(), 1);
     assert_eq!(fx.app.theme.mode(), Mode::Dark, "Undo took back the mode");
     assert_eq!(saved_history(&fx), Some(250));
@@ -1055,10 +1098,7 @@ fn a_chart_value_set_to_the_value_it_holds_leaves_undo_to_the_app_setting() {
     edit(&mut fx, history_on_this_chart(), Setting::Int(222));
     edit_mode_to_light(&mut fx);
     edit(&mut fx, history_on_this_chart(), Setting::Int(222));
-    assert!(
-        toast_shows(&mut fx, "Updated Light or dark"),
-        "no Undo toast"
-    );
+    assert!(toast_shows(&mut fx, "Light mode"), "no Undo toast");
     press_times(&mut fx, &undo_key(), 1);
     assert_eq!(fx.app.theme.mode(), Mode::Dark, "Undo took back the mode");
 }

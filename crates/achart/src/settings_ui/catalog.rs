@@ -28,34 +28,80 @@ pub(crate) struct ChartSubject {
     pub(crate) name: String,
 }
 
-/// One non-default setting listed in the Changed view (`docs/SETTINGS.md` §7).
+/// Which charts a changed value applies to, which Changed filters by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChangedIn {
+    /// A setting outside any chart.
+    App,
+    ThisChart,
+    /// Your defaults, or a rule for a symbol or timeframe, which reach other charts too.
+    AllCharts,
+}
+
+/// One changed setting (`docs/SETTINGS.md` §7).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ChangedRow {
-    /// Display name of the page or object owning the field (for example `"App"` or `"Candles"`).
-    pub(crate) owner_name: String,
     /// The field's user-facing label.
-    pub(crate) field_label: String,
-    /// Formatted current value with unit where applicable.
-    pub(crate) value_text: String,
-    /// Where the value is set when distinct from the section heading (for example `"BTC charts"`).
-    pub(crate) scope_note: Option<String>,
+    pub(crate) label: String,
+    /// The value set, with its unit.
+    pub(crate) value: String,
+    /// The plugin's default, with its unit.
+    pub(crate) default: String,
+    /// Where it is set, such as `BTC charts`.
+    pub(crate) place: String,
+    pub(crate) applies: ChangedIn,
     /// What its Reset button clears.
     pub(crate) reset: EditTarget,
 }
 
-/// Changed settings grouped as `docs/SETTINGS.md` §7 specifies.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ChangedGroups {
-    pub(crate) this_chart: Vec<ChangedRow>,
-    pub(crate) all_charts: Vec<ChangedRow>,
-    pub(crate) app: Vec<ChangedRow>,
+/// The changed settings of one page, such as Candles.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ChangedGroup {
+    pub(crate) name: String,
+    pub(crate) rows: Vec<ChangedRow>,
 }
 
+/// Every changed setting, by the page that has it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ChangedGroups(pub(crate) Vec<ChangedGroup>);
+
 impl ChangedGroups {
-    /// Total changed settings across all three groups.
+    /// How many settings changed.
     #[must_use]
     pub(crate) fn total(&self) -> usize {
-        self.this_chart.len() + self.all_charts.len() + self.app.len()
+        self.0.iter().map(|group| group.rows.len()).sum()
+    }
+
+    /// Only the settings that apply to `wanted`, less the groups left with none.
+    #[must_use]
+    pub(crate) fn only(mut self, wanted: ChangedIn) -> Self {
+        for group in &mut self.0 {
+            group.rows.retain(|row| row.applies == wanted);
+        }
+        self.0.retain(|group| !group.rows.is_empty());
+        self
+    }
+
+    /// Whether your defaults for `plugin` are listed with `field` set to `value`.
+    fn has(&self, plugin: &str, field: &str, value: &str) -> bool {
+        let reset = EditTarget::Plugin {
+            plugin: plugin.to_owned(),
+            field: field.to_owned(),
+        };
+        let mut rows = self.0.iter().flat_map(|group| &group.rows);
+        rows.any(|row| row.reset == reset && row.value == value)
+    }
+
+    /// Adds `row` to the group called `name`.
+    fn add(&mut self, name: &str, row: ChangedRow) {
+        if let Some(group) = self.0.iter_mut().find(|group| group.name == name) {
+            group.rows.push(row);
+        } else {
+            self.0.push(ChangedGroup {
+                name: name.to_owned(),
+                rows: vec![row],
+            });
+        }
     }
 }
 
@@ -69,23 +115,27 @@ pub(crate) struct ChartResetPlan {
     pub(crate) shared_rules: Vec<String>,
 }
 
-/// One entry in a field's "Why this value?" stack, topmost first (`docs/SETTINGS.md` §7).
+/// A value a field has at one level of its "Why this value?" stack (`docs/SETTINGS.md` §7).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WhySource {
-    /// User-facing scope name (never engine jargon), or `"Default"`.
-    pub(crate) label: String,
-    /// Formatted value held at that level.
-    pub(crate) value_text: String,
-    /// Whether this level won resolution.
-    pub(crate) winner: bool,
+    /// Where it is set in the user's words, or `Default`.
+    pub(crate) place: String,
+    /// The value, with its unit.
+    pub(crate) value: String,
+    /// What Reset clears, or `None` for the default.
+    pub(crate) reset: Option<EditTarget>,
 }
 
-/// One field's resolved value and full provenance for "Why this value?".
+/// One field's value and where it comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WhyEntry {
-    pub(crate) field_label: String,
-    pub(crate) resolved_value: String,
-    pub(crate) sources: Vec<WhySource>,
+    /// The field's name in its schema.
+    pub(crate) field: String,
+    pub(crate) label: String,
+    /// The value that applies.
+    pub(crate) winner: WhySource,
+    /// The values it covers, the next to apply first.
+    pub(crate) covered: Vec<WhySource>,
 }
 
 /// Looks up the settings schema of loaded plugin `plugin_id`, node or series.
@@ -353,7 +403,8 @@ pub(crate) fn non_default_settings(schema: &SettingsSchema, current: &Settings) 
     })
 }
 
-/// Collects every non-default setting for the Changed view (`docs/SETTINGS.md` §7).
+/// Collects the settings for the Changed page (`docs/SETTINGS.md` §7): the app's, those of
+/// `chart`'s series and nodes, then your defaults for each plugin.
 #[must_use]
 pub(crate) fn changed_entries(
     host: &Host,
@@ -365,57 +416,67 @@ pub(crate) fn changed_entries(
     let app_schema = crate::SETTINGS.to_schema();
     let saved = preferences.app(&app_schema);
     let app_values = super::appearance::current(&saved).write(saved);
-    collect_schema_changed(
-        &app_schema,
-        &app_values,
-        "App",
-        |field| EditTarget::App {
-            field: field.name.clone(),
-        },
-        &mut groups.app,
-    );
-    for (id, schema) in host.settings_schemas() {
-        let name = display_name(host, id);
-        collect_schema_changed(
-            schema,
-            &preferences.plugin(id, schema),
-            &name,
-            |field| EditTarget::Plugin {
-                plugin: id.to_owned(),
+    for field in app_schema.fields() {
+        if let Some(value) = changed_value(field, &app_values) {
+            let reset = EditTarget::App {
                 field: field.name.clone(),
-            },
-            &mut groups.all_charts,
-        );
+            };
+            let row = changed_row(field, value, "App", ChangedIn::App, reset);
+            groups.add(super::APP_PAGE, row);
+        }
+    }
+    let mut defaults = ChangedGroups::default();
+    for (id, schema) in host.settings_schemas() {
+        let values = preferences.plugin(id, schema);
+        for field in schema.fields() {
+            if let Some(value) = changed_value(field, &values) {
+                let reset = EditTarget::Plugin {
+                    plugin: id.to_owned(),
+                    field: field.name.clone(),
+                };
+                let row = changed_row(field, value, "All charts", ChangedIn::AllCharts, reset);
+                defaults.add(&display_name(host, id), row);
+            }
+        }
     }
     if let Some(chart) = chart {
-        collect_chart_changed(host, chart, &mut groups.this_chart);
+        collect_chart_changed(host, chart, &defaults, &mut groups);
+    }
+    for group in defaults.0 {
+        for row in group.rows {
+            groups.add(&group.name, row);
+        }
     }
     groups
 }
 
-fn collect_schema_changed(
-    schema: &SettingsSchema,
-    values: &Settings,
-    owner_name: &str,
-    make_reset: impl Fn(&Field) -> EditTarget,
-    out: &mut Vec<ChangedRow>,
-) {
-    for field in schema.fields() {
-        if let Some(value) = changed_value(field, values) {
-            out.push(ChangedRow {
-                owner_name: owner_name.to_owned(),
-                field_label: field.label.clone(),
-                value_text: format_setting(field, value),
-                scope_note: None,
-                reset: make_reset(field),
-            });
-        }
+fn changed_row(
+    field: &Field,
+    value: &Setting,
+    place: &str,
+    applies: ChangedIn,
+    reset: EditTarget,
+) -> ChangedRow {
+    ChangedRow {
+        label: field.label.clone(),
+        value: format_setting(field, value),
+        default: format_setting(field, &field.default_value()),
+        place: place.to_owned(),
+        applies,
+        reset,
     }
 }
 
-/// Appends every layered setting set across any layer of `chart`'s subjects, including overridden
-/// layers, deduplicated by `(layer, field)`.
-fn collect_chart_changed(host: &Host, chart: ChartId, out: &mut Vec<ChangedRow>) {
+/// Adds each value set in any layer of `chart`'s subjects, including those another layer
+/// overrides, once for each layer and field. A value the same as the one it covers changes
+/// nothing, so it isn't listed: an average added as `EMA 20` holds its length even where 20 is the
+/// default. Nor is a value `defaults` already lists.
+fn collect_chart_changed(
+    host: &Host,
+    chart: ChartId,
+    defaults: &ChangedGroups,
+    groups: &mut ChangedGroups,
+) {
     let mut seen: Vec<(LayerTarget, String)> = Vec::new();
     for subject in chart_subjects(host, chart) {
         let Some(schema) = plugin_schema(host, &subject.plugin) else {
@@ -428,8 +489,14 @@ fn collect_chart_changed(host: &Host, chart: ChartId, out: &mut Vec<ChangedRow>)
             continue;
         };
         let labels = named_stack_labels(host, &stack);
+        let is_wired = draws_a_nodes_column(host, subject.subject);
         for field in schema.fields() {
-            for &index in resolved.setters(&field.name) {
+            // The column of an average's line comes with the average.
+            if is_wired && matches!(field.kind, FieldKind::Column { .. }) {
+                continue;
+            }
+            let setters = resolved.setters(&field.name);
+            for (rank, &index) in setters.iter().enumerate() {
                 let Some(target) = stack.get(index) else {
                     continue;
                 };
@@ -439,23 +506,50 @@ fn collect_chart_changed(host: &Host, chart: ChartId, out: &mut Vec<ChangedRow>)
                 }
                 seen.push(key);
                 let value = layer_field_value(&resolved, index, field);
-                let scope_note = labels
-                    .get(index)
-                    .filter(|label| label.as_str() != "This chart")
-                    .cloned();
-                out.push(ChangedRow {
-                    owner_name: subject.name.clone(),
-                    field_label: field.label.clone(),
-                    value_text: format_setting(field, &value),
-                    scope_note,
-                    reset: EditTarget::Layer {
-                        target: target.clone(),
-                        field: field.name.clone(),
-                    },
-                });
+                let covered = setters.get(rank + 1).map_or_else(
+                    || field.default_value(),
+                    |&below| layer_field_value(&resolved, below, field),
+                );
+                if same_setting(&value, &covered) {
+                    continue;
+                }
+                let is_own = matches!(target.scope, TargetScope::Node(_) | TargetScope::Series(_))
+                    && target.variant == Variant::All;
+                let place = labels.get(index).filter(|_| !is_own);
+                let place = place.map_or("This chart", String::as_str);
+                let applies = if target.scope == TargetScope::Defaults {
+                    ChangedIn::AllCharts
+                } else {
+                    ChangedIn::ThisChart
+                };
+                let reset = EditTarget::Layer {
+                    target: target.clone(),
+                    field: field.name.clone(),
+                };
+                let row = changed_row(field, &value, place, applies, reset);
+                let is_listed = target.scope == TargetScope::Defaults
+                    && target.variant == Variant::All
+                    && defaults.has(&subject.plugin, &field.name, &row.value);
+                if !is_listed {
+                    groups.add(&subject.name, row);
+                }
             }
         }
     }
+}
+
+/// Whether `subject` is a series that draws what a node worked out from other rows, such as an
+/// average's line, rather than a source's.
+fn draws_a_nodes_column(host: &Host, subject: Subject) -> bool {
+    let Subject::Series(series) = subject else {
+        return false;
+    };
+    let graph = host.graph();
+    let read = graph
+        .series(series)
+        .and_then(|series| series.inputs.first());
+    read.and_then(|port| graph.inputs(port.node))
+        .is_some_and(|inputs| !inputs.is_empty())
 }
 
 /// Builds "Why this value?" provenance for every field of `subject` (`docs/SETTINGS.md` §7).
@@ -474,36 +568,47 @@ pub(crate) fn why_entries(host: &Host, subject: Subject) -> Vec<WhyEntry> {
     let labels = named_stack_labels(host, &stack);
     schema
         .fields()
-        .map(|field| why_entry(field, &resolved, &labels))
+        .map(|field| why_entry(field, &resolved, &stack, &labels))
         .collect()
 }
 
-fn why_entry(field: &Field, resolved: &Resolved, labels: &[String]) -> WhyEntry {
-    let resolved_value = value_or_default(field, &resolved.settings);
-    let setters = resolved.setters(&field.name);
-    let mut sources = Vec::with_capacity(setters.len() + 1);
-    for (rank, &layer_index) in setters.iter().enumerate() {
-        let label = labels
-            .get(layer_index)
-            .cloned()
+fn why_entry(
+    field: &Field,
+    resolved: &Resolved,
+    stack: &[LayerTarget],
+    labels: &[String],
+) -> WhyEntry {
+    let mut sources = resolved
+        .setters(&field.name)
+        .iter()
+        .map(|&index| WhySource {
             // `stack` and `resolved` come from the same stack build, so every index has a label.
-            .unwrap_or_else(|| "Custom".to_owned());
-        let layer_value = layer_field_value(resolved, layer_index, field);
-        sources.push(WhySource {
-            label,
-            value_text: format_setting(field, &layer_value),
-            winner: rank == 0,
+            place: labels.get(index).cloned().unwrap_or_default(),
+            value: format_setting(field, &layer_field_value(resolved, index, field)),
+            reset: stack.get(index).map(|target| EditTarget::Layer {
+                target: target.clone(),
+                field: field.name.clone(),
+            }),
         });
-    }
-    sources.push(WhySource {
-        label: "Default".to_owned(),
-        value_text: format_setting(field, &field.default_value()),
-        winner: setters.is_empty(),
-    });
+    let default = WhySource {
+        place: "Default".to_owned(),
+        value: format_setting(field, &field.default_value()),
+        reset: None,
+    };
+    let first = sources.next();
+    let mut covered: Vec<_> = sources.collect();
+    let winner = match first {
+        Some(winner) => {
+            covered.push(default);
+            winner
+        }
+        None => default,
+    };
     WhyEntry {
-        field_label: field.label.clone(),
-        resolved_value: format_setting(field, &resolved_value),
-        sources,
+        field: field.name.clone(),
+        label: field.label.clone(),
+        winner,
+        covered,
     }
 }
 
@@ -583,6 +688,14 @@ pub(crate) fn format_setting(field: &Field, value: &Setting) -> String {
             .find(|option| option.value == *selected)
             .map_or_else(|| selected.clone(), |option| option.label.clone()),
         (_, Setting::Str(text)) if text.is_empty() => "None".to_owned(),
+        // A theme's colour or line style, such as `{color.series-2}`, goes by its name.
+        (FieldKind::Colour { .. } | FieldKind::LineStyle { .. }, Setting::Str(text)) => {
+            let token = text
+                .strip_prefix('{')
+                .and_then(|rest| rest.strip_suffix('}'));
+            token.map_or_else(|| sentence_case(text), humanize_id)
+        }
+        (FieldKind::Column { .. }, Setting::Str(text)) => sentence_case(text),
         (_, Setting::Str(text)) => text.clone(),
         (_, Setting::Bool(on)) => if *on { "On" } else { "Off" }.to_owned(),
         (_, Setting::Int(number)) => number.to_string(),

@@ -977,8 +977,9 @@ built-in preset's label or the user file's name without its extension. App setti
 Settings, Search or Changed. A column setting offers the columns of what its node or series reads,
 on a page of your defaults those of the chart's bars; with no chart it is a text field. A text field
 commits on Enter, Done or losing the focus, and Escape drops what was typed, so a part-typed name
-never reaches a node. Changed enumerates every set layer across a chart's stack, including
-overridden values, so no non-default setting is hidden.
+never reaches a node. Changed goes through every set layer of a chart's stack, including those
+another covers, and leaves out a value the same as the one under it and the column an average's line
+draws, which comes with the average. Colours and columns go by name, such as `Series 2`.
 
 The Appearance page and Search share controls. `settings_ui::appearance` turns the engine's text
 preferences into choices by name and switches: Light or dark, Theme, and Clear signal, Red up and
