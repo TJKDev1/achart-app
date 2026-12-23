@@ -14,7 +14,7 @@ use super::{
     single_chart_view,
 };
 use crate::Workstation;
-use crate::chrome::{CommandRef, Message, OVERLAY_STEP};
+use crate::chrome::{BASELINE_RATIO, CommandRef, Message, OVERLAY_STEP};
 use crate::layout::{Metrics, contains, text_width};
 use crate::rail::{Tool, rail_tree, tip_item, tools, written_labels};
 
@@ -285,7 +285,7 @@ fn a_tooltip_fits_its_words_beside_the_middle_of_its_button() {
         for command in commands {
             match command {
                 Command::FillRects { rects, .. } => bounds = rects.first().copied(),
-                Command::Text { origin, .. } => words.push(origin.x),
+                Command::Text { origin, .. } => words.push(origin),
                 Command::Shadow { .. }
                 | Command::FillTriangles { .. }
                 | Command::Segments { .. }
@@ -304,7 +304,9 @@ fn a_tooltip_fits_its_words_beside_the_middle_of_its_button() {
     let (named, words) = placed(1);
     let keys_at = left + gap + width("Trend line") + gap;
     assert!(near(named.x, left) && near(named.height, height));
-    assert!(near(words[0], left + gap) && near(words[1], keys_at));
+    assert!(near(words[0].x, left + gap) && near(words[1].x, keys_at));
+    let baseline = named.y + metrics.space_sm + metrics.line_sm * BASELINE_RATIO;
+    assert!(near(words[0].y, baseline) && near(words[1].y, baseline));
     let end = keys_at + width("Ctrl+Shift+L") + gap;
     assert!(near(named.x + named.width, end));
     let middle = rail_button(&shell, 1).y;
@@ -313,6 +315,30 @@ fn a_tooltip_fits_its_words_beside_the_middle_of_its_button() {
     let (unbound, words) = placed(2);
     assert_eq!(words.len(), 1);
     assert!(near(unbound.width, gap + width("tool.fib") + gap));
+}
+
+#[test]
+fn a_tooltip_shows_across_the_row_of_its_button() {
+    let mut shell = viewed_shell();
+    let chrome = shell.windows.values().next().unwrap();
+    let rail = chrome.geometry.rail.unwrap();
+    let ring = chrome.metrics.ring;
+    let y = rail_button(&shell, 0).y;
+    let left = rail.origin.x + ring;
+    let right = left + rail.inner_width(ring);
+    assert!(ring > 0.0);
+    // The named tool makes the row wider than the pointer's square button, so no hover changes
+    // at its right end: the redraw is for the tooltip.
+    for (x, shown, redraws) in [
+        (left - ring / 2.0, false, false),
+        (right - 1.0, true, true),
+        (right - 2.0, true, false),
+        (right + ring / 2.0, false, true),
+    ] {
+        let redrawn = point_at(&mut shell, PointerAction::Moved, Point::new(x, y));
+        assert_eq!(redrawn, redraws, "at {x}");
+        assert_eq!(tip(&mut shell).is_some(), shown, "at {x}");
+    }
 }
 
 #[test]

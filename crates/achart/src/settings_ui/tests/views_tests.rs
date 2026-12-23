@@ -271,6 +271,23 @@ fn a_column_field_offers_the_columns_it_can_name() {
     }
 }
 
+#[test]
+fn a_column_field_with_no_columns_to_offer_is_typed() {
+    let kind = FieldKind::Column {
+        default: "close".into(),
+        types: Vec::new(),
+    };
+    let results = SearchResults {
+        hits: vec![hit("source", kind, Setting::Str("close".into()))],
+        nearest: None,
+    };
+    let tree = search_tree(&results, 400.0, None);
+    let Widget::TextField(input) = control_of(&unwrap_column(&tree)[0]) else {
+        panic!("expected a text field");
+    };
+    assert_eq!(input.text, "close");
+}
+
 fn check_file_control(rows: &[Widget<'_, ChromeMessage>]) {
     let Widget::TextField(input) = control_of(&rows[8]) else {
         panic!("expected custom theme input");

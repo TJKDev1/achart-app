@@ -255,6 +255,23 @@ fn escape_drops_typed_text_and_leaving_the_field_applies_it() {
     );
 }
 
+#[test]
+fn moving_the_pointer_over_the_pane_leaves_typed_text_unapplied() {
+    let fx = Fixture::new("settings-draft-hover");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let mut ui = typing_in_shell(&fx, &theme);
+    let typed = ui.draft.clone();
+    let body = Layout::compute(&theme, SIZE, false).body;
+    let moved = Input::Pointer(PointerEvent {
+        action: PointerAction::Moved,
+        point: Point::new(body.x + 60.0, body.y + 60.0),
+        modifiers: Modifiers::default(),
+    });
+    assert_eq!(ui.input(env, &moved, SIZE).actions, []);
+    assert_eq!(ui.draft, typed, "still being typed");
+}
+
 /// Types into the focused Shell field of Search, which applies only once Enter is pressed.
 fn check_text_applies_on_enter(ui: &mut SettingsUi, env: SettingsEnv<'_>) {
     let edited = ui.text(env, &TextEvent::Commit("x".into()));

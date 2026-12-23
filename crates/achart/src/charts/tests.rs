@@ -331,6 +331,46 @@ fn a_charts_averages_follow_its_candles_to_a_new_source() {
     assert_eq!(feeding(graph, average), Some(setup.sample), "in one step");
 }
 
+/// Adds an average that reads the column of the average `first`, and returns its node.
+fn add_average_of(setup: &mut Setup, chart: ChartId, first: NodeId) -> NodeId {
+    let second = add_average(setup, chart, "ma");
+    let graph = setup.host.graph_mut();
+    let _before = graph.disconnect(second.input(0));
+    graph.connect(first.output(0), second.input(0)).unwrap();
+    second
+}
+
+#[test]
+fn an_average_of_an_average_stays_on_it_when_the_symbol_changes() {
+    let mut setup = setup("charts-averages-nested");
+    setup.host.load_plugin(&moving_average_wasm(), &[]).unwrap();
+    setup.host.load_series_plugin(&line_wasm()).unwrap();
+    let chart = setup.chart;
+    let first = add_average(&mut setup, chart, "close");
+    let second = add_average_of(&mut setup, chart, first);
+
+    let picked = setup.picked(entry("SYM042"), None);
+    setup.open(&picked).unwrap();
+    let graph = setup.host.graph();
+    assert_eq!(feeding(graph, first), setup.shown());
+    assert_eq!(feeding(graph, second), Some(first), "not the bars");
+
+    feed_readers(&mut setup.host, chart, None);
+    assert_eq!(feeding(setup.host.graph(), second), Some(first));
+}
+
+#[test]
+fn an_averages_line_isnt_the_charts_candles() {
+    let mut setup = setup("charts-averages-alone");
+    setup.host.load_plugin(&moving_average_wasm(), &[]).unwrap();
+    setup.host.load_series_plugin(&line_wasm()).unwrap();
+    let chart = setup.chart;
+    let _average = add_average(&mut setup, chart, "close");
+    let (candles, _) = candles_of(setup.host.graph(), chart).unwrap();
+    setup.host.graph_mut().remove_series(candles).unwrap();
+    assert_eq!(candles_of(setup.host.graph(), chart), None);
+}
+
 /// The sources that `chart`'s candles, its volume if it has any, and `average` read.
 fn sources_read(graph: &Graph, chart: ChartId, average: NodeId) -> [Option<NodeId>; 3] {
     let read = |series: Option<(_, &Series)>| Some(series?.1.inputs.first()?.node);
