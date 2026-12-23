@@ -10,9 +10,9 @@ use achart_draw::theme::{Mode, Theme};
 use achart_draw::{Point, Rect};
 use achart_host::{SettingsCodec as _, View};
 
-use super::super::catalog::{default_target, plugin_schema};
+use super::super::catalog::{changed_entries, default_target, plugin_schema, why_entries};
 use super::super::pages::{Scopes, nav_sections, scopes, views};
-use super::super::search::Destination;
+use super::super::search::{Destination, search_fields};
 use super::super::views::ChromeMessage;
 use super::super::{Action, Page, SettingsUi, SubjectOpen};
 use super::interactions::named;
@@ -345,23 +345,86 @@ fn two_lines_of_one_average_go_by_their_columns() {
     };
     let other = Some(Setting::from("upper"));
     fx.host.set_layer_value(&target, "column", other).unwrap();
+    let page = own_page(&fx, Subject::Series(second));
+    assert_eq!(
+        scopes_of(&fx, &page).reset,
+        None,
+        "a reset keeps its column"
+    );
     let (views, _) = views(&fx.host, Some(fx.chart), Subject::Node(average), false);
     let labels: Vec<_> = views.iter().map(|(label, _)| label.as_str()).collect();
     assert_eq!(labels, ["Form", "Ma", "Upper", "Why this value?"]);
 }
 
 #[test]
-fn a_source_no_chart_owns_has_no_values_for_this_chart() {
-    let (fx, ..) = with_average("pages-shared-source");
-    let pages = [
-        Page::Plugin(SAMPLE_SOURCE.into()),
-        own_page(&fx, Subject::Node(fx.sample)),
+fn a_line_of_prices_can_reset_its_column() {
+    let (mut fx, _, line) = with_average("pages-price-line");
+    let (candles, _) = candles_of(fx.host.graph(), fx.chart).unwrap();
+    let graph = fx.host.graph_mut();
+    let mut prices = graph.series(line).unwrap().clone();
+    prices.inputs = graph.series(candles).unwrap().inputs.clone();
+    let prices = Subject::Series(graph.add_series(prices).unwrap());
+    let Page::Subject { target, .. } = own_page(&fx, prices) else {
+        panic!("a subject's page");
+    };
+    fx.host.set_layer_value(&target, "color", None).unwrap();
+    fx.host
+        .set_layer_value(&target, "line_style", None)
+        .unwrap();
+    let high = Some(Setting::from("high"));
+    fx.host.set_layer_value(&target, "column", high).unwrap();
+    let expected = Some(("Line".to_owned(), target.clone()));
+    assert_eq!(scopes_of(&fx, &page_of(prices, target)).reset, expected);
+}
+
+#[test]
+fn a_source_no_chart_owns_has_values_of_its_own_and_not_this_charts() {
+    let (mut fx, average, _) = with_average("pages-shared-source");
+    let sample = Subject::Node(fx.sample);
+    let everywhere = Page::Plugin(SAMPLE_SOURCE.into());
+    let own = own_page(&fx, sample);
+    let places = [
+        ("This source", open_subject(sample)),
+        ("All charts", open_plugin(SAMPLE_SOURCE)),
     ];
-    for page in pages {
-        let scopes = scopes_of(&fx, &page);
-        assert_eq!(scopes.places, []);
-        assert_eq!(scopes.rules, []);
-    }
+    assert_eq!(scopes_of(&fx, &everywhere).places, [], "it has none");
+    assert_eq!(scopes_of(&fx, &own).places, places);
+
+    // Its own value wins over the page's, so the page leads to it.
+    let Page::Subject { target, .. } = own else {
+        panic!("a subject's page");
+    };
+    let bars = Some(Setting::Int(250));
+    fx.host.set_layer_value(&target, "history", bars).unwrap();
+    let scopes = scopes_of(&fx, &everywhere);
+    assert_eq!((&scopes.places[..], scopes.shown), (&places[..], 1));
+    let theme = Theme::new(Mode::Dark);
+    let found = search_fields(fx.env(&theme), Some(fx.chart), "initial bars");
+    let pages: Vec<_> = found
+        .hits
+        .iter()
+        .map(|hit| hit.page_name.as_str())
+        .collect();
+    assert!(pages.contains(&"Sample (This source)"), "{pages:?}");
+    let changed = changed_entries(&fx.host, fx.preferences(), Some(fx.chart));
+    let rows = changed.0.iter().flat_map(|group| &group.rows);
+    let places: Vec<_> = rows
+        .filter(|row| row.value == "250 bars")
+        .map(|row| &row.place)
+        .collect();
+    assert_eq!(places, ["This source"]);
+    let why = why_entries(&fx.host, sample);
+    assert!(why.iter().any(|entry| entry.winner.place == "This source"));
+    let why = why_entries(&fx.host, Subject::Node(average));
+    let places: Vec<_> = why
+        .iter()
+        .map(|entry| entry.winner.place.as_str())
+        .collect();
+    assert_eq!(
+        places,
+        ["Default", "This item", "Default"],
+        "beside its chart"
+    );
 }
 
 #[test]
@@ -402,10 +465,16 @@ fn a_reset_line_gets_a_colour_no_other_line_has() {
     let Page::Subject { target, .. } = own_page(&fx, Subject::Series(second)) else {
         panic!("a subject's page");
     };
+    let page = page_of(Subject::Series(second), target.clone());
     let orange = Some(Setting::from("#ff8800"));
     fx.host.set_layer_value(&target, "color", orange).unwrap();
     fx.app
         .apply_settings_actions(&mut fx.host, fx.window, vec![Action::ResetLayer(target)]);
+    assert_eq!(
+        scopes_of(&fx, &page).reset,
+        None,
+        "the app chose its colour"
+    );
     let colour = |line| {
         let resolved = fx.host.resolve_settings(Subject::Series(line)).unwrap();
         resolved.settings.str("color").unwrap().to_owned()

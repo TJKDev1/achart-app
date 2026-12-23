@@ -11,7 +11,7 @@ use achart_palette::{AliasContext, MatchCandidate, MatchScore, match_candidate};
 use super::appearance::{app_fields, shown_fields};
 use super::catalog::{
     bars_schema, chart_subjects, default_target, display_name, format_setting, input_schema,
-    plugin_schema, value_or_default,
+    own_place, plugin_schema, value_or_default,
 };
 use super::{EditTarget, SettingsEnv};
 
@@ -118,7 +118,7 @@ fn scan_chart_subjects(host: &Host, chart: ChartId, collector: &mut SearchCollec
         let Some(target) = default_target(&stack, subject.subject) else {
             continue;
         };
-        let page_name = format!("{} (This chart)", subject.name);
+        let page_name = format!("{} ({})", subject.name, own_place(host, subject.subject));
         let destination = Destination::Subject(subject.subject);
         collector.scan(
             &ScanPage {

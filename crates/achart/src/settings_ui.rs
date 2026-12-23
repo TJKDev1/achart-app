@@ -756,9 +756,13 @@ impl SettingsUi {
 
     fn key_input(&mut self, env: SettingsEnv<'_>, input: &Input) -> Outcome {
         // A page without the row, such as an indicator's for all charts, leaves the keys to the
-        // navigation.
+        // navigation, or to the form in the Quick panel.
         if self.focus == Focus::Scopes && self.scopes(env).is_none() {
-            self.focus = Focus::Sidebar;
+            self.focus = if self.layout.sidebar.is_some() {
+                Focus::Sidebar
+            } else {
+                Focus::Form
+            };
         }
         // The form of an object that is gone uses no key, so Escape still closes Settings.
         let mut outcome = if self.shows_form() && self.focus == Focus::Form {

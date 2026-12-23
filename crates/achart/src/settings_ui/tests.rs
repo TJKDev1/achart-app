@@ -479,7 +479,7 @@ fn changed_view_lists_both_winning_and_overridden_layers_plus_app_and_all_charts
     let row = |value: &str, place: &str, reset| (value.to_owned(), place.to_owned(), reset);
     assert_eq!(
         places(ChangedIn::ThisChart),
-        [row("200 bars", "This chart", in_layer(&node))]
+        [row("200 bars", "This source", in_layer(&node))]
     );
     let preferences = EditTarget::Plugin {
         plugin: SAMPLE_SOURCE.into(),
@@ -861,7 +861,7 @@ fn why_view_lists_setters_topmost_first_with_winner_and_default() {
     };
     assert_eq!(
         history.winner,
-        source("This chart", "200 bars", Some(&node_target))
+        source("This source", "200 bars", Some(&node_target))
     );
     assert_eq!(
         history.covered,

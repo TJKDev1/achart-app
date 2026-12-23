@@ -314,8 +314,8 @@ fn choose(
     })
 }
 
-/// Builds the row under a page's title: whose values it changes, and at the right the advanced
-/// fields' switch, showing them if `more`, and Reset.
+/// Builds the row under a page's title: whose values it changes, and at the right Reset and
+/// the advanced fields' switch, showing them if `more`.
 pub(super) fn scopes_tree(scopes: Scopes, more: bool) -> Widget<'static, ChromeMessage> {
     let mut children = Vec::new();
     if !scopes.places.is_empty() {
@@ -352,6 +352,15 @@ pub(super) fn scopes_tree(scopes: Scopes, more: bool) -> Widget<'static, ChromeM
         }));
     }
     children.push(Widget::Fill);
+    if let Some((name, target)) = scopes.reset {
+        children.push(button(
+            RESET_PAGE,
+            format!("Reset {name}"),
+            ButtonKind::Quiet,
+            ChromeMessage::Act(Action::ResetLayer(target)),
+        ));
+    }
+    // At the far right, so it stays under the pointer as Reset comes and goes.
     if scopes.has_more {
         let (label, kind) = (
             "More settings",
@@ -366,14 +375,6 @@ pub(super) fn scopes_tree(scopes: Scopes, more: bool) -> Widget<'static, ChromeM
             label,
             kind,
             ChromeMessage::ShowMore(!more),
-        ));
-    }
-    if let Some((name, target)) = scopes.reset {
-        children.push(button(
-            RESET_PAGE,
-            format!("Reset {name}"),
-            ButtonKind::Quiet,
-            ChromeMessage::Act(Action::ResetLayer(target)),
         ));
     }
     row(Gap::Small, children)

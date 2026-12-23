@@ -991,8 +991,9 @@ rule for the chart's symbol or timeframe. At its right Reset empties that layer 
 and More settings shows the advanced fields of a plugin that has any. A plugin
 with several objects on a chart, and any indicator, has a page for each of them under its own, which
 then changes all charts only. An indicator's object also has the line that draws it, as a view
-beside Form and "Why this value?". A source no chart owns has no This chart, since every chart that
-reads it shares its values. The Quick panel is the same page of one object without
+beside Form and "Why this value?". A source no chart owns says This source instead of This
+chart, since every chart that reads it shares its values, and its plugin's page leads there only
+while it has some. The Quick panel is the same page of one object without
 the navigation, as tall as its form. A press outside the form reaches the form first, so a number
 typed there is sent before another page opens.
 

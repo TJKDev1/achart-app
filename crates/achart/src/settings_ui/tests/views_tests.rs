@@ -434,8 +434,8 @@ fn the_row_of_scopes_holds_places_rules_and_what_resets_them() {
         ..,
         Widget::Menu(rules),
         Widget::Fill,
-        Widget::Button(more),
         Widget::Button(reset),
+        Widget::Button(more),
     ] = cells(&row)
     else {
         panic!("expected More settings and Reset at the right: {row:?}");

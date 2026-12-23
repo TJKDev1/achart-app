@@ -78,6 +78,7 @@ Users see a few scopes, never the engine's stack.
 | Users see | ADR 0062's layer |
 |---|---|
 | This chart | On an object (popover, quick panel, Inspect): the object's own values (layer 7). On the full page: the chart's values for every node of the plugin (layer 5) |
+| This source | In place of This chart for a source no chart owns, such as Sample: its values reach every chart that reads it |
 | All charts | Your defaults (layer 2) |
 | BTC-PERP charts, BTC-PERP 1h charts, 1h charts | Your defaults' variants for the symbol, the timeframe or both |
 | App | Settings outside any chart: appearance, hidden buttons, "Open settings as", the keymap. These are preferences, not plugin layers |

@@ -8,8 +8,9 @@ use achart_host::settings_schema::{Importance, SettingsSchema};
 use achart_host::{LayerValues, View};
 
 use super::catalog::{
-    ChartSubject, chart_subjects, default_target, display_name, format_setting, given_to,
-    non_default_settings, plugin_schema, scope_label, subject_plugin, subject_title,
+    ChartSubject, SHARED_PLACE, chart_subjects, default_target, display_name, format_setting,
+    given_again, non_default_settings, own_place, plugin_schema, scope_label, subject_plugin,
+    subject_title,
 };
 use super::search::Destination;
 use super::views::{ChromeMessage, NavItem, NavSection};
@@ -234,7 +235,8 @@ fn column_of(host: &Host, subject: Subject) -> Option<String> {
 /// Whose values a page changes, and what else it can do to them: the row under its title.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Scopes {
-    /// This chart and All charts, with the page of each, if there is more than one.
+    /// This chart, or This source for one that several charts may read, and All charts, with the
+    /// page of each, if there is more than one.
     pub(super) places: Vec<(&'static str, ChromeMessage)>,
     /// The index in `places` of the one the page changes. One past the end for a rule.
     pub(super) shown: usize,
@@ -247,12 +249,14 @@ pub(super) struct Scopes {
     pub(super) has_more: bool,
 }
 
-/// This chart and All charts for `object`, of `plugin`, whose layers are `stack`: the page of each.
+/// `own_name`, such as This chart, and All charts for `object`, of `plugin`, whose layers are
+/// `stack`: the page of each.
 /// The Quick panel stays one, on the same object.
 fn places_of(
     page: &Page,
     plugin: &str,
     object: Subject,
+    own_name: &'static str,
     stack: &[LayerTarget],
 ) -> Vec<(&'static str, ChromeMessage)> {
     let is_quick = matches!(
@@ -276,7 +280,7 @@ fn places_of(
             ChromeMessage::Open(everywhere),
         )
     };
-    vec![("This chart", here), ("All charts", everywhere)]
+    vec![(own_name, here), ("All charts", everywhere)]
 }
 
 /// The layer of your defaults for `plugin`, on every chart.
@@ -285,15 +289,6 @@ fn your_defaults(plugin: &str) -> LayerTarget {
         plugin: plugin.to_owned(),
         scope: TargetScope::Defaults,
         variant: Variant::All,
-    }
-}
-
-/// Whether `object` is a node no chart owns, such as a source several charts read: its values
-/// are never one chart's.
-fn is_shared(host: &Host, object: Subject) -> bool {
-    match object {
-        Subject::Node(node) => host.graph().owner(node).is_none(),
-        Subject::Series(_) => false,
     }
 }
 
@@ -347,12 +342,19 @@ pub(super) fn scopes(
             target.clone(),
         ),
     };
+    let schema = plugin_schema(host, &plugin)?;
     let mut places = Vec::new();
     let mut rules = Vec::new();
     if let Some(object) = object {
         let stack = host.settings_stack(object).unwrap_or_default();
-        if !is_shared(host, object) {
-            places = places_of(page, &plugin, object, &stack);
+        let own_name = own_place(host, object);
+        // Without values of its own, a shared source is as your defaults make it.
+        let has_own = own_name != SHARED_PLACE
+            || matches!(page, Page::Subject { .. })
+            || default_target(&stack, object)
+                .is_some_and(|own| has_values(host, preferences, schema, &own));
+        if has_own {
+            places = places_of(page, &plugin, object, own_name, &stack);
         }
         rules = rules_of(object, stack);
     }
@@ -361,7 +363,6 @@ pub(super) fn scopes(
         (TargetScope::Defaults, _) => (places.len(), Some(scope_label(&target, false))),
         _ => (0, None),
     };
-    let schema = plugin_schema(host, &plugin)?;
     let is_set = has_values(host, preferences, schema, &target);
     // The Quick panel has only the main fields.
     let is_quick = matches!(
@@ -399,15 +400,17 @@ fn has_values(
         && non_default_settings(schema, &saved) != Settings::new();
     let in_graph = match host.settings_layer(target) {
         Ok(Some(LayerValues::Applied(values))) => {
-            let given = match target.scope {
-                TargetScope::Series(series) => given_to(host, Subject::Series(series), schema),
+            let line = match target.scope {
+                TargetScope::Series(series) => Some(Subject::Series(series)),
                 TargetScope::Defaults
                 | TargetScope::Workspace
                 | TargetScope::Window(_)
                 | TargetScope::Chart(_)
                 | TargetScope::Preset(..)
-                | TargetScope::Node(_) => Vec::new(),
+                | TargetScope::Node(_) => None,
             };
+            let line = line.filter(|&line| drawn_node(host, line).is_some());
+            let given = line.map_or_else(Vec::new, |line| given_again(host, line, schema));
             let mut fields = schema.fields();
             fields.any(|field| values.get(&field.name).is_some() && !given.contains(&field.name))
         }
