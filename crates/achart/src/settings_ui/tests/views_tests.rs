@@ -520,18 +520,21 @@ fn changed_lists_each_value_beside_its_default_and_where_it_is_set() {
         default: default.into(),
         place: place.into(),
         applies: ChangedIn::ThisChart,
-        reset: app_field(label),
+        reset: (label != "Style").then(|| app_field(label)),
     };
     let groups = ChangedGroups(vec![
         ChangedGroup {
             name: "Appearance".into(),
+            subject: None,
             rows: vec![row("Light or dark", "Dark", "System", "App")],
         },
         ChangedGroup {
             name: "EMA 50".into(),
+            subject: None,
             rows: vec![
                 row("Length", "50 bars", "20 bars", "This chart"),
                 row("Type", "SMA", "EMA", "BTC charts"),
+                row("Style", "Dotted", "Solid", "Preset \"Slow\""),
             ],
         },
     ]);
@@ -550,6 +553,7 @@ fn changed_lists_each_value_beside_its_default_and_where_it_is_set() {
                 "[Reset]"
             ],
             ["Type", "SMA", "Default EMA", "BTC charts", "[Reset]"],
+            ["Style", "Dotted", "Default Solid", "Preset \"Slow\"", ""],
         ]
     );
     let resets = grid_buttons(&tree);
@@ -562,11 +566,8 @@ fn changed_lists_each_value_beside_its_default_and_where_it_is_set() {
         targets,
         expected.map(|label| Some(ChromeMessage::Reset(app_field(label))))
     );
-    let keys: std::collections::BTreeSet<_> = resets
-        .iter()
-        .map(|button| format!("{:?}", button.key))
-        .collect();
-    assert_eq!(keys.len(), 3);
+    assert_ne!(resets[0].key, resets[1].key);
+    assert_ne!(resets[1].key, resets[2].key);
 
     let empty = changed_tree(&ChangedGroups::default(), 400.0);
     assert!(matches!(
@@ -649,6 +650,8 @@ fn why_opens_a_row_to_the_values_it_covers() {
 
 #[test]
 fn the_colour_picker_offers_the_default_and_the_themes_colours() {
-    let picker = colour_picker_tree("{color.up}", 400.0);
+    let picker = colour_picker_tree(None, "{color.up}", 400.0);
     assert!(unwrap_column(&picker).len() >= 12);
+    let named = colour_picker_tree(Some("Up body".into()), "{color.up}", 400.0);
+    assert_eq!(words(&unwrap_column(&named)[0]), "Up body");
 }

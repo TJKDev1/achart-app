@@ -292,7 +292,9 @@ pub(crate) fn changed_tree(groups: &ChangedGroups, height: f32) -> Widget<'stati
                 Widget::text(row.value.clone()),
                 Widget::styled(format!("Default {}", row.default), TextStyle::Muted),
                 Widget::styled(row.place.clone(), TextStyle::Muted),
-                reset_cell(key, row.reset.clone()),
+                row.reset
+                    .clone()
+                    .map_or_else(blank, |target| reset_cell(key, target)),
             ]);
         }
     }
@@ -756,13 +758,16 @@ fn why_reset(index: usize, rank: usize, target: EditTarget) -> Widget<'static, C
 /// Builds the inline colour picker view (`docs/SETTINGS.md` §10): default role first, then the
 /// theme's colour tokens.
 pub(crate) fn colour_picker_tree(
+    label: Option<String>,
     default_value: &str,
     height: f32,
 ) -> Widget<'static, ChromeMessage> {
     let fallback =
         Paint::from_setting(FALLBACK_COLOUR_SETTING).unwrap_or(Paint::Token(ColorToken::Up));
     let default_paint = Paint::from_setting(default_value).unwrap_or(fallback);
-    let mut items = vec![
+    let heading = label.map(|label| Widget::styled(label, TextStyle::Strong));
+    let mut items: Vec<_> = heading.into_iter().collect();
+    items.extend([
         Widget::Swatch(Swatch {
             key: PICKER_DEFAULT,
             paint: default_paint,
@@ -770,7 +775,7 @@ pub(crate) fn colour_picker_tree(
             on_press: Some(ChromeMessage::PickColourValue(default_value.to_owned())),
         }),
         Widget::Divider,
-    ];
+    ]);
     for (index, &(label, token, setting)) in PALETTE_SWATCHES.iter().enumerate() {
         items.push(Widget::Swatch(Swatch {
             key: PICKER_SWATCHES.child(index as u64),

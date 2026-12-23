@@ -7,7 +7,8 @@ use achart_desktop::{
     ThemeFiles, ThemeOrigin,
 };
 use achart_host::settings_schema::{
-    Choice, FieldKind, SettingsSchema, StaticField, StaticGroup, StaticSettingsSchema, ToSchema,
+    Choice, Field, FieldKind, SettingsSchema, StaticField, StaticGroup, StaticSettingsSchema,
+    ToSchema,
 };
 
 use super::catalog::{changed_value, display_name, humanize_id};
@@ -31,9 +32,6 @@ const OVERLAYS: [StaticField; 3] = [
         .with_keywords(&["preset"])
         .with_help("Preset for higher contrast and larger text"),
 ];
-
-/// The shell's choices with one installed: that one and None.
-const ONE_SHELL: usize = 2;
 
 const APPEARANCE: [StaticField; 2] = {
     let [theme, _, mode] = crate::APPEARANCE_FIELDS;
@@ -103,11 +101,13 @@ impl AppChoices {
         options
     }
 
-    /// The installed shells, `shell` if it isn't one, such as one the user removed, and None for
-    /// plain windows.
+    /// The installed shells with the default first, `shell` if it isn't one of them, such as one
+    /// the user removed, and None for plain windows.
     fn shell_options(&self, shell: &str) -> Vec<Choice> {
-        let installed = self.shells.iter().map(|(id, name)| choice(id, name));
-        let mut options: Vec<_> = installed.collect();
+        let installed = self.shells.iter().filter(|(id, _)| id != SHELL_DEFAULT);
+        let installed = installed.map(|(id, name)| choice(id, name));
+        let mut options = vec![choice(SHELL_DEFAULT, "Workstation")];
+        options.extend(installed);
         if !shell.is_empty() && !options.iter().any(|option| option.value == shell) {
             options.push(choice(shell, &humanize_id(shell)));
         }
@@ -158,22 +158,28 @@ pub(crate) fn app_fields(
 /// it is the default and the only one, since plain windows are rarely what a user wants there.
 pub(super) fn shown_fields(mut schema: SettingsSchema, values: &Settings) -> SettingsSchema {
     for group in &mut schema.groups {
-        group.fields.retain(|field| match &field.kind {
-            FieldKind::Choice { options, .. } if field.name == SHELL_SETTING => {
-                options.len() > ONE_SHELL || changed_value(field, values).is_some()
-            }
-            FieldKind::Bool { .. }
-            | FieldKind::Int { .. }
-            | FieldKind::F64 { .. }
-            | FieldKind::Colour { .. }
-            | FieldKind::Choice { .. }
-            | FieldKind::LineStyle { .. }
-            | FieldKind::Text { .. }
-            | FieldKind::Column { .. } => field.name != OVERLAYS_SETTING,
+        group.fields.retain(|field| match field.name.as_str() {
+            SHELL_SETTING => has_other_shells(field) || changed_value(field, values).is_some(),
+            name => name != OVERLAYS_SETTING,
         });
     }
     schema.groups.retain(|group| !group.fields.is_empty());
     schema
+}
+
+/// Whether the shell setting `field` offers more than the default shell and None.
+fn has_other_shells(field: &Field) -> bool {
+    matches!(&field.kind, FieldKind::Choice { options, .. } if options.len() > 2)
+}
+
+/// The overlays in `saved` as Changed lists them: each switch that is on, by its label, and the
+/// names of the user's own.
+pub(super) fn overlays_on(saved: &Settings) -> (Vec<StaticField>, Vec<String>) {
+    let on = current(saved).overlays;
+    let is_on = |field: &StaticField| on.iter().any(|name| name == field.name);
+    let switches = OVERLAYS.into_iter().filter(is_on).collect();
+    let own = on.iter().filter(|name| !is_switch(name)).cloned();
+    (switches, own.collect())
 }
 
 /// Resolve legacy mode names the same way as the bundled theme directory at startup.
@@ -192,6 +198,12 @@ pub(crate) fn stored_value(field: &str, value: Setting, saved: &Settings) -> Opt
             return None;
         };
         let names: Vec<_> = text.split_whitespace().collect();
+        // Clearing the order is a reset of the user's own overlays: a switch has its own.
+        if names.is_empty() {
+            let mut on = current(saved).overlays;
+            on.retain(|name| is_switch(name));
+            return Some(Setting::Str(on.join(" ")));
+        }
         return Some(Setting::Str(names.join(" ")));
     }
     if !is_switch(field) {
@@ -221,5 +233,26 @@ pub(crate) fn stored_field(field: &str) -> &str {
         OVERLAYS_SETTING
     } else {
         field
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AppChoices, Preferences, SHELL_SETTING, app_fields, shown_fields};
+
+    #[test]
+    fn the_shell_shows_once_a_second_one_is_installed() {
+        let preferences = Preferences::empty(std::path::Path::new("unsaved"));
+        let shown = |ids: &[&str]| {
+            let shells = ids.iter().map(|&id| (id.to_owned(), id.to_owned()));
+            let choices = AppChoices {
+                shells: shells.collect(),
+                ..AppChoices::default()
+            };
+            let (schema, values) = app_fields(&preferences, &choices);
+            shown_fields(schema, &values).field(SHELL_SETTING).is_some()
+        };
+        assert!(!shown(&["shell.default"]));
+        assert!(shown(&["shell.default", "shell.focus"]));
     }
 }

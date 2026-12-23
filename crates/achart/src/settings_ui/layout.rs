@@ -173,6 +173,15 @@ impl Layout {
         }
     }
 
+    /// The window in the pixels of [`pane`](Self::pane), where a dropdown may open.
+    pub(crate) fn window_from_pane(self) -> Rect {
+        Rect {
+            x: self.window.x - self.pane.x,
+            y: self.window.y - self.pane.y,
+            ..self.window
+        }
+    }
+
     /// Logical size of [`body`](Self::body) for [`achart_desktop::SettingsScreen::draw`].
     #[must_use]
     pub(crate) fn body_size(self) -> LogicalSize<u32> {

@@ -419,11 +419,8 @@ impl SettingsUi {
         let tree = self.build_pane_view(&pane, env, area.height);
         // A dropdown has the whole window to open in.
         let Rect { x, y, .. } = area;
-        self.pane_ui.set_popover_bounds(Some(Rect {
-            x: -x,
-            y: -y,
-            ..self.layout.window
-        }));
+        self.pane_ui
+            .set_popover_bounds(Some(self.layout.window_from_pane()));
         let frame = self.pane_ui.view(
             &tree,
             area_of(area, self.focus == Focus::Pane),
@@ -998,8 +995,10 @@ impl SettingsUi {
         match pane {
             Pane::App => views::app_tree(app_fields(preferences, env.choices), height),
             Pane::Colour(target) => {
-                let (_, default_colour) = colour_field_info(host, target);
-                colour_picker_tree(&default_colour, height)
+                let (label, default_colour) = colour_field_info(host, target);
+                // The Quick panel has no page header to say which colour it is.
+                let label = self.layout.header.is_none().then_some(label);
+                colour_picker_tree(label, &default_colour, height)
             }
             Pane::Search => {
                 let results = search_fields(env, self.chart, &self.query);

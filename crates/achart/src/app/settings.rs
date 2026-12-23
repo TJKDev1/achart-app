@@ -6,11 +6,11 @@ use std::convert::Infallible;
 use achart_core::{ChartId, Setting, Settings};
 use achart_desktop::{
     ChartWindow, Host, LayerTarget, LogicalSize, MODE_SETTING, OVERLAYS_SETTING, Owner,
-    SHELL_SETTING, THEME_SETTING, Variant, WindowKey,
+    SHELL_SETTING, THEME_SETTING, TargetScope, Variant, WindowKey,
 };
 use achart_draw::input::{Input, TextEvent};
 use achart_draw::theme::Mode;
-use achart_host::settings_schema::{Field, FieldKind, ToSchema};
+use achart_host::settings_schema::{Field, FieldKind, SettingsSchema, ToSchema};
 
 use super::palette::series_style;
 use super::{AChart, REDO, UNDO};
@@ -270,7 +270,13 @@ impl AChart {
             },
             revision,
         ));
-        let label = toast.map_or_else(|| toast_label(&edit.change, spec), str::to_owned);
+        let label = match (toast, &edit.change) {
+            (Some(toast), _) => toast.to_owned(),
+            (None, Change::Set(value)) if edit.field == MODE_SETTING => {
+                format!("{} mode", format_setting(spec, value))
+            }
+            (None, _) => toast_label(&edit.change, spec),
+        };
         self.toasts.edited(window, label, revision);
     }
 
@@ -358,7 +364,18 @@ impl AChart {
             Change::Reset => None,
         };
         let before = host.graph().revision();
-        let made = edit_and_feed(host, |host| host.set_layer_value(target, edit.field, next));
+        let made = edit_and_feed(host, |host| {
+            // Your defaults are in the preferences file as well as the workspace's copy, for
+            // every chart or for a symbol or timeframe.
+            if target.scope == TargetScope::Defaults {
+                let edit = [(edit.field, next)];
+                return host
+                    .set_your_defaults(&target.plugin, &target.variant, &edit)
+                    .map_err(|error| error.to_string());
+            }
+            host.set_layer_value(target, edit.field, next)
+                .map_err(|error| error.to_string())
+        });
         if let Err(error) = made {
             report(&format!("couldn't update `{}`: {error}", edit.field));
             return;
@@ -392,7 +409,7 @@ impl AChart {
         host.graph_mut().begin_group_with_label("Chart reset");
         let Ok(()) = edit_and_feed(host, |host| {
             for target in &plan.targets {
-                match host.set_settings_layer(target, &Settings::new()) {
+                match reset_layer(host, target) {
                     Ok(()) => any = true,
                     Err(error) => report(&format!("couldn't reset {target}: {error}")),
                 }
@@ -411,6 +428,25 @@ impl AChart {
             self.toasts.edited(window, label, host.graph().revision());
         }
     }
+}
+
+/// Removes every value of the layer `target`, a rule of your defaults from the preferences file
+/// too.
+fn reset_layer(host: &mut Host, target: &LayerTarget) -> Result<(), String> {
+    if target.scope != TargetScope::Defaults {
+        return host
+            .set_settings_layer(target, &Settings::new())
+            .map_err(|error| error.to_string());
+    }
+    let schema = plugin_schema(host, &target.plugin).cloned();
+    let names: Vec<String> = schema
+        .iter()
+        .flat_map(SettingsSchema::fields)
+        .map(|field| field.name.clone())
+        .collect();
+    let edits: Vec<_> = names.iter().map(|name| (name.as_str(), None)).collect();
+    host.set_your_defaults(&target.plugin, &target.variant, &edits)
+        .map_err(|error| error.to_string())
 }
 
 /// Makes `edit` as one undo step, then feeds every chart's nodes that it left without an input
@@ -436,15 +472,13 @@ fn edit_and_feed<E>(
     made
 }
 
-/// What an edit of `field` did, such as `Length 21 bars`, `Red up on` or `Dark mode`.
+/// What an edit of `field` did, such as `Length 21 bars` or `Red up on`.
 fn toast_label(change: &Change, field: &Field) -> String {
     let value = match change {
         Change::Set(value) => format_setting(field, value),
         Change::Reset => return format!("Reset {}", field.label),
     };
-    if field.name == MODE_SETTING {
-        format!("{value} mode")
-    } else if matches!(field.kind, FieldKind::Bool { .. }) {
+    if matches!(field.kind, FieldKind::Bool { .. }) {
         format!("{} {}", field.label, value.to_lowercase())
     } else {
         format!("{} {value}", field.label)
@@ -465,7 +499,6 @@ mod tests {
         let label = |field: &str, value: Setting| {
             toast_label(&Change::Set(value), schema.field(field).unwrap())
         };
-        assert_eq!(label("mode", Setting::Str("dark".into())), "Dark mode");
         assert_eq!(label("theme", Setting::Str("stone".into())), "Theme Stone");
         assert_eq!(label("red-up", Setting::Bool(true)), "Red up on");
         let theme = schema.field("theme").unwrap();

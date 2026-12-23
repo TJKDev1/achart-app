@@ -138,7 +138,7 @@ that the preset sets. At All charts, applying a preset copies its values into yo
   objects' own values, their variants, and the symbol and timeframe rules that apply here. The
   rules also reach other charts with that symbol or timeframe, so the toast names them: "Chart
   reset · also BTC-PERP charts". It is in the chart menu (`⋯`), in Changed's header and in
-  Ctrl+K, and is enabled whenever anything applies.
+  Ctrl+K, and shows whenever Changed lists a value it would remove.
 
 ### Undo and History
 

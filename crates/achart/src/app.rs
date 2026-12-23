@@ -1,6 +1,6 @@
 //! What AChart does in its windows while it runs.
 
-mod palette;
+pub(crate) mod palette;
 mod settings;
 mod tools;
 

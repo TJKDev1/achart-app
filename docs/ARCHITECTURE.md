@@ -978,22 +978,27 @@ Settings, Search or Changed. A column setting offers the columns of what its nod
 on a page of your defaults those of the chart's bars; with no chart it is a text field. A text field
 commits on Enter, Done or losing the focus, and Escape drops what was typed, so a part-typed name
 never reaches a node. Changed goes through every set layer of a chart's stack, including those
-another covers, and leaves out a value the same as the one under it and the column an average's line
-draws, which comes with the average. Colours and columns go by name, such as `Series 2`.
+another covers, and leaves out a value the same as the one under it and what an average's line got
+when it was added: the column it draws, and the colour and dash that tell it apart (§17). Colours and columns go by name, such as `Series 2`.
 
 The Appearance page and Search share controls. `settings_ui::appearance` turns the engine's text
 preferences into choices by name and switches: Light or dark, Theme, and Clear signal, Red up and
 Projector under Adjustments. Theme offers the seven bundled themes and the user's own files that
-name a `base`; a saved theme whose file is gone stays a choice. Interface, the shell, shows once a second one is installed or it isn't the default;
-the palette always has it, with None for plain windows (§3). `AppChoices` reads the files and shells when Settings or the
-command palette opens and when the plugins change, not on each draw. The palette uses the same fields and also has the overlays'
-order, so `quiet grid on` still switches a user's own overlay. Changed lists each stored preference once,
-under Appearance, with "App" as its place. A changed row on the Appearance page has a dot and no
-Reset, as in the approved design; Changed has the Reset. A text field on a plugin's page commits on Enter, Done or losing the focus, also to another
-page; another settings action discards what was typed. Switching an overlay on appends it to the
-stack, and switching it off or resetting it removes just that name. Undo restores the whole list in
-order, including user overlays. The first appearance edit splits a legacy theme name into its theme,
-mode and overlays in one write.
+name a `base`; a saved theme whose file is gone stays a choice. Interface, the shell, shows once a
+second one is installed or it isn't the default; the palette always has it, with None for plain
+windows (§3). `AppChoices` reads the files and shells when Settings or the command palette opens
+and when the plugins change, not on each draw. The palette uses the same fields and also has the
+overlays' order, so `quiet grid on` still switches a user's own overlay.
+
+Changed lists each stored preference once, under Appearance, with "App" as its place, and each
+switch that is on in a row of its own beside one for the user's own overlays. A changed row on the
+Appearance page has a dot and no Reset, as in the approved design; Changed has the Reset.
+
+A text field on a plugin's page commits on Enter, Done or losing the focus, also to another page.
+Another settings action discards what was typed. Switching an overlay on appends it to the stack,
+and switching it off or resetting it removes just that name; clearing the order leaves the
+switches. Undo restores the whole list in order, including user overlays. The first appearance
+edit splits a legacy theme name into its theme, mode and overlays in one write.
 
 Search ranks fields across pages with the palette's `match_candidate` (engine ADR 0077). It passes
 the label, aliases and keywords, leaving the field's storage key out. An alias that matches

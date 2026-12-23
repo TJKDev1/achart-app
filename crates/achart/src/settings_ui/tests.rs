@@ -19,8 +19,8 @@ use achart_host::settings_schema::{Choice, Field, FieldKind, Importance, Preset,
 
 use super::catalog::{
     ChangedIn, WhySource, changed_entries, chart_reset_plan, chart_subjects, default_target,
-    display_name, format_setting, humanize_id, input_schema, non_default_settings, plugin_schema,
-    preset_label, scope_label, why_entries,
+    display_name, format_setting, humanize_id, input_schema, layer_reset, non_default_settings,
+    plugin_schema, preset_label, scope_label, why_entries,
 };
 use super::layout::{
     Layout, MAX_FULL_HEIGHT, MAX_FULL_WIDTH, MAX_PAGE_WIDTH, MAX_QUICK_WIDTH, area_of,
@@ -468,9 +468,11 @@ fn changed_view_lists_both_winning_and_overridden_layers_plus_app_and_all_charts
         rows.map(|row| (row.value, row.place, row.reset))
             .collect::<Vec<_>>()
     };
-    let in_layer = |target: &LayerTarget| EditTarget::Layer {
-        target: target.clone(),
-        field: "history".into(),
+    let in_layer = |target: &LayerTarget| {
+        Some(EditTarget::Layer {
+            target: target.clone(),
+            field: "history".into(),
+        })
     };
     let row = |value: &str, place: &str, reset| (value.to_owned(), place.to_owned(), reset);
     assert_eq!(
@@ -485,7 +487,7 @@ fn changed_view_lists_both_winning_and_overridden_layers_plus_app_and_all_charts
         places(ChangedIn::AllCharts),
         [
             row("80 bars", "All charts", in_layer(&defaults)),
-            row("250 bars", "All charts", preferences),
+            row("250 bars", "All charts", Some(preferences)),
         ],
         "the workspace's copy of your defaults differs from the file's"
     );
@@ -531,7 +533,7 @@ fn changed_lists_a_value_once_and_only_where_it_makes_a_difference() {
         plugin: SAMPLE_SOURCE.into(),
         field: "history".into(),
     };
-    assert_eq!(all_charts[0].rows[0].reset, preferences);
+    assert_eq!(all_charts[0].rows[0].reset, Some(preferences));
 
     // A value the same as the one it covers changes nothing.
     fx.host
@@ -577,6 +579,119 @@ fn changed_names_the_symbol_of_a_rule_that_reaches_other_charts() {
     assert_eq!(rows, [("BTC charts", "#ff8800")]);
 }
 
+/// What Changed lists for the app, as `label value`, with the field each Reset clears.
+fn changed_in_app(fx: &Fixture) -> Vec<(String, String)> {
+    let changed = changed_entries(&fx.host, fx.preferences(), None);
+    let rows = changed.only(ChangedIn::App).0;
+    let rows = rows.into_iter().flat_map(|group| group.rows);
+    rows.map(|row| {
+        let Some(EditTarget::App { field }) = row.reset else {
+            panic!("a setting of the app's: {row:?}");
+        };
+        (format!("{} {}", row.label, row.value), field)
+    })
+    .collect()
+}
+
+#[test]
+fn changed_lists_each_switch_that_is_on_and_your_own_overlays_apart() {
+    let mut fx = Fixture::new("settings-changed-overlays");
+    let schema = crate::SETTINGS.to_schema();
+    let mut set = |overlays: &str| {
+        fx.preferences_mut()
+            .set_app_value(&schema, achart_desktop::OVERLAYS_SETTING, overlays)
+            .unwrap();
+        changed_in_app(&fx)
+    };
+    let row = |words: &str, field: &str| (words.to_owned(), field.to_owned());
+    let switches = [row("Red up On", "red-up"), row("Projector On", "projector")];
+    assert_eq!(set("projector red-up"), switches);
+    let own = row("Overlay order Quiet grid, Big print", "overlays");
+    assert_eq!(
+        set("red-up quiet-grid big-print projector"),
+        [&switches[..], &[own]].concat()
+    );
+}
+
+#[test]
+fn a_chart_wide_value_sets_an_objects_own_apart_from_the_charts() {
+    let mut fx = Fixture::new("settings-changed-places");
+    fx.host.load_plugin(&moving_average_wasm(), &[]).unwrap();
+    fx.host.load_series_plugin(&line_wasm()).unwrap();
+    let longer = plugin_defaults(&fx).with("length", 50i64);
+    let average = add_average(&mut fx, &longer);
+    let places = |fx: &Fixture| {
+        let changed = changed_entries(&fx.host, fx.preferences(), Some(fx.chart));
+        let rows = changed.0.into_iter().flat_map(|group| group.rows);
+        rows.map(|row| (row.value, row.place)).collect::<Vec<_>>()
+    };
+    let at = |value: &str, place: &str| (value.to_owned(), place.to_owned());
+    assert_eq!(places(&fx), [at("50 bars", "This chart")]);
+
+    let chart = layer_target(MOVING_AVERAGE, TargetScope::Chart(fx.chart), Variant::All);
+    fx.host
+        .set_layer_value(&chart, "length", Some(Setting::Int(30)))
+        .unwrap();
+    assert_eq!(
+        places(&fx),
+        [at("50 bars", "This item"), at("30 bars", "This chart")]
+    );
+
+    // A second average of the same name has a group of its own.
+    let twin = add_average(&mut fx, &longer);
+    let changed = changed_entries(&fx.host, fx.preferences(), Some(fx.chart));
+    let groups: Vec<_> = changed
+        .0
+        .iter()
+        .map(|group| (&*group.name, group.subject))
+        .collect();
+    let group = |node| ("EMA 50", Some(Subject::Node(node)));
+    assert_eq!(groups, [group(average), group(twin)]);
+}
+
+#[test]
+fn a_changed_source_and_a_dashed_line_are_both_listed() {
+    let mut fx = Fixture::new("settings-changed-line");
+    fx.host.load_plugin(&moving_average_wasm(), &[]).unwrap();
+    fx.host.load_series_plugin(&line_wasm()).unwrap();
+    let high = plugin_defaults(&fx).with("source", "high");
+    let average = add_average(&mut fx, &high);
+    let mut series = fx.host.graph().series_in_order();
+    let reads =
+        |series: &achart_core::Series| series.inputs.iter().any(|port| port.node == average);
+    let (line, _) = series.find(|(_, series)| reads(series)).unwrap();
+    drop(series);
+    let own = layer_target(LINE, TargetScope::Series(line), Variant::All);
+    fx.host
+        .set_layer_value(&own, "line_style", Some(Setting::Str("dashed".into())))
+        .unwrap();
+    let mut changed = changed_of_average(&fx);
+    changed.sort();
+    assert_eq!(changed, ["Line style Dashed", "Source High"]);
+}
+
+#[test]
+fn a_presets_value_has_no_reset() {
+    let schema = crate::SETTINGS.to_schema();
+    let field = schema.field(MODE_SETTING).unwrap();
+    let id = achart_desktop::PresetId::User("slow".into());
+    let preset = TargetScope::Preset(NodeId::from_index(1), Box::new(id));
+    let preset = layer_target(SAMPLE_SOURCE, preset, Variant::All);
+    assert_eq!(layer_reset(&preset, field), None);
+    let chart = layer_target(SAMPLE_SOURCE, TargetScope::Chart(ChartId(1)), Variant::All);
+    assert!(layer_reset(&chart, field).is_some());
+}
+
+#[test]
+fn a_dropdown_may_open_anywhere_in_the_window() {
+    let theme = Theme::new(Mode::Dark);
+    let layout = Layout::compute(&theme, LogicalSize::new(1400, 900), false);
+    let (pane, room) = (layout.pane, layout.window_from_pane());
+    assert!(pane.x > 0.0 && pane.y > 0.0);
+    assert!(near(pane.x + room.x, 0.0) && near(pane.y + room.y, 0.0));
+    assert!(near(room.width, 1400.0) && near(room.height, 900.0));
+}
+
 #[test]
 fn changed_names_the_theme_and_the_shell() {
     use achart_desktop::{SHELL_SETTING, THEME_SETTING};
@@ -617,29 +732,28 @@ fn a_new_average_lists_only_what_differs_from_the_default() {
     fx.host.load_plugin(&moving_average_wasm(), &[]).unwrap();
     fx.host.load_series_plugin(&line_wasm()).unwrap();
     let same = plugin_defaults(&fx);
-    let mut add = |inputs: Settings| {
-        let defaults = your_defaults(&fx.host, MOVING_AVERAGE);
-        let add = AddToChart {
-            plugin: MOVING_AVERAGE,
-            inputs: &inputs,
-            chart: fx.chart,
-            pane: PaneChoice::Price,
-            series: LINE,
-            your_defaults: defaults.as_your_defaults(),
-        };
-        fx.app
-            .windows
-            .add_to_chart(&mut fx.host, &add)
-            .unwrap()
-            .node
-    };
-    let _same = add(same.clone());
-    let _longer = add(same.with("length", 50i64));
+    let _same = add_average(&mut fx, &same);
+    let _longer = add_average(&mut fx, &same.with("length", 50i64));
     assert_eq!(
         changed_of_average(&fx),
         ["Length 50 bars"],
         "nor the lines' column"
     );
+}
+
+/// Adds a moving average with `inputs` to the fixture's chart, and returns its node.
+fn add_average(fx: &mut Fixture, inputs: &Settings) -> NodeId {
+    let defaults = your_defaults(&fx.host, MOVING_AVERAGE);
+    let add = AddToChart {
+        plugin: MOVING_AVERAGE,
+        inputs,
+        chart: fx.chart,
+        pane: PaneChoice::Price,
+        series: LINE,
+        your_defaults: defaults.as_your_defaults(),
+    };
+    let added = fx.app.windows.add_to_chart(&mut fx.host, &add);
+    added.unwrap().node
 }
 
 fn plugin_defaults(fx: &Fixture) -> Settings {

@@ -10,7 +10,7 @@ use achart_host::View;
 use achart_host::settings_schema::FieldKind;
 
 use super::super::appearance::{app_fields, shown_fields};
-use super::super::catalog::{ChangedIn, default_target, stack_labels};
+use super::super::catalog::{ChangedIn, default_target, plugin_schema, stack_labels};
 use super::super::layout::{Layout, contains};
 use super::super::search::Destination;
 use super::super::views::ChromeMessage;
@@ -339,6 +339,105 @@ fn a_menu_that_reaches_past_the_dialog_still_takes_the_press() {
     assert_eq!(ui.input(env, &click(last), size).actions, [picked]);
     drop(ui.draw(env, size));
     assert_eq!(ui.popover, None, "closed");
+}
+
+#[test]
+fn only_a_chart_objects_page_offers_why() {
+    let fx = Fixture::new("settings-why-offered");
+    let theme = Theme::new(Mode::Dark);
+    let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
+    let mut offers = |destination| {
+        ui.open_destination(&fx.host, destination);
+        let text = drawn_text(&ui.draw(fx.env(&theme), SIZE));
+        text.iter().any(|line| line == "Why this value?")
+    };
+    assert!(offers(Destination::Subject(Subject::Node(fx.sample))));
+    assert!(!offers(Destination::Plugin(SAMPLE_SOURCE.into())));
+    assert!(!offers(Destination::App));
+}
+
+#[test]
+fn the_quick_panels_colour_picker_names_the_colour() {
+    let fx = Fixture::new("settings-quick-colour");
+    let theme = Theme::new(Mode::Dark);
+    let subject = Subject::Node(fx.sample);
+    let stack = fx.host.settings_stack(subject).unwrap();
+    let open = SubjectOpen {
+        window: fx.window,
+        subject,
+        target: default_target(&stack, subject).unwrap(),
+        view: View::Primary,
+    };
+    let mut ui = SettingsUi::open_subject(open, Some(fx.chart));
+    let target = EditTarget::Plugin {
+        plugin: "chart.candles".into(),
+        field: "up_body".into(),
+    };
+    send(
+        &mut ui,
+        &fx.host,
+        vec![ChromeMessage::PickSearchColour { target }],
+    );
+    let text = drawn_text(&ui.draw(fx.env(&theme), SIZE));
+    assert!(text.iter().any(|line| line == "Up body"), "{text:?}");
+}
+
+#[test]
+fn a_shell_installed_while_settings_is_open_becomes_a_choice() {
+    let mut fx = Fixture::new("settings-new-shell");
+    fx.app.open_settings_full(&mut fx.host, fx.window);
+    let before = fx.app.app_choices.clone();
+    let shell = crate::test_support::shell_wasm();
+    fx.host.load_plugin(&shell, &[]).unwrap();
+    fx.app.rebuild_keymap(&mut fx.host);
+    assert_ne!(fx.app.app_choices, before);
+}
+
+/// How many times the preferences file sets the candles' rising body to orange, for every chart
+/// or in a rule.
+fn saved_bodies(fx: &Fixture) -> usize {
+    let text = std::fs::read_to_string(fx.preferences().path()).unwrap_or_default();
+    text.matches("up_body = \"#ff8800\"").count()
+}
+
+#[test]
+fn your_defaults_and_rules_reset_in_the_preferences_too() {
+    let mut fx = Fixture::new("settings-defaults-file");
+    fx.host.set_chart_symbol(fx.chart, "BTC".into()).unwrap();
+    let btc = Variant::Symbol("BTC".into());
+    let edit_body = |fx: &mut Fixture, variant: &Variant, change| {
+        let target = EditTarget::Layer {
+            target: LayerTarget {
+                plugin: "chart.candles".into(),
+                scope: TargetScope::Defaults,
+                variant: variant.clone(),
+            },
+            field: "up_body".into(),
+        };
+        let window = fx.window;
+        let edit = Action::Edit { target, change };
+        fx.app
+            .apply_settings_actions(&mut fx.host, window, vec![edit]);
+    };
+    for (before, variant) in [&Variant::All, &btc].into_iter().enumerate() {
+        let orange = Change::Set(Setting::Str("#ff8800".into()));
+        edit_body(&mut fx, variant, orange.clone());
+        assert_eq!(saved_bodies(&fx), before + 1);
+        edit_body(&mut fx, variant, Change::Reset);
+        assert_eq!(saved_bodies(&fx), before);
+        edit_body(&mut fx, variant, orange);
+    }
+    let reset = vec![Action::ResetChart(fx.chart)];
+    fx.app
+        .apply_settings_actions(&mut fx.host, fx.window, reset);
+    assert_eq!(
+        saved_bodies(&fx),
+        1,
+        "the rule went, and your default stays"
+    );
+    let everywhere = plugin_schema(&fx.host, "chart.candles").unwrap();
+    let values = fx.preferences().plugin("chart.candles", everywhere);
+    assert_eq!(values.str("up_body").unwrap(), "#ff8800");
 }
 
 #[test]
