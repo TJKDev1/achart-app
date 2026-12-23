@@ -23,8 +23,9 @@ use super::catalog::{
     why_entries,
 };
 use super::layout::{
-    Layout, MAX_FULL_WIDTH, MAX_QUICK_WIDTH, area_of, clipped_frame, contains, frame_commands,
-    inset, local_input, to_cursor, translate_commands, translate_text_area,
+    Layout, MAX_FULL_HEIGHT, MAX_FULL_WIDTH, MAX_PAGE_WIDTH, MAX_QUICK_WIDTH, area_of,
+    clipped_frame, contains, frame_commands, inset, local_input, to_cursor, translate_commands,
+    translate_text_area,
 };
 use super::search::{Destination, levenshtein, nearest_term, search_fields};
 use super::undo::{PrefSnapshot, PrefUndo, write_app_setting};
@@ -73,6 +74,7 @@ impl Fixture {
             host: &self.host,
             preferences: self.preferences(),
             theme,
+            choices: &self.app.app_choices,
         }
     }
 
@@ -204,11 +206,12 @@ fn picker_pinned_and_unknown_app_keys_never_appear_in_changed_search_or_form() {
 
     let changed = changed_entries(&fx.host, fx.preferences(), Some(fx.chart));
     assert_eq!(changed.app.len(), 1, "only declared Settings keys show");
-    assert_eq!(changed.app[0].field_label, "Mode");
+    assert_eq!(changed.app[0].field_label, "Light or dark");
     assert_eq!(changed.app[0].value_text, "Light");
 
+    let theme = Theme::new(Mode::Dark);
     for query in ["pin", "picker", "pinned", "secret", "kraken"] {
-        let found = search_fields(&fx.host, fx.preferences(), Some(fx.chart), query);
+        let found = search_fields(fx.env(&theme), Some(fx.chart), query);
         assert!(
             found
                 .hits
@@ -219,10 +222,9 @@ fn picker_pinned_and_unknown_app_keys_never_appear_in_changed_search_or_form() {
         );
     }
 
-    let theme = Theme::new(Mode::Dark);
     let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
     let text = drawn_text(&ui.draw(fx.env(&theme), SIZE));
-    for heading in ["Appearance", "Overlays"] {
+    for heading in ["Appearance", "Adjustments"] {
         assert!(
             text.iter().any(|line| line == heading),
             "App form missing {heading} heading: {text:?}"
@@ -328,23 +330,24 @@ fn scope_labels_match_settings_doc_and_avoid_engine_jargon() {
 #[test]
 fn search_finds_app_chart_and_plugin_fields_and_suggests_nearest_term() {
     let fx = Fixture::new("settings-search");
+    let theme = Theme::new(Mode::Dark);
     assert!(
-        search_fields(&fx.host, fx.preferences(), Some(fx.chart), "   ")
+        search_fields(fx.env(&theme), Some(fx.chart), "   ")
             .hits
             .is_empty()
     );
 
-    let mode = search_fields(&fx.host, fx.preferences(), Some(fx.chart), "mode");
+    let mode = search_fields(fx.env(&theme), Some(fx.chart), "mode");
     assert!(mode.hits.iter().any(|hit| {
         hit.destination == Destination::App
-            && hit.field.label == "Mode"
+            && hit.field.label == "Light or dark"
             && hit.edit_target
                 == EditTarget::App {
                     field: MODE_SETTING.into(),
                 }
     }));
 
-    let candles = search_fields(&fx.host, fx.preferences(), Some(fx.chart), "candles");
+    let candles = search_fields(fx.env(&theme), Some(fx.chart), "candles");
     assert!(
         candles
             .hits
@@ -358,11 +361,11 @@ fn search_finds_app_chart_and_plugin_fields_and_suggests_nearest_term() {
             .any(|hit| hit.destination == Destination::Plugin("chart.candles".into()))
     );
 
-    let typo = search_fields(&fx.host, fx.preferences(), Some(fx.chart), "theem");
+    let typo = search_fields(fx.env(&theme), Some(fx.chart), "theem");
     assert!(typo.hits.is_empty());
     assert_eq!(typo.nearest.as_deref(), Some("Theme"));
 
-    let nonsense = search_fields(&fx.host, fx.preferences(), Some(fx.chart), "zzzzzzzzzzzz");
+    let nonsense = search_fields(fx.env(&theme), Some(fx.chart), "zzzzzzzzzzzz");
     assert!(nonsense.hits.is_empty());
     assert_eq!(nonsense.nearest, None);
 
@@ -674,115 +677,249 @@ fn format_setting_covers_every_field_kind_and_unit() {
     }
 }
 
+/// A window's size, whether the panel is Quick, and the dialog's size and navigation's width.
 struct LayoutCase {
-    name: &'static str,
-    width: u16,
-    height: u16,
+    window: (u16, u16),
     quick: bool,
-    dialog_w: f32,
-    rail_w: Option<f32>,
+    dialog: (f32, f32),
+    nav: Option<f32>,
 }
 
 fn assert_layout_case(theme: &Theme, case: &LayoutCase) {
-    let margin = theme.length(LengthToken::LargeSpace);
+    let small = theme.length(LengthToken::SmallSpace);
     let pad = theme.length(LengthToken::MediumSpace);
-    let header_h = theme.length(LengthToken::TextMd) + 4.0 * pad;
-    let size = LogicalSize::new(u32::from(case.width), u32::from(case.height));
+    let margin = theme.length(LengthToken::LargeSpace);
+    let control = theme.length(LengthToken::ControlHeight);
+    let ring = theme.length(LengthToken::FocusWidth);
+    let (window, (width, height)) = (case.window, case.dialog);
+    let size = LogicalSize::new(window.0.into(), window.1.into());
     let layout = Layout::compute(theme, size, case.quick);
-    let expected_x = (f32::from(case.width) - case.dialog_w) / 2.0;
-    let expected_h = (f32::from(case.height) - 2.0 * margin).max(0.0);
-    let label = case.name;
-    assert!(near(layout.dialog.x, expected_x), "{label}");
-    assert!(near(layout.dialog.y, margin), "{label}");
-    assert!(near(layout.dialog.width, case.dialog_w), "{label}");
-    assert!(near(layout.dialog.height, expected_h), "{label}");
-    assert_eq!(
-        frame_commands(layout).len(),
-        if case.quick { 3 } else { 4 },
-        "{label}"
+    let same = |rect: Rect, expected: [f32; 4]| {
+        let found = [rect.x, rect.y, rect.width, rect.height];
+        let near = found.iter().zip(expected).all(|(&a, b)| near(a, b));
+        assert!(near, "{window:?}: {found:?} isn't {expected:?}");
+    };
+    let (x, y) = (
+        (f32::from(window.0) - width) / 2.0,
+        (f32::from(window.1) - height) / 2.0,
     );
-    let rail_w = case.rail_w.unwrap_or(0.0);
-    let right_x = layout.dialog.x + rail_w;
-    let right_w = (layout.dialog.width - rail_w).max(0.0);
-    assert!(near(layout.header.x, right_x + pad), "{label}");
-    assert!(near(layout.header.y, margin + pad), "{label}");
-    assert!(
-        near(layout.header.width, (right_w - 2.0 * pad).max(0.0)),
-        "{label}"
+    same(layout.dialog, [x, y, width, height]);
+    let bar = control + 2.0 * small;
+    same(layout.bar, [x, y, width, bar]);
+    same(
+        layout.bar_content,
+        [
+            x + margin,
+            y + small - ring,
+            width - margin - small,
+            control + 2.0 * ring,
+        ],
     );
-    assert!(
-        near(layout.header.height, (header_h - pad).max(0.0)),
-        "{label}"
-    );
-    assert!(near(layout.body.y, margin + header_h), "{label}");
-    assert!(
-        near(
-            layout.body.height,
-            (margin + expected_h - (margin + header_h)).max(0.0)
-        ),
-        "{label}"
-    );
-    if let Some(side) = layout.sidebar {
-        assert!(near(side.x, layout.dialog.x + pad), "{label}");
-        assert!(near(side.y, margin + pad), "{label}");
-        assert!(near(side.width, (rail_w - 2.0 * pad).max(0.0)), "{label}");
-        assert!(
-            near(side.height, (expected_h - 2.0 * pad).max(0.0)),
-            "{label}"
+    let Some(nav_w) = case.nav else {
+        same(layout.body, [x, y + bar, width, height - bar]);
+        assert_eq!(
+            (layout.nav, layout.sidebar, layout.header),
+            (None, None, None)
         );
-        assert!(near(layout.divider_x.unwrap(), right_x), "{label}");
-    }
+        return;
+    };
+    let nav = [x, y + bar, nav_w, height - bar];
+    same(layout.nav.unwrap(), nav);
+    let padded = [
+        nav[0] + pad,
+        nav[1] + pad,
+        nav_w - 2.0 * pad,
+        nav[3] - 2.0 * pad,
+    ];
+    same(layout.sidebar.unwrap(), padded);
+    // 32 px beside a page that has the room, and 16 px in a narrow window.
+    let room = width - nav_w;
+    let side = if room > MAX_PAGE_WIDTH { 32.0 } else { 16.0 };
+    let page_w = (room - 2.0 * side).min(MAX_PAGE_WIDTH);
+    let (page_x, header_y) = (x + nav_w + side, y + bar + margin);
+    same(
+        layout.header.unwrap(),
+        [page_x, header_y - ring, page_w, control + 2.0 * ring],
+    );
+    let body_y = header_y + control + pad;
+    same(
+        layout.body,
+        [page_x, body_y, page_w, y + height - pad - body_y],
+    );
 }
 
 #[test]
-fn layout_caps_clamps_and_geometry_helpers_are_exact() {
+fn the_dialog_fits_its_window_up_to_its_largest_size() {
     let theme = Theme::new(Mode::Dark);
-    let margin = theme.length(LengthToken::LargeSpace);
     let cases = [
-        LayoutCase {
-            name: "wide full",
-            width: 1400,
-            height: 900,
-            quick: false,
-            dialog_w: MAX_FULL_WIDTH,
-            rail_w: Some(220.0),
-        },
-        LayoutCase {
-            name: "mid full",
-            width: 732,
-            height: 600,
-            quick: false,
-            dialog_w: 700.0,
-            rail_w: Some(700.0 * 0.28),
-        },
-        LayoutCase {
-            name: "narrow full",
-            width: 500,
-            height: 400,
-            quick: false,
-            dialog_w: 500.0 - 2.0 * margin,
-            rail_w: Some(150.0),
-        },
-        LayoutCase {
-            name: "tiny full",
-            width: 120,
-            height: 90,
-            quick: false,
-            dialog_w: 120.0 - 2.0 * margin,
-            rail_w: Some((120.0 - 2.0 * margin) * 0.45),
-        },
-        LayoutCase {
-            name: "wide quick",
-            width: 1400,
-            height: 900,
-            quick: true,
-            dialog_w: MAX_QUICK_WIDTH,
-            rail_w: None,
-        },
+        ((1400, 900), (MAX_FULL_WIDTH, MAX_FULL_HEIGHT), 232.0),
+        ((732, 600), (700.0, 568.0), 196.0),
+        ((500, 400), (468.0, 368.0), 150.0),
+        ((332, 300), (300.0, 268.0), 135.0),
     ];
-    for case in &cases {
-        assert_layout_case(&theme, case);
+    for (window, dialog, nav) in cases {
+        let case = LayoutCase {
+            window,
+            quick: false,
+            dialog,
+            nav: Some(nav),
+        };
+        assert_layout_case(&theme, &case);
     }
+    let quick = LayoutCase {
+        window: (1400, 900),
+        quick: true,
+        dialog: (MAX_QUICK_WIDTH, 868.0),
+        nav: None,
+    };
+    assert_layout_case(&theme, &quick);
+}
+
+#[test]
+fn a_window_too_small_for_the_dialog_gives_no_negative_size() {
+    let theme = Theme::new(Mode::Dark);
+    for quick in [false, true] {
+        let layout = Layout::compute(&theme, LogicalSize::new(20, 20), quick);
+        let rects = [layout.sidebar, layout.nav, layout.header, Some(layout.body)];
+        let rects = rects.into_iter().flatten();
+        for rect in rects.chain([layout.dialog, layout.bar, layout.bar_content]) {
+            assert!(rect.width >= 0.0 && rect.height >= 0.0, "{rect:?}");
+        }
+    }
+}
+
+/// The rectangle around everything `command` fills.
+fn filled_bounds(command: &Command) -> (Paint, [f32; 4]) {
+    let Command::FillTriangles { color, triangles } = command else {
+        panic!("expected a surface, got {command:?}");
+    };
+    let mut bounds = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    for point in triangles.iter().flatten() {
+        bounds[0] = bounds[0].min(point.x);
+        bounds[1] = bounds[1].min(point.y);
+        bounds[2] = bounds[2].max(point.x);
+        bounds[3] = bounds[3].max(point.y);
+    }
+    (*color, bounds)
+}
+
+/// Whether `command` fills `point`.
+fn fills(command: &Command, point: Point) -> bool {
+    let Command::FillTriangles { triangles, .. } = command else {
+        return false;
+    };
+    triangles.iter().any(|[a, b, c]| {
+        let side =
+            |p: &Point, q: &Point| (q.x - p.x) * (point.y - p.y) - (q.y - p.y) * (point.x - p.x);
+        let sides = [side(a, b), side(b, c), side(c, a)];
+        sides.iter().all(|&side| side > 0.0) || sides.iter().all(|&side| side < 0.0)
+    })
+}
+
+#[test]
+fn the_dialogs_surfaces_round_only_the_dialogs_own_corners() {
+    let theme = Theme::new(Mode::Dark);
+    let layout = Layout::compute(&theme, LogicalSize::new(1400, 900), false);
+    let commands = frame_commands(layout);
+    let [
+        _,
+        _,
+        page,
+        bar,
+        nav,
+        lines,
+        Command::Polyline { points, .. },
+    ] = &commands[..]
+    else {
+        panic!("expected a scrim, a shadow, three surfaces, lines and an outline: {commands:?}");
+    };
+    let surfaces = [
+        (page, ColorToken::Background, layout.dialog, [true; 4]),
+        (
+            bar,
+            ColorToken::Chrome,
+            layout.bar,
+            [true, true, false, false],
+        ),
+        (
+            nav,
+            ColorToken::Surface1,
+            layout.nav.unwrap(),
+            [false, false, false, true],
+        ),
+    ];
+    for (command, color, rect, rounded) in surfaces {
+        let (paint, bounds) = filled_bounds(command);
+        assert_eq!(paint, Paint::Token(color));
+        let (right, bottom) = (rect.x + rect.width, rect.y + rect.height);
+        for (found, expected) in bounds.into_iter().zip([rect.x, rect.y, right, bottom]) {
+            assert!(near(found, expected), "{color:?}: {bounds:?}");
+        }
+        let inside = |x: f32, y: f32| fills(command, Point::new(x, y));
+        // Just inside each corner, off the diagonal the fill's triangles meet on.
+        let corners = [
+            inside(rect.x + 0.4, rect.y + 0.5),
+            inside(right - 0.4, rect.y + 0.5),
+            inside(right - 0.4, bottom - 0.5),
+            inside(rect.x + 0.4, bottom - 0.5),
+        ];
+        assert_eq!(corners.map(|filled| !filled), rounded, "{color:?}");
+    }
+    let Command::Segments { segments, .. } = lines else {
+        panic!("expected lines: {lines:?}");
+    };
+    let nav = layout.nav.unwrap();
+    let (foot, right) = (layout.bar.y + layout.bar.height, nav.x + nav.width);
+    let expected = [
+        [
+            layout.dialog.x,
+            foot,
+            layout.dialog.x + layout.dialog.width,
+            foot,
+        ],
+        [right, foot, right, layout.dialog.y + layout.dialog.height],
+    ];
+    assert_eq!(segments.len(), expected.len());
+    for ([from, to], line) in segments.iter().zip(expected) {
+        for (found, wanted) in [from.x, from.y, to.x, to.y].into_iter().zip(line) {
+            assert!(near(found, wanted), "{segments:?}");
+        }
+    }
+    assert_eq!(points.first(), points.last(), "the outline closes");
+
+    let quick = Layout::compute(&theme, LogicalSize::new(1400, 900), true);
+    assert_eq!(
+        frame_commands(quick).len(),
+        commands.len() - 1,
+        "no navigation"
+    );
+}
+
+#[test]
+fn a_selected_page_is_filled_with_a_step_above_the_navigation() {
+    let fx = Fixture::new("settings-nav-fill");
+    let theme = Theme::new(Mode::Dark);
+    let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
+    let commands = ui.draw(fx.env(&theme), SIZE);
+    let selected = Paint::Token(ColorToken::SelectedRow);
+    let above = theme.paint(selected, 1);
+    assert_ne!(above, theme.paint(selected, 0), "relative to its surface");
+    let filled = commands.iter().any(|command| {
+        let Command::Clip { commands, .. } = command else {
+            return false;
+        };
+        holds_fill(commands, Paint::Color(above))
+    });
+    assert!(filled, "{commands:?}");
+}
+
+/// Whether `commands`, or those they clip, fill rectangles with `paint`.
+fn holds_fill(commands: &[Command], paint: Paint) -> bool {
+    commands.iter().any(|command| match command {
+        Command::FillRects { color, .. } => *color == paint,
+        Command::Clip { commands, .. } => holds_fill(commands, paint),
+        _ => false,
+    })
 }
 
 #[test]
@@ -809,7 +946,7 @@ fn geometry_helpers_inset_clip_and_bounds_are_exact() {
         !contains(rect, Point::new(10.0, 70.0)),
         "bottom edge is exclusive"
     );
-    let clipped = clipped_frame(rect, Vec::new(), None);
+    let clipped = clipped_frame(&Theme::new(Mode::Dark), 0, rect, Vec::new(), None);
     assert_eq!(clipped.len(), 1);
 }
 

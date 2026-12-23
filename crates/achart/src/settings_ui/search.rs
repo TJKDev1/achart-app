@@ -4,15 +4,16 @@
 use std::collections::BTreeSet;
 
 use achart_core::{ChartId, Schema, Setting, Settings};
-use achart_desktop::{Host, Preferences, Subject};
+use achart_desktop::{Host, Subject};
 use achart_host::settings_schema::{Field, FieldKind, SettingsSchema};
 use achart_palette::{AliasContext, MatchCandidate, MatchScore, match_candidate};
 
-use super::EditTarget;
+use super::appearance::{app_fields, shown_fields};
 use super::catalog::{
     bars_schema, chart_subjects, default_target, display_name, format_setting, input_schema,
     plugin_schema, value_or_default,
 };
+use super::{EditTarget, SettingsEnv};
 
 /// Where opening a page or search result navigates.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,8 +51,7 @@ pub(crate) struct SearchResults {
 /// When no field matches, suggests the closest known term within `max(3, len / 2)` edits.
 #[must_use]
 pub(crate) fn search_fields(
-    host: &Host,
-    preferences: &Preferences,
+    env: SettingsEnv<'_>,
     chart: Option<ChartId>,
     query: &str,
 ) -> SearchResults {
@@ -59,13 +59,17 @@ pub(crate) fn search_fields(
     if needle.is_empty() {
         return SearchResults::default();
     }
-    let (app_schema, app_values) = super::appearance::app_fields(preferences);
+    let SettingsEnv {
+        host, preferences, ..
+    } = env;
+    let (app_schema, app_values) = app_fields(preferences, env.choices);
+    let app_schema = shown_fields(app_schema);
     let mut collector = SearchCollector::new(&needle, &app_schema, host);
     collector.scan(
         &ScanPage {
             schema: &app_schema,
             values: &app_values,
-            page_name: "App",
+            page_name: super::APP_PAGE,
             input: None,
             destination: &Destination::App,
         },

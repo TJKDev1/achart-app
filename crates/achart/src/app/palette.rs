@@ -38,6 +38,7 @@ use super::{AChart, PALETTE_PIN, installed_commands};
 use crate::bundled::{self, Bundled, LINE, MOVING_AVERAGE};
 use crate::installed;
 use crate::picker::Picker;
+use crate::settings_ui::appearance::AppChoices;
 use crate::{charts, preferences, report, shell};
 
 /// The file of an installed plugin's module in its folder, as `docs/ARCHITECTURE.md` §4 lays the
@@ -383,6 +384,7 @@ impl AChart {
         self.close_picker(host);
         self.follow_catalogs(host, window);
         let origins = self.origins();
+        self.app_choices = AppChoices::read(host, &self.theme_files);
         self.refresh_palette_sources(host, window, &origins);
         // Settings is also a window reservation, so removing its binding would have no effect.
         self.palette
@@ -412,7 +414,7 @@ impl AChart {
     fn refresh_palette_sources(&mut self, host: &Host, window: WindowKey, origins: &Origins) {
         let chart = self.windows.window(window).and_then(ChartWindow::focus);
         let mut sources = palette_sources(host, &self.keymap, origins);
-        rows::add_settings(&mut sources, host, chart);
+        rows::add_settings(&mut sources, host, &self.app_choices, chart);
         self.palette.inputs.commands = sources;
     }
 

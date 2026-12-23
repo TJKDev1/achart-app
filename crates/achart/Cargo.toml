@@ -40,7 +40,8 @@ achart-palette.workspace = true
 # What a series' outputs lack, which tells a source without volume from a broken one.
 achart-series.workspace = true
 # Widgets built on theme tokens for host-drawn screens (settings and trust-mark setup).
-achart-ui.workspace = true
+# `row-parts` puts counts at the end of navigation rows, and `decorations` has strong text.
+achart-ui = { workspace = true, features = ["decorations", "row-parts"] }
 # The chart a window lays out (engine ADR 0058).
 achart-view.workspace = true
 

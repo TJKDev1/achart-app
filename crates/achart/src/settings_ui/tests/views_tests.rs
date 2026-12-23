@@ -1,18 +1,17 @@
-use achart_core::{ChartId, NodeId, Setting};
-use achart_desktop::{LayerTarget, Subject, TargetScope, Variant};
+use achart_core::{ChartId, Setting};
 use achart_draw::Paint;
 use achart_draw::theme::ColorToken;
-use achart_host::View;
 use achart_host::settings_schema::{Choice, FieldKind};
-use achart_ui::{ButtonKind, CheckLook, TextStyle, Widget};
+use achart_ui::{ButtonIcon, CheckLook, Icon, RowEnd, TextStyle, Widget};
 
-use super::super::catalog::{ChangedGroups, ChangedRow, ChartSubject, WhyEntry, WhySource};
+use super::super::EditTarget;
+use super::super::appearance::{AppChoices, app_fields};
+use super::super::catalog::{ChangedGroups, ChangedRow, WhyEntry, WhySource};
 use super::super::search::{Destination, SearchHit, SearchResults};
 use super::super::views::{
-    ChromeMessage, HeaderMode, PluginEntry, SidebarData, changed_tree, colour_picker_tree,
-    header_tree, search_tree, sidebar_tree, why_tree,
+    ChromeMessage, HeaderMode, NavItem, NavSection, app_tree, bar_tree, changed_tree,
+    colour_picker_tree, header_tree, search_tree, sidebar_tree, why_tree,
 };
-use super::super::{EditTarget, Page};
 use super::field;
 
 fn unwrap_column<'a>(widget: &'a Widget<'a, ChromeMessage>) -> &'a [Widget<'a, ChromeMessage>] {
@@ -171,13 +170,6 @@ fn all_kind_hits() -> Vec<SearchHit> {
             },
             Setting::Str("hi".into()),
         ),
-        hit(
-            "custom-theme",
-            FieldKind::Text {
-                default: String::new(),
-            },
-            Setting::Str(String::new()),
-        ),
     ]
 }
 
@@ -192,7 +184,7 @@ fn search_tree_builds_live_controls_for_every_field_kind() {
         None,
     );
     let rows = unwrap_column(&tree);
-    assert_eq!(rows.len(), 9);
+    assert_eq!(rows.len(), 8);
 
     let Widget::Checkbox(cb) = control_of(&rows[0]) else {
         panic!("expected Checkbox");
@@ -207,7 +199,7 @@ fn search_tree_builds_live_controls_for_every_field_kind() {
     );
     test_int_and_f64_controls(rows);
     test_choice_and_style_controls(rows);
-    check_file_control(rows);
+    check_typed_control(rows);
 
     let Widget::Swatch(swatch) = control_of(&rows[6]) else {
         panic!("expected Swatch");
@@ -288,18 +280,14 @@ fn a_column_field_with_no_columns_to_offer_is_typed() {
     assert_eq!(input.text, "close");
 }
 
-fn check_file_control(rows: &[Widget<'_, ChromeMessage>]) {
-    let Widget::TextField(input) = control_of(&rows[8]) else {
-        panic!("expected custom theme input");
+fn check_typed_control(rows: &[Widget<'_, ChromeMessage>]) {
+    let Widget::TextField(input) = control_of(&rows[7]) else {
+        panic!("expected a text field");
     };
-    assert!(
-        input.on_submit.is_none(),
-        "Enter must not reset a bundled theme"
-    );
     let target = EditTarget::App {
-        field: "custom-theme".into(),
+        field: "txt".into(),
     };
-    let text = "dark-ocean".to_owned();
+    let text = "next".to_owned();
     assert_eq!(
         input.on_change.as_ref().unwrap().message(text.clone()),
         ChromeMessage::Draft {
@@ -313,8 +301,8 @@ fn check_file_control(rows: &[Widget<'_, ChromeMessage>]) {
     };
     let draft = (target.clone(), text.clone());
     let tree = search_tree(&results, 400.0, Some(&draft));
-    let Widget::Stack(controls) = control_of(&unwrap_column(&tree)[8]) else {
-        panic!("expected file input and Done");
+    let Widget::Stack(controls) = control_of(&unwrap_column(&tree)[7]) else {
+        panic!("expected the field and Done");
     };
     let Widget::TextField(input) = &controls.children[0] else {
         panic!("expected draft");
@@ -330,114 +318,152 @@ fn check_file_control(rows: &[Widget<'_, ChromeMessage>]) {
     assert_eq!(done.on_press, submit);
 }
 
+/// The widgets of a row.
+fn cells<'a>(tree: &'a Widget<'a, ChromeMessage>) -> &'a [Widget<'a, ChromeMessage>] {
+    let Widget::Stack(row) = tree else {
+        panic!("expected a row, got {tree:?}");
+    };
+    &row.children
+}
+
 #[test]
-fn header_and_sidebar_trees_reflect_active_state() {
+fn the_bar_holds_close_as_an_icon_and_quick_mode_leads_to_all_settings() {
+    let full = bar_tree(false);
+    let [title, Widget::Fill, Widget::Button(close)] = cells(&full) else {
+        panic!("expected a title and Close: {full:?}");
+    };
+    assert!(matches!(title, Widget::Text(text) if text.content == "Settings"));
+    assert_eq!(close.icon, ButtonIcon::Only(Icon::CLOSE));
+    assert_eq!(close.on_press, Some(ChromeMessage::Close));
+    let quick = bar_tree(true);
+    assert!(matches!(
+        &cells(&quick)[2],
+        Widget::Button(all) if all.on_press == Some(ChromeMessage::ExpandFull)
+    ));
+}
+
+#[test]
+fn a_pages_header_has_its_title_and_what_the_page_can_do() {
+    let header = |mode| header_tree("Page".into(), mode);
+    let plain = header(HeaderMode::Plain);
+    assert!(matches!(&cells(&plain)[0], Widget::Text(text) if text.content == "Page"));
+    assert_eq!(cells(&plain).len(), 2, "the title and the room after it");
+
+    let subject = header(HeaderMode::Subject { why: true });
+    let Widget::Segmented(view) = &cells(&subject)[2] else {
+        panic!("expected a view switch: {subject:?}");
+    };
+    assert_eq!(view.selected, 1);
+    let on_select = view.on_select.as_ref().unwrap();
+    assert_eq!(on_select.message(0), ChromeMessage::SetWhy(false));
+    assert_eq!(on_select.message(1), ChromeMessage::SetWhy(true));
+
     let chart = ChartId(42);
-    let Widget::Stack(quick_row) = header_tree(HeaderMode::Quick) else {
-        panic!("expected header row");
-    };
-    assert_eq!(quick_row.children.len(), 3);
-
-    let Widget::Stack(subject_row) = header_tree(HeaderMode::Subject { why: true }) else {
-        panic!("expected subject header");
-    };
-    let Widget::Segmented(seg) = &subject_row.children[0] else {
-        panic!("expected view switch");
-    };
-    assert_eq!(seg.selected, 1);
-    assert_eq!(
-        seg.on_select.as_ref().unwrap().message(0),
-        ChromeMessage::SetWhy(false)
-    );
-    assert_eq!(
-        seg.on_select.as_ref().unwrap().message(1),
-        ChromeMessage::SetWhy(true)
-    );
-
-    let Widget::Stack(changed_with_chart) = header_tree(HeaderMode::Changed {
+    let changed = header(HeaderMode::Changed {
         resettable_chart: Some(chart),
-    }) else {
-        panic!("expected changed header");
+    });
+    assert!(matches!(
+        &cells(&changed)[2],
+        Widget::Button(reset) if reset.on_press == Some(ChromeMessage::ResetChart(chart))
+    ));
+    let unchanged = header(HeaderMode::Changed {
+        resettable_chart: None,
+    });
+    assert_eq!(cells(&unchanged).len(), 2);
+    let search = header(HeaderMode::Search);
+    assert!(matches!(
+        &cells(&search)[2],
+        Widget::Button(clear) if clear.on_press == Some(ChromeMessage::ClearSearch)
+    ));
+}
+
+#[test]
+fn the_navigation_lists_pages_under_headings_with_counts_at_the_right() {
+    let item = |label: &str, count, active| NavItem {
+        label: label.into(),
+        count,
+        active,
+        message: ChromeMessage::UseNearest(label.into()),
+    };
+    let sections = [
+        NavSection {
+            heading: None,
+            items: vec![item("Changed", Some(3), false)],
+        },
+        NavSection {
+            heading: Some("This chart"),
+            items: Vec::new(),
+        },
+        NavSection {
+            heading: Some("All charts"),
+            items: vec![item("Candles", None, false), item("Volume", None, true)],
+        },
+    ];
+    let tree = sidebar_tree("que", &sections, 300.0);
+    let [Widget::TextField(search), nav] = cells(&tree) else {
+        panic!("expected a search field and the pages: {tree:?}");
+    };
+    assert_eq!(search.text, "que");
+    let [Widget::List(changed), heading, Widget::List(plugins)] = unwrap_column(nav) else {
+        panic!("a section with no pages shows no heading: {nav:?}");
     };
     assert!(matches!(
-        &changed_with_chart.children[1],
-        Widget::Button(b) if b.on_press == Some(ChromeMessage::ResetChart(chart))
+        &cells(heading)[0],
+        Widget::Text(text) if text.content == "All charts"
     ));
-    let Widget::Stack(changed_without) = header_tree(HeaderMode::Changed {
-        resettable_chart: None,
-    }) else {
-        panic!("expected changed header");
-    };
-    assert_eq!(changed_without.children.len(), 3);
-}
-
-fn button_kind(widget: &Widget<'_, ChromeMessage>, label: &str) -> ButtonKind {
-    unwrap_column(widget)
-        .iter()
-        .find_map(|w| {
-            if let Widget::Button(b) = w
-                && b.label.as_ref() == label
-            {
-                Some(b.kind)
-            } else {
-                None
-            }
-        })
-        .unwrap_or_else(|| panic!("missing button {label:?}"))
+    assert_eq!((changed.shown, changed.selected), (1, None));
+    assert_eq!(changed.rows.parts(0).end, [RowEnd::Text("3".into())]);
+    assert_eq!((plugins.shown, plugins.selected), (2, Some(1)));
+    assert_eq!(plugins.rows.len(), 2);
+    assert_eq!(plugins.rows.row(1), "Volume");
+    assert_eq!(plugins.rows.parts(1).end, []);
+    assert_ne!(changed.key, plugins.key);
+    assert_eq!(
+        plugins.on_select.as_ref().unwrap().message(0),
+        ChromeMessage::UseNearest("Candles".into())
+    );
 }
 
 #[test]
-fn sidebar_tree_marks_active_entries_only_when_not_searching() {
-    let sample_subject = Subject::Node(NodeId::from_index(0));
-    let subjects = [ChartSubject {
-        subject: sample_subject,
-        plugin: "src.sample".into(),
-        name: "Sample".into(),
-    }];
-    let plugins = [PluginEntry {
-        id: "chart.candles".into(),
-        name: "Candles".into(),
-    }];
-    let plugin_page = Page::Plugin("chart.candles".into());
-    let subject_page = Page::Subject {
-        subject: sample_subject,
-        target: LayerTarget {
-            plugin: "src.sample".into(),
-            scope: TargetScope::Defaults,
-            variant: Variant::All,
-        },
-        view: View::Full,
+fn the_appearance_page_puts_a_dot_label_and_control_in_columns() {
+    let folder = crate::test_support::empty_folder("settings-appearance-grid");
+    let path = folder.join("preferences.toml");
+    std::fs::write(&path, "version = 1\n\n[app]\nmode = \"dark\"\n").unwrap();
+    let preferences = achart_desktop::Preferences::open(&path).unwrap();
+    let tree = app_tree(app_fields(&preferences, &AppChoices::default()), 400.0);
+    let [Widget::Grid(grid)] = unwrap_column(&tree) else {
+        panic!("expected one grid: {tree:?}");
     };
-    let build = |query, changed_count, page| {
-        sidebar_tree(&SidebarData {
-            query,
-            changed_count,
-            page,
-            subjects: &subjects,
-            plugins: &plugins,
-            height: 400.0,
-        })
+    assert_eq!(grid.columns, 3);
+    let words = |widget: &Widget<'_, ChromeMessage>| match widget {
+        Widget::Text(text) => text.content.to_string(),
+        _ => String::new(),
     };
-
-    let active_plugin = build("", 2, &plugin_page);
+    let rows: Vec<_> = grid
+        .children
+        .chunks(3)
+        .map(|row| (words(&row[0]), words(&row[1])))
+        .collect();
+    let rows: Vec<_> = rows
+        .iter()
+        .map(|(dot, label)| (dot.as_str(), label.as_str()))
+        .collect();
     assert_eq!(
-        button_kind(&active_plugin, "Changed (2)"),
-        ButtonKind::Quiet
+        rows,
+        [
+            ("\u{2022}", "Light or dark"),
+            ("", "Theme"),
+            ("", ""),
+            ("", "Adjustments"),
+            ("", "Clear signal"),
+            ("", "Red up"),
+            ("", "Projector"),
+        ]
     );
-    assert_eq!(button_kind(&active_plugin, "Sample"), ButtonKind::Quiet);
-    assert_eq!(button_kind(&active_plugin, "Candles"), ButtonKind::Primary);
-    assert_eq!(
-        button_kind(&build("mode", 0, &plugin_page), "Candles"),
-        ButtonKind::Quiet
-    );
-    assert_eq!(
-        button_kind(&build("", 0, &subject_page), "Sample"),
-        ButtonKind::Primary
-    );
-    assert_eq!(
-        button_kind(&build("mode", 0, &subject_page), "Sample"),
-        ButtonKind::Quiet
-    );
+    let Widget::Segmented(mode) = &cells(&grid.children[2])[0] else {
+        panic!("expected the modes side by side");
+    };
+    assert_eq!(mode.selected, 2, "dark");
 }
 
 #[test]
@@ -464,10 +490,9 @@ fn changed_why_and_colour_picker_trees_emit_expected_widgets() {
     );
     assert_eq!(unwrap_column(&changed).len(), 4);
 
-    let empty_why = why_tree("Sample", &[], 400.0);
-    assert_eq!(unwrap_column(&empty_why).len(), 2);
+    let empty_why = why_tree(&[], 400.0);
+    assert_eq!(unwrap_column(&empty_why).len(), 1);
     let non_empty_why = why_tree(
-        "Sample",
         &[WhyEntry {
             field_label: "History".into(),
             resolved_value: "200 bars".into(),
@@ -487,8 +512,8 @@ fn changed_why_and_colour_picker_trees_emit_expected_widgets() {
         400.0,
     );
     let why_items = unwrap_column(&non_empty_why);
-    assert!(matches!(&why_items[2], Widget::Text(t) if t.style == TextStyle::Body));
-    assert!(matches!(&why_items[3], Widget::Text(t) if t.style == TextStyle::Muted));
+    assert!(matches!(&why_items[1], Widget::Text(t) if t.style == TextStyle::Body));
+    assert!(matches!(&why_items[2], Widget::Text(t) if t.style == TextStyle::Muted));
 
     let picker = colour_picker_tree("Up", "{color.up}", 400.0);
     assert!(unwrap_column(&picker).len() >= 13);

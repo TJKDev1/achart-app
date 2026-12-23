@@ -1,13 +1,15 @@
 use achart_core::Setting;
 use achart_desktop::{
     FormEdit, LayerTarget, MODE_SETTING, ModeSetting, MultiWindowApp, ReservedChords,
-    SHELL_SETTING, Subject, TargetScope, Variant,
+    SHELL_SETTING, Subject, THEME_SETTING, TargetScope, Variant,
 };
-use achart_draw::Point;
 use achart_draw::input::{Input, Key, Modifiers, NamedKey, PointerAction, PointerEvent, TextEvent};
-use achart_draw::theme::{Mode, Theme};
+use achart_draw::theme::{LengthToken, Mode, Theme};
+use achart_draw::{Command, Length, Point};
 use achart_host::View;
+use achart_host::settings_schema::FieldKind;
 
+use super::super::appearance::{app_fields, shown_fields};
 use super::super::catalog::{default_target, stack_labels};
 use super::super::layout::Layout;
 use super::super::search::Destination;
@@ -16,9 +18,11 @@ use super::super::{
     Action, Change, EditTarget, Page, SettingsEnv, SettingsUi, SubjectOpen, colour_field_info,
 };
 use super::{
-    Fixture, SIZE, click, drawn_text, escape, key_press, primary, redo_key, release, send, undo_key,
+    Fixture, SIZE, click, drawn_text, escape, key_press, near, primary, redo_key, release, send,
+    undo_key,
 };
-use crate::bundled::SAMPLE_SOURCE;
+use crate::bundled::{MOVING_AVERAGE, SAMPLE_SOURCE, SHELL_DEFAULT};
+use crate::test_support::moving_average_wasm;
 
 #[test]
 fn quick_mode_expands_to_full_and_renders_subject_and_why_views() {
@@ -119,7 +123,7 @@ fn changed_and_search_views_render_empty_hits_and_nearest_suggestion() {
         vec![ChromeMessage::Search("mode".into())],
     );
     let search_text = drawn_text(&ui.draw(env, SIZE));
-    assert!(search_text.iter().any(|t| t.contains("Mode")));
+    assert!(search_text.iter().any(|t| t.contains("Light or dark")));
 
     send(
         &mut ui,
@@ -166,11 +170,9 @@ fn outside_padding_and_header_pointer_events_route_accurately() {
     );
     assert!(pad.used && pad.actions.is_empty());
 
-    // Header Close button emits Close.
-    let close_pt = Point::new(
-        layout.header.x + layout.header.width - 12.0,
-        layout.header.y + layout.header.height / 2.0,
-    );
+    // The bar's Close button emits Close.
+    let bar = layout.bar_content;
+    let close_pt = Point::new(bar.x + bar.width - 12.0, bar.y + bar.height / 2.0);
     let pressed_close = ui.input(env, &click(close_pt), SIZE);
     assert!(pressed_close.used && pressed_close.redraw);
     assert_eq!(
@@ -179,15 +181,87 @@ fn outside_padding_and_header_pointer_events_route_accurately() {
     );
 }
 
-/// Settings with `shellx` typed over nothing committed yet: the focused Shell field of Search.
-fn typing_in_shell(fx: &Fixture, theme: &Theme) -> SettingsUi {
-    let env = fx.env(theme);
+/// Whether `commands`, or those they clip, stroke in the focus ring's width, in pixels as a
+/// region's commands are once drawn.
+fn draws_ring(theme: &Theme, commands: &[Command]) -> bool {
+    let ring = Length::Pixels(theme.length(LengthToken::FocusWidth));
+    commands.iter().any(|command| match command {
+        Command::Clip { commands, .. } => draws_ring(theme, commands),
+        Command::StrokeRects { stroke, .. } | Command::Polyline { stroke, .. } => {
+            stroke.width == ring
+        }
+        _ => false,
+    })
+}
+
+#[test]
+fn a_page_shows_its_focus_ring_for_keys_and_not_for_presses() {
+    let fx = Fixture::new("settings-nav-ring");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
     let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
-    send(
-        &mut ui,
-        &fx.host,
-        vec![ChromeMessage::Search("shell".into())],
-    );
+    drop(ui.draw(env, SIZE));
+    let side = Layout::compute(&theme, SIZE, false).sidebar.unwrap();
+    let page = Point::new(side.x + 20.0, side.y + 50.0);
+    drop(ui.input(env, &click(page), SIZE));
+    drop(ui.input(env, &release(page), SIZE));
+    assert_eq!(ui.page(), &Page::Changed);
+    assert!(!draws_ring(&theme, &ui.draw(env, SIZE)));
+
+    drop(ui.input(env, &named(NamedKey::Tab), SIZE));
+    assert!(draws_ring(&theme, &ui.draw(env, SIZE)), "the next group's");
+    drop(ui.input(env, &named(NamedKey::ArrowDown), SIZE));
+    assert_eq!(ui.page(), &Page::App, "a key opens it");
+
+    // The search field has a caret to show, however it got the focus.
+    let search = Point::new(side.x + 20.0, side.y + 14.0);
+    drop(ui.input(env, &click(search), SIZE));
+    assert!(draws_ring(&theme, &ui.draw(env, SIZE)));
+}
+
+#[test]
+fn a_page_title_sits_at_one_height_with_and_without_controls_beside_it() {
+    let fx = Fixture::new("settings-title-height");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
+    let header = Layout::compute(&theme, SIZE, false).header.unwrap();
+    let mut title_y = |destination, title: &str| {
+        ui.open_destination(&fx.host, destination);
+        let commands = ui.draw(env, SIZE);
+        let clip = commands.iter().find_map(|command| match command {
+            Command::Clip {
+                offset, commands, ..
+            } if near(offset.x, header.x) && drawn_text(commands).iter().any(|t| t == title) => {
+                Some((offset.y, commands))
+            }
+            _ => None,
+        });
+        let (top, commands) = clip.expect("the header");
+        let origin = commands.iter().find_map(|command| match command {
+            Command::Text { origin, .. } => Some(origin.y),
+            _ => None,
+        });
+        top + origin.unwrap()
+    };
+    let alone = title_y(Destination::App, "Appearance");
+    let beside = title_y(Destination::Subject(Subject::Node(fx.sample)), "Sample");
+    assert!((alone - beside).abs() < 1.0, "{alone} and {beside}");
+}
+
+/// A fixture with moving averages, whose Source is typed while no chart says which columns it has.
+fn typing_fixture(name: &str) -> Fixture {
+    let mut fx = Fixture::new(name);
+    fx.host.load_plugin(&moving_average_wasm(), &[]).unwrap();
+    fx
+}
+
+/// Settings with `x` typed into the Source field of Search, and not applied yet.
+fn typing_in_source(fx: &Fixture, theme: &Theme) -> SettingsUi {
+    let env = fx.env(theme);
+    let mut ui = SettingsUi::open_full(fx.window, None);
+    let query = ChromeMessage::Search("source".into());
+    send(&mut ui, &fx.host, vec![query]);
     drop(ui.draw(env, SIZE));
     let body = Layout::compute(theme, SIZE, false).body;
     let point = Point::new(body.x + 60.0, body.y + 40.0);
@@ -199,21 +273,29 @@ fn typing_in_shell(fx: &Fixture, theme: &Theme) -> SettingsUi {
     ui
 }
 
+/// Whether `action` sets the averages' Source to a text with the typed `x`.
+fn sets_source(action: &Action) -> bool {
+    matches!(action, Action::Edit {
+        target: EditTarget::Plugin { plugin, field },
+        change: Change::Set(Setting::Str(source)),
+    } if plugin == MOVING_AVERAGE && field == "source" && source.contains('x'))
+}
+
 fn named(key: NamedKey) -> Input {
     key_press(Key::Named(key), Key::Named(key), Modifiers::default())
 }
 
 #[test]
 fn escape_drops_typed_text_and_leaving_the_field_applies_it() {
-    let fx = Fixture::new("settings-draft-leave");
+    let fx = typing_fixture("settings-draft-leave");
     let theme = Theme::new(Mode::Dark);
     let env = fx.env(&theme);
 
-    let mut ui = typing_in_shell(&fx, &theme);
+    let mut ui = typing_in_source(&fx, &theme);
     let outcome = ui.input(env, &escape(), SIZE);
     assert!(outcome.used && outcome.redraw && outcome.actions.is_empty());
     assert!(ui.draft.is_none(), "dropped");
-    assert_eq!(ui.query, "shell", "the first Escape only drops the text");
+    assert_eq!(ui.query, "source", "the first Escape only drops the text");
     assert!(
         ui.input(env, &named(NamedKey::Tab), SIZE)
             .actions
@@ -222,45 +304,30 @@ fn escape_drops_typed_text_and_leaving_the_field_applies_it() {
 
     let layout = Layout::compute(&theme, SIZE, false);
     let side = layout.sidebar.unwrap();
-    let sidebar = click(Point::new(side.x + 20.0, side.y + 40.0));
+    let search = click(Point::new(side.x + 20.0, side.y + 14.0));
+    // The first page under the search field, which opens on the press.
+    let page = click(Point::new(side.x + 20.0, side.y + 50.0));
     let outside = click(Point::new(1.0, 1.0));
     for (input, closes) in [
         (named(NamedKey::Tab), false),
-        (sidebar, false),
+        (search, false),
+        (page, false),
         (outside, true),
     ] {
-        let mut ui = typing_in_shell(&fx, &theme);
+        let mut ui = typing_in_source(&fx, &theme);
         let actions = ui.input(env, &input, SIZE).actions;
-        assert!(
-            matches!(&actions[0], Action::Edit {
-                target: EditTarget::App { field },
-                change: Change::Set(Setting::Str(shell)),
-            } if field == "shell" && shell.contains('x')),
-            "{actions:?}"
-        );
+        assert!(sets_source(&actions[0]), "{actions:?}");
         assert_eq!(actions[1..], [Action::Close][..usize::from(closes)]);
         assert!(ui.draft.is_none(), "applied once");
     }
-
-    // Text back to what is saved applies nothing.
-    let mut ui = typing_in_shell(&fx, &theme);
-    let target = EditTarget::App {
-        field: "custom-theme".into(),
-    };
-    ui.draft = Some((target, " ".into()));
-    assert!(
-        ui.input(env, &named(NamedKey::Tab), SIZE)
-            .actions
-            .is_empty()
-    );
 }
 
 #[test]
 fn moving_the_pointer_over_the_pane_leaves_typed_text_unapplied() {
-    let fx = Fixture::new("settings-draft-hover");
+    let fx = typing_fixture("settings-draft-hover");
     let theme = Theme::new(Mode::Dark);
     let env = fx.env(&theme);
-    let mut ui = typing_in_shell(&fx, &theme);
+    let mut ui = typing_in_source(&fx, &theme);
     let typed = ui.draft.clone();
     let body = Layout::compute(&theme, SIZE, false).body;
     let moved = Input::Pointer(PointerEvent {
@@ -272,7 +339,7 @@ fn moving_the_pointer_over_the_pane_leaves_typed_text_unapplied() {
     assert_eq!(ui.draft, typed, "still being typed");
 }
 
-/// Types into the focused Shell field of Search, which applies only once Enter is pressed.
+/// Types into the focused Source field of Search, which applies only once Enter is pressed.
 fn check_text_applies_on_enter(ui: &mut SettingsUi, env: SettingsEnv<'_>) {
     let edited = ui.text(env, &TextEvent::Commit("x".into()));
     assert!(edited.redraw);
@@ -283,31 +350,22 @@ fn check_text_applies_on_enter(ui: &mut SettingsUi, env: SettingsEnv<'_>) {
         Modifiers::default(),
     );
     let committed = ui.input(env, &enter, SIZE).actions;
-    let [
-        Action::Edit {
-            target: EditTarget::App { field },
-            change: Change::Set(Setting::Str(shell)),
-        },
-    ] = &committed[..]
-    else {
-        panic!("Enter applies the text once: {committed:?}");
-    };
-    assert_eq!(field, "shell");
-    assert!(shell.contains('x'), "with what was typed: {shell}");
+    assert_eq!(committed.len(), 1, "applied once: {committed:?}");
+    assert!(sets_source(&committed[0]), "{committed:?}");
 }
 
 #[test]
 fn sidebar_search_pane_and_form_route_ime_and_keys() {
-    let fx = Fixture::new("settings-pointer-ime");
+    let fx = typing_fixture("settings-pointer-ime");
     let theme = Theme::new(Mode::Dark);
     let env = fx.env(&theme);
-    let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
+    let mut ui = SettingsUi::open_full(fx.window, None);
     drop(ui.draw(env, SIZE));
     let layout = Layout::compute(&theme, SIZE, false);
     let side = layout.sidebar.unwrap();
 
     // Clicking the sidebar Search field focuses it for IME text and incremental typing/backspace.
-    let side_pt = Point::new(side.x + 20.0, side.y + 40.0);
+    let side_pt = Point::new(side.x + 20.0, side.y + 14.0);
     let side_press = ui.input(env, &click(side_pt), SIZE);
     assert!(side_press.used && side_press.redraw);
     drop(ui.input(env, &release(side_pt), SIZE));
@@ -316,8 +374,8 @@ fn sidebar_search_pane_and_form_route_ime_and_keys() {
         ui.text_area().is_some(),
         "search field reports IME text_area"
     );
-    assert!(ui.text(env, &TextEvent::Commit("shel".into())).redraw);
-    assert!(ui.text(env, &TextEvent::Commit("lx".into())).redraw);
+    assert!(ui.text(env, &TextEvent::Commit("sour".into())).redraw);
+    assert!(ui.text(env, &TextEvent::Commit("cex".into())).redraw);
     let backspace = key_press(
         Key::Named(NamedKey::Backspace),
         Key::Named(NamedKey::Backspace),
@@ -327,7 +385,7 @@ fn sidebar_search_pane_and_form_route_ime_and_keys() {
     assert!(
         drawn_text(&ui.draw(env, SIZE))
             .iter()
-            .any(|t| t.contains("Shell")),
+            .any(|t| t.contains("Source")),
         "incremental text and Backspace stayed routed to sidebar search"
     );
 
@@ -344,7 +402,7 @@ fn sidebar_search_pane_and_form_route_ime_and_keys() {
     );
     check_text_applies_on_enter(&mut ui, env);
 
-    // Shift+Tab from the App page background reaches Shell, the last control.
+    // Shift+Tab from the Appearance page's background reaches Projector, the last control.
     send(&mut ui, &fx.host, vec![ChromeMessage::ClearSearch]);
     drop(ui.draw(env, SIZE));
     let body_pt = Point::new(
@@ -354,9 +412,18 @@ fn sidebar_search_pane_and_form_route_ime_and_keys() {
     drop(ui.input(env, &click(body_pt), SIZE));
     drop(ui.input(env, &release(body_pt), SIZE));
     drop(ui.input(env, &tab(Modifiers::SHIFT), SIZE));
-    drop(ui.draw(env, SIZE));
-    assert!(ui.text_area().is_some(), "form field reports IME text_area");
-    assert!(ui.text(env, &TextEvent::Commit("a".into())).redraw);
+    let space = key_press(
+        Key::Named(NamedKey::Space),
+        Key::Named(NamedKey::Space),
+        Modifiers::default(),
+    );
+    let toggled = Action::Edit {
+        target: EditTarget::App {
+            field: "projector".into(),
+        },
+        change: Change::Set(Setting::Bool(true)),
+    };
+    assert_eq!(ui.input(env, &space, SIZE).actions, [toggled]);
 }
 
 #[test]
@@ -591,7 +658,7 @@ fn node_settings_open_closes_picker_routes_text_and_respects_trust_precedence() 
             .unwrap()
     );
     let side = Layout::compute(&fx.app.theme, SIZE, false).sidebar.unwrap();
-    let search_pt = Point::new(side.x + 20.0, side.y + 40.0);
+    let search_pt = Point::new(side.x + 20.0, side.y + 14.0);
     assert!(
         fx.app
             .input(&mut fx.host, fx.window, &click(search_pt), SIZE)
@@ -684,7 +751,7 @@ fn live_app_theme_edits_show_toasts_and_support_undo_redo() {
     assert!(
         drawn_text(&fx.app.draw(&mut fx.host, fx.window, SIZE).unwrap())
             .iter()
-            .any(|t| t == "Updated Mode")
+            .any(|t| t == "Updated Light or dark")
     );
 
     assert!(
@@ -705,7 +772,7 @@ fn live_app_theme_edits_show_toasts_and_support_undo_redo() {
     assert!(
         drawn_text(&fx.app.draw(&mut fx.host, fx.window, SIZE).unwrap())
             .iter()
-            .any(|t| t == "Reset Mode")
+            .any(|t| t == "Reset Light or dark")
     );
 
     check_theme_choices(&mut fx);
@@ -715,41 +782,42 @@ fn live_app_theme_edits_show_toasts_and_support_undo_redo() {
 }
 
 fn check_theme_choices(fx: &mut Fixture) {
-    use super::super::appearance::app_fields;
-    use achart_desktop::THEME_SETTING;
-    use achart_host::settings_schema::FieldKind;
-
     edit_app(fx, THEME_SETTING, Change::Set(Setting::Str("stone".into())));
-    let (schema, values) = app_fields(fx.preferences());
-    assert_eq!(values.str(THEME_SETTING).unwrap(), "stone");
-    assert_eq!(values.str("custom-theme").unwrap(), "");
-    let FieldKind::Choice { options, .. } = &schema.field(THEME_SETTING).unwrap().kind else {
-        panic!("expected bundled themes");
-    };
-    assert_eq!(options.len(), 7);
+    assert_eq!(theme_names(fx).len(), 7, "the bundled themes");
 
-    edit_app(
-        fx,
-        "custom-theme",
-        Change::Set(Setting::Str(" dark-ocean ".into())),
-    );
-    let (schema, values) = app_fields(fx.preferences());
-    assert_eq!(values.str("custom-theme").unwrap(), "dark-ocean");
+    // A theme whose file is gone stays the choice it is.
+    let gone = Change::Set(Setting::Str("dark-ocean".into()));
+    edit_app(fx, THEME_SETTING, gone);
     assert_eq!(fx.app.appearance.theme, "dark-ocean");
-    let FieldKind::Choice { options, .. } = &schema.field(THEME_SETTING).unwrap().kind else {
-        panic!("expected a custom theme choice");
-    };
-    assert!(
-        options
-            .iter()
-            .any(|option| option.value == "dark-ocean" && option.label == "Custom")
-    );
-    edit_app(fx, "custom-theme", Change::Reset);
+    assert_eq!(theme_names(fx).last().unwrap(), "Dark ocean");
+    edit_app(fx, THEME_SETTING, Change::Reset);
     assert_eq!(fx.app.appearance.theme, crate::bundled::DEFAULT_THEME);
+
+    // The user's own files are choices once Settings opens, less the overlays and broken files.
+    let folder = fx.app.theme_files.themes.clone();
+    std::fs::create_dir_all(&folder).unwrap();
+    let files = [
+        ("my-paper", "version = 1\nbase = \"default\"\n"),
+        ("quiet-grid", "version = 1\n"),
+        ("broken", "version = "),
+    ];
+    for (name, text) in files {
+        std::fs::write(folder.join(name).with_extension("toml"), text).unwrap();
+    }
+    fx.app.open_settings_full(&mut fx.host, fx.window);
+    assert_eq!(theme_names(fx)[7..], ["My paper"]);
+}
+
+/// The names the Theme setting offers.
+fn theme_names(fx: &Fixture) -> Vec<String> {
+    let (schema, _) = app_fields(fx.preferences(), &fx.app.app_choices);
+    let FieldKind::Choice { options, .. } = &schema.field(THEME_SETTING).unwrap().kind else {
+        panic!("expected a choice of themes");
+    };
+    options.iter().map(|option| option.label.clone()).collect()
 }
 
 fn check_overlay_order(fx: &mut Fixture) {
-    use super::super::appearance::app_fields;
     use achart_desktop::{MAX_OVERLAYS, OVERLAYS_SETTING};
 
     edit_app(
@@ -760,7 +828,7 @@ fn check_overlay_order(fx: &mut Fixture) {
     edit_app(fx, "red-up", Change::Set(Setting::Bool(true)));
     // Repeating the same selection must not append a second copy.
     edit_app(fx, "red-up", Change::Set(Setting::Bool(true)));
-    let (_, values) = app_fields(fx.preferences());
+    let (_, values) = app_fields(fx.preferences(), &fx.app.app_choices);
     assert_eq!(
         values.str(OVERLAYS_SETTING).unwrap(),
         "custom projector red-up"
@@ -802,7 +870,7 @@ fn live_shell_setting_swaps_and_supports_undo() {
         .load_plugin(&crate::test_support::shell_wasm(), &[])
         .unwrap();
     crate::shell::start(&mut fx.host, &fx.app.theme, &fx.app.keymap);
-    assert_eq!(fx.host.shell(), Some(crate::bundled::SHELL_DEFAULT));
+    assert_eq!(fx.host.shell(), Some(SHELL_DEFAULT));
     fx.app.open_settings_full(&mut fx.host, fx.window);
 
     fx.app.apply_settings_actions(
@@ -820,12 +888,27 @@ fn live_shell_setting_swaps_and_supports_undo() {
         None,
         "clearing shell swaps to plain window"
     );
+    let (schema, _) = app_fields(fx.preferences(), &fx.app.app_choices);
+    let schema = shown_fields(schema);
+    let FieldKind::Choice { options, .. } = &schema.field(SHELL_SETTING).unwrap().kind else {
+        panic!("expected a choice of shells");
+    };
+    let names: Vec<_> = options.iter().map(|option| option.label.as_str()).collect();
+    assert_eq!(names, ["Workstation", "None"]);
     assert!(
         fx.app
             .input(&mut fx.host, fx.window, &undo_key(), SIZE)
             .unwrap()
     );
-    assert_eq!(fx.host.shell(), Some(crate::bundled::SHELL_DEFAULT));
+    assert_eq!(fx.host.shell(), Some(SHELL_DEFAULT));
+    let (schema, _) = app_fields(fx.preferences(), &fx.app.app_choices);
+    assert!(schema.field(SHELL_SETTING).is_some(), "the palette has it");
+    let shown = shown_fields(schema);
+    assert!(
+        shown.field(SHELL_SETTING).is_none(),
+        "with nothing to choose"
+    );
+    assert!(shown.field(achart_desktop::OVERLAYS_SETTING).is_none());
 }
 
 /// The sample source's `history` in your defaults, as `preferences.toml` holds it.
@@ -944,9 +1027,12 @@ fn a_default_set_to_the_value_it_holds_leaves_undo_to_the_app_setting() {
     fx.app.open_settings_full(&mut fx.host, fx.window);
     edit(&mut fx, history_field(), Setting::Int(250));
     edit_mode_to_light(&mut fx);
-    assert!(toast_shows(&mut fx, "Updated Mode"));
+    assert!(toast_shows(&mut fx, "Updated Light or dark"));
     edit(&mut fx, history_field(), Setting::Int(250));
-    assert!(toast_shows(&mut fx, "Updated Mode"), "no Undo toast");
+    assert!(
+        toast_shows(&mut fx, "Updated Light or dark"),
+        "no Undo toast"
+    );
     assert!(!toast_shows(&mut fx, "Updated Initial bars"));
     press_times(&mut fx, &undo_key(), 1);
     assert_eq!(fx.app.theme.mode(), Mode::Dark, "Undo took back the mode");
@@ -969,7 +1055,10 @@ fn a_chart_value_set_to_the_value_it_holds_leaves_undo_to_the_app_setting() {
     edit(&mut fx, history_on_this_chart(), Setting::Int(222));
     edit_mode_to_light(&mut fx);
     edit(&mut fx, history_on_this_chart(), Setting::Int(222));
-    assert!(toast_shows(&mut fx, "Updated Mode"), "no Undo toast");
+    assert!(
+        toast_shows(&mut fx, "Updated Light or dark"),
+        "no Undo toast"
+    );
     press_times(&mut fx, &undo_key(), 1);
     assert_eq!(fx.app.theme.mode(), Mode::Dark, "Undo took back the mode");
 }

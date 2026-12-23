@@ -1,13 +1,17 @@
-//! The app form shows named themes and switches. Preferences keep the engine's theme
-//! name and ordered list so a bundled choice can coexist with the user's own files.
+//! The app form shows themes by name and switches. Preferences keep the engine's theme name and
+//! ordered list, so a bundled choice can coexist with the user's own files.
 
 use achart_core::{Setting, Settings};
-use achart_desktop::{Appearance, MAX_OVERLAYS, OVERLAYS_SETTING, Preferences, THEME_SETTING};
+use achart_desktop::{
+    Appearance, Host, MAX_OVERLAYS, OVERLAYS_SETTING, Preferences, SHELL_SETTING, THEME_SETTING,
+    ThemeFiles, ThemeOrigin,
+};
 use achart_host::settings_schema::{
     Choice, FieldKind, SettingsSchema, StaticField, StaticGroup, StaticSettingsSchema, ToSchema,
 };
 
-use crate::bundled::DEFAULT_THEME;
+use super::catalog::{display_name, humanize_id};
+use crate::bundled::{DEFAULT_THEME, SHELL_DEFAULT};
 
 const THEMES: [(&str, &str); 7] = [
     (DEFAULT_THEME, "AChart"),
@@ -28,15 +32,9 @@ const OVERLAYS: [StaticField; 3] = [
         .with_help("Preset for higher contrast and larger text"),
 ];
 
-const CUSTOM_THEME: &str = "custom-theme";
-
-const APPEARANCE: [StaticField; 3] = {
+const APPEARANCE: [StaticField; 2] = {
     let [theme, _, mode] = crate::APPEARANCE_FIELDS;
-    [
-        theme,
-        StaticField::text(CUSTOM_THEME, "Custom theme", "").with_help("Theme file name"),
-        mode.with_help("Light or dark, or follow the system"),
-    ]
+    [mode, theme]
 };
 
 const STACK: [StaticField; 4] = [
@@ -49,57 +47,120 @@ const STACK: [StaticField; 4] = [
 
 const PICKERS: StaticSettingsSchema = StaticSettingsSchema::new(&[
     StaticGroup::inputs("Appearance", &APPEARANCE),
-    StaticGroup::inputs("Overlays", &STACK),
+    StaticGroup::inputs("Adjustments", &STACK),
     crate::shell::GROUP,
 ]);
 
-/// The same app fields and values for Settings, Search, Changed and the command palette.
-pub(crate) fn app_fields(preferences: &Preferences) -> (SettingsSchema, Settings) {
+/// What the app's settings can be set to that depends on this computer: the user's own themes
+/// and the installed shells. Reading them opens files, so [`AChart`](crate::app::AChart) keeps
+/// them from when Settings or the command palette opened.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct AppChoices {
+    /// The names of the theme files in the user's folder, less the overlays, which lie on a
+    /// theme rather than being one.
+    themes: Vec<String>,
+    /// The id and name of each installed shell.
+    shells: Vec<(String, String)>,
+}
+
+impl AppChoices {
+    pub(crate) fn read(host: &Host, files: &ThemeFiles) -> Self {
+        let listed = files.list().themes.into_iter().filter(|listed| {
+            listed.origin == ThemeOrigin::User
+                && listed.file.as_ref().is_ok_and(|file| file.base.is_some())
+        });
+        let shells = host.installed_shells().into_iter();
+        Self {
+            themes: listed.map(|listed| listed.name).collect(),
+            shells: shells
+                .map(|id| {
+                    let name = display_name(host, &id);
+                    (id, name)
+                })
+                .collect(),
+        }
+    }
+
+    /// The bundled themes, the user's own, and `theme` if it is neither, such as one whose file
+    /// was deleted.
+    fn theme_options(&self, theme: &str) -> Vec<Choice> {
+        let mut options: Vec<_> = THEMES.map(|(value, label)| choice(value, label)).into();
+        let own = self.themes.iter().map(String::as_str);
+        for name in own.chain([theme]) {
+            if !options.iter().any(|option| option.value == name) {
+                options.push(choice(name, &humanize_id(name)));
+            }
+        }
+        options
+    }
+
+    /// The installed shells, and `shell` if it isn't one, such as one the user removed.
+    fn shell_options(&self, shell: &str) -> Vec<Choice> {
+        let mut options: Vec<_> = self
+            .shells
+            .iter()
+            .map(|(id, name)| choice(id, name))
+            .collect();
+        if !options.iter().any(|option| option.value == shell) {
+            let label = if shell.is_empty() {
+                "None".to_owned()
+            } else {
+                humanize_id(shell)
+            };
+            options.push(choice(shell, &label));
+        }
+        options
+    }
+}
+
+fn choice(value: &str, label: &str) -> Choice {
+    Choice {
+        value: value.into(),
+        label: label.into(),
+    }
+}
+
+/// The same app fields and values for Settings, Search and the command palette.
+pub(crate) fn app_fields(
+    preferences: &Preferences,
+    choices: &AppChoices,
+) -> (SettingsSchema, Settings) {
     let saved = preferences.app(&crate::SETTINGS.to_schema());
     let appearance = current(&saved);
-    let custom = !THEMES.iter().any(|(name, _)| *name == appearance.theme);
+    let shell = saved.str(SHELL_SETTING).unwrap_or(SHELL_DEFAULT);
     let mut schema = PICKERS.to_schema();
-    if let Some(theme) = schema
-        .groups
-        .iter_mut()
-        .flat_map(|group| &mut group.fields)
-        .find(|field| field.name == THEME_SETTING)
-    {
-        let mut options: Vec<_> = THEMES
-            .iter()
-            .map(|&(value, label)| Choice {
-                value: value.into(),
-                label: label.into(),
-            })
-            .collect();
-        if custom {
-            options.push(Choice {
-                value: appearance.theme.clone(),
-                label: "Custom".into(),
-            });
-        }
-        theme
-            .keywords
-            .extend(options.iter().map(|option| option.label.clone()));
-        theme.kind = FieldKind::Choice {
-            default: DEFAULT_THEME.into(),
+    for field in schema.groups.iter_mut().flat_map(|group| &mut group.fields) {
+        let (default, options) = match field.name.as_str() {
+            THEME_SETTING => (DEFAULT_THEME, choices.theme_options(&appearance.theme)),
+            SHELL_SETTING => (SHELL_DEFAULT, choices.shell_options(shell)),
+            _ => continue,
+        };
+        let names = options.iter().map(|option| option.label.clone());
+        field.keywords.extend(names);
+        field.kind = FieldKind::Choice {
+            default: default.into(),
             options,
         };
     }
-    let values = appearance.write(saved);
-    let mut values = values.with(
-        CUSTOM_THEME,
-        if custom {
-            appearance.theme.as_str()
-        } else {
-            ""
-        },
-    );
+    let mut values = appearance.write(saved);
     for overlay in OVERLAYS {
         let enabled = appearance.overlays.iter().any(|name| name == overlay.name);
         values = values.with(overlay.name, enabled);
     }
     (schema, values)
+}
+
+/// The fields the Appearance page and Search show. The rest stay in the command palette: the
+/// overlays' order, which the switches set, and a choice with nothing else to choose.
+pub(super) fn shown_fields(mut schema: SettingsSchema) -> SettingsSchema {
+    for group in &mut schema.groups {
+        group.fields.retain(|field| match &field.kind {
+            FieldKind::Choice { options, .. } => options.len() > 1,
+            _ => field.name != OVERLAYS_SETTING,
+        });
+    }
+    schema.groups.retain(|group| !group.fields.is_empty());
+    schema
 }
 
 /// Resolve legacy mode names the same way as the bundled theme directory at startup.
@@ -111,25 +172,14 @@ pub(crate) fn current(saved: &Settings) -> Appearance {
     appearance
 }
 
-pub(super) fn is_file_input(field: &str) -> bool {
-    matches!(field, CUSTOM_THEME | OVERLAYS_SETTING)
-}
-
 /// Translate display controls to a single edit of the underlying preference.
 pub(crate) fn stored_value(field: &str, value: Setting, saved: &Settings) -> Option<Setting> {
-    if is_file_input(field) {
+    if field == OVERLAYS_SETTING {
         let Setting::Str(text) = value else {
             return None;
         };
-        if field == OVERLAYS_SETTING {
-            return Some(Setting::Str(
-                text.split_whitespace().collect::<Vec<_>>().join(" "),
-            ));
-        }
-        let name = text.trim();
-        return Some(Setting::Str(
-            if name.is_empty() { DEFAULT_THEME } else { name }.to_owned(),
-        ));
+        let names: Vec<_> = text.split_whitespace().collect();
+        return Some(Setting::Str(names.join(" ")));
     }
     if !is_switch(field) {
         return Some(value);
@@ -154,9 +204,7 @@ fn is_switch(field: &str) -> bool {
 }
 
 pub(crate) fn stored_field(field: &str) -> &str {
-    if field == CUSTOM_THEME {
-        THEME_SETTING
-    } else if is_switch(field) {
+    if is_switch(field) {
         OVERLAYS_SETTING
     } else {
         field

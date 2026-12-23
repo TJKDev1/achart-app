@@ -28,7 +28,7 @@ use crate::app::{AChart, AUTOSAVE_EVERY, PALETTE_ADD, PLUGINS, installed_command
 use crate::bundled::MOVING_AVERAGE;
 use crate::settings_ui::catalog::{input_schema, subject_title};
 use crate::settings_ui::search::{Destination, search_fields};
-use crate::settings_ui::{Action, Change, EditTarget, SettingsUi};
+use crate::settings_ui::{Action, Change, EditTarget, SettingsEnv, SettingsUi};
 use crate::test_support::{
     PROVIDER_ID, SEARCH_ID, bars_with_volume, empty_folder, line_wasm, moving_average_wasm,
     named_key_press, provider_wasm, redo, search_wasm, shell_wasm, undo, volume_wasm,
@@ -1400,8 +1400,13 @@ fn source_offers_the_bars_columns_in_search_and_on_both_pages() {
     add(&mut app, &mut host, window, "ema 20");
     let bars = ["open", "high", "low", "close", "volume"];
     let chart = chart_of(&app, window);
-    let preferences = crate::preferences::of(&host);
-    let results = search_fields(&host, preferences, Some(chart), "source");
+    let env = SettingsEnv {
+        host: &host,
+        preferences: crate::preferences::of(&host),
+        theme: &app.theme,
+        choices: &app.app_choices,
+    };
+    let results = search_fields(env, Some(chart), "source");
     let columns_of = |page: &str| {
         let hit = results.hits.iter().find(|hit| hit.page_name == page);
         hit.unwrap().columns.clone()

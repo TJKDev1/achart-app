@@ -2396,7 +2396,7 @@ fn dark_mode_switches_the_mode_with_undo_and_shows_whether_it_is_dark() {
         has_text(&drawn, "Light mode"),
         "the toast names the new mode"
     );
-    assert!(!has_text(&drawn, "Updated Mode"));
+    assert!(!has_text(&drawn, "Updated Light or dark"));
 
     app.run_command(&mut host, window, UNDO);
     assert_eq!(

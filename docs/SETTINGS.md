@@ -213,7 +213,7 @@ One set, used on every settings surface. Nothing else draws settings.
 | Popover | 120 ms fade and 4 px rise in, 90 ms out, none under reduced motion. Flips at an edge, traps focus, closes on Esc or outside click |
 | Toast | A few words plus Undo, or Redo after an undo; pauses while hovered or focused; hides after 6 s; one at a time. Inside the settings window when it is open, above the status bar otherwise |
 | Colour picker | The field's default role first, then eight theme colours with a check on the current one, the name of the hovered colour above them, and a plain hex field holding the current colour. Arrow keys move |
-| Segmented control | Two to four options. Selected is a solid fill and weight 600 with no width change; the 2 px ring is for focus only. Arrow keys move and select |
+| Segmented control | Two to four options. Selected follows the theme's `selected-option` tokens (DESIGN-SYSTEM.md §3) with no width change; the 2 px ring is for focus only. Arrow keys move and select |
 | Field row | Label left, control right, at every width. `?` on hover when the field has help; help as a tooltip on Tab focus or a `?` click, never on a focus the app moves. States: set (dot), set at another scope (note, §5), error, disabled (its switch is off; `?` and steppers faint), search match, flash |
 
 The supporting pieces have one style each: button (primary, secondary, quiet, icon), number

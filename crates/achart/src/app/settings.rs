@@ -17,7 +17,7 @@ use super::{AChart, REDO, UNDO};
 use crate::charts;
 use crate::preferences;
 use crate::report;
-use crate::settings_ui::appearance;
+use crate::settings_ui::appearance::{self, AppChoices};
 use crate::settings_ui::catalog::{chart_reset_plan, plugin_schema};
 use crate::settings_ui::undo::{PrefSnapshot, PrefUndo, write_app_setting};
 use crate::settings_ui::{
@@ -47,6 +47,7 @@ impl AChart {
     /// Opens the full Settings screen in `window`, closing any open source picker first.
     pub(crate) fn open_settings_full(&mut self, host: &mut Host, window: WindowKey) -> bool {
         self.close_picker(host);
+        self.app_choices = AppChoices::read(host, &self.theme_files);
         let chart = self.windows.window(window).and_then(ChartWindow::focus);
         self.settings = Some(SettingsUi::open_full(window, chart));
         true
@@ -60,6 +61,7 @@ impl AChart {
         plugin: &str,
     ) -> bool {
         self.close_picker(host);
+        self.app_choices = AppChoices::read(host, &self.theme_files);
         let chart = self.windows.window(window).and_then(ChartWindow::focus);
         self.settings = Some(SettingsUi::open_plugin(window, chart, plugin));
         true
@@ -69,6 +71,7 @@ impl AChart {
     /// (`ShellEffect::OpenSettings`).
     pub(crate) fn open_settings_node(&mut self, host: &mut Host, open: SubjectOpen) -> bool {
         self.close_picker(host);
+        self.app_choices = AppChoices::read(host, &self.theme_files);
         let chart = self
             .windows
             .window(open.window)
@@ -94,6 +97,7 @@ impl AChart {
                 preferences: preferences::of(host),
                 host,
                 theme: &self.theme,
+                choices: &self.app_choices,
             };
             let Some(settings) = &mut self.settings else {
                 return false;
@@ -130,6 +134,7 @@ impl AChart {
                 preferences: preferences::of(host),
                 host,
                 theme: &self.theme,
+                choices: &self.app_choices,
             };
             let Some(settings) = &mut self.settings else {
                 return false;
@@ -231,7 +236,7 @@ impl AChart {
         edit: &FieldEdit<'_>,
         toast: Option<&str>,
     ) {
-        let (schema, values) = appearance::app_fields(preferences::of(host));
+        let (schema, values) = appearance::app_fields(preferences::of(host), &self.app_choices);
         let Some(spec) = schema.field(edit.field) else {
             return;
         };

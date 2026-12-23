@@ -3,24 +3,31 @@
 use achart_desktop::{Cursor, LogicalSize, TextArea};
 use achart_draw::input::{Input, PointerEvent, TouchEvent, WheelEvent};
 use achart_draw::theme::{ColorToken, LengthToken, Theme};
-use achart_draw::{Command, Dash, Length, Paint, Point, Rect, Stroke};
+use achart_draw::{Command, Dash, Length, Paint, Point, Rect, Stroke, shadow};
 use achart_ui::{Area, Popover};
 
-/// Maximum dialog width in Full mode (220 px sidebar + 640 px form pane).
-pub(crate) const MAX_FULL_WIDTH: f32 = 860.0;
+/// The dialog's largest size in Full mode.
+pub(crate) const MAX_FULL_WIDTH: f32 = 1160.0;
+pub(crate) const MAX_FULL_HEIGHT: f32 = 820.0;
 /// Maximum panel width in Quick mode, matching the engine's `SettingsScreen`.
 pub(crate) const MAX_QUICK_WIDTH: f32 = 640.0;
-/// Sidebar width in Full mode on wide windows.
-const SIDEBAR_WIDTH: f32 = 220.0;
+/// The widest a page's column gets, so a control stays near its label in a wide dialog.
+pub(crate) const MAX_PAGE_WIDTH: f32 = 680.0;
+/// Navigation width in Full mode on wide windows.
+const SIDEBAR_WIDTH: f32 = 232.0;
 /// Sidebar floor, unless 45% of the dialog is narrower.
 const MIN_SIDEBAR_WIDTH: f32 = 150.0;
 /// Target fraction of the dialog width given to the sidebar before clamping.
 const SIDEBAR_RATIO: f32 = 0.28;
 /// Maximum fraction of the dialog width given to the sidebar on narrow windows.
 const MAX_SIDEBAR_RATIO: f32 = 0.45;
-/// Header vertical padding budget in multiples of `MediumSpace` (top/bottom margins plus button
-/// vertical inset).
-const HEADER_PADDING_UNITS: f32 = 4.0;
+
+const EMPTY: Rect = Rect {
+    x: 0.0,
+    y: 0.0,
+    width: 0.0,
+    height: 0.0,
+};
 
 /// Regions of the Settings overlay in window pixels, recomputed on draw and input.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -29,92 +36,126 @@ pub(crate) struct Layout {
     pub(crate) window: Rect,
     /// Outer dialog frame.
     pub(crate) dialog: Rect,
-    /// Left navigation sidebar (inner padded area), `None` in Quick mode.
+    /// The bar across the dialog's top.
+    pub(crate) bar: Rect,
+    /// Where the bar's title and buttons go.
+    pub(crate) bar_content: Rect,
+    /// The navigation's surface, from the bar to the dialog's foot. `None` in Quick mode.
+    pub(crate) nav: Option<Rect>,
+    /// The padded area inside [`nav`](Self::nav).
     pub(crate) sidebar: Option<Rect>,
-    /// Vertical divider x-coordinate between sidebar and right pane.
-    pub(crate) divider_x: Option<f32>,
-    /// Right-pane header (or Quick-mode top bar), inner padded area.
-    pub(crate) header: Rect,
-    /// Main right-pane content area where `SettingsScreen` or another view draws.
+    /// The page's title and buttons, above [`body`](Self::body). `None` in Quick mode.
+    pub(crate) header: Option<Rect>,
+    /// Main content area where `SettingsScreen` or another view draws.
     pub(crate) body: Rect,
+    /// The radius of the dialog's corners, 0 for square ones.
+    radius: f32,
 }
 
 impl Default for Layout {
     fn default() -> Self {
-        let zero = Rect {
-            x: 0.0,
-            y: 0.0,
-            width: 0.0,
-            height: 0.0,
-        };
         Self {
-            window: zero,
-            dialog: zero,
+            window: EMPTY,
+            dialog: EMPTY,
+            bar: EMPTY,
+            bar_content: EMPTY,
+            nav: None,
             sidebar: None,
-            divider_x: None,
-            header: zero,
-            body: zero,
+            header: None,
+            body: EMPTY,
+            radius: 0.0,
         }
     }
 }
 
-/// Horizontal split of the dialog between optional sidebar and right pane.
-struct Split {
-    sidebar: Option<Rect>,
-    divider_x: Option<f32>,
-    right_x: f32,
-    right_width: f32,
-}
-
 impl Layout {
-    /// Computes dialog, sidebar, header and body rectangles for `size` in `theme`.
+    /// Computes the dialog's regions for a window of `size` in `theme`.
     #[must_use]
     pub(crate) fn compute(theme: &Theme, size: LogicalSize<u32>, quick: bool) -> Self {
-        let margin = theme.length(LengthToken::LargeSpace);
+        let small = theme.length(LengthToken::SmallSpace);
         let pad = theme.length(LengthToken::MediumSpace);
+        let margin = theme.length(LengthToken::LargeSpace);
+        // `achart-ui` insets what it draws by a focus ring's reach.
+        let ring = theme.length(LengthToken::FocusWidth);
+        let control = theme.length(LengthToken::ControlHeight) + 2.0 * ring;
         #[expect(clippy::cast_precision_loss, reason = "window sizes fit in f32")]
         let (win_w, win_h) = (size.width as f32, size.height as f32);
         let window = Rect {
-            x: 0.0,
-            y: 0.0,
             width: win_w,
             height: win_h,
+            ..EMPTY
         };
-        let max_w = if quick {
-            MAX_QUICK_WIDTH
+        let (max_w, max_h) = if quick {
+            (MAX_QUICK_WIDTH, f32::INFINITY)
         } else {
-            MAX_FULL_WIDTH
+            (MAX_FULL_WIDTH, MAX_FULL_HEIGHT)
         };
-        let dialog_w = (win_w - 2.0 * margin).clamp(0.0, max_w);
-        let dialog_h = (win_h - 2.0 * margin).max(0.0);
+        let width = (win_w - 2.0 * margin).clamp(0.0, max_w);
+        let height = (win_h - 2.0 * margin).clamp(0.0, max_h);
         let dialog = Rect {
-            x: (win_w - dialog_w) / 2.0,
-            y: margin,
-            width: dialog_w,
-            height: dialog_h,
+            x: (win_w - width) / 2.0,
+            y: (win_h - height) / 2.0,
+            width,
+            height,
         };
-        let header_h = theme.length(LengthToken::TextMd) + HEADER_PADDING_UNITS * pad;
-        let split = split_dialog(dialog, pad, quick);
-        let header = Rect {
-            x: split.right_x + pad,
-            y: dialog.y + pad,
-            width: (split.right_width - 2.0 * pad).max(0.0),
-            height: (header_h - pad).max(0.0),
+        let bar = Rect {
+            height: (control + 2.0 * (small - ring)).min(height),
+            ..dialog
         };
-        let body_top = dialog.y + header_h;
-        let body = Rect {
-            x: split.right_x,
-            y: body_top,
-            width: split.right_width,
-            height: (dialog.y + dialog.height - body_top).max(0.0),
+        let bar_content = Rect {
+            x: bar.x + margin,
+            y: bar.y + small - ring,
+            width: (width - margin - small).max(0.0),
+            height: (bar.height - 2.0 * (small - ring)).max(0.0),
         };
-        Self {
+        let under_bar = Rect {
+            y: bar.y + bar.height,
+            height: height - bar.height,
+            ..dialog
+        };
+        let radius = theme.length(LengthToken::LargeRadius);
+        let framed = Self {
             window,
             dialog,
-            sidebar: split.sidebar,
-            divider_x: split.divider_x,
-            header,
+            bar,
+            bar_content,
+            nav: None,
+            sidebar: None,
+            header: None,
+            body: under_bar,
+            radius,
+        };
+        if quick {
+            return framed;
+        }
+        let nav_w = (width * SIDEBAR_RATIO)
+            .clamp(MIN_SIDEBAR_WIDTH, SIDEBAR_WIDTH)
+            .min(width * MAX_SIDEBAR_RATIO);
+        let nav = Rect {
+            width: nav_w,
+            ..under_bar
+        };
+        // Twice the margin beside a page at its widest, less where that would squeeze it.
+        let page_room = width - nav_w;
+        let side = ((page_room - MAX_PAGE_WIDTH) / 2.0).clamp(margin, 2.0 * margin);
+        let header = Rect {
+            x: nav.x + nav_w + side,
+            y: under_bar.y + margin - ring,
+            width: (page_room - 2.0 * side).clamp(0.0, MAX_PAGE_WIDTH),
+            height: control,
+        };
+        let body_top = header.y + header.height + pad - ring;
+        let body = Rect {
+            y: body_top,
+            height: (dialog.y + height - pad - body_top).max(0.0),
+            ..header
+        };
+        Self {
+            nav: Some(nav),
+            sidebar: Some(inset(nav, pad)),
+            header: Some(header),
             body,
+            ..framed
         }
     }
 
@@ -133,53 +174,73 @@ impl Layout {
     }
 }
 
-fn split_dialog(dialog: Rect, pad: f32, quick: bool) -> Split {
-    if quick {
-        return Split {
-            sidebar: None,
-            divider_x: None,
-            right_x: dialog.x,
-            right_width: dialog.width,
-        };
+/// Draws the scrim, then the dialog: the page's surface with the bar's and the navigation's over
+/// it, lines between them and an outline.
+pub(crate) fn frame_commands(layout: Layout) -> Vec<Command> {
+    let radius = layout.radius;
+    let corners = |top: f32, bottom_left: f32| [top, top, 0.0, bottom_left];
+    let mut commands = vec![
+        fill(layout.window, ColorToken::Scrim),
+        Command::Shadow {
+            rect: layout.dialog,
+            radius: Length::Pixels(radius),
+            color: Paint::Token(ColorToken::Shadow),
+            offset: Length::Token(LengthToken::ShadowOffset),
+            blur: Length::Token(LengthToken::ShadowBlur),
+        },
+        surface(layout.dialog, [radius; 4], ColorToken::Background),
+        surface(layout.bar, corners(radius, 0.0), ColorToken::Chrome),
+    ];
+    let foot = layout.bar.y + layout.bar.height;
+    let mut lines = vec![[
+        Point::new(layout.dialog.x, foot),
+        Point::new(layout.dialog.x + layout.dialog.width, foot),
+    ]];
+    if let Some(nav) = layout.nav {
+        commands.push(surface(nav, corners(0.0, radius), ColorToken::Surface1));
+        let right = nav.x + nav.width;
+        lines.push([
+            Point::new(right, nav.y),
+            Point::new(right, nav.y + nav.height),
+        ]);
     }
-    let rail_w = (dialog.width * SIDEBAR_RATIO)
-        .clamp(MIN_SIDEBAR_WIDTH, SIDEBAR_WIDTH)
-        .min((dialog.width * MAX_SIDEBAR_RATIO).max(0.0));
-    let rail = Rect {
-        x: dialog.x + pad,
-        y: dialog.y + pad,
-        width: (rail_w - 2.0 * pad).max(0.0),
-        height: (dialog.height - 2.0 * pad).max(0.0),
+    let thin = |color| Stroke {
+        color: Paint::Token(color),
+        width: Length::Token(LengthToken::ThinLineWidth),
+        dash: Dash::SOLID,
     };
-    Split {
-        sidebar: Some(rail),
-        divider_x: Some(dialog.x + rail_w),
-        right_x: dialog.x + rail_w,
-        right_width: (dialog.width - rail_w).max(0.0),
+    commands.push(Command::Segments {
+        stroke: thin(ColorToken::Divider),
+        segments: lines,
+    });
+    let mut outline = outline(layout.dialog, [radius; 4]);
+    outline.extend(outline.first().copied());
+    commands.push(Command::Polyline {
+        stroke: thin(ColorToken::Border),
+        points: outline,
+    });
+    commands
+}
+
+/// `rect` filled with `color`, its corners of `radii`, clockwise from the top left.
+fn surface(rect: Rect, radii: [f32; 4], color: ColorToken) -> Command {
+    let centre = Point::new(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
+    Command::FillTriangles {
+        color: Paint::Token(color),
+        triangles: shadow::fan(centre, &outline(rect, radii)),
     }
 }
 
-/// Draws the background scrim, dialog container and optional sidebar divider.
-pub(crate) fn frame_commands(layout: Layout) -> Vec<Command> {
-    let mut commands = vec![
-        fill(layout.window, ColorToken::Scrim),
-        fill(layout.dialog, ColorToken::Surface1),
-        outline(layout.dialog, ColorToken::Border),
-    ];
-    if let Some(x) = layout.divider_x {
-        commands.push(Command::Segments {
-            stroke: Stroke {
-                color: Paint::Token(ColorToken::Divider),
-                width: Length::Token(LengthToken::ThinLineWidth),
-                dash: Dash::SOLID,
-            },
-            segments: vec![[
-                Point::new(x, layout.dialog.y),
-                Point::new(x, layout.dialog.y + layout.dialog.height),
-            ]],
-        });
+/// The outline of `rect` with corners of `radii`, clockwise from the top left. The engine rounds
+/// all four corners alike, so each comes from an outline of its own radius.
+fn outline(rect: Rect, radii: [f32; 4]) -> Vec<Point> {
+    let mut points = Vec::new();
+    for (corner, radius) in radii.into_iter().enumerate() {
+        let round = shadow::rounded_outline(rect, radius);
+        let arc = round.len() / radii.len();
+        points.extend(round.into_iter().skip(corner * arc).take(arc));
     }
-    commands
+    points
 }
 
 /// Builds an `achart-ui` layout [`Area`] from `rect` and `focused`.
@@ -201,12 +262,17 @@ pub(crate) fn inset(rect: Rect, pad: f32) -> Rect {
     }
 }
 
-/// Wraps `commands` in a clip positioned at `rect`, followed by any unclipped `popover`.
+/// Wraps `commands`, which `theme` draws on surface step `step`, in a clip positioned at `rect`,
+/// followed by any unclipped `popover`, on step 2. Colours such as a selected row's are relative
+/// to the surface under them, and the window resolves whatever is left as on the background.
 pub(crate) fn clipped_frame(
+    theme: &Theme,
+    step: u8,
     rect: Rect,
-    commands: Vec<Command>,
+    mut commands: Vec<Command>,
     popover: Option<Popover>,
 ) -> Vec<Command> {
+    theme.resolve_tokens(&mut commands, step);
     let mut out = vec![Command::Clip {
         offset: Point::new(rect.x, rect.y),
         rect: Rect {
@@ -217,7 +283,8 @@ pub(crate) fn clipped_frame(
         },
         commands,
     }];
-    if let Some(popover) = popover {
+    if let Some(mut popover) = popover {
+        theme.resolve_tokens(&mut popover.commands, 2);
         out.extend(translate_commands(popover.commands, rect.x, rect.y));
     }
     out
@@ -309,17 +376,6 @@ pub(crate) fn contains(rect: Rect, point: Point) -> bool {
 fn fill(rect: Rect, color: ColorToken) -> Command {
     Command::FillRects {
         color: Paint::Token(color),
-        rects: vec![rect],
-    }
-}
-
-fn outline(rect: Rect, color: ColorToken) -> Command {
-    Command::StrokeRects {
-        stroke: Stroke {
-            color: Paint::Token(color),
-            width: Length::Token(LengthToken::ThinLineWidth),
-            dash: Dash::SOLID,
-        },
         rects: vec![rect],
     }
 }
