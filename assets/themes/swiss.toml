@@ -22,9 +22,19 @@ color.selected-option-edge = "#00000000"
 width.selected-option-underline = 2
 color.selected-option-underline = "{color.text}"
 
+# Prices and changes in the candles' own green and red, as in AChart.
+color.up-text = "{color.up}"
+color.down-text = "{color.down}"
+
 [light]
 knob.canvas = "#ffffff"
 knob.ink = "#0a0a0a"
+# Panels nearly as white as the chart: lines set them apart, not greys.
+color.surface-1 = "mix({knob.canvas}, {knob.ink}, 0.015 * {knob.contrast})"
+color.chrome = "#e9e7e1"
+color.divider = "#d6d4cd"
+color.text-muted = "mix({knob.canvas}, {knob.ink}, 0.74 * {knob.contrast})"
+color.track = "#f1f0ec"
 color.up = "#0b7a4a"
 color.down = "#c62828"
 color.neutral = "#5a5a54"
@@ -34,6 +44,12 @@ color.selected-row-down = "mix({color.down}, {color.on-accent}, 0.25)"
 [dark]
 knob.canvas = "#0c0c0b"
 knob.ink = "#f4f4f1"
+color.surface-1 = "mix({knob.canvas}, {knob.ink}, 0.03 * {knob.contrast})"
+color.surface-2 = "mix({knob.canvas}, {knob.ink}, 0.06 * {knob.contrast})"
+color.surface-3 = "mix({knob.canvas}, {knob.ink}, 0.085 * {knob.contrast})"
+color.surface-4 = "mix({knob.canvas}, {knob.ink}, 0.12 * {knob.contrast})"
+color.text-muted = "mix({knob.canvas}, {knob.ink}, 0.724 * {knob.contrast})"
+color.text-faint = "mix({knob.canvas}, {knob.ink}, 0.63 * {knob.contrast})"
 color.grid = "mix({knob.canvas}, {knob.ink}, 0.10 * {knob.contrast})"
 color.up = "#3dd68c"
 color.down = "#ff6b66"
