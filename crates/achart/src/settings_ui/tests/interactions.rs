@@ -1229,7 +1229,7 @@ fn a_defaults_edit_undoes_with_its_file_after_a_later_edit() {
     assert!(
         drawn_text(&fx.app.draw(&mut fx.host, fx.window, SIZE).unwrap())
             .iter()
-            .any(|t| t == "Redone"),
+            .any(|t| t == "Redone: live off"),
         "the Undo toast follows the walk"
     );
 }

@@ -332,9 +332,11 @@ impl AChart {
             Change::Reset => None,
         };
         let before = self.content_revision(host);
+        host.graph_mut().begin_group_with_label(label.as_str());
         let made = edit_and_feed(host, |host| {
             host.set_your_defaults(plugin, &Variant::All, &[(edit.field, value)])
         });
+        host.graph_mut().end_group();
         if let Err(error) = made {
             report(&format!("couldn't save `{plugin}` defaults: {error}"));
             return;
@@ -359,6 +361,7 @@ impl AChart {
             Change::Reset => None,
         };
         let before = self.content_revision(host);
+        host.graph_mut().begin_group_with_label(label.as_str());
         let made = edit_and_feed(host, |host| {
             // Your defaults are in the preferences file as well as the workspace's copy, for
             // every chart or for a symbol or timeframe.
@@ -371,6 +374,7 @@ impl AChart {
             host.set_layer_value(target, edit.field, next)
                 .map_err(|error| error.to_string())
         });
+        host.graph_mut().end_group();
         if let Err(error) = made {
             report(&format!("couldn't update `{}`: {error}", edit.field));
             return;

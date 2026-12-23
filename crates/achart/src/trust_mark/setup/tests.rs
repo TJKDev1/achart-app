@@ -318,7 +318,42 @@ fn every_choice_shows_in_a_narrow_window() {
             let right = panel.x + panel.width;
             assert!(at.x > panel.x && at.x + 13.0 < right, "{label} at {width}");
         }
+        for (right, room) in right_edges(&drawn) {
+            assert!(right <= room, "{right} is cut at {room}, {width} wide");
+        }
     }
+}
+
+/// How far right each fill and outline in a clip of `commands` goes, and how wide its clip is.
+fn right_edges(commands: &[Command]) -> Vec<(f32, f32)> {
+    let clips = commands.iter().filter_map(|command| {
+        let Command::Clip { rect, commands, .. } = command else {
+            return None;
+        };
+        Some((rect.width, commands))
+    });
+    clips
+        .flat_map(|(room, inside)| {
+            let own = inside.iter().flat_map(|command| match command {
+                Command::FillRects { rects, .. } | Command::StrokeRects { rects, .. } => {
+                    rects.iter().map(|rect| rect.x + rect.width).collect()
+                }
+                Command::Polyline { points, .. } => points.iter().map(|point| point.x).collect(),
+                Command::FillTriangles { triangles, .. } => triangles
+                    .as_flattened()
+                    .iter()
+                    .map(|point| point.x)
+                    .collect(),
+                Command::Segments { .. }
+                | Command::Text { .. }
+                | Command::Shadow { .. }
+                | Command::Clip { .. } => Vec::new(),
+            });
+            let mut edges: Vec<_> = own.map(|right| (right, room)).collect();
+            edges.extend(right_edges(inside));
+            edges
+        })
+        .collect()
 }
 
 #[test]

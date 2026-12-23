@@ -22,7 +22,7 @@ use crate::panel::{SCREEN_STEP, floating, rounded};
 const HEADING: &str = "Choose trust mark";
 
 /// Maximum panel width in logical pixels, matching the engine's trust screen proportions.
-const MAX_PANEL_WIDTH: f32 = 520.0;
+const MAX_PANEL_WIDTH: f32 = 580.0;
 
 /// Maximum panel height in logical pixels so controls stay compact on tall displays.
 const MAX_PANEL_HEIGHT: f32 = 540.0;
@@ -44,10 +44,11 @@ pub(crate) const COLOR_PRESETS: [(&str, Color); 8] = [
 
 /// How wide a colour is with its name, in ems.
 const COLOR_EMS: f32 = 7.0;
-/// How wide the field for a symbol or colour of the user's own is, in ems.
-const FIELD_EMS: f32 = 6.5;
+/// How wide the field for a symbol or colour of the user's own is, in ems: as narrow as a text
+/// field gets.
+const FIELD_EMS: f32 = 12.0;
 /// The narrowest a body with presets and their field side by side is, in ems.
-const NARROW_EMS: f32 = 36.0;
+const NARROW_EMS: f32 = 42.0;
 
 const SCROLL_KEY: Key = Key::named("trust_mark.setup.scroll");
 const SYMBOL_KEYS: Key = Key::named("trust_mark.setup.symbol");
