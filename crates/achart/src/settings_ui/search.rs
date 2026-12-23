@@ -146,7 +146,7 @@ struct ScanPage<'a> {
 }
 
 /// The names of `input`'s columns that `field` can name, if it's a column field.
-fn columns_for(field: &Field, input: Option<&Schema>) -> Vec<String> {
+pub(crate) fn columns_for(field: &Field, input: Option<&Schema>) -> Vec<String> {
     let (FieldKind::Column { types, .. }, Some(input)) = (&field.kind, input) else {
         return Vec::new();
     };

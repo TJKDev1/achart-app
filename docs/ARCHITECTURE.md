@@ -1164,7 +1164,8 @@ installed, so the app marks them: a plugin of the bundled table (§5) is bundled
 and one the user installed was installed when its folder was made, or else when its `plugin.wasm`
 last changed (§6). One whose times can't be read sorts last. It marks the search and Ask providers
 the same way. `ind.ma` also goes by `MA`, and by `SMA` and `EMA`, which set its type too, so `sma
-50` adds a simple average of 50 bars. The rows are built when the box opens, with the ones
+50` adds a simple average of 50 bars. An input that names a column takes only the columns of the
+chart's bars, so `ema 20 clo` has no row. The rows are built when the box opens, with the ones
 `app/palette/rows.rs` adds:
 
 - **Symbols** come from the source picker's catalogs, run by a `Picker` alone

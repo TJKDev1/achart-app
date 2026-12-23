@@ -15,7 +15,7 @@ use achart_desktop::{
     ChartWindow, Host, LayerTarget, PaletteAction, PaletteSources, Scope, SettingTarget, Subject,
     TargetScope, Variant, WindowKey,
 };
-use achart_host::settings_schema::{Choice, FieldKind};
+use achart_host::settings_schema::{Choice, Field, FieldKind};
 use achart_host::{SettingsForm, View};
 use achart_palette::{
     CatalogEntry, SymbolSearch, SymbolSource, Workspace, catalog_queries, split_words,
@@ -31,6 +31,7 @@ use crate::settings_ui::appearance::{AppChoices, app_fields};
 use crate::settings_ui::catalog::{
     bars_schema, chart_subjects, display_name, format_setting, input_schema,
 };
+use crate::settings_ui::search::columns_for;
 use crate::settings_ui::{Action as SettingsAction, Change, EditTarget, SubjectOpen};
 use crate::{in_use, preferences, report, workspaces};
 
@@ -101,21 +102,56 @@ fn add_form(sources: &mut PaletteSources, form: &SettingsForm<'_>, target: &Sett
     let entries = form.sections.iter().flat_map(|section| &section.entries);
     let added = sources.settings.iter_mut().skip(first);
     for (setting, entry) in added.zip(entries) {
-        let FieldKind::Column { default, .. } = &setting.field.kind else {
-            continue;
-        };
-        if entry.columns.is_empty() {
-            continue;
-        }
-        let options = entry.columns.iter().map(|&column| Choice {
-            value: column.to_owned(),
-            label: format_setting(&setting.field, &Setting::Str(column.to_owned())),
-        });
-        setting.field.kind = FieldKind::Choice {
-            default: default.clone(),
-            options: options.collect(),
-        };
+        offer_columns(&mut setting.field, &entry.columns);
     }
+}
+
+/// Makes each column input of the plugins `sources` can add a choice of the columns that the bars
+/// of `chart` have. So a phrase whose word is no column, such as `ema 20 clo`, has no row,
+/// instead of one that adds nothing when picked.
+pub(super) fn choose_add_columns(
+    sources: &mut PaletteSources,
+    host: &Host,
+    chart: Option<ChartId>,
+) {
+    let bars = bars_schema(host, chart);
+    for plugin in &mut sources.add_plugins {
+        let fields = plugin
+            .schema
+            .groups
+            .iter_mut()
+            .flat_map(|group| &mut group.fields);
+        for field in fields {
+            let columns = columns_for(field, bars);
+            // An Add fills in the default of an input it isn't given, so that has to be a choice.
+            if has_default(field, &columns) {
+                offer_columns(field, &columns);
+            }
+        }
+    }
+}
+
+/// Whether `columns` have the one `field` names by default.
+fn has_default(field: &Field, columns: &[String]) -> bool {
+    matches!(&field.kind, FieldKind::Column { default, .. } if columns.contains(default))
+}
+
+/// Turns `field`, if it names a column, into a choice of `columns`. It stays text with none known.
+fn offer_columns(field: &mut Field, columns: &[impl AsRef<str>]) {
+    let FieldKind::Column { default, .. } = &field.kind else {
+        return;
+    };
+    if columns.is_empty() {
+        return;
+    }
+    let options = columns.iter().map(|column| Choice {
+        value: column.as_ref().to_owned(),
+        label: format_setting(field, &Setting::Str(column.as_ref().to_owned())),
+    });
+    field.kind = FieldKind::Choice {
+        default: default.clone(),
+        options: options.collect(),
+    };
 }
 
 /// The series `series`'s own settings layer, of its plugin `plugin`, which a palette row sets.
