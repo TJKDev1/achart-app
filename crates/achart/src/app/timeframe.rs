@@ -8,15 +8,55 @@ use achart_core::{ChartId, NodeId, Owner, Setting, Settings};
 use achart_desktop::{
     EntryError, Host, LayerTarget, Subject, TargetScope, Variant, WindowKey, Windows,
 };
-use achart_host::LayerValues;
 use achart_host::catalog::{Entry, EntryKind, Timeframe};
-use achart_host::settings_schema::GroupRole;
+use achart_host::manifest::valid_id;
+use achart_host::settings_schema::{FieldKind, GroupRole};
+use achart_host::{Command, LayerValues};
 
 use super::{AChart, settings, walk_once};
 use crate::charts::{self, Bars, NotOpened, Picked, count_and_unit};
 use crate::report;
 use crate::settings_ui::catalog::plugin_schema;
 use crate::toast::Walk;
+
+/// The prefix of the commands that tell the shell which timeframes each source has. The source's
+/// plugin and the timeframe follow it, as in `chart.timeframe.src.kraken.4h`, and the title is the
+/// source's name, which is all a shell knows of a chart's source.
+///
+/// Nobody runs them: the View has no such list, and this can go once it does (achartengine#1050). Until
+/// then:
+///
+/// - a timeframe whose name no command's id can hold is left out, such as a month as `1M`;
+/// - `60m` and `1h` are two timeframes if a source has both, though their bars are the same;
+/// - another shell that lists every command it gets lists these too, and running one does nothing.
+const TIMEFRAME_COMMAND: &str = "chart.timeframe.";
+/// The command that says the app lists its sources' timeframes, also when no source has any. Without
+/// it a shell offers timeframes of its own.
+const LISTS_TIMEFRAMES: &str = "chart.timeframe";
+
+/// [`LISTS_TIMEFRAMES`] and a command for each timeframe of each loaded source ([`TIMEFRAME_COMMAND`]),
+/// for the shell alone.
+pub(super) fn timeframe_commands(host: &Host) -> Vec<Command> {
+    let sources = host.settings_schemas().filter_map(|(plugin, schema)| {
+        let field = schema.fields().find(|field| charts::is_timeframe(field))?;
+        let FieldKind::Choice { options, .. } = &field.kind else {
+            return None;
+        };
+        Some((plugin, options))
+    });
+    let listed = sources.flat_map(|(plugin, options)| {
+        // The name the View gives a chart's source, which is the plugin's id if it declares none.
+        let manifest = host.manifest(plugin);
+        let name = manifest.map_or(plugin, |manifest| manifest.display_name());
+        options.iter().filter_map(move |option| {
+            let id = format!("{TIMEFRAME_COMMAND}{plugin}.{}", option.value);
+            valid_id(&id).then(|| Command::new(id, name))
+        })
+    });
+    std::iter::once(Command::new(LISTS_TIMEFRAMES, "Timeframes"))
+        .chain(listed)
+        .collect()
+}
 
 impl AChart {
     /// Loads the bars of `chart` in the timeframe the host just named it by, or takes the name back

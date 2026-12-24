@@ -37,7 +37,7 @@ fn show(shell: &mut Workstation<Recorder>, view: &WindowView) {
 
 /// The chart a press on a timeframe in window `window` changes.
 fn changed(shell: &mut Workstation<Recorder>, window: u64) -> ChartId {
-    shell.apply_message(WindowId(window), Message::SetTimeframe("4h"));
+    shell.apply_message(WindowId(window), Message::SetTimeframe("4h".into()));
     let Some(Recorded::SetTimeframe(chart, _)) = shell.actions.calls.last() else {
         panic!("a timeframe set: {:?}", shell.actions.calls);
     };

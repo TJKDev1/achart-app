@@ -6,7 +6,7 @@ use achart_desktop::{
 use achart_draw::theme::Theme;
 use achart_host::settings_schema::{StaticField, StaticGroup, ToSchema};
 
-use crate::app::installed_commands;
+use crate::app::shell_commands;
 use crate::bundled::SHELL_DEFAULT;
 use crate::preferences;
 use crate::{SETTINGS, report};
@@ -37,7 +37,7 @@ pub(crate) fn reserved_chords() -> ReservedChords {
 /// falling back to [`SHELL_DEFAULT`] and then plain-window mode if a configured third-party
 /// shell is missing.
 pub(crate) fn start(host: &mut Host, theme: &Theme, keymap: &Keymap) {
-    let app_commands = installed_commands(host);
+    let app_commands = shell_commands(host);
     let context = ShellContext::new(theme, &app_commands, keymap, RESERVED_COMMANDS);
     let choice = ShellChoice::from_settings(&preferences::of(host).app(&SETTINGS.to_schema()));
     if let Err(error) = host.swap_shell(&choice, &context) {

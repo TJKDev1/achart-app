@@ -301,7 +301,7 @@ pub(crate) struct Told {
 
 /// Every command the app offers with the plugins loaded in `host`: its own [`commands`], one for
 /// each chart type (`Host::chart_type_commands`) and those of the drawing tools
-/// ([`tools::add_commands`]). The shell's Installed takes this list.
+/// ([`tools::add_commands`]).
 /// With plugins removed it also has the status bar's mark and the command that says a chart lost
 /// its prices ([`removal`](crate::removal)).
 pub(crate) fn installed_commands(host: &Host) -> Commands {
@@ -320,6 +320,14 @@ pub(crate) fn installed_commands(host: &Host) -> Commands {
             command: crate::indicators::REMOVE.into(),
         });
     }
+    app
+}
+
+/// The commands the shell's Installed takes: the [`installed_commands`] and those that tell it the
+/// sources' timeframes ([`timeframe::timeframe_commands`]).
+pub(crate) fn shell_commands(host: &Host) -> Commands {
+    let mut app = installed_commands(host);
+    app.commands.extend(timeframe::timeframe_commands(host));
     app
 }
 
@@ -475,7 +483,7 @@ impl AChart {
             preferences::of(host).keys(),
         );
         host.shell_installed(
-            &installed_commands(host),
+            &shell_commands(host),
             &self.keymap,
             shell::RESERVED_COMMANDS,
         );

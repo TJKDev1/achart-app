@@ -666,25 +666,26 @@ directions, from `color.grid` and `dash.grid`; the app has no setting for it yet
 **Shell.** `shell.default` implements the Workstation layout (DESIGN-SYSTEM §2). The top bar's left
 groups, with an upright divider between each two, are the symbol, which opens a source, with the
 source's name muted after it and chart tabs when the window has two or more charts; the timeframes
-15m, 1h, 4h and 1D, with 1m, 5m, 30m and 1W under More; the chart type, one icon toggle for each
-chart-type command the app lists, or a label toggle for a type the shell has no icon for, with the
-marked type on, which switch the active chart with the Set chart type call, and show only while a
-type is marked and the active chart is the one with this window's keyboard. The app marks the type
-of one chart, the focused window's, so the bar of another window shows that type and not its own
-chart's; Indicators, with a plus, which runs the app's `palette.add`; and the link menu, once there
-is another chart to link to or the chart is linked. Its right group is Search, a button as wide as a
-field that shows a magnifier and the app palette's shortcut as the host labels it, each key in a
-cap, and which runs the app's `palette` or opens the host's palette; a Layout menu with the splits,
-windows, installed panels and the rail and dock toggles; then after a divider the light or dark
-switch, a sun while dark and a moon while light, which runs the app's `dark-mode`, and Settings, two
-sliders until `achart-ui` has a gear (engine #1079), which runs the app's `settings`. A control
-whose command isn't installed, or that the app hid, is left out. When the window is too narrow for
-both groups, the left group gives way in steps until the right group fits: the source's name goes,
-then Search becomes an icon, then Indicators and the chart type go, then the timeframes and More
-become one timeframe menu, then the link menu goes, then the chart tabs, then the timeframe menu,
-and at last the symbol is cut. The shell measures each step with the theme's lengths and the host's
-text measurer. Menus open below the bar anywhere in the window (`Ui::set_popover_bounds`), and the
-bar's `achart-ui` area reaches `width.focus` past its controls so a focus ring isn't cut off.
+the chart's source has, 15m, 1h, 4h and 1D side by side and the others under More; the chart type,
+one icon toggle for each chart-type command the app lists, or a label toggle for a type the shell
+has no icon for, with the marked type on, which switch the active chart with the Set chart type
+call, and show only while a type is marked and the active chart is the one with this window's
+keyboard. The app marks the type of one chart, the focused window's, so the bar of another window
+shows that type and not its own chart's; Indicators, with a plus, which runs the app's
+`palette.add`; and the link menu, once there is another chart to link to or the chart is linked. Its
+right group is Search, a button as wide as a field that shows a magnifier and the app palette's
+shortcut as the host labels it, each key in a cap, and which runs the app's `palette` or opens the
+host's palette; a Layout menu with the splits, windows, installed panels and the rail and dock
+toggles; then after a divider the light or dark switch, a sun while dark and a moon while light,
+which runs the app's `dark-mode`, and Settings, two sliders until `achart-ui` has a gear (engine
+#1079), which runs the app's `settings`. A control whose command isn't installed, or that the app
+hid, is left out. When the window is too narrow for both groups, the left group gives way in steps
+until the right group fits: the source's name goes, then Search becomes an icon, then Indicators and
+the chart type go, then the timeframes and More become one timeframe menu, then the link menu goes,
+then the chart tabs, then the timeframe menu, and at last the symbol is cut. The shell measures each
+step with the theme's lengths and the host's text measurer. Menus open below the bar anywhere in the
+window (`Ui::set_popover_bounds`), and the bar's `achart-ui` area reaches `width.focus` past its
+controls so a focus ring isn't cut off.
 
 The bar and the status bar speak of one chart, the active one: the chart whose tab is chosen, or
 with All chosen the one the user pressed last, whose tab is then strong and in the text colour while
@@ -715,17 +716,23 @@ for that fill. It leaves out Search's label too, and draws the field's own conte
 goes once the engine's controls look this way by themselves (engine #1048).
 
 **Timeframes.** The engine only names a chart's timeframe when the shell sets it, so the app loads
-the bars (`app/timeframe.rs`): it sets the choice in the source's settings that answers to
-"timeframe", as one undo step with the name. A chart that shares its source with another, linked or
-not, gets its own first, so the other keeps its bars. A timeframe the source lacks leaves the chart
-as it is, with the notice "No such timeframe", and so do the other charts of a link group: one never
-takes a name its bars don't have. A chart's name follows its bars: an interval changed in the
-settings, by search or by a plan names the chart too, and a workspace saved with a wrong name opens
-with the right one. Where no name fits, because a setting for the charts of one timeframe gives
-their source another, the chart says none. A chart whose source's plugin is removed keeps its name,
-which nothing can check, and a restore puts a wrong one right. A step of the history that only
-changed a name isn't the user's: undo and redo pass over it, and if they still end at a wrong name,
-the app corrects it, which drops the redo, and the toast then has no Redo button.
+the bars (`app/timeframe.rs`). The shell isn't told either which timeframes a source has (engine
+#1050), so the app lists them for it as commands nobody runs, `chart.timeframe.<plugin>.<timeframe>`
+titled with the source's name (`shell_commands`). A chart whose source has no such setting gets no
+timeframes in the bar. One command more, `chart.timeframe`, says that the app lists them, and only
+for an app that never does the bar has eight of its own. A chart on a timeframe its source doesn't
+offer any more keeps it, as chosen, in More. To load the bars, the app sets the choice in the
+source's settings that answers to "timeframe", as one undo step with the name. A chart that shares
+its source with another, linked or not, gets its own first, so the other keeps its bars. A timeframe
+the source lacks leaves the chart as it is, with the notice "No such timeframe", and so do the other
+charts of a link group: one never takes a name its bars don't have. A chart's name follows its bars:
+an interval changed in the settings, by search or by a plan names the chart too, and a workspace
+saved with a wrong name opens with the right one. Where no name fits, because a setting for the
+charts of one timeframe gives their source another, the chart says none. A chart whose source's
+plugin is removed keeps its name, which nothing can check, and a restore puts a wrong one right. A
+step of the history that only changed a name isn't the user's: undo and redo pass over it, and if
+they still end at a wrong name, the app corrects it, which drops the redo, and the toast then has no
+Redo button.
 
 The left rail holds a pointer button, then a button for each tool plugin in Installed. A button
 shows its icon. A tool whose icon `Icon::from_name` doesn't have shows its name instead, cut to 5
@@ -761,15 +768,16 @@ plugin the user removed brings it back (§5); for any other plugin it opens the 
 (`Host::chart_type_commands`, `chart.type.<kind>`) and, for each loaded tool plugin, a
 `tool.use.<plugin>` command titled with the plugin's name. While a tool is loaded it also lists
 `tool.pointer`. `installed_commands` adds these to the app's own commands, and the keymap, the
-palette and the shell's Installed all take that list. A chart-type command run from a key, a menu or
-the palette acts on the focused chart. Each step the app tells the host which chart the user works
-in (`Host::show_chart_type`) when that chart changes or its type is no longer the one marked, as
-after the shell set the type of its active chart, so the marks follow the focused chart. A tool
-command makes its plugin the active tool (`Host::set_active_tool`), and the pointer makes none
-active. Primary+Shift+T picks the trend line and Primary+Shift+V the pointer, unless the user
-changes them. The app's `dark-mode` command switches the mode setting to light or dark, opposite to
-the theme's mode, or back to `system` when that is the system's mode, as a live edit with a "Light
-mode" or "Dark mode" toast and Undo; the app reports it on while the theme is dark.
+palette and the shell's Installed all take that list. The shell's has the sources' timeframes as
+well (above). A chart-type command run from a key, a menu or the palette acts on the focused chart.
+Each step the app tells the host which chart the user works in (`Host::show_chart_type`) when that
+chart changes or its type is no longer the one marked, as after the shell set the type of its active
+chart, so the marks follow the focused chart. A tool command makes its plugin the active tool
+(`Host::set_active_tool`), and the pointer makes none active. Primary+Shift+T picks the trend line
+and Primary+Shift+V the pointer, unless the user changes them. The app's `dark-mode` command
+switches the mode setting to light or dark, opposite to the theme's mode, or back to `system` when
+that is the system's mode, as a live edit with a "Light mode" or "Dark mode" toast and Undo; the app
+reports it on while the theme is dark.
 
 **Drawings.** The user picks a tool, then presses on any chart. The engine draws one drawing there,
 in the pane under the press, and drops the tool. With no tool active it selects, moves, reshapes and
