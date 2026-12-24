@@ -1,7 +1,8 @@
 //! What a panel knows of an account: the rows of a broker's outputs, read by name.
 //!
-//! The columns are engine ADR 0105's, with those of TJKDev1/achartengine#1116. A broker that doesn't
-//! know a value leaves its column out or its row empty, and the panel shows a dash there. So only the
+//! The columns are engine ADR 0105's. The engine gives them as whole schemas and not one name at a time,
+//! so the names are here again, and a test reads a row that has every column of those schemas. A broker
+//! that doesn't know a value leaves its column out or its row empty, and the panel shows a dash there. So only the
 //! columns an output is nothing without are asked for in [`inputs`].
 
 use std::collections::BTreeMap;

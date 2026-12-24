@@ -1721,7 +1721,8 @@ as soon as it is installed (§11) and no broker's outputs reach a panel before #
 and `terms` (engine ADR 0105) and the bars of the market, for the last price.
 `plugins/account-view`, which the order ticket uses too, has the code that reads them and writes
 their numbers, since a wrong number costs money. Its `books.rs` reads the columns by name, with the
-names in one place, and asks only for those an input is nothing without. The app tells it the rest
+names in one place, and asks only for those an input is nothing without. A test reads a row with every
+column of the engine's schemas (`achart-trading`), so a name or a type that changes there is noticed. The app tells it the rest
 as app data named `positions.market.1`, a line for each thing: the symbol and its two currencies,
 whether the broker still needs a key, is still reading its account or can't read it, whether the
 source is connected, the user's time zone, and the orders whose outcome nobody knows. The line of
@@ -1751,8 +1752,8 @@ decimals never round a number, since a source picks them for a legend.
 **What it works out.** A position's profit or loss is before fees. That of an order that closes the
 position is what filling at its price would bring, after the fee of both sides. History reads every
 row of the fills once, as it arrives, because an order's end only makes sense with what rested
-before and whether it was cut down. It keeps the newest 1,000 that aren't about resting. Our words
-for the engine's reasons are in `reason.rs` of `account-view`. An order that never rested was
+before and whether it was cut down. It keeps the newest 1,000 that aren't about resting. How we put
+the engine's reasons is in `reason.rs` of `account-view`, by the constants of `achart-trading`. An order that never rested was
 refused, and one that had rested ended. A stop or a target that the broker makes is never refused:
 it has an id from 2^32 up and, in `of`, its own time. An exchange's own message is shown as plain
 text on one line.
