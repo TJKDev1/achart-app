@@ -794,8 +794,8 @@ impl AChart {
             self.forget_gone(host, &before);
             return true;
         }
-        // The steps that would put the name right may be too old for the history to hold. This drops
-        // the steps left to walk the same way back, but the name stays true.
+        // The step that would put the name right may be behind another of the user's, or too old for
+        // the history to hold. This drops the steps left to redo, but the name stays true.
         charts::tidy_names(host);
         self.forget_gone(host, &before);
         let shown_in = if self.windows.window(window).is_some() {
@@ -807,6 +807,13 @@ impl AChart {
             let revision = self.content_revision(host);
             self.toasts
                 .walked(shown_in, walk, label.as_deref(), revision);
+            let can_walk_back = match walk {
+                Walk::Undo => host.graph().can_redo(),
+                Walk::Redo => host.graph().can_undo(),
+            };
+            if !can_walk_back {
+                self.toasts.drop_button();
+            }
         }
         true
     }

@@ -637,7 +637,7 @@ with the right one. Where no name fits, because a setting for the charts of one 
 their source another, the chart says none. A chart whose source's plugin is removed keeps its name,
 which nothing can check, and a restore puts a wrong one right. A step of the history that only
 changed a name isn't the user's: undo and redo pass over it, and if they still end at a wrong name,
-the app corrects it, which drops the redo.
+the app corrects it, which drops the redo, and the toast then has no Redo button.
 
 The left rail holds a pointer button, then a button for each tool plugin in Installed. A button
 shows its icon. A tool whose icon `Icon::from_name` doesn't have shows its name instead, cut to 5

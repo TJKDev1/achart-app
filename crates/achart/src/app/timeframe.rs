@@ -29,11 +29,16 @@ impl AChart {
         let Some(named) = host.graph().chart(chart).map(|it| it.timeframe.clone()) else {
             return false;
         };
-        // Taken back first, so that the name and the bars are one step to undo.
-        if let Err(error) = walk_once(host, Walk::Undo) {
-            report(&format!("couldn't take the timeframe's name back: {error}"));
-        }
-        if let Err(error) = load(host, &mut self.windows, &self.bars, (window, chart), &named) {
+        // Taken back first, so that the name and the bars are one step to undo. While the chart still
+        // has the name nothing may load: that would pass for a new symbol, which its link group follows.
+        let taken_back = walk_once(host, Walk::Undo).map_err(|error| {
+            NotOpened::Graph(format!("the timeframe's name can't be taken back: {error}"))
+        });
+        let loaded = taken_back.and_then(|_| {
+            let chart = (window, chart);
+            load(host, &mut self.windows, &self.bars, chart, &named)
+        });
+        if let Err(error) = loaded {
             report(&format!("couldn't show {named}: {error}"));
             self.notices.show_passing(window, error.label());
         }
