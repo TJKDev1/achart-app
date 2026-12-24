@@ -728,12 +728,10 @@ for that fill. It leaves out Search's label too, and draws the field's own conte
 goes once the engine's controls look this way by themselves (engine #1048).
 
 **Timeframes.** The host loads the timeframe a shell sets and names the chart by it, as one undo
-step (engine ADR 0064). That step has no name for the undo, and it makes the chart the owner of a
-source that belonged to none, such as the sample that every new chart draws. So the app takes the
-step back and makes it again in a group of its own, named "Timeframe changed", in which such a
-source goes back to belonging to no chart (`AChart::name_timeframe_step`). The host tells the app
-nothing when it refuses a timeframe, so `shell.default` runs one of two commands listed for the
-shell alone, and the app shows "No such timeframe" or "Couldn't open". The bar offers those the View lists for the chart's source, which are the
+step called "Timeframe changed" (engine ADR 0064). A source that belongs to no chart, such as the
+sample that every new chart draws, goes on belonging to none. When the host refuses a timeframe it
+tells the app why (`ShellEffect::TimeframeRefused`), and the app shows "No such timeframe" or
+"Couldn't open". The bar offers those the View lists for the chart's source, which are the
 choices of the source's setting that answers to "timeframe". A chart whose source has no such
 setting gets none. A chart on a timeframe its source doesn't offer any more keeps it, as chosen, in
 More. A chart that shares its source with another, linked or not, gets its own first, so the other
@@ -1083,8 +1081,9 @@ aside or is refused.
 before it is a fallback (`Pick::Fallback`). Its saver is tentative (`Saver::tentative`): it writes
 nothing, and the workspace stays out of the recent list, until the user changes the graph or the
 windows past the start's repair. When the run ends with it never saved, the app takes its lock and
-deletes the folder, which then holds nothing (`remove_untouched`), so the next start goes back to
-`default` and a look at a second window leaves no `default 2` behind. A change counts if the saved
+deletes the folder, which then holds nothing (`remove_untouched`), or only what a plugin leaves that
+claimed a name, such as a paper account's, and stored nothing (`remove_empty_stores`). So the next
+start goes back to `default` and a look at a second window leaves no `default 2` behind. A change counts if the saved
 graph, windows or shell state differ from those the run started with, as the shell left them once
 started. Where the windows are and how large doesn't count, since the system places each window as
 it opens. A plugin that writes its store in a fallback run leaves the folder holding files, so it
@@ -1195,8 +1194,8 @@ that folder, which it never saved.
 holds none. A path to something that isn't a folder is refused, and so is a folder that holds
 other files but no `workspace.json`, so a new workspace never mixes with the user's files; a
 workspace's `theme.toml`, unfinished `*.partial` writes and the files systems leave in any folder,
-such as `.DS_Store`, don't count. Nor does `plugins`, but only when it holds nothing but folders
-named by plugin ids, each with only a `store` or `store.partial` in it. A dialog reports the
+such as `.DS_Store`, don't count. Nor does `plugins`, but only when it holds nothing but plugins'
+stores and the files the engine keeps beside them (`achart_desktop::holds_only_stores`). A dialog reports the
 refusal. A missing folder whose parent is there becomes a new workspace; if the parent is missing
 too, the path is more likely a typo, and the app stops with an error.
 

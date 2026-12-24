@@ -4,7 +4,8 @@ mod names;
 use achart_chart::ChartView;
 use achart_core::{ChartId, NodeId, Setting, Settings};
 use achart_desktop::{
-    Host, LayerTarget, NewChart, ShellEffect, TargetScope, TimeframeOutcome, Variant, WindowKey,
+    Host, LayerTarget, NewChart, ShellEffect, TargetScope, TimeframeOutcome, TimeframeRefusal,
+    Variant, WindowKey,
 };
 use achart_host::SettingsCodec as _;
 use achart_host::catalog::{Entry, EntryKind, TimeUnit, Timeframe};
@@ -34,8 +35,12 @@ fn pick(app: &mut AChart, host: &mut Host, window: WindowKey, chart: ChartId, ti
             chart,
             timeframe: timeframe.into(),
         },
-        // The host refuses the shell's call, and the app hears nothing of it.
-        TimeframeOutcome::NotOffered => return,
+        TimeframeOutcome::NotOffered => ShellEffect::TimeframeRefused {
+            window,
+            chart,
+            timeframe: timeframe.into(),
+            reason: TimeframeRefusal::NotOffered,
+        },
         TimeframeOutcome::Unchanged => panic!("{chart} shows {timeframe} already"),
     };
     assert!(app.apply_shell_effect(host, effect), "the window draws");

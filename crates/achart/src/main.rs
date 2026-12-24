@@ -40,10 +40,10 @@ use achart_chart::{ChartView, DRAW_BUDGET_NANOS};
 use achart_desktop::{
     Appearance, BundledThemes, DesktopError, Dialogs, FileStorage, Host, Keymap, PLUGINS_FOLDER,
     PluginFolder, Preferences, THEME_FILE, ThemeFiles, ThemeProblem, WORKSPACE_FILE, WindowIcon,
-    WindowKey, WindowOptions, Windows, appearance_fields, monotonic_clock, run_windows,
+    WindowKey, WindowOptions, Windows, appearance_fields, holds_only_stores, monotonic_clock,
+    run_windows,
 };
 use achart_draw::theme::{Mode, Theme};
-use achart_host::manifest::valid_id;
 use achart_host::settings_schema::{StaticField, StaticGroup, StaticSettingsSchema, ToSchema};
 
 use crate::app::{
@@ -248,10 +248,11 @@ fn clean_up(unsaved: Option<Unsaved>, opening: &Opening, data: &Path) {
 }
 
 /// Deletes `folder`, a `default N` this run made when other runs held `default`
-/// ([`Pick::Fallback`]), if the run never saved it: it holds nothing then, and the next start
-/// goes back to `default`. Takes the folder's lock first, so a run that has it open since keeps
-/// it. A folder that holds anything, such as a theme file, stays, and so does one that's gone
-/// already; neither is an error.
+/// ([`Pick::Fallback`]), if the run never saved it: it holds nothing then, or only what plugins
+/// leave without storing anything ([`remove_empty_stores`]), and the next start goes back to
+/// `default`. Takes the folder's lock first, so a run that has it open since keeps it. A folder that
+/// holds anything else, such as a theme file, stays, and so does one that's gone already; neither is
+/// an error.
 ///
 /// # Errors
 ///
@@ -263,6 +264,7 @@ fn remove_untouched(data: &Path, folder: &Path) -> io::Result<()> {
     if folder.join(WORKSPACE_FILE).exists() {
         return Ok(());
     }
+    remove_empty_stores(&folder.join(PLUGINS_FOLDER))?;
     match fs::remove_dir(folder) {
         Err(error)
             if matches!(
@@ -274,6 +276,33 @@ fn remove_untouched(data: &Path, folder: &Path) -> io::Result<()> {
         }
         done => done,
     }
+}
+
+/// Deletes `plugins`, the stores folder of a workspace that was never saved, if no plugin stored
+/// anything there: a paper account claims its name before it has anything to keep, and the files the
+/// engine locks for that are empty. Leaves it whole if a plugin's folder holds a file, or if anything
+/// but stores is in it ([`holds_only_stores`]). The caller holds the workspace's lock.
+///
+/// # Errors
+///
+/// If the folder can't be read, or something in it can't be deleted.
+fn remove_empty_stores(plugins: &Path) -> io::Result<()> {
+    if !holds_only_stores(plugins).unwrap_or(false) {
+        return Ok(());
+    }
+    let entries = fs::read_dir(plugins)?.collect::<io::Result<Vec<_>>>()?;
+    let (stores, locks): (Vec<PathBuf>, Vec<PathBuf>) = entries
+        .iter()
+        .map(fs::DirEntry::path)
+        .partition(|path| path.is_dir());
+    for store in &stores {
+        if fs::read_dir(store)?.next().is_some() {
+            return Ok(());
+        }
+    }
+    stores.iter().try_for_each(fs::remove_dir)?;
+    locks.iter().try_for_each(fs::remove_file)?;
+    fs::remove_dir(plugins)
 }
 
 /// Loads the plugins beside `exe` and in `installs` into `host` ([`load_plugins`]), starts its
@@ -516,7 +545,7 @@ fn open_windows(
     let mut windows = workspace::new_windows(host);
     let sample = started.source;
     windows
-        .restore(host.graph(), &started.windows, |_, _, _| ChartView::new())
+        .restore(host, &started.windows, |_, _, _| ChartView::new())
         .map_err(|error| error.to_string())?;
     let tidied = removal::sources::tidy(host, &[]);
     let rewired = broker::connect_all(host) > 0;
@@ -881,8 +910,8 @@ fn workspace_folder(given: &Path) -> Result<PathBuf, String> {
 /// Whether `folder` holds anything but what a workspace keeps beside `workspace.json`, a
 /// crashed first save's `*.partial` files, and the files systems leave in any folder, such as
 /// `.DS_Store`. What a workspace keeps is `theme.toml`, the lock its saves hold and folders of
-/// plugins' stores ([`is_stores_folder`], [`holds_only_stores`]). A folder that can't be read
-/// counts as holding some.
+/// plugins' stores ([`is_stores_folder`], [`holds_only_stores`]). A folder that can't be read, or a
+/// link in the place of one, counts as holding some.
 fn holds_other_files(folder: &Path) -> bool {
     const IGNORED: [&str; 5] = [
         THEME_FILE,
@@ -899,7 +928,7 @@ fn holds_other_files(folder: &Path) -> bool {
             return true;
         };
         if is_stores_folder(&name) {
-            return !holds_only_stores(&entry.path());
+            return !holds_only_stores(&entry.path()).unwrap_or(false);
         }
         !(IGNORED.contains(&name.as_str()) || name.ends_with(PARTIAL))
     })
@@ -915,31 +944,6 @@ fn is_stores_folder(name: &str) -> bool {
     let number = name.strip_prefix("stores-");
     let is_number = |text: &str| text.parse::<u32>().is_ok_and(|n| n.to_string() == text);
     name == PLUGINS_FOLDER || number.is_some_and(is_number)
-}
-
-/// Whether `plugins`, a workspace's stores folder, holds nothing but plugins' stores: folders
-/// named after a plugin id ([`valid_id`]) that hold nothing but a `store` file or a
-/// `store.partial` one, beside the `in use` file a run holds while it uses them. Another program's `plugins` folder doesn't, and neither does a link.
-fn holds_only_stores(plugins: &Path) -> bool {
-    let is_store = |entry: fs::DirEntry| {
-        let name = entry.file_name();
-        let is_file = entry.file_type().is_ok_and(|kind| kind.is_file());
-        is_file && (name == "store" || name == "store.partial")
-    };
-    let Ok(entries) = fs::read_dir(plugins) else {
-        return false;
-    };
-    entries.flatten().all(|entry| {
-        let kind = entry.file_type();
-        if entry.file_name() == "in use" {
-            return kind.is_ok_and(|kind| kind.is_file());
-        }
-        let is_folder = kind.is_ok_and(|kind| kind.is_dir());
-        let named = entry.file_name().to_str().is_some_and(valid_id);
-        is_folder
-            && named
-            && fs::read_dir(entry.path()).is_ok_and(|stores| stores.flatten().all(is_store))
-    })
 }
 
 /// What the app was started with.

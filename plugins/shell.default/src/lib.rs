@@ -50,8 +50,8 @@ use achart_sdk::draw::input::{
 use achart_sdk::draw::text::Measure;
 use achart_sdk::draw::theme::Lengths;
 use achart_sdk::draw::{Command, Point, Rect};
+use achart_sdk::host::HostError;
 use achart_sdk::host::command::Availability;
-use achart_sdk::host::{ErrorKind, HostError};
 use achart_sdk::palette::Scope;
 use achart_sdk::panel::{Event, Handled, TextArea};
 use achart_sdk::shell::{
@@ -82,11 +82,6 @@ use trade::{MODE_COMMAND, Part, TradeBar, without_parts};
 
 /// The app command id that opens the source picker when present in `Installed`.
 const OPEN_COMMAND: &str = "open";
-
-/// The app's commands that say in the window why the host refused a timeframe: the chart's source
-/// doesn't offer it, or couldn't load it.
-const TIMEFRAME_NOT_OFFERED: &str = "chart.timeframe.not-offered";
-const TIMEFRAME_NOT_LOADED: &str = "chart.timeframe.not-loaded";
 
 /// The shell's command that shows or hides the drawing tools' rail, titled "Toggle tools".
 /// The id is still `toggle-toolbar`, so keymaps saved with it keep working.
@@ -450,7 +445,12 @@ impl<A: Actions> Workstation<A> {
                 drop(self.call(ShellCall::SetActiveTool(None)));
             }
             Message::SelectTab(tab) => self.select_tab(window, tab),
-            Message::SetTimeframe(timeframe) => self.set_timeframe(window, &timeframe),
+            Message::SetTimeframe(timeframe) => {
+                if let Some(chart) = self.active_chart_id(window) {
+                    let timeframe = &timeframe;
+                    drop(self.call(ShellCall::SetTimeframe { chart, timeframe }));
+                }
+            }
             Message::SetChartType(kind) => {
                 if let Some(chart) = self.active_chart_id(window) {
                     drop(self.call(ShellCall::SetChartType { chart, kind: &kind }));
@@ -487,22 +487,6 @@ impl<A: Actions> Workstation<A> {
             Message::TogglePart(part) => {
                 let _shown = self.toggle_part(window, part);
             }
-        }
-    }
-
-    /// Sets the timeframe of the chart in use. The host tells the app nothing of a call it refuses,
-    /// so the app hears from here why the press did nothing, and shows it.
-    fn set_timeframe(&mut self, window: WindowId, timeframe: &str) {
-        let Some(chart) = self.active_chart_id(window) else {
-            return;
-        };
-        if let Err(error) = self.call(ShellCall::SetTimeframe { chart, timeframe }) {
-            let command = if error.kind == ErrorKind::Malformed {
-                TIMEFRAME_NOT_OFFERED
-            } else {
-                TIMEFRAME_NOT_LOADED
-            };
-            self.run_command(window, &CommandRef::app(command));
         }
     }
 

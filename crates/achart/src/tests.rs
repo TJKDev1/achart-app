@@ -125,6 +125,13 @@ fn a_folder_whose_first_save_crashed_after_copying_stores_is_a_workspaces() {
     fs::write(numbered.join("in use"), b"").unwrap();
     fs::write(root.join(".workspace.lock"), b"").unwrap();
     assert_eq!(workspace_folder(&root), Ok(root.clone()));
+    // A plugin had claimed the name of an account, and a write to its store was cut short.
+    for claim in ["claim broker.paper main", "write broker.paper"] {
+        fs::write(numbered.join(claim), b"").unwrap();
+    }
+    fs::create_dir(numbered.join("broker.paper")).unwrap();
+    fs::write(numbered.join("broker.paper/store.partial.a1"), b"").unwrap();
+    assert_eq!(workspace_folder(&root), Ok(root.clone()), "with a claim");
     for other in ["stores-one", "stores", "stores-+1", "stores-007"] {
         let other = root.join(other);
         fs::create_dir(&other).unwrap();
@@ -499,6 +506,51 @@ fn a_fallback_folder_thats_gone_or_holds_something_isnt_an_error() {
     fs::write(themed.join("theme.toml"), b"").unwrap();
     assert!(remove_untouched(&data, &themed).is_ok(), "holds a theme");
     assert!(themed.exists(), "and stays");
+}
+
+/// Fills the stores folder of `workspace` as a plugin that claims a name does before it stores
+/// anything.
+fn claim_a_name(workspace: &Path) -> PathBuf {
+    let plugins = workspace.join(PLUGINS_FOLDER);
+    fs::create_dir_all(plugins.join("broker.paper")).unwrap();
+    for file in ["in use", "claim broker.paper main", "write broker.paper"] {
+        fs::write(plugins.join(file), b"").unwrap();
+    }
+    plugins
+}
+
+#[test]
+fn a_fallback_folder_with_nothing_but_a_claim_goes_and_one_with_a_store_stays() {
+    let data = empty_folder("remove-untouched-claims");
+    let folder = data.join("workspaces").join("default 2");
+    claim_a_name(&folder);
+    assert_eq!(
+        workspace_folder(&folder),
+        Ok(folder.clone()),
+        "as a crash leaves it"
+    );
+    let held = InUse::take(&data, &folder).unwrap();
+    assert!(remove_untouched(&data, &folder).is_ok());
+    assert!(folder.exists(), "another run has it open");
+    drop(held);
+    remove_untouched(&data, &folder).unwrap();
+    assert!(!folder.exists(), "default 2 is gone");
+
+    // What is stored stays, and so does what isn't ours, each with all that is beside it.
+    for file in ["broker.paper/store", "index.js"] {
+        let plugins = claim_a_name(&folder);
+        fs::write(plugins.join(file), b"").unwrap();
+        remove_untouched(&data, &folder).unwrap();
+        for kept in [
+            file,
+            "in use",
+            "claim broker.paper main",
+            "write broker.paper",
+        ] {
+            assert!(plugins.join(kept).is_file(), "{kept} beside {file}");
+        }
+        fs::remove_dir_all(&folder).unwrap();
+    }
 }
 
 #[cfg(unix)]
