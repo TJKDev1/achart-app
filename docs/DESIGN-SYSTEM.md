@@ -157,7 +157,7 @@ them next to `color.up`, `color.down` and `color.accent`.
 | Candles | `color.candle-up-body`, `color.candle-up-border`, `color.candle-up-wick`, the same three for down; a body of `#00000000` is hollow |
 | Volume | `color.volume-up`, `color.volume-down` |
 | Chart | `color.grid`, `color.axis-text`, `color.crosshair`, `color.last-price` with `color.last-price-up` and `color.last-price-down`, `color.watermark`, `color.drawing` (a drawing that isn't selected) |
-| Series | `color.series-1` to `color.series-8`, the default colours for indicator lines in order |
+| Series | `color.series-1` to `color.series-8`, the default colours for indicator lines in order: yellow, rose, teal, olive, orange, dusty rose, green and grey. Low light and Clear signal set their own |
 | Status | `color.warning`, `color.danger`, `color.info` |
 | Rules | `color.list-rule`, `color.heading-rule` |
 | Host-only | `color.live`, `color.paper` |
@@ -191,8 +191,7 @@ strong as a selected one.
 
 Some values differ from the design on purpose:
 
-- **Series:** the design's include blues, and blue is kept for `color.live`, so both themes keep
-  Graphite's series, and its warning and info colours with them.
+- **Status:** both themes keep Graphite's warning and info colours.
 - **Lines in light mode:** AChart's dividers and Swiss's outlines are a little darker, so that the
   engine finds no contrast too low on any surface.
 - **Swiss's docked panels** are one small step from the chart, where the design uses the same colour
@@ -204,6 +203,13 @@ compete with the candles. Print's dots cover a quarter of each line and take a s
 `color.border` meets 3:1 against the surface it sits on, where `color.divider` only separates
 areas and may be fainter. Both are mixed from `{surface}`, so an outline is as strong on a dialog as
 on a panel. Terminal and Low light set a fixed `color.border` instead.
+
+Blue is kept for `color.live` (decided), so Graphite's lines and those of the themes that follow it
+have none. The first line is yellow, because teal is close to rising candles. Orange isn't second,
+because it is close to yellow for someone who doesn't see red and green apart. The second line, rose,
+is dark in light mode, because a brighter one is close to the teal line for the same person. A line
+that follows the order stores its token and changes with the theme. A colour of the user's own is
+stored as it is.
 
 The **accent is neutral** (decided): near-black in light mode and near-white in dark mode, with
 `color.on-accent` the opposite. The only hues in the UI are the market roles, the status roles,
@@ -428,6 +434,11 @@ alone and with the bundled overlays and presets:
   (`width.thin`) and lines (`width.line`) measure 1 and 2 px, or 1.5 and 3 px with Projector;
 - that no colour with OKLCH chroma above 0.04 has a hue between 250° and 340°;
 - that no colour with OKLCH chroma above 0.04 comes within 10° of the brand teal's hue;
+- that each series colour stays apart from the next, and the first four from each other, in normal
+  sight and under simulated protanopia, deuteranopia and tritanopia. Low light and Clear signal
+  are exempt until their own lines are fixed (#180);
+- that a series colour stays apart from `color.up` and `color.down`, and reaches 4.5:1 against
+  `color.background`, because the legend writes a line's values in it. The same two are exempt;
 - that Clear signal's `color.up` and `color.down` stay apart under simulated protanopia,
   deuteranopia and tritanopia;
 - that the engine reports no warnings for the file: no unknown names, no dropped values, no flat
