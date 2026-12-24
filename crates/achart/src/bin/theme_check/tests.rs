@@ -9,8 +9,9 @@ use achart_draw::theme::{BuiltIn, Layer, Mode, Modes, Theme, ThemeFile};
 use crate::cvd::{CvdKind, fifth_root, oklab_distance, simulate};
 use crate::rules::{
     COLOURFUL_CHROMA, MIN_CVD_DISTANCE, Violation, below_cvd_distance, check_clear_signal_cvd,
-    check_file, check_folder, check_red_up_swap, check_resolved_theme, exceeds_neutral_chroma,
-    hue_distance, list_toml_stems, modes_for, stack_label, within_teal_band,
+    check_file, check_folder, check_lines_apart, check_red_up_swap, check_resolved_theme,
+    closer_than, exceeds_neutral_chroma, hue_distance, list_toml_stems, modes_for, stack_label,
+    within_teal_band,
 };
 use crate::{parse_args, run};
 
@@ -195,6 +196,80 @@ fn resolved_checks_catch_low_contrast_purple_teal_accent_and_live_hue() {
     assert_has(&hue_violations, "coloured accent", "not neutral");
     assert_has(&hue_violations, "purple series", "purple band");
     assert_has(&hue_violations, "brand teal series", "brand teal");
+}
+
+/// The violations of eight lines in `colours`.
+fn line_violations(colours: [&str; 8]) -> Vec<String> {
+    let text: String = (1..)
+        .zip(colours)
+        .map(|(number, colour)| format!("color.series-{number} = \"{colour}\"\n"))
+        .collect();
+    let mut violations = Vec::new();
+    check_lines_apart(
+        "lines",
+        &theme_from_toml(&text, Mode::Dark),
+        &mut violations,
+    );
+    violations.iter().map(ToString::to_string).collect()
+}
+
+#[test]
+fn lines_that_share_a_chart_must_look_apart() {
+    let apart = [
+        "#f0cd52", "#e069a3", "#84f3df", "#969c3a", "#ffb877", "#c8808f", "#cdeba6", "#8f9a98",
+    ];
+    assert_eq!(line_violations(apart), Vec::<String>::new());
+
+    // The first and the fourth are often on one chart.
+    let mut fourth = apart;
+    fourth[3] = apart[0];
+    let found = line_violations(fourth).join("\n");
+    assert!(
+        found.contains("`color.series-1` and `color.series-4`"),
+        "{found}"
+    );
+    assert!(found.contains("normal sight"), "{found}");
+
+    // The first and the fifth rarely are, but the seventh and the eighth follow each other.
+    let mut later = apart;
+    later[4] = apart[0];
+    let found = line_violations(later).join("\n");
+    assert!(!found.contains("`color.series-1` and"), "{found}");
+    let mut last = apart;
+    last[7] = apart[6];
+    let found = line_violations(last).join("\n");
+    assert!(
+        found.contains("`color.series-7` and `color.series-8`"),
+        "{found}"
+    );
+
+    // Yellow and orange differ, but hardly for someone who doesn't see red and green apart.
+    let mut warm = apart;
+    warm[0] = "#8c6900";
+    warm[1] = "#ad5010";
+    let found = line_violations(warm).join("\n");
+    assert!(
+        found.contains("`color.series-1` and `color.series-2` are too close under deuteranopia"),
+        "{found}"
+    );
+}
+
+#[test]
+fn only_low_light_and_clear_signal_may_have_close_lines() {
+    let theme = theme_from_toml("color.series-2 = \"{color.series-1}\"", Mode::Dark);
+    let is_reported = |name: &str, overlays: &[&str]| {
+        let mut violations = Vec::new();
+        check_resolved_theme("lines", name, overlays, &theme, &mut violations);
+        violations.iter().any(|violation| {
+            violation
+                .to_string()
+                .contains("too close under normal sight")
+        })
+    };
+    assert!(is_reported("graphite", &[]));
+    assert!(is_reported("terminal", &["red-up"]));
+    assert!(!is_reported("low-light", &[]));
+    assert!(!is_reported("graphite", &["clear-signal"]));
 }
 
 #[test]
@@ -504,6 +579,7 @@ fn cli_and_folder_check_report_bad_args_missing_files_and_parse_errors() {
 
 #[test]
 fn fifth_root_returns_positive_real_root_and_threshold_boundaries_are_strict() {
+    assert!(closer_than(0.119, 0.12) && !closer_than(0.12, 0.12));
     assert!((fifth_root(0.5) - 0.870_550_563_296_124_1).abs() < 1e-12);
     assert!(!exceeds_neutral_chroma(COLOURFUL_CHROMA));
     assert!(exceeds_neutral_chroma(COLOURFUL_CHROMA + 1e-6));

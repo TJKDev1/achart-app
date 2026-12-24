@@ -55,6 +55,23 @@ const MIN_TEAL_HUE_GAP: f64 = 10.0;
 
 /// Minimum `OKLab` distance between Clear signal's up and down colours under simulated CVD.
 pub(crate) const MIN_CVD_DISTANCE: f64 = 0.14;
+/// The least `OKLab` distance between two lines that often share a chart.
+pub(crate) const MIN_LINE_DISTANCE: f64 = 0.12;
+/// The same distance as someone with a common kind of colour blindness sees it.
+pub(crate) const MIN_CVD_LINE_DISTANCE: f64 = 0.07;
+/// How many lines a chart often has at once.
+const COMMON_LINES: usize = 4;
+/// The lines' colours, in the order the app gives them out.
+const SERIES: [ColorToken; 8] = [
+    ColorToken::Series1,
+    ColorToken::Series2,
+    ColorToken::Series3,
+    ColorToken::Series4,
+    ColorToken::Series5,
+    ColorToken::Series6,
+    ColorToken::Series7,
+    ColorToken::Series8,
+];
 
 /// Maximum sRGB channel byte in Low light (60% of 255, `DESIGN-SYSTEM.md` §2).
 const LOW_LIGHT_MAX_CHANNEL: u8 = 153;
@@ -298,6 +315,10 @@ pub(crate) fn check_resolved_theme(
     let has_clear_signal = overlays.contains(&CLEAR_SIGNAL);
     if has_clear_signal {
         check_clear_signal_cvd(target, theme, violations);
+    } else if theme_name != LOW_LIGHT {
+        // Low light has too little light and no blue to tell eight lines apart by, and Clear
+        // signal dashes the lines whose colours are close.
+        check_lines_apart(target, theme, violations);
     }
     match theme_name {
         LOW_LIGHT => {
@@ -527,6 +548,41 @@ pub(crate) fn check_clear_signal_cvd(target: &str, theme: &Theme, violations: &m
                         kind.name()
                     ),
                 ));
+            }
+        }
+    }
+}
+
+/// Whether `distance` falls strictly below `least`.
+pub(crate) fn closer_than(distance: f64, least: f64) -> bool {
+    distance < least
+}
+
+/// Verifies each line differs from the next in the theme's order, and the first
+/// [`COMMON_LINES`] from each other, also under protanopia, deuteranopia and tritanopia.
+pub(crate) fn check_lines_apart(target: &str, theme: &Theme, violations: &mut Vec<Violation>) {
+    for (index, &first) in SERIES.iter().enumerate() {
+        for (other, &second) in SERIES.iter().enumerate().skip(index + 1) {
+            if other != index + 1 && other >= COMMON_LINES {
+                continue;
+            }
+            let (a, b) = (theme.color(first), theme.color(second));
+            let seen = std::iter::once(("normal sight", oklab_distance(a, b), MIN_LINE_DISTANCE))
+                .chain(CvdKind::ALL.into_iter().map(|kind| {
+                    let distance = oklab_distance(simulate(a, kind), simulate(b, kind));
+                    (kind.name(), distance, MIN_CVD_LINE_DISTANCE)
+                }));
+            for (sight, distance, least) in seen {
+                if closer_than(distance, least) {
+                    violations.push(Violation::new(
+                        target,
+                        format!(
+                            "`{}` and `{}` are too close under {sight} (OKLab {distance:.3} < {least})",
+                            first.name(),
+                            second.name()
+                        ),
+                    ));
+                }
             }
         }
     }
