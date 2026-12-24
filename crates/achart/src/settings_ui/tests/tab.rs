@@ -1,24 +1,25 @@
 //! Tests of Tab and Shift+Tab through the parts of the dialog.
 
 use achart_core::Setting;
-use achart_desktop::{LogicalSize, Subject, Variant};
+use achart_desktop::{LogicalSize, MultiWindowApp as _, Subject, Variant};
 use achart_draw::input::{
     Input, KeyState, Modifiers, NamedKey, PointerAction, PointerEvent, TextEvent,
 };
-use achart_draw::theme::{Mode, Theme};
+use achart_draw::theme::{LengthToken, Mode, Theme};
 use achart_draw::{Point, Rect};
 use achart_host::View;
 
 use super::super::catalog::default_target;
+use super::super::layout::contains;
 use super::super::search::Destination;
 use super::super::tab::direction;
-use super::super::views::ChromeMessage;
+use super::super::views::{ChromeMessage, RESET_PAGE, SCOPE_SWITCH, SEARCH_FIELD};
 use super::super::{Action, Change, Focus, Page, SettingsEnv, SettingsUi, SubjectOpen};
-use super::interactions::{draws_ring, named};
+use super::interactions::{draws_ring, named, rings};
 use super::pages::{candles, with_average};
 use super::{Fixture, SIZE, click, drawn_text, key_press, send};
 use crate::bundled::{CANDLES, LINE, MOVING_AVERAGE, SAMPLE_SOURCE};
-use crate::test_support::{CATALOG_ID, catalog_wasm};
+use crate::test_support::{CATALOG_ID, ONE_NUMBER_ID, catalog_wasm, one_number_wasm};
 
 fn shift_tab() -> Input {
     let tab = achart_draw::input::Key::Named(NamedKey::Tab);
@@ -29,8 +30,23 @@ fn shift_tab() -> Input {
     key_press(tab.clone(), tab, shift)
 }
 
+/// Where the part with the focus is.
+fn part_with_focus(ui: &SettingsUi, env: SettingsEnv<'_>) -> Rect {
+    let layout = ui.layout;
+    match ui.focus {
+        Focus::Bar => layout.bar_content,
+        Focus::Sidebar => layout.sidebar.expect("the navigation"),
+        Focus::Header => layout.header,
+        Focus::Scopes => layout.scopes,
+        Focus::Form => ui.form_area(env),
+        Focus::Pane => layout.pane,
+        Focus::More => ui.more_at.expect("More settings"),
+    }
+}
+
 /// The parts that `presses` of `input` go through, each once however many widgets it stops at,
-/// and how many stops each has. The dialog is drawn after each, with a ring somewhere.
+/// and how many stops each has. After each the dialog draws one ring, in the part with the focus and
+/// round another widget than before.
 fn parts_of(
     ui: &mut SettingsUi,
     env: SettingsEnv<'_>,
@@ -38,12 +54,29 @@ fn parts_of(
     presses: usize,
 ) -> Vec<(Focus, usize)> {
     let mut parts: Vec<(Focus, usize)> = Vec::new();
+    let mut last = None;
     for _ in 0..presses {
         let outcome = ui.input(env, input, SIZE);
         assert!(outcome.used && outcome.redraw);
         assert_eq!(outcome.actions, []);
-        let commands = ui.draw(env, SIZE);
-        assert!(draws_ring(env.theme, &commands), "in {:?}", ui.focus);
+        let drawn = rings(env.theme, &ui.draw(env, SIZE));
+        let [ring] = drawn[..] else {
+            panic!("one ring in {:?}: {drawn:?}", ui.focus);
+        };
+        // A field as wide as its part has its ring round the outside.
+        let reach = env.theme.length(LengthToken::FocusWidth);
+        let part = part_with_focus(ui, env);
+        let part = Rect {
+            x: part.x - reach,
+            y: part.y - reach,
+            width: part.width + 2.0 * reach,
+            height: part.height + 2.0 * reach,
+        };
+        let ends = Point::new(ring.x + ring.width, ring.y + ring.height);
+        let is_inside = contains(part, Point::new(ring.x, ring.y)) && contains(part, ends);
+        assert!(is_inside, "{ring:?} in {:?}, {part:?}", ui.focus);
+        assert_ne!(Some(ring), last, "it stays in {:?}", ui.focus);
+        last = Some(ring);
         match parts.last_mut() {
             Some((part, stops)) if *part == ui.focus => *stops += 1,
             _ => parts.push((ui.focus, 1)),
@@ -342,4 +375,143 @@ fn a_press_in_the_bar_or_the_header_shows_no_ring() {
             "only with the focus"
         );
     }
+}
+
+#[test]
+fn tab_leaves_a_form_with_one_field_and_sends_what_was_typed() {
+    let mut fx = Fixture::new("tab-lone");
+    fx.host.load_plugin(&one_number_wasm(), &[]).unwrap();
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    for (key, next) in [
+        (named(NamedKey::Tab), Focus::Bar),
+        (shift_tab(), Focus::Sidebar),
+    ] {
+        let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), ONE_NUMBER_ID);
+        drop(ui.draw(env, SIZE));
+        assert_eq!(ui.focus, Focus::Form);
+        drop(ui.input(env, &named(NamedKey::Tab), SIZE));
+        drop(ui.draw(env, SIZE));
+        assert!(ui.text_area().is_some(), "the number has the focus");
+        assert!(ui.text(env, &TextEvent::Commit("21".into())).used);
+        drop(ui.draw(env, SIZE));
+        let outcome = ui.input(env, &key, SIZE);
+        let [Action::Edit { change, .. }] = &outcome.actions[..] else {
+            panic!("the number, once: {:?}", outcome.actions);
+        };
+        assert_eq!(change, &Change::Set(Setting::Int(21)));
+        assert_eq!(ui.focus, next);
+        // With nothing typed Tab passes it too.
+        ui.focus = Focus::Form;
+        drop(ui.draw(env, SIZE));
+        let stops = (0..3).find(|_| {
+            drop(ui.input(env, &key, SIZE));
+            drop(ui.draw(env, SIZE));
+            ui.focus != Focus::Form
+        });
+        assert!(stops.is_some());
+    }
+}
+
+/// Text being composed with an input method.
+fn composing(text: &str) -> TextEvent {
+    TextEvent::Preedit {
+        text: text.into(),
+        cursor: None,
+    }
+}
+
+#[test]
+fn tab_leaves_text_being_composed_alone() {
+    let mut fx = Fixture::new("tab-composing");
+    fx.host.load_plugin(&one_number_wasm(), &[]).unwrap();
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    // In the search field, which Tab and Shift+Tab would leave for a list and for Close.
+    for key in [named(NamedKey::Tab), shift_tab()] {
+        let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
+        ui.focus = Focus::Sidebar;
+        drop(ui.draw(env, SIZE));
+        drop(ui.input(env, &named(NamedKey::Tab), SIZE));
+        drop(ui.text(env, &composing("\u{304b}")));
+        assert!(ui.sidebar_ui.is_composing());
+        assert!(ui.input(env, &key, SIZE).used);
+        assert!(ui.sidebar_ui.is_composing() && ui.focus == Focus::Sidebar);
+        drop(ui.text(env, &TextEvent::Commit("\u{304b}".into())));
+        assert_eq!(ui.query, "\u{304b}");
+        drop(ui.draw(env, SIZE));
+        drop(ui.input(env, &key, SIZE));
+        drop(ui.draw(env, SIZE));
+        assert!(ui.sidebar_ui.focus() != Some(SEARCH_FIELD) || ui.focus != Focus::Sidebar);
+    }
+    // In the one field of a form.
+    let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), ONE_NUMBER_ID);
+    drop(ui.draw(env, SIZE));
+    drop(ui.input(env, &named(NamedKey::Tab), SIZE));
+    drop(ui.draw(env, SIZE));
+    drop(ui.text(env, &composing("2")));
+    let outcome = ui.input(env, &named(NamedKey::Tab), SIZE);
+    assert!(outcome.used && outcome.actions.is_empty());
+    assert_eq!(ui.focus, Focus::Form);
+    drop(ui.text(env, &TextEvent::Commit("21".into())));
+    let outcome = ui.input(env, &named(NamedKey::Tab), SIZE);
+    assert_eq!((outcome.actions.len(), ui.focus), (1, Focus::Bar));
+}
+
+#[test]
+fn tab_from_an_open_list_at_the_forms_end_goes_on_past_the_form() {
+    let (fx, ..) = with_average("tab-last-list");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), MOVING_AVERAGE);
+    let press = |ui: &mut SettingsUi, key: &Input| {
+        drop(ui.input(env, key, SIZE));
+        drop(ui.draw(env, SIZE));
+    };
+    drop(ui.draw(env, SIZE));
+    // The type, the length and the source.
+    for _ in 0..3 {
+        press(&mut ui, &named(NamedKey::Tab));
+    }
+    press(&mut ui, &named(NamedKey::Enter));
+    assert!(ui.popover.is_some(), "the source's list");
+    press(&mut ui, &named(NamedKey::Tab));
+    assert_eq!((ui.popover, ui.focus), (None, Focus::Bar), "on to Close");
+}
+
+#[test]
+fn a_reset_by_key_leaves_the_focus_beside_it() {
+    let mut fx = Fixture::new("tab-reset");
+    let on = [("hollow", Some(Setting::Bool(true)))];
+    fx.host
+        .set_your_defaults(CANDLES, &Variant::All, &on)
+        .unwrap();
+    fx.app
+        .open_settings_plugin(&mut fx.host, fx.window, CANDLES);
+    let key = |fx: &mut Fixture, key: NamedKey| {
+        assert!(
+            fx.app
+                .input(&mut fx.host, fx.window, &named(key), SIZE)
+                .unwrap()
+        );
+        fx.app.draw(&mut fx.host, fx.window, SIZE).unwrap()
+    };
+    fx.app.settings.as_mut().unwrap().focus = Focus::Header;
+    // The places, the menu of rules, and Reset.
+    for _ in 0..3 {
+        key(&mut fx, NamedKey::Tab);
+    }
+    let focused = |fx: &Fixture| {
+        let ui = fx.app.settings.as_ref().unwrap();
+        (ui.focus, ui.scopes_ui.focus())
+    };
+    assert_eq!(focused(&fx), (Focus::Scopes, Some(RESET_PAGE)));
+    let commands = key(&mut fx, NamedKey::Enter);
+    let texts = drawn_text(&commands);
+    assert!(
+        !texts.iter().any(|text| text == "Reset Candles"),
+        "it reset"
+    );
+    assert_eq!(focused(&fx), (Focus::Scopes, Some(SCOPE_SWITCH)));
+    assert_eq!(rings(&fx.app.theme, &commands).len(), 1);
 }

@@ -59,12 +59,19 @@ impl SettingsUi {
 
     /// Moves the focus with `input`, a Tab that goes `back` or not: on inside its part, or past the
     /// part's end to the next one with something to focus.
+    ///
+    /// While text is being composed the key is the input method's: moving the focus would throw
+    /// away what isn't committed yet.
     pub(super) fn tab(&mut self, env: SettingsEnv<'_>, input: &Input, back: bool) -> Outcome {
+        if self.is_composing() {
+            return Outcome::consumed(false);
+        }
         let (mut outcome, is_left) = self.tab_inside(env, input);
         if outcome.used && !is_left {
             return outcome;
         }
-        // A lone field has nowhere inside its part to go, so only this sends what was typed in it.
+        // A lone field has nowhere inside its part to go, in the form too, so only this sends what
+        // was typed in it.
         outcome.actions.extend(self.leave(env, self.focus));
         let mut parts = self.parts(env);
         if back {
@@ -109,7 +116,8 @@ impl SettingsUi {
 
     /// [`tab_inside`](Self::tab_inside) for the engine's form, which doesn't say which of its
     /// widgets has the focus. Two forms in the same state have it on the same one, so this never
-    /// leaves the form too early.
+    /// leaves the form too early. A Tab that changes nothing had only its one widget to go to, whose
+    /// caret and typed text tell it from a form just entered.
     fn tab_in_form(&mut self, env: SettingsEnv<'_>, input: &Input) -> (Outcome, bool) {
         let before = self.screen.clone();
         // The pointer may be over a widget, which says nothing about the focus.
@@ -125,7 +133,7 @@ impl SettingsUi {
         let outcome = self.drive_form_input(env, input);
         let after = self.screen.clone();
         drop(self.drive_form_input(env, &settle));
-        let is_left = had_focus && self.screen == end;
+        let is_left = had_focus && (self.screen == end || self.screen == as_it_was);
         self.screen = after;
         (outcome, is_left)
     }
@@ -176,6 +184,13 @@ impl SettingsUi {
             Focus::Pane => Some(&mut self.pane_ui),
             Focus::More => Some(&mut self.more_ui),
         }
+    }
+
+    /// Whether text is being composed in the part with the focus.
+    fn is_composing(&mut self) -> bool {
+        let in_form = self.form_composing;
+        self.ui_of(self.focus)
+            .map_or(in_form, |ui| ui.is_composing())
     }
 
     fn focused_in(&mut self, part: Focus) -> Option<achart_ui::Key> {
