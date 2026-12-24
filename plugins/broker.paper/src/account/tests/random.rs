@@ -3,17 +3,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::claims::Claims;
 use super::{bar, limit, order, stop};
-use crate::account::{Account, Answer, Reason, Step};
-use crate::ledger::{Reader, Writer};
-use crate::{Bar, Costs, Market, Name, Prices, Row, Time};
+use crate::account::{Account, Answer, OWN_IDS, Reason, Step};
+use crate::orders::Order;
+use crate::{Bar, Costs, Ledger, Market, Name, Prices, Row, Time};
 
 /// How many runs there are, each with its own seed, and how many steps each has.
 const RUNS: u64 = 150;
 const STEPS: usize = 200;
 /// The price step and the size step of the runs' market, as parts of 1.
 const PRICE_STEPS: f64 = 100.0;
-const SIZE_STEPS: f64 = 1_000.0;
+pub(super) const SIZE_STEPS: f64 = 1_000.0;
 const START: i128 = 1_000 * 100 * 1_000;
 
 /// Random numbers that are the same for the same seed (xorshift64*).
@@ -45,8 +46,12 @@ struct Run {
     now: Time,
     /// The orders that rest, and whether each is set aside.
     resting: Vec<(Name, bool)>,
+    /// The sale that expired last, and the bar shown before that.
+    expired: Option<(Name, Time)>,
     /// The rows of each input so far, which may come again.
     sent: [Vec<Row>; 2],
+    /// The newest bar shown so far.
+    newest: Time,
 }
 
 impl Run {
@@ -56,19 +61,24 @@ impl Run {
             shown: bar(0, [100.0; 4]),
             now: 0,
             resting: Vec::new(),
+            expired: None,
             sent: [Vec::new(), Vec::new()],
+            newest: 0,
         }
     }
 
     fn step(&mut self) -> Step {
-        self.now += 1;
+        // About as fast as the bars, so an `until` can pass by either.
+        self.now += i64::from(self.dice.one_in(3));
         // A strategy decides on the bar before the one that arrives, or on that one.
         let before = self.shown.time;
         let prices = self.prices();
-        let decided = if self.dice.one_in(2) {
-            before
-        } else {
-            self.shown.time
+        self.newest = self.newest.max(self.shown.time);
+        let decided = match self.dice.below(16) {
+            0..8 => before,
+            // Or on one that hasn't come here yet, so its order waits.
+            8 => self.shown.time + 2,
+            _ => self.shown.time,
         };
         let strategy = 0..self.dice.below(2);
         let by_hand = 0..self.dice.below(3);
@@ -139,8 +149,13 @@ impl Run {
         if quantity > 0.0 {
             row.stop_loss = self.dice.one_in(3).then(|| self.dice.price(75, 30));
         }
-        if self.dice.one_in(4) {
-            row.until = None;
+        match self.dice.below(8) {
+            0..2 => row.until = None,
+            2 => {
+                let later = i64::try_from(self.dice.below(8)).unwrap() - 2;
+                row.until = Some(time.max(self.shown.time) + later);
+            }
+            _ => {}
         }
         row.time = time;
         row.id = Some(i64::try_from(self.dice.below(1 << 20)).unwrap());
@@ -157,6 +172,21 @@ impl Run {
                 }
             }
         }
+        // A row that was decided on before the end of the sale it replaces.
+        if let Some((other, last)) = self.expired.filter(|(other, _)| other.strategy == strategy)
+            && self.dice.one_in(2)
+        {
+            row = Row {
+                time: last,
+                id: Some(other.id),
+                quantity: Some(-size),
+                stop_loss: None,
+                cancels: self.dice.one_in(2).then_some(other.time),
+                replaces: Some(other.time),
+                strategy,
+                ..row
+            };
+        }
         let sent = &mut self.sent[usize::from(strategy)];
         sent.push(row);
         if self.dice.one_in(12) {
@@ -167,7 +197,8 @@ impl Run {
     }
 }
 
-fn whole(amount: f64) -> i128 {
+/// `amount`, which is on a step, as a whole number.
+pub(super) fn whole(amount: f64) -> i128 {
     #[expect(clippy::cast_possible_truncation, reason = "rounded and small")]
     let whole = amount.round() as i128;
     assert!(
@@ -230,33 +261,40 @@ fn check(account: &Account, reckoning: &Reckoning) {
         assert!(off < 0.5, "{average} and not {}", reckoning.average);
     }
 
-    let (mut coins, mut cash) = (reckoning.coins, reckoning.cash);
+    let (mut coins, mut claimed, mut cash) = (reckoning.coins, 0, reckoning.cash);
     for order in account.open_orders() {
         let size = whole(order.remaining.abs() * SIZE_STEPS);
         assert_eq!(order.closes, order.remaining < 0.0);
         assert!(size >= 10, "at least the smallest: {order:?}");
         if order.closes && !order.aside {
             coins -= size;
+            let is_market = account
+                .resting
+                .iter()
+                .any(|rests| rests.name == order.name && rests.is_market() && rests.name.strategy);
+            // Only a strategy's sale that waits for a price can claim what others do too.
+            if !is_market {
+                claimed += size;
+            }
         }
         if let Some(limit) = order.limit.filter(|_| !order.closes) {
             cash -= size * whole(limit * PRICE_STEPS);
         }
     }
-    assert!(coins >= 0, "more is on sale than is held");
+    assert!(claimed <= reckoning.coins, "more is on sale than is held");
     assert!(cash >= 0, "the buys claim more than there is");
-    assert_eq!(whole(standing.free_position * SIZE_STEPS), coins);
+    assert_eq!(whole(standing.free_position * SIZE_STEPS), coins.max(0));
     assert!(standing.free_cash >= 0.0);
-    let sells_at_market = |order: &&crate::OpenOrder| order.closes && order.aside;
     if account.held == 0 {
         assert!(!account.open_orders().iter().any(|order| order.closes));
     }
-    if account.open_orders().iter().find(sells_at_market).is_some() {
-        assert!(
-            account
-                .resting
-                .iter()
-                .any(crate::orders::Order::sells_at_market)
-        );
+    for order in account.open_orders().iter().filter(|order| order.aside) {
+        // A sale by a strategy never holds back an order by hand.
+        let mut others = account.resting.iter();
+        let is_for = |other: &Order| {
+            other.sells_at_market() && (order.name.strategy || !other.name.strategy)
+        };
+        assert!(others.any(is_for), "it is set aside for nothing: {order:?}");
     }
 }
 
@@ -271,11 +309,15 @@ fn counts_from(name: Name, shown: Time) -> Time {
 
 /// What each order may have seen, kept apart from the account.
 struct Watch {
-    /// The newest bar so far and its closing price.
+    /// The newest bar so far and its closing price, as far as the account can know them.
     newest: (Time, Option<f64>),
+    /// The newest bar of all.
+    newest_shown: Time,
     /// The bar each order was placed in. It fills by the whole of a later one only.
     placed: BTreeMap<Name, Time>,
     ended: BTreeSet<Name>,
+    /// The orders that are set aside.
+    aside: BTreeSet<Name>,
     /// The bar shown last.
     shown: Time,
     /// The last bar shown that counted. One that a jump without news went on at counts only once a
@@ -291,8 +333,10 @@ impl Watch {
     fn new() -> Self {
         Self {
             newest: (Time::MIN, None),
+            newest_shown: Time::MIN,
             placed: BTreeMap::new(),
             ended: BTreeSet::new(),
+            aside: BTreeSet::new(),
             shown: Time::MIN,
             counted: Time::MIN,
             in_gap: true,
@@ -314,12 +358,13 @@ impl Watch {
             let had = before.1.filter(|_| bar.time == before.0);
             self.newest = (bar.time, close.or(had));
         }
+        self.newest_shown = self.newest_shown.max(self.newest.0);
         let was_shown = self.shown;
-        let had_price = before
-            .1
-            .is_some_and(|close| Some(close) == bar.and_then(|bar| bar.close));
-        let is_new =
-            bar.is_some_and(|bar| bar.time > before.0 || (bar.time == before.0 && !had_price));
+        // Only a closing price can be news after a jump.
+        let close = bar.and_then(|bar| bar.close).filter(|&close| close > 0.0);
+        let is_later = bar.is_some_and(|bar| bar.time > before.0);
+        let is_same = bar.is_some_and(|bar| bar.time == before.0);
+        let is_new = close.is_some() && (is_later || (is_same && close != before.1));
         let is_new = self.count_bars(bar, jumps, is_new);
         if let Some(bar) = bar.filter(|_| jumps) {
             for placed in self.placed.values_mut() {
@@ -347,6 +392,22 @@ impl Watch {
             self.follow(answer, step, account, before.0);
         }
         self.start_counting(step, account, (was_shown, is_new));
+        self.takes_back(step, account);
+    }
+
+    /// Notes that the user saw all bars before a row by hand that takes an order back.
+    fn takes_back(&mut self, step: &Step, account: &Account) {
+        let by_hand = step.prices == Prices::None && step.strategy_rows.is_empty();
+        let resting = account.resting.iter();
+        for order in resting.filter(|order| by_hand && !order.aside) {
+            if self.aside.contains(&order.name)
+                && let Some(placed) = self.placed.get_mut(&order.name)
+            {
+                *placed = self.newest_shown.max(*placed);
+            }
+        }
+        let aside = account.resting.iter().filter(|order| order.aside);
+        self.aside = aside.map(|order| order.name).collect();
     }
 
     /// Counts the bar of a step for each order for one bar.
@@ -415,13 +476,30 @@ impl Watch {
     fn follow(&mut self, answer: &Answer, step: &Step, account: &Account, before: Time) {
         let name = answer.name;
         if answer.reason == Some(Reason::Late) {
-            let resting = account.open_orders();
-            assert!(resting.iter().all(|order| order.name != name), "{name:?}");
+            // An order that fills later in the step can give its stop the name of a late row.
+            let is_new_stop = |order: &Order| order.fresh && order.name.id >= OWN_IDS;
+            let mut resting = account.resting.iter();
+            let named = resting.find(|order| order.name == name);
+            assert!(named.is_none_or(is_new_stop), "{named:?}");
             return;
         }
         assert!(!self.ended.contains(&name), "it had ended: {answer:?}");
         if answer.remaining == 0.0 {
             self.ended.insert(name);
+            return;
+        }
+        if !name.strategy {
+            // The user saw all bars that were shown. The stop of an order counts from the later of
+            // its fill and that.
+            let entry = Name {
+                id: name.id % OWN_IDS,
+                ..name
+            };
+            let placed = match self.placed.get(&entry) {
+                Some(&placed) => placed.max(self.newest.0),
+                None => self.newest_shown,
+            };
+            self.placed.entry(name).or_insert(placed);
             return;
         }
         let is_row = |row: &&Row| row.time == name.time && row.id == Some(name.id);
@@ -438,85 +516,169 @@ impl Watch {
     }
 }
 
-/// `account` as it is after it was saved and read.
-fn restarted(account: &Account) -> Account {
-    let mut to = Writer::new();
-    account.write(&mut to);
-    let bytes = to.finish();
-    let read = Account::read(&mut Reader::new(&bytes).unwrap()).unwrap();
-    assert_eq!(read.open_orders(), account.open_orders());
-    assert_eq!(read.standing(), account.standing());
-    read
+/// The account of one run and what the store has of it.
+struct Book {
+    ledger: Ledger,
+    stored: Option<Vec<u8>>,
+    fresh: Account,
 }
 
-/// Starts `account` over with the cash it had first. The prices it saw stay seen, and its orders
-/// have ended.
-fn start_over(account: &mut Account, now: Time, (reckoning, watch): (&mut Reckoning, &mut Watch)) {
-    let fresh = Account::new(account.market, account.costs, 1_000.0).unwrap();
-    let resting = account.resting.len();
-    let ended = account.start_over(now, fresh);
-    assert_eq!(ended.len(), resting);
-    for answer in ended {
-        assert_eq!(answer.reason, Some(Reason::Reset));
-        assert!(watch.ended.insert(answer.name));
+impl Book {
+    fn new(fresh: Account) -> Self {
+        Self {
+            ledger: Ledger::open("", "", None, fresh.clone()).unwrap(),
+            stored: None,
+            fresh,
+        }
     }
-    *reckoning = Reckoning::new(reckoning.fee);
-    check(account, reckoning);
+
+    fn account(&self) -> &Account {
+        self.ledger.account()
+    }
+
+    /// Does `step` and stores what it says needs that.
+    fn step(&mut self, step: &Step) -> Vec<Answer> {
+        self.ledger.step(step);
+        self.save()
+    }
+
+    fn save(&mut self) -> Vec<Answer> {
+        if self.ledger.needs_save() {
+            self.store()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn store(&mut self) -> Vec<Answer> {
+        let save = self.ledger.save();
+        self.stored = save.values.last().map(|(_, value)| value.clone());
+        self.ledger.stored(save).answers
+    }
+
+    /// Goes on with what is in the store, as after a restart. Only prices may be missing there.
+    fn restart(&mut self) {
+        let read = Ledger::open("", "", self.stored.as_deref(), self.fresh.clone()).unwrap();
+        assert_eq!(
+            read.account().without_prices(),
+            self.account().without_prices()
+        );
+        self.ledger = read;
+    }
+
+    /// Starts the account over with the cash it had first. The prices it saw stay seen, and its
+    /// orders have ended.
+    fn start_over(&mut self, now: Time, (reckoning, watch): (&mut Reckoning, &mut Watch)) {
+        let resting = self.account().resting.len();
+        self.ledger.start_over(now, self.fresh.clone());
+        let ended = self.save();
+        assert_eq!(ended.len(), resting);
+        for answer in ended {
+            assert_eq!(answer.reason, Some(Reason::Reset));
+            assert!(watch.ended.insert(answer.name));
+        }
+        *reckoning = Reckoning::new(reckoning.fee);
+        check(self.account(), reckoning);
+    }
+}
+
+/// Counts `answer` among those it is one of, so that no kind is missing from the runs.
+fn count(seen: &mut [usize; 6], answer: &Answer) {
+    let kinds: [fn(&Answer) -> bool; 6] = [
+        |answer| answer.price.is_some(),
+        |answer| answer.reason == Some(Reason::CutToCash),
+        |answer| answer.reason == Some(Reason::CutToFree),
+        |answer| answer.reason == Some(Reason::Replaced),
+        |answer| answer.reason == Some(Reason::Closed),
+        |answer| answer.reason == Some(Reason::Late),
+    ];
+    for (count, is_one) in seen.iter_mut().zip(kinds) {
+        *count += usize::from(is_one(answer));
+    }
+}
+
+/// The orders of `account` that wait for any price.
+fn at_market(account: &Account) -> Vec<Name> {
+    let waiting = account.resting.iter().filter(|order| order.is_market());
+    waiting.map(|order| order.name).collect()
+}
+
+/// Starts the app again.
+fn restart(run: &mut Run, book: &mut Book, watch: &mut Watch) {
+    if run.dice.one_in(4) {
+        // The account knows all prices, also those that alone need no save.
+        book.store();
+    } else {
+        // Or it knows them up to the last save, but the clock is past the bars that were shown.
+        run.now = run.now.max(run.newest);
+    }
+    book.restart();
+    // The feed goes on near the newest one it knows, so the others come a second time.
+    run.shown.time = book.account().newest_time().max(0);
+    watch.newest = book.account().newest.unwrap_or((Time::MIN, None));
 }
 
 #[test]
 fn the_account_is_what_its_fills_make_it_after_every_step() {
     let market = Market::new(2, 3, Some(0.01)).unwrap();
     let mut seen = [0_usize; 6];
+    let mut of_stops = [0_usize; 4];
     for seed in 0..RUNS {
         let fee = [0, 2_600, 333_333][usize::try_from(seed % 3).unwrap()];
         let slippage = if seed.is_multiple_of(2) { 0 } else { 1_500 };
         let costs = Costs::new(fee, slippage).unwrap();
-        let mut account = Account::new(market, costs, 1_000.0).unwrap();
+        let mut book = Book::new(Account::new(market, costs, 1_000.0).unwrap());
         let mut reckoning = Reckoning::new(fee);
         let mut run = Run::new(seed);
         let mut watch = Watch::new();
-        let mut has_gap = true;
+        let mut claims = Claims::default();
+        let (mut has_gap, mut was_silent) = (true, false);
         for _ in 0..STEPS {
-            let mut step = run.step();
-            // Sometimes the app starts again before the step. What it goes on at is then a bar
-            // after a gap.
-            if run.dice.one_in(30) {
-                account = restarted(&account);
+            let shown = run.shown.time;
+            // Sometimes the app starts again before the step, and more often after one that had rows
+            // and no answers. What it goes on at is then a bar after a gap.
+            if run.dice.one_in(if was_silent { 2 } else { 20 }) {
+                restart(&mut run, &mut book, &mut watch);
                 has_gap = true;
             }
+            let mut step = run.step();
             // Not in every run, since what takes many steps to come about is rare in those that do.
             // More often before a step without a price, whose orders go by the bar from before.
             let often = if step.prices == Prices::None { 4 } else { 40 };
             if seed / 6 % 3 == 0 && run.dice.one_in(often) {
-                start_over(&mut account, step.now, (&mut reckoning, &mut watch));
+                book.start_over(step.now, (&mut reckoning, &mut watch));
+                claims.start_over();
             }
-            let answers = account.step(&step);
+            let waiting = at_market(book.account());
+            let answers = book.step(&step);
+            was_silent = answers.is_empty() && step.strategy_rows.len() + step.hand_rows.len() > 0;
+            let account = book.account();
+            claims.check((&step, &answers), account, &waiting);
             if has_gap && let Prices::Live(bars) = &step.prices {
                 step.prices = Prices::Jump(bars[0]);
             }
             watch.in_gap = has_gap;
             has_gap &= step.prices == Prices::None;
-            watch.check(&step, &answers, &account, slippage == 0);
+            watch.check(&step, &answers, account, slippage == 0);
             for answer in answers {
                 reckoning.add(&answer);
-                let happened = [
-                    answer.price.is_some(),
-                    answer.reason == Some(Reason::CutToCash),
-                    answer.reason == Some(Reason::CutToFree),
-                    answer.reason == Some(Reason::Replaced),
-                    answer.reason == Some(Reason::Closed),
-                    answer.reason == Some(Reason::Late),
-                ];
-                for (count, happened) in seen.iter_mut().zip(happened) {
-                    *count += usize::from(happened);
+                count(&mut seen, &answer);
+                if answer.closes && answer.reason == Some(Reason::Expired) {
+                    run.expired = Some((answer.name, shown));
                 }
             }
             let open = account.open_orders();
             run.resting = open.iter().map(|order| (order.name, order.aside)).collect();
-            check(&account, &reckoning);
+            check(account, &reckoning);
+        }
+        for (count, seen) in of_stops.iter_mut().zip(claims.seen) {
+            *count += seen;
         }
     }
+    assert!(
+        of_stops.iter().all(|&count| count > 20),
+        "too few stops: {of_stops:?}"
+    );
     assert!(
         seen.iter().all(|&count| count > 20),
         "too few of a kind: {seen:?}"

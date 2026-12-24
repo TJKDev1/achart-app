@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use super::{Account, Answer, Reason, Seen};
 use crate::amounts::{Costs, Market, Side};
 use crate::ledger::{Reader, Unreadable, Writer};
-use crate::orders::{Life, Name, Order};
+use crate::orders::{Expired, Life, Name, Order};
 
 impl Account {
     pub(crate) fn write(&self, to: &mut Writer) {
@@ -17,6 +17,10 @@ impl Account {
         to.put(self.paid.0.to_le_bytes());
         to.int(self.paid.1);
         to.list(&self.resting, |to, order| order.write(to));
+        to.list(&self.expired, |to, expired| {
+            expired.order.write(to);
+            to.int(expired.last);
+        });
         for seen in [&self.by_hand, &self.by_strategy] {
             to.int(seen.last_row);
             to.int(seen.last_answer);
@@ -45,6 +49,12 @@ impl Account {
         let held = from.int()?;
         let paid = (from.take().map(i128::from_le_bytes)?, from.int()?);
         let resting = from.list(Order::read)?;
+        let expired = from.list(|from| {
+            Ok(Expired {
+                order: Order::read(from)?,
+                last: from.int()?,
+            })
+        })?;
         let by_hand = Seen::read(from, false, &resting)?;
         let by_strategy = Seen::read(from, true, &resting)?;
         Ok(Self {
@@ -55,6 +65,7 @@ impl Account {
             held,
             paid,
             resting,
+            expired,
             by_hand,
             by_strategy,
             bar: from.maybe(Reader::int)?,

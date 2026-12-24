@@ -240,7 +240,7 @@ fn getting_out_works_when_no_more_orders_to_buy_may_rest() {
         ..limit(0.01, 2.0)
     };
     assert_eq!(why(&paper.hand(replacing).1), [Reason::Replaced]);
-    let sale = paper.resting()[MAX_RESTING - 1];
+    let sale = paper.resting()[MAX_RESTING];
     paper.hand(Row {
         cancels: Some(sale.0.time),
         ..Row::default()

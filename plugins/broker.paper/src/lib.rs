@@ -20,7 +20,7 @@
 //! its market, rounds up for a buy and down for a sale. A size rounds down.
 //!
 //! What a resting buy may cost and what a resting sale may sell is claimed, and no other order can
-//! use it. The cash and the coins are therefore never below 0. What is held under the market's
+//! use it, but for an order by hand (see [below](#by-hand-first)). The cash and the coins are therefore never below 0. What is held under the market's
 //! smallest order can't be sold until more is bought.
 //!
 //! An order fills whole. Only a buy that got a worse price than it counted with can lack cash. It
@@ -32,7 +32,8 @@
 //! An order fills by the table of engine ADR 0049 in the bars after the one it was placed in. In
 //! the bar it was placed in, and after a gap, a reset or a revise of the bars, it fills only at a
 //! closing price that arrives in a later step, since that bar's high and low may be older. A bar
-//! older than one seen before is never one after an order.
+//! older than one seen before is never one after an order. After a restart the account may not know
+//! the newest bars it saw, so for an order by hand no bar counts that opened before the row's own time.
 //!
 //! An order for one bar lives by the bars that are shown, also after a jump back to an older one:
 //! it ends when the second new bar after its own arrives. Its own is the one shown at its placing,
@@ -44,6 +45,46 @@
 //! The stop-limit order is where this differs from ADR 0049 itself. There, one whose stop is
 //! reached inside a bar and whose limit doesn't allow that price rests from the next bar. Here it
 //! also fills at that bar's later closing prices, which are known to come after the stop.
+//!
+//! # Stops
+//!
+//! A position loses a stop only by a cancel, a fill, the stop's own `until` or a sale of what it
+//! covers (engine ADR 0105):
+//!
+//! - A row that moves a stop and has no `until` keeps the lifetime of the old one. A new order in
+//!   any other place lives for one bar without one, as does one at the market.
+//! - A row whose `until` has passed is refused, so the old order stays. An `until` names the last bar
+//!   an order rests in by the time that opened. A strategy's row goes by the bar it comes with, and
+//!   one by hand by the bar shown, whatever the clock says. Only after a gap, while it isn't known
+//!   which bar is on, does the time of the row count.
+//! - A sale that ended only because its time was over can still be replaced by a row that was decided
+//!   on before: a strategy's that is dated no later than the last bar the sale could fill in, or one
+//!   by hand from before that bar ended. The new one counts as any other: it lives one bar without an
+//!   `until`, or is refused if the old one had one, and it gets only coins that no other order
+//!   claims. So a stop never comes back beside its successor, nor for another position. A buy whose
+//!   time is over, and any order that filled, was cancelled or was replaced, has ended for good. The
+//!   newest 50 such sales are kept.
+//! - A sale placed at the market sets aside the orders that claim what it needs, and once it filled
+//!   they are cut down to what is held. Those of the input that sold go first, then those of the
+//!   other. Of each input the ones without a stop price go before its stops, and the newest go
+//!   first. One that replaced another is as old as that one.
+//! - An order claims nothing in a bar that is past its `until`, also for the rows and the fills
+//!   that come before its end is told.
+//!
+//! A purchase never makes a sale that rests smaller. What is left under the market's smallest order
+//! can't have a stop.
+//!
+//! # By hand first
+//!
+//! At each price the orders by hand trade before those of a strategy, whichever came first (engine ADR
+//! 0105):
+//!
+//! - A strategy's sale at the market that waits for a price claims nothing against an order by hand.
+//!   When it trades, it sells what orders by hand leave, or ends if that is nothing.
+//! - Nor does a strategy's stop that was reached and waits, against a sale by hand at the market.
+//! - A sale of a strategy neither sets aside nor cuts an order by hand, nor keeps one set aside that a
+//!   sale by hand did.
+//! - A strategy's buy that waits keeps the cash it claims, also against one by hand.
 //!
 //! # Names
 //!

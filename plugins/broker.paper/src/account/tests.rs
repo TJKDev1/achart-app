@@ -5,7 +5,11 @@ use super::{Account, Answer, MAX_AT_ONE_TIME, MAX_RESTING, OWN_IDS, ROOM_TO_SELL
 use crate::{Bar, Costs, Market, Name, Prices, Row, Time, UNTIL_CANCELLED};
 
 mod by_hand;
+mod claims;
 mod closing;
+mod expired;
+mod first;
+mod keeping;
 mod random;
 mod table;
 
@@ -127,6 +131,15 @@ fn stop(quantity: f64, stop: f64) -> Row {
     Row {
         stop: Some(stop),
         ..order(quantity)
+    }
+}
+
+/// The row of a strategy that decided at `time`.
+fn decided(time: Time, id: i64, row: Row) -> Row {
+    Row {
+        time,
+        id: Some(id),
+        ..row
     }
 }
 
