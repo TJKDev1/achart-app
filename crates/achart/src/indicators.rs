@@ -193,16 +193,14 @@ fn nodes_on(host: &Host, chart: ChartId, wires: &[Connection]) -> Vec<NodeId> {
 /// `nodes` and those of `all` that read one of them, directly or not, in the order of `all`.
 fn with_readers(wires: &[Connection], all: &[NodeId], nodes: &[NodeId]) -> Vec<NodeId> {
     let mut gone: BTreeSet<NodeId> = nodes.iter().copied().collect();
-    loop {
+    // Each round takes the next reader of a chain, which has no more of them than `all`.
+    for _ in all {
         let readers: Vec<NodeId> = wires
             .iter()
-            .filter(|wire| gone.contains(&wire.from.node) && !gone.contains(&wire.to.node))
+            .filter(|wire| gone.contains(&wire.from.node))
             .map(|wire| wire.to.node)
             .filter(|reader| all.contains(reader))
             .collect();
-        if readers.is_empty() {
-            break;
-        }
         gone.extend(readers);
     }
     all.iter()

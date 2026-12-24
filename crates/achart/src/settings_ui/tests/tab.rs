@@ -656,6 +656,15 @@ fn remove_is_quiet_until_the_pointer_or_the_focus_is_on_it() {
     assert_eq!(ui.header_ui.focus(), Some(REMOVE_BUTTON));
     assert_eq!(color_of(&focused, "Remove"), text);
 
+    // A press let go beside it leaves the focus there, which the pointer doesn't show.
+    let beside = Point::new(at.x - 60.0, at.y);
+    drop(input(&mut fx, &click(Point::new(at.x + 4.0, at.y - 4.0))));
+    drop(input(&mut fx, &moved(beside)));
+    let let_go = input(&mut fx, &release(beside));
+    let ui = fx.app.settings.as_ref().unwrap();
+    assert_eq!(ui.header_ui.focus(), Some(REMOVE_BUTTON));
+    assert_eq!(color_of(&let_go, "Remove"), muted);
+
     // The next page doesn't have it, so the next key goes to that page's form.
     drop(input(&mut fx, &named(NamedKey::Enter)));
     assert!(fx.host.graph().description(average).is_none());

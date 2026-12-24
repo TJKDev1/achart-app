@@ -175,12 +175,10 @@ impl AppIntents<'_> {
     /// them. After `remove` the start of a name will do, and with none yet it's the whole list,
     /// which is what Remove indicator opens.
     fn removals(&self, words: &[String]) -> Vec<IntentRow> {
-        let Some((lead, mut rest)) = split_removal(words) else {
+        let Some((lead, rest)) = split_removal(words) else {
             return Vec::new();
         };
-        while let Some(more) = strip_lead(rest, &["the"]) {
-            rest = more;
-        }
+        let rest = strip_lead(rest, &["the"]).unwrap_or(rest);
         let name = without_chart_suffix(rest, &OFF_CHART)
             .join(" ")
             .to_lowercase();

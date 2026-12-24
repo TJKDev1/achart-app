@@ -770,6 +770,19 @@ fn a_box_left_open_lists_what_is_left() {
         .unwrap();
     let left = ["Remove EMA 50", "Remove RSI 14", "Remove 2 indicators"];
     assert_eq!(titles(&app), left);
+
+    // A new length is a new name, for the same indicator.
+    let own = LayerTarget {
+        plugin: MOVING_AVERAGE.into(),
+        scope: TargetScope::Node(listed(&app, &host, window)[0].node),
+        variant: Variant::All,
+    };
+    host.set_layer_value(&own, "length", Some(Setting::Int(60)))
+        .unwrap();
+    app.before_step(&mut host, achart_core::Timestamp(2))
+        .unwrap();
+    let left = ["Remove EMA 60", "Remove RSI 14", "Remove 2 indicators"];
+    assert_eq!(titles(&app), left);
 }
 
 #[test]
