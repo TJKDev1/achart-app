@@ -82,6 +82,16 @@ pub struct Name {
 }
 
 impl Name {
+    /// That of an order by hand.
+    #[must_use]
+    pub fn by_hand((time, id): (i64, i64)) -> Self {
+        Self {
+            by_strategy: Some(false),
+            time,
+            id: Some(id),
+        }
+    }
+
     /// Whether both name one order, as far as they say.
     #[must_use]
     pub fn is(self, other: Self) -> bool {
@@ -307,6 +317,23 @@ impl Books {
         }
         orders.extend(listed.into_iter().flatten());
         orders
+    }
+
+    /// Whether a row of the broker's is about the order `name`: one of those that rest, or one that says
+    /// what became of it.
+    #[must_use]
+    pub fn mentions(&self, name: Name) -> bool {
+        let rests = self.orders.iter().any(|order| order.name.is(name));
+        rests
+            || self.news.iter().any(|news| {
+                news.order.is_some_and(|order| {
+                    let of_news = Name {
+                        by_strategy: Some(!news.by_hand),
+                        ..Name::by_hand(order)
+                    };
+                    of_news.is(name)
+                })
+            })
     }
 
     /// Whether all of this came in the step at `since` or later. Without a time nobody knows.

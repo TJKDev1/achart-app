@@ -14,7 +14,9 @@ use crate::numbers::{
 use crate::reason::{What, is_cut, is_new_order, is_refusal, known, one_line};
 use made::{Account, FILLS, LIVE, STANDING, TERMS, data, market, time};
 
+mod half_em;
 mod made;
+mod pen;
 mod typed;
 
 /// A node that only reads an account.
@@ -517,6 +519,32 @@ fn an_order_without_an_answer_comes_first_and_only_once() {
         ]
     );
     assert_eq!(books.orders_with(&[]), books.orders);
+}
+
+#[test]
+fn the_broker_mentions_an_order_that_rests_or_that_it_has_news_of() {
+    let mut account = Account::empty();
+    account.orders = data("time id remaining strategy", &["9/13:02 1 0.5 yes"]);
+    account.hand_fills = data(FILLS, &["9/13:03 9/13:03 7 0 0 0.05 - 95400 - no-cash -"]);
+    account.fills = data(FILLS, &["9/13:03 9/13:03 5 0 0 0.05 - 95400 - no-cash -"]);
+    let books = read(&account);
+    let mentions = |by_strategy, at: &str, id| {
+        books.mentions(Name {
+            by_strategy: Some(by_strategy),
+            time: time(at).0,
+            id: Some(id),
+        })
+    };
+    assert!(mentions(true, "9/13:02", 1) && mentions(false, "9/13:03", 7));
+    assert!(mentions(true, "9/13:03", 5) && !mentions(false, "9/13:03", 5));
+    let others = [
+        mentions(false, "9/13:02", 1),
+        mentions(true, "9/13:03", 7),
+        mentions(true, "9/13:03", 1),
+        mentions(false, "9/13:03", 8),
+        mentions(false, "9/13:02", 7),
+    ];
+    assert_eq!(others, [false; 5]);
 }
 
 #[test]

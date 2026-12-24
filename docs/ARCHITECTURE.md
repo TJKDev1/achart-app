@@ -21,8 +21,8 @@ Today that is two sources, `src.sample` and `src.kraken`, four series, `chart.ca
 `chart.line`, `chart.oscillator` and `chart.volume`, two indicators, `ind.ma` and `ind.rsi`, a
 drawing tool, `tool.trendline`, a panel, `panel.watchlist` (§19), and `shell.default`, which lays
 out every window with the Workstation layout. The engine's `ChartView` lays each chart out and draws
-the series the graph places on it. `broker.paper` (§20) and `panel.positions` (§21) aren't bundled
-yet, and `panel.ticket` has only its sums (§22).
+the series the graph places on it. `broker.paper` (§20), `panel.positions` (§21) and `panel.ticket`
+(§22) aren't bundled yet.
 
 Code goes in the engine when a second app on the engine would otherwise write it again; code
 that decides how AChart looks or which markets it trades on stays here (engine ADR 0023). When
@@ -1682,7 +1682,7 @@ as soon as it is installed (§11) and no broker's outputs reach a panel before #
 
 **What it reads.** Its six inputs are a broker's `positions`, `open_orders`, `fills`, `hand_fills`
 and `terms` (engine ADR 0105) and the bars of the market, for the last price.
-`plugins/account-view`, which the order ticket will use too, has the code that reads them and writes
+`plugins/account-view`, which the order ticket uses too, has the code that reads them and writes
 their numbers, since a wrong number costs money. Its `books.rs` reads the columns by name, with the
 names in one place, and asks only for those an input is nothing without. The app tells it the rest
 as app data named `positions.market.1`, a line for each thing: the symbol and its two currencies,
@@ -1730,15 +1730,54 @@ the ones on show, those stay in place.
 
 ## 22. The order ticket
 
-`panel.ticket` is only its sums so far, a library without a look (#201). `Draft` is what the user typed
-and chose, and `Sums` is what that comes to on an account. It reads the account like the positions
-panel (§21).
+`panel.ticket` takes an order from the user and says what it comes to. The app doesn't bundle it yet,
+and it sends nothing: the engine's call for that (engine #1019) and the app's data come first (#201).
+`Draft` is what the user typed and chose, and `Sums` is what that comes to on an account. It reads the
+account like the positions panel (§21), and the app tells it the rest as app data named
+`ticket.account.1`. A panel holds one piece of data, so this has what the positions panel's says of
+the market too. The rest is the account's name, whether that is of real money or on paper, the
+broker's name, whether the app is locked or the market closed, how old the last price is, the user's
+maximum, and when another order may start beside one nobody knows about. `account.rs` has the layout.
+Data that doesn't say which kind of account it is, is refused, and shuts the form.
+
+**When an order goes.** `Ticket::send` is the one place. A press sends the order that the last View
+showed, and only if that is still the one the user has: after any other input the ticket has to be drawn
+first. An order that went leaves nothing on show to send, so a double click or a held Enter makes one.
+A press that makes a field write its number out sends nothing, and it doesn't matter whether that was
+Enter in the field or a click on the button, which leaves the field before it is pressed. That press
+stays spent until every finger and button is up. A press that ends what an input method composes sends
+nothing either. "Placed" is never taken from an answer alone, but from the broker's rows.
+
+While the button is held down the form keeps its numbers, and the release sends what the button said
+when it went down. If anything but the price changed in between, or the account doesn't take that order
+any more, nothing goes. The host may say that it saw no press, as for the click that brings the window
+to the front. Then the form stays as it was.
+
+A press counts from where it began. One that went down on a button that was grey or said "Sending…"
+sends nothing, whatever the button says by the time it ends. The host doesn't tell how every press ends:
+once the pointer has left the panel, the mouse's presses are over, and once the window loses the
+keyboard, all are.
+
+**Whose order it is.** Another account or another market empties the draft and the fields' undo. Each
+call to the host keeps the account and the market it was made for, so its news change that order and no
+other, and an order nobody has heard of comes back when the user does. Until the rows of the new
+account are there (§21), the form is shut and counts with none. While an order is on its way, or nobody
+knows what became of it, the form is shut too. That also holds for one by hand that the app lists as
+`unknown` and the broker doesn't list, as after a restart. A panel has no clock, so the app says when
+"New order" may show, and beside which order. That empties the form and opens it, unless another order
+keeps it shut, which the note names. The ticket never sends the old order again.
+
+Until a row of the broker's names it, an order nobody knows about counts as if it had gone through,
+whoever placed it: a buy's worst cost comes off the cash, and a sale's coins off what can be sold. One
+that the ticket sent itself counts also before the app lists it, and from then on for as long as the app
+does.
 
 **What it offers is what the broker takes.** The cash is counted in whole steps of the market, with the
 fee and the slippage rounded up as the broker rounds them, so 100% is all of it and no step more. A
 limit counts there with the taker's fee, since it may take a price at once. A sale at the market can
 sell everything held but for what other sales by hand are about to sell, and any other sale what no
-resting sale claims. An account holds at most 9×10¹⁵ steps of coins, which an `f64` can count. A test
+resting sale claims. The account also takes a sale by hand of coins that a strategy's sale for one bar
+waits to sell. The ticket doesn't offer those, so there it offers less. An account holds at most 9×10¹⁵ steps of coins, which an `f64` can count. A test
 runs both against the paper account on thousands of random accounts.
 
 **What a sale leaves.** A sale at the market makes other sales smaller, by the order in engine ADR 0105.
@@ -1759,3 +1798,14 @@ and `1.500` are read as the app writes numbers, 1500 and 1.5. Anything else is r
 repaired. A number that was typed or pasted with a comma, with points for thousands or with a `k`, as in
 `95k`, is written out first and never goes on the same press. Nor does one that is typed as `1.500`,
 unless the field writes that number just so, as in a market whose prices have three decimals.
+
+**How it looks.** `achart-ui` takes the input and keeps the caret, the selection and the undo. Its
+widgets stand one above the other where nobody sees them, and `parts.rs` hands a press on a part to the
+widget it belongs to. `draw.rs` draws the parts in the places `places.rs` gives them, because the
+library's options don't share a row and its fields start at the left (engine #1126). The rows hang from
+the top and the sums and the button stand at the foot, so a choice or a note moves neither a field nor
+the button. In a low panel the rows move closer, and then the sums go. `words.rs` has every text, each
+with shorter ones for a narrow panel, so that a number shows as a whole or not at all. Only a number in
+a field may be longer than its place: it gets smaller and then ends in "…", and shows its digits around
+the caret while the user is in it. An order on paper has a dashed button with "Paper" on it and a real
+one a filled button that says "Review live", so they never differ by colour alone.

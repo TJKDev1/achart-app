@@ -167,14 +167,14 @@ impl Text {
     /// comma, points for thousands, a `k` or a point before three digits might have been meant in
     /// another way.
     ///
-    /// A text that is no number stays.
+    /// A text that is no number stays, and there is nothing to see: no order goes with it.
     pub fn settle(&mut self, counts: Counts<'_>, write: impl FnOnce(f64) -> String) -> bool {
-        let is_unsure = !self.is_own && self.has_unsure_sign();
         let Typed::Number(typed) = Typed::read(&self.text, counts) else {
-            return is_unsure;
+            return false;
         };
         let text = write(typed);
-        let is_unsure = is_unsure || self.may_be_thousands(counts, &text);
+        let has_sign = !self.is_own && self.has_unsure_sign();
+        let is_unsure = has_sign || self.may_be_thousands(counts, &text);
         // One past 10^15 is written with an exponent, which no field reads.
         let Typed::Number(written) = Typed::read(&text, counts) else {
             return is_unsure;

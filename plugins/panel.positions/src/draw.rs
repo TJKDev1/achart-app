@@ -4,19 +4,14 @@
 //! The panel draws them itself, since the library's table can't look like the design: its cells are
 //! all at the left and in one colour, and nothing in a cell but text.
 
-use std::cell::RefCell;
-use std::collections::BTreeMap;
-
+use achart_plugin_account_view::pen::{Pen, Style, chosen_ground, fill, fill_round, focus_ring};
 use achart_sdk::draw::semantic::{Node, Role};
-use achart_sdk::draw::text::{Measure, Metrics, Run};
-use achart_sdk::draw::theme::{ColorToken, FontToken, LengthToken, Lengths, WeightToken};
-use achart_sdk::draw::{Command, Dash, Font, Length, Paint, Point, Rect, Stroke, Weight, shadow};
+use achart_sdk::draw::theme::{ColorToken, LengthToken, WeightToken};
+use achart_sdk::draw::{Command, Dash, Length, Point, Rect, Stroke};
 use achart_ui::Key;
 
 use crate::table::{Cell, Head, Ink, Shape, Sorted, Table};
 
-/// What a text too long for its place ends with.
-const ELLIPSIS: &str = "\u{2026}";
 /// The width of a bar in a cell and its height, in sizes of its text: 44 by 4 px for 12 px.
 const BAR_WIDTH: f32 = 44.0 / 12.0;
 const BAR_HEIGHT: f32 = 4.0 / 12.0;
@@ -24,202 +19,65 @@ const BAR_HEIGHT: f32 = 4.0 / 12.0;
 const FIRST: f32 = 1.75;
 /// The least space between two columns in times of `space.medium`, 16 px for 8.
 const BETWEEN: f32 = 2.0;
-/// How much wider than its place a text may be, in pixels, for what adding widths up rounds away.
-const ROUNDING: f32 = 0.01;
 /// The width of the mark that says how a column is sorted, in sizes of its text.
 const SORT_MARK: f32 = 0.5;
 
-/// The sizes of the texts measured so far. In a plugin each measure is a call to the host, and a
-/// View has 16 ms, so a View measures only what the last one didn't.
-#[derive(Debug, Default)]
-pub(crate) struct Measured {
-    /// Each text's size by its style, and the View that last used it.
-    sizes: BTreeMap<(Style, String), (Size, u64)>,
-    /// The text sizes and the measurer's generation the sizes hold for.
-    of: Option<([f32; 2], u64)>,
-    view: u64,
-}
+/// The tables.
+const TABLE: Style = Style {
+    size: LengthToken::TextSm,
+    weight: WeightToken::Text,
+};
+/// What the user must see in a table.
+const STRONG: Style = Style {
+    size: LengthToken::TextSm,
+    weight: WeightToken::Strong,
+};
+/// A tab, and what stands in place of the rows.
+const TAB: Style = Style {
+    size: LengthToken::TextMd,
+    weight: WeightToken::Text,
+};
+/// The chosen tab.
+const CHOSEN: Style = Style {
+    size: LengthToken::TextMd,
+    weight: WeightToken::Selected,
+};
 
-/// The two ways the panel writes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Style {
-    /// The tables, at `size.text-sm`.
-    Table,
-    /// What the user must see in a table.
-    Strong,
-    /// A tab, and what stands in place of the rows, at `size.text-md`.
-    Tab,
-    /// The chosen tab.
-    Chosen,
-}
-
-impl Style {
-    /// How a cell in `ink` is written.
-    const fn of(ink: Ink) -> Self {
-        match ink {
-            Ink::Warning => Self::Strong,
-            Ink::Text | Ink::Muted | Ink::Up | Ink::Down => Self::Table,
-        }
-    }
-
-    const fn size(self) -> LengthToken {
-        match self {
-            Self::Table | Self::Strong => LengthToken::TextSm,
-            Self::Tab | Self::Chosen => LengthToken::TextMd,
-        }
-    }
-
-    const fn weight(self) -> WeightToken {
-        match self {
-            Self::Table | Self::Tab => WeightToken::Text,
-            Self::Strong => WeightToken::Strong,
-            Self::Chosen => WeightToken::Selected,
-        }
+/// How a cell in `ink` is written.
+const fn style_of(ink: Ink) -> Style {
+    match ink {
+        Ink::Warning => STRONG,
+        Ink::Text | Ink::Muted | Ink::Up | Ink::Down => TABLE,
     }
 }
 
-/// The size of a line of text.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Size {
-    advance: f32,
-    ascent: f32,
-    height: f32,
+/// The height of a line of the tabs' text.
+pub(crate) fn line(pen: Pen<'_>) -> f32 {
+    pen.size("", TAB).height
 }
 
-impl Measured {
-    /// Starts a View: forgets every size if the theme or the fonts changed.
-    pub(crate) fn begin(&mut self, lengths: &Lengths, measure: &dyn Measure) {
-        let sizes = [LengthToken::TextSm, LengthToken::TextMd].map(|token| lengths.length(token));
-        let of = Some((sizes, measure.generation()));
-        if self.of != of {
-            self.sizes.clear();
-            self.of = of;
-        }
-        self.view = self.view.wrapping_add(1);
-    }
+/// The space between two columns.
+fn between(pen: Pen<'_>) -> f32 {
+    BETWEEN * pen.length(LengthToken::MediumSpace)
+}
 
-    /// How many sizes it holds.
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
-        self.sizes.len()
-    }
+/// The width a cell of `shape` takes, with its bar if it has one and `with_bar`. What follows its text
+/// is apart.
+fn cell_width(shape: &Shape, with_bar: bool, pen: Pen<'_>) -> f32 {
+    bar_room(shape.has_bar && with_bar, pen) + pen.advance(&shape.text, style_of(shape.ink))
+}
 
-    /// Ends a View: forgets the sizes it didn't use, such as an old price's.
-    pub(crate) fn end(&mut self) {
-        let view = self.view;
-        self.sizes.retain(|_, (_, used)| *used == view);
+/// The width a bar takes with the space behind it, if there is one.
+fn bar_room(has_bar: bool, pen: Pen<'_>) -> f32 {
+    if has_bar {
+        bar_width(pen) + pen.length(LengthToken::SmallSpace)
+    } else {
+        0.0
     }
 }
 
-/// How the panel measures and writes.
-#[derive(Clone, Copy)]
-pub(crate) struct Pen<'a> {
-    pub(crate) lengths: &'a Lengths,
-    pub(crate) measure: &'a dyn Measure,
-    pub(crate) measured: &'a RefCell<Measured>,
-}
-
-impl Pen<'_> {
-    fn length(&self, token: LengthToken) -> f32 {
-        self.lengths.length(token)
-    }
-
-    fn run(&self, content: &str, style: Style) -> Metrics {
-        self.measure.measure(&Run {
-            content,
-            size: self.length(style.size()),
-            font: Font::Token(FontToken::Ui),
-            weight: Weight::Token(style.weight()),
-        })
-    }
-
-    fn size(&self, content: &str, style: Style) -> Size {
-        let mut measured = self.measured.borrow_mut();
-        let view = measured.view;
-        let key = (style, content.to_owned());
-        if let Some((size, used)) = measured.sizes.get_mut(&key) {
-            *used = view;
-            return *size;
-        }
-        let metrics = self.run(content, style);
-        let size = Size {
-            advance: metrics.advance,
-            ascent: metrics.ascent,
-            height: metrics.height(),
-        };
-        measured.sizes.insert(key, (size, view));
-        size
-    }
-
-    pub(crate) fn advance(&self, content: &str, style: Style) -> f32 {
-        self.size(content, style).advance
-    }
-
-    /// `content`, cut short with an ellipsis if it is wider than `width`, or nothing if not even that
-    /// fits.
-    fn fitted(&self, content: &str, width: f32) -> String {
-        if self.advance(content, Style::Table) <= width + ROUNDING {
-            return content.to_owned();
-        }
-        let room = width - self.advance(ELLIPSIS, Style::Table);
-        let metrics = self.run(content, Style::Table);
-        let fitting = metrics.boundaries.iter().filter(|end| end.x <= room);
-        let cut = fitting
-            .map(|end| end.offset)
-            .max()
-            .and_then(|offset| content.get(..offset))
-            .unwrap_or_default()
-            .trim_end();
-        if cut.is_empty() {
-            String::new()
-        } else {
-            format!("{cut}{ELLIPSIS}")
-        }
-    }
-
-    /// `content` from `left`, centred down `place`.
-    fn write(&self, content: &str, left: f32, place: Rect, how: (Style, ColorToken)) -> Command {
-        let (style, color) = how;
-        let size = self.size(content, style);
-        let top = place.y + (place.height - size.height) / 2.0;
-        Command::Text {
-            origin: Point::new(left, top + size.ascent),
-            content: content.to_owned(),
-            size: Length::Token(style.size()),
-            color: color.into(),
-            font: Font::Token(FontToken::Ui),
-            weight: Weight::Token(style.weight()),
-        }
-    }
-
-    /// The height of a line of the tabs' text.
-    pub(crate) fn line(&self) -> f32 {
-        self.size("", Style::Tab).height
-    }
-
-    /// The space between two columns.
-    fn between(&self) -> f32 {
-        BETWEEN * self.length(LengthToken::MediumSpace)
-    }
-
-    /// The width a cell of `shape` takes, with its bar if it has one and `with_bar`. What follows its
-    /// text is apart.
-    fn cell(&self, shape: &Shape, with_bar: bool) -> f32 {
-        self.bar(shape.has_bar && with_bar) + self.advance(&shape.text, Style::of(shape.ink))
-    }
-
-    /// The width a bar takes with the space behind it, if there is one.
-    fn bar(&self, has_bar: bool) -> f32 {
-        if has_bar {
-            self.bar_width() + self.length(LengthToken::SmallSpace)
-        } else {
-            0.0
-        }
-    }
-
-    fn bar_width(&self) -> f32 {
-        BAR_WIDTH * self.length(LengthToken::TextSm)
-    }
+fn bar_width(pen: Pen<'_>) -> f32 {
+    BAR_WIDTH * pen.length(LengthToken::TextSm)
 }
 
 /// A column on show: which of the table's, and from where to where its texts may stand.
@@ -248,7 +106,7 @@ pub(crate) fn places(table: &Table, width: f32, pen: Pen<'_>) -> Vec<Place> {
     let mut spare = 0.0;
     for gone in 0..=steps {
         shown = least_places(table, gone, pen);
-        let gaps = shown.iter().skip(1).map(|_| pen.between()).sum::<f32>();
+        let gaps = shown.iter().skip(1).map(|_| between(pen)).sum::<f32>();
         spare = room - gaps - shown.iter().map(|place| place.width).sum::<f32>();
         if spare >= 0.0 {
             break;
@@ -261,7 +119,7 @@ pub(crate) fn places(table: &Table, width: f32, pen: Pen<'_>) -> Vec<Place> {
     let mut left = first;
     for place in &mut shown {
         place.left = left;
-        left += place.width + pen.between();
+        left += place.width + between(pen);
     }
     shown
 }
@@ -274,9 +132,12 @@ fn least_places(table: &Table, gone: u8, pen: Pen<'_>) -> Vec<Place> {
         .filter(|(_, column)| stays(column.head.goes))
         .map(|(index, column)| {
             let has_bars = stays(column.head.bars_go);
-            let widths = column.shapes.iter().map(|shape| pen.cell(shape, has_bars));
+            let widths = column
+                .shapes
+                .iter()
+                .map(|shape| cell_width(shape, has_bars, pen));
             let title = if column.head.shows_title {
-                pen.advance(column.head.title, Style::Table)
+                pen.advance(column.head.title, TABLE)
             } else {
                 0.0
             };
@@ -300,8 +161,8 @@ fn spread(places: &mut [Place], table: &Table, spare: f32, pen: Pen<'_>) {
     {
         let mut more = 0.0_f32;
         for shape in &column.shapes {
-            let follows = pen.advance(&shape.follows, Style::Table);
-            more = more.max(pen.cell(shape, last.has_bars) + follows - last.width);
+            let follows = pen.advance(&shape.follows, TABLE);
+            more = more.max(cell_width(shape, last.has_bars, pen) + follows - last.width);
             if more >= spare {
                 more = spare;
                 break;
@@ -404,7 +265,7 @@ fn headings(heading: &Node, table: &Table, around: Around<'_>, pen: Pen<'_>) -> 
             continue;
         };
         let width = if head.shows_title {
-            pen.advance(head.title, Style::Table)
+            pen.advance(head.title, TABLE)
         } else {
             0.0
         };
@@ -421,7 +282,7 @@ fn headings(heading: &Node, table: &Table, around: Around<'_>, pen: Pen<'_>) -> 
             ColorToken::TextMuted
         };
         if head.shows_title {
-            commands.push(pen.write(head.title, left, raised, (Style::Table, color)));
+            commands.push(pen.write(head.title, left, raised, (TABLE, color)));
         }
         if let Some(sorted) = sorted {
             // It stands in the space beside the column, so sorting moves nothing.
@@ -470,18 +331,18 @@ fn draw_cell(cell: &Cell, head: Head, at: (Place, Rect, bool), pen: Pen<'_>) -> 
         Ink::Warning => ColorToken::Warning,
     };
     let share = cell.bar.filter(|_| place.has_bars);
-    let style = Style::of(cell.ink);
-    let muted = (Style::Table, ColorToken::TextMuted);
+    let style = style_of(cell.ink);
+    let muted = (TABLE, ColorToken::TextMuted);
     let own = pen.advance(&cell.text, style);
-    let before = pen.bar(share.is_some()) + own;
+    let before = bar_room(share.is_some(), pen) + own;
     let room = place.width - before;
     let whole = cell.follows();
-    let follows = if pen.advance(&whole, Style::Table) <= room + ROUNDING {
+    let follows = if pen.fits(&whole, TABLE, room) {
         whole
     } else {
-        pen.fitted(&cell.follows_in_short(), room)
+        pen.fitted(&cell.follows_in_short(), TABLE, room)
     };
-    let width = before + pen.advance(&follows, Style::Table);
+    let width = before + pen.advance(&follows, TABLE);
     let mut left = if head.is_right {
         place.left + place.width - width
     } else {
@@ -498,7 +359,7 @@ fn draw_cell(cell: &Cell, head: Head, at: (Place, Rect, bool), pen: Pen<'_>) -> 
         let [whole, filled] = bar(left, share, ground, pen);
         commands.extend([fill(whole, empty), fill(filled, ColorToken::Text)]);
     }
-    left += pen.bar(share.is_some());
+    left += bar_room(share.is_some(), pen);
     commands.push(pen.write(&cell.text, left, ground, (style, ink)));
     if !follows.is_empty() {
         commands.push(pen.write(&follows, left + own, ground, muted));
@@ -512,7 +373,7 @@ fn bar(left: f32, share: f32, ground: Rect, pen: Pen<'_>) -> [Rect; 2] {
     let whole = Rect {
         x: left,
         y: ground.y + (ground.height - height) / 2.0,
-        width: pen.bar_width(),
+        width: bar_width(pen),
         height,
     };
     let filled = Rect {
@@ -549,22 +410,22 @@ pub(crate) fn tab(rect: Rect, label: TabLabel<'_>, is_lit: bool, pen: Pen<'_>) -
         commands.push(fill_round(place, ColorToken::Hover, pen.lengths));
     }
     let (style, ink) = if label.is_chosen {
-        (Style::Chosen, ColorToken::SelectedOptionText)
+        (CHOSEN, ColorToken::SelectedOptionText)
     } else if is_lit {
-        (Style::Tab, ColorToken::Text)
+        (TAB, ColorToken::Text)
     } else {
-        (Style::Tab, ColorToken::TextMuted)
+        (TAB, ColorToken::TextMuted)
     };
     let count = label.count.map(|count| count.to_string());
     let name = pen.advance(label.name, style);
     let space = 1.5 * pen.length(LengthToken::SmallSpace);
     let counted = count
         .as_deref()
-        .map_or(0.0, |count| space + pen.advance(count, Style::Tab));
+        .map_or(0.0, |count| space + pen.advance(count, TAB));
     let left = place.x + (place.width - name - counted) / 2.0;
     commands.push(pen.write(label.name, left, place, (style, ink)));
     if let Some(count) = count {
-        let muted = (Style::Tab, ColorToken::TextMuted);
+        let muted = (TAB, ColorToken::TextMuted);
         commands.push(pen.write(&count, left + name + space, place, muted));
     }
     if label.is_ringed {
@@ -573,76 +434,9 @@ pub(crate) fn tab(rect: Rect, label: TabLabel<'_>, is_lit: bool, pen: Pen<'_>) -
     commands
 }
 
-/// What the theme puts under the chosen tab: a line along its foot, or else a fill with an outline.
-fn chosen_ground(place: Rect, lengths: &Lengths) -> Vec<Command> {
-    let line = lengths.length(LengthToken::SelectedOptionUnderlineWidth);
-    if line > 0.0 {
-        let foot = Rect {
-            y: place.y + place.height - line,
-            height: line,
-            ..place
-        };
-        return vec![fill(foot, ColorToken::SelectedOptionUnderline)];
-    }
-    let edge = lengths.length(LengthToken::ThinLineWidth);
-    let radius = lengths.length(LengthToken::SmallRadius);
-    vec![
-        fill_round(place, ColorToken::SelectedOption, lengths),
-        frame(place, (edge, radius), ColorToken::SelectedOptionEdge),
-    ]
-}
-
 /// `text` in the middle of `place`, muted, in place of rows.
 pub(crate) fn note(text: &str, place: Rect, pen: Pen<'_>) -> Command {
-    let left = place.x + (place.width - pen.advance(text, Style::Tab)) / 2.0;
-    pen.write(text, left, place, (Style::Tab, ColorToken::TextMuted))
-}
-
-fn fill(rect: Rect, color: ColorToken) -> Command {
-    Command::FillRects {
-        color: color.into(),
-        rects: vec![rect],
-    }
-}
-
-/// `place` filled, with the round corners of a control.
-fn fill_round(place: Rect, color: ColorToken, lengths: &Lengths) -> Command {
-    let outline = shadow::rounded_outline(place, lengths.length(LengthToken::SmallRadius));
-    let corner = Point::new(place.x, place.y);
-    // The outline has no dent, so the triangles can start from any point of it.
-    let start = outline.first().copied().unwrap_or(corner);
-    Command::FillTriangles {
-        color: color.into(),
-        triangles: shadow::fan(start, &outline),
-    }
-}
-
-/// The focus ring just inside the edge of `place`.
-fn focus_ring(place: Rect, lengths: &Lengths) -> Command {
-    let width = lengths.length(LengthToken::FocusWidth);
-    let radius = lengths.length(LengthToken::SmallRadius);
-    frame(place, (width, radius), ColorToken::Focus)
-}
-
-/// A line inside the edge of `place`, as thick and with corners as round as `(width, radius)` says.
-fn frame(place: Rect, (width, radius): (f32, f32), color: ColorToken) -> Command {
-    let inner = Rect {
-        x: place.x + width,
-        y: place.y + width,
-        width: (place.width - 2.0 * width).max(0.0),
-        height: (place.height - 2.0 * width).max(0.0),
-    };
-    let outside = shadow::rounded_outline(place, radius);
-    let inside = shadow::rounded_outline(inner, (radius - width).max(0.0));
-    let edges = outside.iter().zip(&inside);
-    let next = edges.clone().cycle().skip(1);
-    Command::FillTriangles {
-        color: Paint::Token(color),
-        triangles: edges
-            .zip(next)
-            .flat_map(|((&a, &b), (&c, &d))| [[a, c, d], [a, d, b]])
-            .collect(),
-    }
+    pen.write_centred(text, place, (TAB, ColorToken::TextMuted))
 }
 
 /// Moves `node` and all in it by `by` pixels right and down.

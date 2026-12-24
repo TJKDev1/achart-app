@@ -263,9 +263,11 @@ dependencies = [
 name = "achart-plugin-panel-ticket"
 version = "0.0.0"
 dependencies = [
+ "achart-host-wasmtime",
  "achart-plugin-account-view",
  "achart-plugin-broker-paper",
  "achart-sdk",
+ "achart-ui",
 ]
 
 [[package]]
