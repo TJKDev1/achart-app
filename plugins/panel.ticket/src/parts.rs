@@ -56,9 +56,10 @@ impl Parts {
             return Point::new(inside.x, inside.y);
         };
         let x = point.x - by.x;
-        // Left of a short text its field goes on. A drag past the field's edge scrolls its text.
+        // Left of a short text its field goes on, and so it does past the end of a widget that is
+        // narrower. A drag past the field's edge scrolls its text.
         let x = if contains(part.place, point) {
-            x.max(inside.x)
+            x.max(inside.x).min(inside.x + inside.width)
         } else {
             x
         };

@@ -64,6 +64,7 @@ pub(super) struct Made {
     pub(super) id: i64,
     pub(super) size: i64,
     pub(super) limit: Option<i64>,
+    pub(super) stop: Option<i64>,
     pub(super) fate: Fate,
     /// Whether the host has said the last word about its call.
     pub(super) is_heard: bool,
@@ -91,7 +92,7 @@ impl Made {
 
     /// What it costs at the worst, if it buys.
     fn cost(&self, last: i64) -> f64 {
-        let price = self.limit.unwrap_or(last);
+        let price = self.limit.or(self.stop).unwrap_or(last);
         cost(self.size.max(0), price, self.limit.is_some())
     }
 
@@ -175,6 +176,7 @@ impl Place {
             id: self.ids,
             size: steps(order.size, 0.0001),
             limit: order.limit.map(|limit| steps(limit, 0.1)),
+            stop: order.stop.map(|stop| steps(stop, 0.1)),
             fate: Fate::Open,
             is_heard: call.is_none(),
             is_sent: call.is_none(),
@@ -251,7 +253,9 @@ impl Place {
         for made in self.made.iter().filter(|made| made.is_listed) {
             let (time, id) = made.name();
             let (size, limit) = (exact(made.size, 4), made.limit(""));
-            lines.push(format!("unknown|{time}|{id}|{size}|{limit}|"));
+            let stop = made.stop.map(|stop| exact(stop, 1).to_string());
+            let stop = stop.unwrap_or_default();
+            lines.push(format!("unknown|{time}|{id}|{size}|{limit}|{stop}"));
         }
         lines
     }

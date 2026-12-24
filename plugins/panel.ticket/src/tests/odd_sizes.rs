@@ -4,7 +4,7 @@
 //! sign or a wrong size anywhere gives another number.
 
 use achart_plugin_account_view::pen::{Measured, Pen};
-use achart_sdk::draw::input::NamedKey;
+use achart_sdk::draw::input::{Button, NamedKey, PointerAction};
 use achart_sdk::draw::theme::{ColorToken, LengthToken, Lengths};
 use achart_sdk::draw::{Command, Point, Rect};
 use std::cell::RefCell;
@@ -308,11 +308,17 @@ fn the_lines_of_a_shut_ticket_are_where_the_design_says() {
             [13.125, 77.5, 261.75, 1.25],
             [13.125, 113.1042, 261.75, 1.25],
             [91.875, 256.7917, 183.0, 1.25],
+            [13.125, 431.5, 261.75, 1.25],
+        ],
+    );
+    has(
+        commands,
+        ColorToken::NeutralFill,
+        &[
             field(116.2083),
             field(170.25),
             field(259.8958),
             field(313.9375),
-            [13.125, 431.5, 261.75, 1.25],
         ],
     );
     has(
@@ -519,4 +525,42 @@ fn a_text_of_any_size_stands_in_the_middle_of_its_line() {
     };
     let number = drawn(|pen| draw::in_field("123456789.12", narrow, ColorToken::Text, pen));
     writes(&[number], &[("123456789.1\u{2026}", 10.0, 62.1667)]);
+}
+
+#[test]
+fn a_click_anywhere_in_the_size_gives_it_the_keyboard() {
+    // The field ends at 366.875 and stands from 178.675 to 212.425. "%" is from 339.0625 to 364.0625
+    // and from 183.05 to 208.05 in it.
+    let points = [
+        ("at the edge", 366.85, 195.0),
+        ("one pixel inside it", 365.875, 195.0),
+        ("above %", 351.5, 180.0),
+        ("below %", 351.5, 211.0),
+        ("left of the text", 93.0, 195.0),
+    ];
+    // Twenty digits are 162.5 wide, of 177.8125 that they have.
+    for text in ["12.12345678", "123.12345678", "123456789.1234567890"] {
+        for (place, x, y) in points {
+            let mut screen = usual();
+            screen.fill(Field::Amount, text);
+            screen.press(key_of(Field::Price));
+            // Leaving the field may write it out.
+            let before = screen.text(Field::Amount).to_owned();
+            for action in [
+                PointerAction::Pressed(Button::Primary),
+                PointerAction::Released(Button::Primary),
+            ] {
+                screen.pointer(action, Point::new(x, y));
+            }
+            let focus = screen.ticket.ui.focus();
+            assert_eq!(focus, Some(key_of(Field::Amount)), "{place} of {text}");
+            screen.write("7");
+            let expected = if x < 100.0 {
+                format!("7{before}")
+            } else {
+                format!("{before}7")
+            };
+            assert_eq!(screen.text(Field::Amount), expected, "{place}");
+        }
+    }
 }

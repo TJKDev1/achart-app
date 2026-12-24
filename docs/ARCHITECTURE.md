@@ -1720,7 +1720,8 @@ knows what became of it, the form is shut too. That also holds for one by hand t
 "New order" may show, and beside which order. That empties the form and opens it, unless another order
 keeps it shut, which the note names. The ticket never sends the old order again. Until a row of the broker's names it, an order nobody knows about counts as if it had gone
 through, whoever placed it: a buy's worst cost comes off the cash, and a sale's coins off what can be
-sold.
+sold. One that the ticket sent itself counts also before the app lists it, and from then on for as long
+as the app does.
 
 **What it offers is what the broker takes.** The cash is counted in whole steps of the market, with the
 fee and the slippage rounded up as the broker rounds them, so 100% is all of it and no step more. A

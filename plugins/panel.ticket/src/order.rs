@@ -4,7 +4,9 @@
 //! asks for one order, and [`News`] says what became of that. The ticket makes the call once the engine
 //! has it (#201).
 
-use achart_plugin_account_view::books::{Books, Name, News as Row, Outcome};
+use achart_plugin_account_view::books::{
+    Books, Name, News as Row, Order as Listed, Outcome, Prices,
+};
 use achart_plugin_account_view::reason::{is_refusal, known, one_line};
 
 use crate::{Draft, Kind, Side, Sums};
@@ -45,6 +47,21 @@ impl Order {
             stop_loss: sums.stop.and_then(|exit| exit.price),
             target: sums.target.and_then(|exit| exit.price),
         })
+    }
+}
+
+impl Order {
+    /// The order as the app would list it while nobody knows what became of it.
+    pub(crate) fn unknown(&self, name: OrderName) -> Listed {
+        Listed {
+            name: Name::by_hand(name),
+            remaining: Some(self.size),
+            prices: Some(Prices {
+                limit: self.limit,
+                stop: self.stop,
+            }),
+            ..Listed::default()
+        }
     }
 }
 

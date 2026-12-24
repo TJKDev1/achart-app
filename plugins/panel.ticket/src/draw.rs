@@ -228,7 +228,7 @@ fn one_option(
     commands
 }
 
-/// The edge of what is chosen in a form that is closed: a grey that is half see-through in most themes,
+/// The edge of a field, and of what is chosen, in a form that is closed: a grey that is half see-through in most themes,
 /// so that it's about half as strong as in an open one.
 const FAINT_EDGE: ColorToken = ColorToken::NeutralFill;
 
@@ -316,7 +316,8 @@ pub(crate) fn field(place: Rect, look: FieldLook, pen: Pen<'_>) -> Vec<Command> 
     let edge = match look.access {
         Access::Open | Access::Fixed if look.is_marked => ColorToken::Danger,
         Access::Open => ColorToken::Border,
-        Access::Fixed | Access::Closed => ColorToken::Divider,
+        Access::Fixed => ColorToken::Divider,
+        Access::Closed => FAINT_EDGE,
     };
     let mut commands = Vec::new();
     if look.access == Access::Open {

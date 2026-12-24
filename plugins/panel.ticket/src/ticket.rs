@@ -136,7 +136,17 @@ struct Call {
     id: u64,
     home: Home,
     draft: Draft,
+    order: Option<Order>,
     sending: Sending,
+}
+
+/// An order beside which the user started another.
+#[derive(Debug)]
+struct LetGo {
+    home: Home,
+    name: OrderName,
+    /// The order, if this ticket sent it and the app hasn't listed it yet. It counts until then.
+    order: Option<Order>,
 }
 
 /// What a press is made with.
@@ -183,6 +193,8 @@ pub(crate) struct Ticket {
     range: Option<f64>,
     pub(crate) draft: Draft,
     pub(crate) sending: Sending,
+    /// The order that this is about.
+    order: Option<Order>,
     /// Which of the ticket's calls to the host that is.
     pub(crate) call: u64,
     /// How many calls there were, for all accounts together, so that no two have the same number.
@@ -190,7 +202,7 @@ pub(crate) struct Ticket {
     /// Those of the other accounts and markets, whose news may still come.
     calls: Vec<Call>,
     /// The orders beside which the user started another.
-    let_go: Vec<(Home, OrderName)>,
+    let_go: Vec<LetGo>,
     pub(crate) host: Host,
     /// Whether the user tried to send the draft, so that an empty field is a mistake.
     pub(crate) was_tried: bool,
@@ -264,8 +276,8 @@ impl Ticket {
         let all = self.market().into_iter();
         let all = all.flat_map(|market| unlisted(self.books(), market));
         all.filter(|order| {
-            let was_let_go = self.let_go.iter().any(|(home, name)| {
-                self.home.as_ref() == Some(home) && order.name.is(Name::by_hand(*name))
+            let was_let_go = self.let_go.iter().any(|one| {
+                self.home.as_ref() == Some(&one.home) && order.name.is(Name::by_hand(one.name))
             });
             order.name.by_strategy != Some(true) && !was_let_go
         })
@@ -293,6 +305,8 @@ impl Ticket {
         let own = self.sending.answer(self.books());
         match own {
             Some(Answer::Sending) if self.new_order().is_none() => own,
+            // The app says that another may start, so nobody knows about this one.
+            Some(Answer::Sending | Answer::Unknown) => Some(Answer::Unknown),
             _ if self.unsettled().next().is_some() => Some(Answer::Unknown),
             _ => own,
         }
@@ -526,6 +540,7 @@ impl Ticket {
             id: self.call,
             home,
             draft: std::mem::take(&mut self.draft),
+            order: self.order.take(),
             sending,
         });
     }
@@ -550,9 +565,36 @@ impl Ticket {
             let call = self.calls.remove(at);
             self.call = call.id;
             self.draft = call.draft;
+            self.order = call.order;
             self.sending = call.sending;
         }
         self.home = home;
+    }
+
+    /// Whether the app lists the order `name` as one that nobody knows about.
+    fn lists(&self, name: OrderName) -> bool {
+        let mut listed = self.market().into_iter().flat_map(|market| &market.unknown);
+        listed.any(|order| order.name.is(Name::by_hand(name)))
+    }
+
+    /// Counts these orders as the ones that the app lists.
+    fn count(&mut self, orders: impl IntoIterator<Item = Row>) {
+        if let Broker::Ready(market) = &mut self.broker {
+            market.unknown.extend(orders);
+        }
+    }
+
+    /// Counts the orders of this account and market that the user let go of before the app listed them.
+    /// Once it did, it knows better than the ticket how long they count.
+    fn count_let_go(&mut self) {
+        let mut let_go = std::mem::take(&mut self.let_go);
+        for one in &mut let_go {
+            if self.home.as_ref() == Some(&one.home) {
+                one.order = one.order.take().filter(|_| !self.lists(one.name));
+                self.count(one.order.as_ref().map(|order| order.unknown(one.name)));
+            }
+        }
+        self.let_go = let_go;
     }
 
     /// Starts another order beside the one that the app named, and beside no other: one that is on its
@@ -562,9 +604,17 @@ impl Ticket {
         let Some(beside) = self.new_order().map(|new_order| new_order.beside) else {
             return;
         };
-        let is_of_other = self.is_open() && self.sending.name() != Some(beside);
+        let is_own = self.sending.name() == Some(beside);
+        let is_of_other = self.is_open() && !is_own;
+        let order = self.order.take_if(|_| is_own);
+        let order = order.filter(|_| !self.lists(beside));
+        self.count(order.as_ref().map(|order| order.unknown(beside)));
         let home = self.home.clone();
-        self.let_go.extend(home.map(|home| (home, beside)));
+        self.let_go.extend(home.map(|home| LetGo {
+            home,
+            name: beside,
+            order,
+        }));
         if is_of_other {
             self.hide();
         } else {
@@ -610,6 +660,7 @@ impl Ticket {
         self.call_count += 1;
         self.call = self.call_count;
         self.sending = Sending::Waiting(None);
+        self.order = Some(order);
     }
 
     /// The order that `shown` was, if the account takes it now. The price is the one it was shown with,
@@ -1035,6 +1086,7 @@ impl Panel for Ticket {
         let symbol = self.market().map(|market| market.symbol.clone());
         self.symbol = symbol.or(self.symbol.take());
         self.go_home();
+        self.count_let_go();
         self.check_presses();
         Ok(())
     }

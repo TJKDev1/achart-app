@@ -516,3 +516,50 @@ fn a_number_waits_for_its_market_to_be_written_out() {
     assert_eq!(screen.text(Field::Price), "95,400.0");
     assert_eq!(screen.sent(), Some(the_buy()));
 }
+
+#[test]
+fn an_order_the_app_never_listed_is_let_go_and_still_counts() {
+    let not_yet = [
+        News::Sent(name()),
+        News::Answered(name()),
+        News::Unknown(name()),
+    ];
+    for news in not_yet {
+        let mut screen = Screen::with_buy();
+        screen.press(SEND);
+        screen.hear(news.clone());
+        // Only the word that another may start, and no line on the order.
+        switch(&mut screen, &may_start(), &LIVE.map(str::to_owned));
+        assert!(screen.shows(NOTE) && screen.shows("New order"), "{news:?}");
+        screen.press(NEW_ORDER);
+        let free = "Free $26,751.13";
+        assert!(screen.shows(free), "{news:?}: {:?}", screen.shown());
+        // The app's data comes again, and the user goes away and comes back.
+        switch(&mut screen, &may_start(), &LIVE.map(str::to_owned));
+        assert!(screen.shows(free) && !screen.shows(NOTE));
+        screen.switch(&PAPER, &ETHER);
+        assert!(screen.shows("Free $31,540.21"), "of another market");
+        screen.switch(&PAPER, &LIVE);
+        assert!(screen.shows(free));
+        // Listed after all, it counts once.
+        switch(&mut screen, &may_start(), &listing("7|0.05|95400|"));
+        assert!(screen.shows(free) && !screen.shows(NOTE));
+        // And no more once the app takes it off the list.
+        screen.switch(&PAPER, &LIVE);
+        assert!(screen.shows("Free $31,540.21"));
+    }
+}
+
+#[test]
+fn a_sale_that_is_let_go_keeps_its_coins() {
+    let mut screen = Screen::on_paper();
+    screen.choose(Side::Sell, Kind::Market);
+    assert!(screen.shows("Max 0.2500 BTC"));
+    screen.fill(Field::Amount, "0.0500");
+    screen.press(SEND);
+    screen.hear(News::Sent(name()));
+    switch(&mut screen, &may_start(), &LIVE.map(str::to_owned));
+    screen.press(NEW_ORDER);
+    screen.choose(Side::Sell, Kind::Market);
+    assert!(screen.shows("Max 0.2000 BTC"), "{:?}", screen.shown());
+}

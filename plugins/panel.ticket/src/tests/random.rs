@@ -253,9 +253,16 @@ impl World {
         Timestamp(self.now)
     }
 
+    /// The user is at another place now. Its form is a new one, so nothing is composed there. Returns
+    /// where they were.
+    fn go_to(&mut self, at: usize) -> usize {
+        self.is_composing &= at == self.at;
+        std::mem::replace(&mut self.at, at)
+    }
+
     /// The user goes to a place, whose names and rows come at once, either of them first.
     fn switch(&mut self, at: usize) {
-        self.at = at;
+        let before = self.go_to(at);
         let since = self.next_step();
         let place = &self.places[at];
         if self.dice.below(2) == 0 {
@@ -267,17 +274,35 @@ impl World {
         }
         self.rows_of = None;
         self.look();
+        self.starts_empty(before);
+    }
+
+    /// After a switch from `before` the form has nothing of what the user typed there. What it can have
+    /// is an order that went from here and that didn't end well, or whose end the rows don't say yet.
+    fn starts_empty(&self, before: usize) {
+        let place = &self.places[self.at];
+        let mut own = place.made.iter().filter(|made| made.call.is_some());
+        let comes_back = own.any(|made| {
+            let has_rows = made.is_heard && self.rows_of.is_none();
+            let is_done = has_rows && matches!(made.fate, Fate::Rests | Fate::Filled);
+            !made.is_let_go && !is_done
+        });
+        if before != self.at && !comes_back {
+            let size = drawn_in(&self.screen, Field::Amount);
+            assert_eq!(size.as_deref(), Some("0"), "typed for another place");
+        }
     }
 
     /// The user goes to a place, and one of the ticket's inputs has nothing from there yet. So the
     /// engine doesn't start the ticket over, and it keeps the rows it has.
     fn switch_slowly(&mut self, at: usize) {
         let before = self.rows_of.unwrap_or(self.at);
-        self.at = at;
+        let was_at = self.go_to(at);
         self.rows_of = Some(before);
         let since = self.next_step();
         self.places[at].tell_names(&mut self.screen, since);
         self.look();
+        self.starts_empty(was_at);
     }
 
     /// The broker's rows come. After a slow switch they may be more of those from before it.
@@ -529,13 +554,18 @@ impl World {
     /// The user writes an order that can go, and mostly presses the button then.
     fn write_a_right_one(&mut self) {
         let side = self.dice.one_of(&[0, 0, 1]);
-        let kind = self.dice.one_of(&[0, 1, 1]);
+        let kind = self.dice.one_of(&[0, 1, 1, 2]);
         self.tap(SIDE.child(side));
         self.tap(KIND.child(kind));
         let price = |steps| exact(steps, 1).to_string();
         let last = self.place().price;
-        if kind == 1 {
-            let by = if side == 0 { -500 } else { 500 };
+        if kind > 0 {
+            // A limit waits for a better price, and a stop for a worse one.
+            let by = if (side == 0) == (kind == 1) {
+                -500
+            } else {
+                500
+            };
             self.fill(Field::Price, &price(last + by));
         }
         let exit = self.dice.one_of(&[0, 1]);
@@ -799,10 +829,18 @@ impl World {
             return;
         }
         let one = self.dice.one_of(&open);
+        // Of the ticket's own order the app may say that before it lists it.
+        let is_early = self.dice.below(4) == 0;
         let place = self.place();
-        if place.made[one].is_listed {
+        let is_early = is_early && place.made[one].call.is_some();
+        if place.made[one].is_listed || is_early {
             place.may_start = Some(one);
+            let is_in_the_way = place.made[one].is_in_the_way() && !place.is_locked;
             self.tell(Place::tell_account);
+            if is_in_the_way && self.rows_of.is_none() {
+                self.look();
+                assert!(self.has(NEW_ORDER), "the user has to get on");
+            }
         } else {
             place.made[one].is_listed = true;
             self.tell(Place::tell_market);
@@ -821,9 +859,9 @@ impl World {
             .position(|made| made.fate == Fate::Open && made.is_sent);
         if let Some(one) = open.filter(|_| self.dice.below(3) > 0) {
             let place = self.place();
-            // One at the market never rests.
-            let is_market = place.made[one].limit.is_none();
-            let fate = if is_market { Fate::Filled } else { fate };
+            // One at the market never rests, nor does a stop here.
+            let never_rests = place.made[one].limit.is_none();
+            let fate = if never_rests { Fate::Filled } else { fate };
             place.settle(one, fate);
             self.tell_rows();
         } else {
