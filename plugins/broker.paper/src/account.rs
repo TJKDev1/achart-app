@@ -6,7 +6,7 @@ use achart_trading::reason;
 
 use crate::Time;
 use crate::amounts::{Costs, Market, Round, Side};
-use crate::orders::{Expired, Life, Name, Order, Row};
+use crate::orders::{Expired, Life, Name, OWN_IDS, Order, Row, Sold};
 use crate::prices::Prices;
 
 /// The most orders that rest at once, so that a saved account stays under what the store takes in
@@ -16,10 +16,11 @@ const MAX_RESTING: usize = 200;
 const ROOM_TO_SELL: usize = 50;
 /// The most expired sales that a row can still replace, for the same reason. The newest are kept.
 const MAX_EXPIRED: usize = 30;
+/// The most sales beside a stop or a target that an account remembers, for the same reason. More take
+/// as many rows by strategies or users who saw none of them.
+const MAX_SOLD: usize = 20;
 /// The most orders of one input at one time, for the same reason.
-const MAX_AT_ONE_TIME: usize = 250;
-/// The ids a strategy may choose from, and how far the ids the broker makes are apart.
-const OWN_IDS: i64 = 1 << 32;
+const MAX_AT_ONE_TIME: usize = 200;
 
 /// What one update of the node brought.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -64,8 +65,8 @@ pub struct Answer {
     /// Whether the order can only make the position smaller. A refused replacement of one that does
     /// says so too, whatever its row asked for.
     pub closes: bool,
-    /// The time of the order that a stop came with, which what takes its place keeps. A stop placed
-    /// on its own has its own time, and any other order none.
+    /// The time of the order that a stop or a target came with, which what takes its place keeps. A
+    /// stop placed on its own has its own time, and any other order none.
     pub of: Option<Time>,
     /// Why the order was refused, ended without a fill or is smaller than it was asked for.
     pub reason: Option<Reason>,
@@ -117,6 +118,8 @@ pub enum Reason {
     Expired,
     /// The position it would make smaller is gone.
     Closed,
+    /// Its stop or its target sold all that both would have.
+    PartnerFilled,
 }
 
 impl Reason {
@@ -140,10 +143,11 @@ impl Reason {
             Self::Reset => reason::RESET,
             Self::Expired => reason::EXPIRED,
             Self::Closed => reason::FLAT,
+            Self::PartnerFilled => reason::PARTNER_FILLED,
         }
     }
 
-    pub(crate) const ALL: [Self; 16] = [
+    pub(crate) const ALL: [Self; 17] = [
         Self::Late,
         Self::Invalid,
         Self::TooSmall,
@@ -160,6 +164,7 @@ impl Reason {
         Self::Reset,
         Self::Expired,
         Self::Closed,
+        Self::PartnerFilled,
     ];
 }
 
@@ -180,6 +185,8 @@ pub struct OpenOrder {
     pub closes: bool,
     /// The price at which what it buys is sold again.
     pub stop_loss: Option<f64>,
+    /// The price of the target for what it buys. The target beside a stop is an order of its own.
+    pub take_profit: Option<f64>,
     /// See [`Answer::of`].
     pub of: Option<Time>,
     /// Whether it is set aside until an order that closes at the market has ended.
@@ -192,7 +199,7 @@ pub struct Standing {
     /// The coins held.
     pub position: f64,
     /// The coins that none of the [open orders](Account::open_orders) is there to sell, not below 0.
-    /// One that is set aside counts too, and so does a strategy's that an order by hand could sell
+    /// A stop and its target count once. One that is set aside counts too, and so does a strategy's that an order by hand could sell
     /// before.
     pub free_position: f64,
     /// What each coin held cost on average, before fees, or `None` if none is held. A sale of a
@@ -236,11 +243,33 @@ impl Seen {
     /// The id for the stop of the order called `entry`: its own and the first free odd multiple of
     /// 2^32. The even ones are for a target (engine ADR 0105).
     fn stop_id(&self, entry: Name) -> Option<i64> {
-        // The entry's own name is none of these, so as many tries as there are names find a free one.
-        let turns = (1..).step_by(2).take(self.names.len());
+        self.free_id(entry, entry.id + OWN_IDS)
+    }
+
+    /// The id for a target of the order called `entry`: `next` if that is known, or else its own and
+    /// the first free even multiple of 2^32.
+    fn target_id(&self, entry: Name, next: Option<i64>) -> Option<i64> {
+        self.free_id(entry, next.unwrap_or(entry.id + 2 * OWN_IDS))
+    }
+
+    fn free_id(&self, entry: Name, first: i64) -> Option<i64> {
+        // One more try than there are names finds a free one.
+        let turns = (0..=self.names.len()).filter_map(|turn| i64::try_from(turn).ok());
         turns
-            .map(|turn: i64| turn * OWN_IDS + entry.id)
+            .map(|turn| first + turn * 2 * OWN_IDS)
             .find(|&id| !self.names.contains(&Name { id, ..entry }))
+    }
+
+    /// The id for the next target of the order called `entry`, after those of all targets that had
+    /// its time and its id. Once no row of that time can come any more, no name is added to these.
+    fn next_target_id(&self, entry: Name) -> i64 {
+        let from = |id| Name { id, ..entry };
+        let known = self.names.range(from(0)..=from(i64::MAX));
+        let turns = known
+            .filter(|name| name.id % OWN_IDS == entry.id)
+            .map(|name| name.id / OWN_IDS)
+            .filter(|turn| turn % 2 == 0);
+        (turns.max().unwrap_or(0) + 2) * OWN_IDS + entry.id
     }
 }
 
@@ -271,6 +300,9 @@ pub struct Account {
     resting: Vec<Order>,
     /// The sales that expired and that a row can still replace, the newest last.
     expired: Vec<Expired>,
+    /// What stops and targets sold of what the other was there for too, the newest last, as far as a
+    /// row that moves the other could still come from before that.
+    sold: Vec<Sold>,
     by_hand: Seen,
     by_strategy: Seen,
     /// The last bar shown. After a jump back it is older than `newest`.
@@ -309,6 +341,7 @@ impl Account {
             paid: (0, 0),
             resting: Vec::new(),
             expired: Vec::new(),
+            sold: Vec::new(),
             by_hand: Seen::default(),
             by_strategy: Seen::default(),
             bar: None,
@@ -416,6 +449,7 @@ impl Account {
             },
             closes: order.side == Side::Sell,
             stop_loss: price(order.stop_loss),
+            take_profit: price(order.take_profit),
             of: order.of,
             aside: order.aside,
         });
@@ -445,11 +479,8 @@ impl Account {
     }
 
     fn free_coins(&self) -> i64 {
-        let sales = self.resting.iter();
-        let sales = sales.filter(|order| order.side == Side::Sell);
-        // Two of them can count on the same coins.
-        let sold: i64 = sales.map(|order| order.size).sum();
-        (self.held - sold).max(0)
+        // Two claims can count on the same coins.
+        (self.held - claims::claimed(self.resting.iter())).max(0)
     }
 
     /// The first bar of `prices` that is shown, or the one shown now if none is.
@@ -516,16 +547,23 @@ impl Account {
 
     /// Drops the names that no row can take again, and the expired orders that none can replace.
     fn forget_names(&mut self) {
-        for order in &mut self.resting {
+        let expired = self.expired.iter_mut();
+        let expired = expired.map(|expired| &mut expired.order);
+        for order in self.resting.iter_mut().chain(expired) {
             let seen = if order.name.strategy {
                 &self.by_strategy
             } else {
                 &self.by_hand
             };
-            // Its stop has its time, and no row of that time comes any more.
-            let is_past = order.name.time < seen.last_row;
+            // Its stop and its targets have its time, and no row of that time comes any more.
+            let entry = order.claim();
+            let is_past = entry.time < seen.last_row;
             if is_past && order.stop_loss.is_some() && order.stop_id.is_none() {
-                order.stop_id = seen.stop_id(order.name);
+                order.stop_id = seen.stop_id(entry);
+            }
+            let is_exit = order.of.is_some() || order.stop_loss.is_some();
+            if is_past && (is_exit || order.take_profit.is_some()) && order.target_id.is_none() {
+                order.target_id = Some(seen.next_target_id(entry));
             }
         }
         let resting: BTreeSet<_> = self.resting.iter().map(|order| order.name).collect();
@@ -535,19 +573,19 @@ impl Account {
                 .retain(|name| name.time == last || resting.contains(name));
         }
         let (by_hand, by_strategy) = (self.by_hand.last_row, self.by_strategy.last_row);
-        self.expired.retain(|expired| {
-            let last_row = if expired.order.name.strategy {
-                by_strategy
-            } else {
-                by_hand
-            };
-            expired.last >= last_row
-        });
+        let last_row = |strategy| if strategy { by_strategy } else { by_hand };
+        self.expired
+            .retain(|expired| expired.last >= last_row(expired.order.name.strategy));
+        self.sold
+            .retain(|sold| sold.time >= last_row(sold.of.strategy));
         let excess = self.expired.len().saturating_sub(MAX_EXPIRED);
         self.expired.drain(..excess);
+        let excess = self.sold.len().saturating_sub(MAX_SOLD);
+        self.sold.drain(..excess);
     }
 }
 
+mod claims;
 mod placing;
 mod stored;
 mod trading;

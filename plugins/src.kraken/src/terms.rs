@@ -28,6 +28,9 @@ const TEXTS: [&str; 2] = ["market", "currency"];
 /// The numbers after those, each missing where Kraken says nothing or hasn't yet: the smallest order,
 /// in the base currency and in the quote currency, and the steps of sizes and prices.
 const NUMBERS: [&str; 4] = ["min_size", "min_value", "size_step", "price_step"];
+/// How many of a stop and a target an order may carry, which is the last column. Kraken's spot orders
+/// have room for one.
+const EXITS: (&str, i64) = ("exits", 1);
 
 /// One row, dated when the node started.
 pub(crate) fn market_schema() -> Schema {
@@ -38,6 +41,7 @@ pub(crate) fn market_schema() -> Schema {
             .into_iter()
             .chain(texts)
             .chain(numbers)
+            .chain([ColumnSpec::new(EXITS.0, ColumnType::I64)])
             .collect(),
         key: Some(ColumnType::Timestamp),
         tags: Vec::new(),
@@ -168,6 +172,7 @@ impl MarketTerms {
             let number = number.unwrap_or(f64::NAN);
             Column::new(name, ColumnValues::F64(vec![number]))
         }));
+        columns.push(Column::new(EXITS.0, ColumnValues::I64(vec![EXITS.1])));
         Dataset::new(columns, Some("time")).map_err(|problem| failed(&problem))
     }
 }

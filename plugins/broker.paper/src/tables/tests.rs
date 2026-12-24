@@ -136,6 +136,31 @@ fn the_market_is_what_the_source_says_and_else_what_the_bars_show() {
     }
 }
 
+/// Kraken takes one exit, and the ticket offers what the broker's own terms say.
+#[test]
+fn a_source_says_how_many_exits_its_market_takes() {
+    let two = bars(&[1], Precision::Decimals(2));
+    let says = |exits: Option<i64>| {
+        let mut columns = terms(&[[None, Some(0.001), Some(0.1)]]).columns().to_vec();
+        columns.extend(exits.map(|exits| Column::new("exits", ColumnValues::I64(vec![exits]))));
+        let Known::Market(market) = market(&two, &rows(columns), true) else {
+            panic!("its steps are known");
+        };
+        let own = super::terms(market, crate::Costs::default(), 1).unwrap();
+        own.column("exits").unwrap().values.clone()
+    };
+    for (said, taken) in [
+        (None, 2),
+        (Some(0), 0),
+        (Some(1), 1),
+        (Some(2), 2),
+        (Some(3), 2),
+        (Some(-1), 0),
+    ] {
+        assert_eq!(says(said), ColumnValues::I64(vec![taken]), "{said:?}");
+    }
+}
+
 /// The decimals of the bars take no wrong step's place, since the account would keep them.
 #[test]
 fn a_market_whose_steps_cant_be_isnt_guessed_either() {
@@ -284,6 +309,7 @@ fn resting(name: Name) -> OpenOrder {
         until: None,
         closes: false,
         stop_loss: None,
+        take_profit: None,
         of: None,
         aside: false,
     }

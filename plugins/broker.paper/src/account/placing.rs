@@ -1,9 +1,10 @@
 //! Taking in a row: placing, replacing and cancelling an order.
 
-use super::{Doing, MAX_AT_ONE_TIME, MAX_RESTING, OWN_IDS, ROOM_TO_SELL, Reason};
+use super::claims::claimed;
+use super::{Doing, MAX_AT_ONE_TIME, MAX_RESTING, ROOM_TO_SELL, Reason};
 use crate::Time;
 use crate::amounts::{MAX_STEPS, Side};
-use crate::orders::{Asked, Expired, Life, Name, Order, Row};
+use crate::orders::{Asked, Expired, Kind, Life, Name, OWN_IDS, Order, Row};
 
 impl Doing<'_> {
     /// Does what `row` asks for. A row without an id or a size is no order, and one with a name
@@ -67,8 +68,6 @@ impl Doing<'_> {
     }
 
     /// Places the order in the place of the one called `old`, which stays if it can't.
-    ///
-    /// An order fills whole or ends, so there is never a part to take off the new one's size.
     fn replace(&mut self, old: Name, new: (Name, &Row, f64)) -> Result<(), Reason> {
         let Some(at) = self.account.position_of(old) else {
             return self.replace_expired(old, new);
@@ -143,14 +142,14 @@ impl Doing<'_> {
             } else {
                 Reason::Expired
             })?;
-        if asked.size < account.market.smallest() {
-            return Err(Reason::TooSmall);
-        }
+        // A sale stays on the claim of the old one. What a buy will buy has exits of its own.
+        let old_sale = old.map(|(_, old)| old).filter(|old| old.side == Side::Sell);
+        let size = self.size_of(&asked, name.time, old_sale)?;
         let mut order = Order {
             name,
             age: old.map_or_else(|| account.next_age(), |(_, old)| old.age),
             side: asked.side,
-            size: asked.size,
+            size,
             asked: asked.size,
             limit: asked.limit,
             stop: asked.stop,
@@ -158,6 +157,8 @@ impl Doing<'_> {
             life,
             stop_loss: asked.stop_loss,
             stop_id: None,
+            take_profit: asked.take_profit.filter(|_| asked.side == Side::Buy),
+            target_id: old_sale.and_then(|old| old.target_id),
             worst: self.worst_price(&asked)?,
             costs: account.costs,
             // After a restart a bar can come that was on before the order, and is newer than all the
@@ -168,15 +169,17 @@ impl Doing<'_> {
             of: old
                 .and_then(|(_, old)| old.of)
                 .or(is_stop.then_some(name.time)),
+            kind: if old_sale.is_some_and(Order::is_target) {
+                Kind::Target
+            } else {
+                Kind::Other
+            },
         };
-        // Whatever rests, the user can get out. One in the place of another adds none.
-        let room = match order.side {
-            Side::Buy => MAX_RESTING,
-            Side::Sell if at_market => MAX_RESTING + 2 * ROOM_TO_SELL,
-            Side::Sell => MAX_RESTING + ROOM_TO_SELL,
-        };
-        let adds_one = old.is_none_or(|(rested, _)| !rested);
-        if adds_one && self.account.resting.len() >= room {
+        let target = asked.take_profit.filter(|_| is_stop);
+        if !self.may_have_exits(&order, target, old_sale) {
+            return Err(Reason::Invalid);
+        }
+        if !self.has_room_for(&order, target, old) {
             return Err(Reason::TooMany);
         }
         let cut = match order.side {
@@ -184,17 +187,93 @@ impl Doing<'_> {
             Side::Sell => self.cut_sale(&mut order, old.map(|(_, old)| old.size))?,
         };
         self.say_resting(&order, cut);
-        self.account.rest(order);
+        self.account.rest(order.clone());
+        if let Some(price) = target {
+            self.put_target(price, &order);
+        }
         Ok(())
+    }
+
+    /// The size of the order that a row dated `time` `asked` for, in the place of the `old` sale if
+    /// it takes the place of one.
+    ///
+    /// An order fills whole, so only what the sale beside the old one sold since then comes off.
+    fn size_of(&self, asked: &Asked, time: Time, old: Option<&Order>) -> Result<i64, Reason> {
+        let sold = self.account.sold.iter();
+        let since =
+            sold.filter(|sold| sold.time >= time && old.is_some_and(|old| old.is_on(sold.of)));
+        let size = since.fold(asked.size, |left, sold| sold.left_of(left));
+        if size == 0 && asked.size > 0 {
+            return Err(Reason::Gone);
+        }
+        if size < self.account.market.smallest() {
+            return Err(Reason::TooSmall);
+        }
+        Ok(size)
+    }
+
+    /// Whether `order` may rest too, and a new `target` beside it. Whatever rests, the user can get
+    /// out. One in the place of `old` adds none, and a buy counts as the exits it will have.
+    fn has_room_for(
+        &self,
+        order: &Order,
+        target: Option<i64>,
+        old: Option<(bool, &Order)>,
+    ) -> bool {
+        let room = match order.side {
+            Side::Buy => MAX_RESTING,
+            Side::Sell if order.sells_at_market() => MAX_RESTING + 2 * ROOM_TO_SELL,
+            Side::Sell => MAX_RESTING + ROOM_TO_SELL,
+        };
+        let old_places = old.map_or(0, |(rested, old)| if rested { old.places() } else { 0 });
+        let beside = target.filter(|_| self.target_on(order.claim()).is_none());
+        let places = order.places() + usize::from(beside.is_some());
+        // The old one is out of the list already.
+        let taken: usize = self.account.resting.iter().map(Order::places).sum();
+        places <= old_places || taken + places <= room
+    }
+
+    /// Whether `new` can have the target it asks for, and be on the claim of the `old` sale if it
+    /// takes the place of one. There, at most one stop and one target may rest (engine ADR 0105).
+    fn may_have_exits(&self, new: &Order, target: Option<i64>, old: Option<&Order>) -> bool {
+        // The target of a stop that ends with its bar would outlive it.
+        let is_kept = target.is_none() || matches!(new.life, Life::Until(_));
+        let is_second = |other: &Order| {
+            let stops = new.is_stop() || old.is_some_and(Order::is_stop);
+            let was_target = old.is_some_and(Order::is_target);
+            (other.is_stop() && stops) || (other.is_target() && was_target)
+        };
+        is_kept && self.sales_on(new.claim(), is_second).is_empty()
+    }
+
+    /// The target that rests on the claim `of`.
+    fn target_on(&self, of: Name) -> Option<Name> {
+        let targets = self.sales_on(of, Order::is_target);
+        targets.first().copied()
+    }
+
+    /// Moves the target beside `stop` to `price`, or places one that lives as long as the stop.
+    fn put_target(&mut self, price: i64, stop: &Order) {
+        let Some(name) = self.target_on(stop.claim()) else {
+            return self.place_target(price, stop);
+        };
+        if let Some(target) = self.account.order_mut(name) {
+            target.limit = Some(price);
+            // As any order that is placed, it waits for the next closing price.
+            target.fresh = true;
+            target.after = target.after.max(stop.after);
+            let target = target.clone();
+            self.say_resting(&target, None);
+        }
     }
 
     /// How long the order of `row` lives, or `None` if that is over already.
     ///
-    /// Without an `until` it lives for one bar. In the place of a stop it lives as long as that one,
-    /// so a row that moves a stop and leaves `until` out doesn't end it with the next bar.
+    /// Without an `until` it lives for one bar. In the place of a stop or a target it lives as long as
+    /// that one, so a row that moves a stop and leaves `until` out doesn't end it with the next bar.
     fn life_of(&self, (name, row): (Name, &Row), old: Option<&Order>) -> Option<Life> {
-        let of_stop = old.filter(|old| old.is_stop()).map(|old| old.life);
-        let kept = match of_stop {
+        let of_exit = old.filter(|old| old.is_stop() || old.is_target());
+        let kept = match of_exit.map(|old| old.life) {
             Some(Life::Until(until)) => Some(until),
             Some(Life::OneBar { .. }) | None => None,
         };
@@ -249,9 +328,10 @@ impl Doing<'_> {
     /// what it lacks. Returns why it is smaller, if it is.
     ///
     /// One in the place of an order that was set aside may be as large as that one, which would come
-    /// back whole. For more it needs coins that no sale at the market waits to sell.
+    /// back whole. For more it needs coins that no sale at the market waits to sell. The sale beside
+    /// it counts on the same coins as it does.
     fn cut_sale(&mut self, order: &mut Order, old: Option<i64>) -> Result<Option<Reason>, Reason> {
-        let strategy = order.name.strategy;
+        let (strategy, own) = (order.name.strategy, order.claim());
         let at_market = order.is_market();
         let account = &*self.account;
         // Orders by hand go first, so a strategy's sale that ends at once has only what they leave
@@ -264,15 +344,13 @@ impl Doing<'_> {
             |other: &Order| goes_later(other) || (at_market && other.gives_way(strategy));
         let sales = || {
             let alive = account.alive(self.at);
-            alive.filter(|other| other.side == Side::Sell)
+            alive.filter(|other| !other.is_on(own))
         };
-        let sum = |sizes: &mut dyn Iterator<Item = &Order>| sizes.map(|other| other.size).sum();
-        let claimed: i64 = sum(&mut sales().filter(|other| !leaves_out(other)));
-        let mut free = (account.held - claimed).max(0);
+        let mut free = (account.held - claimed(sales().filter(|other| !leaves_out(other)))).max(0);
         if let Some(old) = old.filter(|_| order.aside) {
-            let claimed: i64 =
-                sum(&mut sales().filter(|other| !other.sells_at_market() && !goes_later(other)));
-            free = free.max(old.min(account.held - claimed));
+            let sales = sales().filter(|other| !other.sells_at_market() && !goes_later(other));
+            let beside = account.alive(self.at).filter(|other| other.is_on(own));
+            free = free.max(old.max(claimed(beside)).min(account.held - claimed(sales)));
         }
         if free == 0 {
             return Err(Reason::NothingFree);
@@ -286,16 +364,20 @@ impl Doing<'_> {
             return Ok(cut);
         }
         // In the order in which they are cut once it fills, until enough is free.
-        let claimed: i64 = sum(&mut sales().filter(|other| !other.aside && !goes_later(other)));
-        let mut lacks = order.size - (account.held - claimed);
-        for (name, size) in self.sales_to_cut(strategy) {
-            if lacks > 0
-                && let Some(other) = self.account.order_mut(name)
-                && !other.aside
-            {
-                // One that was reached waits for the same price, and is cut before it trades.
-                other.aside = !other.is_market();
-                lacks -= size;
+        let live = claimed(sales().filter(|other| !other.aside && !goes_later(other)));
+        let mut lacks = order.size - (account.held - live);
+        for claim in self.claims_to_cut(strategy) {
+            let gives_way = |other: &Order| !other.aside && other.gives_way(strategy);
+            let names = self.sales_on(claim.of, gives_way);
+            if lacks <= 0 || claim.of == own || names.is_empty() {
+                continue;
+            }
+            lacks -= claim.size - claim.kept;
+            for name in names {
+                if let Some(other) = self.account.order_mut(name) {
+                    // One that was reached waits for the same price, and is cut before it trades.
+                    other.aside = !other.is_market();
+                }
             }
         }
         Ok(cut)

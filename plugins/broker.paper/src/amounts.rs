@@ -41,7 +41,11 @@ pub struct Market {
     price_decimals: u8,
     size_decimals: u8,
     smallest: i64,
+    exits: u8,
 }
+
+/// The exits an order can have at most: a stop and a target.
+const MOST_EXITS: u8 = 2;
 
 impl Market {
     /// A market whose prices have `price_decimals` and whose sizes have `size_decimals`, at most 12
@@ -60,21 +64,36 @@ impl Market {
             price_decimals,
             size_decimals,
             smallest,
+            exits: MOST_EXITS,
         })
     }
 
+    /// The same market, but an order there carries at most `exits` of a stop and a target. A new one
+    /// takes both.
+    #[must_use]
+    pub fn with_exits(self, exits: u8) -> Self {
+        let exits = exits.min(MOST_EXITS);
+        Self { exits, ..self }
+    }
+
     pub(crate) fn write(self, to: &mut Writer) {
-        to.put([self.price_decimals, self.size_decimals]);
+        to.put([self.price_decimals, self.size_decimals, self.exits]);
         to.int(self.smallest);
     }
 
     pub(crate) fn read(from: &mut Reader<'_>) -> Result<Self, Unreadable> {
-        let [price_decimals, size_decimals] = from.take()?;
+        let [price_decimals, size_decimals, exits] = from.take()?;
         Ok(Self {
             price_decimals,
             size_decimals,
             smallest: from.int()?,
+            exits,
         })
+    }
+
+    /// How many of a stop and a target an order may carry.
+    pub(crate) fn exits(self) -> usize {
+        self.exits.into()
     }
 
     /// The smallest order, in steps.

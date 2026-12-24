@@ -14,6 +14,7 @@ mod keeping;
 mod random;
 mod saying;
 mod table;
+mod targets;
 
 /// An account with 1,000 in cash and what it answered, in a market of cents and thousandths whose
 /// smallest order is 0.01.
@@ -157,6 +158,14 @@ fn by_hand_at(time: Time) -> Name {
 fn stop_of(name: Name) -> Name {
     Name {
         id: name.id + OWN_IDS,
+        ..name
+    }
+}
+
+/// The name of the `n`th target of `name`, counted from 1.
+fn target_of(name: Name, n: i64) -> Name {
+    Name {
+        id: name.id + 2 * n * OWN_IDS,
         ..name
     }
 }

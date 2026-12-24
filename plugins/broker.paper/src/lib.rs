@@ -101,6 +101,28 @@
 //! A purchase never makes a sale that rests smaller. What is left under the market's smallest order
 //! can't have a stop.
 //!
+//! # Targets
+//!
+//! What an order with a `take_profit` buys gets a target, a limit order that rests until it is
+//! cancelled (engine ADR 0105). A stop and its target would sell the same coins, so they are one
+//! claim, as large as the larger of the two:
+//!
+//! - What one of them sells comes off the other, which ends once nothing is left for it.
+//! - They are cut, set aside and taken back together. A claim with a stop goes after one without.
+//!   Only what a target has beyond a sale beside it that waits for the same price gives way alone.
+//! - If one bar reaches both, the stop sells. A stop with a limit that is reached and can't sell yet
+//!   keeps the target out of the rest of that bar, but for closing prices that arrive later.
+//! - A row that places or moves a stop can have a `take_profit` too. It moves the target beside the
+//!   stop, or makes one that lives as long as the stop. The price must not be there yet.
+//! - At most one stop and one target rest on a claim. A limit order in the place of a stop is none of
+//!   them, and shares the claim all the same.
+//! - A row that moves one of them was decided on at its time. If the other sold since then, the moved
+//!   one gets no more than both would still sell. The account knows its last 20 such sales.
+//!
+//! The market says how many of a stop and a target an order may carry, and one with more is refused
+//! as invalid. That is 1 on Kraken, where an order has room for one, and 2 if the source doesn't say
+//! it. A stop with a `take_profit` counts as both.
+//!
 //! # By hand first
 //!
 //! At each price the orders by hand trade before those of a strategy, whichever came first (engine ADR
@@ -117,12 +139,9 @@
 //! # What an answer says
 //!
 //! That the time of an order is over goes before any other reason it ends for. Every order that can
-//! only sell says that it closes, and so does a refused replacement of one. The stop of an order
-//! names that order by its time, and so does everything that takes its place. A stop placed alone has
+//! only sell says that it closes, and so does a refused replacement of one. The stop and the target
+//! of an order name that order by its time, and so does everything that takes their places. A stop placed alone has
 //! its own time there, also when it is refused.
-//!
-//! An order that asks for a target is refused as invalid. There are none yet, and one that rested
-//! without its target would promise what nobody keeps.
 //!
 //! An order that no account took in, since there is none yet or the prices are another market's, is
 //! refused by the node alone. Such a refusal isn't saved: nothing came of the order, so after a
@@ -143,8 +162,9 @@
 //! # Limits
 //!
 //! At most 200 orders rest besides replacements of them, 50 more if they sell, and 50 more again if
-//! they sell at the market, so the user can always get out. An input can place 250 orders at one
-//! time. With that a saved account stays under the 64 KiB the store takes in one call.
+//! they sell at the market, so the user can always get out. A buy with a stop and a target counts as
+//! the two it leaves. An input can place 200 orders at one time. With that a saved account stays
+//! under the 64 KiB the store takes in one call.
 //!
 //! # Saving
 //!

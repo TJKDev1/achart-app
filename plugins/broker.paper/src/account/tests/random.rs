@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::claims::Claims;
 use super::{bar, limit, order, stop};
-use crate::account::{Account, Answer, OWN_IDS, Reason, Step};
+use crate::account::{Account, Answer, OWN_IDS, OpenOrder, Reason, Step};
 use crate::amounts::Side;
 use crate::orders::Order;
-use crate::{Bar, Costs, Ledger, Market, Name, Prices, Row, Time, Title};
+use crate::{Bar, Costs, Ledger, Market, Name, Prices, Row, Time, Title, UNTIL_CANCELLED};
 
 /// How many runs there are, each with its own seed, and how many steps each has.
 const RUNS: u64 = 150;
@@ -47,8 +47,13 @@ struct Run {
     now: Time,
     /// The orders that rest, and whether each is set aside.
     resting: Vec<(Name, bool)>,
+    /// The sales that rest beside another on their claim.
+    paired: Vec<Name>,
     /// The sale that expired last, and the bar shown before that.
     expired: Option<(Name, Time)>,
+    /// The sale that the one beside it made smaller last, and the last time of a row that was
+    /// decided on before.
+    cut: Option<(Name, Time)>,
     /// The rows of each input so far, which may come again.
     sent: [Vec<Row>; 2],
     /// The newest bar shown so far.
@@ -62,7 +67,9 @@ impl Run {
             shown: bar(0, [100.0; 4]),
             now: 0,
             resting: Vec::new(),
+            paired: Vec::new(),
             expired: None,
+            cut: None,
             sent: [Vec::new(), Vec::new()],
             newest: 0,
         }
@@ -81,6 +88,9 @@ impl Run {
             8 => self.shown.time + 2,
             _ => self.shown.time,
         };
+        // It answers at once if a sale of its own cut the one beside that.
+        let cut = self.cut.filter(|(name, _)| name.strategy);
+        let decided = cut.map_or(decided, |(_, last)| last);
         let strategy = 0..self.dice.below(3);
         let by_hand = 0..self.dice.below(3);
         Step {
@@ -121,11 +131,15 @@ impl Run {
         }
     }
 
-    /// Sometimes an order that rests, and more often one that is set aside.
+    /// Sometimes an order that rests, and more often one that is set aside or beside another.
     fn pick(&mut self) -> Option<(Name, bool)> {
         let aside = self.resting.iter().find(|(_, aside)| *aside).copied();
         if aside.is_some() && self.dice.one_in(3) {
             return aside;
+        }
+        if !self.paired.is_empty() && self.dice.one_in(2) {
+            let place = self.dice.below(self.paired.len() as u64);
+            return Some((self.paired[usize::try_from(place).unwrap()], false));
         }
         let known = u64::try_from(self.resting.len().max(1)).unwrap();
         let place = usize::try_from(self.dice.below(known)).unwrap();
@@ -138,6 +152,37 @@ impl Run {
     fn row(&mut self, time: Time, strategy: bool) -> Row {
         let size = self.dice.price(0, 8);
         let quantity = if self.dice.one_in(2) { size } else { -size };
+        let mut row = self.new_row(quantity, time);
+        if let Some((other, aside)) = self.pick() {
+            row.id = Some(other.id);
+            row.strategy = other.strategy;
+            let often = if self.paired.contains(&other) { 6 } else { 2 };
+            if !aside && self.dice.one_in(often) {
+                row.cancels = Some(other.time);
+            } else if other.strategy == strategy {
+                row.replaces = Some(other.time);
+                if self.dice.one_in(2) {
+                    row = self.instead_of_an_exit(row, size);
+                }
+                if aside {
+                    row.quantity = Some(-size);
+                    row.stop_loss = None;
+                    row.take_profit = row.take_profit.filter(|_| row.stop.is_some());
+                }
+            }
+        }
+        row = self.late_row(row, size, strategy);
+        let sent = &mut self.sent[usize::from(strategy)];
+        sent.push(row);
+        if self.dice.one_in(12) {
+            let again = self.dice.below(sent.len() as u64);
+            return sent[usize::try_from(again).unwrap()];
+        }
+        row
+    }
+
+    /// An order that replaces none.
+    fn new_row(&mut self, quantity: f64, time: Time) -> Row {
         let mut row = match self.dice.below(4) {
             0 => order(quantity),
             1 => stop(quantity, self.dice.price(80, 40)),
@@ -150,6 +195,9 @@ impl Run {
         if quantity > 0.0 {
             row.stop_loss = self.dice.one_in(3).then(|| self.dice.price(75, 30));
         }
+        if quantity > 0.0 || row.stop.is_some() {
+            row.take_profit = self.dice.one_in(3).then(|| self.dice.price(95, 40));
+        }
         match self.dice.below(8) {
             0..2 => row.until = None,
             2 => {
@@ -160,39 +208,56 @@ impl Run {
         }
         row.time = time;
         row.id = Some(i64::try_from(self.dice.below(1 << 20)).unwrap());
-        if let Some((other, aside)) = self.pick() {
-            row.id = Some(other.id);
-            row.strategy = other.strategy;
-            if !aside && self.dice.one_in(2) {
-                row.cancels = Some(other.time);
-            } else if other.strategy == strategy {
-                row.replaces = Some(other.time);
-                if aside {
-                    row.quantity = Some(-size);
-                    row.stop_loss = None;
-                }
-            }
+        row
+    }
+
+    /// `row` as a stop, often with a target, which the two orders on one claim are most often moved by.
+    fn instead_of_an_exit(&mut self, row: Row, size: f64) -> Row {
+        let is_small = self.dice.one_in(2);
+        let size = if is_small {
+            self.dice.price(0, 2)
+        } else {
+            size
+        };
+        // Far enough apart that the two rest for a while.
+        let target = Some(self.dice.price(110, 25));
+        Row {
+            take_profit: target.filter(|_| !self.dice.one_in(4)),
+            limit: None,
+            stop: Some(self.dice.price(80, 18)),
+            quantity: Some(-size),
+            stop_loss: None,
+            until: Some(UNTIL_CANCELLED),
+            ..row
         }
+    }
+
+    /// `row`, or one that comes after what it was decided on had changed.
+    fn late_row(&mut self, mut row: Row, size: f64, strategy: bool) -> Row {
         // A row that was decided on before the end of the sale it replaces.
         if let Some((other, last)) = self.expired.filter(|(other, _)| other.strategy == strategy)
-            && self.dice.one_in(2)
+            && !self.dice.one_in(4)
         {
             row = Row {
                 time: last,
                 id: Some(other.id),
                 quantity: Some(-size),
                 stop_loss: None,
+                take_profit: row.take_profit.filter(|_| row.stop.is_some()),
                 cancels: self.dice.one_in(2).then_some(other.time),
                 replaces: Some(other.time),
                 strategy,
                 ..row
             };
         }
-        let sent = &mut self.sent[usize::from(strategy)];
-        sent.push(row);
-        if self.dice.one_in(12) {
-            let again = self.dice.below(sent.len() as u64);
-            return sent[usize::try_from(again).unwrap()];
+        // One that asks for at least what the sale had before the one beside it sold.
+        if let Some((other, last)) = self.cut.take_if(|(other, _)| other.strategy == strategy) {
+            row = Row {
+                time: last,
+                id: Some(other.id),
+                replaces: Some(other.time),
+                ..stop(-self.dice.price(4, 8), self.dice.price(80, 18))
+            };
         }
         row
     }
@@ -267,13 +332,16 @@ fn check(account: &Account, reckoning: &Reckoning) {
         assert!(off < 0.5, "{average} and not {}", reckoning.average);
     }
 
-    let (mut coins, mut claimed, mut cash) = (reckoning.coins, 0, reckoning.cash);
+    // A stop and what is beside it would sell the same coins.
+    let (mut on_sale, mut live) = (BTreeMap::new(), BTreeMap::new());
+    let mut cash = reckoning.cash;
     for order in account.open_orders() {
         let size = whole(order.remaining.abs() * SIZE_STEPS);
         assert_eq!(order.closes, order.remaining < 0.0);
         assert!(size >= 10, "at least the smallest: {order:?}");
+        let claim = claim_of(order.name, order.of);
         if order.closes {
-            coins -= size;
+            count_in(&mut on_sale, claim, size);
         }
         if order.closes && !order.aside {
             let is_market = account
@@ -283,35 +351,57 @@ fn check(account: &Account, reckoning: &Reckoning) {
             // Only a strategy's sale that waits for a price or ends at once can claim what others do
             // too.
             if !(order.name.strategy && (is_market || order.until.is_none())) {
-                claimed += size;
+                count_in(&mut live, claim, size);
             }
         }
         if let Some(limit) = order.limit.filter(|_| !order.closes) {
             cash -= size * whole(limit * PRICE_STEPS);
         }
     }
-    assert!(claimed <= reckoning.coins, "more is on sale than is held");
+    let [on_sale, live] = [on_sale, live].map(|sizes| sizes.into_values().sum::<i128>());
+    assert!(live <= reckoning.coins, "more is on sale than is held");
     assert!(cash >= 0, "the buys claim more than there is");
-    assert_eq!(whole(standing.free_position * SIZE_STEPS), coins.max(0));
+    let free = (reckoning.coins - on_sale).max(0);
+    assert_eq!(whole(standing.free_position * SIZE_STEPS), free);
     assert!(standing.free_cash >= 0.0);
     if account.held == 0 {
         assert!(!account.open_orders().iter().any(|order| order.closes));
     }
+    is_aside_for_a_reason(account, reckoning.coins);
+}
+
+/// Checks that each order of `account` that is set aside lacks its coins.
+fn is_aside_for_a_reason(account: &Account, held: i128) {
     for order in account.resting.iter().filter(|order| order.aside) {
         // It would be live if it had its coins beside those that are and the sales that wait. A
         // strategy's never holds back an order by hand.
-        let others = account.resting.iter().filter(|other| {
+        let own = claim_of(order.name, order.of);
+        let mut needed = BTreeMap::new();
+        for other in &account.resting {
+            let of = claim_of(other.name, other.of);
             let is_for = other.sells_at_market() && (order.name.strategy || !other.name.strategy);
             let is_left = !order.name.strategy && other.sells_what_is_left();
             let is_claim = other.side == Side::Sell && !other.sells_at_market() && !other.aside;
-            is_for || (is_claim && !is_left)
-        });
-        let claimed: i64 = others.map(|other| other.size).sum();
-        assert!(
-            claimed + order.size > account.held,
-            "for nothing: {order:?}"
-        );
+            if (other.side == Side::Sell && of == own) || is_for || (is_claim && !is_left) {
+                count_in(&mut needed, of, i128::from(other.size));
+            }
+        }
+        let needed: i128 = needed.into_values().sum();
+        assert!(needed > held, "for nothing: {order:?}");
     }
+}
+
+/// What the sales on one claim have in common: the input, the time of the order they came with, or
+/// their own, and the lower half of the id.
+pub(super) fn claim_of(name: Name, of: Option<Time>) -> (bool, Time, i64) {
+    let id = name.id % (1 << 32);
+    (name.strategy, of.unwrap_or(name.time), id)
+}
+
+/// Makes the claim `of` in `sizes` at least `size`.
+pub(super) fn count_in<K: Ord>(sizes: &mut BTreeMap<K, i128>, of: K, size: i128) {
+    let counted = sizes.entry(of).or_insert(0);
+    *counted = size.max(*counted);
 }
 
 /// The bar an order for one bar counts from: the one shown, or a strategy's own if that is later.
@@ -518,15 +608,20 @@ impl Watch {
             self.placed.entry(name).or_insert(placed);
             return;
         }
-        let is_row = |row: &&Row| row.time == name.time && row.id == Some(name.id);
-        let by_strategy = name.strategy && step.strategy_rows.iter().any(|row| is_row(&row));
-        let placed = match &step.prices {
+        // Its row, or that of the stop it was made beside.
+        let row = step.strategy_rows.iter().find(|row| {
+            let is_its = row.time == name.time && row.id == Some(name.id);
+            let is_beside = row.id.is_some_and(|id| id % OWN_IDS == name.id % OWN_IDS)
+                && row.quantity.is_some_and(|quantity| quantity < 0.0)
+                && row
+                    .take_profit
+                    .is_some_and(|price| Some(price) == answer.limit);
+            is_its || is_beside
+        });
+        let placed = match (&step.prices, row) {
             // It was placed before the prices came.
-            Prices::Live(_) | Prices::None if by_strategy => before.max(name.time),
-            Prices::Live(_) | Prices::None | Prices::Jump(_) => {
-                let decided = if by_strategy { name.time } else { Time::MIN };
-                self.newest.0.max(decided)
-            }
+            (Prices::Live(_) | Prices::None, Some(row)) => before.max(row.time),
+            (_, row) => self.newest.0.max(row.map_or(Time::MIN, |row| row.time)),
         };
         self.placed.entry(name).or_insert(placed);
     }
@@ -600,15 +695,49 @@ impl Book {
     }
 }
 
+/// The names of the sales in `open` that share their claim with another one.
+fn paired(open: &[OpenOrder]) -> Vec<Name> {
+    let sales = || open.iter().filter(|order| order.closes);
+    let claim = |order: &OpenOrder| claim_of(order.name, order.of);
+    let is_beside = |order: &&OpenOrder| {
+        let mut others = sales().filter(|other| other.name != order.name);
+        others.any(|other| claim(other) == claim(order))
+    };
+    let paired = sales().filter(is_beside);
+    paired.map(|order| order.name).collect()
+}
+
+/// The last sale that the one beside it made smaller in `step`, and the last time of a row that was
+/// decided on before that.
+fn cut_beside(step: &Step, answers: &[Answer]) -> Option<(Name, Time)> {
+    let bar = match &step.prices {
+        Prices::Live(bars) => bars[0].time,
+        Prices::Jump(bar) => bar.time,
+        Prices::None => return None,
+    };
+    let (mut sold, mut cut) = (None, None);
+    for answer in answers.iter().filter(|answer| answer.closes) {
+        let claim = Some(claim_of(answer.name, answer.of));
+        if answer.price.is_some() {
+            sold = claim;
+        } else if answer.remaining < 0.0 && sold == claim {
+            let time = if answer.name.strategy { bar } else { step.now };
+            cut = Some((answer.name, time));
+        }
+    }
+    cut
+}
+
 /// Counts `answer` among those it is one of, so that no kind is missing from the runs.
-fn count(seen: &mut [usize; 6], answer: &Answer) {
-    let kinds: [fn(&Answer) -> bool; 6] = [
+fn count(seen: &mut [usize; 7], answer: &Answer) {
+    let kinds: [fn(&Answer) -> bool; 7] = [
         |answer| answer.price.is_some(),
         |answer| answer.reason == Some(Reason::CutToCash),
         |answer| answer.reason == Some(Reason::CutToFree),
         |answer| answer.reason == Some(Reason::Replaced),
         |answer| answer.reason == Some(Reason::Closed),
         |answer| answer.reason == Some(Reason::Late),
+        |answer| answer.reason == Some(Reason::PartnerFilled),
     ];
     for (count, is_one) in seen.iter_mut().zip(kinds) {
         *count += usize::from(is_one(answer));
@@ -636,11 +765,17 @@ fn restart(run: &mut Run, book: &mut Book, watch: &mut Watch) {
     watch.newest = book.account().newest.unwrap_or((Time::MIN, None));
 }
 
+/// Checks that nothing the runs are there for came up only a few times.
+fn are_enough(seen: &[usize], least: usize) {
+    let all = seen.iter().all(|&count| count > least);
+    assert!(all, "too few of a kind: {seen:?}");
+}
+
 #[test]
 fn the_account_is_what_its_fills_make_it_after_every_step() {
     let market = Market::new(2, 3, Some(0.01)).unwrap();
-    let mut seen = [0_usize; 6];
-    let mut of_stops = [0_usize; 4];
+    let mut seen = [0_usize; 7];
+    let mut of_stops = [0_usize; 8];
     for seed in 0..RUNS {
         let fee = [0, 2_600, 333_333][usize::try_from(seed % 3).unwrap()];
         let slippage = if seed.is_multiple_of(2) { 0 } else { 1_500 };
@@ -678,6 +813,7 @@ fn the_account_is_what_its_fills_make_it_after_every_step() {
             watch.in_gap = has_gap;
             has_gap &= step.prices == Prices::None;
             watch.check(&step, &answers, account, slippage == 0);
+            run.cut = cut_beside(&step, &answers).or(run.cut);
             for answer in answers {
                 reckoning.add(&answer);
                 count(&mut seen, &answer);
@@ -687,18 +823,13 @@ fn the_account_is_what_its_fills_make_it_after_every_step() {
             }
             let open = account.open_orders();
             run.resting = open.iter().map(|order| (order.name, order.aside)).collect();
+            run.paired = paired(&open);
             check(account, &reckoning);
         }
         for (count, seen) in of_stops.iter_mut().zip(claims.seen) {
             *count += seen;
         }
     }
-    assert!(
-        of_stops.iter().all(|&count| count > 20),
-        "too few stops: {of_stops:?}"
-    );
-    assert!(
-        seen.iter().all(|&count| count > 20),
-        "too few of a kind: {seen:?}"
-    );
+    are_enough(&of_stops, 10);
+    are_enough(&seen, 20);
 }

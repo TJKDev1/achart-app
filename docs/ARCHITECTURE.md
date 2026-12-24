@@ -1614,6 +1614,13 @@ those of the input that sold, of each input those without a stop price first, an
 At each price the orders by hand trade before a strategy's, and a strategy's sale sells only what
 they leave.
 
+An order can have a target too, a limit order that sells at a gain. A stop and its target count on
+the same coins, so the two are one claim (`account/claims.rs`), as large as the larger of them:
+whatever adds up what is on sale adds up claims. What one of them sells comes off the other, and if
+one bar reaches both, the stop sells. A row that moves a stop can move its target or give it one. If
+the target sold after that row was decided on, the moved stop is smaller by that much, for which the
+account remembers its last 20 such sales. The market says how many of the two an order may carry.
+
 `Ledger` is the account with the history of its orders: the fill, the end or the refusal of each. It
 turns both into values for the plugin's store, and gives an answer out only once the save that has it
 is stored. If the store refuses a save, the broker drops the ledger with what it didn't tell and
@@ -1661,7 +1668,9 @@ market's terms, and the outputs of engine ADR 0105: `fills`, `hand_fills`, `open
   finer than 12 decimals or can't be, none begins and the log says so. A saved one keeps those it
   began with. If the source says that it has another market than the account's, the account
   takes no price and refuses new orders, and the log says so. Cancels still work.
-- *Targets* come with #207. Until then an order with a `take_profit` is refused.
+- *Exits.* `terms` says how many of a stop and a target an order may carry, as the source of the
+  prices does in a column `exits`, and an order with more is refused as invalid. `src.kraken` says 1,
+  since an order there has room for one. With a source that doesn't say it, it is 2.
 - *Starting over.* A strategy that starts over loses its buys that rest and keeps its stops. When the
   broker itself starts over, as after a restart or with a new wire, no order ends.
 - *What is saved of an account* holds its id, its market, the currency of its cash, what it started
@@ -1669,7 +1678,7 @@ market's terms, and the outputs of engine ADR 0105: `fills`, `hand_fills`, `open
   keys (#227). The user never sees the id.
 
 **The market's terms** come from `src.kraken`'s second output, one row with the market's name, the
-currency, the smallest order and the steps. The name and the currency are there from the first
+currency, the smallest order, the steps and how many exits an order may carry. The name and the currency are there from the first
 update, and the numbers follow from one more request after the history, which is tried again until it
 succeeds and never holds up the chart. An account keeps the steps for good, so an answer about
 another pair, or with a step that can't be one, counts as a failed one. Charts don't read that output.

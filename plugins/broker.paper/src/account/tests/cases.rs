@@ -49,6 +49,7 @@ fn row(step: i64, dated: Dated, asked: exit_cases::Row) -> Row {
         },
         closes: order.closes,
         stop_loss: order.stop_loss,
+        take_profit: order.take_profit,
         ..Row::default()
     };
     match asked {
@@ -211,17 +212,6 @@ fn end(answer: &Answer) -> Option<(Name, &'static str)> {
     Some((name(answer.name), answer.reason.filter(|_| is_end)?.word()))
 }
 
-/// Whether an order of `case` has a target, which this account doesn't know yet (#207).
-fn has_target(case: &Case) -> bool {
-    let rows = |step: &'static exit_cases::Step| step.rows.iter().chain(step.by_hand);
-    case.steps.iter().flat_map(rows).any(|row| match row {
-        exit_cases::Row::Place(_, order) | exit_cases::Row::Replace(_, order) => {
-            order.take_profit.is_some()
-        }
-        exit_cases::Row::Cancel(_) => false,
-    })
-}
-
 #[test]
 fn the_account_does_what_the_table_says() {
     let (mut run, mut skipped, mut wrong) = (0, 0, Vec::new());
@@ -231,7 +221,7 @@ fn the_account_does_what_the_table_says() {
             // A spot account never sells what it hasn't, and its orders fill whole.
             Scope::ShortPositions | Scope::PartialFills => false,
         };
-        if !is_for_paper || has_target(case) {
+        if !is_for_paper {
             skipped += 1;
             continue;
         }
