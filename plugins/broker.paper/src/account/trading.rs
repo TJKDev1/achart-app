@@ -85,7 +85,7 @@ impl Doing<'_> {
     }
 
     /// Lets the orders trade at `bar` if it `counts`, those by hand before those of a strategy
-    /// (engine ADR 0105) and each input's by their [`Turn`].
+    /// (engine ADR 0105) and each input's by their [turn](Order::turn).
     fn trade_all(&mut self, bar: &Bar, counts: bool) {
         // An order placed meanwhile, such as a stop, waits for the next price.
         let resting = self.account.resting.iter();
