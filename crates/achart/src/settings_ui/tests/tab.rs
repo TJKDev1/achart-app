@@ -654,6 +654,14 @@ fn give(fx: &mut Fixture, input: &Input) -> Vec<Command> {
     fx.app.draw(&mut fx.host, fx.window, SIZE).unwrap()
 }
 
+/// The app's own mode and whether your defaults draw rising candles hollow.
+fn mode_and_hollow(fx: &Fixture) -> [Option<Setting>; 2] {
+    let app = fx.preferences().app(&crate::SETTINGS.to_schema());
+    let schema = plugin_schema(&fx.host, CANDLES).unwrap();
+    let candles = fx.preferences().plugin(CANDLES, schema);
+    [app.get("mode").cloned(), candles.get("hollow").cloned()]
+}
+
 #[test]
 fn a_reset_by_key_in_a_dots_card_leaves_the_focus_on_the_setting() {
     let mut fx = Fixture::new("tab-card-reset");
@@ -669,62 +677,70 @@ fn a_reset_by_key_in_a_dots_card_leaves_the_focus_on_the_setting() {
     };
     fx.app
         .apply_settings_actions(&mut fx.host, fx.window, vec![light]);
-    let enter = named(NamedKey::Enter);
-    for page in [Destination::Plugin(CANDLES.into()), Destination::App] {
+    let (tab, enter) = (named(NamedKey::Tab), named(NamedKey::Enter));
+    // Each page with the key that changes the setting's control: a switch and a row of options.
+    for (page, focus, key) in [
+        (
+            Destination::Plugin(CANDLES.into()),
+            Focus::Form,
+            NamedKey::Space,
+        ),
+        (Destination::App, Focus::Pane, NamedKey::ArrowRight),
+    ] {
         fx.app.open_settings_full(&mut fx.host, fx.window);
         let ui = fx.app.settings.as_mut().unwrap();
-        ui.open_destination(&fx.host, page.clone());
-        ui.focus = if page == Destination::App {
-            Focus::Pane
-        } else {
-            Focus::Form
-        };
+        ui.open_destination(&fx.host, page);
+        ui.focus = focus;
         // No other stop is as small as the dot.
         let dot = (0..8).find(|_| {
-            let drawn = give(&mut fx, &named(NamedKey::Tab));
+            let drawn = give(&mut fx, &tab);
             let ring = rings(&fx.app.theme, &drawn).pop();
             ring.is_some_and(|ring| ring.width < 20.0)
         });
-        assert!(dot.is_some(), "{page:?}");
-        // The dot opens its card, whose Reset has the focus.
-        let card = give(&mut fx, &enter);
-        assert!(
-            drawn_text(&card).iter().any(|text| text == "Default"),
-            "{page:?}"
-        );
+        assert!(dot.is_some(), "{focus:?}");
+        // It opens its card, whose Reset has the focus. Escape leaves the focus on the dot.
+        let has_card = |drawn: &[Command]| drawn_text(drawn).iter().any(|text| text == "Default");
+        assert!(has_card(&give(&mut fx, &enter)), "{focus:?}");
+        let closed = give(&mut fx, &named(NamedKey::Escape));
+        assert!(!has_card(&closed), "{focus:?}");
+        assert!(rings(&fx.app.theme, &closed)[0].width < 20.0, "{focus:?}");
+        assert!(has_card(&give(&mut fx, &enter)), "{focus:?}");
+        let set = mode_and_hollow(&fx);
         let reset = give(&mut fx, &enter);
-        assert!(
-            !drawn_text(&reset).iter().any(|text| text == "Default"),
-            "{page:?}"
-        );
-        assert_eq!(rings(&fx.app.theme, &reset).len(), 1, "{page:?}");
+        assert!(!has_card(&reset), "{focus:?}");
+        assert_eq!(rings(&fx.app.theme, &reset).len(), 1, "{focus:?}");
+        let before = mode_and_hollow(&fx);
+        assert_ne!(before, set, "{focus:?}: it reset");
         // The next key is the control's.
-        let revision = fx
-            .host
-            .preferences()
-            .unwrap()
-            .app(&crate::SETTINGS.to_schema());
-        let hollow = |fx: &Fixture| {
-            let schema = plugin_schema(&fx.host, CANDLES).unwrap();
-            fx.preferences()
-                .plugin(CANDLES, schema)
-                .get("hollow")
-                .cloned()
-        };
-        let before = (revision, hollow(&fx));
-        let key = if page == Destination::App {
-            NamedKey::ArrowRight
-        } else {
-            NamedKey::Space
-        };
         give(&mut fx, &named(key));
-        let app = fx
-            .host
-            .preferences()
-            .unwrap()
-            .app(&crate::SETTINGS.to_schema());
-        assert_ne!((app, hollow(&fx)), before, "{page:?}");
+        assert_ne!(mode_and_hollow(&fx), before, "{focus:?}");
     }
+}
+
+#[test]
+fn a_press_on_reset_in_a_dots_card_brings_up_no_ring() {
+    let mut fx = Fixture::new("tab-card-press");
+    let on = [("hollow", Some(Setting::Bool(true)))];
+    fx.host
+        .set_your_defaults(CANDLES, &Variant::All, &on)
+        .unwrap();
+    fx.app
+        .open_settings_plugin(&mut fx.host, fx.window, CANDLES);
+    let press = |fx: &mut Fixture, point: Point| {
+        give(fx, &click(point));
+        give(fx, &release(point))
+    };
+    let page = fx.app.draw(&mut fx.host, fx.window, SIZE).unwrap();
+    let label = find_text_origin(&page, "Hollow up candles").unwrap();
+    let card = press(&mut fx, Point::new(label.x - 10.0, label.y - 4.0));
+    let at = find_text_origin(&card, "Reset").unwrap();
+    let reset = press(&mut fx, Point::new(at.x + 4.0, at.y - 4.0));
+    assert_eq!(
+        mode_and_hollow(&fx)[1],
+        Some(Setting::Bool(false)),
+        "it reset"
+    );
+    assert_eq!(rings(&fx.app.theme, &reset), []);
 }
 
 #[test]
