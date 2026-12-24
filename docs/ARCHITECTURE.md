@@ -1593,6 +1593,15 @@ is a whole number of price step times size step, so no sum drifts. Only the fee 
 round, against the user. What a resting order may cost or sell is claimed, so neither cash nor coins
 go below 0. The crate's docs list what differs from the engine's `BacktestBroker`.
 
+A position keeps its stop until a cancel, a fill, the stop's own `until` or a sale of what it covers
+ends it. A stop that is moved without an `until` keeps its lifetime, and one can't be moved to a
+time that has passed. One that expired can still be replaced by a row that was decided on before its
+end, so a row that arrives a moment late still moves the stop. When a part of what is held is sold
+at the market, the orders that would sell it too are cut in the order of engine ADR 0105: first
+those of the input that sold, of each input those without a stop price first, and then the newest.
+At each price the orders by hand trade before a strategy's, and a strategy's sale sells only what
+they leave.
+
 `Ledger` is the account with the history of its orders: the fill, the end or the refusal of each. It
 turns both into values for the plugin's store, and gives an answer out only once the save that has it
 is stored. If the store refuses a save, the broker drops the ledger with what it didn't tell and
@@ -1606,4 +1615,6 @@ has pages of its own, and the old ones can be deleted once it is saved. It still
 took in, so none counts twice. A test keeps the largest account under the 64 KiB of one host call.
 
 A test runs random orders and prices, sometimes with a restart in between, and works out the cash,
-the coins and their average cost a second time from the fills alone after every step.
+the coins and their average cost a second time from the fills alone after every step. It also keeps
+its own list of the sales that rest, and checks for each that ends or gets smaller that one of these
+reasons holds, and that orders by hand trade first.

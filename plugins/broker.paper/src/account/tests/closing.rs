@@ -11,7 +11,7 @@ fn protected(row: Row, stop_loss: f64) -> Row {
     }
 }
 
-fn cancel(name: Name) -> Row {
+pub(super) fn cancel(name: Name) -> Row {
     Row {
         id: Some(name.id),
         cancels: Some(name.time),
@@ -47,6 +47,7 @@ fn a_sale_that_may_rest_takes_only_free_coins() {
         [Reason::NothingFree]
     );
     paper.hold(1.0, 100.0);
+    assert_eq!(paper.account.standing().free_position, 1.0);
     let (name, answers) = paper.hand(limit(-2.0, 120.0));
     assert_eq!(why(&answers), [Reason::CutToFree]);
     assert_eq!(paper.resting(), [(stop_name, -2.0), (name, -1.0)]);
@@ -205,10 +206,12 @@ fn a_stop_that_becomes_a_sale_at_the_market_sells_at_the_next_price() {
         ..order(-5.0)
     });
     assert_eq!(why(&answers), [Reason::Replaced, Reason::CutToFree]);
-    assert!(!paper.account.open_orders()[1].aside);
+    let open = paper.account.open_orders();
+    assert!(open.iter().all(|order| !order.aside));
     let filled = paper.see(tick(0, 100.0));
-    assert_eq!(fills(&filled)[0], (first, -2.0, 100.0));
-    assert_eq!(fills(&filled)[1].1, -3.0);
+    // It has the place of the stop, which was there first.
+    assert_eq!(fills(&filled)[0].1, -3.0);
+    assert_eq!(fills(&filled)[1], (first, -2.0, 100.0));
 }
 
 #[test]
@@ -425,7 +428,7 @@ fn a_sale_that_is_cancelled_or_expires_gives_the_whole_stop_back() {
     assert!(!paper.account.open_orders()[0].aside);
 
     paper.hand(Row {
-        until: Some(5),
+        until: Some(9),
         ..order(-5.0)
     });
     assert_eq!(why(&paper.see(tick(10, 80.0))), [Reason::Expired]);

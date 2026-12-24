@@ -1,6 +1,6 @@
 //! Tests of where and when an order fills.
 
-use super::{Paper, bar, fills, limit, live, order, stop, tick, why};
+use super::{Paper, bar, decided, fills, limit, live, order, stop, tick, why};
 use crate::account::{Account, Reason, Step};
 use crate::{Bar, Costs, Market, Name, Prices, Row, UNTIL_CANCELLED};
 
@@ -532,15 +532,6 @@ fn an_order_lives_for_one_bar_or_until_its_time() {
     assert_eq!(fills(&ended), [(timed, 1.0, 49.0)]);
     paper.hand(until);
     assert_eq!(why(&paper.jump(tick(21, 40.0))), [Reason::Expired]);
-}
-
-/// The row of a strategy that decided at `time`.
-fn decided(time: i64, id: i64, row: Row) -> Row {
-    Row {
-        time,
-        id: Some(id),
-        ..row
-    }
 }
 
 #[test]

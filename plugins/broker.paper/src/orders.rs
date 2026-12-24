@@ -102,9 +102,47 @@ impl Order {
         self.limit.is_none() && (self.stop.is_none() || self.reached)
     }
 
-    /// Whether it is a sale that takes coins from the others.
+    /// The time of the last bar it can fill in, or `None` if its one bar hasn't come yet.
+    pub(crate) fn last_bar(&self) -> Option<Time> {
+        match self.life {
+            Life::OneBar { bar, .. } => bar,
+            Life::Until(until) => Some(until),
+        }
+    }
+
+    /// Whether its time is over at a bar that opened at `time`. It can't fill then and claims
+    /// nothing, also while it hasn't ended yet.
+    pub(crate) fn is_over(&self, time: Time) -> bool {
+        self.last_bar().is_some_and(|last| time > last)
+    }
+
+    /// Whether it is a stop: a sale with a stop price, also after the price reached it.
+    pub(crate) fn is_stop(&self) -> bool {
+        self.side == Side::Sell && self.stop.is_some()
+    }
+
+    /// Whether it is a sale placed at the market, which takes coins from the others. A stop that was
+    /// reached only sells its own.
     pub(crate) fn sells_at_market(&self) -> bool {
-        self.side == Side::Sell && self.is_market()
+        self.side == Side::Sell && self.limit.is_none() && self.stop.is_none()
+    }
+
+    /// Whether it gives way to a sale at the market from the input `strategy` names. An order by hand
+    /// never does to a strategy's, and one that was reached only does as a strategy's to one by hand,
+    /// which trades first.
+    pub(crate) fn gives_way(&self, strategy: bool) -> bool {
+        let is_first = if self.name.strategy == strategy {
+            self.is_market()
+        } else {
+            strategy
+        };
+        self.side == Side::Sell && !self.sells_at_market() && !is_first
+    }
+
+    /// Whether a row dated `time` can still replace it once its time is over: only a sale, and only
+    /// if it could fill then.
+    pub(crate) fn can_be_replaced(&self, time: Time) -> bool {
+        self.side == Side::Sell && !self.is_over(time)
     }
 
     /// What `size` steps at `price` cost with the fee.
@@ -128,6 +166,15 @@ impl Order {
         }
         self.size
     }
+}
+
+/// A sale that ended only because its time was over. A row can still replace it that was decided on
+/// before (engine ADR 0105).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Expired {
+    pub(crate) order: Order,
+    /// The last time such a row can have.
+    pub(crate) last: Time,
 }
 
 /// The numbers of a row, in steps.

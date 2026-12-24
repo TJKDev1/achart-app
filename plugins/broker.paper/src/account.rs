@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use crate::Time;
 use crate::amounts::{Costs, Market, Round, Side, value};
-use crate::orders::{Life, Name, Order, Row};
+use crate::orders::{Expired, Life, Name, Order, Row};
 use crate::prices::Prices;
 
 /// The most orders that rest at once, so that a saved account stays under what the store takes in
@@ -12,6 +12,8 @@ use crate::prices::Prices;
 const MAX_RESTING: usize = 200;
 /// How many more sales may rest, and as many again at the market. The user can always get out.
 const ROOM_TO_SELL: usize = 50;
+/// The most expired sales that a row can still replace, for the same reason. The newest are kept.
+const MAX_EXPIRED: usize = 50;
 /// The most orders of one input at one time, for the same reason.
 const MAX_AT_ONE_TIME: usize = 250;
 /// The ids a strategy may choose from, and how far the ids the broker makes are apart.
@@ -75,7 +77,7 @@ impl Answer {
 /// It is saved by its place here, so a new one goes last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {
-    /// Its row is dated before the last one of its input.
+    /// Its row is dated before the last one of its input, or its `until` has passed.
     Late,
     /// A number or its id can't be: a buy that closes, a stop-loss above the price, NaN.
     Invalid,
@@ -240,8 +242,11 @@ pub struct Account {
     /// What the coins cost, before fees, and how many that were: those held and those sold since
     /// the last buy.
     paid: (i128, i64),
-    /// The orders that rest, in the order they were placed.
+    /// The orders that rest, in the order they were placed. One that replaced another has the place
+    /// of that one, so moving a stop doesn't make it the first to be cut.
     resting: Vec<Order>,
+    /// The sales that expired and that a row can still replace, the newest last.
+    expired: Vec<Expired>,
     by_hand: Seen,
     by_strategy: Seen,
     /// The last bar shown. After a jump back it is older than `newest`.
@@ -259,6 +264,9 @@ pub struct Account {
 struct Doing<'a> {
     account: &'a mut Account,
     now: Time,
+    /// The bar shown, or the one a strategy's rows came with, which they trade in first. An order
+    /// whose time is over there claims nothing.
+    at: Time,
     answers: Vec<Answer>,
 }
 
@@ -276,6 +284,7 @@ impl Account {
             held: 0,
             paid: (0, 0),
             resting: Vec::new(),
+            expired: Vec::new(),
             by_hand: Seen::default(),
             by_strategy: Seen::default(),
             bar: None,
@@ -301,9 +310,11 @@ impl Account {
         for order in &mut self.resting {
             order.fresh = false;
         }
+        let at = self.next_bar(&step.prices);
         let mut doing = Doing {
             account: self,
             now: step.now,
+            at,
             answers: Vec::new(),
         };
         if step.strategy_reset {
@@ -329,6 +340,7 @@ impl Account {
         let mut doing = Doing {
             account: self,
             now,
+            at: Time::MIN,
             answers: Vec::new(),
         };
         doing.end_all(Reason::Reset, |_| true);
@@ -346,17 +358,26 @@ impl Account {
         answers
     }
 
-    /// The orders that rest, as they are saved.
-    pub(crate) fn saved_orders(&self) -> Vec<Order> {
-        let resting = self.resting.iter().cloned();
-        let saved = resting.map(|order| Order {
-            fresh: false,
-            ..order
-        });
-        saved.collect()
+    /// The account as it is saved, without the prices it saw. Those alone need no save, since the
+    /// feed sends them again.
+    pub(crate) fn without_prices(&self) -> Self {
+        let mut saved = Self {
+            bar: None,
+            close: None,
+            newest: None,
+            jumps: true,
+            ..self.clone()
+        };
+        let expired = saved.expired.iter_mut();
+        let expired = expired.map(|expired| &mut expired.order);
+        for order in saved.resting.iter_mut().chain(expired) {
+            order.fresh = false;
+        }
+        saved
     }
 
-    /// The orders that rest, in the order they were placed.
+    /// The orders that rest, in the order they were placed. One that replaced another has the place
+    /// of that one.
     #[must_use]
     pub fn open_orders(&self) -> Vec<OpenOrder> {
         let price = |steps: Option<i64>| steps.map(|steps| self.market.price(steps));
@@ -390,17 +411,43 @@ impl Account {
             free_position: self.market.size(self.free_coins()),
             average: (self.held > 0).then(|| self.market.average(self.paid)),
             cash: self.market.cash(self.cash),
-            free_cash: self.market.cash(self.free_cash()),
+            free_cash: self.market.cash(self.free_cash(Time::MIN)),
             pnl: worth.map(|worth| self.market.cash(self.cash + worth - self.start)),
         }
     }
 
-    fn free_cash(&self) -> i128 {
-        self.cash - self.resting.iter().map(Order::claimed_cash).sum::<i128>()
+    /// The orders whose time isn't over at the bar `at`.
+    fn alive(&self, at: Time) -> impl DoubleEndedIterator<Item = &Order> {
+        self.resting.iter().filter(move |order| !order.is_over(at))
     }
 
+    fn free_cash(&self, at: Time) -> i128 {
+        self.cash - self.alive(at).map(Order::claimed_cash).sum::<i128>()
+    }
+
+    /// Orders by hand and a strategy's sale that waits can claim the same coins.
     fn free_coins(&self) -> i64 {
-        self.held - self.resting.iter().map(Order::claimed_coins).sum::<i64>()
+        let claimed: i64 = self.resting.iter().map(Order::claimed_coins).sum();
+        (self.held - claimed).max(0)
+    }
+
+    /// The first bar of `prices` that is shown, or the one shown now if none is.
+    fn next_bar(&self, prices: &Prices) -> Time {
+        let first = match prices {
+            Prices::None => None,
+            Prices::Jump(bar) => Some(bar.time),
+            Prices::Live(bars) => {
+                let mut times = bars.iter().map(|bar| bar.time);
+                times.find(|&time| self.shows(time))
+            }
+        };
+        first.or(self.bar).unwrap_or(Time::MIN)
+    }
+
+    /// Whether a live bar that opened at `time` is shown. One from before the bar shown isn't,
+    /// except after a gap.
+    fn shows(&self, time: Time) -> bool {
+        self.jumps || self.bar.is_none_or(|shown| time >= shown)
     }
 
     /// The newest bar ever seen.
@@ -411,6 +458,10 @@ impl Account {
     /// The last closing price in steps, or `None` before the first.
     fn last_price(&self) -> Option<i64> {
         self.market.price_steps(self.close?, Round::Down)
+    }
+
+    fn order_mut(&mut self, name: Name) -> Option<&mut Order> {
+        self.resting.iter_mut().find(|order| order.name == name)
     }
 
     fn position_of(&self, name: Name) -> Option<usize> {
@@ -425,7 +476,7 @@ impl Account {
         }
     }
 
-    /// Drops the names that no row can take again.
+    /// Drops the names that no row can take again, and the expired orders that none can replace.
     fn forget_names(&mut self) {
         for order in &mut self.resting {
             let seen = if order.name.strategy {
@@ -445,6 +496,17 @@ impl Account {
             seen.names
                 .retain(|name| name.time == last || resting.contains(name));
         }
+        let (by_hand, by_strategy) = (self.by_hand.last_row, self.by_strategy.last_row);
+        self.expired.retain(|expired| {
+            let last_row = if expired.order.name.strategy {
+                by_strategy
+            } else {
+                by_hand
+            };
+            expired.last >= last_row
+        });
+        let excess = self.expired.len().saturating_sub(MAX_EXPIRED);
+        self.expired.drain(..excess);
     }
 }
 

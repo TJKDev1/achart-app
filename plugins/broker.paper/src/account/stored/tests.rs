@@ -1,11 +1,11 @@
 //! Tests of the account as bytes.
 
 use crate::account::{
-    Account, Answer, MAX_AT_ONE_TIME, MAX_RESTING, OWN_IDS, ROOM_TO_SELL, Reason,
+    Account, Answer, MAX_AT_ONE_TIME, MAX_EXPIRED, MAX_RESTING, OWN_IDS, ROOM_TO_SELL, Reason,
 };
 use crate::amounts::{Costs, Market, Side};
 use crate::ledger::{Ledger, PAGE, Reader, Unreadable, Writer};
-use crate::orders::{Life, Name, Order};
+use crate::orders::{Expired, Life, Name, Order};
 
 /// An account in which everything has a value of its own, with an order for each of `ids`.
 fn full(ids: std::ops::Range<i64>) -> Account {
@@ -19,6 +19,13 @@ fn full(ids: std::ops::Range<i64>) -> Account {
     account.close = Some(8.5);
     account.newest = Some((9, Some(10.5)));
     account.resting = ids.map(order).collect();
+    let expired = (0..).take(MAX_EXPIRED);
+    account.expired = expired
+        .map(|id| Expired {
+            order: order(id + 1_000),
+            last: 25 + id,
+        })
+        .collect();
     for (strategy, seen) in [
         (false, &mut account.by_hand),
         (true, &mut account.by_strategy),

@@ -66,11 +66,20 @@ fn opened() -> Ledger {
 
 /// The answers to a price, which `ledger` keeps until they are stored.
 fn see(ledger: &mut Ledger, now: i64, price: f64) -> Vec<Answer> {
+    see_at(ledger, (now, 0), price)
+}
+
+/// The same for a price in the bar that opened at `bar`, which comes at once.
+fn see_in(ledger: &mut Ledger, bar: i64, price: f64) -> Vec<Answer> {
+    see_at(ledger, (bar, bar), price)
+}
+
+fn see_at(ledger: &mut Ledger, (now, time): (i64, i64), price: f64) -> Vec<Answer> {
     let (price, before) = (Some(price), ledger.untold.len());
     ledger.step(&Step {
         now,
         prices: Prices::Live(vec![Bar {
-            time: 0,
+            time,
             open: price,
             high: price,
             low: price,
@@ -254,6 +263,184 @@ fn an_order_that_changed_without_an_answer_is_saved() {
     assert!(ledger.needs_save());
     let mut read = ledger_after_a_gap(&ledger);
     assert_eq!(see(&mut read, 6, 100.0)[0].price, Some(100.0));
+}
+
+#[test]
+fn a_cancel_of_an_expired_stop_is_saved() {
+    let (mut ledger, mut store) = (opened(), Store::default());
+    let by_hand = |ledger: &mut Ledger, now, row| {
+        let hand_rows = vec![Row {
+            time: now,
+            id: Some(0),
+            ..row
+        }];
+        let step = Step {
+            now,
+            hand_rows,
+            ..Step::default()
+        };
+        ledger.step(&step);
+    };
+    let stop = |until| Row {
+        quantity: Some(-5.0),
+        stop: Some(90.0),
+        until: Some(until),
+        ..Row::default()
+    };
+    see_in(&mut ledger, 100, 100.0);
+    let buy = Row {
+        quantity: Some(5.0),
+        ..Row::default()
+    };
+    by_hand(&mut ledger, 101, buy);
+    see_in(&mut ledger, 100, 100.0);
+    by_hand(&mut ledger, 103, stop(100));
+    let ended = see_in(&mut ledger, 200, 100.0);
+    assert_eq!(ended[0].reason, Some(Reason::Expired));
+    save(&mut ledger, &mut store);
+
+    let cancel = Row {
+        cancels: Some(103),
+        ..Row::default()
+    };
+    by_hand(&mut ledger, 201, cancel);
+    assert!(ledger.needs_save());
+    save(&mut ledger, &mut store);
+    let mut ledger = store.open().unwrap();
+    see_in(&mut ledger, 200, 100.0);
+    let again = Row {
+        replaces: Some(103),
+        ..stop(900)
+    };
+    by_hand(&mut ledger, 199, again);
+    assert_eq!(ledger.untold[0].reason, Some(Reason::Gone));
+    // Another cancel of it changes nothing.
+    save(&mut ledger, &mut store);
+    by_hand(&mut ledger, 202, cancel);
+    assert!(!ledger.needs_save());
+}
+
+/// An account that holds 1 coin, after a restart since which it saw only the bar before the one that
+/// was on, with what `row` by hand from the time 35 makes of it. The bar at 30 then arrives with the
+/// high and the low it had before that, and closes at `close`.
+fn answers_after_a_restart(row: Row, close: f64) -> Vec<Answer> {
+    let (mut ledger, mut store) = (opened(), Store::default());
+    buy(&mut ledger, 2, 100);
+    save(&mut ledger, &mut store);
+    for bar in [10, 20, 30] {
+        see_in(&mut ledger, bar, 100.0);
+    }
+    assert!(!ledger.needs_save(), "prices alone need none");
+
+    let mut ledger = store.open().unwrap();
+    see_in(&mut ledger, 20, 100.0);
+    ledger.step(&Step {
+        now: 35,
+        hand_rows: vec![Row {
+            time: 35,
+            id: Some(0),
+            until: Some(UNTIL_CANCELLED),
+            ..row
+        }],
+        ..Step::default()
+    });
+    // A purchase at the market fills here.
+    see_in(&mut ledger, 20, 100.0);
+    see_bar_under_way(&mut ledger, close)
+}
+
+/// The answers to the bar at 30 with a high and a low far from its closing price `close`.
+fn see_bar_under_way(ledger: &mut Ledger, close: f64) -> Vec<Answer> {
+    let before = ledger.untold.len();
+    ledger.step(&Step {
+        now: 36,
+        prices: Prices::Live(vec![Bar {
+            time: 30,
+            open: Some(100.0),
+            high: Some(120.0),
+            low: Some(80.0),
+            close: Some(close),
+        }]),
+        ..Step::default()
+    });
+    ledger.untold[before..].to_vec()
+}
+
+#[test]
+fn an_order_by_hand_fills_at_no_price_from_before_it_after_a_restart() {
+    let sale = Row {
+        quantity: Some(-1.0),
+        ..Row::default()
+    };
+    let stop = Row {
+        stop: Some(90.0),
+        ..sale
+    };
+    let limit = Row {
+        limit: Some(110.0),
+        ..sale
+    };
+    let with_stop = Row {
+        quantity: Some(1.0),
+        stop_loss: Some(90.0),
+        ..Row::default()
+    };
+    for (row, past) in [(stop, 85.0), (limit, 115.0), (with_stop, 85.0)] {
+        assert_eq!(answers_after_a_restart(row, 100.0), [], "{row:?}");
+        // The closing price arrived after it.
+        let answers = answers_after_a_restart(row, past);
+        assert_eq!(answers.len(), 1, "{row:?}");
+        assert_eq!(answers[0].price, Some(past));
+    }
+}
+
+#[test]
+fn a_stop_the_user_takes_back_after_a_restart_fills_at_no_price_from_before_that() {
+    let (mut ledger, mut store) = (opened(), Store::default());
+    buy(&mut ledger, 2, 100);
+    let by_hand = |ledger: &mut Ledger, now, row| {
+        ledger.step(&Step {
+            now,
+            hand_rows: vec![Row {
+                time: now,
+                id: Some(0),
+                until: Some(UNTIL_CANCELLED),
+                ..row
+            }],
+            ..Step::default()
+        });
+    };
+    let sale = Row {
+        quantity: Some(-0.5),
+        ..Row::default()
+    };
+    let stop = Row {
+        quantity: Some(-1.0),
+        stop: Some(90.0),
+        ..Row::default()
+    };
+    by_hand(&mut ledger, 3, stop);
+    by_hand(&mut ledger, 4, sale);
+    assert!(ledger.account().open_orders()[0].aside);
+    save(&mut ledger, &mut store);
+
+    let cancel = Row {
+        cancels: Some(4),
+        ..Row::default()
+    };
+    for (close, expected) in [(100.0, None), (85.0, Some(85.0))] {
+        let mut ledger = store.open().unwrap();
+        by_hand(&mut ledger, 35, cancel);
+        see_in(&mut ledger, 20, 100.0);
+        let fill = see_bar_under_way(&mut ledger, close).pop();
+        assert_eq!(fill.and_then(|fill| fill.price), expected);
+    }
+    // A fill of the sale takes it back too, but the user does nothing then.
+    let mut ledger = store.open().unwrap();
+    see_at(&mut ledger, (35, 20), 100.0);
+    assert_eq!(ledger.account().standing().position, 0.5);
+    let fill = see_bar_under_way(&mut ledger, 100.0).pop();
+    assert_eq!(fill.unwrap().price, Some(90.0));
 }
 
 #[test]

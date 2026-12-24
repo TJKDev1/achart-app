@@ -166,10 +166,10 @@ impl Ledger {
 
     /// See [`Account::step`]. The answers come with [`stored`](Self::stored).
     pub fn step(&mut self, step: &Step) {
-        let before = self.account.saved_orders();
+        let before = self.account.without_prices();
         let answers = self.account.step(step);
-        // An order can change without an answer, as when its stop is reached.
-        if !answers.is_empty() || before != self.account.saved_orders() {
+        // Much can change without an answer, as when a stop is reached or an expired one cancelled.
+        if !answers.is_empty() || before != self.account.without_prices() {
             self.changes += 1;
         }
         self.take_down(answers);
@@ -195,7 +195,7 @@ impl Ledger {
     }
 
     /// Whether something happened that isn't stored. A step that only brought a price needs no
-    /// save.
+    /// save, so after a restart the account knows the prices up to the last save.
     #[must_use]
     pub fn needs_save(&self) -> bool {
         self.changes > self.stored_changes
