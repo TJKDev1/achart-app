@@ -3,13 +3,17 @@
 //! The widgets stand one above the other, which nobody sees. A press on a part goes to them where they
 //! have it.
 
+use achart_plugin_account_view::pen::inset;
 use achart_sdk::draw::input::Input;
 use achart_sdk::draw::semantic::Node;
 use achart_sdk::draw::{Point, Rect};
 use achart_ui::Key;
 
 /// A place outside every widget.
-const NOWHERE: Point = Point { x: -1.0, y: -1.0 };
+const NOWHERE: Point = Point {
+    x: f32::MIN,
+    y: f32::MIN,
+};
 
 /// A part that takes a press.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -46,18 +50,19 @@ impl Parts {
         else {
             return NOWHERE;
         };
-        let middle = Point::new(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
+        // Clear of its edges, where rounding could take it for the one beside it.
+        let inside = inset(rect, 1.0);
         let Some(by) = part.moved else {
-            return middle;
+            return Point::new(inside.x, inside.y);
         };
         let x = point.x - by.x;
         // Left of a short text its field goes on. A drag past the field's edge scrolls its text.
         let x = if contains(part.place, point) {
-            x.max(rect.x).min(rect.x + rect.width - 1.0)
+            x.max(inside.x)
         } else {
             x
         };
-        Point::new(x, middle.y)
+        Point::new(x, inside.y)
     }
 
     /// The widget with `key`, or its option.

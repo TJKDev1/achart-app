@@ -193,6 +193,14 @@ impl Place {
         self.cash - resting.map(|made| made.cost(self.price)).sum::<f64>()
     }
 
+    /// How far off [`cash_left`](Self::cash_left) can be. A broker rounds the worst price of a buy at
+    /// the market up to a step of 0.1, and this model doesn't.
+    pub(super) fn cash_slack(&self) -> f64 {
+        let at_market = self.of_fate(Fate::Open).filter(|made| made.limit.is_none());
+        let coins: i64 = at_market.map(|made| made.size.max(0)).sum();
+        exact(coins, 4) * 0.1 * (1.0 + FEE) + 0.001
+    }
+
     /// The cash that is left for a buy once every order nobody knows about counts once.
     pub(super) fn cash_left(&self) -> f64 {
         let free = self.free_cash();

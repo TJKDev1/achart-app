@@ -6,10 +6,10 @@ use achart_sdk::draw::theme::ColorToken;
 use achart_sdk::panel::Event;
 
 use super::made::{FILLS, LIVE, ORDERS, data, time};
-use super::paper;
 use super::screen::{PAPER, REAL, Screen, key, pointer};
+use super::{TERMS, paper};
 use crate::order::{News, Order, Sending};
-use crate::ticket::{SEND, key_of};
+use crate::ticket::{EXIT, SEND, key_of};
 use crate::{Field, Kind, Side};
 
 /// What the design's buy asks for.
@@ -231,7 +231,7 @@ fn a_press_on_what_isnt_right_shows_where_that_is() {
 #[test]
 fn an_order_carries_what_the_user_chose() {
     let mut screen = Screen::with_buy();
-    screen.press(crate::ticket::EXIT.child(1));
+    screen.press(EXIT.child(1));
     screen.fill(Field::Stop, "94700");
     screen.press(SEND);
     let with_stop = Order {
@@ -241,7 +241,7 @@ fn an_order_carries_what_the_user_chose() {
     assert_eq!(screen.sent(), Some(with_stop));
 
     let mut screen = Screen::with_buy();
-    screen.press(crate::ticket::EXIT.child(2));
+    screen.press(EXIT.child(2));
     screen.fill(Field::Target, "96800");
     screen.press(SEND);
     let with_target = Order {
@@ -401,4 +401,45 @@ fn a_shut_button_sends_nothing() {
     screen.fill(Field::Price, "95400");
     screen.press(SEND);
     assert_eq!(screen.sent(), Some(the_buy()));
+}
+
+#[test]
+fn the_press_after_one_that_wrote_a_number_out_sends() {
+    let mut screen = Screen::with_buy();
+    screen.fill(Field::Amount, "0,05");
+    screen.press(SEND);
+    assert_eq!(screen.sent(), None);
+    assert_eq!(screen.text(Field::Amount), "0.0500");
+    screen.key(NamedKey::Enter);
+    assert_eq!(screen.sent(), Some(the_buy()));
+}
+
+#[test]
+fn exits_are_there_if_the_broker_takes_one_or_the_order_has_one() {
+    let takes = |exits: u8| {
+        let mut account = paper();
+        let terms = format!("1 0.004 0.0025 - 0.0001 - 0.00000001 0.1 {exits}");
+        account.terms = data(TERMS, &[&terms]);
+        account
+    };
+    let has = |screen: &Screen| {
+        let mut parts = screen.ticket.seen.parts.all.iter();
+        parts.any(|part| part.key == EXIT.child(0))
+    };
+    let mut screen = Screen::of(&takes(1), &LIVE, &PAPER);
+    screen.choose(Side::Buy, Kind::Limit);
+    assert!(has(&screen));
+    takes(0).give(&mut screen.ticket);
+    screen.look();
+    assert!(!has(&screen));
+    for exit in [1, 2] {
+        let mut screen = Screen::of(&takes(1), &LIVE, &PAPER);
+        screen.choose(Side::Buy, Kind::Limit);
+        screen.press(EXIT.child(exit));
+        takes(0).give(&mut screen.ticket);
+        screen.look();
+        assert!(has(&screen), "the user can take it off");
+        screen.press(EXIT.child(0));
+        assert!(!has(&screen));
+    }
 }

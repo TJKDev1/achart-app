@@ -155,6 +155,19 @@ struct Down {
     held: Option<Shown>,
 }
 
+/// How the ticket looks, but for what the widgets and the app say.
+#[derive(Debug, PartialEq)]
+struct Looks {
+    draft: Draft,
+    /// The part under the pointer, and the one that is held.
+    lit: Option<Key>,
+    held: Option<Key>,
+    /// Whether a press keeps the numbers from following the price.
+    holds_numbers: bool,
+    /// Whether the focus ring shows.
+    keyboard: bool,
+}
+
 /// The order ticket.
 #[derive(Debug, Default)]
 pub(crate) struct Ticket {
@@ -221,9 +234,14 @@ impl Ticket {
         }
     }
 
+    /// Whether the account's own broker said what is in the rows.
+    fn has_own_rows(&self) -> bool {
+        matches!(self.broker.with(&self.rows), Broker::Ready(_))
+    }
+
     /// What the account's broker says, or nothing until it does.
     pub(crate) fn books(&self) -> &Books {
-        if matches!(self.broker.with(&self.rows), Broker::Ready(_)) {
+        if self.has_own_rows() {
             &self.rows
         } else {
             &self.no_rows
@@ -275,7 +293,6 @@ impl Ticket {
         let own = self.sending.answer(self.books());
         match own {
             Some(Answer::Sending) if self.new_order().is_none() => own,
-            Some(Answer::Sending | Answer::Unknown) => Some(Answer::Unknown),
             _ if self.unsettled().next().is_some() => Some(Answer::Unknown),
             _ => own,
         }
@@ -295,7 +312,11 @@ impl Ticket {
             all.next()?
         };
         let (on, size) = self.on().zip(order.remaining)?;
-        let verb = if size < 0.0 { "Sell" } else { "Buy" };
+        let verb = if size.is_sign_negative() {
+            "Sell"
+        } else {
+            "Buy"
+        };
         let size = on.steps().1.write_size(size.abs());
         Some(format!("{verb} {size} {}", on.market.base))
     }
@@ -385,9 +406,9 @@ impl Ticket {
     }
 
     /// Writes the number in `field` out as the market does. Says whether the user has to see that
-    /// before anything goes.
+    /// before anything goes. Until the account's rows are here nobody knows how the market does it.
     fn settle(&mut self, field: Field) -> bool {
-        if !self.takes_text(field) {
+        if !self.takes_text(field) || !self.has_own_rows() {
             return false;
         }
         let Some(steps) = self.steps() else {
@@ -560,12 +581,9 @@ impl Ticket {
         if self.is_press_spent || self.now().gate.press != Press::Open {
             return;
         }
-        let mut was_written = false;
         for field in Field::ALL {
-            was_written |= self.settle(field);
-        }
-        if was_written {
-            return;
+            // What that writes out isn't on show yet, so then there is no form to send.
+            self.settle(field);
         }
         let shown = match self.ending {
             // What the button said when this press went down on it.
@@ -837,7 +855,8 @@ impl Ticket {
         if press.by.is_main() {
             self.keyboard = false;
             self.held = self.seen.parts.at(press.point).map(|part| part.key);
-            if self.held == Some(SEND) {
+            // A press on the button that says "Sending…" sends nothing, whatever comes before its end.
+            if self.held == Some(SEND) && self.now().gate.press == Press::Open {
                 let shown = self.seen.form.clone();
                 held = shown.filter(|shown| self.is_same(&shown.draft));
             }
@@ -852,6 +871,26 @@ impl Ticket {
         if !self.down.is_empty() && self.now().gate.press != Press::Open {
             self.let_numbers_go();
         }
+    }
+
+    /// What a View depends on that an input can change without the widgets' knowing.
+    fn looks(&self) -> Looks {
+        Looks {
+            draft: self.draft.clone(),
+            lit: self.lit(),
+            held: self.held,
+            holds_numbers: self.down.iter().any(|down| down.held.is_some()),
+            keyboard: self.keyboard,
+        }
+    }
+
+    /// Forgets the presses that `is_over` names, whose ends never come.
+    fn end_presses(&mut self, is_over: impl Fn(Presser) -> bool) {
+        self.down.retain(|down| !is_over(down.by));
+        if !self.down.iter().any(|down| down.by.is_main()) {
+            self.held = None;
+        }
+        self.is_press_spent &= !self.down.is_empty();
     }
 
     /// The part under the pointer.
@@ -1017,7 +1056,7 @@ impl Panel for Ticket {
         measure: &dyn Measure,
     ) -> Result<Handled, String> {
         self.follow();
-        let before = (self.draft.clone(), self.lit(), self.held);
+        let before = self.looks();
         if let panel::Event::Input(input) = event {
             self.notice(input);
             if self.move_by_key(input) {
@@ -1048,7 +1087,6 @@ impl Panel for Ticket {
         }
         let is_lost = matches!(event, panel::Event::Text(TextEvent::FocusLost));
         let left = field.filter(|_| is_lost || self.focused_field() != field);
-        let has_messages = !response.messages.is_empty();
         self.take_in(response.messages, left, is_down);
         if let Some(by) = self.ending.take() {
             self.down.retain(|down| down.by != by);
@@ -1059,19 +1097,22 @@ impl Panel for Ticket {
         }
         if is_lost {
             // The host tells nobody how a press ends after that.
-            self.down.clear();
-            self.held = None;
-            self.is_press_spent = false;
+            self.end_presses(|_| true);
+        } else if matches!(event, panel::Event::Input(InputEvent::Pointer(pointer)) if pointer.action == PointerAction::Left)
+        {
+            // Nor how the mouse's do, once it's elsewhere. Of two buttons the first one that is let go
+            // ends the hold on the pointer (engine `press_and_capture`).
+            self.end_presses(|by| matches!(by, Presser::Button(_)));
         }
         self.cursor = match response.cursor {
             achart_ui::Cursor::Hand => Cursor::Hand,
             achart_ui::Cursor::Text => Cursor::Text,
             achart_ui::Cursor::Arrow | achart_ui::Cursor::ResizeLeftRight => Cursor::Arrow,
         };
-        let is_changed = before != (self.draft.clone(), self.lit(), self.held);
+        let is_changed = self.looks() != before;
         Ok(Handled {
             used: response.used,
-            redraw: response.redraw || has_messages || is_changed,
+            redraw: response.redraw || is_changed,
             wake: false,
             cursor: self.cursor,
         })

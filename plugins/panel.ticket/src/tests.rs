@@ -25,6 +25,7 @@ mod looks;
 #[path = "../../account-view/src/tests/made.rs"]
 mod made;
 mod news;
+mod odd_sizes;
 mod orders;
 mod press;
 mod random;

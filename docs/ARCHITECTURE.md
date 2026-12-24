@@ -1706,6 +1706,11 @@ when it went down. If anything but the price changed in between, or the account 
 any more, nothing goes. The host may say that it saw no press, as for the click that brings the window
 to the front. Then the form stays as it was.
 
+A press counts from where it began. One that went down on a button that was grey or said "Sending…"
+sends nothing, whatever the button says by the time it ends. The host doesn't tell how every press ends:
+once the pointer has left the panel, the mouse's presses are over, and once the window loses the
+keyboard, all are.
+
 **Whose order it is.** Another account or another market empties the draft and the fields' undo. Each
 call to the host keeps the account and the market it was made for, so its news change that order and no
 other, and an order nobody has heard of comes back when the user does. Until the rows of the new

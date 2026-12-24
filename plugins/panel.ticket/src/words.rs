@@ -223,7 +223,7 @@ impl About<'_> {
                 result.value = with_sign(gain, result.value);
                 result.ink = if is_nothing(gain, &self.market.quote) {
                     Ink::Text
-                } else if gain < 0.0 {
+                } else if gain.is_sign_negative() {
                     Ink::Down
                 } else {
                     Ink::Up

@@ -16,11 +16,11 @@ use crate::places::{Places, Shape, options};
 use crate::ticket::{EXIT, HAS_STOP, HAS_TARGET, KIND, NEW_ORDER, SEND, SIDE, UNIT, key_of};
 use crate::{Field, Side};
 
-fn near(one: f32, other: f32) -> bool {
+pub(super) fn near(one: f32, other: f32) -> bool {
     (one - other).abs() < 0.02
 }
 
-fn is_at(rect: Rect, [x, y, width, height]: [f32; 4]) -> bool {
+pub(super) fn is_at(rect: Rect, [x, y, width, height]: [f32; 4]) -> bool {
     let all = [
         (rect.x, x),
         (rect.y, y),
@@ -35,7 +35,7 @@ fn is_at(rect: Rect, [x, y, width, height]: [f32; 4]) -> bool {
     clippy::wildcard_enum_match_arm,
     reason = "a command the ticket never draws has no shape to check"
 )]
-fn shapes(commands: &[Command], color: ColorToken) -> Vec<Rect> {
+pub(super) fn shapes(commands: &[Command], color: ColorToken) -> Vec<Rect> {
     let is_it = |paint: &Paint| *paint == color.into();
     let around = |points: &[Point]| {
         let xs = || points.iter().map(|point| point.x);
@@ -216,6 +216,7 @@ fn all_shapes(height: f32) -> Vec<Shape> {
                 width: 288.0,
                 height,
                 is_sale,
+                has_exits: !is_sale && (most_exits > 0 || exits != none),
                 most_exits,
                 exits,
                 note_lines,
@@ -283,6 +284,7 @@ fn a_low_panel_moves_the_rows_closer_and_a_high_one_no_further() {
             width: 288.0,
             height,
             is_sale: false,
+            has_exits: most_exits > 0,
             most_exits,
             exits: [most_exits > 0, most_exits > 1],
             note_lines: 0,
@@ -534,8 +536,8 @@ fn a_locked_form_keeps_its_side_and_its_sums() {
     // What is chosen keeps its edge.
     let [side, unit] = [SIDE.child(0), UNIT.child(0)].map(|key| screen.place(key));
     assert!(has_shape(&screen, ColorToken::SelectedOption, side));
-    assert!(has_shape(&screen, ColorToken::SelectedOptionEdge, side));
-    assert!(has_shape(&screen, ColorToken::Border, unit));
+    assert!(has_shape(&screen, ColorToken::NeutralFill, side));
+    assert!(has_shape(&screen, ColorToken::NeutralFill, unit));
     screen.ticket.draft.side = Side::Sell;
     screen.look();
     is_pale(&screen, "Sell", ColorToken::DownFill);
@@ -1053,4 +1055,16 @@ fn selected_text_has_the_colours_of_a_chosen_row() {
         colors.contains(&text) && colors.contains(&selected),
         "{colors:?}"
     );
+}
+
+#[test]
+fn only_the_exit_under_the_pointer_is_lit() {
+    let mut account = paper();
+    account.terms = data(TERMS, &["1 0.004 0.0025 - 0.0001 - 0.00000001 0.1 2"]);
+    let mut screen = Screen::of(&account, &LIVE, &PAPER);
+    assert_eq!(shapes(&screen.viewed.commands, ColorToken::Hover), []);
+    let point = screen.middle(HAS_TARGET);
+    screen.pointer(PointerAction::Moved, point);
+    let lit = shapes(&screen.viewed.commands, ColorToken::Hover);
+    assert_eq!(lit, [screen.place(HAS_TARGET)]);
 }

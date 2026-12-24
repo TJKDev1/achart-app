@@ -454,3 +454,35 @@ fn the_input_method_sees_where_the_text_is() {
     let escape = key(NamedKey::Escape, KeyState::Pressed, SHIFT);
     assert!(!screen.input(escape).used);
 }
+
+#[test]
+fn a_drag_goes_on_below_the_field() {
+    let mut screen = Screen::with_buy();
+    let place = screen.place(key_of(Field::Price));
+    let left = Point::new(place.x + 2.0, place.y + 5.0);
+    let below = Point::new(place.x + place.width - 2.0, place.y + 200.0);
+    screen.pointer(PointerAction::Pressed(Button::Primary), left);
+    screen.pointer(PointerAction::Moved, below);
+    screen.pointer(PointerAction::Released(Button::Primary), below);
+    screen.write("9");
+    assert_eq!(screen.text(Field::Price), "9");
+}
+
+#[test]
+fn a_long_number_takes_a_click_at_its_end() {
+    let mut screen = Screen::with_buy();
+    let long = "0.12345678901234567890123456789";
+    screen.fill(Field::Amount, long);
+    let place = screen.place(UNIT.child(0));
+    let end = Point::new(place.x - 1.0, place.y + 5.0);
+    screen.key(NamedKey::Home);
+    screen.key(NamedKey::End);
+    for action in [
+        PointerAction::Pressed(Button::Primary),
+        PointerAction::Released(Button::Primary),
+    ] {
+        screen.pointer(action, end);
+    }
+    screen.write("7");
+    assert_eq!(screen.text(Field::Amount), format!("{long}7"));
+}

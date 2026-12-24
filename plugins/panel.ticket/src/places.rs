@@ -20,6 +20,8 @@ pub(crate) struct Shape {
     pub(crate) width: f32,
     pub(crate) height: f32,
     pub(crate) is_sale: bool,
+    /// Whether exits can be chosen.
+    pub(crate) has_exits: bool,
     /// How many exits an order may carry here.
     pub(crate) most_exits: usize,
     /// Whether this one carries a stop, and whether a target.
@@ -46,7 +48,7 @@ pub(crate) struct Places {
     pub(crate) side: Rect,
     pub(crate) kind: Rect,
     pub(crate) rows: Vec<Row>,
-    /// The name of the choice of exits, and the choice.
+    /// The row with the name of the choice of exits, and the choice in it.
     pub(crate) exit: Option<[Rect; 2]>,
     /// The line that says what a sale changes.
     pub(crate) changes: Rect,
@@ -167,7 +169,7 @@ impl Column {
 
     /// The next place, for `field` with its name and what stands under it.
     fn row(&mut self, field: Field, sizes: Sizes) -> Row {
-        let [name, place] = parted(self.next(sizes.row()), sizes.names());
+        let [name, place] = beside_name(self.next(sizes.row()), sizes.names());
         let height = sizes.control;
         Row {
             field,
@@ -182,15 +184,14 @@ impl Column {
     }
 }
 
-/// `place` parted into what is left and right of `by`.
-fn parted(place: Rect, by: f32) -> [Rect; 2] {
-    let left = Rect { width: by, ..place };
+/// `row`, whose left has a name, and what is right of so wide a name.
+fn beside_name(row: Rect, name: f32) -> [Rect; 2] {
     let right = Rect {
-        x: place.x + by,
-        width: (place.width - by).max(0.0),
-        ..place
+        x: row.x + name,
+        width: (row.width - name).max(0.0),
+        ..row
     };
-    [left, right]
+    [row, right]
 }
 
 impl Places {
@@ -224,9 +225,9 @@ impl Places {
             x: sizes.margin(),
             width,
         };
-        let has_exits = shape.most_exits > 0 || shape.exits.contains(&true);
-        let exit = (!shape.is_sale && has_exits)
-            .then(|| parted(column.next(sizes.control), sizes.names()));
+        let exit = shape
+            .has_exits
+            .then(|| beside_name(column.next(sizes.control), sizes.names()));
         if !shape.is_sale {
             let fields = [Field::Stop, Field::Target].into_iter().zip(shape.exits);
             let fields = fields.filter(|(_, is_on)| *is_on);

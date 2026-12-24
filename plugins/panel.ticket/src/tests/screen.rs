@@ -2,7 +2,6 @@
 
 use std::cell::RefCell;
 
-use achart_sdk::Panel as _;
 use achart_sdk::draw::input::{
     Button, Input as InputEvent, Key as KeyName, KeyEvent, KeyState, Modifiers, NamedKey,
     PointerAction, PointerEvent, TextEvent, TouchEvent, TouchPhase,
@@ -10,6 +9,7 @@ use achart_sdk::draw::input::{
 use achart_sdk::draw::theme::Lengths;
 use achart_sdk::draw::{Command, Length, Paint, Point, Rect, Weight};
 use achart_sdk::panel::{AppData, Event, Handled, View, Viewed};
+use achart_sdk::{Panel as _, Settings};
 use achart_ui::Key;
 
 use super::half_em::HalfEm;
@@ -115,7 +115,7 @@ pub(super) struct Screen {
 impl Screen {
     /// The ticket on `books`, with what the app says of the market and of the account.
     pub(super) fn of(books: &Account, lines: &[&str], app: &[&str]) -> Self {
-        let mut ticket = Ticket::new();
+        let mut ticket = crate::order_ticket(&Settings::new()).unwrap();
         ticket.host = Host(take);
         books.give(&mut ticket);
         let mut screen = Self {
@@ -323,6 +323,19 @@ impl Screen {
         texts(&self.viewed.commands)
             .iter()
             .any(|drawn| drawn.text == text)
+    }
+
+    /// The texts that are drawn on the part `key`, from the left, or `None` if it isn't there.
+    pub(super) fn drawn_on(&self, key: Key) -> Option<Vec<String>> {
+        let mut parts = self.ticket.seen.parts.all.iter();
+        let place = parts.find(|part| part.key == key)?.place;
+        let mut drawn = texts(&self.viewed.commands);
+        drawn.retain(|one| {
+            (place.x..place.x + place.width).contains(&one.at.x)
+                && (place.y..place.y + place.height).contains(&one.at.y)
+        });
+        drawn.sort_by(|one, other| one.at.x.total_cmp(&other.at.x));
+        Some(drawn.into_iter().map(|one| one.text).collect())
     }
 
     /// The text `text`, which has to be there.

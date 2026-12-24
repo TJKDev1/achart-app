@@ -2,7 +2,9 @@
 
 use achart_sdk::Panel as _;
 use achart_sdk::core::Timestamp;
-use achart_sdk::draw::input::{Button, Input, Key, KeyState, Modifiers, NamedKey, PointerAction};
+use achart_sdk::draw::input::{
+    Button, Input, Key, KeyState, Modifiers, NamedKey, PointerAction, TextEvent,
+};
 use achart_sdk::panel::Event;
 
 use super::made::{LIVE, ORDERS, data, time};
@@ -461,7 +463,7 @@ fn after_a_switch_the_form_is_shut_until_the_accounts_own_rows_come() {
     paper().give_at(at(501), &mut screen.ticket, true);
     screen.look();
     assert!(!is_shut(&screen));
-    assert_eq!(screen.text(Field::Amount), "0.0500");
+    assert_eq!(screen.text(Field::Amount), "0.05");
 }
 
 #[test]
@@ -497,4 +499,20 @@ fn nothing_goes_after_data_that_cant_be_read() {
     screen.switch(&PAPER, &LIVE);
     assert_eq!(screen.text(Field::Amount), "0.0500");
     assert!(screen.shows("Paper buy 0.0500 BTC"));
+}
+
+#[test]
+fn a_number_waits_for_its_market_to_be_written_out() {
+    let mut screen = Screen::with_buy();
+    screen.fill(Field::Price, "95400");
+    let later = Timestamp(time("9/13:03").0);
+    screen.since = later.0;
+    screen.switch(&PAPER, &LIVE);
+    screen.blindly(&Event::Text(TextEvent::FocusLost));
+    assert_eq!(screen.text(Field::Price), "95400");
+    paper().give_at(later, &mut screen.ticket, true);
+    screen.look();
+    screen.press(SEND);
+    assert_eq!(screen.text(Field::Price), "95,400.0");
+    assert_eq!(screen.sent(), Some(the_buy()));
 }

@@ -6,8 +6,9 @@ use achart_sdk::panel::Event;
 
 use super::made::{LIVE, data};
 use super::press::the_buy;
-use super::screen::{PAPER, REAL, Screen};
+use super::screen::{PAPER, REAL, Screen, pointer};
 use super::{TERMS, paper};
+use crate::order::News;
 use crate::ticket::{KIND, SEND, SIDE, UNIT, key_of};
 use crate::{Field, Kind, Side};
 
@@ -273,7 +274,7 @@ fn a_press_sends_nothing_the_account_takes_no_more() {
         screen.fill(Field::Amount, "0.05");
         screen
     };
-    let cases: [(Start, Change, &str); 7] = [
+    let cases: [(Start, Change, &str); 8] = [
         (Screen::with_buy, most, "Over $1,000 max"),
         (Screen::with_buy, poor, "Over free $1,000.00"),
         (Screen::with_buy, unsaid, "Not known"),
@@ -282,6 +283,8 @@ fn a_press_sends_nothing_the_account_takes_no_more() {
         (half, most, "Over $1,000 max"),
         (half, poor, ""),
         (Screen::with_buy, coarse, ""),
+        // The field stays as it is, and the size that it came to is on no step any more.
+        (half, coarse, ""),
     ];
     for (start, change, why) in cases {
         for with_key in [false, true] {
@@ -319,4 +322,110 @@ fn a_press_counts_with_the_price_it_saw() {
     screen.pointer(UP, point);
     let sent = screen.sent().unwrap().size;
     assert!(sent * 96_631.9 > 31_000.0, "{sent}");
+}
+
+#[test]
+fn a_press_on_a_button_that_was_sending_sends_nothing() {
+    let sending = || {
+        let mut screen = Screen::with_buy();
+        screen.press(SEND);
+        assert!(screen.shows("Sending\u{2026}"));
+        screen
+    };
+    let refused = |screen: &mut Screen| {
+        let news = News::NotSent("late".to_owned());
+        screen.ticket.hear(screen.ticket.call, news);
+    };
+    let mut screen = sending();
+    let point = screen.middle(SEND);
+    screen.pointer(DOWN, point);
+    refused(&mut screen);
+    screen.look();
+    screen.pointer(UP, point);
+    assert_eq!(screen.sent(), None);
+
+    // Nor does its end send what another press went down on.
+    let mut screen = sending();
+    screen.pointer(DOWN, point);
+    refused(&mut screen);
+    screen.look();
+    screen.finger(1, TouchPhase::Started, SEND);
+    screen.pointer(UP, point);
+    assert_eq!(screen.sent(), None);
+    screen.finger(1, TouchPhase::Ended, SEND);
+    screen.press(SEND);
+    assert_eq!(screen.sent(), Some(the_buy()));
+
+    // It is open again, and the user hasn't seen that.
+    let mut screen = sending();
+    refused(&mut screen);
+    screen.key(NamedKey::Enter);
+    assert_eq!(screen.sent(), None);
+    let mut screen = sending();
+    refused(&mut screen);
+    screen.press(SEND);
+    assert_eq!(
+        screen.sent(),
+        Some(the_buy()),
+        "it shows after the pointer moved"
+    );
+}
+
+#[test]
+fn a_press_is_over_when_the_pointer_leaves() {
+    let mut screen = Screen::with_buy();
+    let away = Point::new(4.0, 300.0);
+    // The host doesn't say how the second button ends once the first one is up.
+    let other = Button::Secondary;
+    screen.pointer(DOWN, away);
+    screen.pointer(PointerAction::Pressed(other), away);
+    screen.pointer(UP, away);
+    screen.pointer(PointerAction::Left, away);
+    screen.fill(Field::Amount, "0,05");
+    screen.press(SEND);
+    assert_eq!(screen.sent(), None, "it writes the number out");
+    screen.press(SEND);
+    assert_eq!(screen.sent(), Some(the_buy()));
+
+    // One on the button sends nothing after that, and a finger goes on.
+    let mut screen = Screen::with_buy();
+    let point = screen.middle(SEND);
+    screen.pointer(DOWN, point);
+    screen.pointer(PointerAction::Left, point);
+    assert_eq!(screen.ticket.held, None);
+    screen.pointer(UP, point);
+    assert_eq!(screen.sent(), None);
+    screen.finger(1, TouchPhase::Started, SEND);
+    screen.pointer(PointerAction::Left, away);
+    assert_eq!(screen.ticket.held, Some(SEND));
+    screen.finger(1, TouchPhase::Ended, SEND);
+    assert_eq!(screen.sent(), Some(the_buy()));
+}
+
+#[test]
+fn a_press_that_wrote_a_number_out_is_forgotten_when_the_pointer_leaves() {
+    let mut screen = Screen::with_buy();
+    screen.fill(Field::Amount, "0,05");
+    let point = screen.middle(SEND);
+    screen.pointer(DOWN, point);
+    assert_eq!(screen.text(Field::Amount), "0.0500");
+    screen.pointer(PointerAction::Left, point);
+    screen.key(NamedKey::Enter);
+    assert_eq!(screen.sent(), Some(the_buy()));
+}
+
+#[test]
+fn a_press_on_a_button_that_is_shut_by_then_sends_nothing() {
+    let mut screen = Screen::with_buy();
+    let point = screen.middle(SEND);
+    // The host draws the ticket only after the press.
+    screen.tell_account(&["account|paper", "paper", "locked"]);
+    let press = pointer(DOWN, point);
+    screen.blindly(&Event::Input(press));
+    screen.tell_account(&PAPER);
+    screen.look();
+    // Not even with a finger on the button by then.
+    screen.finger(1, TouchPhase::Started, SEND);
+    screen.pointer(UP, point);
+    assert_eq!(screen.sent(), None);
 }

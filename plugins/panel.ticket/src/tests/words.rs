@@ -259,6 +259,13 @@ fn a_sale_names_every_order_it_changes() {
     };
     let sum = first(vec![stop(), by_strategy]);
     assert_eq!(sum, "2 stops stay on 0.1500");
+    let ends = |cut| Cut {
+        after: Some(0),
+        size: Some(0.0),
+        ..cut
+    };
+    let both = first(vec![ends(stop()), ends(by_strategy)]);
+    assert_eq!(both, "3 stops end");
     let half_known = Cut {
         after: None,
         size: None,

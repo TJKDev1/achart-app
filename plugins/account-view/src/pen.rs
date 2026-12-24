@@ -265,6 +265,16 @@ fn frame(place: Rect, (width, radius): (f32, f32), color: ColorToken) -> Command
     }
 }
 
+/// The lowest `height` of `place`, as for a line along its foot.
+#[must_use]
+pub fn foot(place: Rect, height: f32) -> Rect {
+    Rect {
+        y: place.y + place.height - height,
+        height,
+        ..place
+    }
+}
+
 /// `place` with each edge moved in by `by`, or out if it is below 0.
 #[must_use]
 pub fn inset(place: Rect, by: f32) -> Rect {
@@ -282,12 +292,7 @@ pub fn inset(place: Rect, by: f32) -> Rect {
 pub fn chosen_ground(place: Rect, lengths: &Lengths) -> Vec<Command> {
     let line = lengths.length(LengthToken::SelectedOptionUnderlineWidth);
     if line > 0.0 {
-        let foot = Rect {
-            y: place.y + place.height - line,
-            height: line,
-            ..place
-        };
-        return vec![fill(foot, ColorToken::SelectedOptionUnderline)];
+        return vec![fill(foot(place, line), ColorToken::SelectedOptionUnderline)];
     }
     vec![
         fill_round(place, ColorToken::SelectedOption, lengths),

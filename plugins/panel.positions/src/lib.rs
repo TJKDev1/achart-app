@@ -561,11 +561,15 @@ impl Node for Positions {
 
 impl Panel for Positions {
     fn app_data(&mut self, data: &AppData) -> Result<(), String> {
-        if let Some(broker) = market::read(data)? {
-            self.broker = broker;
-            self.renew();
-        }
-        Ok(())
+        let (broker, result) = match market::read(data) {
+            Ok(None) => return Ok(()),
+            Ok(Some(broker)) => (broker, Ok(())),
+            // It may name another account than the one whose rows are here.
+            Err(error) => (Broker::Unknown, Err(error)),
+        };
+        self.broker = broker;
+        self.renew();
+        result
     }
 
     fn view(

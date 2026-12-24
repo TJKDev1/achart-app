@@ -526,6 +526,7 @@ fn the_broker_mentions_an_order_that_rests_or_that_it_has_news_of() {
     let mut account = Account::empty();
     account.orders = data("time id remaining strategy", &["9/13:02 1 0.5 yes"]);
     account.hand_fills = data(FILLS, &["9/13:03 9/13:03 7 0 0 0.05 - 95400 - no-cash -"]);
+    account.fills = data(FILLS, &["9/13:03 9/13:03 5 0 0 0.05 - 95400 - no-cash -"]);
     let books = read(&account);
     let mentions = |by_strategy, at: &str, id| {
         books.mentions(Name {
@@ -535,6 +536,7 @@ fn the_broker_mentions_an_order_that_rests_or_that_it_has_news_of() {
         })
     };
     assert!(mentions(true, "9/13:02", 1) && mentions(false, "9/13:03", 7));
+    assert!(mentions(true, "9/13:03", 5) && !mentions(false, "9/13:03", 5));
     let others = [
         mentions(false, "9/13:02", 1),
         mentions(true, "9/13:03", 7),

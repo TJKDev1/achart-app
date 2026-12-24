@@ -5,7 +5,7 @@
 //! wide as the row, and a field's text starts at its left (TJKDev1/achartengine#1126).
 
 use achart_plugin_account_view::pen::{
-    Pen, Style, chosen_ground, fill, fill_round, focus_ring, inset, outline,
+    Pen, Style, chosen_ground, fill, fill_round, focus_ring, foot, inset, outline,
 };
 use achart_sdk::draw::text::Run;
 use achart_sdk::draw::theme::{ColorToken, FontToken, LengthToken, WeightToken};
@@ -177,12 +177,7 @@ pub(crate) fn choice(
     let mut commands = Vec::new();
     if has_underline(pen) {
         let line = pen.length(LengthToken::ThinLineWidth);
-        let foot = Rect {
-            y: place.y + place.height - line,
-            height: line,
-            ..place
-        };
-        commands.push(fill(foot, ColorToken::Divider));
+        commands.push(fill(foot(place, line), ColorToken::Divider));
     } else {
         commands.push(fill_round(place, ColorToken::Track, pen.lengths));
     }
@@ -199,12 +194,13 @@ pub(crate) fn units(options: &[Choice<'_>], is_open: bool, pen: Pen<'_>) -> Vec<
     for option in options {
         if option.chosen.is_some() && !has_underline(pen) {
             commands.push(fill_round(option.place, ColorToken::Track, pen.lengths));
-            commands.push(outline(option.place, ColorToken::Border, pen.lengths));
-            let lit = Choice {
-                is_lit: false,
-                ..*option
+            let edge = if is_open {
+                ColorToken::Border
+            } else {
+                FAINT_EDGE
             };
-            commands.extend(option_text(&lit, styles, is_open, pen));
+            commands.push(outline(option.place, edge, pen.lengths));
+            commands.extend(option_text(option, styles, is_open, pen));
         } else {
             commands.extend(one_option(option, styles, is_open, pen));
         }
@@ -220,10 +216,10 @@ fn one_option(
 ) -> Vec<Command> {
     let mut commands = Vec::new();
     if option.chosen.is_some() {
-        commands.extend(if is_open || !has_underline(pen) {
+        commands.extend(if is_open {
             chosen_ground(option.place, pen.lengths)
         } else {
-            vec![faint_underline(option.place, pen)]
+            faint_ground(option.place, pen)
         });
     } else if option.is_lit {
         commands.push(fill_round(option.place, ColorToken::Hover, pen.lengths));
@@ -232,15 +228,20 @@ fn one_option(
     commands
 }
 
-/// The line under a chosen option in `place` of a form that is closed.
-fn faint_underline(place: Rect, pen: Pen<'_>) -> Command {
+/// The edge of what is chosen in a form that is closed: a grey that is half see-through in most themes,
+/// so that it's about half as strong as in an open one.
+const FAINT_EDGE: ColorToken = ColorToken::NeutralFill;
+
+/// What is under a chosen option in `place` of a form that is closed.
+fn faint_ground(place: Rect, pen: Pen<'_>) -> Vec<Command> {
     let line = pen.length(LengthToken::SelectedOptionUnderlineWidth);
-    let foot = Rect {
-        y: place.y + place.height - line,
-        height: line,
-        ..place
-    };
-    fill(foot, ColorToken::Border)
+    if line > 0.0 {
+        return vec![fill(foot(place, line), ColorToken::Border)];
+    }
+    vec![
+        fill_round(place, ColorToken::SelectedOption, pen.lengths),
+        outline(place, FAINT_EDGE, pen.lengths),
+    ]
 }
 
 fn option_text(

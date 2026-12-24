@@ -309,6 +309,21 @@ fn an_account_never_shows_the_rows_of_the_one_before_it() {
 }
 
 #[test]
+fn data_that_cant_be_read_leaves_no_rows_on_show() {
+    let names = "Positions | Orders | Balances | History";
+    let mut panel = panel(Tab::Positions, &Account::paper(), &LIVE);
+    let before = shown(&mut panel, &VIEW);
+    let damaged = AppData {
+        data: vec![0xff],
+        ..market(&LIVE)
+    };
+    assert!(panel.app_data(&damaged).is_err());
+    assert_eq!(shown(&mut panel, &VIEW), [names, ""]);
+    panel.app_data(&market(&LIVE)).unwrap();
+    assert_eq!(shown(&mut panel, &VIEW), before);
+}
+
+#[test]
 fn a_change_shows_with_the_next_view() {
     let mut account = Account::paper();
     let mut panel = panel(Tab::Positions, &account, &LIVE);

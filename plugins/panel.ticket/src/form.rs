@@ -89,13 +89,13 @@ fn short_names(place: Rect, names: &[String], pen: Pen<'_>) -> Vec<String> {
     for _ in 0..names.len() {
         let widths = names.iter().map(|name| draw::unit_width(name, pen));
         let widths: Vec<f32> = widths.collect();
+        // Below 0 where all fit, and then each name stays whole.
         let excess = widths.iter().sum::<f32>() - room;
         let widest = widths.iter().copied().fold(0.0, f32::max);
         let at = widths.iter().position(|&width| width >= widest);
-        let Some(name) = at.and_then(|at| names.get_mut(at)).filter(|_| excess > 0.0) else {
-            break;
-        };
-        *name = draw::short_unit(name, widest - excess, pen);
+        if let Some(name) = at.and_then(|at| names.get_mut(at)) {
+            *name = draw::short_unit(name, widest - excess, pen);
+        }
     }
     names
 }
@@ -351,14 +351,8 @@ impl Ticket {
                 caret: shifted(area.caret, by),
             })
         });
-        let order = Order::of(&self.draft, &now.sums).filter(|_| self.market().is_some());
         self.seen = Seen {
-            form: Some(Shown {
-                draft: self.draft.clone(),
-                sums: now.sums.clone(),
-                last: now.last,
-                order,
-            }),
+            form: Some(self.as_shown(&now)),
             parts,
             lengths: Some(widgets),
         };
@@ -369,6 +363,18 @@ impl Ticket {
             title: "Order".into(),
             text_area,
             ..Viewed::default()
+        }
+    }
+
+    /// The form with the numbers of `now`, as a View shows it.
+    fn as_shown(&self, now: &Now) -> Shown {
+        // Of a button that says "Sending…" or is grey nothing goes, also if it is another one by then.
+        let is_open = now.gate.press == Press::Open;
+        Shown {
+            draft: self.draft.clone(),
+            sums: now.sums.clone(),
+            last: now.last,
+            order: Order::of(&self.draft, &now.sums).filter(|_| is_open),
         }
     }
 
@@ -397,6 +403,7 @@ impl Ticket {
             width: view.width,
             height: view.height,
             is_sale: self.draft.side == Side::Sell,
+            has_exits: self.has_exits(),
             most_exits: self.most_exits(),
             exits: [exits.stop, exits.target],
             note_lines: note.map_or(0, |note| if note.more.is_empty() { 1 } else { 2 }),
@@ -456,7 +463,7 @@ impl Ticket {
         for row in &places.rows {
             let key = key_of(row.field);
             let widget = parts.widget(key);
-            let moved = widget.map(|widget| moved(row, widget, sheet));
+            let moved = widget.and_then(|widget| moved(row, widget, sheet));
             parts.all.push(Part {
                 key,
                 place: row.place,
@@ -609,7 +616,7 @@ impl Ticket {
         commands.extend(draw::field(row.place, look, pen));
         let place = sheet.text_place(row);
         let inside = inset(place, sheet.beside());
-        let written = field_text(&sheet.frame.commands, node.map_or(place, |node| node.rect));
+        let written = node.and_then(|node| field_text(&sheet.frame.commands, node.rect));
         let text = shown_text(written).map_or("", |(_, text)| text);
         if text.is_empty() && row.field == Field::Amount {
             commands.push(draw::in_field(
@@ -662,28 +669,22 @@ impl Sheet<'_> {
 ///
 /// A field of the library's starts at its left (TJKDev1/achartengine#1126), and is wider than the
 /// size's.
-fn moved(row: &Row, node: &Node, sheet: &Sheet<'_>) -> Point {
+fn moved(row: &Row, node: &Node, sheet: &Sheet<'_>) -> Option<Point> {
     let widget = node.rect;
     let place = sheet.text_place(row);
     let inside = inset(place, sheet.beside());
     let down = place.y - widget.y;
-    let Some((origin, text)) = shown_text(field_text(&sheet.frame.commands, widget)) else {
-        // Only the caret is there.
-        let left = widget.x + sheet.beside();
-        return Point::new(inside.x + inside.width - left, down);
-    };
+    // An empty field has a text too, which is empty.
+    let (origin, text) = shown_text(field_text(&sheet.frame.commands, widget))?;
     let spare = inside.width - sheet.pen.advance(text, draw::BODY);
-    let start = if spare < 0.0 {
-        let caret = sheet.frame.text_area.map(|area| area.caret.x);
-        let caret = caret.filter(|_| node.states.focused);
-        // The widget scrolls so that its own width shows the caret, and this may be narrower.
-        let shown = caret.map_or(0.0, |caret| caret - widget.x - sheet.beside());
-        let scrolled = caret.map_or(0.0, |caret| caret - origin.x) - shown.min(inside.width);
-        inside.x - scrolled.min(-spare)
-    } else {
-        inside.x + spare
-    };
-    Point::new(start - origin.x, down)
+    let caret = sheet.frame.text_area.map(|area| area.caret.x);
+    let caret = caret.filter(|_| node.states.focused);
+    // The widget scrolls so that its own width shows the caret, and this may be narrower.
+    let shown = caret.map_or(0.0, |caret| caret - widget.x - sheet.beside());
+    let scrolled = caret.map_or(0.0, |caret| caret - origin.x) - shown.min(inside.width);
+    // Never further than to the text's end, which for a short one stands right of the start.
+    let start = inside.x - scrolled.min(-spare);
+    Some(Point::new(start - origin.x, down))
 }
 
 impl Words {
@@ -728,15 +729,14 @@ fn widget_lengths(lengths: &Lengths, row: Option<&Row>, size: &SizeBox) -> Lengt
     widgets
 }
 
-/// What the widgets drew in the field `widget`: its text, the selection and the caret.
+/// What the widgets drew in the field `widget`: its text, the selection and the caret. They stand one
+/// above the other, and only a field clips what is in it.
 fn field_text(commands: &[Command], widget: Rect) -> Option<&[Command]> {
-    let middle = widget.y + widget.height / 2.0;
     commands.iter().find_map(|command| {
         let Command::Clip { rect, commands, .. } = command else {
             return None;
         };
-        let is_it = (rect.y..rect.y + rect.height).contains(&middle);
-        is_it.then_some(commands.as_slice())
+        (rect.y >= widget.y).then_some(commands.as_slice())
     })
 }
 

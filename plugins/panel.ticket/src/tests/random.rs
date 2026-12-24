@@ -18,16 +18,17 @@ use super::world::{Fate, Made, Place, asked, cost, host, set_sees, steps};
 use crate::account::Press;
 use crate::order::{Host, News, Order};
 use crate::ticket::{EXIT, KIND, NEW_ORDER, SEND, SIDE, UNIT, key_of};
-use crate::{Field, Kind, Side, Step};
+use crate::{Field, Kind, Side, Step, Unit};
 
 /// What the user reads on the ticket, as far as it says what a press sends.
 #[derive(Clone, Debug)]
 struct Face {
     /// The account and the market that are on show.
     at: usize,
-    /// What the button says, unless it is grey.
+    /// What stands on the button, unless it is grey.
     words: Option<String>,
-    /// The size that the numbers count with, since a live button doesn't name it.
+    /// The size in coins, since a live button doesn't name it: what stands in the field, or what the
+    /// numbers count with if that is in another unit.
     size: Option<f64>,
     kind: Kind,
     price: String,
@@ -36,6 +37,8 @@ struct Face {
     last: f64,
     /// Whether a number still stands as it was typed, with a comma or a `k` that can mean two things.
     is_rough: bool,
+    /// Whether an input method still composes the number.
+    is_composing: bool,
 }
 
 /// What a press is made with.
@@ -50,6 +53,7 @@ enum With {
 const TAPS: u64 = 9;
 
 struct World {
+    seed: u64,
     dice: Dice,
     screen: Screen,
     places: Vec<Place>,
@@ -61,6 +65,9 @@ struct World {
     clock: i64,
     now: i64,
     face: Face,
+    /// Whether the ticket was drawn since the app or the broker said something.
+    is_drawn: bool,
+    is_composing: bool,
     /// The presses that are down, with what the button said if they went down on it.
     down: Vec<(With, Option<Face>)>,
     calls: u64,
@@ -78,20 +85,37 @@ impl Drop for World {
             for line in &self.log[from..] {
                 println!("{line}");
             }
-            println!("{:#?}", self.places[self.at]);
+            println!("seed {}: {:#?}", self.seed, self.places[self.at]);
         }
     }
 }
 
-fn words(screen: &Screen, key: Key) -> Option<String> {
+/// Whether a press that saw `face` went down on the button while that was grey.
+fn is_early(face: Option<&Face>) -> bool {
+    face.is_some_and(|face| face.words.is_none())
+}
+
+/// Whether the part `key` is there and takes a press.
+fn is_live(screen: &Screen, key: Key) -> bool {
     let mut nodes: Vec<_> = screen.ticket.seen.parts.root.iter().collect();
     while let Some(node) = nodes.pop() {
         if node.id == key.0 {
-            return (!node.states.disabled).then(|| node.name.clone());
+            return !node.states.disabled;
         }
         nodes.extend(&node.children);
     }
-    None
+    false
+}
+
+/// The number that stands in `field`, as it is drawn, or `None` if there is no such field.
+fn drawn_in(screen: &Screen, field: Field) -> Option<String> {
+    let drawn = screen.drawn_on(key_of(field))?;
+    Some(drawn.into_iter().next().unwrap_or_default())
+}
+
+/// The number that `text` is, if the app wrote it.
+fn number_of(text: &str) -> Option<f64> {
+    text.replace(',', "").parse().ok()
 }
 
 impl World {
@@ -103,7 +127,10 @@ impl World {
         drop(asked());
         let start = time("9/13:03").0;
         let mut world = Self {
+            seed,
             dice: Dice(seed),
+            is_drawn: true,
+            is_composing: false,
             face: Self::read(&screen, 0),
             screen,
             places,
@@ -124,21 +151,24 @@ impl World {
     fn read(screen: &Screen, at: usize) -> Face {
         let ticket = &screen.ticket;
         let form = ticket.seen.form.as_ref();
+        let words = screen.drawn_on(SEND).map(|words| words.join(" "));
+        let size = drawn_in(screen, Field::Amount).filter(|_| ticket.draft.unit == Unit::Coins);
         Face {
             at,
-            words: words(screen, SEND),
-            size: form.and_then(|form| form.sums.size),
+            words: words.filter(|_| is_live(screen, SEND)),
+            size: size.map_or_else(
+                || form.and_then(|form| form.sums.size),
+                |size| number_of(&size),
+            ),
             kind: ticket.draft.kind,
-            price: screen.text(Field::Price).to_owned(),
-            stop: ticket
-                .shows(Field::Stop)
-                .then(|| screen.text(Field::Stop).to_owned()),
+            price: drawn_in(screen, Field::Price).unwrap_or_default(),
+            stop: drawn_in(screen, Field::Stop),
             last: form.and_then(|form| form.last).unwrap_or(f64::NAN),
             is_rough: Field::ALL.into_iter().any(|field| {
-                let text = screen.text(field);
-                let is_rough = text.ends_with('k') || (text.contains(',') && !text.contains('.'));
-                is_rough && ticket.takes_text(field)
+                let text = drawn_in(screen, field).unwrap_or_default();
+                text.ends_with('k') || (text.contains(',') && !text.contains('.'))
             }),
+            is_composing: false,
         }
     }
 
@@ -147,20 +177,39 @@ impl World {
     }
 
     fn look(&mut self) {
+        self.is_drawn = true;
         self.screen.look();
-        self.face = Self::read(&self.screen, self.at);
+        self.face = Face {
+            is_composing: self.is_composing,
+            ..Self::read(&self.screen, self.at)
+        };
+    }
+
+    /// Hands over `event`, and draws the ticket. It has to ask for that if it looks another way then.
+    fn hand_over(&mut self, event: &Event) {
+        let drawn = self.screen.viewed.commands.clone();
+        let is_current = std::mem::take(&mut self.is_drawn);
+        let handled = self.screen.blindly(event);
+        self.look();
+        let is_told = handled.redraw || !is_current || self.screen.viewed.commands == drawn;
+        assert!(is_told, "{event:?}: {:?}", self.screen.shown());
     }
 
     /// Hands over an input that must not send an order.
     fn quietly(&mut self, event: Input) {
-        self.screen.blindly(&Event::Input(event));
-        self.look();
+        self.is_composing = false;
+        self.hand_over(&Event::Input(event));
         nothing_went();
     }
 
     fn write(&mut self, event: TextEvent) {
-        self.screen.blindly(&Event::Text(event));
-        self.look();
+        let is_preedit = matches!(event, TextEvent::Preedit { .. });
+        let fields = |screen: &Screen| Field::ALL.map(|field| drawn_in(screen, field));
+        let before = fields(&self.screen);
+        self.hand_over(&Event::Text(event));
+        // Without the keyboard in a field there is nothing to compose.
+        self.is_composing = is_preedit && fields(&self.screen) != before;
+        self.face.is_composing = self.is_composing;
         nothing_went();
     }
 
@@ -239,6 +288,7 @@ impl World {
         let starting_over = of.is_some() || (is_there && self.dice.below(3) == 0);
         let place = &self.places[self.rows_of.unwrap_or(self.at)];
         place.tell_books(&mut self.screen, now, starting_over);
+        self.is_drawn = false;
         if self.dice.below(4) > 0 {
             self.look();
         }
@@ -248,6 +298,7 @@ impl World {
     /// One of them says what it knows now, and the host may draw the ticket after it.
     fn tell(&mut self, tell: fn(&Place, &mut Screen)) {
         tell(&self.places[self.at], &mut self.screen);
+        self.is_drawn = false;
         if self.dice.below(4) > 0 {
             self.look();
         }
@@ -264,6 +315,13 @@ impl World {
         let is_down = phase == TouchPhase::Started;
         let at = self.down.iter().position(|(one, _)| *one == with);
         let held = at.and_then(|at| self.down.remove(at).1);
+        // One that the system takes back does nothing, nor one that ends what is composed.
+        let held = held.filter(|_| phase == TouchPhase::Ended);
+        let held = held.map(|face| Face {
+            is_composing: face.is_composing || self.is_composing,
+            ..face
+        });
+        self.is_composing = false;
         if is_down {
             let is_main = with != With::OtherButton;
             let face = (self.has(SEND) && !is_elsewhere && is_main).then(|| self.face.clone());
@@ -284,9 +342,8 @@ impl World {
             With::OtherButton => button(Button::Secondary),
             With::Finger(finger) => touch(finger, phase, point),
         };
-        self.screen.blindly(&Event::Input(event));
+        self.hand_over(&Event::Input(event));
         self.went(held.filter(|_| !is_down));
-        self.look();
     }
 
     /// Checks what went with the last input, which ended a press or was a key at `face`.
@@ -315,6 +372,7 @@ impl World {
     fn was_on(&self, face: &Face, order: &Order) {
         assert_eq!(face.at, self.at, "of another account or market");
         assert!(!face.is_rough, "the user hasn't seen how it was read");
+        assert!(!face.is_composing, "the user hasn't seen what is left");
         let place = &self.places[self.at];
         let verb = if order.size < 0.0 { "sell" } else { "buy" };
         let size = Step::new(Some(0.0001)).write_size(order.size.abs());
@@ -325,12 +383,11 @@ impl World {
         };
         assert_eq!(face.words.as_deref(), Some(words.as_str()));
         assert_eq!(face.size, Some(order.size.abs()));
-        let price = |text: &str| text.replace(',', "").parse::<f64>().ok();
         let is_market = face.kind == Kind::Market;
-        let expected = price(&face.price).filter(|_| !is_market);
+        let expected = number_of(&face.price).filter(|_| !is_market);
         assert_eq!(order.limit.or(order.stop), expected, "{face:?}");
         assert_eq!(order.stop.is_some(), face.kind == Kind::Stop);
-        assert_eq!(order.stop_loss, face.stop.as_deref().and_then(price));
+        assert_eq!(order.stop_loss, face.stop.as_deref().and_then(number_of));
     }
 
     /// The account takes it now, at the price that the press saw.
@@ -350,7 +407,7 @@ impl World {
         assert!(place.knows_cash, "nobody knows the cash");
         let costs = cost(size, price, order.limit.is_some());
         let left = place.cash_left();
-        assert!(costs <= left + 0.1, "{costs} of {left}");
+        assert!(costs <= left + 1e-6, "{costs} of {left}");
         let most = place.most.map_or(f64::MAX, |most| exact(most, 0));
         assert!(exact(size, 4) * exact(price, 1) <= most + 0.01);
     }
@@ -377,8 +434,11 @@ impl World {
             assert_eq!(free, Some(exact(left, 4)));
         } else if place.knows_cash {
             let (free, left) = (free.unwrap(), place.cash_left());
-            // Each cost is rounded up.
-            assert!((free - left).abs() < 0.2, "{free} is free, not {left}");
+            let slack = place.cash_slack();
+            assert!(
+                (free - left).abs() < slack,
+                "{free} is free, not {left}, by more than {slack}"
+            );
         } else {
             assert_eq!(free, None);
         }
@@ -404,19 +464,22 @@ impl World {
         let now = self.screen.ticket.now();
         let is_held = self.down.iter().any(|(_, face)| face.is_some());
         if self.dice.below(2) == 0 {
-            return self.dice.below(29);
+            return self.dice.below(33);
         }
         if self.rows_of.is_some() {
             return self.dice.one_of(&[0, 3, 6, 14, 14, 17, 18, 20]);
         }
         match now.gate.press {
+            // Presses that began before the button was open.
+            Press::Open if self.down.iter().any(|(_, face)| is_early(face.as_ref())) => {
+                self.dice.one_of(&[0, 0, 3, 3])
+            }
+            Press::Sending => self.dice.one_of(&[0, 0, 16, 18, 18, 18, 20, 21]),
             Press::NewOrder => self.dice.one_of(&[18, 20, 21, 22]),
-            Press::Open if is_held => self.dice.one_of(&[3, 3, 3, 14, 14, 16, 17, 18, 20]),
+            Press::Open if is_held => self.dice.one_of(&[3, 3, 3, 14, 16, 17, 18, 20, 30, 30, 31]),
             Press::Open if now.sums.stops_at().is_none() => self.dice.one_of(&[0, 0, 6, 14]),
             Press::Open => 24,
-            Press::Shut | Press::Sending | Press::Gone => {
-                self.dice.one_of(&[16, 18, 18, 20, 21, 21])
-            }
+            Press::Shut | Press::Gone => self.dice.one_of(&[16, 18, 18, 20, 21, 21]),
         }
     }
 
@@ -448,6 +511,9 @@ impl World {
                 self.write(TextEvent::FocusLost);
                 self.forget_presses();
             }
+            29 => self.leave(),
+            30 => self.get_poor(),
+            31 => self.compose(),
             _ => self.write_a_right_one(),
         }
         nothing_went();
@@ -466,17 +532,59 @@ impl World {
         let kind = self.dice.one_of(&[0, 1, 1]);
         self.tap(SIDE.child(side));
         self.tap(KIND.child(kind));
-        let unit = self.dice.one_of(&[0, 0, 2]);
-        self.tap(UNIT.child(unit));
-        self.fill(Field::Amount, if unit == 0 { "0.03" } else { "100" });
+        let price = |steps| exact(steps, 1).to_string();
+        let last = self.place().price;
         if kind == 1 {
             let by = if side == 0 { -500 } else { 500 };
-            let price = exact(self.place().price + by, 1).to_string();
-            self.fill(Field::Price, &price);
+            self.fill(Field::Price, &price(last + by));
         }
-        if self.dice.below(4) > 0 {
-            self.press_down();
+        let exit = self.dice.one_of(&[0, 1]);
+        self.tap(EXIT.child(exit));
+        if side == 0 && exit == 1 {
+            self.fill(Field::Stop, &price(last - 1_000));
         }
+        let unit = self.dice.one_of(&[0, 0, 2]);
+        self.tap(UNIT.child(unit));
+        let coins = self.dice.one_of(&["0.03", "0.03", "0,03"]);
+        self.fill(Field::Amount, if unit == 0 { coins } else { "100" });
+        match self.dice.below(8) {
+            0 | 1 => {}
+            2 => {
+                self.compose();
+                self.press_down();
+            }
+            _ => self.press_down(),
+        }
+    }
+
+    /// An input method puts a digit at the caret that isn't certain yet.
+    fn compose(&mut self) {
+        self.write(TextEvent::Preedit {
+            text: "1".into(),
+            cursor: Some((1, 1)),
+        });
+    }
+
+    /// The pointer leaves the panel, after which nobody says how a press of the mouse ends.
+    fn leave(&mut self) {
+        self.quietly(pointer(PointerAction::Left, Point::new(0.0, 0.0)));
+        self.down
+            .retain(|(with, _)| matches!(with, With::Finger(_)));
+    }
+
+    /// The account can't pay for what it could a moment ago, or has sold it.
+    fn get_poor(&mut self) {
+        let what = self.dice.below(3);
+        let place = self.place();
+        match what {
+            0 => place.cash = 100.0,
+            1 => place.coins = 0,
+            _ => {
+                place.most = Some(100);
+                return self.tell(Place::tell_account);
+            }
+        }
+        self.tell_rows();
     }
 
     fn press_down(&mut self) {
@@ -493,11 +601,20 @@ impl World {
 
     fn let_go(&mut self) {
         let all: Vec<With> = self.down.iter().map(|(with, _)| *with).collect();
-        if !all.is_empty() {
-            let with = self.dice.one_of(&all);
-            let is_elsewhere = self.dice.below(6) == 0;
-            self.press(with, TouchPhase::Ended, is_elsewhere);
-        }
+        // The mouse can come back with a button that went down before it left.
+        let with = if all.is_empty() {
+            With::Mouse
+        } else {
+            self.dice.one_of(&all)
+        };
+        let is_elsewhere = self.dice.below(6) == 0;
+        let is_taken_back = matches!(with, With::Finger(_)) && self.dice.below(6) == 0;
+        let phase = if is_taken_back {
+            TouchPhase::Cancelled
+        } else {
+            TouchPhase::Ended
+        };
+        self.press(with, phase, is_elsewhere);
     }
 
     fn enter(&mut self) {
@@ -506,10 +623,10 @@ impl World {
             return;
         }
         let enter = key(NamedKey::Enter, KeyState::Pressed, Modifiers::NONE);
-        self.screen.blindly(&Event::Input(enter));
         let face = self.face.clone();
+        self.is_composing = false;
+        self.hand_over(&Event::Input(enter));
         self.went(Some(face));
-        self.look();
     }
 
     fn choose(&mut self) {
@@ -558,10 +675,7 @@ impl World {
                 }
                 self.quietly(undo);
             }
-            1 => self.write(TextEvent::Preedit {
-                text: "1".into(),
-                cursor: Some((1, 1)),
-            }),
+            1 => self.compose(),
             2 => self.quietly(key(NamedKey::Tab, KeyState::Pressed, Modifiers::NONE)),
             3 => self.quietly(key(NamedKey::Backspace, KeyState::Pressed, Modifiers::NONE)),
             4 => self.quietly(key(NamedKey::ArrowUp, KeyState::Pressed, Modifiers::NONE)),
@@ -626,7 +740,7 @@ impl World {
         let name = made.name();
         let news = match what {
             0 => News::Sent(name),
-            1 if made.fate == Fate::Open && !made.is_sent => News::NotSent("late".to_owned()),
+            1 | 3 if made.fate == Fate::Open && !made.is_sent => News::NotSent("late".to_owned()),
             1 | 2 => News::Answered(name),
             _ => News::Unknown(name),
         };
@@ -739,12 +853,33 @@ impl World {
             made.is_let_go = true;
             self.started += 1;
         }
+        if self.dice.below(2) == 0 {
+            // What there is to buy with and to sell counts that order.
+            for side in [1, 0] {
+                self.tap(SIDE.child(side));
+                self.check();
+            }
+        }
+    }
+
+    /// The user takes the hands off everything, as they do.
+    fn take_hands_off(&mut self) {
+        while let Some(&(with, _)) = self.down.last() {
+            if with == With::Mouse && self.dice.below(2) == 0 {
+                self.leave();
+            } else {
+                self.press(with, TouchPhase::Ended, true);
+            }
+            if with == With::OtherButton {
+                // The hold on the pointer is gone with the first button.
+                self.leave();
+            }
+        }
     }
 
     /// Everything is settled or let go, and then a right order goes in every place.
     fn settle_all(&mut self) {
-        self.write(TextEvent::FocusLost);
-        self.down.clear();
+        self.take_hands_off();
         set_sees(true);
         for at in 0..self.places.len() {
             self.log.push(format!("settle {at}"));
@@ -819,24 +954,51 @@ impl World {
     }
 }
 
-#[test]
-fn whatever_happens_only_the_right_orders_go() {
-    let (mut sent, mut started) = (0, 0);
-    for seed in 0..RUNS {
-        let mut world = World::new(seed);
-        for clock_goes_back in [600_000_000_000, 0] {
-            for _ in 0..STEPS {
-                world.step();
-            }
-            world.clock -= clock_goes_back;
-            world.settle_all();
+/// How many orders went in the world of `seed`, and how many times "New order" was pressed.
+fn live_through(seed: u64) -> (usize, usize) {
+    let mut world = World::new(seed);
+    for clock_goes_back in [600_000_000_000, 0] {
+        for _ in 0..STEPS {
+            world.step();
         }
-        sent += world.sent - 8;
-        started += world.started;
+        world.clock -= clock_goes_back;
+        world.settle_all();
     }
+    (world.sent - 8, world.started)
+}
+
+/// Lives through the worlds of the seeds from `first` up to `end`.
+fn live_through_all((first, end): (u64, u64)) {
+    let counts = std::thread::scope(|scope| {
+        let running: Vec<_> = (first..first + WORKERS)
+            .map(|first| {
+                let step = usize::try_from(WORKERS).unwrap();
+                let seeds = (first..end).step_by(step);
+                scope.spawn(move || seeds.map(live_through).collect::<Vec<_>>())
+            })
+            .collect();
+        let done = running.into_iter().map(|worker| worker.join().unwrap());
+        done.flatten().collect::<Vec<_>>()
+    });
+    let sent: usize = counts.iter().map(|(sent, _)| sent).sum();
+    let started: usize = counts.iter().map(|(_, started)| started).sum();
     println!("{sent} went, {started} beside others");
     assert!(sent > 0 && started > 0);
 }
 
-const RUNS: u64 = 16;
+#[test]
+fn whatever_happens_only_the_right_orders_go() {
+    live_through_all((0, SEEDS));
+}
+
+/// Run it by hand before a push that changes when an order goes.
+#[test]
+#[ignore = "it takes minutes"]
+fn whatever_happens_in_many_more_worlds_only_the_right_orders_go() {
+    live_through_all((SEEDS, 1_000));
+}
+
+/// How many worlds the usual run has.
+const SEEDS: u64 = 64;
+const WORKERS: u64 = 8;
 const STEPS: usize = 120;
