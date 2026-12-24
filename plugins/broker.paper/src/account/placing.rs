@@ -15,9 +15,7 @@ impl Doing<'_> {
         let since = if strategy { Time::MIN } else { self.now };
         if let Some(time) = row.cancels {
             let strategy = strategy || row.strategy;
-            self.end(Name { strategy, time, id }, Reason::Cancelled);
-            self.settle(since);
-            return;
+            return self.cancel(Name { strategy, time, id }, since);
         }
         let Some(quantity) = row.quantity.filter(|&quantity| quantity != 0.0) else {
             return;
@@ -49,6 +47,17 @@ impl Doing<'_> {
             self.refuse(name, row, reason);
         }
         self.settle(since);
+    }
+
+    /// Cancels the order called `name`, unless its time is over. That one ends as expired, and a row
+    /// that was decided on before can still move it, so a stop is kept rather than lost (engine ADR
+    /// 0105).
+    fn cancel(&mut self, name: Name, since: Time) {
+        let is_over = |order: &Order| order.name == name && order.is_over(self.at);
+        if !self.account.resting.iter().any(is_over) {
+            self.end(name, Reason::Cancelled);
+            self.settle(since);
+        }
     }
 
     /// Places the order in the place of the one called `old`, which stays if it can't.
@@ -144,17 +153,17 @@ impl Doing<'_> {
             Side::Sell if at_market => MAX_RESTING + 2 * ROOM_TO_SELL,
             Side::Sell => MAX_RESTING + ROOM_TO_SELL,
         };
-        let at = old.and_then(|(at, _)| at);
-        if at.is_none() && self.account.resting.len() >= room {
+        let place = old.and_then(|(at, _)| at);
+        if place.is_none() && self.account.resting.len() >= room {
             return Err(Reason::TooMany);
         }
         let cut = match order.side {
             Side::Buy => self.check_buy(&order).map(|()| None)?,
-            Side::Sell => self.cut_sale(&mut order)?,
+            Side::Sell => self.cut_sale(&mut order, old.map(|(_, old)| old.size))?,
         };
         self.say_resting(&order, cut);
         let last = self.account.resting.len();
-        self.account.resting.insert(at.unwrap_or(last), order);
+        self.account.resting.insert(place.unwrap_or(last), order);
         Ok(())
     }
 
@@ -221,28 +230,29 @@ impl Doing<'_> {
     /// Cuts the sale `order` down to the coins it may use. One at the market sets others aside for
     /// what it lacks. Returns why it is smaller, if it is.
     ///
-    /// One in the place of an order that was set aside is set aside too, and may be as large as it
-    /// can be once nothing sells at the market any more.
-    fn cut_sale(&mut self, order: &mut Order) -> Result<Option<Reason>, Reason> {
+    /// One in the place of an order that was set aside may be as large as that one, which would come
+    /// back whole. For more it needs coins that no sale at the market waits to sell.
+    fn cut_sale(&mut self, order: &mut Order, old: Option<i64>) -> Result<Option<Reason>, Reason> {
         let strategy = order.name.strategy;
-        let (at_market, aside) = (order.is_market(), order.aside);
+        let at_market = order.is_market();
         let account = &*self.account;
         // Orders by hand go first, so a strategy's sale at the market has only what they leave it.
         let goes_later =
             |other: &Order| !strategy && other.name.strategy && other.sells_at_market();
         // What was set aside before is used only by an order that could set it aside itself.
-        let leaves_out = |other: &Order| {
-            goes_later(other)
-                || (at_market && other.gives_way(strategy))
-                || (aside && other.sells_at_market())
-        };
+        let leaves_out =
+            |other: &Order| goes_later(other) || (at_market && other.gives_way(strategy));
         let sales = || {
             let alive = account.alive(self.at);
             alive.filter(|other| other.side == Side::Sell)
         };
         let sum = |sizes: &mut dyn Iterator<Item = &Order>| sizes.map(|other| other.size).sum();
         let claimed: i64 = sum(&mut sales().filter(|other| !leaves_out(other)));
-        let free = (account.held - claimed).max(0);
+        let mut free = (account.held - claimed).max(0);
+        if let Some(old) = old.filter(|_| order.aside) {
+            let claimed: i64 = sum(&mut sales().filter(|other| !other.sells_at_market()));
+            free = free.max(old.min(account.held - claimed));
+        }
         if free == 0 {
             return Err(Reason::NothingFree);
         }

@@ -1,10 +1,11 @@
 //! Tests that a row can still replace a sale that ended only because its time was over, if it was
 //! decided on before that.
 
-use super::keeping::{lives_until, moved, strategy, until};
+use super::closing::{aside, cancel};
+use super::keeping::{hand, holding, lives_until, moved, strategy, until};
 use super::{Paper, decided, fills, limit, live, order, reasons, stop, tick, why};
 use crate::account::{MAX_EXPIRED, Reason, Step};
-use crate::{Account, Name, Row};
+use crate::{Account, Bar, Name, Row};
 
 /// A strategy's order `row` from the bar at 0 and its name, in an account with 1 coin that has seen
 /// the bar at 10.
@@ -170,17 +171,11 @@ fn an_order_that_ended_otherwise_is_never_replaced() {
     let (_, answers) = strategy(&mut paper, (10, 0), moved(old, row));
     assert_eq!(why(&answers), [Reason::Gone]);
 
-    // It was cancelled, before its time was over or after.
-    let cancel = |name: Name| Row {
-        cancels: Some(name.time),
-        ..Row::default()
-    };
-    for (paper, old) in [placed(row), expired(row)] {
-        let mut paper = paper;
-        strategy(&mut paper, (10, 0), cancel(old));
-        let (_, answers) = strategy(&mut paper, (10, 0), moved(old, row));
-        assert_eq!(why(&answers), [Reason::Gone]);
-    }
+    // It was cancelled before its time was over.
+    let (mut paper, old) = placed(row);
+    strategy(&mut paper, (10, 0), cancel(old));
+    let (_, answers) = strategy(&mut paper, (10, 0), moved(old, row));
+    assert_eq!(why(&answers), [Reason::Gone]);
 
     // Another order took its place, before its time was over or after.
     for (paper, old) in [placed(row), expired(row)] {
@@ -190,6 +185,90 @@ fn an_order_that_ended_otherwise_is_never_replaced() {
         assert_eq!(why(&answers), [Reason::Gone]);
         assert_eq!(paper.resting(), [(new, -1.0)]);
     }
+}
+
+#[test]
+fn a_cancel_after_the_end_of_a_sale_changes_nothing() {
+    let row = one_bar_stop();
+    let (mut paper, old) = expired(row);
+    let before = paper.account.clone();
+    let (_, answers) = strategy(&mut paper, (10, 0), cancel(old));
+    assert_eq!(answers, []);
+    let by_hand = Row {
+        strategy: true,
+        ..cancel(old)
+    };
+    assert_eq!(hand(&mut paper, by_hand).1, []);
+    assert_eq!(paper.account, before);
+    let (new, answers) = strategy(&mut paper, (10, 0), moved(old, row));
+    assert_eq!(why(&answers), []);
+    assert_eq!(paper.resting(), [(new, -1.0)]);
+}
+
+#[test]
+fn a_cancel_in_the_step_that_ends_an_order_leaves_it_to_its_time() {
+    let row = one_bar_stop();
+    let ends_with = |paper: &mut Paper, rows| {
+        let step = Step {
+            strategy_rows: rows,
+            ..live([tick(20, 100.0)])
+        };
+        reasons(&paper.step(step))
+    };
+    let (mut paper, old) = placed(row);
+    let rows = vec![decided(10, 0, cancel(old))];
+    assert_eq!(ends_with(&mut paper, rows), [(old, Reason::Expired)]);
+
+    // A later row of the step still moves the stop.
+    let (mut paper, old) = placed(row);
+    let rows = vec![
+        decided(10, 0, cancel(old)),
+        decided(10, 0, moved(old, until(Some(40), row))),
+    ];
+    assert_eq!(ends_with(&mut paper, rows), [(old, Reason::Replaced)]);
+    assert_eq!(lives_until(&paper), Some(40));
+
+    // One that is only one of several, and a buy.
+    let (mut paper, stays) = placed(stop(-1.0, 50.0));
+    let (buy, _) = strategy(&mut paper, (0, 1), until(Some(10), limit(1.0, 50.0)));
+    let rows = vec![decided(10, 1, cancel(buy)), decided(10, 0, cancel(stays))];
+    let expected = [(stays, Reason::Cancelled), (buy, Reason::Expired)];
+    assert_eq!(ends_with(&mut paper, rows), expected);
+}
+
+#[test]
+fn a_stop_that_expired_while_it_was_set_aside_comes_back_for_what_is_there() {
+    let row = until(Some(10), stop(-10.0, 50.0));
+    let mut paper = holding(10.0);
+    let (old, _) = strategy(&mut paper, (0, 0), row);
+    paper.see(tick(10, 100.0));
+    let (sale, _) = hand(&mut paper, order(-6.0));
+    // The sale waits for a price, which this bar has none of.
+    let silent = Bar {
+        open: None,
+        close: None,
+        ..tick(20, 100.0)
+    };
+    assert_eq!(reasons(&paper.see(silent)), [(old, Reason::Expired)]);
+    let (smaller, _) = strategy(&mut paper, (9, 1), stop(-3.0, 60.0));
+    let again = until(Some(40), stop(-10.0, 50.0));
+    let (new, answers) = strategy(&mut paper, (10, 0), moved(old, again));
+    assert_eq!(reasons(&answers), [(new, Reason::CutToFree)]);
+    let expected = [(sale, -6.0), (smaller, -3.0), (new, -7.0)];
+    assert_eq!(paper.resting(), expected);
+    assert_eq!(aside(&paper), [new]);
+
+    // Without the sale it can be larger than it was.
+    let mut paper = holding(10.0);
+    let (old, _) = strategy(&mut paper, (0, 0), until(Some(10), stop(-4.0, 50.0)));
+    paper.see(tick(10, 100.0));
+    let (sale, _) = hand(&mut paper, order(-8.0));
+    paper.see(silent);
+    hand(&mut paper, cancel(sale));
+    let (new, answers) = strategy(&mut paper, (10, 0), moved(old, again));
+    assert_eq!(why(&answers), []);
+    assert_eq!(paper.resting(), [(new, -10.0)]);
+    assert_eq!(aside(&paper), []);
 }
 
 #[test]

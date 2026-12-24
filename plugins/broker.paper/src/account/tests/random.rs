@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::claims::Claims;
 use super::{bar, limit, order, stop};
 use crate::account::{Account, Answer, OWN_IDS, Reason, Step};
+use crate::amounts::Side;
 use crate::orders::Order;
 use crate::{Bar, Costs, Ledger, Market, Name, Prices, Row, Time};
 
@@ -80,7 +81,7 @@ impl Run {
             8 => self.shown.time + 2,
             _ => self.shown.time,
         };
-        let strategy = 0..self.dice.below(2);
+        let strategy = 0..self.dice.below(3);
         let by_hand = 0..self.dice.below(3);
         Step {
             now: self.now,
@@ -288,13 +289,18 @@ fn check(account: &Account, reckoning: &Reckoning) {
     if account.held == 0 {
         assert!(!account.open_orders().iter().any(|order| order.closes));
     }
-    for order in account.open_orders().iter().filter(|order| order.aside) {
-        // A sale by a strategy never holds back an order by hand.
-        let mut others = account.resting.iter();
-        let is_for = |other: &Order| {
-            other.sells_at_market() && (order.name.strategy || !other.name.strategy)
-        };
-        assert!(others.any(is_for), "it is set aside for nothing: {order:?}");
+    for order in account.resting.iter().filter(|order| order.aside) {
+        // It would be live if it had its coins beside those that are and the sales that wait. A
+        // strategy's never holds back an order by hand.
+        let others = account.resting.iter().filter(|other| {
+            let is_for = other.sells_at_market() && (order.name.strategy || !other.name.strategy);
+            is_for || (other.side == Side::Sell && !other.sells_at_market() && !other.aside)
+        });
+        let claimed: i64 = others.map(|other| other.size).sum();
+        assert!(
+            claimed + order.size > account.held,
+            "for nothing: {order:?}"
+        );
     }
 }
 

@@ -266,7 +266,7 @@ fn an_order_that_changed_without_an_answer_is_saved() {
 }
 
 #[test]
-fn a_cancel_of_an_expired_stop_is_saved() {
+fn a_cancel_of_an_expired_stop_needs_no_save() {
     let (mut ledger, mut store) = (opened(), Store::default());
     let by_hand = |ledger: &mut Ledger, now, row| {
         let hand_rows = vec![Row {
@@ -304,8 +304,7 @@ fn a_cancel_of_an_expired_stop_is_saved() {
         ..Row::default()
     };
     by_hand(&mut ledger, 201, cancel);
-    assert!(ledger.needs_save());
-    save(&mut ledger, &mut store);
+    assert!(!ledger.needs_save());
     let mut ledger = store.open().unwrap();
     see_in(&mut ledger, 200, 100.0);
     let again = Row {
@@ -313,11 +312,8 @@ fn a_cancel_of_an_expired_stop_is_saved() {
         ..stop(900)
     };
     by_hand(&mut ledger, 199, again);
-    assert_eq!(ledger.untold[0].reason, Some(Reason::Gone));
-    // Another cancel of it changes nothing.
-    save(&mut ledger, &mut store);
-    by_hand(&mut ledger, 202, cancel);
-    assert!(!ledger.needs_save());
+    assert_eq!(ledger.untold[0].reason, None);
+    assert_eq!(ledger.account().open_orders()[0].until, Some(900));
 }
 
 /// An account that holds 1 coin, after a restart since which it saw only the bar before the one that

@@ -168,7 +168,7 @@ impl Ledger {
     pub fn step(&mut self, step: &Step) {
         let before = self.account.without_prices();
         let answers = self.account.step(step);
-        // Much can change without an answer, as when a stop is reached or an expired one cancelled.
+        // Much can change without an answer, as when a stop is reached.
         if !answers.is_empty() || before != self.account.without_prices() {
             self.changes += 1;
         }

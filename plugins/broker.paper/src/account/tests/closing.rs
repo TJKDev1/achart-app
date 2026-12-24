@@ -1,5 +1,6 @@
 //! Tests of sales: what they may sell, the stop of an order, and what is set aside.
 
+use super::keeping::{hand, holding, moved, strategy};
 use super::{Paper, bar, fills, limit, order, reasons, stop, stop_of, tick, why};
 use crate::account::{OWN_IDS, Reason, Step};
 use crate::{Name, Prices, Row, UNTIL_CANCELLED};
@@ -17,6 +18,13 @@ pub(super) fn cancel(name: Name) -> Row {
         cancels: Some(name.time),
         ..Row::default()
     }
+}
+
+/// The orders that are set aside.
+pub(super) fn aside(paper: &Paper) -> Vec<Name> {
+    let open = paper.account.open_orders().into_iter();
+    let aside = open.filter(|order| order.aside);
+    aside.map(|order| order.name).collect()
 }
 
 /// An account that bought `size` at 100 by hand with a stop-loss at 90, and the name of that.
@@ -474,6 +482,82 @@ fn what_is_set_aside_waits_for_the_last_sale() {
     assert!(paper.account.open_orders()[0].aside);
     paper.hand(cancel(second));
     assert_eq!(paper.resting(), [(stop_name, -5.0)], "all of it");
+}
+
+#[test]
+fn what_is_set_aside_comes_back_once_it_has_its_coins() {
+    let with_sale = |mut paper: Paper| {
+        let (sale, _) = hand(&mut paper, order(-10.0));
+        (paper, sale)
+    };
+    // The sale gets smaller, and leaves just enough or not quite.
+    for (left, is_back) in [(-5.0, true), (-5.001, false)] {
+        let (mut paper, sale) = with_sale(with_stop(10.0).0);
+        let stop = paper.account.open_orders()[0].name;
+        let (stop, _) = hand(&mut paper, moved(stop, limit(-5.0, 120.0)));
+        assert_eq!(aside(&paper), [stop]);
+        let (_, answers) = hand(&mut paper, moved(sale, order(left)));
+        assert_eq!(why(&answers), [Reason::Replaced]);
+        assert_eq!(aside(&paper).is_empty(), is_back, "{left}");
+    }
+
+    // The stop comes first although it is newer, and the other order once it has its own.
+    let mut paper = holding(10.0);
+    let (other, _) = hand(&mut paper, limit(-4.0, 120.0));
+    hand(&mut paper, stop(-4.0, 90.0));
+    let (mut paper, sale) = with_sale(paper);
+    assert_eq!(aside(&paper).len(), 2);
+    let (sale, _) = hand(&mut paper, moved(sale, order(-5.0)));
+    assert_eq!(aside(&paper), [other]);
+    hand(&mut paper, moved(sale, order(-2.0)));
+    assert_eq!(aside(&paper), []);
+
+    // One that lacks coins keeps no smaller one back.
+    let mut paper = holding(10.0);
+    hand(&mut paper, limit(-3.0, 120.0));
+    let (large, _) = hand(&mut paper, stop(-6.0, 90.0));
+    let (mut paper, sale) = with_sale(paper);
+    hand(&mut paper, moved(sale, order(-7.0)));
+    assert_eq!(aside(&paper), [large]);
+
+    // What the strategy placed is the last to be cut for a sale by hand, so it comes first.
+    let mut paper = holding(10.0);
+    let (by_hand, _) = hand(&mut paper, stop(-4.0, 90.0));
+    strategy(&mut paper, (0, 0), limit(-4.0, 120.0));
+    let (mut paper, sale) = with_sale(paper);
+    hand(&mut paper, moved(sale, order(-5.0)));
+    assert_eq!(aside(&paper), [by_hand]);
+}
+
+#[test]
+fn what_replaces_an_order_that_is_set_aside_takes_no_other_coins() {
+    let mut paper = holding(10.0);
+    let (old, _) = strategy(&mut paper, (0, 0), stop(-10.0, 80.0));
+    let (sale, _) = hand(&mut paper, order(-8.0));
+    assert_eq!(aside(&paper), [old]);
+    // It has its coins beside the sale now.
+    let (small, _) = strategy(&mut paper, (1, 0), moved(old, stop(-1.0, 80.0)));
+    assert_eq!(aside(&paper), []);
+    let (by_hand, answers) = hand(&mut paper, limit(-1.0, 110.0));
+    assert_eq!(why(&answers), []);
+    let (new, answers) = strategy(&mut paper, (2, 0), moved(small, stop(-5.0, 80.0)));
+    let expected = [(small, Reason::Replaced), (new, Reason::CutToFree)];
+    assert_eq!(reasons(&answers), expected);
+    let answers = paper.see(tick(0, 100.0));
+    assert_eq!(fills(&answers), [(sale, -8.0, 100.0)]);
+    assert_eq!(reasons(&answers), []);
+    assert_eq!(paper.resting(), [(new, -1.0), (by_hand, -1.0)]);
+
+    // One that is still set aside keeps its size and gets no more.
+    let mut paper = holding(10.0);
+    let (old, _) = strategy(&mut paper, (0, 0), stop(-4.0, 80.0));
+    let (sale, _) = hand(&mut paper, order(-8.0));
+    let (new, answers) = strategy(&mut paper, (1, 0), moved(old, stop(-7.0, 85.0)));
+    let expected = [(old, Reason::Replaced), (new, Reason::CutToFree)];
+    assert_eq!(reasons(&answers), expected);
+    assert_eq!(aside(&paper), [new]);
+    hand(&mut paper, cancel(sale));
+    assert_eq!(paper.resting(), [(new, -4.0)]);
 }
 
 #[test]
