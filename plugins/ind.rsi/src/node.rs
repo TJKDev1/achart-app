@@ -76,14 +76,14 @@ impl RelativeStrength {
         self.values.truncate(self.settled_rows);
         let rows = column.values.len();
         let end = rows.min(self.settled_rows.saturating_add(ROWS_PER_UPDATE));
-        while self.settled_rows < end {
-            let value = column.get(self.settled_rows);
-            if self.settled_rows + 1 == rows {
+        for row in self.settled_rows..end {
+            let value = column.get(row);
+            if row + 1 == rows {
                 self.values.push(self.settled.peek(value));
                 break;
             }
             self.values.push(self.settled.push(value));
-            self.settled_rows += 1;
+            self.settled_rows = row + 1;
         }
         end
     }

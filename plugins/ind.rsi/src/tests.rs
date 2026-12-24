@@ -407,14 +407,14 @@ fn a_tick_between_two_pieces_restarts_nothing() {
         panic!("the first piece resets");
     };
     let mut output = piece.clone();
-    // The forming bar moves at every update, and now and then the next one opens.
-    let mut updates = 1;
-    while output.row_count() < input.row_count() {
+    // The forming bar moves or the next one opens at every update. Five more pieces have every row:
+    // four for the bars there were, and one for the two that open.
+    for updates in 1..=5 {
         let last = i64::try_from(input.row_count()).unwrap();
         let tick = if updates % 2 == 0 {
             Change::Append(closes(last + 1, &[50.0]))
         } else {
-            Change::UpdateLast(closes(last, &[f64::from(updates)]))
+            Change::UpdateLast(closes(last, &[47.0]))
         };
         tick.apply(&mut input).unwrap();
         let mut rng = Rng::new(0);
@@ -426,8 +426,6 @@ fn a_tick_between_two_pieces_restarts_nothing() {
         for change in node.update(&mut context, &[given]).unwrap().remove(0) {
             change.apply(&mut output).unwrap();
         }
-        updates += 1;
-        assert!(updates <= 6, "{} rows after {updates}", output.row_count());
     }
     assert!(output == in_one_pass(14, &input), "every row");
 }
