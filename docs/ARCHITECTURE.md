@@ -21,8 +21,8 @@ Today that is two sources, `src.sample` and `src.kraken`, four series, `chart.ca
 `chart.line`, `chart.oscillator` and `chart.volume`, two indicators, `ind.ma` and `ind.rsi`, a
 drawing tool, `tool.trendline`, a panel, `panel.watchlist` (§19), and `shell.default`, which lays
 out every window with the Workstation layout. The engine's `ChartView` lays each chart out and draws
-the series the graph places on it. `broker.paper` is only a library so far (§20),
-`panel.positions` isn't bundled yet (§21), and `panel.ticket` has only its sums (§22).
+the series the graph places on it. `broker.paper` (§20) and `panel.positions` (§21) aren't bundled
+yet, and `panel.ticket` has only its sums (§22).
 
 Code goes in the engine when a second app on the engine would otherwise write it again; code
 that decides how AChart looks or which markets it trades on stays here (engine ADR 0023). When
@@ -1591,8 +1591,9 @@ picker (§12), whose next entry joins the list.
 ## 20. The paper broker
 
 `broker.paper` holds an account that fills orders at live prices without real money (engine ADR
-0105). So far it is the account alone, a library with no dependencies that the app doesn't use yet.
-The node around it is #199.
+0105). The app doesn't bundle it yet, which is the rest of #199.
+
+**The account** calls nothing of the engine's.
 
 `Account::step` takes one update: the rows a strategy appended, then what came of the prices, then
 the rows by hand. It returns an answer for each order it touched, and `open_orders` and `standing`
@@ -1625,7 +1626,34 @@ took in, so none counts twice. A test keeps the largest account under the 64 KiB
 A test runs random orders and prices, sometimes with a restart in between, and works out the cash,
 the coins and their average cost a second time from the fills alone after every step. It also keeps
 its own list of the sales that rest, and checks for each that ends or gets smaller that one of these
-reasons holds, and that orders by hand trade first.
+reasons holds, and that orders by hand trade first. Another runs the engine's own table of what must
+come of stops and targets (`achart-trading`), which every broker has to pass.
+
+**The node** has four inputs, the bars, a strategy's `orders`, the user's `hand_orders` and the
+market's terms, and the outputs of engine ADR 0105: `fills`, `hand_fills`, `open_orders`,
+`positions` and `terms`. Only the bars are required. It asks for storage and for orders on paper.
+
+- *Reading.* `keeper.rs` reads the account at the first update. Until it is read the outputs hold
+  nothing but an empty list of fills, and orders wait, for 10 seconds at most. If the read fails,
+  nothing is written and orders are refused, since the next read may find an account, so a failed
+  read never becomes a new account. It reads again when something else wakes it, at most every 5
+  seconds.
+- *Saving.* An answer is told only once it is saved. A save that the store refuses three times drops
+  the account and reads it again, and what was saved says which orders arrived.
+- *Its market.* With the setting `market_terms` a new account waits until its source says the steps
+  of prices and sizes and the smallest order, so it never begins with guessed ones. A saved one keeps
+  those it began with. If the source says that it has another market than the account's, the account
+  takes no price and refuses new orders, and the log says so. Cancels still work.
+- *Starting over.* A strategy that starts over loses its buys that rest and keeps its stops. When the
+  broker itself starts over, as after a restart or with a new wire, no order ends.
+- *What is saved of an account* holds its id, its market, the currency of its cash, what it started
+  with and the version of the format, so accounts can be put together later without going by their
+  keys (#227). The user never sees the id.
+
+**The market's terms** come from `src.kraken`'s second output, one row with the market's name, the
+currency, the smallest order and the steps. The name and the currency are there from the first
+update, and the numbers follow from one more request after the history, which is tried again until it
+succeeds and never holds up the chart. Charts don't read that output.
 
 ## 21. The positions panel
 

@@ -83,9 +83,9 @@
 //!   on before: a strategy's that is dated no later than the last bar the sale could fill in, or one
 //!   by hand from before that bar ended. The new one counts as any other: it lives one bar without an
 //!   `until`, or is refused if the old one had one, and it gets only coins that no other order
-//!   claims. It is as old as the sale it replaces. So a stop never comes back beside its successor, nor for another position. A buy whose
-//!   time is over, and any order that filled, was cancelled or was replaced, has ended for good. The
-//!   newest 30 such sales are kept.
+//!   claims. It is as old as the sale it replaces. So a stop never comes back beside its successor,
+//!   nor for another position. A buy whose time is over, and any order that filled, was cancelled or
+//!   was replaced, has ended for good. The newest 30 such sales are kept.
 //! - A cancel of an order whose time is over does nothing, so a row can still move a stop then.
 //! - A sale placed at the market sets aside the orders that claim what it needs, and once it filled
 //!   they are cut down to what is held. Those of the input that sold go first, then those of the
