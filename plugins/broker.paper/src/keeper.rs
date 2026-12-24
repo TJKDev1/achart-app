@@ -1,9 +1,22 @@
 //! Keeps the account in the store: reads it, takes in orders once it is there, and tells nothing
 //! that isn't saved.
 //!
+//! # The claim
+//!
+//! Another window or another running copy of the app can have the workspace open too, with a node for
+//! the same account. So the node claims the account when it is built, and only reads it once the host
+//! says that it is its own. Only a read after that says for sure whether there is an account: before
+//! it, the other node could still save one.
+//!
+//! While another node has it, nothing is read or written, and orders are refused as `in-use`. It is
+//! claimed again in an update that something else caused, at most every few seconds. If the host
+//! can't say whose it is, as on a network share where nothing can be locked, there is no account, as
+//! after a read that failed, and it is claimed again just as rarely. Once it is the node's own, it
+//! stays so until the node goes.
+//!
 //! # Reading
 //!
-//! The account is read at the first update. Nothing is there to tell until then, so the orders wait.
+//! The account is read at the first update after that. Nothing is there to tell until then, so the orders wait.
 //! With it come the pages that its last save wrote, since that save may have had answers that were
 //! never told.
 //!
@@ -36,7 +49,7 @@
 //! or after the next start, a few in each update. If the store is full, all of them go at once, and
 //! a save waits until it is known which there are.
 
-use achart_sdk::host::{ErrorKind, LogLevel, log};
+use achart_sdk::host::{ErrorKind, HostError, LogLevel, log};
 
 use crate::ledger::{News, Save, Unreadable, read_page};
 use crate::store::{Answered, Pending, Store};
@@ -48,7 +61,7 @@ use crate::{
 /// How long an order waits for the account at most, in nanoseconds. The price it was meant for may be
 /// long gone after that.
 const LONGEST_WAIT: Time = 10_000_000_000;
-/// The least time between a read that failed and the next, in nanoseconds.
+/// The least time between a read or a claim that failed and the next, in nanoseconds.
 const BETWEEN_READS: Time = 5_000_000_000;
 /// How often a value is written before the account is dropped.
 const WRITES: u32 = 3;
@@ -109,6 +122,8 @@ pub(crate) struct Told {
     pub(crate) news: Vec<News>,
     /// The orders refused because there is no account.
     pub(crate) refused: Vec<Sent>,
+    /// Those refused because another node has it.
+    pub(crate) in_use: Vec<Sent>,
 }
 
 /// An account as it was saved.
@@ -124,7 +139,12 @@ pub(crate) struct Opened {
 /// How far the account is.
 #[derive(Debug)]
 enum State {
-    /// It isn't read. It is read again once this time has come, or never if there is none.
+    /// Whether it is this node's own is on its way.
+    Claiming(Pending<bool>),
+    /// Another node has it. It is claimed again once this time has come.
+    Taken(Time),
+    /// It isn't read. It is read again once this time has come, or never if there is none. If it isn't
+    /// this node's own yet, it is claimed first.
     Unread(Option<Time>),
     /// The read is on its way.
     Reading(Pending<Option<Vec<u8>>>),
@@ -205,6 +225,8 @@ pub(crate) struct Keeper<S> {
     wanted: Wanted,
     store: S,
     state: State,
+    /// Whether the account is this node's own.
+    is_ours: bool,
     /// What waits for the account.
     waiting: Taken,
     /// What the account took in that the save on its way has, and what since.
@@ -219,11 +241,14 @@ pub(crate) struct Keeper<S> {
 }
 
 impl<S: Store> Keeper<S> {
+    /// The way to the account that is `wanted`. The node has to make it when it is built, or the host
+    /// takes a node's claim away that another one had before.
     pub(crate) fn new(wanted: Wanted, store: S) -> Self {
-        Self {
+        let mut keeper = Self {
             wanted,
             store,
-            state: State::Unread(Some(Time::MIN)),
+            state: State::Unread(None),
+            is_ours: false,
             waiting: Taken::default(),
             saving: Taken::default(),
             unsaved: Taken::default(),
@@ -231,6 +256,48 @@ impl<S: Store> Keeper<S> {
             is_new: false,
             looking: None,
             left_over: Vec::new(),
+        };
+        keeper.state = if keeper.wanted.title("").fits() {
+            keeper.claim(Time::MIN)
+        } else {
+            too_long()
+        };
+        keeper
+    }
+
+    /// Claims the account at the time `now`.
+    fn claim(&mut self, now: Time) -> State {
+        match self.store.claim(&Ledger::key(&self.wanted.id)) {
+            Ok(answer) => State::Claiming(answer),
+            Err(error) => unclaimed(&error, now),
+        }
+    }
+
+    /// Goes on with the claim as far as the host's answer allows.
+    fn go_on_claiming(&mut self, update: &Update) {
+        let again = match self.state {
+            State::Taken(again) => Some(again),
+            State::Unread(again) if !self.is_ours => again,
+            State::Claiming(_)
+            | State::Unread(_)
+            | State::Reading(_)
+            | State::Paging(_)
+            | State::New
+            | State::Listing(_)
+            | State::Open(_) => None,
+        };
+        if update.has_cause && again.is_some_and(|again| update.now >= again) {
+            self.state = self.claim(update.now);
+        }
+        if let State::Claiming(answer) = &mut self.state
+            && let Some(answer) = answer.take()
+        {
+            self.is_ours = matches!(answer, Ok(true));
+            self.state = match answer {
+                Ok(true) => State::Unread(Some(Time::MIN)),
+                Ok(false) => State::Taken(update.now.saturating_add(BETWEEN_READS)),
+                Err(error) => unclaimed(&error, update.now),
+            };
         }
     }
 
@@ -258,7 +325,12 @@ impl<S: Store> Keeper<S> {
                 self.clean_up();
             }
             State::Unread(_) => told.refused.extend(self.waiting.take_orders(|_| true)),
-            State::Reading(_) | State::Paging(_) | State::New | State::Listing(_) => {
+            State::Taken(_) => told.in_use.extend(self.waiting.take_orders(|_| true)),
+            State::Claiming(_)
+            | State::Reading(_)
+            | State::Paging(_)
+            | State::New
+            | State::Listing(_) => {
                 let late = self.waiting.take_orders(|sent| sent.is_late(update.now));
                 told.refused.extend(late);
             }
@@ -285,22 +357,17 @@ impl<S: Store> Keeper<S> {
         self.waiting.rows.extend(sent);
     }
 
-    /// Goes on with the read as far as the store's answers allow.
+    /// Goes on with the read as far as the store's answers allow, once the account is this node's.
     fn read(&mut self, update: &Update, told: &mut Told) {
+        self.go_on_claiming(update);
         if let State::Unread(Some(again)) = self.state
+            && self.is_ours
             && update.now >= again
             && (update.has_cause || again == Time::MIN)
         {
-            // The account is claimed here, before it is read, once the engine can (its #1118). If
-            // another node has it, nothing is read or written and orders are refused as `in-use`.
-            let key = Ledger::key(&self.wanted.id);
-            self.state = if self.wanted.title("").fits() {
-                match self.store.get(&key) {
-                    Ok(answer) => State::Reading(answer),
-                    Err(error) => failed(error.kind, update.now),
-                }
-            } else {
-                too_long()
+            self.state = match self.store.get(&Ledger::key(&self.wanted.id)) {
+                Ok(answer) => State::Reading(answer),
+                Err(error) => failed(error.kind, update.now),
             };
         }
         if let State::Reading(answer) = &mut self.state
@@ -700,6 +767,16 @@ fn too_long() -> State {
         "The account's id, its market's name or its currency is too long to be saved.",
     );
     State::Unread(None)
+}
+
+/// No account at the time `now`, since the host couldn't say whose it is. That isn't the word for one
+/// that another node has, since the user would look for a second copy of the app that isn't there.
+fn unclaimed(error: &HostError, now: Time) -> State {
+    log(
+        LogLevel::Error,
+        &format!("The account can't be claimed: {}", error.message),
+    );
+    failed(error.kind, now)
 }
 
 /// No account, after an error of the kind `kind` at the time `now`. What the user didn't allow isn't

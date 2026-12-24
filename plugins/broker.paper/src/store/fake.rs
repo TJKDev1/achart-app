@@ -12,6 +12,7 @@ use crate::Time;
 /// What the store was asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Ask {
+    Claim,
     Get,
     Keys,
     Set,
@@ -43,6 +44,11 @@ pub(crate) struct Shelf {
     pub(crate) is_slow: bool,
     /// The most bytes it takes.
     pub(crate) room: Option<usize>,
+    /// Whether another node has every name.
+    pub(crate) is_taken: bool,
+    /// Whether the node that claimed last has heard that the account is its own. It may do nothing
+    /// else with the store before that.
+    is_claimed: bool,
 }
 
 impl Shelf {
@@ -78,6 +84,10 @@ impl Shared {
         run: impl FnOnce(&mut Shelf) -> Answered<T>,
     ) -> Answered<Pending<T>> {
         let held = &mut *self.0.borrow_mut();
+        assert!(
+            ask == Ask::Claim || held.is_claimed,
+            "{ask:?} before the claim"
+        );
         let answer = match held.fault(ask) {
             Some(Fault::AtOnce(kind)) => return Err(error(kind)),
             Some(Fault::Later(kind)) => Err(error(kind)),
@@ -114,6 +124,17 @@ impl Shared {
 }
 
 impl Store for Shared {
+    fn claim(&mut self, _name: &str) -> Answered<Pending<bool>> {
+        self.0.borrow_mut().is_claimed = false;
+        let mut answer = self.call(Ask::Claim, |shelf| Ok(!shelf.is_taken))?;
+        let later = Rc::clone(&self.0);
+        Ok(Pending::new(move || {
+            let answer = answer.take();
+            later.borrow_mut().is_claimed |= matches!(answer, Some(Ok(true)));
+            answer
+        }))
+    }
+
     fn get(&mut self, key: &str) -> Answered<Pending<Option<Vec<u8>>>> {
         let key = key.to_owned();
         self.call(Ask::Get, |shelf| Ok(shelf.values.get(&key).cloned()))

@@ -433,6 +433,22 @@ fn nothing_but_an_empty_list_of_fills_is_said_until_the_account_is_read() {
 }
 
 #[test]
+fn an_order_for_an_account_that_another_node_has_is_refused_with_that_word() {
+    let store = Shared::default();
+    store.0.borrow_mut().is_taken = true;
+    let mut run = Run::new(&store, &free());
+    run.bar(0, 100.0);
+    run.settle();
+    run.order(HAND_ORDERS, order(1.0));
+    run.settle();
+    assert_eq!(run.told(HAND_FILLS), [(0.0, reason::IN_USE.to_owned())]);
+    // Any row here would say that nothing rests.
+    for port in [OPEN_ORDERS, POSITIONS, OWN_TERMS] {
+        assert!(run.output(port).is_none(), "{port}");
+    }
+}
+
+#[test]
 fn an_order_by_hand_fills_and_is_there_after_a_restart() {
     let store = Shared::default();
     let mut run = Run::opened(&store);

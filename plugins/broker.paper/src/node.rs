@@ -162,6 +162,9 @@ impl<S: Store> Paper<S> {
         for sent in &told.refused {
             self.refuse(sent, now, reason::NO_ACCOUNT);
         }
+        for sent in &told.in_use {
+            self.refuse(sent, now, reason::IN_USE);
+        }
         for news in told.news {
             for answer in &news.answers {
                 self.log(answer.into());

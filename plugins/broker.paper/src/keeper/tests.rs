@@ -152,6 +152,7 @@ impl Told {
         self.opened = self.opened.take().or(other.opened);
         self.news.extend(other.news);
         self.refused.extend(other.refused);
+        self.in_use.extend(other.in_use);
     }
 
     /// The sizes that filled and the reasons that were given.
@@ -165,7 +166,8 @@ impl Told {
     }
 
     fn is_silent(&self) -> bool {
-        self.opened.is_none() && self.news.is_empty() && self.refused.is_empty()
+        let refused = self.refused.is_empty() && self.in_use.is_empty();
+        self.opened.is_none() && self.news.is_empty() && refused
     }
 }
 
@@ -349,6 +351,8 @@ fn an_order_that_waited_for_ten_seconds_is_late_and_a_cancel_never_is() {
         };
 
         let mut run = Run::new(&store);
+        // The account is claimed, and only the read is on its way.
+        run.answers();
         store.be_slow(true);
         run.send(&[cancel, limit(2.0, 50.0)]);
         store.be_slow(false);
@@ -481,6 +485,96 @@ fn a_read_that_fails_writes_nothing_refuses_orders_and_is_tried_again() {
         let held = if ask == Ask::Get { 1.0 } else { 0.0 };
         assert_eq!(opened.standing.position, held);
     }
+}
+
+/// As with the workspace open in two windows, or in two running copies of the app.
+#[test]
+fn an_account_that_another_node_has_is_neither_read_nor_written() {
+    let store = Shared::default();
+    let mut first = Run::opened(&store);
+    first.send(&[order(1.0)]);
+    first.price(100.0);
+    first.settle();
+    let kept = store.0.borrow().values.clone();
+
+    store.0.borrow_mut().is_taken = true;
+    let mut second = Run::new(&store);
+    let mut told = second.settle();
+    let cancel = Row {
+        cancels: Some(5),
+        ..Row::default()
+    };
+    told.add(second.send(&[order(2.0), cancel]));
+    let refused: Vec<_> = told.in_use.iter().map(|sent| sent.row.quantity).collect();
+    assert_eq!(refused, [Some(2.0)]);
+    assert!(told.refused.is_empty() && told.opened.is_none());
+
+    // It asks again after some seconds, and not because of an answer.
+    store.asked(Ask::Claim);
+    second.price(100.0);
+    second.wait(BETWEEN_READS);
+    second.settle();
+    assert_eq!(store.asked(Ask::Claim), 0);
+    second.price(100.0);
+    second.settle();
+    assert_eq!(store.asked(Ask::Claim), 1);
+    second.wait(BETWEEN_READS);
+    assert_eq!(
+        second.send(&[order(3.0)]).in_use.len(),
+        0,
+        "it waits for the answer"
+    );
+    assert_eq!(second.settle().in_use.len(), 1);
+    assert_eq!(store.0.borrow().values, kept);
+
+    // The other one is gone. What it had is read, and isn't taken for a new account.
+    store.0.borrow_mut().is_taken = false;
+    second.wait(BETWEEN_READS);
+    second.price(100.0);
+    let opened = second.settle().opened.unwrap();
+    assert_eq!(opened.standing.position, 1.0);
+}
+
+/// Nothing says then that another node has it, so it is no account and not one in use.
+#[test]
+fn a_claim_that_fails_leaves_no_account_and_is_tried_again() {
+    for (fault, times) in [
+        // The first of these is over before there was any input, so the next one follows at once.
+        (Fault::AtOnce(ErrorKind::Failed), 3),
+        (Fault::Later(ErrorKind::Failed), 2),
+        (Fault::Lies, 2),
+    ] {
+        let store = Shared::default();
+        store.wrong(Ask::Claim, fault, times);
+        let mut run = Run::new(&store);
+        run.settle();
+        for _ in 0..2 {
+            let told = run.send(&[order(1.0)]);
+            let told = [told, run.settle()];
+            assert!(told.iter().all(|told| told.in_use.is_empty()));
+            assert_eq!(
+                told[0].refused.len() + told[1].refused.len(),
+                1,
+                "{fault:?}"
+            );
+            run.wait(BETWEEN_READS);
+        }
+        run.price(100.0);
+        assert!(run.settle().opened.is_some(), "{fault:?}");
+    }
+}
+
+#[test]
+fn a_claim_that_isnt_allowed_is_made_once() {
+    let store = Shared::default();
+    store.wrong(Ask::Claim, Fault::Later(ErrorKind::Denied), 1);
+    let mut run = Run::new(&store);
+    run.settle();
+    for _ in 0..3 {
+        run.wait(BETWEEN_READS);
+        assert_eq!(run.send(&[order(1.0)]).refused.len(), 1);
+    }
+    assert_eq!(store.asked(Ask::Claim), 1);
 }
 
 #[test]

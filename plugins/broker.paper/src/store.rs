@@ -29,6 +29,8 @@ impl<T> fmt::Debug for Pending<T> {
 
 /// The plugin's store. It does what it is asked in that order.
 pub(crate) trait Store: fmt::Debug {
+    /// Whether `name` is this node's own, which no other node has then.
+    fn claim(&mut self, name: &str) -> Answered<Pending<bool>>;
     fn get(&mut self, key: &str) -> Answered<Pending<Option<Vec<u8>>>>;
     fn set(&mut self, key: &str, value: &[u8]) -> Answered<Pending<()>>;
     /// Deletes what is under `key`, some time. Whether it worked is never known.
@@ -41,6 +43,11 @@ pub(crate) trait Store: fmt::Debug {
 pub(crate) struct HostStore;
 
 impl Store for HostStore {
+    // PIN: storage::claim(name) with 56cfc741.
+    fn claim(&mut self, _name: &str) -> Answered<Pending<bool>> {
+        Ok(Pending::new(|| Some(Ok(true))))
+    }
+
     fn get(&mut self, key: &str) -> Answered<Pending<Option<Vec<u8>>>> {
         let mut token = storage::get(key)?;
         Ok(Pending::new(move || token.take()))

@@ -67,7 +67,7 @@ impl Heard {
             // It was saved before the app ended or the store said no, and is only read now.
             self.before.clear();
         }
-        for sent in &told.refused {
+        for sent in told.refused.iter().chain(&told.in_use) {
             let name = name(&sent.row, sent.strategy);
             assert!(self.refused.insert(name), "refused twice: {name:?}");
         }
@@ -168,7 +168,7 @@ fn name(row: &Row, strategy: bool) -> Name {
 /// Goes on with a store that works until all is told.
 fn recover(run: &mut Run, heard: &mut Heard) {
     let mut shelf = run.store.0.borrow_mut();
-    (shelf.is_slow, shelf.room) = (false, None);
+    (shelf.is_slow, shelf.is_taken, shelf.room) = (false, false, None);
     shelf.faults.clear();
     drop(shelf);
     for _ in 0..3 {
@@ -204,9 +204,20 @@ impl Dice {
 /// Lets something go wrong with `store`, or go well again. It `can_be_full` only in some runs.
 fn trouble(store: &Shared, dice: &mut Dice, can_be_full: bool) {
     match dice.below(if can_be_full { 3 } else { 2 }) {
-        0 => store.be_slow(dice.one_in(2)),
+        0 => {
+            store.be_slow(dice.one_in(2));
+            // One that starts then finds the account in use, and the one that has it keeps it.
+            store.0.borrow_mut().is_taken = dice.one_in(3);
+        }
         1 => {
-            let ask = dice.pick(&[Ask::Get, Ask::Keys, Ask::Set, Ask::Set, Ask::Delete]);
+            let ask = dice.pick(&[
+                Ask::Claim,
+                Ask::Get,
+                Ask::Keys,
+                Ask::Set,
+                Ask::Set,
+                Ask::Delete,
+            ]);
             let fault = dice.pick(&[
                 Fault::Later(ErrorKind::Failed),
                 Fault::AtOnce(ErrorKind::Failed),
