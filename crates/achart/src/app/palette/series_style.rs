@@ -11,7 +11,6 @@ use achart_core::{ChartId, ColumnType, PaneId, SeriesId, Setting, Settings};
 use achart_desktop::{Host, LayerTarget, StackError, TargetScope, Variant};
 use achart_host::SettingsCodec as _;
 
-use crate::bundled::{LINE, OSCILLATOR};
 use crate::report;
 
 /// How many series colours a theme has.
@@ -20,11 +19,6 @@ const COLOURS: usize = 8;
 const DEFAULT_COLOUR: &str = "{color.line}";
 /// The line style a line starts with, which pairs with [`DEFAULT_COLOUR`].
 const DEFAULT_DASH: &str = "{dash.series-1}";
-
-/// Whether a series of `kind` draws an added plugin's column as a line.
-pub(crate) fn is_line(kind: &str) -> bool {
-    matches!(kind, LINE | OSCILLATOR)
-}
 
 /// Gives each of `added`, new series on `chart`, its colour and dash. One that isn't the line's
 /// default stays, since the user chose it for every line. A failure is reported: the line still
@@ -65,13 +59,12 @@ fn set_colour(host: &mut Host, id: SeriesId, number: usize) -> Result<(), StackE
     Ok(())
 }
 
-/// The lines on `chart` that draw what a node works out, rather than a source's bars.
+/// The series on `chart` that draw what a node works out, rather than a source's bars.
 fn added_lines(host: &Host, chart: ChartId) -> Vec<SeriesId> {
     let graph = host.graph();
     let mut lines = series_on(host, chart);
     lines.retain(|&id| {
-        let line = graph.series(id).filter(|series| is_line(&series.kind));
-        let output = line.and_then(|line| line.inputs.first());
+        let output = graph.series(id).and_then(|line| line.inputs.first());
         output
             .and_then(|output| graph.inputs(output.node))
             .is_some_and(|inputs| !inputs.is_empty())
@@ -86,7 +79,8 @@ pub(crate) struct LineColumn {
     column: String,
 }
 
-/// The column each added line on `chart` draws, to record before an edit that may take it.
+/// The column each added line on `chart` draws, to record before an edit that may take it. A series
+/// with no column to choose isn't one.
 pub(crate) fn columns_on(host: &Host, chart: ChartId) -> Vec<LineColumn> {
     added_lines(host, chart)
         .into_iter()
