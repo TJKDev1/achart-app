@@ -58,6 +58,8 @@ struct Fixture {
     entries: Vec<CatalogEntry>,
     workspaces: Vec<Workspace>,
     overlays: Vec<String>,
+    indicators: Vec<Indicator>,
+    removals_from: Option<&'static str>,
 }
 
 fn manifest(id: &str, role: Role) -> Manifest {
@@ -174,6 +176,8 @@ impl Fixture {
             ],
             workspaces: vec![workspace("default", true), workspace("Long term", false)],
             overlays: vec!["red-up".into(), "clear-signal".into()],
+            indicators: Vec::new(),
+            removals_from: None,
         }
     }
 
@@ -189,6 +193,8 @@ impl Fixture {
         let intents = AppIntents {
             sources: &sources,
             overlays: &self.overlays,
+            indicators: &self.indicators,
+            removals_from: self.removals_from,
         };
         intents.parse(IntentContext {
             scope,
@@ -492,21 +498,21 @@ fn small_helpers_read_as_they_say() {
     assert_eq!(capitalised(""), "");
     let words = |text: &str| split_words(text);
     assert_eq!(
-        without_chart_suffix(&words("rsi on chart")),
+        without_chart_suffix(&words("rsi on chart"), &ON_CHART),
         words("rsi").as_slice()
     );
     assert_eq!(
-        without_chart_suffix(&words("rsi chart")),
+        without_chart_suffix(&words("rsi chart"), &ON_CHART),
         words("rsi chart").as_slice()
     );
-    assert!(without_chart_suffix(&words("on the chart")).is_empty());
-    assert!(without_chart_suffix(&words("on chart")).is_empty());
+    assert!(without_chart_suffix(&words("on the chart"), &ON_CHART).is_empty());
+    assert!(without_chart_suffix(&words("on chart"), &ON_CHART).is_empty());
     assert_eq!(
-        without_chart_suffix(&words("rsi to the chart")),
+        without_chart_suffix(&words("rsi to the chart"), &ON_CHART),
         words("rsi").as_slice()
     );
     assert_eq!(
-        without_chart_suffix(&words("rsi to chart")),
+        without_chart_suffix(&words("rsi to chart"), &ON_CHART),
         words("rsi").as_slice()
     );
     assert!(!is_named(&[], ""));
@@ -569,4 +575,112 @@ fn two_settings_a_phrase_could_set_leave_it_unread() {
     assert!(fixture.none("live bars off"), "two nodes have Live bars");
     assert!(fixture.none("turn off live bars"));
     assert_eq!(fixture.one("mode dark").id, "set", "Mode is still one");
+}
+
+/// Indicators of the plugins `ids` with these names, from the node 5 on.
+fn indicators(of: &[(&str, &str)]) -> Vec<Indicator> {
+    let numbered = (5..).zip(of);
+    numbered
+        .map(|(number, &(plugin, name))| Indicator {
+            node: NodeId::from_index(number),
+            plugin: plugin.into(),
+            name: name.into(),
+            readers: Vec::new(),
+        })
+        .collect()
+}
+
+#[test]
+fn a_phrase_takes_the_indicators_it_names_off_the_chart() {
+    let mut fixture = Fixture::new();
+    let rsi = fixture.add_plugins[0].plugin_id.clone();
+    fixture.indicators =
+        indicators(&[("ind.ma", "EMA 20"), ("ind.ma", "EMA 50"), (&rsi, "RSI 14")]);
+    let titles = |query: &str| {
+        let rows = fixture.parse(None, query);
+        rows.into_iter().map(|row| row.title).collect::<Vec<_>>()
+    };
+    let everything = "Remove 3 indicators";
+    for (query, expected) in [
+        ("delete the ema 50", &["Remove EMA 50"][..]),
+        ("take off ema", &["Remove EMA 20", "Remove EMA 50"]),
+        ("Drop RSI 14 from the chart", &["Remove RSI 14"]),
+        ("get rid of the rsi", &["Remove RSI 14"]),
+        ("clear chart", &[everything]),
+        ("clear the chart", &[everything]),
+        ("remove all", &[everything]),
+        ("delete all indicators", &[everything]),
+        ("remove the ema 20", &["Remove EMA 20"]),
+        ("delete the chart", &[]),
+        ("drop chart", &[]),
+        ("delete e", &[]),
+        ("delete ema 30", &[]),
+        ("delete macd", &[]),
+        ("delete", &[]),
+    ] {
+        assert_eq!(titles(query), expected, "{query}");
+    }
+    let row = fixture.one("delete ema 50");
+    let command = IntentAction::RunAppCommand {
+        command: "-6".into(),
+        arguments: None,
+    };
+    assert_eq!(row.action, command);
+    assert!(
+        fixture
+            .parse(Some(Scope::Symbols), "clear chart")
+            .is_empty()
+    );
+    fixture.indicators.truncate(1);
+    assert_eq!(fixture.one("clear chart").title, "Remove EMA 20");
+    assert_eq!(fixture.one("remove").title, "Remove EMA 20", "once");
+    assert_eq!(fixture.one("remove").hint, "On chart");
+    fixture.removals_from = Some("BTC/USD 1h");
+    assert_eq!(fixture.one("remove").hint, "BTC/USD 1h");
+    fixture.indicators.clear();
+    assert!(fixture.none("clear chart") && fixture.none("remove"));
+}
+
+#[test]
+fn after_remove_the_start_of_a_name_will_do() {
+    let mut fixture = Fixture::new();
+    let rsi = fixture.add_plugins[0].plugin_id.clone();
+    fixture.indicators =
+        indicators(&[("ind.ma", "EMA 20"), ("ind.ma", "EMA 50"), (&rsi, "RSI 14")]);
+    let everything = "Remove 3 indicators";
+    let list = [
+        "Remove EMA 20",
+        "Remove EMA 50",
+        "Remove RSI 14",
+        everything,
+    ];
+    for (query, expected) in [
+        // With no name it's the whole list.
+        ("remove", &list[..]),
+        ("remove the", &list),
+        ("remove ind", &list),
+        ("remove indicators", &[everything]),
+        ("remove r", &["Remove RSI 14"]),
+        ("remove e", &["Remove EMA 20", "Remove EMA 50"]),
+        ("remove ema", &["Remove EMA 20", "Remove EMA 50"]),
+        ("remove 5", &["Remove EMA 50"]),
+        ("remove relative strength 1", &["Remove RSI 14"]),
+        ("remove 3", &[everything]),
+        ("remove 3 indicators", &[everything]),
+        ("remove macd", &[]),
+        ("remove chart", &[]),
+    ] {
+        let rows = fixture.parse(None, query);
+        let titles: Vec<_> = rows.iter().map(|row| row.title.as_str()).collect();
+        assert_eq!(titles, expected, "{query}");
+    }
+}
+
+#[test]
+fn the_name_as_typed_comes_before_the_one_it_starts() {
+    let mut fixture = Fixture::new();
+    fixture.indicators = indicators(&[("ind.ma", "EMA 200"), ("ind.ma", "EMA 20")]);
+    let rows = fixture.parse(None, "remove ema 20");
+    let titles: Vec<_> = rows.iter().map(|row| row.title.as_str()).collect();
+    assert_eq!(titles, ["Remove EMA 20", "Remove EMA 200"]);
 }

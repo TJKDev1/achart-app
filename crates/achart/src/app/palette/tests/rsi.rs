@@ -26,7 +26,7 @@ use crate::test_support::{
 use crate::workspace;
 
 /// The app with averages, RSI and the oscillator that draws it.
-fn app_with_rsi(folder: &Path) -> (AChart, Host, WindowKey) {
+pub(super) fn app_with_rsi(folder: &Path) -> (AChart, Host, WindowKey) {
     let (mut app, mut host, window) = app_with_average(folder);
     host.load_plugin(&rsi_wasm(), &[]).unwrap();
     host.load_series_plugin(&oscillator_wasm()).unwrap();
@@ -36,10 +36,10 @@ fn app_with_rsi(folder: &Path) -> (AChart, Host, WindowKey) {
 
 /// One added line: the kind of series, the column it draws, its colour and its pane's place from
 /// the top.
-type Added = (String, String, String, usize);
+pub(super) type Added = (String, String, String, usize);
 
 /// The lines that draw an indicator on `window`'s chart, in order.
-fn added(app: &AChart, host: &Host, window: WindowKey) -> Vec<Added> {
+pub(super) fn added(app: &AChart, host: &Host, window: WindowKey) -> Vec<Added> {
     let chart = chart_of(app, window);
     let layout = app.windows.window(window).unwrap().layout().unwrap();
     let panes = layout.chart(chart).unwrap().panes.panes();
@@ -61,12 +61,12 @@ fn added(app: &AChart, host: &Host, window: WindowKey) -> Vec<Added> {
         .collect()
 }
 
-fn line(kind: &str, column: &str, color: &str, pane: usize) -> Added {
+pub(super) fn line(kind: &str, column: &str, color: &str, pane: usize) -> Added {
     (kind.into(), column.into(), color.into(), pane)
 }
 
 /// How many panes `window`'s chart has, and the share of its height the last takes.
-fn panes(app: &AChart, window: WindowKey) -> (usize, f64) {
+pub(super) fn panes(app: &AChart, window: WindowKey) -> (usize, f64) {
     let layout = app.windows.window(window).unwrap().layout().unwrap();
     let panes = layout.chart(chart_of(app, window)).unwrap().panes.panes();
     let whole: f64 = panes.iter().map(|pane| pane.height).sum();
@@ -74,7 +74,7 @@ fn panes(app: &AChart, window: WindowKey) -> (usize, f64) {
 }
 
 /// The node of the RSI on `window`'s chart.
-fn rsi_node(app: &AChart, host: &Host, window: WindowKey) -> NodeId {
+pub(super) fn rsi_node(app: &AChart, host: &Host, window: WindowKey) -> NodeId {
     let line = series_style::series_on(host, chart_of(app, window))
         .into_iter()
         .find(|&id| host.graph().series(id).unwrap().kind == OSCILLATOR);

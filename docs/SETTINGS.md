@@ -158,6 +158,15 @@ that the preset sets. At All charts, applying a preset copies its values into yo
   reset · also BTC-PERP charts". It is in the chart menu (`⋯`), in Changed's header and in
   Ctrl+K, and shows whenever Changed lists a value it would remove.
 
+### Remove
+
+An indicator's page has **Remove** in its header, with `space.large` between it and the views. It is
+muted, and has an outline only while the pointer or the focus is on it. It takes the indicator off
+the chart, with a toast that says so and Undo, and the page goes on to the plugin's. If another
+indicator reads it, the button says what goes along: "Remove with SMA 9", or "Remove with 2 others".
+In a narrow window "Why this value?" is "Why?", and if the title still has no room Remove goes; the
+search and the chart's menu have it too.
+
 ### Undo and History
 
 Ctrl+Z undoes the workspace's last edit, ADR 0045's one history per workspace: settings, presets,

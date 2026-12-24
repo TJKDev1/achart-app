@@ -21,6 +21,7 @@ use super::origin::{Move, Origin, OriginValue};
 use super::pages::Scopes;
 use super::search::{Destination, SearchHit, SearchResults};
 use super::{Action, Change, EditTarget};
+use crate::indicators::Indicator;
 
 // Widget keys for the sidebar, header and custom views.
 const SIDEBAR_SCROLL: Key = Key::named("settings.sidebar.scroll");
@@ -28,7 +29,8 @@ pub(super) const SEARCH_FIELD: Key = Key::named("settings.sidebar.search");
 const NAV_SECTION: Key = Key::named("settings.nav");
 const CLOSE_BUTTON: Key = Key::named("settings.close");
 const ALL_SETTINGS_BUTTON: Key = Key::named("settings.all_settings");
-const VIEW_SWITCH: Key = Key::named("settings.view_switch");
+pub(super) const VIEW_SWITCH: Key = Key::named("settings.view_switch");
+pub(super) const REMOVE_BUTTON: Key = Key::named("settings.remove");
 pub(super) const SCOPE_SWITCH: Key = Key::named("settings.scope");
 pub(super) const SCOPE_MENU: Key = Key::named("settings.scope.rule");
 const MORE_SWITCH: Key = Key::named("settings.more");
@@ -118,7 +120,13 @@ pub(crate) enum HeaderMode {
     /// A search's results, by how many there are, with a Clear button.
     Search(usize),
     /// An object's views, each with what choosing it does, and the index of the one on show.
-    Views(Vec<(String, ChromeMessage)>, usize),
+    Views {
+        views: Vec<(String, ChromeMessage)>,
+        shown: usize,
+        /// The object, if it is an indicator that Remove takes off the chart, and whether the pointer
+        /// or the focus is on Remove, which is quiet until then.
+        remove: Option<(Indicator, bool)>,
+    },
     /// Changed view with its filter and an optional "Reset chart" button.
     Changed {
         only: Option<ChangedIn>,
@@ -255,10 +263,65 @@ pub(crate) fn bar_tree(quick: bool) -> Widget<'static, ChromeMessage> {
     row(Gap::Small, children)
 }
 
-/// Builds a page's header: `title`, and what goes with `mode` at its right.
-pub(crate) fn header_tree(title: String, mode: HeaderMode) -> Widget<'static, ChromeMessage> {
-    let mut children = vec![Widget::styled(title, TextStyle::Heading), Widget::Fill];
+/// The name of the view that says where each value comes from, and its short one.
+pub(super) const WHY: &str = "Why this value?";
+const SHORT_WHY: &str = "Why?";
+
+/// The header of an object's page in `width`: `title`, Remove for an indicator, and the switch
+/// between `views`, of which the one at `shown` is on show.
+///
+/// The title is never cut. In a narrow window the last view goes by its short name, and then Remove
+/// goes, which the search and the chart's menu have too.
+fn views_header(
+    title: &str,
+    (views, shown): (&[(String, ChromeMessage)], usize),
+    remove: Option<&(Indicator, bool)>,
+    (width, sizes): (f32, (&Lengths, &dyn Measure)),
+) -> Vec<Widget<'static, ChromeMessage>> {
+    let children = |why: &'static str, remove: Option<&(Indicator, bool)>| {
+        let named = |label: &String| if label == WHY { why } else { label }.to_owned();
+        let labels: Vec<String> = views.iter().map(|(label, _)| named(label)).collect();
+        let messages = views.iter().map(|(_, message)| message.clone()).collect();
+        let switch = choose(VIEW_SWITCH, "View", labels, messages, shown);
+        vec![
+            Widget::styled(title.to_owned(), TextStyle::Heading),
+            Widget::Fill,
+            match remove {
+                // Clear of the views, so it isn't pressed for one of them.
+                Some(remove) => row(Gap::Large, vec![remove_button(remove), switch]),
+                None => switch,
+            },
+        ]
+    };
+    for (why, remove) in [(WHY, remove), (SHORT_WHY, remove)] {
+        let row = (children(why, remove), Gap::Small);
+        if width_asked(row, (VIEW_SWITCH, true), sizes) <= width {
+            return children(why, remove);
+        }
+    }
+    children(SHORT_WHY, None)
+}
+
+/// Builds a page's header in `width`: `title`, and what goes with `mode` at its right.
+pub(crate) fn header_tree(
+    title: &str,
+    mode: HeaderMode,
+    width: f32,
+    sizes: (&Lengths, &dyn Measure),
+) -> Widget<'static, ChromeMessage> {
+    let mut children = vec![
+        Widget::styled(title.to_owned(), TextStyle::Heading),
+        Widget::Fill,
+    ];
     match mode {
+        HeaderMode::Views {
+            views,
+            shown,
+            remove,
+        } => {
+            let views = (views.as_slice(), shown);
+            children = views_header(title, views, remove.as_ref(), (width, sizes));
+        }
         HeaderMode::Search(count) => {
             let results = match count {
                 0 => String::new(),
@@ -272,10 +335,6 @@ pub(crate) fn header_tree(title: String, mode: HeaderMode) -> Widget<'static, Ch
                 ButtonKind::Quiet,
                 ChromeMessage::ClearSearch,
             ));
-        }
-        HeaderMode::Views(views, selected) => {
-            let (labels, messages): (Vec<_>, Vec<_>) = views.into_iter().unzip();
-            children.push(choose(VIEW_SWITCH, "View", labels, messages, selected));
         }
         HeaderMode::Changed {
             only,
@@ -308,6 +367,21 @@ pub(crate) fn header_tree(title: String, mode: HeaderMode) -> Widget<'static, Ch
         HeaderMode::Plain => {}
     }
     row(Gap::Small, children)
+}
+
+/// The button that takes `indicator`, whose page it is on, off the chart.
+fn remove_button((indicator, is_on): &(Indicator, bool)) -> Widget<'static, ChromeMessage> {
+    let kind = if *is_on {
+        ButtonKind::Secondary
+    } else {
+        ButtonKind::Quiet
+    };
+    button(
+        REMOVE_BUTTON,
+        indicator.remove_here_label(),
+        kind,
+        ChromeMessage::Act(Action::RemoveIndicator(indicator.node)),
+    )
 }
 
 /// Two or more options side by side, each sending its message.
@@ -393,7 +467,11 @@ pub(super) fn scopes_tree(
     let fits = |tight: &Tight| {
         // Only measured, so any message will do.
         let reset = Some((scopes.name.as_str(), ChromeMessage::ClearSearch));
-        width_asked(scopes_row(scopes, reset, *tight), RESET_PAGE, sizes) <= width
+        width_asked(
+            (scopes_row(scopes, reset, *tight), Gap::Medium),
+            (RESET_PAGE, false),
+            sizes,
+        ) <= width
     };
     let tight = Tight::steps(scopes)
         .find(fits)
@@ -406,10 +484,11 @@ pub(super) fn scopes_tree(
     row(Gap::Medium, children)
 }
 
-/// The width a row of `children` asks for, the last of which is the control `last`.
+/// The width a row of `children` with `gap` between them asks for, the last of which is the control
+/// `last`, with small buttons if it `is_compact`.
 fn width_asked(
-    mut children: Vec<Widget<'static, ChromeMessage>>,
-    last: Key,
+    (mut children, gap): (Vec<Widget<'static, ChromeMessage>>, Gap),
+    (last, is_compact): (Key, bool),
     (lengths, measure): (&Lengths, &dyn Measure),
 ) -> f32 {
     // Wider than any window, so no text gives up width.
@@ -425,7 +504,8 @@ fn width_asked(
         height: WIDE,
         focused: false,
     };
-    let (tree, mut ui) = (row(Gap::Medium, children), Ui::new());
+    let (tree, mut ui) = (row(gap, children), Ui::new());
+    ui.set_compact(is_compact);
     drop(ui.view(&tree, area, lengths, measure));
     let end = ui.rect_of(&tree, last, lengths, measure);
     // A ring's reach at the right, as the control's place has at the left, and a pixel for

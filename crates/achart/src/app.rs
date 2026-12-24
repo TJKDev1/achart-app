@@ -1,5 +1,6 @@
 //! What AChart does in its windows while it runs.
 
+mod indicators;
 pub(crate) mod palette;
 mod removal;
 mod settings;
@@ -27,7 +28,7 @@ use achart_draw::theme::{FontToken, LengthToken, Mode, Theme, WeightToken};
 use achart_draw::{Command, Font, Weight};
 use achart_host::catalog::Entry;
 use achart_host::settings_schema::ToSchema;
-use achart_host::{CommandFlags, Commands, Keybinding};
+use achart_host::{CommandFlags, Commands, Keybinding, MenuContext, MenuEntry};
 
 use crate::bundled;
 use crate::charts::{self, Bars, Picked};
@@ -109,8 +110,8 @@ pub(crate) struct AChart {
     /// which shell effects don't carry; the chord's own key sets it, so it is current when
     /// Inspect runs.
     pub(crate) latest_input: Option<(WindowKey, LogicalSize<u32>)>,
-    /// The chart whose type the chart-type commands mark, as the app last told the host.
-    pub(crate) chart_type_shown: Option<ChartId>,
+    /// What the shell last heard of the charts.
+    pub(crate) told: Told,
     /// The most recent app setting edit, which Undo walks outside the workspace graph.
     pub(crate) pref_undo: Option<PrefUndo>,
     /// The notice each window shows: a series problem, or one of the app's own.
@@ -269,6 +270,15 @@ pub(crate) fn commands() -> Commands {
     }
 }
 
+/// What the shell last heard of the charts, whose commands change with them.
+#[derive(Debug, Default)]
+pub(crate) struct Told {
+    /// The chart whose type the chart-type commands mark, as the app last told the host.
+    pub(crate) chart_type: Option<ChartId>,
+    /// Whether a chart had an indicator to remove.
+    pub(crate) has_indicators: bool,
+}
+
 /// Every command the app offers with the plugins loaded in `host`: its own [`commands`], one for
 /// each chart type (`Host::chart_type_commands`) and those of the drawing tools
 /// ([`tools::add_commands`]). The shell's Installed takes this list.
@@ -280,6 +290,16 @@ pub(crate) fn installed_commands(host: &Host) -> Commands {
     tools::add_commands(&mut app, host);
     app.commands.extend(mark_command(host, &bundled::table()));
     app.commands.extend(prices_command(host));
+    if crate::indicators::any(host) {
+        app.commands.push(achart_host::Command::new(
+            crate::indicators::REMOVE,
+            "Remove indicator",
+        ));
+        app.menu.push(MenuEntry {
+            context: MenuContext::Chart,
+            command: crate::indicators::REMOVE.into(),
+        });
+    }
     app
 }
 
@@ -402,7 +422,7 @@ impl AChart {
             settings: None,
             palette: AppPalette::new(),
             latest_input: None,
-            chart_type_shown: None,
+            told: Told::default(),
             pref_undo: None,
             notices,
             toasts: Toasts::default(),
@@ -499,6 +519,20 @@ impl AChart {
         redraw
     }
 
+    /// Runs the app's command `command` for the shell in `window`, and says whether the windows
+    /// should draw again.
+    fn run_for_shell(&mut self, host: &mut Host, window: WindowKey, command: &str) -> bool {
+        // Only the user brings back what they removed, and its permissions with it.
+        if command.starts_with(RESTORE_COMMAND) {
+            report("a shell can't restore a plugin");
+            return false;
+        }
+        if command == crate::indicators::REMOVE {
+            return self.removals_from_menu(host, window);
+        }
+        self.run_command(host, window, command)
+    }
+
     fn apply_shell_effect(&mut self, host: &mut Host, effect: ShellEffect) -> bool {
         match effect {
             ShellEffect::WindowOpened { window, chart } => {
@@ -516,14 +550,9 @@ impl AChart {
             // The host already updated the chart in the graph; redraw to reflect it.
             ShellEffect::SymbolChanged(_) => true,
             ShellEffect::TimeframeChanged { window, chart, .. } => self.retime(host, window, chart),
-            // Only the user brings back what they removed, and its permissions with it.
-            ShellEffect::RunCommand { command, .. } if command.starts_with(RESTORE_COMMAND) => {
-                report("a shell can't restore a plugin");
-                false
-            }
             ShellEffect::RunCommand {
                 window, command, ..
-            } => self.run_command(host, window, &command),
+            } => self.run_for_shell(host, window, &command),
             ShellEffect::RestorePlugin { window, plugin }
                 if crate::installed::is_bundled(&plugin, self.trust.bundled()) =>
             {
@@ -753,6 +782,7 @@ impl AChart {
                 self.restore_bundled(host, window, &[plugin.to_owned()]);
                 true
             }
+            crate::indicators::REMOVE => self.search_removals(host, window),
             _ => match palette_command(command) {
                 Some(palette) => self.open_palette(host, window, palette.scope, None),
                 // The picker takes its window's keys, so `pin` reaches it there.
@@ -1133,8 +1163,8 @@ impl AChart {
     /// another chart's type, which marks that chart.
     pub(crate) fn sync_chart_type(&mut self, host: &mut Host) {
         let focused = self.focused_chart();
-        if focused != self.chart_type_shown || !chart_type_marked(host, focused) {
-            self.chart_type_shown = focused;
+        if focused != self.told.chart_type || !chart_type_marked(host, focused) {
+            self.told.chart_type = focused;
             host.set_command_chart(focused);
         }
     }
@@ -1145,7 +1175,7 @@ impl AChart {
         let Some(chart) = self.focused_chart() else {
             return false;
         };
-        self.chart_type_shown = Some(chart);
+        self.told.chart_type = Some(chart);
         match host.run_chart_type_command(chart, command) {
             Some(Ok(changed)) => changed,
             Some(Err(error)) => {
@@ -1507,6 +1537,7 @@ impl MultiWindowApp for AChart {
         }
         self.sync_toggles(host);
         self.sync_prices(host);
+        self.sync_indicators(host);
         self.sync_chart_type(host);
         self.notices.step(now, host.graph(), host.series());
         let revision = self.content_revision(host);

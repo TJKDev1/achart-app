@@ -19,7 +19,7 @@ pub(crate) mod undo;
 mod views;
 
 use achart_chart::{ChartError, ChartView};
-use achart_core::{ChartId, Setting};
+use achart_core::{ChartId, NodeId, Setting};
 use achart_desktop::{
     ColourPicker, Cursor, FormContext, FormEdit, FormFrame, Host, LayerTarget, LogicalSize,
     PickerColours, PickerResponse, Preferences, SettingsScreen, Subject, TextArea, WindowKey,
@@ -46,9 +46,9 @@ use self::pages::Scopes;
 use self::preview::Preview;
 use self::search::{Destination, SearchHit, search_fields};
 use self::views::{
-    ChromeMessage, HeaderMode, NavSection, RESET_PAGE, SCOPE_MENU, SCOPE_SWITCH, SEARCH_FIELD,
-    bar_tree, changed_tree, header_tree, more_tree, origin_tree, preview_title, scopes_tree,
-    search_control_key, search_tree, sidebar_tree, why_tree,
+    ChromeMessage, HeaderMode, NavSection, REMOVE_BUTTON, RESET_PAGE, SCOPE_MENU, SCOPE_SWITCH,
+    SEARCH_FIELD, bar_tree, changed_tree, header_tree, more_tree, origin_tree, preview_title,
+    scopes_tree, search_control_key, search_tree, sidebar_tree, why_tree,
 };
 
 /// The name of the app's own page.
@@ -113,6 +113,8 @@ pub(crate) enum Action {
     ResetChart(ChartId),
     /// Empties a layer: every value a page changes.
     ResetLayer(LayerTarget),
+    /// Takes an indicator off the chart, with those that read it.
+    RemoveIndicator(NodeId),
     Close,
 }
 
@@ -681,6 +683,7 @@ impl SettingsUi {
     ) {
         let header = self.layout.header;
         let tree = self.build_header(env);
+        self.header_ui.set_compact(self.has_compact_header());
         let focused = self.focus == Focus::Header && self.by_key;
         let measure = env.host.measurer();
         let frame = self
@@ -1186,6 +1189,7 @@ impl SettingsUi {
 
     fn drive_header(&mut self, env: SettingsEnv<'_>, input: &Input, rect: Rect) -> Outcome {
         let tree = self.build_header(env);
+        self.header_ui.set_compact(self.has_compact_header());
         let lengths = Lengths::from_theme(env.theme);
         let local = local_input(input, rect.x, rect.y);
         let response = self
@@ -1485,6 +1489,11 @@ impl SettingsUi {
         sections
     }
 
+    /// Whether the header's buttons are small and muted, as Remove is beside the views.
+    fn has_compact_header(&self) -> bool {
+        matches!(self.pane(), Pane::Form | Pane::Why(_))
+    }
+
     fn build_header(&self, env: SettingsEnv<'_>) -> Widget<'static, ChromeMessage> {
         let host = env.host;
         let pane = self.pane();
@@ -1507,7 +1516,19 @@ impl SettingsUi {
             Pane::Form | Pane::Why(_) => match &self.page {
                 Page::Subject { subject, .. } if !self.is_quick() => {
                     let (views, shown) = pages::views(host, self.chart, *subject, self.why);
-                    HeaderMode::Views(views, shown)
+                    let is_focused = self.focus == Focus::Header && self.by_key;
+                    let on = [
+                        self.header_ui.hovered(),
+                        self.header_ui.focus().filter(|_| is_focused),
+                    ];
+                    let is_on = on.contains(&Some(REMOVE_BUTTON));
+                    let indicator = pages::indicator_of(host, self.chart, *subject);
+                    let remove = indicator.map(|indicator| (indicator, is_on));
+                    HeaderMode::Views {
+                        views,
+                        shown,
+                        remove,
+                    }
                 }
                 Page::Subject { .. } | Page::Plugin(_) | Page::App | Page::Changed => {
                     HeaderMode::Plain
@@ -1515,7 +1536,9 @@ impl SettingsUi {
             },
             Pane::App => HeaderMode::Plain,
         };
-        header_tree(title, mode)
+        let lengths = Lengths::from_theme(env.theme);
+        let width = self.layout.header.width;
+        header_tree(&title, mode, width, (&lengths, host.measurer()))
     }
 
     fn page_title(&self, host: &Host) -> String {

@@ -118,6 +118,18 @@ impl Notices {
         self.changed = true;
     }
 
+    /// Takes down the passing notice of `window` if it's `label`, which is no longer so.
+    pub(crate) fn end_passing(&mut self, window: WindowKey, label: &str) {
+        if self
+            .app
+            .get(&window)
+            .is_some_and(|shown| shown.label == label)
+        {
+            self.app.remove(&window);
+            self.changed = true;
+        }
+    }
+
     /// Shows `label` in `window`, before any series problem there, until
     /// [`take_down`](Self::take_down) removes it. A passing notice shows over it while it lasts.
     pub(crate) fn show_until_taken_down(&mut self, window: WindowKey, label: &str) {

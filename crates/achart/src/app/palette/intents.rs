@@ -9,6 +9,9 @@
 //! - a symbol at a timeframe (`btc 4h`, `gold daily`);
 //! - a workspace (`open workspace swing`, `switch to swing workspace`).
 //!
+//! Before them comes what takes indicators off the chart (`delete the ema 50`, `clear chart`), which
+//! may have a row for each that fits.
+//!
 //! Each reads only what the rows are built from, so a phrase names nothing the user couldn't
 //! pick by hand, and the palette checks each action again as it checks a picked row.
 //!
@@ -26,12 +29,47 @@ use achart_palette::{
     split_words,
 };
 
+use crate::indicators::{self, Indicator};
 use crate::settings_ui::catalog::format_setting;
 
 /// The verbs that make a phrase an Add (SPEC §4: `add rsi 21`, `put rsi 21 on chart`).
 const ADD_VERBS: [&str; 4] = ["add", "put", "plot", "draw"];
 /// The words between an Add's verb and its plugin that say nothing (`add a rsi 21`).
 const FILLERS: [&str; 3] = ["a", "an", "the"];
+/// What may close an Add's phrase, which keeps the default pane.
+const ON_CHART: [&[&str]; 4] = [
+    &["on", "chart"],
+    &["on", "the", "chart"],
+    &["to", "chart"],
+    &["to", "the", "chart"],
+];
+/// What may close a phrase that takes an indicator off.
+const OFF_CHART: [&[&str]; 4] = [
+    &["from", "chart"],
+    &["from", "the", "chart"],
+    &["off", "chart"],
+    &["off", "the", "chart"],
+];
+/// What makes a phrase take an indicator off the chart, the longest first (SPEC §4: `remove rsi`,
+/// `delete the ema 50`, `clear chart`).
+const REMOVE_LEADS: [&[&str]; 6] = [
+    &["get", "rid", "of"],
+    &["take", "off"],
+    &["remove"],
+    &["delete"],
+    &["drop"],
+    &["clear"],
+];
+/// What names every indicator, after one of [`REMOVE_LEADS`]. `chart` does so only after `clear`:
+/// who deletes a chart means the chart.
+const EVERY_ONE: [&str; 6] = [
+    "all",
+    "everything",
+    "indicators",
+    "studies",
+    "all indicators",
+    "all studies",
+];
 
 /// The app's phrases, read against the sources the palette builds its rows from.
 #[derive(Debug)]
@@ -40,6 +78,10 @@ pub(super) struct AppIntents<'a> {
     pub(super) sources: &'a Sources<'a>,
     /// Overlay file names a phrase can turn on or off.
     pub(super) overlays: &'a [String],
+    /// The indicators on the chart, which a phrase can take off it.
+    pub(super) indicators: &'a [Indicator],
+    /// What tells their chart from the others in the window, if there are others.
+    pub(super) removals_from: Option<&'a str>,
 }
 
 /// A parser of one kind of phrase.
@@ -58,6 +100,12 @@ impl<'a> AppIntents<'a> {
 impl Intents for AppIntents<'_> {
     fn parse(&self, context: IntentContext<'_>) -> Vec<IntentRow> {
         let words = split_words(context.query);
+        if context.scope.is_none_or(|scope| scope == Scope::Commands) {
+            let removals = self.removals(&words);
+            if !removals.is_empty() {
+                return removals;
+            }
+        }
         Self::PARSERS
             .iter()
             .filter(|(scope, _)| context.scope.is_none_or(|current| current == *scope))
@@ -82,6 +130,26 @@ fn strip_lead<'a>(words: &'a [String], lead: &[&str]) -> Option<&'a [String]> {
     starts.then(|| words.get(lead.len()..)).flatten()
 }
 
+/// The lead of [`REMOVE_LEADS`] that `words` start with, and the words after it.
+fn split_removal(words: &[String]) -> Option<(&'static [&'static str], &[String])> {
+    REMOVE_LEADS
+        .iter()
+        .find_map(|&lead| Some((lead, strip_lead(words, lead)?)))
+}
+
+/// Whether `query` starts as a phrase that takes an indicator off the chart. The search has the
+/// commands for it only then.
+pub(super) fn starts_removal(query: &str) -> bool {
+    split_removal(&split_words(query)).is_some()
+}
+
+/// Whether each word of `name`, in small letters, starts a word of `text`, as `20` does of `EMA 20`.
+fn starts_words(name: &str, text: &str) -> bool {
+    let text = text.to_lowercase();
+    name.split(' ')
+        .all(|word| text.split(' ').any(|other| other.starts_with(word)))
+}
+
 /// The setting and the value of a phrase that sets one: `turn on <setting>`, `turn <setting>
 /// off`, `enable <setting>`, `disable <setting>` or `<setting> <value>`.
 fn split_switch(words: &[String]) -> Option<(&[String], &str)> {
@@ -103,6 +171,98 @@ fn split_switch(words: &[String]) -> Option<(&[String], &str)> {
 }
 
 impl AppIntents<'_> {
+    /// The indicators a phrase takes off the chart: each that goes by the name it gives, or all of
+    /// them. After `remove` the start of a name will do, and with none yet it's the whole list,
+    /// which is what Remove indicator opens.
+    fn removals(&self, words: &[String]) -> Vec<IntentRow> {
+        let Some((lead, rest)) = split_removal(words) else {
+            return Vec::new();
+        };
+        let rest = strip_lead(rest, &["the"]).unwrap_or(rest);
+        let name = without_chart_suffix(rest, &OFF_CHART)
+            .join(" ")
+            .to_lowercase();
+        let every = self.remove_every();
+        if EVERY_ONE.contains(&name.as_str()) || *lead == ["clear"] && name == "chart" {
+            return every.into_iter().collect();
+        }
+        let (mut listed, others): (Vec<_>, Vec<_>) = self
+            .indicators
+            .iter()
+            .partition(|indicator| self.names(indicator).contains(&name));
+        if *lead == ["remove"] {
+            let starts = |indicator: &&Indicator| {
+                let mut names = self.names(indicator).into_iter();
+                starts_words(&name, &indicator.name) || names.any(|text| text.starts_with(&name))
+            };
+            listed.extend(others.iter().copied().filter(starts));
+            let several = every.filter(|_| self.indicators.len() > 1);
+            // `remove 3`, of Remove 3 indicators.
+            let typed = format!("remove {name}");
+            let counted = several
+                .clone()
+                .filter(|row| row.title.to_lowercase().starts_with(&typed));
+            let is_every = EVERY_ONE.iter().any(|every| every.starts_with(&name));
+            if name.is_empty() || listed.is_empty() && counted.is_none() && is_every {
+                listed = self.indicators.iter().collect();
+                return self.removal_rows(&listed).chain(several).collect();
+            }
+            return self.removal_rows(&listed).chain(counted).collect();
+        }
+        self.removal_rows(&listed).collect()
+    }
+
+    /// The rows that each remove one of `indicators`.
+    fn removal_rows(&self, indicators: &[&Indicator]) -> impl Iterator<Item = IntentRow> {
+        indicators
+            .iter()
+            .map(|indicator| self.removal_row(indicator.command(), indicator.remove_label()))
+    }
+
+    /// The row that removes every indicator, or the only one.
+    fn remove_every(&self) -> Option<IntentRow> {
+        Some(match self.indicators {
+            [] => return None,
+            [one] => self.removal_row(one.command(), one.remove_label()),
+            several => self.removal_row(
+                indicators::REMOVE_LISTED.into(),
+                indicators::remove_all_label(several.len()),
+            ),
+        })
+    }
+
+    /// The row that runs `command`, which says what it is removed from.
+    fn removal_row(&self, command: String, title: String) -> IntentRow {
+        IntentRow {
+            id: command.clone(),
+            title,
+            hint: self.removals_from.unwrap_or("On chart").into(),
+            action: IntentAction::RunAppCommand {
+                command,
+                arguments: None,
+            },
+        }
+    }
+
+    /// What `indicator` goes by, in small letters: `ema 20`, `ema`, `moving average` and `ma`, the
+    /// last three with its length after them too.
+    fn names(&self, indicator: &Indicator) -> Vec<String> {
+        let title = indicator.name.to_lowercase();
+        let (short, length) = title.rsplit_once(' ').unwrap_or((&title, ""));
+        let mut plugins = self.sources.add_plugins.iter();
+        let plugin = plugins.find(|plugin| plugin.plugin_id == indicator.plugin);
+        let others = plugin.into_iter().flat_map(|plugin| {
+            let aliases = plugin.aliases.iter();
+            aliases
+                .chain([&plugin.name])
+                .map(|name| name.to_lowercase())
+        });
+        let names = others.chain([short.to_owned()]);
+        names
+            .flat_map(|name| [format!("{name} {length}").trim_end().to_owned(), name])
+            .collect()
+    }
+
     /// A setting to a value, as [`split_switch`] reads it, or `make it <choice>` for the one
     /// setting with that choice. Two settings the phrase could set leave it unread, as two
     /// with the choice do, and with none it may turn an overlay on or off.
@@ -204,7 +364,7 @@ impl AppIntents<'_> {
         {
             rest = more;
         }
-        let rest = without_chart_suffix(rest);
+        let rest = without_chart_suffix(rest, &ON_CHART);
         let (plugin, arguments) = (1..=rest.len()).rev().find_map(|length| {
             let (name, arguments) = rest.split_at(length);
             self.add_plugin(name).map(|plugin| (plugin, arguments))
@@ -368,15 +528,9 @@ fn value_text(field: &Field, value: &Setting) -> String {
     }
 }
 
-/// `words` without a closing `on chart`, `on the chart`, `to chart` or `to the chart`, which
-/// keep the default pane.
-fn without_chart_suffix(words: &[String]) -> &[String] {
-    for suffix in [
-        &["on", "chart"][..],
-        &["on", "the", "chart"],
-        &["to", "chart"],
-        &["to", "the", "chart"],
-    ] {
+/// `words` without the closing words of `suffixes` that they end in, if any, which say nothing.
+fn without_chart_suffix<'a>(words: &'a [String], suffixes: &[&[&str]]) -> &'a [String] {
+    for suffix in suffixes {
         if let Some(start) = words.len().checked_sub(suffix.len())
             && let Some(tail) = words.get(start..)
             && strip_lead(tail, suffix).is_some()

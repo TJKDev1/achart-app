@@ -219,6 +219,7 @@ impl AChart {
             SettingsAction::Move(moved) => self.move_value(host, window, &moved),
             SettingsAction::ResetChart(chart) => self.reset_chart_settings(host, window, chart),
             SettingsAction::ResetLayer(target) => self.reset_page(host, window, &target),
+            SettingsAction::RemoveIndicator(node) => self.remove_shown(host, window, node),
         }
     }
 
