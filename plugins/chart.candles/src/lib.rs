@@ -91,6 +91,10 @@ impl Candles {
     }
 }
 
+/// What goes before H, L and C in the legend, besides the engine's one space, so that the four
+/// values read apart. Remove this once the engine spaces them (achartengine#1037).
+const LEGEND_GAP: &str = "  ";
+
 impl Series for Candles {
     fn settings(&self) -> SettingsSchema {
         Self::SETTINGS
@@ -99,8 +103,11 @@ impl Series for Candles {
     fn bind(&self, settings: &Settings) -> Result<Bound, SeriesError> {
         let mut bound = EngineCandles.bind(&Self::engine(settings))?;
         // The engine mutes the whole O H L C row, though its values are what a trader reads.
-        for value in &mut bound.legend {
+        for (place, value) in bound.legend.iter_mut().enumerate() {
             value.paint = ColorToken::Text.into();
+            if place > 0 {
+                value.label.insert_str(0, LEGEND_GAP);
+            }
         }
         Ok(bound)
     }

@@ -18,8 +18,8 @@ pub(crate) enum Look {
     /// Its labels are muted, except a strong one, which says what is chosen, and a chosen
     /// segment's, which has a colour of its own.
     Quiet,
-    /// The button that is on, as the theme shows what is chosen.
-    On(On),
+    /// A button that can be on: then as the theme shows what is chosen, and quiet while it's off.
+    Toggle(On),
     /// Without its label, which only a screen reader gets: the shell draws what shows there.
     Unlabelled,
 }
@@ -115,19 +115,23 @@ fn apply(look: Look, rect: Rect, mut command: Command) -> Vec<Command> {
     let is = |token: ColorToken| paint == Some(Paint::Token(token));
     match look {
         Look::Unlabelled if matches!(command, Command::Text { .. }) => return Vec::new(),
-        Look::Quiet if is(ColorToken::Text) && !is_strong(&command) => {
+        Look::Quiet | Look::Toggle(_) if is(ColorToken::Text) && !is_strong(&command) => {
             repaint(&mut command, ColorToken::TextMuted);
         }
-        Look::On(On::Marked(_)) if is(ColorToken::SelectedOptionEdge) => return Vec::new(),
-        Look::On(On::Marked(mark)) if is(ColorToken::SelectedOption) => {
+        // The label and icon of a button that is on, which that token's fill isn't under any more.
+        Look::Toggle(On::Marked(_) | On::Underlined) if is(ColorToken::SelectedOptionText) => {
+            repaint(&mut command, ColorToken::PaletteText);
+        }
+        Look::Toggle(On::Marked(_)) if is(ColorToken::SelectedOptionEdge) => return Vec::new(),
+        Look::Toggle(On::Marked(mark)) if is(ColorToken::SelectedOption) => {
             repaint(&mut command, ColorToken::PaletteSelectedRow);
             return vec![command, mark.draw(rect)];
         }
         // `achart-ui` fills nothing under this line.
-        Look::On(On::Underlined) if is(ColorToken::SelectedOptionUnderline) => {
+        Look::Toggle(On::Underlined) if is(ColorToken::SelectedOptionUnderline) => {
             return vec![fill(ColorToken::PaletteSelectedRow, rect), command];
         }
-        Look::Unlabelled | Look::Quiet | Look::On(_) => {}
+        Look::Unlabelled | Look::Quiet | Look::Toggle(_) => {}
     }
     vec![command]
 }

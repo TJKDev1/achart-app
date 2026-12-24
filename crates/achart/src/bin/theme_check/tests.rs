@@ -389,6 +389,22 @@ fn a_chosen_button_must_stand_out_from_the_bar_and_a_hovered_one() {
     let bright = r#"color.hover = "alpha({color.text}, 0.7)""#;
     assert!(messages("graphite", bright).contains(faint));
 
+    // Clear of the bar and of a hovered button, but not of its own fill.
+    let filled = r#"color.palette-selected-row = "{color.selected-row-mark}"
+        color.palette-text = "{color.surface-1}""#;
+    assert!(messages("graphite", filled).contains(faint));
+
+    // The label of a chosen button is the palette's, which its fill is made for, not an option's.
+    let unread = "`color.palette-text` has";
+    let options = r#"color.selected-option = "{color.accent}"
+        color.selected-option-text = "{color.on-accent}""#;
+    assert!(!messages("graphite", options).contains(unread));
+    let dim = r#"color.palette-text = "{color.palette-selected-row}""#;
+    assert!(messages("graphite", dim).contains(unread));
+    let outlined = r#"width.selected-row-mark = 0
+        color.selected-option-text = "{color.selected-option}""#;
+    assert!(messages("graphite", outlined).contains("`color.selected-option-text` has"));
+
     let hovered = r#"color.palette-selected-row = "{color.hover}""#;
     for (name, is_checked) in [("achart", true), ("swiss", true), ("graphite", false)] {
         assert_eq!(

@@ -168,15 +168,34 @@ fn tip_words(index: usize, installed: &Installed) -> Option<(String, Option<Stri
     Some((tool.label, tool.shortcut))
 }
 
-/// The tooltip of the rail's button `index`, drawn right of the rail in `strip`. It takes no
+/// Where a tooltip goes: beside its button of the rail in `strip`, or above the readout's `price`
+/// if it would cover that. What it covers there, the top bar says too.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TipPlace {
+    pub(crate) strip: Strip,
+    pub(crate) price: Option<Rect>,
+}
+
+impl TipPlace {
+    /// The top of a tooltip of `height` beside `button`.
+    fn top(self, button: Rect, height: f32) -> f32 {
+        let beside = button.y + (button.height - height) / 2.0;
+        self.price
+            .filter(|price| beside < price.y + price.height)
+            .map_or(beside, |price| beside.min(price.y - height))
+    }
+}
+
+/// The tooltip of the rail's button `index`, drawn right of the rail at `place`. It takes no
 /// pointer events, so they still reach the chart under it.
 pub(crate) fn tip_item(
     index: usize,
     installed: &Installed,
-    strip: Strip,
+    place: TipPlace,
     metrics: &Metrics,
     measure: &dyn Measure,
 ) -> Option<Item> {
+    let strip = place.strip;
     let (label, shortcut) = tip_words(index, installed)?;
     let width_of = |text: &str| text_width(text, metrics.text_sm, measure);
     let button = button_row(strip, metrics, index);
@@ -187,7 +206,7 @@ pub(crate) fn tip_item(
     });
     let bounds = Rect {
         x: strip.rect.x + strip.rect.width + metrics.space_sm,
-        y: button.y + (button.height - height) / 2.0,
+        y: place.top(button, height),
         width,
         height,
     };

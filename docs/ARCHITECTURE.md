@@ -647,7 +647,7 @@ Search, a button as wide as a field that shows a magnifier and the app palette's
 host labels it, each key in a cap, and which runs the app's `palette` or opens the host's palette; a
 Layout menu with the splits, windows, installed panels and the rail and dock toggles; then after a
 divider the light or dark switch, a sun while dark and a moon while light, which runs the app's
-`dark-mode`, and Settings, a cog, which runs the app's `settings`. A control whose command isn't
+`dark-mode`, and Settings, two sliders, which runs the app's `settings`. A control whose command isn't
 installed, or that the app hid, is left out. When the window is too narrow for both groups, the left
 group gives way in steps until the right group fits: the source's name goes, then Search becomes an
 icon, then Indicators and the chart type go, then the timeframes and More become one timeframe menu,
@@ -658,10 +658,11 @@ reaches `width.focus` past its controls so a focus ring isn't cut off.
 
 Where the design differs from `achart-ui`'s own controls, the shell works on the commands
 `achart-ui` returned and leaves its layout alone (`look.rs`). It swaps theme tokens, so that labels
-that don't say what is chosen are muted. It shows the chart type and the tool that are on as the theme
-shows a chosen button (DESIGN-SYSTEM §3): it fills them, leaves out their outline and adds the mark.
-It leaves out Search's label too, and draws the field's own content there. All of it goes once the
-engine's controls look this way by themselves (engine #1048).
+that don't say what is chosen are muted. It shows the chart type and the tool that are on, and a
+menu that holds the chosen timeframe or link group, as the theme shows a chosen button
+(DESIGN-SYSTEM §3): it fills them, leaves out their outline, adds the mark and takes the ink made
+for that fill. It leaves out Search's label too, and draws the field's own content there. All of it
+goes once the engine's controls look this way by themselves (engine #1048).
 
 **Timeframes.** The engine only names a chart's timeframe when the shell sets it, so the app loads
 the bars (`app/timeframe.rs`): it sets the choice in the source's settings that answers to
@@ -679,25 +680,24 @@ the app corrects it, which drops the redo, and the toast then has no Redo button
 The left rail holds a pointer button, then a button for each tool plugin in Installed. A button
 shows its icon. A tool whose icon `Icon::from_name` doesn't have shows its name instead, cut to 5
 em. One button shows as on: the active tool's, or the pointer's while no tool is active. A tooltip
-beside the rail gives the whole name and the shortcut of the button under the mouse. A tool's
-button runs the app's `tool.use.<plugin>` command, and is greyed when there is no such command; the
-pointer's makes the Set active tool call with no tool. The rail doesn't scroll, so in a very short
-window the tools past its foot can be picked only from the palette or by a key. The rail hides
-while no tool plugin is loaded. While no tool plugin is installed, the shell hides its "Toggle
-tools" command with the Command availability call. The right dock hides while no panel is open. The
-status bar along the window's foot, under a window with a chart, names the active chart's source,
-how its connection stands as the source last reported it (Connected, Connecting, Reconnecting,
-Offline or Failed, the last two in `color.warning`), and the View's time zone as its city and a
-short offset, such as `New York UTC−5`. The app keeps its toasts and notices above the status bar and
-the chart's dates.
-Over a single chart the shell draws a top-left price readout and moves the chart's legend below it
-through the Charts item; split views have no readout, since `WindowView` gives no per-pane
-rectangles. The readout writes the symbol, the source's name and the timeframe, then the price,
-which is the close of candles (engine ADR 0065), and its change and change in percent in
-`color.up-text`, `color.down-text` or `color.text-muted` as it rose, fell or stayed. The bars are
-sized from `size.control`, the height `achart-ui` draws its controls at, and icons from
-`size.icon`. Restore on a chart whose bundled plugin the user removed brings it back (§5); for any
-other plugin it opens the plugin manager.
+beside the rail gives the whole name and the shortcut of the button under the mouse, and goes above
+the readout's price rather than over it. A tool's button runs the app's `tool.use.<plugin>` command,
+and is greyed when there is no such command; the pointer's makes the Set active tool call with no
+tool. The rail doesn't scroll, so in a very short window the tools past its foot can be picked only
+from the palette or by a key. The rail hides while no tool plugin is loaded. While no tool plugin is
+installed, the shell hides its "Toggle tools" command with the Command availability call. The right
+dock hides while no panel is open. The status bar along the window's foot, under a window with a
+chart, names the active chart's source, how its connection stands as the source last reported it
+(Connected, Connecting, Reconnecting, Offline or Failed, the last two in `color.warning`), and the
+View's time zone as its city and a short offset, such as `New York UTC−5`. The app keeps its toasts
+and notices above the status bar and the chart's dates. Over a single chart the shell draws a
+top-left price readout and moves the chart's legend below it through the Charts item; split views
+have no readout, since `WindowView` gives no per-pane rectangles. The readout writes the symbol, the
+source's name and the timeframe, then the price, which is the close of candles (engine ADR 0065),
+and its change and change in percent in `color.up-text`, `color.down-text` or `color.text-muted` as
+it rose, fell or stayed. The bars are sized from `size.control`, the height `achart-ui` draws its
+controls at, and icons from `size.icon`. Restore on a chart whose bundled plugin the user removed
+brings it back (§5); for any other plugin it opens the plugin manager.
 
 **Chart types, tools and the mode.** The app lists the host's chart-type commands
 (`Host::chart_type_commands`, `chart.type.<kind>`) and, for each loaded tool plugin, a

@@ -63,7 +63,9 @@ use chrome::{
 };
 use context::{ContextAction, ContextMenu, MenuView};
 use layout::{Geometry, Metrics, Wanted, contains, rail_lengths, to_window_rect};
-use rail::{Rail, Tool, active_key, rail_tree, tip_after, tip_item, tools, written_labels};
+use rail::{
+    Rail, TipPlace, Tool, active_key, rail_tree, tip_after, tip_item, tools, written_labels,
+};
 use readout::readout_item;
 use state::LayoutState;
 use status::{Mark, RightEnd, removed_mark, status_commands};
@@ -275,16 +277,48 @@ impl<A> Workstation<A> {
         chrome
     }
 
-    /// The tooltip of the rail button under the pointer in `window`, laid out as `geometry`.
+    /// The charts of `view` where `geometry` has them, with the corner readout whenever one chart
+    /// fills that place, and where the readout's price is. Multi-chart split layouts
+    /// (`chart: None`) don't expose per-pane rectangles in `WindowView`, so omitting the readout
+    /// avoids drawing one chart's price across another pane.
+    fn charts(
+        &self,
+        view: &WindowView,
+        geometry: Geometry,
+        metrics: &Metrics,
+        measure: &dyn Measure,
+    ) -> (Vec<Item>, Option<Rect>) {
+        let area = geometry.charts;
+        if area.width <= 0.0 || area.height <= 0.0 {
+            return (Vec::new(), None);
+        }
+        let isolated = self.state.isolated_in(view);
+        let single = isolated.or_else(|| view.charts.first().filter(|_| view.charts.len() == 1));
+        let single = single.cloned().map(|chart| WindowChart {
+            readout: chart.readout.filter(|_| !price_is_removed(&self.installed)),
+            ..chart
+        });
+        let readout = single.and_then(|chart| readout_item(&chart, area, metrics, measure));
+        let mut items = vec![Item::Charts {
+            area,
+            chart: isolated.map(|chart| chart.id),
+            legend: readout.as_ref().map(|readout| readout.legend),
+        }];
+        let price = readout.as_ref().and_then(|readout| readout.price);
+        items.extend(readout.map(|readout| readout.item));
+        (items, price)
+    }
+
+    /// The tooltip of the rail button under the pointer in `window`, at `place`.
     fn rail_tip(
         &self,
         window: WindowId,
-        geometry: Geometry,
+        place: TipPlace,
         metrics: &Metrics,
         measure: &dyn Measure,
     ) -> Option<Item> {
         let index = self.windows.get(&window)?.rail_tip?;
-        tip_item(index, &self.installed, geometry.rail?, metrics, measure)
+        tip_item(index, &self.installed, place, metrics, measure)
     }
 
     /// Returns which chrome surface holds `point` in `window`, giving overlays priority over
@@ -913,28 +947,8 @@ impl<A: Actions> Shell for Workstation<A> {
         let (surface, popover, text_area) = self.build_chrome_surface(view, geometry, metrics, env);
 
         let mut items = vec![surface];
-        let isolated = self.state.isolated_in(view);
-        if geometry.charts.width > 0.0 && geometry.charts.height > 0.0 {
-            // Draw the corner readout whenever one chart fills `geometry.charts`. Multi-chart
-            // split layouts (`chart: None`) don't expose per-pane rectangles in `WindowView`, so
-            // omitting the overlay avoids drawing one chart's price across another pane.
-            let single =
-                isolated.or_else(|| view.charts.first().filter(|_| view.charts.len() == 1));
-            let single = single.cloned().map(|chart| WindowChart {
-                readout: chart.readout.filter(|_| !price_is_removed(&self.installed)),
-                ..chart
-            });
-            let readout =
-                single.and_then(|chart| readout_item(&chart, geometry.charts, &metrics, measure));
-            items.push(Item::Charts {
-                area: geometry.charts,
-                chart: isolated.map(|chart| chart.id),
-                legend: readout.as_ref().map(|readout| readout.legend),
-            });
-            if let Some(readout) = readout {
-                items.push(readout.item);
-            }
-        }
+        let (charts, price) = self.charts(view, geometry, &metrics, measure);
+        items.extend(charts);
         if let (Some(dock), Some(panel)) = (geometry.dock, self.state.active_panel_in(view)) {
             items.push(Item::Panel {
                 node: panel.node,
@@ -945,7 +959,10 @@ impl<A: Actions> Shell for Workstation<A> {
         if let Some(popover) = popover {
             items.push(popover_item(geometry.top_bar.origin, view, popover));
         }
-        items.extend(self.rail_tip(view.window, geometry, &metrics, measure));
+        if let Some(strip) = geometry.rail {
+            let place = TipPlace { strip, price };
+            items.extend(self.rail_tip(view.window, place, &metrics, measure));
+        }
         if let Some(menu) = self
             .windows
             .get(&view.window)

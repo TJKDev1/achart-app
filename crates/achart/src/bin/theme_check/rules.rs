@@ -90,6 +90,8 @@ const BRAND_TEALS: [Color; 2] = [Color::rgb(0x0B, 0x72, 0x85), Color::rgb(0x2E, 
 
 /// The least contrast of what tells a control's state (`DESIGN-SYSTEM.md` §3).
 const MIN_CONTROL_CONTRAST: f64 = 3.0;
+/// The least contrast of the label of a button that is on with the button's fill (WCAG AA).
+const MIN_TEXT_CONTRAST: f64 = 4.5;
 
 /// Minimum `OKLab` distance between the fills of a button that is on and a hovered one.
 const MIN_FILL_DISTANCE: f64 = 0.02;
@@ -356,8 +358,9 @@ pub(crate) fn check_resolved_theme(
 
 /// Checks that a button that is on in the top bar or the rail, as `shell.default` draws it
 /// (`plugins/shell.default/src/look.rs`), can't be taken for one under the pointer: its mark, its
-/// underline or its outline stands 3 to 1 against both the bar and a hovered button, and where the
-/// approved design sets the fills, those differ as well.
+/// underline or its outline stands 3 to 1 against its own fill, the bar and a hovered button, and
+/// where the approved design sets the fills, those differ as well. Its label and icon are readable
+/// on its fill.
 fn check_chosen_button(
     target: &str,
     theme_name: &str,
@@ -368,18 +371,32 @@ fn check_chosen_button(
     let bar = color(ColorToken::Surface1);
     let hovered = over(color(ColorToken::Hover), bar);
     let is_drawn = |width| theme.length(width) > 0.0;
-    let (fill, sign) = if is_drawn(LengthToken::SelectedOptionUnderlineWidth) {
+    let (fill, sign, ink) = if is_drawn(LengthToken::SelectedOptionUnderlineWidth) {
         (
             ColorToken::PaletteSelectedRow,
             ColorToken::SelectedOptionUnderline,
+            ColorToken::PaletteText,
         )
     } else if is_drawn(LengthToken::SelectedRowMarkWidth) {
-        (ColorToken::PaletteSelectedRow, ColorToken::SelectedRowMark)
+        (
+            ColorToken::PaletteSelectedRow,
+            ColorToken::SelectedRowMark,
+            ColorToken::PaletteText,
+        )
     } else {
-        (ColorToken::SelectedOption, ColorToken::SelectedOptionEdge)
+        (
+            ColorToken::SelectedOption,
+            ColorToken::SelectedOptionEdge,
+            ColorToken::SelectedOptionText,
+        )
     };
-    let drawn = over(color(sign), bar);
-    let contrast = drawn.contrast(bar).min(drawn.contrast(hovered));
+    let filled = over(color(fill), bar);
+    // The sign is drawn over the fill.
+    let drawn = over(color(sign), filled);
+    let contrast = [filled, bar, hovered]
+        .map(|back| drawn.contrast(back))
+        .into_iter()
+        .fold(f64::INFINITY, f64::min);
     if closer_than(contrast, MIN_CONTROL_CONTRAST) {
         violations.push(Violation::new(
             target,
@@ -390,7 +407,18 @@ fn check_chosen_button(
             ),
         ));
     }
-    let distance = oklab_distance(over(color(fill), bar), hovered);
+    let label = over(color(ink), filled).contrast(filled);
+    if closer_than(label, MIN_TEXT_CONTRAST) {
+        violations.push(Violation::new(
+            target,
+            format!(
+                "`{}` has {label:.2} on `{}` over the bar, less than {MIN_TEXT_CONTRAST}",
+                ink.name(),
+                fill.name()
+            ),
+        ));
+    }
+    let distance = oklab_distance(filled, hovered);
     if matches!(theme_name, ACHART | SWISS) && closer_than(distance, MIN_FILL_DISTANCE) {
         violations.push(Violation::new(
             target,

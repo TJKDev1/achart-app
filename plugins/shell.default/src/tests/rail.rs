@@ -3,22 +3,22 @@
 use achart_sdk::Shell as _;
 use achart_sdk::core::WindowId;
 use achart_sdk::draw::input::{Input, PointerAction};
-use achart_sdk::draw::theme::{ColorToken, LengthToken, Lengths};
-use achart_sdk::draw::{Command, Paint, Point};
+use achart_sdk::draw::theme::{ColorToken, LengthToken, Lengths, Mode, Theme, ThemeFile};
+use achart_sdk::draw::{Command, Paint, Point, Rect};
 use achart_sdk::host::command::Availability;
-use achart_sdk::shell::{Installed, InstalledCommand, Item, ToolPlugin};
+use achart_sdk::shell::{Installed, InstalledCommand, Item, ToolPlugin, WindowView};
 use achart_ui::{Axis, Button, ButtonIcon, ButtonKind, Icon, Widget};
 
 use super::details::installed_command;
 use super::top_bar::paints;
 use super::{
-    FixedMeasure, Recorded, Recorder, click, near, pointer_event, rail_button, send,
+    FixedMeasure, Recorded, Recorder, click, near, pointer_event, rail_button, sample_chart, send,
     single_chart_view,
 };
 use crate::Workstation;
 use crate::chrome::{BASELINE_RATIO, CommandRef, Message, OVERLAY_STEP};
 use crate::layout::{Metrics, contains, text_width};
-use crate::rail::{Tool, rail_tree, tip_item, tools, written_labels};
+use crate::rail::{TipPlace, Tool, rail_tree, tip_item, tools, written_labels};
 
 /// An app command, a panel's command and two tool plugins: Trend line with a command, and an
 /// unnamed one, the active tool, whose only command is disabled.
@@ -270,6 +270,7 @@ fn the_button_that_is_on_looks_as_the_theme_shows_what_is_chosen() {
             ColorToken::Text,
             ColorToken::TextMuted,
             ColorToken::SelectedOptionText,
+            ColorToken::PaletteText,
         ]
         .map(Paint::Token);
         let button: Vec<Paint> = rail
@@ -280,6 +281,148 @@ fn the_button_that_is_on_looks_as_the_theme_shows_what_is_chosen() {
         let expected: Vec<Paint> = expected.into_iter().map(Paint::Token).collect();
         assert_eq!(button, expected, "{underline} under and a mark of {mark}");
     }
+}
+
+/// The fill of the button that is on, whose corners are square, in the strip of `item` within
+/// `area`.
+fn chosen_fill(item: &Item, area: Rect) -> Option<Rect> {
+    let Item::Drawing { commands, .. } = item else {
+        return None;
+    };
+    let strips = commands.iter().filter_map(|command| {
+        if let Command::Clip {
+            commands, offset, ..
+        } = command
+        {
+            Some((commands, *offset))
+        } else {
+            None
+        }
+    });
+    let mut fills = strips.flat_map(|(commands, offset)| {
+        commands.iter().filter_map(move |command| {
+            if let Command::FillRects { color, rects } = command
+                && *color == Paint::Token(ColorToken::PaletteSelectedRow)
+            {
+                rects.first().map(|rect| Rect {
+                    x: offset.x + rect.x,
+                    y: offset.y + rect.y,
+                    ..*rect
+                })
+            } else {
+                None
+            }
+        })
+    });
+    fills.find(|fill| contains(area, Point::new(fill.x, fill.y)))
+}
+
+#[test]
+fn a_later_button_takes_its_click_where_it_is_drawn() {
+    let tool = |number: usize| ToolPlugin {
+        plugin: format!("tool.{number}"),
+        name: format!("Tool {number}"),
+        icon: Some("trend-line".into()),
+    };
+    let mut lengths = Lengths::base();
+    lengths.set_length(LengthToken::SelectedRowMarkWidth, 2.0);
+    // Square corners, so the fill is one rectangle.
+    lengths.set_length(LengthToken::SmallRadius, 0.0);
+    let mut shell: Workstation<Recorder> = Workstation::default();
+    shell
+        .installed(Installed {
+            commands: (1..=4)
+                .map(|number| installed_command(None, &format!("tool.use.tool.{number}"), None))
+                .collect(),
+            tools: (1..=4).map(tool).collect(),
+            active_tool: Some("tool.4".into()),
+            ..Installed::default()
+        })
+        .unwrap();
+    let viewed = shell
+        .view(&single_chart_view(None), &lengths, &FixedMeasure)
+        .unwrap();
+    let rail = shell.windows[&WindowId(0)].geometry.rail.unwrap();
+    let drawn = chosen_fill(&viewed.items[0], rail.rect).expect("the active tool's fill");
+    let control = shell.windows[&WindowId(0)].metrics.rail_control;
+    assert!(near(drawn.width, control) && near(drawn.height, control));
+    let middle = rail_button(&shell, 4);
+    assert!(near(drawn.x + control / 2.0, middle.x));
+    assert!(near(drawn.y + control / 2.0, middle.y), "{drawn:?}");
+
+    for corner in [1.0, control - 1.0] {
+        shell.actions.calls.clear();
+        let point = Point::new(drawn.x + corner, drawn.y + corner);
+        click(&mut shell, point, &lengths);
+        let [Recorded::RunCommand { id, .. }] = shell.actions.calls.as_slice() else {
+            panic!("{:?} at {corner}", shell.actions.calls);
+        };
+        assert_eq!(id, "tool.use.tool.4", "at {corner}");
+    }
+}
+
+#[test]
+fn the_bar_and_the_rail_start_on_whole_pixels_in_every_bundled_theme() {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/themes");
+    let mut count = 0;
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let name = path.file_stem().unwrap().to_str().unwrap();
+        // Low light has no light mode, which only changes colours anyway.
+        let theme = ThemeFile::parse(name, &text).unwrap();
+        let lengths = Lengths::from_theme(&Theme::from_layers(Mode::Dark, vec![theme.layer]));
+        let mut shell: Workstation<Recorder> = Workstation::default();
+        shell.installed(with_tools()).unwrap();
+        shell
+            .view(&single_chart_view(None), &lengths, &FixedMeasure)
+            .unwrap();
+        let geometry = shell.windows[&WindowId(0)].geometry;
+        for (what, origin) in [
+            ("bar", geometry.top_bar.origin),
+            ("rail", geometry.rail.unwrap().origin),
+        ] {
+            assert!(
+                near(origin.x, origin.x.round()) && near(origin.y, origin.y.round()),
+                "the {what} in {name}: {origin:?}"
+            );
+        }
+        count += 1;
+    }
+    assert!(count > 5, "{count} themes");
+}
+
+#[test]
+fn a_tooltip_leaves_the_price_it_would_cover_free() {
+    let tops = |price: Option<&str>| {
+        let mut shell: Workstation<Recorder> = Workstation::default();
+        shell.installed(with_tools()).unwrap();
+        let chart = sample_chart(1, "BTC/USD", "1h", price);
+        let view = WindowView {
+            charts: vec![chart],
+            ..single_chart_view(None)
+        };
+        shell.view(&view, &Lengths::base(), &FixedMeasure).unwrap();
+        let button = rail_button(&shell, 1);
+        point_at(&mut shell, PointerAction::Moved, button);
+        let viewed = shell.view(&view, &Lengths::base(), &FixedMeasure).unwrap();
+        let tip = viewed.items.iter().find_map(|item| match item {
+            Item::Drawing {
+                step: OVERLAY_STEP,
+                commands,
+                ..
+            } => Some(commands.clone()),
+            Item::Drawing { .. } | Item::Charts { .. } | Item::Panel { .. } => None,
+        });
+        let Some([Command::FillRects { rects, .. }, ..]) = tip.as_deref() else {
+            panic!("a tooltip: {tip:?}");
+        };
+        rects[0].y
+    };
+    assert!(
+        tops(Some("94,200")) < tops(None),
+        "above the price instead of on it"
+    );
 }
 
 #[test]
@@ -343,8 +486,9 @@ fn a_tooltip_fits_its_words_beside_the_middle_of_its_button() {
     let chrome = shell.windows.values().next().unwrap();
     let rail = chrome.geometry.rail.unwrap();
     let metrics = &chrome.metrics;
-    let placed = |index| {
-        let item = tip_item(index, &with_tools(), rail, metrics, &FixedMeasure).unwrap();
+    let placed = |index, price| {
+        let place = TipPlace { strip: rail, price };
+        let item = tip_item(index, &with_tools(), place, metrics, &FixedMeasure).unwrap();
         let Item::Drawing { commands, .. } = item else {
             panic!("a drawing");
         };
@@ -369,7 +513,7 @@ fn a_tooltip_fits_its_words_beside_the_middle_of_its_button() {
     let left = rail.rect.x + rail.rect.width + metrics.space_sm;
     let height = metrics.line_sm + metrics.space_sm + metrics.space_sm;
 
-    let (named, words) = placed(1);
+    let (named, words) = placed(1, None);
     let keys_at = left + gap + width("Trend line") + gap;
     assert!(near(named.x, left) && near(named.height, height));
     assert!(near(words[0].x, left + gap) && near(words[1].x, keys_at));
@@ -380,9 +524,28 @@ fn a_tooltip_fits_its_words_beside_the_middle_of_its_button() {
     let middle = rail_button(&shell, 1).y;
     assert!(near(named.y + height / 2.0, middle));
 
-    let (unbound, words) = placed(2);
+    let (unbound, words) = placed(2, None);
     assert_eq!(words.len(), 1);
     assert!(near(unbound.width, gap + width("tool.fib") + gap));
+
+    // A price above or below, touching it, leaves it beside its button; one it would cover doesn't.
+    let price = |y: f32| Rect {
+        x: left,
+        y,
+        width: 100.0,
+        height: 30.0,
+    };
+    for (y, top) in [
+        (named.y - 30.0, named.y),
+        (named.y - 29.0, named.y - 29.0 - height),
+        (named.y + height - 1.0, named.y - 1.0),
+        (named.y + height, named.y),
+    ] {
+        let (moved, words) = placed(1, Some(price(y)));
+        assert!(near(moved.y, top), "{moved:?} with a price at {y}");
+        assert!(near(words[0].y - moved.y, baseline - named.y));
+        assert!(near(moved.x, left));
+    }
 }
 
 #[test]

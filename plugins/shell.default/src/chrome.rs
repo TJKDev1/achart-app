@@ -536,15 +536,15 @@ impl Finish {
     /// What the shell adds over `installed`, in a bar with the room of `fit` and the theme of
     /// `lengths`.
     pub(crate) fn of(installed: &Installed, fit: Fit<'_>, lengths: &Lengths) -> Self {
+        let on = Look::Toggle(On::of(lengths, Edge::Bottom));
         let named = [
             (KEY_TABS, Look::Quiet),
             (KEY_TIMEFRAME, Look::Quiet),
-            (KEY_MORE_TIMEFRAMES, Look::Quiet),
-            (KEY_LINK, Look::Quiet),
+            (KEY_MORE_TIMEFRAMES, on),
+            (KEY_LINK, on),
             (KEY_LAYOUT, Look::Quiet),
             (KEY_SEARCH, Look::Unlabelled),
         ];
-        let on = Look::On(On::of(lengths, Edge::Bottom));
         let types = chart_types(installed)
             .into_iter()
             .map(|chart_type| (chart_type_key(&chart_type.kind), on));
@@ -1037,7 +1037,8 @@ fn command_label(command: &InstalledCommand) -> &str {
     }
 }
 
-/// A menu named by what is `chosen` in it, which is strong as a chosen segment is, or else `name`.
+/// A menu named by what is `chosen` in it, whose button then looks like one that is on, or else by
+/// `name`.
 fn choice_menu(
     key: Key,
     chosen: Option<String>,
@@ -1045,7 +1046,7 @@ fn choice_menu(
     items: Vec<MenuItem<'static, Message>>,
 ) -> Widget<'static, Message> {
     let (label, kind) = match chosen {
-        Some(chosen) => (Cow::Owned(chosen), ButtonKind::StrongQuiet),
+        Some(chosen) => (Cow::Owned(chosen), ButtonKind::On),
         None => (Cow::Borrowed(name), ButtonKind::Quiet),
     };
     Widget::Menu(Menu {

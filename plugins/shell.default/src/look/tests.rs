@@ -56,7 +56,7 @@ fn on() -> Vec<Command> {
     vec![
         fill(10.0, ColorToken::SelectedOption),
         outline(10.0, ColorToken::SelectedOptionEdge),
-        text(12.0, ColorToken::Text),
+        text(12.0, ColorToken::SelectedOptionText),
     ]
 }
 
@@ -83,19 +83,19 @@ fn a_marked_button_is_filled_with_the_mark_on_its_edge() {
         height: 2.0,
     };
     for (edge, mark) in [(Edge::Left, left), (Edge::Bottom, bottom)] {
-        let look = Look::On(On::Marked(Mark { edge, ..MARK }));
+        let look = Look::Toggle(On::Marked(Mark { edge, ..MARK }));
         assert_eq!(
             restyle(on(), &[(CONTROL, look)]),
             [
                 fill(10.0, ColorToken::PaletteSelectedRow),
                 bar(ColorToken::SelectedRowMark, mark),
-                text(12.0, ColorToken::Text),
+                text(12.0, ColorToken::PaletteText),
             ],
             "{edge:?}"
         );
     }
     let ring = vec![outline(10.0, ColorToken::Focus)];
-    let marked = Look::On(On::Marked(MARK));
+    let marked = Look::Toggle(On::Marked(MARK));
     assert_eq!(
         restyle(ring.clone(), &[(CONTROL, marked)]),
         ring,
@@ -126,19 +126,23 @@ fn an_underlined_button_keeps_its_line_over_a_fill() {
         ..CONTROL
     };
     let line = bar(ColorToken::SelectedOptionUnderline, foot);
-    let label = text(12.0, ColorToken::Text);
+    let label = |color| text(12.0, color);
     assert_eq!(
         restyle(
-            vec![line.clone(), label.clone()],
-            &[(CONTROL, Look::On(On::Underlined))]
+            vec![line.clone(), label(ColorToken::SelectedOptionText)],
+            &[(CONTROL, Look::Toggle(On::Underlined))]
         ),
-        [fill(10.0, ColorToken::PaletteSelectedRow), line, label]
+        [
+            fill(10.0, ColorToken::PaletteSelectedRow),
+            line,
+            label(ColorToken::PaletteText)
+        ]
     );
 }
 
 #[test]
 fn an_outlined_button_stays_as_it_is_drawn() {
-    let look = Look::On(On::Outlined);
+    let look = Look::Toggle(On::Outlined);
     assert_eq!(restyle(on(), &[(CONTROL, look)]), on());
 }
 
@@ -170,16 +174,20 @@ fn a_quiet_control_mutes_its_plain_labels_only() {
         text(20.0, ColorToken::Accent),
         strong.clone(),
     ];
-    assert_eq!(
-        restyle(drawn, &[(CONTROL, Look::Quiet)]),
-        [
-            fill(10.0, ColorToken::Surface2),
-            text(12.0, ColorToken::TextMuted),
-            text(20.0, ColorToken::Accent),
-            strong,
-        ],
-        "a strong label says what is chosen"
-    );
+    // A button that can be on is as quiet while it's off, in each way a theme shows one that is on.
+    let ways = [On::Marked(MARK), On::Underlined, On::Outlined].map(Look::Toggle);
+    for look in ways.into_iter().chain([Look::Quiet]) {
+        assert_eq!(
+            restyle(drawn.clone(), &[(CONTROL, look)]),
+            [
+                fill(10.0, ColorToken::Surface2),
+                text(12.0, ColorToken::TextMuted),
+                text(20.0, ColorToken::Accent),
+                strong.clone(),
+            ],
+            "{look:?}: a strong label says what is chosen"
+        );
+    }
 }
 
 #[test]

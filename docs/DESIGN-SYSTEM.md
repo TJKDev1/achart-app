@@ -106,11 +106,13 @@ Four layouts ship:
   Traders coming from other charting apps find everything where they expect it. The top bar is
   40 px high, a control and three times `space.small`. At its left are the symbol in
   `weight.strong` with its source muted, the timeframes as a segmented control, the chart type,
-  Indicators and the link group, with upright dividers between the groups; at its right are
-  Search as a 180 px field with the palette's shortcut in key caps, the Layout menu, and the
-  light or dark switch and Settings as icons. Labels that don't say what is chosen are muted. The
-  left rail, 44 px wide, holds a pointer and the drawing tools as icons, and hides while no tool
-  is loaded. The active tool and chart type look as the theme shows a chosen button (§3).
+  Indicators and the link group, with upright dividers between the groups; at its right are Search
+  as a 180 px field with the palette's shortcut in key caps, the Layout menu, and the light or
+  dark switch and Settings as icons. Labels that don't say what is chosen are muted, but not
+  Indicators, the bar's one action on the chart. The left rail, 44 px wide, holds a pointer and
+  the drawing tools as icons, and hides while no tool is loaded. The active tool, the chart type
+  and a menu that holds the chosen timeframe or link group look as the theme shows a chosen button
+  (§3).
   The right dock stays hidden until a panel fills it. A status bar in `size.text-xs` along the foot
   names the source, its connection and the time zone, and while a required plugin is removed
   marks it in `color.danger`, as in "Candles removed". A control whose feature doesn't exist yet
@@ -252,6 +254,9 @@ chart type in the top bar. It looks as the theme shows what is chosen:
 The approved design has the fill alone. The fill is a wash that sits close to the bar and to
 `color.hover`, so on its own it would tell the chosen button apart by far less than the 3:1 that §4
 asks. The 2 px mark is there for that, and is an intended difference from the design.
+
+On `color.palette-selected-row` the button's label and icon are in `color.palette-text`, which is
+readable on it. On `color.selected-option` they keep `color.selected-option-text`.
 
 | Token | Graphite | Stone | Swiss |
 |---|---|---|---|
@@ -451,7 +456,8 @@ alone and with the bundled overlays and presets:
 - that `color.line` follows `color.series-1` and `dash.series-1` stays solid. Candle strokes
   (`width.thin`) and lines (`width.line`) measure 1 and 2 px, or 1.5 and 3 px with Projector;
 - that a chosen button (§3) isn't taken for a hovered one: its underline, mark or outline stands 3:1
-  against the bar and against `color.hover` on it. In AChart and Swiss the two fills differ as well;
+  against its own fill, the bar and `color.hover` on it. In AChart and Swiss the two fills differ as
+  well. Its label reaches 4.5:1 on its fill;
 - that no colour with OKLCH chroma above 0.04 has a hue between 250° and 340°;
 - that no colour with OKLCH chroma above 0.04 comes within 10° of the brand teal's hue;
 - that each series colour stays apart from the next, and the first four from each other, in normal

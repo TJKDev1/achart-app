@@ -601,7 +601,7 @@ fn readout_runs(item: &Item) -> Vec<(String, Length, Weight, Paint)> {
 #[test]
 fn readout_symbol_is_large_and_strong_with_the_timeframe_muted() {
     let metrics = Metrics::of(&custom_lengths(), &FixedMeasure, RAIL);
-    let Readout { item, legend } = readout_item(
+    let Readout { item, legend, .. } = readout_item(
         &sample_chart(1, "BTCUSDT", "1h", Some("94,200")),
         rect(0.0, 0.0, 800.0, 600.0),
         &metrics,
@@ -819,17 +819,17 @@ fn a_menu_named_by_what_is_chosen_in_it_is_strong() {
             })
             .collect()
     };
-    let strong = |label: &str| (label.to_owned(), ButtonKind::StrongQuiet);
+    let chosen = |label: &str| (label.to_owned(), ButtonKind::On);
     let plain = |label: &str| (label.to_owned(), ButtonKind::Quiet);
     // One of the four segments says what is chosen, so More doesn't.
     let full = kinds(&view, Compact::Full);
-    assert_eq!(full, [plain("More"), strong("Link A")]);
+    assert_eq!(full, [plain("More"), chosen("Link A")]);
     let menus = kinds(&view, Compact::TimeframeMenu);
-    assert_eq!(menus, [strong("1h"), strong("Link A")]);
+    assert_eq!(menus, [chosen("1h"), chosen("Link A")]);
     view.charts[0].timeframe = "5m".into();
     view.charts[0].link = None;
     let full = kinds(&view, Compact::Full);
-    assert_eq!(full, [strong("5m"), plain("Link")]);
+    assert_eq!(full, [chosen("5m"), plain("Link")]);
     view.charts[0].timeframe = String::new();
     let menus = kinds(&view, Compact::TimeframeMenu);
     assert_eq!(menus, [plain("Timeframe"), plain("Link")]);
@@ -1165,7 +1165,20 @@ fn the_bar_mutes_the_tabs_that_arent_chosen() {
 }
 
 #[test]
-fn the_bar_mutes_what_isnt_chosen_and_marks_the_chart_type() {
+fn a_chart_type_without_an_icon_is_muted_while_off() {
+    let (mut view, mut installed) = crowded();
+    view.charts.truncate(1);
+    let bars = chart_type("chart.bars", "Bars", false);
+    installed.commands.push(bars);
+    let found = bar_paints(view, installed);
+    assert_eq!(
+        colors(&found, "Bars"),
+        [Paint::Token(ColorToken::TextMuted)]
+    );
+}
+
+#[test]
+fn the_bar_mutes_what_isnt_chosen_and_marks_what_is() {
     let (mut view, installed) = crowded();
     // The chart types show for one chart alone.
     view.charts.truncate(1);
@@ -1176,9 +1189,15 @@ fn the_bar_mutes_what_isnt_chosen_and_marks_the_chart_type() {
         assert_eq!(colors(label), [token(ColorToken::TextMuted)], "{label}");
     }
     assert_eq!(colors("BTCUSDT"), [token(ColorToken::Text)]);
-    assert_eq!(colors("Link A"), [token(ColorToken::Text)], "chosen");
-    assert!(colors("fill").contains(&token(ColorToken::PaletteSelectedRow)));
-    assert!(colors("fill").contains(&token(ColorToken::SelectedRowMark)));
+    let on = colors("Indicators");
+    assert_eq!(on, [token(ColorToken::Text)], "an action on the chart");
+    assert_eq!(colors("Link A"), [token(ColorToken::PaletteText)], "chosen");
+    // The chart type and the link menu.
+    for part in [ColorToken::PaletteSelectedRow, ColorToken::SelectedRowMark] {
+        let fills = colors("fill");
+        let drawn = fills.iter().filter(|&&color| color == token(part));
+        assert_eq!(drawn.count(), 2, "{part:?}");
+    }
     let edges = colors("line");
     let edge = token(ColorToken::SelectedOptionEdge);
     assert_eq!(

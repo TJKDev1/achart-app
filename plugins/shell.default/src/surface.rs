@@ -88,7 +88,7 @@ pub(crate) fn draw_rail(
     metrics: &Metrics,
     env: Env<'_>,
 ) -> Vec<Command> {
-    let look = Look::On(On::of(env.lengths, Edge::Left));
+    let look = Look::Toggle(On::of(env.lengths, Edge::Left));
     let lengths = rail_lengths(env.lengths, metrics);
     let env = Env {
         lengths: &lengths,

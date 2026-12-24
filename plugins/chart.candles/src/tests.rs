@@ -125,11 +125,12 @@ fn the_engines_candles_draw_with_the_directions_colours() {
     let mut expected = EngineCandles.bind(&theirs).unwrap();
     assert!(!bound.inputs.is_empty());
     assert_eq!(bound.legend.len(), 4, "O, H, L and C");
-    for value in &mut expected.legend {
+    for (value, label) in expected.legend.iter_mut().zip(["O", "  H", "  L", "  C"]) {
         value.paint = ColorToken::Text.into();
+        label.clone_into(&mut value.label);
     }
     assert_eq!(
         bound, expected,
-        "the engine's, with the legend's values as text"
+        "the engine's, with the legend's values as text and further apart"
     );
 }

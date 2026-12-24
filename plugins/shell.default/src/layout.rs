@@ -291,11 +291,12 @@ fn compute_status(content: Rect, below_bar: f32, metrics: &Metrics, wanted: bool
 /// The top bar: a control in the middle of its height, `space.medium` in from the sides, and
 /// `space.small` more at the left, where the symbol's button shows no edge. Its `achart-ui` area
 /// reaches `width.focus` further on each side, since `achart-ui` lays widgets out that far inside
-/// its area.
+/// its area. It starts on a whole pixel, since `achart-ui` rounds only inside its area, and a fill
+/// between two pixels is blurred.
 fn compute_top_bar(content: Rect, metrics: &Metrics) -> Strip {
     let top_h = metrics.top_bar_h.min(content.height.max(0.0));
     let inset = (metrics.space_md - metrics.ring).max(0.0);
-    let above = (top_h - metrics.border - metrics.control) / 2.0 - metrics.ring;
+    let above = ((top_h - metrics.border - metrics.control) / 2.0 - metrics.ring).floor();
     Strip {
         rect: Rect {
             x: content.x,
@@ -310,10 +311,10 @@ fn compute_top_bar(content: Rect, metrics: &Metrics) -> Strip {
 }
 
 /// The rail: its buttons in the middle of its width, a little more than `space.small` below the top
-/// bar. Its area reaches `width.focus` further, as the top bar's does.
+/// bar. Its area reaches `width.focus` further and starts on a whole pixel, as the top bar's does.
 fn compute_rail(body: Rect, metrics: &Metrics, enabled: bool) -> Option<Strip> {
-    let beside = (3.0 * metrics.space_sm - metrics.border) / 2.0 - metrics.ring;
-    let above = 1.5 * metrics.space_sm - metrics.ring;
+    let beside = ((3.0 * metrics.space_sm - metrics.border) / 2.0 - metrics.ring).floor();
+    let above = (1.5 * metrics.space_sm - metrics.ring).floor();
     (enabled && body.height > 0.0 && body.width >= metrics.rail_w + metrics.min_chart_w).then(
         || Strip {
             rect: Rect {
