@@ -6,7 +6,7 @@ use achart_sdk::draw::input::{
     PointerAction, PointerEvent, TextEvent, TouchEvent, TouchPhase,
 };
 use achart_sdk::draw::theme::Lengths;
-use achart_sdk::draw::{Command, Paint, Point, Rect, Weight};
+use achart_sdk::draw::{Command, Length, Paint, Point, Rect, Weight};
 use achart_sdk::panel::{AppData, Event, Handled, View, Viewed};
 use achart_ui::Key;
 
@@ -44,6 +44,7 @@ pub(super) struct Drawn {
     pub(super) at: Point,
     pub(super) color: Paint,
     pub(super) weight: Weight,
+    pub(super) size: Length,
 }
 
 /// The texts in `commands`, where a clip has moved them to.
@@ -60,12 +61,14 @@ pub(super) fn texts(commands: &[Command]) -> Vec<Drawn> {
                 color,
                 origin,
                 weight,
+                size,
                 ..
             } => drawn.push(Drawn {
                 text: content.clone(),
                 at: *origin,
                 color: *color,
                 weight: *weight,
+                size: *size,
             }),
             Command::Clip {
                 offset, commands, ..

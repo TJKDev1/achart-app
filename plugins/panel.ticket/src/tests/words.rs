@@ -4,7 +4,7 @@ use super::made::{LIVE, STANDING, data};
 use super::screen::{PAPER, REAL, Screen, account};
 use super::{holding, paper};
 use crate::ticket::{EXIT, Now, UNIT};
-use crate::words::{Ink, Line, Words};
+use crate::words::{ButtonWords, Ink, Line, Words};
 use crate::{Cut, Field, Kind, Resting, Side};
 use achart_sdk::Panel as _;
 
@@ -189,21 +189,23 @@ fn the_result_has_the_colour_of_its_sign() {
 
 #[test]
 fn the_button_always_says_paper_and_the_side() {
-    let texts = |screen: &Screen| {
+    let words = |screen: &Screen| {
         about(screen, as_it_is, |about| {
             [false, true].map(|is_live| about.button(is_live))
         })
     };
     let mut screen = Screen::with_buy();
-    let [on_paper, live] = texts(&screen);
-    let sizes = ["Paper buy 0.0500 BTC", "Paper buy 0.0500", "Paper buy"];
-    assert_eq!(on_paper, sizes);
-    assert_eq!(live, ["Review live buy\u{2026}"]);
+    let [on_paper, live] = words(&screen);
+    assert_eq!(on_paper.name, "Paper buy");
+    assert_eq!(on_paper.sizes, ["0.0500 BTC", "0.0500"]);
+    assert_eq!(on_paper.line(), "Paper buy 0.0500 BTC");
+    assert_eq!(live, ButtonWords::new("Review live buy\u{2026}"));
     screen.press(crate::ticket::SIDE.child(1));
     screen.fill(Field::Amount, "0");
-    let [on_paper, live] = texts(&screen);
-    assert_eq!(on_paper, ["Paper sell"]);
-    assert_eq!(live, ["Review live sell\u{2026}"]);
+    let [on_paper, live] = words(&screen);
+    assert_eq!(on_paper, ButtonWords::new("Paper sell"));
+    assert_eq!(on_paper.line(), "Paper sell");
+    assert_eq!(live, ButtonWords::new("Review live sell\u{2026}"));
 }
 
 fn cut(kind: Resting, before: usize, after: impl Into<Option<usize>>, size: Option<f64>) -> Cut {

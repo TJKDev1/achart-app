@@ -22,7 +22,7 @@ use crate::ticket::{
     EXIT, EXIT_NAMES, HAS_STOP, HAS_TARGET, KIND, KIND_NAMES, Message, Now, SEND, SIDE, SIDE_NAMES,
     Seen, Ticket, UNIT, key_of, name_of,
 };
-use crate::words::{Words, nothing_free, units};
+use crate::words::{ButtonWords, Words, nothing_free, units};
 use crate::{Field, Side};
 
 /// The length the widgets take the width of a price's text from. No theme's value of it reaches them.
@@ -159,8 +159,8 @@ impl Ticket {
             }
         }
         children.extend(self.said(now).into_iter().map(Widget::text));
-        if let Some(text) = self.button_texts(now).into_iter().next() {
-            let mut button = Widget::button(SEND, text, Message::Send);
+        if let Some(words) = self.button_words(now) {
+            let mut button = Widget::button(SEND, words.line(), Message::Send);
             if let Widget::Button(button) = &mut button
                 && now.gate.press != Press::Open
             {
@@ -263,12 +263,12 @@ impl Ticket {
     }
 
     /// The words on the button, or none while it isn't there.
-    fn button_texts(&self, now: &Now) -> Vec<String> {
+    fn button_words(&self, now: &Now) -> Option<ButtonWords> {
         let is_live = self.account.as_ref().map(|account| account.is_live);
         match (now.gate.press, self.about(now), is_live) {
-            (Press::Sending, ..) => vec!["Sending".to_owned()],
-            (Press::Open | Press::Shut, Some(about), Some(is_live)) => about.button(is_live),
-            (Press::Gone | Press::Open | Press::Shut, ..) => Vec::new(),
+            (Press::Sending, ..) => Some(ButtonWords::new("Sending")),
+            (Press::Open | Press::Shut, Some(about), Some(is_live)) => Some(about.button(is_live)),
+            (Press::Gone | Press::Open | Press::Shut, ..) => None,
         }
     }
 
@@ -434,9 +434,10 @@ impl Ticket {
             commands.extend(draw::note(places.note, note, pen));
         }
         if let Some(place) = places.button {
-            let texts = self.button_texts(now);
+            let words = self.button_words(now);
+            let words = words.unwrap_or_else(|| ButtonWords::new(""));
             let look = self.button_look(sheet, parts);
-            commands.extend(draw::button(place, &texts, look, pen));
+            commands.extend(draw::button(place, &words, look, pen));
         }
         commands
     }

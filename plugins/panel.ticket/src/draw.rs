@@ -7,11 +7,12 @@
 use achart_plugin_account_view::pen::{
     Pen, Style, chosen_ground, fill, fill_round, focus_ring, inset, outline,
 };
-use achart_sdk::draw::theme::{ColorToken, LengthToken, WeightToken};
-use achart_sdk::draw::{Command, DashPattern, Length, Point, Rect, Stroke, shadow};
+use achart_sdk::draw::text::Run;
+use achart_sdk::draw::theme::{ColorToken, FontToken, LengthToken, WeightToken};
+use achart_sdk::draw::{Command, DashPattern, Font, Length, Point, Rect, Stroke, Weight, shadow};
 
 use crate::account::{Edge, Note};
-use crate::words::{Ink, Line, Words};
+use crate::words::{ButtonWords, Ink, Line, Words};
 
 /// A field's text and the name beside it.
 pub(crate) const BODY: Style = Style {
@@ -272,13 +273,85 @@ pub(crate) fn field(place: Rect, look: FieldLook, pen: Pen<'_>) -> Vec<Command> 
     commands
 }
 
+/// Where a text stands across its place, as the share of the space left over that is before it.
+const CENTRED: f32 = 0.5;
+const RIGHT: f32 = 1.0;
+
+/// `text` in `style`, or as much smaller as it takes to fit in `place`.
+fn write_whole(
+    text: &str,
+    place: Rect,
+    before: f32,
+    (style, color): (Style, ColorToken),
+    pen: Pen<'_>,
+) -> Command {
+    let measured = |pixels: f32| {
+        pen.measure.measure(&Run {
+            content: text,
+            size: pixels,
+            font: Font::Token(FontToken::Ui),
+            weight: Weight::Token(style.weight),
+        })
+    };
+    let mut pixels = pen.length(style.size);
+    let mut metrics = measured(pixels);
+    // Half the size isn't always half as wide.
+    for _ in 0..3 {
+        if metrics.advance <= place.width {
+            break;
+        }
+        pixels *= place.width / metrics.advance;
+        metrics = measured(pixels);
+    }
+    let left = place.x + before * (place.width - metrics.advance);
+    let top = place.y + (place.height - metrics.height()) / 2.0;
+    Command::Text {
+        origin: Point::new(left, top + metrics.ascent),
+        content: text.to_owned(),
+        size: Length::Pixels(pixels),
+        color: color.into(),
+        font: Font::Token(FontToken::Ui),
+        weight: Weight::Token(style.weight),
+    }
+}
+
+/// What of the number `text` has to show for nobody to take it for another: all digits before the point
+/// and the first one after it. Nothing of a text that is no number.
+fn least_of(text: &str) -> &str {
+    let is_in_number = |letter: char| letter.is_ascii_digit() || matches!(letter, ',' | '.');
+    if !text.chars().all(is_in_number) {
+        return "";
+    }
+    match text.split_once('.') {
+        Some((whole, decimals)) if !decimals.contains([',', '.']) => {
+            text.get(..whole.len() + 2).unwrap_or(text)
+        }
+        _ => text,
+    }
+}
+
 /// A text in a field that nobody types in now, or what an empty one shows, up to the right of `place`.
-/// A long one is smaller, and one that is too long even then says that it goes on.
+/// A long one is smaller, and one that is too long even then says that it goes on. It never does so
+/// before the point of a number, which gets smaller still.
 pub(crate) fn in_field(text: &str, place: Rect, color: ColorToken, pen: Pen<'_>) -> Command {
     let styles = [BODY, SMALL, TINY];
     let fits = |style: &Style| pen.fits(text, *style, place.width);
-    let style = styles.into_iter().find(fits).unwrap_or(TINY);
-    pen.write_right(&pen.fitted(text, style, place.width), place, (style, color))
+    if let Some(style) = styles.into_iter().find(fits) {
+        return pen.write_right(text, place, (style, color));
+    }
+    let least = least_of(text);
+    let cut = pen.fitted(text, TINY, place.width);
+    if cut.starts_with(least) {
+        return pen.write_right(&cut, place, (TINY, color));
+    }
+    let goes_on = if least == text { "" } else { "…" };
+    write_whole(
+        &format!("{least}{goes_on}"),
+        place,
+        RIGHT,
+        (TINY, color),
+        pen,
+    )
 }
 
 /// What stands under a field.
@@ -400,11 +473,37 @@ pub(crate) struct ButtonLook {
     pub(crate) is_ringed: bool,
 }
 
-/// The button with the first of `texts` that fits. One of real money is filled, and one on paper has a
+/// `words` in the middle of the button `place`. The whole size is always there: without the coin's name
+/// if both don't fit, then smaller, then on a line of its own.
+fn on_button(place: Rect, words: &ButtonWords, color: ColorToken, pen: Pen<'_>) -> Vec<Command> {
+    let ButtonWords { name, sizes } = words;
+    let place = Rect {
+        x: place.x + pen.length(LengthToken::MediumSpace),
+        width: (place.width - 2.0 * pen.length(LengthToken::MediumSpace)).max(0.0),
+        ..place
+    };
+    let Some(shortest) = sizes.last() else {
+        return vec![write_whole(name, place, CENTRED, (BUTTON, color), pen)];
+    };
+    let texts: Vec<String> = sizes.iter().map(|size| format!("{name} {size}")).collect();
+    for style in [BUTTON, STRONG] {
+        if let Some(text) = first_that_fits(&texts, style, place.width, pen) {
+            return vec![pen.write_centred(text, place, (style, color))];
+        }
+    }
+    let [above, below] = halves(place);
+    let size = first_that_fits(sizes, STRONG, place.width, pen).unwrap_or(shortest);
+    let lines = [(name.as_str(), above), (size, below)];
+    lines
+        .map(|(text, line)| write_whole(text, line, CENTRED, (STRONG, color), pen))
+        .into()
+}
+
+/// The button with `words`. One of real money is filled, and one on paper has a
 /// dashed edge, so that they differ without their colour.
 pub(crate) fn button(
     place: Rect,
-    texts: &[String],
+    words: &ButtonWords,
     look: ButtonLook,
     pen: Pen<'_>,
 ) -> Vec<Command> {
@@ -434,10 +533,7 @@ pub(crate) fn button(
             ColorToken::Text
         }
     };
-    let room = place.width - 2.0 * pen.length(LengthToken::MediumSpace);
-    if let Some(words) = first_that_fits(texts, BUTTON, room, pen) {
-        commands.push(pen.write_centred(words, place, (BUTTON, text)));
-    }
+    commands.extend(on_button(place, words, text, pen));
     if look.is_ringed {
         let away = pen.length(LengthToken::FocusWidth) + pen.length(LengthToken::ThinLineWidth);
         commands.push(focus_ring(inset(place, -away), pen.lengths));

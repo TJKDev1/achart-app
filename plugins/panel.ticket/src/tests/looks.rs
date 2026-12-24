@@ -4,13 +4,13 @@ use achart_plugin_account_view::pen::{Measured, Pen, Style};
 use achart_sdk::Panel as _;
 use achart_sdk::draw::input::{Button, KeyState, Modifiers, NamedKey, PointerAction};
 use achart_sdk::draw::theme::{ColorToken, LengthToken, Lengths, WeightToken};
-use achart_sdk::draw::{Command, DashPattern, Paint, Point, Rect, Weight};
+use achart_sdk::draw::{Command, DashPattern, Length, Paint, Point, Rect, Weight};
 use achart_sdk::panel::View;
 use std::cell::RefCell;
 
 use super::half_em::HalfEm;
 use super::made::{LIVE, data, market};
-use super::screen::{PAPER, REAL, Screen, VIEW, account};
+use super::screen::{Drawn, PAPER, REAL, Screen, VIEW, account};
 use super::{TERMS, paper};
 use crate::order::News;
 use crate::places::{Places, Shape, options};
@@ -615,27 +615,66 @@ fn the_keyboards_ring_is_on_the_chosen_option_and_on_the_button() {
     assert!(!has_shape(&screen, ColorToken::SelectedOption, target));
 }
 
+/// How wide the text `drawn` is, with letters of half its size each.
+fn width_of(drawn: &Drawn) -> f32 {
+    let letters = u16::try_from(drawn.text.chars().count()).unwrap();
+    f32::from(letters) * size_of(drawn) / 2.0
+}
+
+fn size_of(drawn: &Drawn) -> f32 {
+    match drawn.size {
+        Length::Pixels(pixels) => pixels,
+        Length::Token(token) => Lengths::base().length(token),
+    }
+}
+
 #[test]
-fn a_long_number_is_smaller_and_never_loses_its_end_unseen() {
+fn a_long_number_is_smaller_and_never_cut_before_its_point() {
     let mut screen = Screen::with_buy();
     let place = screen.place(key_of(Field::Amount));
-    let left = place.x + 6.0;
-    let mut text = |text: &str| {
-        screen.fill(Field::Amount, text);
-        screen.key(NamedKey::Tab);
+    let units = screen.place(UNIT.child(0));
+    let (left, right) = (place.x + 6.0, units.x - 6.0);
+    // While the user is in a field, it shows what is around the caret.
+    screen.key(NamedKey::Tab);
+    let mut drawn = |text: &str| {
+        // What stands there can't always be typed, so it is put there.
+        screen.ticket.draft.texts.amount = text.into();
+        screen.look();
         let y = place.y + place.height / 2.0;
         let shown = super::screen::texts(&screen.viewed.commands);
         let mut row = shown.into_iter().filter(|one| {
-            (one.at.y - y).abs() < 10.0 && one.at.x >= left - 0.1 && one.at.x < 180.0
+            (one.at.y - y).abs() < 10.0 && one.at.x >= left - 0.1 && one.at.x < right
         });
         let found = row.next().unwrap();
         assert!(row.next().is_none());
-        found.text
+        assert!(near(found.at.x + width_of(&found), right), "{found:?}");
+        found
     };
-    assert_eq!(text("1234567.12345678"), "1,234,567.12345678");
-    // One that is too long even then says that it goes on.
-    let long = text("12345678901234567890123456789012345678901234567890");
-    assert!(long.ends_with('\u{2026}'), "{long}");
+    screen_leaves(&mut drawn);
+}
+
+/// Checks what a field shows of long texts, where `drawn` gives that of each.
+fn screen_leaves(drawn: &mut dyn FnMut(&str) -> Drawn) {
+    let tiny = Lengths::base().length(LengthToken::TextXs);
+    let whole = drawn("1,234,567.12345678");
+    assert_eq!(whole.text, "1,234,567.12345678");
+    assert!(size_of(&whole) >= tiny);
+    // Its last decimals go, and it says so.
+    let cut = drawn("123,456,789.123456789012345");
+    assert!(cut.text.starts_with("123,456,789.1") && cut.text.ends_with('\u{2026}'));
+    assert!(near(size_of(&cut), tiny), "{cut:?}");
+    // Rather smaller than without a digit before the point.
+    let small = drawn("123,456,789,012,345,678.123");
+    assert_eq!(small.text, "123,456,789,012,345,678.1\u{2026}");
+    assert!(size_of(&small) < tiny, "{small:?}");
+    let digits = "123456789012345678901234567890";
+    let small = drawn(digits);
+    assert_eq!(small.text, digits);
+    assert!(size_of(&small) < tiny, "{small:?}");
+    assert_eq!(drawn("1.234.567.890.123.456.789,5").text.len(), 27);
+    // Of a text that is no number any end can go.
+    let cut = drawn("one two three four five six seven");
+    assert!(cut.text.ends_with('\u{2026}') && near(size_of(&cut), tiny));
 }
 
 #[test]
@@ -684,8 +723,52 @@ fn a_narrow_ticket_says_less_and_keeps_paper_and_the_side() {
     assert_eq!(shown.last().unwrap(), "Paper buy 0.0500");
     assert_eq!(shown[0], "Order | $31,540.21");
     let shown = at(110.0);
-    assert_eq!(shown.last().unwrap(), "Paper buy");
+    assert_eq!(shown[shown.len() - 2..], ["Paper buy", "0.0500 BTC"]);
     assert_eq!(shown[0], "Order");
+}
+
+#[test]
+fn the_button_always_has_the_whole_size() {
+    let mut screen = Screen::with_buy();
+    let place = screen.place(SEND);
+    let mut on_button = |size: &str| {
+        screen.ticket.draft.texts.amount = size.into();
+        screen.look();
+        let drawn = super::screen::texts(&screen.viewed.commands);
+        let is_on = |one: &Drawn| (place.y..place.y + place.height).contains(&one.at.y);
+        let on: Vec<Drawn> = drawn.into_iter().filter(is_on).collect();
+        for one in &on {
+            let room = place.width - 16.0;
+            assert!(width_of(one) <= room + 0.02, "{one:?}");
+            let middle = one.at.x + width_of(one) / 2.0;
+            assert!(near(middle, place.x + place.width / 2.0), "{one:?}");
+            assert_eq!(one.weight, Weight::Token(WeightToken::Strong));
+        }
+        on
+    };
+    let sizes = Lengths::base();
+    let [body, small] = [LengthToken::TextMd, LengthToken::TextSm].map(|size| sizes.length(size));
+    let check = |on: &[Drawn], text: &str, size: f32| {
+        assert_eq!(on.len(), 1, "{on:?}");
+        assert_eq!(on[0].text, text);
+        assert!(near(size_of(&on[0]), size), "{on:?}");
+    };
+    check(&on_button("0.05"), "Paper buy 0.0500 BTC", body);
+    let long = "123456789.12345678";
+    check(&on_button(long), "Paper buy 123,456,789.12345678 BTC", body);
+    let longer = on_button("123456789012.12345");
+    assert_eq!(longer.len(), 1);
+    assert!(longer[0].text.starts_with("Paper buy 123,456,789,012.1234"));
+    screen.size.width = 200.0;
+    screen.look();
+    let shown = screen.shown();
+    assert_eq!(shown[shown.len() - 2], "Paper buy", "{shown:?} {small}");
+    assert!(shown.last().unwrap().starts_with("123,456,789,012.1234"));
+    // In hardly any room it is small and still whole.
+    screen.size.width = 60.0;
+    screen.look();
+    let shown = screen.shown();
+    assert!(shown.last().unwrap().starts_with("123,456,789,012.1234"));
 }
 
 #[test]

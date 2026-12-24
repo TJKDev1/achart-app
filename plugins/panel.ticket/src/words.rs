@@ -52,6 +52,32 @@ impl Words {
     }
 }
 
+/// What is on the button.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ButtonWords {
+    pub(crate) name: String,
+    /// The order's size after the name, with the coin's name and without. None while there is no size, or
+    /// where the host shows the order before it goes.
+    pub(crate) sizes: Vec<String>,
+}
+
+impl ButtonWords {
+    pub(crate) fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            sizes: Vec::new(),
+        }
+    }
+
+    /// All of it in a line.
+    pub(crate) fn line(&self) -> String {
+        match self.sizes.first() {
+            Some(size) => format!("{} {size}", self.name),
+            None => self.name.clone(),
+        }
+    }
+}
+
 /// A line of the sums.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Line {
@@ -209,18 +235,17 @@ impl About<'_> {
     }
 
     /// What is on the button of an account that `is_live` or on paper.
-    pub(crate) fn button(&self, is_live: bool) -> Vec<String> {
+    pub(crate) fn button(&self, is_live: bool) -> ButtonWords {
         let word = if self.is_sale() { "sell" } else { "buy" };
         if is_live {
             // The host asks before it sends that, with all of its numbers.
-            return vec![format!("Review live {word}…")];
+            return ButtonWords::new(format!("Review live {word}…"));
         }
-        let name = format!("Paper {word}");
         let size = self.sums.size.filter(|&size| size > 0.0);
-        let with_size = size.map(|size| self.coins(size).map(|coins| format!("{name} {coins}")));
-        let mut texts = with_size.map(Vec::from).unwrap_or_default();
-        texts.push(name);
-        texts
+        ButtonWords {
+            sizes: size.map_or_else(Vec::new, |size| self.coins(size).into()),
+            ..ButtonWords::new(format!("Paper {word}"))
+        }
     }
 
     /// What a sale does to the orders that rest, or nothing if they stay as they are.
