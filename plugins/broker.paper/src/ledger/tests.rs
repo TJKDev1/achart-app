@@ -665,3 +665,84 @@ fn an_account_that_starts_over_knows_the_prices() {
     buy(&mut ledger, 3, 1);
     assert_eq!(ledger.recent()[0].price, Some(100.0));
 }
+
+#[test]
+fn an_account_that_starts_over_knows_which_bar_is_shown() {
+    let step = |ledger: &mut Ledger, now, bar: Option<i64>, rows: Vec<Row>| {
+        let (price, before) = (Some(100.0), ledger.untold.len());
+        let bar = bar.map(|time| Bar {
+            time,
+            open: price,
+            high: price,
+            low: price,
+            close: price,
+        });
+        ledger.step(&Step {
+            now,
+            strategy_rows: rows.clone(),
+            prices: bar.map_or(Prices::None, |bar| Prices::Live(vec![bar])),
+            hand_rows: rows,
+            ..Step::default()
+        });
+        let new = ledger.untold[before..].iter();
+        new.map(|answer| (answer.name.strategy, answer.time, answer.reason))
+            .collect::<Vec<_>>()
+    };
+    let mut ledger = opened();
+    step(&mut ledger, 2, Some(10), vec![]);
+    ledger.start_over(3, fresh());
+    let one_bar = Row {
+        time: 4,
+        id: Some(0),
+        quantity: Some(1.0),
+        limit: Some(50.0),
+        ..Row::default()
+    };
+    // A strategy's answer has the time of the bar, and one by hand that of the step.
+    let placed = step(&mut ledger, 4, None, vec![one_bar]);
+    assert_eq!(placed, [(true, 10, None), (false, 4, None)]);
+    // Their one bar is the next.
+    assert_eq!(step(&mut ledger, 5, Some(20), vec![]), []);
+    let expired = Some(Reason::Expired);
+    let ended = step(&mut ledger, 6, Some(30), vec![]);
+    assert_eq!(ended, [(true, 30, expired), (false, 6, expired)]);
+}
+
+#[test]
+fn an_account_that_starts_over_fills_at_no_price_from_before() {
+    let bar = |time, close| Bar {
+        time,
+        open: Some(close),
+        high: Some(close),
+        low: Some(close),
+        close: Some(close),
+    };
+    // The last bar again, one from before it, and the last one with a price that is new.
+    for (seen, fills) in [(bar(11, 100.0), 0), (bar(10, 99.0), 0), (bar(11, 98.0), 1)] {
+        let mut ledger = opened();
+        ledger.step(&Step {
+            prices: Prices::Live(vec![bar(11, 100.0)]),
+            ..Step::default()
+        });
+        ledger.start_over(3, fresh());
+        ledger.step(&Step {
+            now: 4,
+            hand_rows: vec![Row {
+                time: 4,
+                id: Some(0),
+                quantity: Some(1.0),
+                limit: Some(105.0),
+                until: Some(UNTIL_CANCELLED),
+                ..Row::default()
+            }],
+            ..Step::default()
+        });
+        ledger.step(&Step {
+            now: 5,
+            prices: Prices::Jump(seen),
+            ..Step::default()
+        });
+        let filled = ledger.recent().iter().filter(|fill| fill.price.is_some());
+        assert_eq!(filled.count(), fills, "{seen:?}");
+    }
+}

@@ -187,6 +187,15 @@ struct Reckoning {
 }
 
 impl Reckoning {
+    fn new(fee: u32) -> Self {
+        Self {
+            fee,
+            cash: START,
+            coins: 0,
+            average: 0.0,
+        }
+    }
+
     fn add(&mut self, fill: &Answer) {
         let Some(price) = fill.price else {
             assert_eq!((fill.quantity, fill.fee), (0.0, 0.0));
@@ -269,6 +278,9 @@ struct Watch {
     ended: BTreeSet<Name>,
     /// The bar shown last.
     shown: Time,
+    /// The last bar shown that counted. One that a jump without news went on at counts only once a
+    /// price arrives in it.
+    counted: Time,
     /// Whether the account was in a gap before this step, as at its start.
     in_gap: bool,
     /// The bar each order for one bar counts from, and how many new ones after that it has seen.
@@ -282,6 +294,7 @@ impl Watch {
             placed: BTreeMap::new(),
             ended: BTreeSet::new(),
             shown: Time::MIN,
+            counted: Time::MIN,
             in_gap: true,
             bars: BTreeMap::new(),
         }
@@ -337,12 +350,21 @@ impl Watch {
     }
 
     /// Counts the bar of a step for each order for one bar.
-    /// After a jump one counts only if it was never seen. Returns whether it is a new one.
+    /// One that a jump goes on at counts only if it was never seen, or else with the next price in
+    /// it. Returns whether it is a new one.
     fn count_bars(&mut self, bar: Option<Bar>, jumps: bool, was_never_seen: bool) -> bool {
         let Some(bar) = bar else {
             return false;
         };
-        let is_new = bar.time > self.shown && (!jumps || was_never_seen);
+        let has_news = if jumps {
+            was_never_seen
+        } else {
+            bar.time > self.shown || bar.close.is_some_and(|close| close > 0.0)
+        };
+        let is_new = bar.time > self.counted && has_news;
+        if is_new || bar.time < self.counted {
+            self.counted = bar.time;
+        }
         self.shown = bar.time;
         for (name, (from, bars)) in &mut self.bars {
             if jumps && *bars == 0 {
@@ -427,6 +449,21 @@ fn restarted(account: &Account) -> Account {
     read
 }
 
+/// Starts `account` over with the cash it had first. The prices it saw stay seen, and its orders
+/// have ended.
+fn start_over(account: &mut Account, now: Time, (reckoning, watch): (&mut Reckoning, &mut Watch)) {
+    let fresh = Account::new(account.market, account.costs, 1_000.0).unwrap();
+    let resting = account.resting.len();
+    let ended = account.start_over(now, fresh);
+    assert_eq!(ended.len(), resting);
+    for answer in ended {
+        assert_eq!(answer.reason, Some(Reason::Reset));
+        assert!(watch.ended.insert(answer.name));
+    }
+    *reckoning = Reckoning::new(reckoning.fee);
+    check(account, reckoning);
+}
+
 #[test]
 fn the_account_is_what_its_fills_make_it_after_every_step() {
     let market = Market::new(2, 3, Some(0.01)).unwrap();
@@ -436,12 +473,7 @@ fn the_account_is_what_its_fills_make_it_after_every_step() {
         let slippage = if seed.is_multiple_of(2) { 0 } else { 1_500 };
         let costs = Costs::new(fee, slippage).unwrap();
         let mut account = Account::new(market, costs, 1_000.0).unwrap();
-        let mut reckoning = Reckoning {
-            fee,
-            cash: START,
-            coins: 0,
-            average: 0.0,
-        };
+        let mut reckoning = Reckoning::new(fee);
         let mut run = Run::new(seed);
         let mut watch = Watch::new();
         let mut has_gap = true;
@@ -452,6 +484,11 @@ fn the_account_is_what_its_fills_make_it_after_every_step() {
             if run.dice.one_in(30) {
                 account = restarted(&account);
                 has_gap = true;
+            }
+            // More often before a step without a price, whose orders go by the bar from before.
+            let often = if step.prices == Prices::None { 4 } else { 40 };
+            if run.dice.one_in(often) {
+                start_over(&mut account, step.now, (&mut reckoning, &mut watch));
             }
             let answers = account.step(&step);
             if has_gap && let Prices::Live(bars) = &step.prices {
