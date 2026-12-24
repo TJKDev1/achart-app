@@ -257,6 +257,32 @@ fn long_averages_of_many_bars_stay_within_the_hosts_fuel() {
     }
 }
 
+#[test]
+fn a_year_of_minutes_stays_within_the_hosts_fuel() {
+    const YEAR: i32 = 365 * 24 * 60;
+    let wasm = achart_host_wasmtime::build_plugin!().unwrap();
+    let close: Vec<f64> = (0..YEAR).map(|row| f64::from(row % 97)).collect();
+    let input = rows("close", 1, &close);
+    // The simple average of one bar has the most rows in a piece.
+    for (kind, length) in [("ema", 20), ("sma", 1)] {
+        // The reset, then an update for each piece the average asks for.
+        let mut steps = vec![vec![Vec::new()]; 15];
+        steps[0] = vec![vec![Change::Reset(input.clone())]];
+        let settings = settings(kind, i64::from(length));
+        let plugin = plugin_node(&wasm, &settings.encode().unwrap(), FUEL).unwrap();
+        let native = moving_average(&settings).unwrap();
+        let outputs = compare(Box::new(native), plugin, &steps).unwrap_or_else(|error| {
+            // The rest of the message is the outputs, half a million rows of them.
+            let start: String = error.chars().take(300).collect();
+            panic!("{kind} {length}: {start}")
+        });
+        assert!(
+            outputs == [Some(in_one_pass(kind, length, &input))],
+            "{kind} {length} gives the values of one pass"
+        );
+    }
+}
+
 /// Updates `average` with `changes` and then until it stops asking, applying what it sends to
 /// `output`. Returns how many updates it took.
 fn settle(
@@ -334,4 +360,41 @@ fn a_change_between_two_pieces_reaches_the_average() {
     late[0].apply(&mut input).unwrap();
     assert!(settle(&mut average, &input, &late, &mut output) > 1);
     assert!(output == in_one_pass("sma", 1_000, &input), "corrected");
+}
+
+#[test]
+fn a_tick_between_two_pieces_restarts_nothing() {
+    for (kind, length) in [("ema", 20), ("sma", 20)] {
+        let mut average = moving_average(&settings(kind, i64::from(length))).unwrap();
+        let close: Vec<f64> = (0..50_000).map(|row| f64::from(row % 97)).collect();
+        let mut input = rows("close", 1, &close);
+        let first = update(&mut average, &input, Change::Reset(input.clone()));
+        let [Change::Reset(piece)] = &first[..] else {
+            panic!("the first piece resets");
+        };
+        let mut output = piece.clone();
+        assert!(output.row_count() < 25_000, "{kind}: a piece");
+        // The forming bar moves or the next one opens at every update. Once the average has every
+        // row, only the bar that ticks is sent.
+        for updates in 1..=12 {
+            let last = i64::try_from(input.row_count()).unwrap();
+            let tick = if updates % 2 == 0 {
+                Change::Append(rows("close", last + 1, &[50.0]))
+            } else {
+                Change::UpdateLast(rows("close", last, &[47.0]))
+            };
+            tick.apply(&mut input).unwrap();
+            for change in update(&mut average, &input, tick) {
+                if let Change::Revise { rows, .. } = &change {
+                    let sent = output.row_count();
+                    assert_eq!(*rows, sent..sent, "{kind}: a piece adds rows");
+                }
+                change.apply(&mut output).unwrap();
+            }
+        }
+        assert!(
+            output == in_one_pass(kind, length, &input),
+            "{kind}: every row"
+        );
+    }
 }

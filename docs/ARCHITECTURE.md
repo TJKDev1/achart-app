@@ -568,16 +568,17 @@ The legend titles a line with a mark in its colour, the plugin's name and the le
 average 20`; naming the type waits for engine #943. A simple average sums each window afresh, so
 200 bars over 10,000 rows would run out of the host's fuel for one request. `average.rs` hands a
 long history over in pieces and asks for another update until it's done (`Context::update_again`).
-While a long average recomputes its history, its newest values are missing for a few steps.
+The input comes whole with the first update and reading it costs fuel too, so that piece is smaller,
+and an average can start on about 600,000 bars. A year of 1-minute bars is 525,600. While a long
+average recomputes its history, its newest values are missing for a few steps.
 
 **RSI.** `ind.rsi` is a compute plugin with a length and a source column, whose values are in the
 column `rsi`, with two decimals whatever the source has. It runs `achart-indicator-maths` a bar at a
 time, as ChartScript's `rsi` does, so the two agree to the bit. The node keeps the maths as it was
 before the last bar, so a tick costs one bar, and a change further back works out every bar again,
-20,000 bars an update (`Context::update_again`), as `ind.ma` does. Reading its input costs fuel too
-and comes whole with the first update, so an RSI can start on about 600,000 bars. A year of 1-minute
-bars is 525,600. A bar without a value has no index, and the next one carries on from the last value
-before it.
+20,000 bars an update (`Context::update_again`), as `ind.ma` does. Reading its input costs fuel
+there too, with the same limit of about 600,000 bars. A bar without a value has no index, and the
+next one carries on from the last value before it.
 
 `chart.oscillator` draws it: the engine's line, with the band between the overbought and the
 oversold level filled behind it, a line at each level, dashed unless the user picks another style,

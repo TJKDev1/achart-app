@@ -18,6 +18,10 @@ pub(crate) const COLUMN: &str = "ma";
 /// (100 million) pays for: an addition costs about 65. The engine's simple average sums each
 /// window afresh, so 200 bars over 10,000 rows would run out in one update.
 const ADDITIONS_PER_UPDATE: usize = 500_000;
+/// The most additions of an update whose input changed, since reading the rows that came takes
+/// about 142 fuel each. A year of 1-minute bars, 525,600 rows, leaves about 25 million, and this
+/// takes about 14. So the most bars an average can start on is about 600,000.
+const ADDITIONS_WITH_NEW_ROWS: usize = 200_000;
 /// What a row costs besides its window, in additions.
 const ROW_COST: usize = 10;
 
@@ -57,11 +61,12 @@ impl Average {
         })
     }
 
-    /// Where a piece that starts at row `start` ends in an input of `rows` rows. The rows before
-    /// the first whole window have no value, so they come with the piece after them.
-    fn piece_end(&self, start: usize, rows: usize) -> usize {
+    /// Where a piece of at most `additions` that starts at row `start` ends in an input of `rows`
+    /// rows. The rows before the first whole window have no value, so they come with the piece
+    /// after them.
+    fn piece_end(&self, start: usize, rows: usize, additions: usize) -> usize {
         let first_window = self.window.saturating_sub(1);
-        let piece = ADDITIONS_PER_UPDATE / self.window.saturating_add(ROW_COST);
+        let piece = additions / self.window.saturating_add(ROW_COST);
         start.max(first_window).saturating_add(piece).min(rows)
     }
 
@@ -83,7 +88,12 @@ impl Average {
             first_changed_row(self.given, input.changes)
         };
         let start = changed.unwrap_or(0).min(rows);
-        let end = self.piece_end(start, rows);
+        let additions = if input.changes.is_empty() {
+            ADDITIONS_PER_UPDATE
+        } else {
+            ADDITIONS_WITH_NEW_ROWS
+        };
+        let end = self.piece_end(start, rows, additions);
         if end == rows && self.partial.is_none() {
             self.given = rows;
             return self.inner.update(context, inputs);
