@@ -58,6 +58,7 @@ use crate::workspace;
 use tools::POINTER;
 
 pub(crate) use palette::AppPalette;
+pub(crate) use trade::Desk;
 pub(crate) use watchlist::{PickFor, WatchlistState, open_panel as open_watchlist};
 
 /// The title of every AChart window.
@@ -124,6 +125,8 @@ pub(crate) struct AChart {
     pub(crate) pref_undo: Option<PrefUndo>,
     /// What the app knows of the watchlist panels.
     pub(crate) watchlist: WatchlistState,
+    /// What the panels for trading show.
+    pub(crate) desk: Desk,
     /// The notice each window shows: a series problem, or one of the app's own.
     pub(crate) notices: Notices,
     /// The toast after an undo or a redo.
@@ -442,6 +445,7 @@ impl AChart {
         let mut recent = crate::open_recent(data.join(crate::recent::RECENT_FILE));
         crate::add_recent(&mut recent, saver.as_ref());
         let app = Self {
+            desk: Desk::opened(host.graph(), &windows),
             bars,
             dialogs,
             windows,
@@ -1744,6 +1748,7 @@ impl MultiWindowApp for AChart {
         self.sync_indicators(host);
         self.sync_chart_type(host);
         self.sync_paper(host);
+        self.follow_market(host, now);
         self.notices.step(now, host.graph(), host.series());
         let revision = self.content_revision(host);
         self.toasts.step(now, revision);
@@ -1941,6 +1946,7 @@ impl MultiWindowApp for AChart {
         let received = self.receive(host);
         let heard = self.hear_watchlist(host);
         let quoted = self.show_quotes(host);
+        let accounts = self.show_accounts(host);
         let shell_changed = self.windows.follow_shell(host);
         let picked = self.picker.as_mut().is_some_and(Picker::take_changed);
         let noticed = self.notices.take_changed();
@@ -1950,6 +1956,7 @@ impl MultiWindowApp for AChart {
         Ok(received
             || heard
             || quoted
+            || accounts
             || shell_changed
             || picked
             || noticed

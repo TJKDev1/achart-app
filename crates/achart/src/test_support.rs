@@ -223,6 +223,26 @@ const fn panel_named(id: &'static str, name: &'static str) -> StaticManifest {
     }
 }
 
+/// Loads the order ticket and the positions panel themselves. The ticket gets the permission to order,
+/// which it asks for once it can send.
+pub(crate) fn load_trading_panels(host: &mut Host) {
+    const TICKET: StaticManifest = StaticManifest {
+        permissions: &[
+            StaticPermission::Clipboard,
+            StaticPermission::Orders(Orders::Paper),
+        ],
+        ..panel_named(TICKET_ID, "Order")
+    };
+    const LEN: usize = TICKET.encoded_len();
+    let ticket = achart_host_wasmtime::build_plugin!("achart-plugin-panel-ticket").unwrap();
+    let manifest = TICKET.encode::<LEN>().unwrap().to_vec();
+    let ticket = with_sections(&ticket, &[(manifest::SECTION, manifest)]);
+    let grants = [Permission::Clipboard, Permission::Orders(Orders::Paper)];
+    host.load_plugin(&ticket, &grants).unwrap();
+    let positions = achart_host_wasmtime::build_plugin!("achart-plugin-panel-positions").unwrap();
+    host.load_plugin(&positions, &[]).unwrap();
+}
+
 /// Loads the paper broker, which the app doesn't bundle yet, with what it will be granted: orders on
 /// paper, never any others, and a store.
 pub(crate) fn load_paper(host: &mut Host) {

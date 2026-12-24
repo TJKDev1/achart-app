@@ -207,6 +207,17 @@ fn a_chart_of_the_sample_or_without_a_symbol_has_no_market() {
     assert_eq!(added, 2, "only the two sources of this test");
 }
 
+/// The host keeps only so much of a node's settings, and drops the rest without a word.
+#[test]
+fn a_market_whose_name_a_panel_cant_show_gets_no_account() {
+    for name in [&"T".repeat(70_000), "ONE\nconnected", "ONE\tUSD"] {
+        let mut setup = Setup::new("broker-odd-name");
+        setup.show(FEED_ID, name);
+        let added = set_up(&mut setup.host, setup.chart);
+        assert!(matches!(added, Err(NoAccount::Failed(_))), "{added:?}");
+    }
+}
+
 #[test]
 fn the_nearest_timeframe_is_the_shorter_of_two_as_near() {
     let field = |options: &[&str]| {

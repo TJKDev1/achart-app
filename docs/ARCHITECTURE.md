@@ -1748,8 +1748,31 @@ whichever panels open with it. The shell says so with `trade.open`, `trade.open-
 else does that by itself, so a user who only looks at another symbol gets no account there. The
 command "Add paper" (`trade.add-paper`) adds one in one step. It is there only while the ticket and
 the broker are installed and the chart in use shows a market without an account. If an account can't
-be added, the panels open without it, and the log says why. A workspace from before the host's node for orders by hand gets that node when it
-opens.
+be added, the panels open without it, and the log says why. The app can run 16 accounts at a time,
+since a plugin can claim only so many names (`broker::MOST_ACCOUNTS`). One more isn't added, and the
+window says "Too many paper accounts". A workspace from before the host's node for orders by hand gets
+that node when it opens.
+
+**What the panels show** (`app/trade/desk.rs`). Before each step the app compares the market of the
+chart in use in each window with what the window's ticket and positions panel show. A panel gets an
+account in three ways, and all three change in one call: the wires to its inputs, the app data with the
+names, and the broker its orders go to. Its orders are disconnected first and connected last. So
+whichever of these fails, an order never goes to another account than that of the rows beside it. If the
+wires or the names fail, the panel says "Account unreadable" and the log says why. If only the last one
+fails, it shows the account and can't order.
+
+- The wires are a step of the history that goes with the user's step before it (`sources::TIDY`). It
+  drops what could be redone (engine #1147). So nothing changes while the market stays the same, and on
+  a market without an account the old wires stay, though the panel says that it has no broker.
+- The line `since` is the time of the step in which the wires were made. The panel shows nothing of the
+  account before it started over at that time.
+- A panel that was there when the workspace opened shows its account and can't order until the user goes
+  to another market or opens Trade anew. The workspace may come from somebody else.
+- How far an account is comes from the broker's report. A plugin that stopped keeps its last one, so the
+  app asks for that first. "Loading" shows after half a second.
+- A price counts as live (`broker/price.rs`) if the broker's own source says that it is connected, a
+  price came since it did, and the last one is less than 15 minutes old. Otherwise the ticket gets its
+  age, and takes no order at the market.
 
 ## 21. The positions panel
 

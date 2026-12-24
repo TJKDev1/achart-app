@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use achart_desktop::{Host, THEME_FILE, WORKSPACE_FILE};
 
-use crate::app::{AChart, Saver, WatchlistState};
+use crate::app::{AChart, Desk, Saver, WatchlistState};
 use crate::in_use::{self, InUse};
 use crate::recent::same_folder;
 use crate::report;
@@ -665,6 +665,7 @@ impl AChart {
         self.windows = windows;
         self.told.keyboard.clear();
         self.watchlist = WatchlistState::new(host);
+        self.desk = Desk::opened(host.graph(), &self.windows);
         // The old windows' keys may come back for the new ones.
         self.trust.forget_windows();
         self.notices = crate::start_notices(&started);
