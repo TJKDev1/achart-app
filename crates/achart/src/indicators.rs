@@ -42,11 +42,20 @@ impl Indicator {
 
     /// What removes it, with what else goes: `Remove EMA 20` or `Remove RSI 14 with EMA 9`.
     pub(crate) fn remove_label(&self) -> String {
-        let name = &self.name;
+        format!("Remove {}{}", self.name, self.with_readers())
+    }
+
+    /// As [`remove_label`](Self::remove_label), beside its name: `Remove` or `Remove with EMA 9`.
+    pub(crate) fn remove_here_label(&self) -> String {
+        format!("Remove{}", self.with_readers())
+    }
+
+    /// What goes with it, if anything does.
+    fn with_readers(&self) -> String {
         match &self.readers[..] {
-            [] => format!("Remove {name}"),
-            [reader] => format!("Remove {name} with {reader}"),
-            readers => format!("Remove {name} with {} others", readers.len()),
+            [] => String::new(),
+            [reader] => format!(" with {reader}"),
+            readers => format!(" with {} others", readers.len()),
         }
     }
 

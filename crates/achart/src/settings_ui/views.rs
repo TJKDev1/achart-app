@@ -21,6 +21,7 @@ use super::origin::{Move, Origin, OriginValue};
 use super::pages::Scopes;
 use super::search::{Destination, SearchHit, SearchResults};
 use super::{Action, Change, EditTarget};
+use crate::indicators::Indicator;
 
 // Widget keys for the sidebar, header and custom views.
 const SIDEBAR_SCROLL: Key = Key::named("settings.sidebar.scroll");
@@ -29,6 +30,7 @@ const NAV_SECTION: Key = Key::named("settings.nav");
 const CLOSE_BUTTON: Key = Key::named("settings.close");
 const ALL_SETTINGS_BUTTON: Key = Key::named("settings.all_settings");
 const VIEW_SWITCH: Key = Key::named("settings.view_switch");
+const REMOVE_BUTTON: Key = Key::named("settings.remove");
 pub(super) const SCOPE_SWITCH: Key = Key::named("settings.scope");
 pub(super) const SCOPE_MENU: Key = Key::named("settings.scope.rule");
 const MORE_SWITCH: Key = Key::named("settings.more");
@@ -118,7 +120,12 @@ pub(crate) enum HeaderMode {
     /// A search's results, by how many there are, with a Clear button.
     Search(usize),
     /// An object's views, each with what choosing it does, and the index of the one on show.
-    Views(Vec<(String, ChromeMessage)>, usize),
+    Views {
+        views: Vec<(String, ChromeMessage)>,
+        shown: usize,
+        /// What takes the object off the chart, if it is an indicator.
+        remove: Option<Indicator>,
+    },
     /// Changed view with its filter and an optional "Reset chart" button.
     Changed {
         only: Option<ChangedIn>,
@@ -273,9 +280,22 @@ pub(crate) fn header_tree(title: String, mode: HeaderMode) -> Widget<'static, Ch
                 ChromeMessage::ClearSearch,
             ));
         }
-        HeaderMode::Views(views, selected) => {
+        HeaderMode::Views {
+            views,
+            shown,
+            remove,
+        } => {
+            if let Some(indicator) = remove {
+                let remove = Action::RemoveIndicator(indicator.node);
+                children.push(button(
+                    REMOVE_BUTTON,
+                    indicator.remove_here_label(),
+                    ButtonKind::Quiet,
+                    ChromeMessage::Act(remove),
+                ));
+            }
             let (labels, messages): (Vec<_>, Vec<_>) = views.into_iter().unzip();
-            children.push(choose(VIEW_SWITCH, "View", labels, messages, selected));
+            children.push(choose(VIEW_SWITCH, "View", labels, messages, shown));
         }
         HeaderMode::Changed {
             only,

@@ -2,8 +2,8 @@
 
 use achart_core::{ChartId, NodeId, Owner, SeriesId, Setting};
 use achart_desktop::{
-    Host, LayerTarget, ManagerRequest, MultiWindowApp as _, NewChart, ShellEffect, TargetScope,
-    Variant, WindowKey,
+    Host, LayerTarget, ManagerRequest, MultiWindowApp as _, NewChart, ShellEffect, Subject,
+    TargetScope, Variant, WindowKey,
 };
 use achart_draw::input::{NamedKey, TextEvent};
 use achart_host::MenuContext;
@@ -15,6 +15,8 @@ use crate::app::tests::press;
 use crate::app::{AChart, PALETTE, installed_commands};
 use crate::bundled::{MOVING_AVERAGE, RSI};
 use crate::indicators::{self, Indicator, REMOVE};
+use crate::settings_ui::search::Destination;
+use crate::settings_ui::{Action, Page};
 use crate::test_support::{empty_folder, full_app, named_key_press, redo, undo};
 use crate::workspace;
 
@@ -269,4 +271,53 @@ fn a_charts_menu_opens_the_search_on_what_can_go() {
     app.before_step(&mut host, achart_core::Timestamp(2))
         .unwrap();
     assert!(!in_menu(&host) && !app.has_indicators);
+}
+
+#[test]
+fn its_settings_page_removes_an_indicator_and_goes_on_to_its_plugins() {
+    let folder = empty_folder("removals-settings");
+    let (mut app, mut host, window) = app_with_rsi(&folder);
+    add(&mut app, &mut host, window, "ema 20");
+    add(&mut app, &mut host, window, "rsi 14");
+    let rsi = rsi_node(&app, &host, window);
+    app.open_settings_full(&mut host, window);
+    let settings = app.settings.as_mut().unwrap();
+    settings.open_destination(&host, Destination::Subject(Subject::Node(rsi)));
+    let remove = Action::RemoveIndicator(rsi);
+    app.apply_settings_actions(&mut host, window, vec![remove.clone()]);
+    assert_eq!(labels(&app, &host, window), ["Remove EMA 20"]);
+    let page = app.settings.as_ref().unwrap().page();
+    assert_eq!(page, &Page::Plugin(RSI.into()));
+    assert!(draws_text(&mut app, &mut host, window, "RSI 14 removed"));
+
+    // One that is gone already changes nothing.
+    let revision = host.graph().revision();
+    app.apply_settings_actions(&mut host, window, vec![remove]);
+    assert_eq!(host.graph().revision(), revision);
+}
+
+#[test]
+fn only_an_indicators_page_can_remove() {
+    let folder = empty_folder("removals-settings-pages");
+    let (mut app, mut host, window) = app_with_rsi(&folder);
+    add(&mut app, &mut host, window, "ema 20");
+    let node = listed(&app, &host, window)[0].node;
+    let line = host
+        .graph()
+        .series_in_order()
+        .find(|(_, series)| series.inputs[0].node == node);
+    let line = line.unwrap().0;
+    let candles = host.price_series(chart_of(&app, window)).unwrap().0;
+    app.open_settings_full(&mut host, window);
+    for (subject, removes) in [
+        (Subject::Node(node), true),
+        // The Line view is of the same page.
+        (Subject::Series(line), true),
+        (Subject::Series(candles), false),
+    ] {
+        let settings = app.settings.as_mut().unwrap();
+        settings.open_destination(&host, Destination::Subject(subject));
+        let shows = draws_text(&mut app, &mut host, window, "Remove");
+        assert_eq!(shows, removes, "{subject:?}");
+    }
 }

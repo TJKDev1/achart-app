@@ -15,6 +15,7 @@ use super::catalog::{
 use super::search::{Destination, SearchHit, SearchResults};
 use super::views::{ChromeMessage, NavItem, NavSection};
 use super::{APP_PAGE, Page};
+use crate::indicators::{self, Indicator};
 use crate::picker::is_source;
 
 /// The navigation's headings for plugins, in order.
@@ -74,6 +75,19 @@ fn drawn_node(host: &Host, subject: Subject) -> Option<Subject> {
 /// The object a page about `subject` is of: the node a line draws, or `subject` itself.
 pub(super) fn object_of(host: &Host, subject: Subject) -> Subject {
     drawn_node(host, subject).unwrap_or(subject)
+}
+
+/// The indicator of `chart` that a page about `subject` is of, if it is one.
+pub(super) fn indicator_of(
+    host: &Host,
+    chart: Option<ChartId>,
+    subject: Subject,
+) -> Option<Indicator> {
+    let Subject::Node(node) = object_of(host, subject) else {
+        return None;
+    };
+    let mut indicators = indicators::on(host, chart?).into_iter();
+    indicators.find(|indicator| indicator.node == node)
 }
 
 /// The objects of `chart` with settings, less the lines that draw another's column, which share

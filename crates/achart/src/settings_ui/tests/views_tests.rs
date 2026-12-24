@@ -1,4 +1,4 @@
-use achart_core::{ChartId, Setting};
+use achart_core::{ChartId, NodeId, Setting};
 use achart_desktop::{Host, LayerTarget, LogicalSize, TargetScope, Variant};
 use achart_draw::Paint;
 use achart_draw::theme::{ColorToken, Lengths, Mode, Theme, ThemeFile};
@@ -21,6 +21,7 @@ use super::super::views::{
 };
 use super::super::{Action, EditTarget};
 use super::{Fixture, drawn_text, field};
+use crate::indicators::Indicator;
 
 fn unwrap_column<'a>(widget: &'a Widget<'a, ChromeMessage>) -> &'a [Widget<'a, ChromeMessage>] {
     let Widget::Scroll(scroll) = widget else {
@@ -491,7 +492,15 @@ fn a_pages_header_has_its_title_and_what_the_page_can_do() {
         ("Form".to_owned(), ChromeMessage::SetWhy(false)),
         ("Why this value?".to_owned(), ChromeMessage::SetWhy(true)),
     ];
-    let subject = header(HeaderMode::Views(views.to_vec(), 1));
+    let views_and = |remove| {
+        let views = views.to_vec();
+        header(HeaderMode::Views {
+            views,
+            shown: 1,
+            remove,
+        })
+    };
+    let subject = views_and(None);
     let Widget::Segmented(view) = &cells(&subject)[2] else {
         panic!("expected a view switch: {subject:?}");
     };
@@ -499,6 +508,20 @@ fn a_pages_header_has_its_title_and_what_the_page_can_do() {
     let on_select = view.on_select.as_ref().unwrap();
     assert_eq!(on_select.message(0), ChromeMessage::SetWhy(false));
     assert_eq!(on_select.message(1), ChromeMessage::SetWhy(true));
+
+    let average = Indicator {
+        node: NodeId::from_index(3),
+        plugin: "ind.ma".into(),
+        name: "EMA 20".into(),
+        readers: vec!["SMA 9".into()],
+    };
+    let removable = views_and(Some(average));
+    let [_, _, Widget::Button(remove), Widget::Segmented(_)] = cells(&removable) else {
+        panic!("expected Remove and the views: {removable:?}");
+    };
+    assert_eq!(remove.label, "Remove with SMA 9");
+    let removes = Action::RemoveIndicator(NodeId::from_index(3));
+    assert_eq!(remove.on_press, Some(ChromeMessage::Act(removes)));
 
     let chart = ChartId(42);
     let changed = header(HeaderMode::Changed {

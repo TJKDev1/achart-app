@@ -19,7 +19,7 @@ pub(crate) mod undo;
 mod views;
 
 use achart_chart::{ChartError, ChartView};
-use achart_core::{ChartId, Setting};
+use achart_core::{ChartId, NodeId, Setting};
 use achart_desktop::{
     ColourPicker, Cursor, FormContext, FormEdit, FormFrame, Host, LayerTarget, LogicalSize,
     PickerColours, PickerResponse, Preferences, SettingsScreen, Subject, TextArea, WindowKey,
@@ -113,6 +113,8 @@ pub(crate) enum Action {
     ResetChart(ChartId),
     /// Empties a layer: every value a page changes.
     ResetLayer(LayerTarget),
+    /// Takes an indicator off the chart, with those that read it.
+    RemoveIndicator(NodeId),
     Close,
 }
 
@@ -1507,7 +1509,12 @@ impl SettingsUi {
             Pane::Form | Pane::Why(_) => match &self.page {
                 Page::Subject { subject, .. } if !self.is_quick() => {
                     let (views, shown) = pages::views(host, self.chart, *subject, self.why);
-                    HeaderMode::Views(views, shown)
+                    let remove = pages::indicator_of(host, self.chart, *subject);
+                    HeaderMode::Views {
+                        views,
+                        shown,
+                        remove,
+                    }
                 }
                 Page::Subject { .. } | Page::Plugin(_) | Page::App | Page::Changed => {
                     HeaderMode::Plain
