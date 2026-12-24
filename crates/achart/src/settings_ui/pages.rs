@@ -9,8 +9,8 @@ use achart_host::{LayerValues, View};
 
 use super::catalog::{
     ALL_CHARTS, ChartSubject, SHARED_PLACE, chart_subjects, default_target, display_name,
-    format_setting, given_again, non_default_settings, own_place, plugin_schema, scope_label,
-    subject_plugin, subject_title,
+    format_setting, given_again, is_shared, non_default_settings, own_place, plugin_schema,
+    scope_label, subject_plugin, subject_title,
 };
 use super::search::{Destination, SearchHit, SearchResults};
 use super::views::{ChromeMessage, NavItem, NavSection};
@@ -286,8 +286,8 @@ pub(super) struct Scopes {
     pub(super) rule: Option<String>,
     /// The layer Reset empties, with the name of what it resets, unless it's empty already.
     pub(super) reset: Option<(String, LayerTarget)>,
-    /// Whether the plugin has advanced fields to show.
-    pub(super) has_more: bool,
+    /// The name of what Reset resets, also while it has nothing to reset.
+    pub(super) name: String,
 }
 
 /// `own_name`, such as This chart, and All charts for `object`, of `plugin`, whose layers are
@@ -325,12 +325,60 @@ fn places_of(
 }
 
 /// The layer of your defaults for `plugin`, on every chart.
-fn your_defaults(plugin: &str) -> LayerTarget {
+pub(super) fn your_defaults(plugin: &str) -> LayerTarget {
     LayerTarget {
         plugin: plugin.to_owned(),
         scope: TargetScope::Defaults,
         variant: Variant::All,
     }
+}
+
+/// The rules a value of `plugin` can be narrowed to from `chart`: for its symbol, then for its
+/// symbol and timeframe. A rule reaches only what a chart owns, so there are none for a source that
+/// several charts may read, or for a plugin that isn't drawn on charts, such as a panel.
+pub(super) fn rules_on(host: &Host, chart: Option<ChartId>, plugin: &str) -> Vec<Variant> {
+    let Some((chart, state)) = chart.and_then(|chart| Some((chart, host.graph().chart(chart)?)))
+    else {
+        return Vec::new();
+    };
+    let objects = chart_subjects(host, chart);
+    let object = objects.iter().find(|object| object.plugin == plugin);
+    let reaches = object.map_or_else(
+        || matches!(Group::of(host, plugin), Group::Chart | Group::Indicators),
+        |object| !is_shared(host, object.subject),
+    );
+    let (symbol, timeframe) = (&state.symbol, &state.timeframe);
+    if !reaches || symbol.is_empty() {
+        return Vec::new();
+    }
+    let mut rules = vec![Variant::Symbol(symbol.clone())];
+    if !timeframe.is_empty() {
+        rules.push(Variant::Both {
+            symbol: symbol.clone(),
+            timeframe: timeframe.clone(),
+        });
+    }
+    rules
+}
+
+/// The page that changes your defaults for `rule` of `plugin`, which is on one of its objects on
+/// `chart`, or `None` if the chart has none.
+pub(super) fn rule_page(
+    host: &Host,
+    chart: Option<ChartId>,
+    plugin: &str,
+    rule: Variant,
+) -> Option<Page> {
+    let objects = chart_subjects(host, chart?);
+    let object = objects.into_iter().find(|object| object.plugin == plugin)?;
+    Some(Page::Subject {
+        subject: object.subject,
+        target: LayerTarget {
+            variant: rule,
+            ..your_defaults(plugin)
+        },
+        view: View::Full,
+    })
 }
 
 /// The rules for a symbol or timeframe among `stack`, the layers of `object`, by name.
@@ -360,6 +408,25 @@ pub(crate) fn reset_name(host: &Host, target: &LayerTarget) -> String {
         | TargetScope::Preset(..)
         | TargetScope::Series(_) => display_name(host, &target.plugin),
     }
+}
+
+/// How many advanced fields the form of `page` can show under the others. The Quick panel has only
+/// the main fields.
+pub(super) fn advanced_fields(host: &Host, page: &Page) -> usize {
+    let plugin = match page {
+        Page::App
+        | Page::Changed
+        | Page::Subject {
+            view: View::Primary,
+            ..
+        } => None,
+        Page::Plugin(_) | Page::Subject { .. } => page.plugin(),
+    };
+    let schema = plugin.and_then(|plugin| plugin_schema(host, plugin));
+    let fields = schema.into_iter().flat_map(SettingsSchema::fields);
+    fields
+        .filter(|field| field.importance == Importance::Advanced)
+        .count()
 }
 
 /// The scopes of `page`, or `None` for one that changes the app's own settings.
@@ -405,24 +472,14 @@ pub(super) fn scopes(
         _ => (0, None),
     };
     let is_set = has_values(host, preferences, schema, &target);
-    // The Quick panel has only the main fields.
-    let is_quick = matches!(
-        page,
-        Page::Subject {
-            view: View::Primary,
-            ..
-        }
-    );
-    let has_advanced = schema
-        .fields()
-        .any(|field| field.importance == Importance::Advanced);
+    let name = reset_name(host, &target);
     Some(Scopes {
         places,
         shown,
         rules,
         rule,
-        reset: is_set.then(|| (reset_name(host, &target), target)),
-        has_more: has_advanced && !is_quick,
+        reset: is_set.then(|| (name.clone(), target)),
+        name,
     })
 }
 

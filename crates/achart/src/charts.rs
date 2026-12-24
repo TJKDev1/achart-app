@@ -519,7 +519,7 @@ pub(crate) fn place_missing_bars(
 
 /// Takes back the undo group the graph has open, and the windows with it. A failure to is
 /// reported, and the edits stay.
-fn abandon(host: &mut Host, windows: &mut Windows) {
+pub(crate) fn abandon(host: &mut Host, windows: &mut Windows) {
     if let Err(error) = try_abandon(host, windows) {
         crate::report(&format!("couldn't take back a part-made edit: {error}"));
     }

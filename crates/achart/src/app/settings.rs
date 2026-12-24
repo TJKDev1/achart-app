@@ -22,7 +22,7 @@ use crate::settings_ui::catalog::{chart_reset_plan, format_setting, plugin_schem
 use crate::settings_ui::pages::reset_name;
 use crate::settings_ui::undo::{PrefSnapshot, PrefUndo, write_app_setting};
 use crate::settings_ui::{
-    Action as SettingsAction, Change, EditTarget, SettingsEnv, SettingsUi, SubjectOpen,
+    Action as SettingsAction, Change, EditTarget, Move, SettingsEnv, SettingsUi, SubjectOpen,
 };
 use crate::shell;
 use crate::toast::Walk;
@@ -216,6 +216,7 @@ impl AChart {
                     },
                 ),
             },
+            SettingsAction::Move(moved) => self.move_value(host, window, &moved),
             SettingsAction::ResetChart(chart) => self.reset_chart_settings(host, window, chart),
             SettingsAction::ResetLayer(target) => self.reset_page(host, window, &target),
         }
@@ -362,24 +363,61 @@ impl AChart {
         };
         let before = self.content_revision(host);
         host.graph_mut().begin_group_with_label(label.as_str());
-        let made = edit_and_feed(host, |host| {
-            // Your defaults are in the preferences file as well as the workspace's copy, for
-            // every chart or for a symbol or timeframe.
-            if target.scope == TargetScope::Defaults {
-                let edit = [(edit.field, next)];
-                return host
-                    .set_your_defaults(&target.plugin, &target.variant, &edit)
-                    .map_err(|error| error.to_string());
-            }
-            host.set_layer_value(target, edit.field, next)
-                .map_err(|error| error.to_string())
-        });
+        let made = edit_and_feed(host, |host| set_in_layer(host, target, edit.field, next));
         host.graph_mut().end_group();
         if let Err(error) = made {
             report(&format!("couldn't update `{}`: {error}", edit.field));
             return;
         }
         self.edited_graph(host, window, before, label);
+    }
+
+    /// Moves a value from the layer that holds it to your defaults, as one undo step with a toast.
+    /// If part of it fails, everything stays as it was, the steps to undo and redo included.
+    fn move_value(&mut self, host: &mut Host, window: WindowKey, moved: &Move) {
+        let Move {
+            from,
+            to,
+            field,
+            value,
+        } = moved;
+        // `set_your_defaults` takes a name the plugin doesn't have.
+        let known = plugin_schema(host, &from.plugin).and_then(|schema| schema.field(field));
+        let Some(label) = known.map(|field| toast_label(&Change::Set(value.clone()), field)) else {
+            return;
+        };
+        let target = LayerTarget {
+            plugin: from.plugin.clone(),
+            scope: TargetScope::Defaults,
+            variant: to.clone(),
+        };
+        let in_file = in_preferences(host, &target, field);
+        let before = self.content_revision(host);
+        host.graph_mut().begin_group_with_label(label);
+        let made = edit_and_feed(host, |host| {
+            set_in_layer(host, &target, field, Some(value.clone()))?;
+            set_in_layer(host, from, field, None).inspect_err(|_| {
+                // Taking the group back doesn't take back the preferences file. If it is what
+                // failed, it keeps the value it has now.
+                if let Err(error) = set_in_layer(host, &target, field, in_file) {
+                    report(&format!("couldn't put `{field}` back: {error}"));
+                }
+            })
+        });
+        if let Err(error) = made {
+            report(&format!("couldn't move `{field}`: {error}"));
+            charts::abandon(host, &mut self.windows);
+            let after = self.content_revision(host);
+            if let Some(undo) = &mut self.pref_undo {
+                undo.follow(before, after);
+            }
+            return;
+        }
+        host.graph_mut().end_group();
+        if let Some(settings) = &mut self.settings {
+            settings.follow_move(host, moved);
+        }
+        self.edited_graph(host, window, before, moved.toast());
     }
 
     /// Shows the Undo toast `label` for a live edit that the graph's history took as a step,
@@ -448,6 +486,39 @@ impl AChart {
             self.toasts.edited(window, label, revision);
         }
     }
+}
+
+/// The value of `field` that the preferences file holds in your defaults for the variant of
+/// `target`. The workspace's copy may hold another.
+fn in_preferences(host: &Host, target: &LayerTarget, field: &str) -> Option<Setting> {
+    let file = charts::your_defaults(host, &target.plugin);
+    let values = if target.variant == Variant::All {
+        Some(&file.values)
+    } else {
+        let mut rules = file.variants.iter();
+        rules
+            .find(|(rule, _)| *rule == target.variant)
+            .map(|(_, values)| values)
+    };
+    values?.get(field).cloned()
+}
+
+/// Sets `field` in the layer `target` to `value`, or takes it out with `None`. Your defaults, for
+/// every chart or for a symbol or timeframe, are in the preferences file as well as the
+/// workspace's copy.
+fn set_in_layer(
+    host: &mut Host,
+    target: &LayerTarget,
+    field: &str,
+    value: Option<Setting>,
+) -> Result<(), String> {
+    if target.scope == TargetScope::Defaults {
+        return host
+            .set_your_defaults(&target.plugin, &target.variant, &[(field, value)])
+            .map_err(|error| error.to_string());
+    }
+    host.set_layer_value(target, field, value)
+        .map_err(|error| error.to_string())
 }
 
 /// Removes every value of the layer `target`, a rule of your defaults from the preferences file

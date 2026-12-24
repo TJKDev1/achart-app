@@ -682,6 +682,22 @@ fn escape_drops_typed_text_and_leaving_the_field_applies_it() {
 }
 
 #[test]
+fn text_typed_and_deleted_again_is_no_edit() {
+    let fx = typing_fixture("settings-draft-same");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let mut ui = typing_in_source(&fx, &theme);
+    assert!(ui.draft.is_some());
+    // The saved text again, which the `x` took the place of.
+    drop(ui.input(env, &named(NamedKey::Backspace), SIZE));
+    drop(ui.text(env, &TextEvent::Commit("close".into())));
+    drop(ui.draw(env, SIZE));
+    assert_eq!(ui.draft, None);
+    let left = ui.input(env, &named(NamedKey::Tab), SIZE);
+    assert_eq!(left.actions, [], "the place still inherits it");
+}
+
+#[test]
 fn moving_the_pointer_over_the_pane_leaves_typed_text_unapplied() {
     let fx = typing_fixture("settings-draft-hover");
     let theme = Theme::new(Mode::Dark);
@@ -1349,4 +1365,37 @@ fn live_layer_edits_and_reset_update_resolved_settings() {
             .ok(),
         Some(500)
     );
+}
+
+#[test]
+fn a_result_knows_whether_its_place_holds_the_value() {
+    let mut fx = Fixture::new("settings-search-held");
+    let everywhere = |value: Option<Setting>| [("hollow", value)];
+    let held = |fx: &Fixture| -> Vec<(&'static str, bool)> {
+        let theme = Theme::new(Mode::Dark);
+        let found = search_fields(fx.env(&theme), Some(fx.chart), "hollow up candles");
+        let hits = found.hits.iter().filter(|hit| hit.field.name == "hollow");
+        hits.map(|hit| (hit.place, hit.held)).collect()
+    };
+    let (here, all) = ("This chart", "All charts");
+    assert_eq!(held(&fx), [(here, false), (all, false)], "the default");
+    let on = Setting::Bool(true);
+    let host = &mut fx.host;
+    host.set_your_defaults("chart.candles", &Variant::All, &everywhere(Some(on)))
+        .unwrap();
+    assert_eq!(held(&fx), [(here, false), (all, true)]);
+    let candles = super::pages::candles(&fx);
+    let stack = fx.host.settings_stack(candles).unwrap();
+    let own = default_target(&stack, candles).unwrap();
+    let off = Some(Setting::Bool(false));
+    fx.host.set_layer_value(&own, "hollow", off).unwrap();
+    assert_eq!(held(&fx), [(here, true), (all, true)]);
+
+    let theme = Theme::new(Mode::Dark);
+    let app = search_fields(fx.env(&theme), None, "theme");
+    let app = app
+        .hits
+        .iter()
+        .find(|hit| hit.destination == Destination::App);
+    assert!(app.unwrap().held, "setting it again changes nothing");
 }

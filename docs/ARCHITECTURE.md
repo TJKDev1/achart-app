@@ -1061,25 +1061,47 @@ page's row already shows what a press did.
 
 **A plugin's page** (`settings_ui::pages`) has the engine's form under the app's own header, which
 `SettingsScreen::draw_in` leaves to the app. The row under the title says whose values the page
-changes: This chart, which is the object's own values, All charts, which is your defaults, or a
-rule for the chart's symbol or timeframe. At its right Reset empties that layer as one undo step,
-and More settings shows the advanced fields of a plugin that has any. A plugin
-with several objects on a chart, and any indicator, has a page for each of them under its own, which
-then changes all charts only. An indicator's object also has the line that draws it, as a view
-beside Form and "Why this value?". A source no chart owns says This source instead of This
+changes: This chart, which is the object's own values, All charts, which is your defaults, or a rule
+for the chart's symbol or timeframe. At its right Reset empties that layer as one undo step. The row
+leaves words out until it fits on one line, first the name after Reset, and in the end cuts a chosen
+rule's name. It counts Reset's room also while Reset doesn't show, so nothing in it moves when a
+value changes. The menu of rules is on the switch's track, and a chosen rule becomes one of the
+switch's options. Under the form, More settings shows the advanced fields of a plugin that has any.
+A plugin with several objects on a chart, and any indicator, has a page for each of them under its
+own, which then changes all charts only. An indicator's object also has the line that draws it, as a
+view beside Form and "Why this value?". A source no chart owns says This source instead of This
 chart, since every chart that reads it shares its values, and its plugin's page leads there only
-while it has some. The Quick panel is the same page of one object without
-the navigation, as tall as its form. A press outside the form reaches the form first, so a number
-typed there is sent before another page opens.
+while it has some. The Quick panel is the same page of one object without the navigation, as tall as
+its form. A press outside the form reaches the form first, so a number typed there is sent before
+another page opens.
 
 A colour in the form opens the engine's own picker beside its field. The dot of a changed value
 sends `FormEdit::Origin`, for which the screen opens an `achart_ui::Card` (`settings_ui::origin`):
-where the value was set, the value, the next one it covers, the default and Reset, which takes the
-value out of the layer that set it. The card is drawn last and takes every event while it is open,
-so Escape or a press outside closes the card and not Settings. While the picker or a list of the
-form is open, the form likewise hears of each input first. A colour in Search
-opens the same picker, an `achart_desktop::ColourPicker` that the screen holds and draws last, and
-every place that names a colour uses the form's `colour_label`.
+where the value was set, the value, the next one it covers, the default, and what can be done with
+it. Reset takes the value out of the layer that set it. "Use on all charts" and "Only BTC charts"
+send an `Action::Move`. `AChart` sets the value in your defaults, or in their rule for the chart's
+symbol or its symbol and timeframe, then takes it out of the layer that had it, in one undo group.
+If either fails, it writes the value the file had back and abandons the group, so the steps to undo
+and redo stay as they were. Only the file can be left half done, if it can't be written any more
+after the first of the two: the engine has no call yet that makes both in one write. After a move
+out of the All charts page, the page goes on to the rule.
+
+`origin.rs` offers a place only if this chart reads it, no layer between the two holds a value, and
+no rule of your defaults loses by the move. The first means that a source several charts read, and a
+plugin that isn't drawn on charts, have no rule to go to. This chart's own value may still cover a
+default that goes from all charts to a rule. A rule may not lose its value, nor charts that the move
+doesn't name: a rule for a symbol goes before one for a timeframe, so "Only BTC charts" isn't
+offered while any timeframe's rule holds a value. "Only BTC 1h charts" says which charts it takes,
+from a BTC rule or a 1h rule too. A default for all charts goes to a rule only if no other rule
+holds one for the same charts, and if the file and the copy have the same default, since the move
+takes it out of both. The checks read both places a move writes: the preferences file, which another
+workspace may have changed, and this workspace's copy. The engine doesn't list the copy's rules, so
+of those `Rules` asks for each timeframe an open chart or the file names. A line's column stays,
+since it is one of what the line draws. The card is drawn last and takes every event while it is
+open, so Escape or a press outside closes the card and not Settings. While the picker or a list of
+the form is open, the form likewise hears of each input first. A colour in Search opens the same
+picker, an `achart_desktop::ColourPicker` that the screen holds and draws last, and every place that
+names a colour uses the form's `colour_label`.
 
 **The preview.** The page of a plugin that draws on the chart, or of one of its objects, has a
 small chart on its right, which shows what an edit does while the dialog covers the window's own.
@@ -1093,7 +1115,9 @@ Every page shows human-readable plugin names and scope labels. A moving average 
 its type and length, such as `EMA 20`, and its line as `EMA 20 line`. A preset scope shows the
 built-in preset's label or the user file's name without its extension. App settings read only
 `SETTINGS`, so internal `[app]` keys in `preferences.toml` such as `picker.pinned` never appear in
-Settings, Search or Changed. A column setting offers the columns of what its node or series reads,
+Settings, Search or Changed. A search result whose place doesn't hold the value it shows, since
+the default or another place gives it, sets that value there when it is picked or entered again, as
+the engine's form does. A column setting offers the columns of what its node or series reads,
 on a page of your defaults those of the chart's bars; with no chart it is a text field. A text
 field commits on Enter, Done or losing the focus, and Escape drops what was typed, so a part-typed
 name never reaches a node. Changed goes through every set layer of a chart's stack, including those

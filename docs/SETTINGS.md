@@ -31,7 +31,7 @@ Each tier shows more than the one before and uses the same field rows.
 |---|---|---|
 | On the object | Click an indicator line, a drawing or a legend name | A popover with the first primary fields, at most three, the scope control and "All settings" |
 | Quick panel | Double-click the object, or "Settings" in its menu | Presets, then the primary view (ADR 0062's primary fields), the scope control, "Reset RSI" and "All settings" |
-| Full page | "All settings", the toolbar or Ctrl+K | Every field by group, inputs before style; advanced fields behind an "Advanced" switch; search, Changed and History |
+| Full page | "All settings", the toolbar or Ctrl+K | Every field by group, inputs before style; advanced fields behind "More settings" under the others; search, Changed and History |
 | Advanced | The page's view switch: Form, Why this value?, File | Every layer that holds a value, the workspace and window layers, "Other symbol or timeframe…", and the raw share file |
 
 The popover stays inside the chart, where it covers the fewest points of the series being
@@ -39,8 +39,8 @@ edited, and nested pickers open beside it. The quick panel docks on the right in
 layouts without a dock, such as Focus, it opens in its own column beside the chart and never
 covers a series. Enter in a popover confirms, closes it and returns focus to the object.
 
-An advanced field the user has set shows in the full view even with the switch off, so a set
-value is never hidden.
+An advanced field the user has set shows in the full view also while "More settings" is closed, so
+a set value is never hidden. The engine's form doesn't do that yet (§12).
 
 ## 3. Where the settings open
 
@@ -64,6 +64,9 @@ the session.
 
 Other large surfaces, such as the plugin manager and the script editor, open the same way when
 they come.
+
+The dialog is useful in windows from 560 px wide: every row fits there, with a long rule's name cut
+short. In a narrower one labels break inside their words.
 
 ## 4. Hiding buttons
 
@@ -117,9 +120,13 @@ Typing the default value keeps the dot, since the value is now pinned; Reset rem
 
 Hovering or focusing the dot opens its card: where the value is set, "Default 14 bars", then one
 vertical list of actions: Reset, "Use on all charts", "Only BTC-PERP charts", "Only BTC-PERP 1h
-charts". "Use on all charts" moves the value up: it sets All charts and removes it from this
-chart, in one step. In the legend the dot sits raised after the name and its card lists what
-changed on that line.
+charts". "Use on all charts" moves the value up: it sets All charts and removes it from this chart,
+in one step. From the page for All charts, the page goes on to the rule that has the value now. An
+action is offered only where something here reads the place, no value between the two covers it, and
+no rule loses its value or charts that the action doesn't name: "Only BTC charts" would take BTC
+charts from a rule for a timeframe. "Use on all charts" replaces the default for all charts. The
+column a line draws stays with the line. In the legend the dot sits raised after the name and its
+card lists what changed on that line.
 
 ### Presets
 
@@ -257,7 +264,7 @@ The nouns we keep: **Preset** (values for one plugin), **Layout** (windows and c
 | A narrower value wins | Set for BTC-PERP 15m charts: 9 bars · Edit there |
 | Dot card | Reset, Use on all charts, Only BTC-PERP charts |
 | Resets | Reset, Reset RSI, Reset chart |
-| Page | All settings, Changed, History, Backups, Why this value?, File, Advanced |
+| Page | All settings, Changed, History, Backups, Why this value?, File, More settings, Fewer settings |
 | Opening | Open settings as: Last used, Dialog, Full screen, Window |
 | Chrome | Hide this button, Show, Hidden buttons |
 | Inspect | Change for this chart, Edit theme, Show in settings |
@@ -284,6 +291,9 @@ the rule.
   undoable edit across both.
 - **The mode the settings open in.** ADR 0064's Open settings call takes a target and a view, not
   dialog, full screen or window.
+- **Notes under a field.** "Set for BTC-PERP 15m charts: 9 bars · Edit there" (§5) goes between the
+  form's rows, and an app can't put one there.
+- **Set advanced fields.** The form hides them with the other advanced fields (§2).
 - **Inspect.** ADR 0062 tells the form which layer set a value, but nothing maps a pixel to the
   setting and token that drew it.
 
