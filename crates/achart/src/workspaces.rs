@@ -642,6 +642,7 @@ impl AChart {
             left.display()
         ));
         self.windows = workspace::new_windows(host);
+        self.told.keyboard.clear();
         self.saver = None;
         false
     }
@@ -662,6 +663,7 @@ impl AChart {
             )?;
         crate::report_unopened(&mut self.dialogs, &started, folder);
         self.windows = windows;
+        self.told.keyboard.clear();
         self.watchlist = WatchlistState::new(host);
         // The old windows' keys may come back for the new ones.
         self.trust.forget_windows();

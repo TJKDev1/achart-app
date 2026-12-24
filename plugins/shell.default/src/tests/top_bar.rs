@@ -601,7 +601,7 @@ fn readout_runs(item: &Item) -> Vec<(String, Length, Weight, Paint)> {
 #[test]
 fn readout_symbol_is_large_and_strong_with_the_timeframe_muted() {
     let metrics = Metrics::of(&custom_lengths(), &FixedMeasure, RAIL);
-    let Readout { item, legend, .. } = readout_item(
+    let Readout { item, legend } = readout_item(
         &sample_chart(1, "BTCUSDT", "1h", Some("94,200")),
         rect(0.0, 0.0, 800.0, 600.0),
         &metrics,
@@ -792,6 +792,22 @@ fn tabs_of_the_same_symbol_tell_themselves_apart_by_timeframe() {
     view.charts[0].timeframe = "1h".into();
     view.charts[1].timeframe = "1d".into();
     assert_eq!(tabs(&view), ["All", "BTCUSDT 1h", "BTCUSDT 1D"]);
+    view.charts[1].timeframe = "1h".into();
+    assert_eq!(tabs(&view), ["All", "BTCUSDT 1h · 1", "BTCUSDT 1h · 2"]);
+    // Their place among those that say the same, not in the window.
+    let mut four = view.clone();
+    four.charts
+        .insert(1, sample_chart(3, "BTCUSDT", "4h", None));
+    four.charts.push(sample_chart(4, "BTCUSDT", "4h", None));
+    assert_eq!(
+        tabs(&four)[1..],
+        [
+            "BTCUSDT 1h · 1",
+            "BTCUSDT 4h · 1",
+            "BTCUSDT 1h · 2",
+            "BTCUSDT 4h · 2"
+        ]
+    );
     view.charts[1].timeframe = String::new();
     assert_eq!(tabs(&view), ["All", "BTCUSDT 1h", "BTCUSDT"]);
     view.charts[0].symbol = String::new();
@@ -885,7 +901,10 @@ fn a_narrow_top_bar_drops_chart_controls_in_order() {
         (Compact::NoTabs, "seg All BTCUSDT ETHUSDT@1"),
         (Compact::NoTimeframe, "menu 1h"),
     ];
-    let mut width_before = needs(Compact::Full);
+    let own_name = at(needs(Compact::Full) - 0.5);
+    assert_eq!(own_name, at(needs(Compact::OwnName)), "the room goes first");
+    assert!(own_name.contains(&"text Kraken".to_owned()), "{own_name:?}");
+    let mut width_before = needs(Compact::OwnName);
     for (compact, gone) in steps {
         let shown = at(needs(compact));
         let before = at(width_before - 0.5);
@@ -1129,7 +1148,7 @@ pub(super) fn paints(commands: &[Command]) -> Vec<(&str, Paint)> {
 
 /// What the top bar over `view` draws with `installed`, as [`paints`] gives it, in a theme that marks
 /// its selected rows.
-fn bar_paints(mut view: WindowView, installed: Installed) -> Vec<(String, Paint)> {
+pub(super) fn bar_paints(mut view: WindowView, installed: Installed) -> Vec<(String, Paint)> {
     view.width = 1400.0;
     view.content.width = 1400.0;
     let mut lengths = Lengths::base();
@@ -1151,7 +1170,7 @@ fn bar_paints(mut view: WindowView, installed: Installed) -> Vec<(String, Paint)
 }
 
 /// The colours of what `found` draws under the name `what`.
-fn colors(found: &[(String, Paint)], what: &str) -> Vec<Paint> {
+pub(super) fn colors(found: &[(String, Paint)], what: &str) -> Vec<Paint> {
     let drawn = found.iter().filter(|(name, _)| name == what);
     drawn.map(|&(_, color)| color).collect()
 }

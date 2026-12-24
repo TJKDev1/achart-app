@@ -4,21 +4,22 @@ use achart_sdk::Shell as _;
 use achart_sdk::core::WindowId;
 use achart_sdk::draw::input::{Input, PointerAction};
 use achart_sdk::draw::theme::{ColorToken, LengthToken, Lengths, Mode, Theme, ThemeFile};
-use achart_sdk::draw::{Command, Paint, Point, Rect};
+use achart_sdk::draw::{Command, Length, Paint, Point, Rect};
 use achart_sdk::host::command::Availability;
 use achart_sdk::shell::{Installed, InstalledCommand, Item, ToolPlugin, WindowView};
 use achart_ui::{Axis, Button, ButtonIcon, ButtonKind, Icon, Widget};
 
-use super::details::installed_command;
+use super::details::{installed_command, text_origins};
 use super::top_bar::paints;
 use super::{
     FixedMeasure, Recorded, Recorder, click, near, pointer_event, rail_button, sample_chart, send,
     single_chart_view,
 };
 use crate::Workstation;
-use crate::chrome::{BASELINE_RATIO, CommandRef, Message, OVERLAY_STEP};
+use crate::chrome::{CommandRef, Message, OVERLAY_STEP, caps_width};
 use crate::layout::{Metrics, contains, text_width};
-use crate::rail::{TipPlace, Tool, rail_tree, tip_item, tools, written_labels};
+use crate::rail::{Tool, rail_tree, tip_item, tools, written_labels};
+use crate::surface::Env;
 
 /// An app command, a panel's command and two tool plugins: Trend line with a command, and an
 /// unnamed one, the active tool, whose only command is disabled.
@@ -99,7 +100,7 @@ fn point_at(shell: &mut Workstation<Recorder>, action: PointerAction, point: Poi
     send(shell, pointer_event(action, point), &Lengths::base()).redraw
 }
 
-/// The words of the open tooltip, with where the first starts.
+/// The words of the open tooltip and then its keys, with where the first starts.
 fn tip(shell: &mut Workstation<Recorder>) -> Option<(Vec<String>, Point)> {
     let items = view(shell);
     let commands = items.iter().find_map(|item| match item {
@@ -113,18 +114,28 @@ fn tip(shell: &mut Workstation<Recorder>) -> Option<(Vec<String>, Point)> {
         }
         Item::Drawing { .. } | Item::Charts { .. } | Item::Panel { .. } => None,
     })?;
-    let mut words = Vec::new();
-    let mut first = None;
-    for command in commands {
-        if let Command::Text {
-            content, origin, ..
-        } = command
-        {
-            words.push(content.clone());
-            first.get_or_insert(*origin);
-        }
+    let words = text_origins(commands);
+    let first = words.first()?.1;
+    let words = words.into_iter().map(|(word, _)| word.to_owned());
+    Some((words.collect(), first))
+}
+
+/// The box that a tooltip's `commands` fill first.
+fn box_of(commands: &[Command]) -> Rect {
+    let Some(Command::FillTriangles { color, triangles }) = commands.first() else {
+        panic!("a filled shape: {commands:?}");
+    };
+    assert_eq!(*color, Paint::Token(ColorToken::Accent));
+    let points = || triangles.iter().flatten();
+    let least = |of: fn(&Point) -> f32| points().map(of).fold(f32::MAX, f32::min);
+    let most = |of: fn(&Point) -> f32| points().map(of).fold(f32::MIN, f32::max);
+    let (x, y) = (least(|point| point.x), least(|point| point.y));
+    Rect {
+        x,
+        y,
+        width: most(|point| point.x) - x,
+        height: most(|point| point.y) - y,
     }
-    Some((words, first?))
 }
 
 #[test]
@@ -393,17 +404,17 @@ fn the_bar_and_the_rail_start_on_whole_pixels_in_every_bundled_theme() {
 }
 
 #[test]
-fn a_tooltip_leaves_the_price_it_would_cover_free() {
-    let tops = |price: Option<&str>| {
-        let mut shell: Workstation<Recorder> = Workstation::default();
-        shell.installed(with_tools()).unwrap();
-        let chart = sample_chart(1, "BTC/USD", "1h", price);
-        let view = WindowView {
-            charts: vec![chart],
-            ..single_chart_view(None)
-        };
-        shell.view(&view, &Lengths::base(), &FixedMeasure).unwrap();
-        let button = rail_button(&shell, 1);
+fn a_tooltip_stays_level_with_its_button_over_a_price() {
+    let mut shell: Workstation<Recorder> = Workstation::default();
+    shell.installed(with_tools()).unwrap();
+    let chart = sample_chart(1, "BTC/USD", "1h", Some("94,200"));
+    let view = WindowView {
+        charts: vec![chart],
+        ..single_chart_view(None)
+    };
+    shell.view(&view, &Lengths::base(), &FixedMeasure).unwrap();
+    for index in 0..=2 {
+        let button = rail_button(&shell, index);
         point_at(&mut shell, PointerAction::Moved, button);
         let viewed = shell.view(&view, &Lengths::base(), &FixedMeasure).unwrap();
         let tip = viewed.items.iter().find_map(|item| match item {
@@ -411,18 +422,13 @@ fn a_tooltip_leaves_the_price_it_would_cover_free() {
                 step: OVERLAY_STEP,
                 commands,
                 ..
-            } => Some(commands.clone()),
+            } => Some(box_of(commands)),
             Item::Drawing { .. } | Item::Charts { .. } | Item::Panel { .. } => None,
         });
-        let Some([Command::FillRects { rects, .. }, ..]) = tip.as_deref() else {
-            panic!("a tooltip: {tip:?}");
-        };
-        rects[0].y
-    };
-    assert!(
-        tops(Some("94,200")) < tops(None),
-        "above the price instead of on it"
-    );
+        let tip = tip.expect("a tooltip");
+        let off = tip.y + tip.height / 2.0 - button.y;
+        assert!(off.abs() <= 0.5, "button {index}: {off} off");
+    }
 }
 
 #[test]
@@ -475,8 +481,8 @@ fn a_tooltip_names_the_button_under_the_pointer_with_its_shortcut() {
         .unwrap();
     let mut heights = Vec::new();
     for (index, words) in [
-        (0, vec!["Pointer", "Ctrl+Shift+V"]),
-        (1, vec!["Trend line", "Ctrl+Shift+L"]),
+        (0, vec!["Pointer", "Ctrl", "Shift", "V"]),
+        (1, vec!["Trend line", "Ctrl", "Shift", "L"]),
         (2, vec!["tool.fib"]),
     ] {
         let button = rail_button(&shell, index);
@@ -495,72 +501,115 @@ fn a_tooltip_names_the_button_under_the_pointer_with_its_shortcut() {
     assert_eq!(tip(&mut shell), None, "no button there");
 }
 
-#[test]
-fn a_tooltip_fits_its_words_beside_the_middle_of_its_button() {
+/// The tooltip of the button `index` of the fixture's rail in `lengths`.
+fn placed(index: usize, lengths: &Lengths) -> Vec<Command> {
     let shell = viewed_shell();
-    let chrome = shell.windows.values().next().unwrap();
-    let rail = chrome.geometry.rail.unwrap();
-    let metrics = &chrome.metrics;
-    let placed = |index, price| {
-        let place = TipPlace { strip: rail, price };
-        let item = tip_item(index, &with_tools(), place, metrics, &FixedMeasure).unwrap();
-        let Item::Drawing { commands, .. } = item else {
-            panic!("a drawing");
-        };
-        let mut bounds = None;
-        let mut words = Vec::new();
-        for command in commands {
-            match command {
-                Command::FillRects { rects, .. } => bounds = rects.first().copied(),
-                Command::Text { origin, .. } => words.push(origin),
-                Command::Shadow { .. }
-                | Command::FillTriangles { .. }
-                | Command::Segments { .. }
-                | Command::Polyline { .. }
-                | Command::StrokeRects { .. }
-                | Command::Clip { .. } => {}
-            }
-        }
-        (bounds.unwrap(), words)
+    let strip = shell.windows[&WindowId(0)].geometry.rail.unwrap();
+    let env = Env {
+        lengths,
+        measure: &FixedMeasure,
     };
-    let width = |text: &str| text_width(text, metrics.text_sm, &FixedMeasure);
-    let gap = metrics.space_md;
+    let metrics = Metrics::of(lengths, &FixedMeasure, &[]);
+    let item = tip_item(index, &with_tools(), strip, &metrics, env).unwrap();
+    let Item::Drawing { commands, .. } = item else {
+        panic!("a drawing");
+    };
+    commands
+}
+
+#[test]
+fn a_tooltip_fits_its_words_and_keys_beside_the_middle_of_its_button() {
+    let shell = viewed_shell();
+    let rail = shell.windows[&WindowId(0)].geometry.rail.unwrap();
+    let lengths = Lengths::base();
+    let metrics = metrics();
+    let width = |text: &str| text_width(text, metrics.text_xs, &FixedMeasure);
+    let (pad_x, pad_y) = (metrics.space_md - 1.0, metrics.space_sm - 1.0);
     let left = rail.rect.x + rail.rect.width + metrics.space_sm;
-    let height = metrics.line_sm + metrics.space_sm + metrics.space_sm;
 
-    let (named, words) = placed(1, None);
-    let keys_at = left + gap + width("Trend line") + gap;
+    let drawn = placed(1, &lengths);
+    let named = box_of(&drawn);
+    let words = text_origins(&drawn);
+    let height = (metrics.line_md + 2.0 * pad_y).ceil();
     assert!(near(named.x, left) && near(named.height, height));
-    assert!(near(words[0].x, left + gap) && near(words[1].x, keys_at));
-    let baseline = named.y + metrics.space_sm + metrics.line_sm * BASELINE_RATIO;
-    assert!(near(words[0].y, baseline) && near(words[1].y, baseline));
-    let end = keys_at + width("Ctrl+Shift+L") + gap;
-    assert!(near(named.x + named.width, end));
-    let middle = rail_button(&shell, 1).y;
-    assert!(near(named.y + height / 2.0, middle));
+    let middle = named.y + height / 2.0;
+    assert!((middle - rail_button(&shell, 1).y).abs() <= 0.5);
+    assert!(near(named.y, named.y.round()), "sharp edges");
 
-    let (unbound, words) = placed(2, None);
-    assert_eq!(words.len(), 1);
-    assert!(near(unbound.width, gap + width("tool.fib") + gap));
-
-    // A price above or below, touching it, leaves it beside its button; one it would cover doesn't.
-    let price = |y: f32| Rect {
-        x: left,
-        y,
-        width: 100.0,
-        height: 30.0,
-    };
-    for (y, top) in [
-        (named.y - 30.0, named.y),
-        (named.y - 29.0, named.y - 29.0 - height),
-        (named.y + height - 1.0, named.y - 1.0),
-        (named.y + height, named.y),
-    ] {
-        let (moved, words) = placed(1, Some(price(y)));
-        assert!(near(moved.y, top), "{moved:?} with a price at {y}");
-        assert!(near(words[0].y - moved.y, baseline - named.y));
-        assert!(near(moved.x, left));
+    // A cap is as wide as its key and `space.small` on each side, and a square at least.
+    let cap = |key: &str| (width(key) + 2.0 * metrics.space_sm).max(metrics.line_md);
+    let mut x = left + pad_x + width("Trend line") + metrics.space_sm;
+    assert_eq!(words.len(), 4, "{words:?}");
+    assert_eq!(words[0].0, "Trend line");
+    assert!(near(words[0].1.x, left + pad_x));
+    for ((key, at), expected) in words[1..].iter().zip(["Ctrl", "Shift", "L"]) {
+        assert_eq!(*key, expected);
+        assert!(near(at.x, x + (cap(key) - width(key)) / 2.0), "{key}");
+        x += cap(key) + metrics.space_sm;
     }
+    // The box ends on a whole pixel, `space.medium` less a line after the last cap.
+    let over = named.x + named.width - (x - metrics.space_sm + pad_x);
+    assert!((-0.01..1.0).contains(&over), "{over}");
+    assert!(near(named.width, named.width.round()));
+    // `FixedMeasure` has the letters' middle 0.3 of their size above the baseline.
+    for (word, at) in &words {
+        assert!(near(at.y, middle + 0.3 * metrics.text_xs), "{word}");
+    }
+
+    let unbound = placed(2, &lengths);
+    assert_eq!(unbound.len(), 2, "a box and its words");
+    let shape = box_of(&unbound);
+    let bare = width("tool.fib") + 2.0 * pad_x;
+    assert!(near(shape.width, bare.ceil()));
+    assert!(near(shape.height, (metrics.line_xs + 2.0 * pad_y).ceil()));
+}
+
+#[test]
+fn a_tooltips_last_key_is_whole_with_a_wide_focus_ring() {
+    // Not 2, where a sum and a product of the ring's two sides are the same.
+    let ring = 11.0;
+    let mut lengths = Lengths::base();
+    lengths.set_length(LengthToken::FocusWidth, ring);
+    let drawn = placed(1, &lengths);
+    let Some(Command::Clip { offset, rect, .. }) = drawn.last() else {
+        panic!("the caps: {drawn:?}");
+    };
+    let metrics = Metrics::of(&lengths, &FixedMeasure, &[]);
+    let keys = ["Ctrl", "Shift", "L"].map(String::from);
+    let first = offset.x + ring;
+    let end = first + caps_width(&keys, &metrics, &FixedMeasure) + ring;
+    assert!(near(offset.x + rect.x + rect.width, end));
+}
+
+#[test]
+fn a_tooltip_is_one_fill_with_its_words_and_keys_in_the_ink_made_for_it() {
+    let drawn = placed(1, &Lengths::base());
+    let on_accent = Paint::Token(ColorToken::OnAccent);
+    let found = paints(&drawn);
+    let (_, inks) = found.split_first().unwrap();
+    assert!(inks.len() > 6, "four words and three outlines: {inks:?}");
+    assert!(inks.iter().all(|(_, color)| *color == on_accent));
+    for command in &drawn {
+        if let Command::Text { size, .. } = command {
+            assert_eq!(*size, Length::Token(LengthToken::TextXs));
+        }
+    }
+
+    // Its corners follow the theme's.
+    let corner = |radius: f32| {
+        let mut lengths = Lengths::base();
+        lengths.set_length(LengthToken::SmallRadius, radius);
+        let drawn = placed(1, &lengths);
+        let shape = box_of(&drawn);
+        let Some(Command::FillTriangles { triangles, .. }) = drawn.first() else {
+            panic!("a shape");
+        };
+        triangles
+            .iter()
+            .flatten()
+            .any(|point| near(point.x, shape.x) && near(point.y, shape.y))
+    };
+    assert!(corner(0.0) && !corner(4.0));
 }
 
 #[test]

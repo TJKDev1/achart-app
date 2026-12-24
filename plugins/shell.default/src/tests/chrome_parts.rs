@@ -15,7 +15,7 @@ use achart_sdk::host::source::ConnectionState;
 use achart_sdk::panel::{Cursor, Event};
 use achart_sdk::shell::{
     ChartSource, Installed, InstalledCommand, Item, KeyboardTarget, ToolPlugin, WindowChart,
-    ZoneLabel,
+    WindowView, ZoneLabel,
 };
 use achart_sdk::view::{ChangeDirection, ChangeSince, Readout as ViewReadout, ReadoutChange};
 use achart_ui::{Button, ButtonIcon, ButtonKind, Icon, Ui, Widget};
@@ -421,27 +421,28 @@ fn the_chart_type_control_marks_the_current_type_and_switches_it() {
 }
 
 #[test]
-fn the_chart_type_shows_only_while_one_chart_shows() {
+fn the_chart_type_shows_only_while_the_app_marks_the_active_charts() {
     let metrics = metrics();
     let installed = with_commands(vec![
         chart_type("chart.candles", "Candles", Some(true)),
         chart_type("chart.line", "Line", None),
     ]);
-    let two = super::two_chart_view();
-    let all = top_bar_tree(&two, &LayoutState::default(), &bar(&installed, &metrics));
-    assert!(
-        chart_type_buttons(&all).is_empty(),
-        "in All the shell's active chart may not be the one the app marks"
-    );
-    let isolated = LayoutState {
-        isolated: std::collections::BTreeMap::from([(WindowId(0), ChartId(2))]),
-        ..LayoutState::default()
+    let mut two = super::two_chart_view();
+    let mut state = LayoutState::default();
+    let shows = |view: &WindowView, state: &LayoutState| {
+        let top = top_bar_tree(view, state, &bar(&installed, &metrics));
+        !chart_type_buttons(&top).is_empty()
     };
-    let tab = top_bar_tree(&two, &isolated, &bar(&installed, &metrics));
+    assert!(shows(&two, &state), "with All chosen, the first chart's");
+    state.isolated.insert(WindowId(0), ChartId(2));
+    state.follow_keyboard(&two);
     assert!(
-        !chart_type_buttons(&tab).is_empty(),
-        "a tab isolating one chart shows its type"
+        !shows(&two, &state),
+        "the tab shows chart 2, but the app marks the type of chart 1, which has the keyboard"
     );
+    two.keyboard = KeyboardTarget::Chart(ChartId(2));
+    state.follow_keyboard(&two);
+    assert!(shows(&two, &state));
 }
 
 #[test]
@@ -683,7 +684,7 @@ fn the_search_fields_content_lies_inside_its_button() {
             measure: &FixedMeasure,
         };
         let installed = Installed::default();
-        let finish = Finish::of(&installed, bar(&installed, &metrics).fit, &lengths);
+        let finish = Finish::of(&installed, None, bar(&installed, &metrics).fit, &lengths);
         let mut ui = Ui::new();
         let mut top = view_strip(&mut ui, &tree, strip, false, env);
         finish_top_bar(&mut top, &mut ui, &tree, &finish, env);

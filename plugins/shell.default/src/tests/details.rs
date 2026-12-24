@@ -76,6 +76,8 @@ pub(super) fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
     }
 }
 
+/// Each text `commands` shows and where it starts, clips flattened. `achart-ui` also draws the empty
+/// label of a key hint.
 pub(super) fn text_origins(commands: &[Command]) -> Vec<(&str, Point)> {
     commands
         .iter()
@@ -438,7 +440,6 @@ fn readout_item_places_symbol_timeframe_and_price_at_exact_baselines() {
     let Some(Readout {
         item: Item::Drawing { commands, .. },
         legend,
-        price,
     }) = readout_item(&chart, area, &metrics, &FixedMeasure)
     else {
         panic!("expected readout drawing");
@@ -447,13 +448,6 @@ fn readout_item_places_symbol_timeframe_and_price_at_exact_baselines() {
     assert!(
         near_pt(legend, Point::new(16.0, below_price)),
         "the legend starts below the price, in line with it, from the area's corner"
-    );
-    let price = price.expect("a price");
-    let width = text_width("94,200", metrics.readout_size, &FixedMeasure);
-    let top = 30.0 + 8.0 + metrics.line_lg + 4.0;
-    assert!(
-        near_rect(price, rect(36.0, top, width, metrics.line_readout)),
-        "{price:?}"
     );
     let Command::Clip {
         commands: inner, ..

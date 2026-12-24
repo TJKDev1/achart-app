@@ -102,23 +102,25 @@ price readout, the symbol watermark and hiding the grid, on top of whatever them
 
 Four layouts ship:
 
-- **Workstation** (the default): drawing toolbar on the left, watchlist docked on the right.
-  Traders coming from other charting apps find everything where they expect it. The top bar is
-  40 px high, a control and three times `space.small`. At its left are the symbol in
-  `weight.strong` with its source muted, the timeframes as a segmented control, the chart type,
-  Indicators and the link group, with upright dividers between the groups; at its right are Search
-  as a 180 px field with the palette's shortcut in key caps, the Layout menu, and the light or
-  dark switch and Settings as icons. Labels that don't say what is chosen are muted, but not
-  Indicators, the bar's one action on the chart. The left rail, 44 px wide, holds a pointer and
-  the drawing tools as icons, and hides while no tool is loaded. The active tool, the chart type
-  and a menu that holds the chosen timeframe or link group look as the theme shows a chosen button
-  (§3).
-  The right dock stays hidden until a panel fills it. A status bar in `size.text-xs` along the foot
-  names the source, its connection and the time zone, and while a required plugin is removed
-  marks it in `color.danger`, as in "Candles removed". A control whose feature doesn't exist yet
-  is left out. In a narrow window the source's name goes first, then the search field becomes an
-  icon, then the rest of the left side goes from its end, the chart tabs and the timeframes last,
-  so Search, Layout and Settings always fit. A symbol is cut only when it stands there alone.
+- **Workstation** (the default): drawing toolbar on the left, watchlist docked on the right. Traders
+  coming from other charting apps find everything where they expect it. The top bar is 40 px high, a
+  control and three times `space.small`. At its left are the symbol in `weight.strong` with its
+  source muted, the timeframes as a segmented control, the chart type, Indicators and the link
+  group, with upright dividers between the groups; at its right are Search as a 180 px field with
+  the palette's shortcut in key caps, the Layout menu, and the light or dark switch and Settings as
+  icons. Labels that don't say what is chosen are muted, but not Indicators, the bar's one action on
+  the chart. The left rail, 44 px wide, holds a pointer and the drawing tools as icons, and hides
+  while no tool is loaded. The active tool, the chart type and a menu that holds the chosen
+  timeframe or link group look as the theme shows a chosen button (§3). While All is chosen among
+  the chart tabs, the tab of the chart the user pressed last is in the text colour: the bar acts on
+  that chart. A tooltip is filled with `color.accent` and written in `color.on-accent` and
+  `size.text-xs`, with the shortcut in key caps. The right dock stays hidden until a panel fills it.
+  A status bar in `size.text-xs` along the foot names the source, its connection and the time zone,
+  and while a required plugin is removed marks it in `color.danger`, as in "Candles removed". A
+  control whose feature doesn't exist yet is left out. In a narrow window the source's name goes
+  first, then the search field becomes an icon, then the rest of the left side goes from its end,
+  the chart tabs and the timeframes last, so Search, Layout and Settings always fit. A symbol is cut
+  only when it stands there alone.
 - **Focus**: the chart fills the window. Controls float on it in small islands that fade after
   2 s without pointer movement, and panels slide in only when called. An island doesn't fade
   while keyboard focus is inside it or a screen reader is running, and with reduced motion it

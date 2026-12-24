@@ -22,8 +22,6 @@ pub(crate) struct Readout {
     pub(crate) item: Item,
     /// Below the readout and in line with it, from the top-left of the charts' area.
     pub(crate) legend: Point,
-    /// Where the price is in the window, without the change beside it.
-    pub(crate) price: Option<Rect>,
 }
 
 /// The price `chart`'s readout shows, or `None` with no value.
@@ -102,7 +100,6 @@ pub(crate) fn readout_item(
     let left = area.x + metrics.space_lg;
     let mut y = area.y + metrics.space_md;
     let mut commands = Vec::new();
-    let mut price_rect = None;
     if has_symbol {
         let baseline = y + metrics.line_lg * BASELINE_RATIO;
         commands.extend(header_commands(
@@ -128,12 +125,6 @@ pub(crate) fn readout_item(
         let width = price_width(price, metrics, measure);
         let after = Point::new(left + width + metrics.space_md, baseline);
         commands.extend(change_commands(chart, after, metrics, measure));
-        price_rect = Some(Rect {
-            x: left,
-            y,
-            width,
-            height: metrics.line_readout,
-        });
         y += metrics.line_readout;
     }
     Some(Readout {
@@ -147,7 +138,6 @@ pub(crate) fn readout_item(
             regions: Vec::new(),
         },
         legend: Point::new(left - area.x, y + metrics.space_sm - area.y),
-        price: price_rect,
     })
 }
 
