@@ -706,6 +706,10 @@ fn plugins_dir_reports_missing_modules_and_unreadable_folder() {
     fs::create_dir_all(dir.join("src.beta")).unwrap();
     fs::write(dir.join("src.beta/Cargo.toml"), b"[package]\n").unwrap();
     fs::create_dir_all(dir.join("notes")).unwrap();
+    // One that says it has no module yet, which needn't be there.
+    fs::create_dir_all(dir.join("src.gamma")).unwrap();
+    let no_module = b"[package]\n[package.metadata.achart]\nmodule = false\n";
+    fs::write(dir.join("src.gamma/Cargo.toml"), no_module).unwrap();
 
     let seen = BTreeSet::from(["src.alpha".to_owned()]);
     let missing = check_plugins_dir(dir.path(), &seen);

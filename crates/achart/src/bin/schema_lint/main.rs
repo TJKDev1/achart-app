@@ -228,8 +228,8 @@ fn check_plugins_dir(dir: &Path, seen: &BTreeSet<String>) -> Vec<Violation> {
         .collect()
 }
 
-/// Returns the sorted folder names under `dir` that contain a `Cargo.toml`. Folder names are
-/// taken as plugin ids.
+/// Returns the sorted folder names under `dir` that contain the `Cargo.toml` of a crate with a
+/// module. Folder names are taken as plugin ids.
 fn plugin_crate_ids(dir: &Path) -> Result<Vec<String>, String> {
     let entries = fs::read_dir(dir)
         .map_err(|error| format!("couldn't list plugins folder {}: {error}", dir.display()))?;
@@ -237,7 +237,7 @@ fn plugin_crate_ids(dir: &Path) -> Result<Vec<String>, String> {
     for entry in entries {
         let entry = entry.map_err(|error| format!("couldn't read {}: {error}", dir.display()))?;
         let path = entry.path();
-        if path.is_dir() && path.join("Cargo.toml").is_file() {
+        if path.is_dir() && has_module(&path.join("Cargo.toml"))? {
             let name = entry.file_name().into_string().map_err(|raw| {
                 format!(
                     "non-UTF-8 plugin folder name {} in {}",
@@ -250,4 +250,15 @@ fn plugin_crate_ids(dir: &Path) -> Result<Vec<String>, String> {
     }
     ids.sort();
     Ok(ids)
+}
+
+/// Whether `manifest` is there and doesn't say `module = false`, which `scripts/build-plugins.sh`
+/// reads too: such a crate has no module to build yet.
+fn has_module(manifest: &Path) -> Result<bool, String> {
+    if !manifest.is_file() {
+        return Ok(false);
+    }
+    let text = fs::read_to_string(manifest)
+        .map_err(|error| format!("couldn't read {}: {error}", manifest.display()))?;
+    Ok(!text.lines().any(|line| line == "module = false"))
 }

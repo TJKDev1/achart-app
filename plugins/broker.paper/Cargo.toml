@@ -1,0 +1,24 @@
+[package]
+name = "achart-plugin-broker-paper"
+description = "First-party AChart plugin: a broker that fills orders on paper at live prices."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+# Not the app's GPL: plugin authors may copy this crate into plugins of any licence.
+license = "MIT OR Apache-2.0"
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+authors.workspace = true
+# Plugins ship as wasm modules, not as crates.
+publish = false
+
+# A plain library until the node is around the account (#199), so there is no module to build yet.
+
+# Read by `scripts/build-plugins.sh` and the schema lint.
+[package.metadata.achart]
+module = false
+
+[lints]
+workspace = true

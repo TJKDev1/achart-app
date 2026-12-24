@@ -70,6 +70,8 @@ target=${CARGO_TARGET_DIR:-target}
 ids=()
 packages=()
 for manifest in plugins/*/Cargo.toml; do
+  # A crate that says it has no module yet, under [package.metadata.achart].
+  if grep -q '^module = false$' "$manifest"; then continue; fi
   ids+=("$(basename "$(dirname "$manifest")")")
   packages+=("$(sed -n 's/^name = "\(.*\)"$/\1/p' "$manifest" | head -n 1)")
 done
