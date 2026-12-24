@@ -20,7 +20,8 @@ Today that is two sources, `src.sample` and `src.kraken`, four series, `chart.ca
 `chart.line`, `chart.oscillator` and `chart.volume`, two indicators, `ind.ma` and `ind.rsi`, a
 drawing tool, `tool.trendline`, a panel, `panel.watchlist` (§19), and `shell.default`, which lays
 out every window with the Workstation layout. The engine's `ChartView` lays each chart out and draws
-the series the graph places on it. `broker.paper` is only a library so far (§20).
+the series the graph places on it. `broker.paper` is only a library so far (§20), and
+`panel.positions` isn't bundled yet (§21).
 
 Code goes in the engine when a second app on the engine would otherwise write it again; code
 that decides how AChart looks or which markets it trades on stays here (engine ADR 0023). When
@@ -40,7 +41,7 @@ The app uses only the engine's public API, through these crates:
 | `achart-draw` | Draw commands, theme tokens and input events |
 | `achart-view` | The chart layout a window shows and saves (engine ADR 0058) |
 | `achart-sdk` | Used by plugins only, to export a node, series or shell to the host |
-| `achart-ui` | Used by `shell.default`, `panel.watchlist` and host screens (settings and trust-mark setup) for widgets built on theme tokens |
+| `achart-ui` | Used by `shell.default`, `panel.watchlist`, `panel.positions` and host screens (settings and trust-mark setup) for widgets built on theme tokens |
 | `achart-market-series` | Used by `chart.candles` only, for the engine's candles |
 | `achart-indicator-maths` | Used by `ind.rsi` only, for the maths ChartScript's `rsi` runs too |
 | `achart-indicators` | Used by `ind.ma` only, for the engine's simple and exponential averages |
@@ -1618,3 +1619,45 @@ A test runs random orders and prices, sometimes with a restart in between, and w
 the coins and their average cost a second time from the fills alone after every step. It also keeps
 its own list of the sales that rest, and checks for each that ends or gets smaller that one of these
 reasons holds, and that orders by hand trade first.
+
+## 21. The positions panel
+
+`panel.positions` shows an account in four tables: its positions, its orders, its balances, and a
+history of what became of its orders. The app doesn't bundle it yet, because the shell offers Trade
+as soon as it is installed (§11) and no broker's outputs reach a panel before #199.
+
+**What it reads.** Its six inputs are a broker's `positions`, `open_orders`, `fills`, `hand_fills`
+and `terms` (engine ADR 0105) and the bars of the market, for the last price. `books.rs` reads the
+columns by name, with the names in one place, and asks only for those an input is nothing without.
+The app tells it the rest as app data named `positions.market.1`, a line for each thing: the symbol
+and its two currencies, whether the broker still needs a key, is still reading its account or can't
+read it, whether the source is connected, the user's time zone, and the orders whose outcome nobody
+knows. The line of such an order ends in `strategy` if a strategy placed it, also when it is a
+cancel by hand that has no answer, since the broker's own order of that name is the one meant.
+`market.rs` has the layout. The panel only shows: it has no permission, and sends no order.
+
+**What it claims.** A value that is missing shows as a dash. "None", "No orders" and the like are
+promises, so they show only where the broker says enough to be sure. An input without data reads as
+empty, so until the broker has read its account the app says so, and the panel shows no table and no
+counts: "Loading" after about half a second, which the app times, and nothing before that. An order
+whose outcome nobody knows, but which the broker still lists, is one row with the broker's numbers.
+A stop or a target is a price only where it is sure, too. Sizes and prices are shown as they are.
+All sizes of a tab have as many decimals as the longest needs, and at least 4, or those of the
+market's step if it has fewer; in Balances each asset has its own number. Prices have those of the
+price step, or else of the broker's own columns, and only an average is rounded to them. The bars'
+decimals never round a number, since a source picks them for a legend.
+
+**What it works out.** A position's profit or loss is before fees. That of an order that closes the
+position is what filling at its price would bring, after the fee of both sides. History reads every
+row of the fills once, as it arrives, because an order's end only makes sense with what rested before
+and whether it was cut down. It keeps the newest 1,000 that aren't about resting. Its words for the
+engine's reasons are in `reason.rs`. An order that never rested was refused, and one that had rested
+ended. An exchange's own message is shown as plain text on one line.
+
+**How it looks.** One `achart-ui` tree lays the tabs and the table out, scrolls, sorts and takes the
+input, and `draw.rs` draws them in the rectangles of its semantic tree, as in the watchlist, because
+the library's table has cells of one colour that start at the left. A press on a heading sorts by it
+from the least, then from the greatest, then puts the broker's order back. In a narrow strip whole
+columns go, for every row alike and in the turn that `table.rs` gives them: a number is never cut,
+since one without its end reads as another. If the user has scrolled a table and a row arrives above
+the ones on show, those stay in place.
