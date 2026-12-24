@@ -1,7 +1,6 @@
 //! Where the parts stand, and how they look in each state.
 
 use achart_plugin_account_view::pen::{Measured, Pen, Style};
-use achart_sdk::Panel as _;
 use achart_sdk::draw::input::{Button, KeyState, Modifiers, NamedKey, PointerAction};
 use achart_sdk::draw::theme::{ColorToken, LengthToken, Lengths, WeightToken};
 use achart_sdk::draw::{Command, DashPattern, Length, Paint, Point, Rect, Weight};
@@ -9,8 +8,8 @@ use achart_sdk::panel::View;
 use std::cell::RefCell;
 
 use super::half_em::HalfEm;
-use super::made::{LIVE, data, market};
-use super::screen::{Drawn, PAPER, REAL, Screen, VIEW, account};
+use super::made::{LIVE, data};
+use super::screen::{Drawn, PAPER, REAL, Screen, VIEW};
 use super::{TERMS, paper};
 use crate::order::News;
 use crate::places::{Places, Shape, options};
@@ -443,8 +442,8 @@ fn a_button_for_a_new_order_has_a_plain_edge() {
     let place = screen.place(SEND);
     screen.press(SEND);
     screen.hear(News::Unknown((5, 7)));
-    let may = account(&[PAPER[0], PAPER[1], PAPER[2], "new-order|5|7"]);
-    screen.ticket.app_data(&may).unwrap();
+    let may = [PAPER[0], PAPER[1], PAPER[2], "new-order|5|7"];
+    screen.tell_account(&may);
     screen.pointer(PointerAction::Moved, Point::new(4.0, 300.0));
     assert_eq!(screen.place(NEW_ORDER), place, "where the other was");
     assert_eq!(dashes(&screen), None);
@@ -508,7 +507,7 @@ fn locked() -> Screen {
     screen.press(EXIT.child(1));
     screen.fill(Field::Stop, "96000");
     let locked = ["account|paper", "paper", "locked"];
-    screen.ticket.app_data(&account(&locked)).unwrap();
+    screen.tell_account(&locked);
     screen.look();
     screen
 }
@@ -532,14 +531,11 @@ fn a_locked_form_keeps_its_side_and_its_sums() {
     for (text, color) in sums {
         assert_eq!(screen.find(text).color, color.into(), "{text}");
     }
-    // Nor do the edges of what is chosen stand out.
+    // What is chosen keeps its edge.
     let [side, unit] = [SIDE.child(0), UNIT.child(0)].map(|key| screen.place(key));
-    for chosen in [side, unit] {
-        assert!(has_shape(&screen, ColorToken::Divider, chosen));
-    }
     assert!(has_shape(&screen, ColorToken::SelectedOption, side));
-    let edges = shapes(&screen.viewed.commands, ColorToken::SelectedOptionEdge);
-    assert_eq!(edges, []);
+    assert!(has_shape(&screen, ColorToken::SelectedOptionEdge, side));
+    assert!(has_shape(&screen, ColorToken::Border, unit));
     screen.ticket.draft.side = Side::Sell;
     screen.look();
     is_pale(&screen, "Sell", ColorToken::DownFill);
@@ -548,21 +544,19 @@ fn a_locked_form_keeps_its_side_and_its_sums() {
 #[test]
 fn a_locked_form_is_faint() {
     let mut screen = locked();
-    let faint = [
-        "Sell",
-        "Limit",
-        "Price",
-        "95,400.0",
-        "Size",
-        "0.0500",
-        "BTC",
-        "$",
-        "Exit",
-        "Above entry",
+    // What the order is stays readable, and what could be changed fades more.
+    let texts = [
+        (
+            ColorToken::TextFaint,
+            ["Limit", "95,400.0", "0.0500", "BTC"],
+        ),
+        (ColorToken::Border, ["Sell", "Market", "$", "None"]),
+        (ColorToken::Border, ["Price", "Size", "Exit", "Above entry"]),
     ];
-    for text in faint {
-        let color = screen.find(text).color;
-        assert_eq!(color, ColorToken::TextFaint.into(), "{text}");
+    for (color, texts) in texts {
+        for text in texts {
+            assert_eq!(screen.find(text).color, color.into(), "{text}");
+        }
     }
     assert_eq!(screen.find("Order").color, ColorToken::Text.into());
     // Nothing is marked, and nothing lights up.
@@ -597,7 +591,7 @@ fn a_note_says_how_bad_it_is_by_its_edge() {
     let [head, more] = ["Not sent", "Too late"].map(|text| screen.find(text));
     assert!(head.at.y < more.at.y && more.at.y < button.y - 12.0);
     assert_eq!(more.color, ColorToken::TextMuted.into());
-    screen.ticket.app_data(&market(&LIVE[..1])).unwrap();
+    screen.tell_market(&LIVE[..1]);
     screen.fill(Field::Amount, "0.04");
     assert_eq!(shapes(&screen.viewed.commands, ColorToken::Danger), []);
     let edge = shapes(&screen.viewed.commands, ColorToken::Warning)[0];
@@ -608,11 +602,8 @@ fn a_note_says_how_bad_it_is_by_its_edge() {
 fn a_long_note_ends_after_a_whole_word() {
     let mut screen = Screen::with_buy();
     let long = "last|Last 0:42 ago and then a good many more words than there is room for";
-    screen.ticket.app_data(&market(&LIVE[..1])).unwrap();
-    screen
-        .ticket
-        .app_data(&account(&["account|paper", "paper", long]))
-        .unwrap();
+    screen.tell_market(&LIVE[..1]);
+    screen.tell_account(&["account|paper", "paper", long]);
     screen.look();
     let shown = screen.shown();
     let line = &shown[shown.len() - 2];
@@ -918,7 +909,12 @@ fn the_button_says_what_it_does_in_any_market() {
         let shown = screen.shown();
         shown[shown.len() - 2..].join(" ")
     };
-    assert!(on(&PAPER).ends_with("Paper buy 0.0500"), "{}", on(&PAPER));
+    // The rest of the name has no room.
+    let words = on(&PAPER);
+    assert!(
+        words.ends_with("Paper buy 0.0500 WRAPPEDS\u{2026}"),
+        "{words}"
+    );
     assert!(on(&REAL).ends_with("Review live buy\u{2026}"));
 }
 
@@ -940,7 +936,7 @@ fn a_screen_reader_hears_what_the_colours_say() {
     screen.press(SEND);
     assert_eq!(node(&screen, size).name, "Size: Enter size");
     let locked = ["account|paper", "paper", "locked"];
-    screen.ticket.app_data(&account(&locked)).unwrap();
+    screen.tell_account(&locked);
     screen.look();
     assert_eq!(node(&screen, size).name, "Size");
 }
@@ -971,4 +967,90 @@ fn two_exits_have_a_line_each() {
     screen.look();
     let [first, second] = [0, 1].map(|index| screen.place(EXIT.child(index)));
     assert!(near(first.x + first.width, second.x));
+}
+
+#[test]
+fn a_coins_name_on_the_button_is_cut_before_the_size_is() {
+    let on = |width: f32, sizes: [f32; 3]| {
+        let base = "WRAPPEDTOKEN";
+        let symbol = format!("symbol|{base}/USD|{base}|USD");
+        let mut screen = Screen::of(&paper(), &[&symbol, "connected"], &PAPER);
+        screen.press(KIND.child(1));
+        screen.fill(Field::Price, "95400");
+        screen.fill(Field::Amount, "0.05");
+        screen.size.width = width;
+        let tokens = [
+            LengthToken::TextMd,
+            LengthToken::TextSm,
+            LengthToken::MediumSpace,
+        ];
+        for (token, size) in tokens.into_iter().zip(sizes) {
+            screen.lengths.set_length(token, size);
+        }
+        screen.look();
+        let drawn = super::screen::texts(&screen.viewed.commands);
+        drawn.last().unwrap().text.clone()
+    };
+    // A letter is 7.1 pixels wide in the first, and the button has 14.6 at its sides.
+    let odd = [14.2, 11.4, 7.3];
+    let widths = [
+        (244.0, "Paper buy 0.0500 WRAPPEDTOKEN"),
+        (240.0, "Paper buy 0.0500 WRAPPEDTOK\u{2026}"),
+        (188.0, "Paper buy 0.0500 WRA\u{2026}"),
+        (180.0, "Paper buy 0.0500"),
+    ];
+    for (width, words) in widths {
+        assert_eq!(on(width, odd), words, "{width}");
+    }
+}
+
+#[test]
+fn a_button_that_is_held_differs_from_one_under_the_pointer_in_every_theme() {
+    let mut screen = Screen::with_buy();
+    let point = screen.middle(SEND);
+    let place = screen.place(SEND);
+    let grounds = |screen: &Screen| -> Vec<ColorToken> {
+        let on_button = |color: &ColorToken| has_shape(screen, *color, place);
+        let all = [ColorToken::Track, ColorToken::Hover].into_iter();
+        all.filter(on_button).collect()
+    };
+    screen.pointer(PointerAction::Moved, point);
+    assert_eq!(grounds(&screen), [ColorToken::Hover]);
+    screen.pointer(PointerAction::Pressed(Button::Primary), point);
+    assert_eq!(grounds(&screen), [ColorToken::Track, ColorToken::Hover]);
+    // Track covers all under it where it isn't see-through, so it comes first.
+    let at = |color: ColorToken| {
+        let is_it =
+            |command: &Command| shapes(std::slice::from_ref(command), color).contains(&place);
+        screen.viewed.commands.iter().position(is_it)
+    };
+    assert!(at(ColorToken::Track) < at(ColorToken::Hover));
+}
+
+#[test]
+fn selected_text_has_the_colours_of_a_chosen_row() {
+    let mut screen = Screen::with_buy();
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::NONE
+    };
+    let field = screen.place(key_of(Field::Amount));
+    screen.press(key_of(Field::Amount));
+    screen.key(NamedKey::End);
+    assert_eq!(shapes(&screen.viewed.commands, ColorToken::SelectedRow), []);
+    screen.key_with(NamedKey::ArrowLeft, KeyState::Pressed, shift);
+    let grounds = shapes(&screen.viewed.commands, ColorToken::SelectedRow);
+    let [ground] = grounds.as_slice() else {
+        panic!("{grounds:?}");
+    };
+    // One digit, half as wide as it is high.
+    assert!(near(ground.width, 6.0) && ground.x > field.x, "{ground:?}");
+    let drawn = super::screen::texts(&screen.viewed.commands);
+    let colors: Vec<_> = drawn.iter().filter(|drawn| drawn.text == "0.05").collect();
+    let colors: Vec<_> = colors.iter().map(|drawn| drawn.color).collect();
+    let [text, selected] = [ColorToken::Text, ColorToken::SelectedRowText].map(Into::into);
+    assert!(
+        colors.contains(&text) && colors.contains(&selected),
+        "{colors:?}"
+    );
 }

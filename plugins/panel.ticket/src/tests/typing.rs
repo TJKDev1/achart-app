@@ -1,12 +1,11 @@
 //! Typing, the arrow keys, the choices and the pointer.
 
-use achart_sdk::Panel as _;
 use achart_sdk::draw::input::{Button, KeyState, Modifiers, NamedKey, PointerAction, TextEvent};
 use achart_sdk::draw::{Point, Rect};
 use achart_sdk::panel::{Cursor, Event};
 
 use super::made::{LIVE, data};
-use super::screen::{PAPER, REAL, Screen, account, key, pointer};
+use super::screen::{PAPER, REAL, Screen, key, pointer};
 use super::{TERMS, paper};
 use crate::ticket::{EXIT, HAS_STOP, HAS_TARGET, KIND, SEND, SIDE, UNIT, key_of};
 use crate::{Field, Kind, Side, Unit};
@@ -241,8 +240,8 @@ fn an_arrow_with_nothing_to_move_moves_nothing() {
     assert_eq!(size(&screen), "0.05");
     // Nor does a closed form move, or the price of the market.
     let mut screen = Screen::with_buy();
-    let locked = account(&["account|paper", "paper", "locked"]);
-    screen.ticket.app_data(&locked).unwrap();
+    let locked = ["account|paper", "paper", "locked"];
+    screen.tell_account(&locked);
     screen.key(NamedKey::ArrowUp);
     assert_eq!(size(&screen), "0.05");
     let mut screen = Screen::with_buy();
@@ -418,7 +417,7 @@ fn a_closed_form_takes_nothing() {
     let mut screen = Screen::of(&paper(), &LIVE, &REAL);
     screen.choose(Side::Buy, Kind::Limit);
     let locked = ["account|kraken", "live", "broker|Kraken", "locked"];
-    screen.ticket.app_data(&account(&locked)).unwrap();
+    screen.tell_account(&locked);
     screen.look();
     let before = screen.ticket.draft.clone();
     for key in [SIDE.child(1), KIND.child(2), UNIT.child(2), EXIT.child(1)] {

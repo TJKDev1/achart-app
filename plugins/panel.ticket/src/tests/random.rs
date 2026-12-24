@@ -1,6 +1,7 @@
 //! The whole ticket, with everything that can happen to it in any order, beside a model that knows what
 //! must be true.
 
+use achart_sdk::core::Timestamp;
 use achart_sdk::draw::Point;
 use achart_sdk::draw::input::Input;
 use achart_sdk::draw::input::{
@@ -11,8 +12,9 @@ use achart_sdk::panel::Event;
 use achart_ui::Key;
 
 use super::against::{Dice, exact};
+use super::made::time;
 use super::screen::{Screen, key, pointer};
-use super::world::{Fate, Made, Place, asked, cost, host, set_sees};
+use super::world::{Fate, Made, Place, asked, cost, host, set_sees, steps};
 use crate::account::Press;
 use crate::order::{Host, News, Order};
 use crate::ticket::{EXIT, KIND, NEW_ORDER, SEND, SIDE, UNIT, key_of};
@@ -51,12 +53,17 @@ struct World {
     dice: Dice,
     screen: Screen,
     places: Vec<Place>,
+    /// The one that the app names.
     at: usize,
+    /// The one whose rows the ticket has instead, if the broker's haven't come since then.
+    rows_of: Option<usize>,
+    /// What the computer's clock says, and the time of the last step.
+    clock: i64,
+    now: i64,
     face: Face,
     /// The presses that are down, with what the button said if they went down on it.
     down: Vec<(With, Option<Face>)>,
     calls: u64,
-    ids: i64,
     /// How many orders went, and how many times "New order" was pressed.
     sent: usize,
     started: usize,
@@ -80,7 +87,7 @@ fn words(screen: &Screen, key: Key) -> Option<String> {
     let mut nodes: Vec<_> = screen.ticket.seen.parts.root.iter().collect();
     while let Some(node) = nodes.pop() {
         if node.id == key.0 {
-            return (!node.states.disabled).then(|| node.name.to_string());
+            return (!node.states.disabled).then(|| node.name.clone());
         }
         nodes.extend(&node.children);
     }
@@ -94,15 +101,18 @@ impl World {
         screen.ticket.host = Host(host);
         set_sees(true);
         drop(asked());
+        let start = time("9/13:03").0;
         let mut world = Self {
             dice: Dice(seed),
             face: Self::read(&screen, 0),
             screen,
             places,
             at: 0,
+            rows_of: None,
+            clock: start,
+            now: start,
             down: Vec::new(),
             calls: 0,
-            ids: 0,
             sent: 0,
             started: 0,
             log: Vec::new(),
@@ -145,17 +155,13 @@ impl World {
     fn quietly(&mut self, event: Input) {
         self.screen.blindly(&Event::Input(event));
         self.look();
-        self.nothing_went();
+        nothing_went();
     }
 
     fn write(&mut self, event: TextEvent) {
         self.screen.blindly(&Event::Text(event));
         self.look();
-        self.nothing_went();
-    }
-
-    fn nothing_went(&self) {
-        assert_eq!(asked().0, [], "without a press on the button");
+        nothing_went();
     }
 
     fn has(&self, key: Key) -> bool {
@@ -190,17 +196,53 @@ impl World {
         self.write(TextEvent::Commit(text.into()));
     }
 
-    /// The app and the broker say all of the place at once, in any order, as when the user goes there.
+    /// The time of the next step. It is later than the last one's also if the clock was set back, as the
+    /// engine sees to.
+    fn next_step(&mut self) -> Timestamp {
+        self.clock += 1_000;
+        self.now = self.clock.max(self.now + 1);
+        Timestamp(self.now)
+    }
+
+    /// The user goes to a place, whose names and rows come at once, either of them first.
     fn switch(&mut self, at: usize) {
         self.at = at;
+        let since = self.next_step();
         let place = &self.places[at];
-        let mut tell = [Place::tell_account, Place::tell_market, Place::tell_books];
-        let first = self.dice.below(3);
-        tell.rotate_left(usize::try_from(first).unwrap());
-        for tell in tell {
-            tell(place, &mut self.screen);
+        if self.dice.below(2) == 0 {
+            place.tell_names(&mut self.screen, since);
+            place.tell_books(&mut self.screen, since, true);
+        } else {
+            place.tell_books(&mut self.screen, since, true);
+            place.tell_names(&mut self.screen, since);
         }
+        self.rows_of = None;
         self.look();
+    }
+
+    /// The user goes to a place, and one of the ticket's inputs has nothing from there yet. So the
+    /// engine doesn't start the ticket over, and it keeps the rows it has.
+    fn switch_slowly(&mut self, at: usize) {
+        let before = self.rows_of.unwrap_or(self.at);
+        self.at = at;
+        self.rows_of = Some(before);
+        let since = self.next_step();
+        self.places[at].tell_names(&mut self.screen, since);
+        self.look();
+    }
+
+    /// The broker's rows come. After a slow switch they may be more of those from before it.
+    fn tell_rows(&mut self) {
+        let now = self.next_step();
+        let is_there = self.rows_of.is_none() || self.dice.below(3) == 0;
+        let of = self.rows_of.take_if(|_| is_there);
+        let starting_over = of.is_some() || (is_there && self.dice.below(3) == 0);
+        let place = &self.places[self.rows_of.unwrap_or(self.at)];
+        place.tell_books(&mut self.screen, now, starting_over);
+        if self.dice.below(4) > 0 {
+            self.look();
+        }
+        nothing_went();
     }
 
     /// One of them says what it knows now, and the host may draw the ticket after it.
@@ -209,7 +251,7 @@ impl World {
         if self.dice.below(4) > 0 {
             self.look();
         }
-        self.nothing_went();
+        nothing_went();
     }
 
     /// The press `with` goes down on the button, or is let go there or elsewhere.
@@ -264,25 +306,9 @@ impl World {
         let call = self.screen.ticket.call;
         assert!(call > self.calls, "every call has its own number");
         self.calls = call;
-        let made = self.new_order(order, Some(call));
-        self.place().made.push(made);
+        self.place().add(order, Some(call));
         self.sent += 1;
         1
-    }
-
-    fn new_order(&mut self, order: &Order, call: Option<u64>) -> Made {
-        self.ids += 1;
-        Made {
-            call,
-            id: self.ids,
-            size: steps(order.size, 0.0001),
-            limit: order.limit.map(|limit| steps(limit, 0.1)),
-            fate: Fate::Open,
-            is_heard: call.is_none(),
-            is_sent: call.is_none(),
-            is_listed: call.is_none(),
-            is_let_go: false,
-        }
     }
 
     /// The order was on the button when its press began, for this account and this market.
@@ -290,12 +316,12 @@ impl World {
         assert_eq!(face.at, self.at, "of another account or market");
         assert!(!face.is_rough, "the user hasn't seen how it was read");
         let place = &self.places[self.at];
-        let side = if order.size < 0.0 { "sell" } else { "buy" };
+        let verb = if order.size < 0.0 { "sell" } else { "buy" };
         let size = Step::new(Some(0.0001)).write_size(order.size.abs());
         let words = if place.is_live() {
-            format!("Review live {side}\u{2026}")
+            format!("Review live {verb}\u{2026}")
         } else {
-            format!("Paper {side} {size} {}", place.base)
+            format!("Paper {verb} {size} {}", place.base)
         };
         assert_eq!(face.words.as_deref(), Some(words.as_str()));
         assert_eq!(face.size, Some(order.size.abs()));
@@ -310,6 +336,7 @@ impl World {
     /// The account takes it now, at the price that the press saw.
     fn is_allowed(&self, face: &Face, order: &Order) {
         let place = &self.places[self.at];
+        assert_eq!(self.rows_of, None, "on the rows of another place");
         assert!(!place.is_locked && (place.is_connected || face.kind != Kind::Market));
         let in_the_way = place.made.iter().find(|made| made.is_in_the_way());
         assert!(in_the_way.is_none(), "beside {in_the_way:?}");
@@ -333,6 +360,11 @@ impl World {
         let ticket = &self.screen.ticket;
         let now = ticket.now();
         let place = &self.places[self.at];
+        if self.rows_of.is_some() {
+            assert!(!now.gate.is_form_open && now.gate.press == Press::Gone);
+            assert_eq!(now.sums.free, None, "what another place has free");
+            return;
+        }
         let is_shut = place.made.iter().any(Made::is_in_the_way);
         assert!(!is_shut || now.gate.press != Press::Open, "beside another");
         let is_held = self.down.iter().any(|(_, face)| face.is_some());
@@ -353,11 +385,8 @@ impl World {
     }
 }
 
-/// How many steps `value` is, below 0 for a sale.
-fn steps(value: f64, step: f64) -> i64 {
-    let count = Step::new(Some(step)).count(value.abs()).unwrap();
-    let count = i64::try_from(count).unwrap();
-    if value < 0.0 { -count } else { count }
+fn nothing_went() {
+    assert_eq!(asked().0, [], "without a press on the button");
 }
 
 fn touch(finger: u64, phase: TouchPhase, point: Point) -> Input {
@@ -376,6 +405,9 @@ impl World {
         let is_held = self.down.iter().any(|(_, face)| face.is_some());
         if self.dice.below(2) == 0 {
             return self.dice.below(29);
+        }
+        if self.rows_of.is_some() {
+            return self.dice.one_of(&[0, 3, 6, 14, 14, 17, 18, 20]);
         }
         match now.gate.press {
             Press::NewOrder => self.dice.one_of(&[18, 20, 21, 22]),
@@ -402,7 +434,11 @@ impl World {
             16 => self.change_rules(),
             17 => {
                 let at = self.dice.one_of(&[0, 0, 1, 2, 3]);
-                self.switch(at);
+                if self.dice.below(2) == 0 {
+                    self.switch(at);
+                } else {
+                    self.switch_slowly(at);
+                }
             }
             18 | 19 => self.hear(),
             20 => self.list(),
@@ -414,7 +450,7 @@ impl World {
             }
             _ => self.write_a_right_one(),
         }
-        self.nothing_went();
+        nothing_went();
         self.check();
     }
 
@@ -546,7 +582,7 @@ impl World {
             4 => place.coins = coins,
             _ => place.knows_cash = knows_cash,
         }
-        self.tell(Place::tell_books);
+        self.tell_rows();
     }
 
     fn change_rules(&mut self) {
@@ -622,7 +658,7 @@ impl World {
         if self.dice.below(4) == 0 {
             let size = self.dice.one_of(&[0.0007, -0.0009]);
             let order = Order {
-                size: size * f64::from(u8::try_from(self.ids % 9 + 1).unwrap()),
+                size: size * f64::from(u8::try_from(self.place().ids % 9 + 1).unwrap()),
                 limit: Some(3_333.3),
                 stop: None,
                 stop_loss: None,
@@ -632,8 +668,7 @@ impl World {
                 size: Step::new(Some(0.0001)).nearest(order.size),
                 ..order
             };
-            let made = self.new_order(&order, None);
-            self.place().made.push(made);
+            self.place().add(&order, None);
             self.tell(Place::tell_market);
             if self.dice.below(2) == 0 {
                 let place = self.place();
@@ -676,7 +711,7 @@ impl World {
             let is_market = place.made[one].limit.is_none();
             let fate = if is_market { Fate::Filled } else { fate };
             place.settle(one, fate);
-            self.tell(Place::tell_books);
+            self.tell_rows();
         } else {
             for made in &mut self.place().made {
                 made.is_listed &= made.fate == Fate::Open;
@@ -789,10 +824,11 @@ fn whatever_happens_only_the_right_orders_go() {
     let (mut sent, mut started) = (0, 0);
     for seed in 0..RUNS {
         let mut world = World::new(seed);
-        for _ in 0..2 {
+        for clock_goes_back in [600_000_000_000, 0] {
             for _ in 0..STEPS {
                 world.step();
             }
+            world.clock -= clock_goes_back;
             world.settle_all();
         }
         sent += world.sent - 8;

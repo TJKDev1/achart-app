@@ -1,12 +1,11 @@
 //! What the ticket says, in each of its states.
 
 use super::made::{LIVE, STANDING, data};
-use super::screen::{PAPER, REAL, Screen, account};
+use super::screen::{PAPER, REAL, Screen};
 use super::{holding, paper};
 use crate::ticket::{EXIT, Now, UNIT};
 use crate::words::{ButtonWords, Ink, Line, Words};
 use crate::{Cut, Field, Kind, Resting, Side};
-use achart_sdk::Panel as _;
 
 /// What there is to say of `screen`'s order, with the sums that `change` made of its own.
 fn about<T>(
@@ -320,7 +319,7 @@ fn a_screen_reader_hears_what_is_on_show() {
     screen.choose(Side::Sell, Kind::Market);
     screen.fill(Field::Amount, "0.15");
     let closed = ["account|paper", "paper", "closed|Opens 06:00 UTC"];
-    screen.ticket.app_data(&account(&closed)).unwrap();
+    screen.tell_account(&closed);
     screen.look();
     let mut all = Vec::new();
     names(screen.ticket.seen.parts.root.as_ref().unwrap(), &mut all);

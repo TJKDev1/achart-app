@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 
 use achart_plugin_account_view::books::{self, Books, Name, Order as Row};
-use achart_plugin_account_view::market::{self, Broker, Market};
+use achart_plugin_account_view::market::{Broker, Market};
 use achart_plugin_account_view::numbers::{amount, exact};
 use achart_plugin_account_view::pen::Measured;
 use achart_plugin_account_view::typed::{Text, Typed};
@@ -15,11 +15,11 @@ use achart_sdk::draw::input::{
     TextEvent, TouchPhase,
 };
 use achart_sdk::draw::text::Measure;
-use achart_sdk::draw::theme::{ColorToken, Lengths};
+use achart_sdk::draw::theme::Lengths;
 use achart_sdk::panel::{self, AppData, Cursor, Handled, View, Viewed};
-use achart_ui::{Key, Response, Roles, Ui};
+use achart_ui::{Key, Response, Ui};
 
-use crate::account::{Account, Before, Gate, NewOrder, Press};
+use crate::account::{self, Account, Before, Gate, NewOrder, Press};
 use crate::order::{Answer, Asked, Host, News, Order, OrderName, Sending};
 use crate::parts::Parts;
 use crate::sums::unlisted;
@@ -161,7 +161,11 @@ pub(crate) struct Ticket {
     pub(crate) broker: Broker,
     /// `None` until the app said which one it is.
     pub(crate) account: Option<Account>,
-    pub(crate) books: Books,
+    /// What the broker says, or for a while after a switch the one before it. [`books`](Self::books)
+    /// tells them apart.
+    rows: Books,
+    /// What the ticket counts with instead of those.
+    no_rows: Books,
     /// The average range of the last bars.
     range: Option<f64>,
     pub(crate) draft: Draft,
@@ -217,10 +221,19 @@ impl Ticket {
         }
     }
 
+    /// What the account's broker says, or nothing until it does.
+    pub(crate) fn books(&self) -> &Books {
+        if matches!(self.broker.with(&self.rows), Broker::Ready(_)) {
+            &self.rows
+        } else {
+            &self.no_rows
+        }
+    }
+
     fn on(&self) -> Option<On<'_>> {
         let account = self.account.as_ref();
         self.market().map(|market| On {
-            books: &self.books,
+            books: self.books(),
             market,
             most_value: account.and_then(|account| account.most_value),
             own: self.sending.name(),
@@ -231,7 +244,7 @@ impl Ticket {
     /// the user hasn't started another.
     fn unsettled(&self) -> impl Iterator<Item = Row> + '_ {
         let all = self.market().into_iter();
-        let all = all.flat_map(|market| unlisted(&self.books, market));
+        let all = all.flat_map(|market| unlisted(self.books(), market));
         all.filter(|order| {
             let was_let_go = self.let_go.iter().any(|(home, name)| {
                 self.home.as_ref() == Some(home) && order.name.is(Name::by_hand(*name))
@@ -252,14 +265,14 @@ impl Ticket {
 
     /// Whether the ticket's own order is on its way, or nobody knows what became of it.
     fn is_open(&self) -> bool {
-        let own = self.sending.answer(&self.books);
+        let own = self.sending.answer(self.books());
         matches!(own, Some(Answer::Sending | Answer::Unknown))
     }
 
     /// What became of the last order here. One the app lists as unknown counts, also if the ticket has
     /// forgotten it or never sent it.
     fn answer(&self) -> Option<Answer> {
-        let own = self.sending.answer(&self.books);
+        let own = self.sending.answer(self.books());
         match own {
             Some(Answer::Sending) if self.new_order().is_none() => own,
             Some(Answer::Sending | Answer::Unknown) => Some(Answer::Unknown),
@@ -277,14 +290,14 @@ impl Ticket {
                 .filter(|_| self.sending.name() != Some(beside));
             all.find(|order| order.name.is(Name::by_hand(beside)))?
         } else {
-            let own = self.sending.answer(&self.books);
+            let own = self.sending.answer(self.books());
             let mut all = self.unsettled().filter(|_| own != Some(Answer::Unknown));
             all.next()?
         };
         let (on, size) = self.on().zip(order.remaining)?;
-        let side = if size < 0.0 { "Sell" } else { "Buy" };
+        let verb = if size < 0.0 { "Sell" } else { "Buy" };
         let size = on.steps().1.write_size(size.abs());
-        Some(format!("{side} {size} {}", on.market.base))
+        Some(format!("{verb} {size} {}", on.market.base))
     }
 
     pub(crate) fn now(&self) -> Now {
@@ -293,7 +306,7 @@ impl Ticket {
             (shown.sums.clone(), shown.last)
         } else {
             let sums = self.on().map(|on| Sums::of(&self.draft, on));
-            (sums.unwrap_or_default(), self.books.last)
+            (sums.unwrap_or_default(), self.books().last)
         };
         let before = Before {
             answer: self.answer(),
@@ -301,10 +314,11 @@ impl Ticket {
             other: self.other(),
         };
         let account = self.account.as_ref();
+        let broker = self.broker.with(&self.rows);
         Now {
             sums,
             last,
-            gate: Gate::of(&self.broker, account, &before, self.draft.kind),
+            gate: Gate::of(broker, account, &before, self.draft.kind),
         }
     }
 
@@ -326,7 +340,7 @@ impl Ticket {
 
     /// How many exits an order may carry here. Without a word from the broker that is one.
     pub(crate) fn most_exits(&self) -> usize {
-        let most = self.books.terms.exits.unwrap_or(1);
+        let most = self.books().terms.exits.unwrap_or(1);
         usize::try_from(most).unwrap_or_default()
     }
 
@@ -421,7 +435,7 @@ impl Ticket {
 
     /// The user changed the order, so what was said of the last one goes.
     fn touch(&mut self) {
-        let answer = self.sending.answer(&self.books);
+        let answer = self.sending.answer(self.books());
         if matches!(
             answer,
             Some(Answer::Refused(_) | Answer::Ended(_) | Answer::NotSent(_))
@@ -439,7 +453,6 @@ impl Ticket {
     pub(crate) fn hear(&mut self, call: u64, news: News) {
         if call == self.call && self.sending != Sending::Nothing {
             self.sending.hear(news);
-            self.follow();
             return;
         }
         if let Some(one) = self.calls.iter_mut().find(|one| one.id == call) {
@@ -449,8 +462,11 @@ impl Ticket {
 
     /// Starts a new draft once the last order is placed: on the same side and at the same price, with
     /// no size and no exits.
+    ///
+    /// Only a View and an input do this. The host hands over the app's data before those, and rows that
+    /// come before it may be another account's, with an order of the same name.
     fn follow(&mut self) {
-        if self.sending.answer(&self.books) != Some(Answer::Placed) {
+        if self.sending.answer(self.books()) != Some(Answer::Placed) {
             return;
         }
         self.sending = Sending::Nothing;
@@ -586,7 +602,7 @@ impl Ticket {
         // Half of the cash was this size then. What goes is the size and not another half.
         draft.unit = Unit::Coins;
         draft.texts.amount = Text::written(on.steps().1.write_size(order.size.abs()));
-        let mut books = self.books.clone();
+        let mut books = self.books().clone();
         books.last = shown.last;
         let on = On {
             books: &books,
@@ -665,7 +681,7 @@ impl Ticket {
         }
         // The one from before the market is an old one.
         self.clear(Field::Price);
-        let price = self.steps().zip(self.books.last).zip(self.range);
+        let price = self.steps().zip(self.books().last).zip(self.range);
         let price = price.and_then(|(((step, _), last), range)| {
             let price = starting_price(kind, self.draft.side, last, range, step)?;
             Some(step.write_price(price))
@@ -777,7 +793,7 @@ impl Ticket {
     /// start from, or from a text that is no number.
     fn moved_by(&self, field: Field, moves: f64) -> Option<String> {
         let (price_step, size_step) = self.steps()?;
-        let last = self.books.last;
+        let last = self.books().last;
         let typed = match self.draft.read(field, self.quote()) {
             Typed::Number(number) => Some(number),
             Typed::Empty => None,
@@ -890,12 +906,6 @@ impl Ticket {
 fn widgets() -> Ui {
     let mut ui = Ui::new();
     ui.set_semantic_tree(true);
-    ui.set_roles(Roles {
-        // The text on a selection keeps its colour, so it needs a ground that every theme's text can
-        // stand on. That of a chosen row is black in Swiss.
-        selected_row: ColorToken::Track,
-        ..Roles::default()
-    });
     ui
 }
 
@@ -958,30 +968,34 @@ impl Node for Ticket {
         context: &mut Context<'_>,
         inputs: &[Input<'_>],
     ) -> Result<Vec<Vec<Change>>, NodeError> {
-        self.books.read(inputs, context.starting_over());
-        self.check_presses();
+        let start = context.starting_over().then(|| context.now());
+        self.rows.read(inputs, start);
         if let Some(bars) = inputs.last() {
             self.range = average_range(bars.dataset);
         }
-        self.follow();
+        self.check_presses();
         Ok(Vec::new())
     }
 }
 
 impl Panel for Ticket {
     fn app_data(&mut self, data: &AppData) -> Result<(), String> {
-        if let Some(broker) = market::read(data)? {
-            self.broker = broker;
-            // While an account loads it has no market, and the last one stays.
-            let symbol = self.market().map(|market| market.symbol.clone());
-            self.symbol = symbol.or(self.symbol.take());
-        }
-        if let Some(account) = Account::read(data)? {
-            self.account = Some(account);
-        }
+        let (account, broker) = match account::read(data) {
+            Ok(Some(read)) => read,
+            Ok(None) => return Ok(()),
+            Err(error) => {
+                // It may be about another account, so nothing goes until the app says which.
+                self.account = None;
+                self.check_presses();
+                return Err(error);
+            }
+        };
+        self.account = Some(account);
+        self.broker = broker;
+        // While an account loads it has no market, and the last one stays.
+        let symbol = self.market().map(|market| market.symbol.clone());
+        self.symbol = symbol.or(self.symbol.take());
         self.go_home();
-        // The order that is on show again may be placed by now, and its numbers must not stay.
-        self.follow();
         self.check_presses();
         Ok(())
     }
@@ -992,6 +1006,7 @@ impl Panel for Ticket {
         lengths: &Lengths,
         measure: &dyn Measure,
     ) -> Result<Viewed, String> {
+        self.follow();
         Ok(self.draw(view, lengths, measure))
     }
 
@@ -1001,6 +1016,7 @@ impl Panel for Ticket {
         lengths: &Lengths,
         measure: &dyn Measure,
     ) -> Result<Handled, String> {
+        self.follow();
         let before = (self.draft.clone(), self.lit(), self.held);
         if let panel::Event::Input(input) = event {
             self.notice(input);

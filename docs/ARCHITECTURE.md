@@ -1687,9 +1687,11 @@ the ones on show, those stay in place.
 and it sends nothing: the engine's call for that (engine #1019) and the app's data come first (#201).
 `Draft` is what the user typed and chose, and `Sums` is what that comes to on an account. It reads the
 account like the positions panel (§21), and the app tells it the rest as app data named
-`ticket.account.1`: the account's name, whether that is of real money or on paper, the broker's name,
-whether the app is locked or the market closed, how old the last price is, the user's maximum, and
-when another order may start beside one nobody knows about. `account.rs` has the layout. Data that doesn't say which kind of account it is, is refused.
+`ticket.account.1`. A panel holds one piece of data, so this has what the positions panel's says of
+the market too. The rest is the account's name, whether that is of real money or on paper, the
+broker's name, whether the app is locked or the market closed, how old the last price is, the user's
+maximum, and when another order may start beside one nobody knows about. `account.rs` has the layout.
+Data that doesn't say which kind of account it is, is refused, and shuts the form.
 
 **When an order goes.** `Ticket::send` is the one place. A press sends the order that the last View
 showed, and only if that is still the one the user has: after any other input the ticket has to be drawn
@@ -1700,16 +1702,18 @@ stays spent until every finger and button is up. A press that ends what an input
 nothing either. "Placed" is never taken from an answer alone, but from the broker's rows.
 
 While the button is held down the form keeps its numbers, and the release sends what the button said
-when it went down. If anything but the price changed in between, nothing goes. The host may say that it
-saw no press, as for the click that brings the window to the front. Then the form stays as it was.
+when it went down. If anything but the price changed in between, or the account doesn't take that order
+any more, nothing goes. The host may say that it saw no press, as for the click that brings the window
+to the front. Then the form stays as it was.
 
 **Whose order it is.** Another account or another market empties the draft and the fields' undo. Each
 call to the host keeps the account and the market it was made for, so its news change that order and no
-other, and an order nobody has heard of comes back when the user does. While one is on its way, or
-nobody knows what became of it, the form is shut. That holds too for an order by hand that the app lists
-as `unknown` and the broker doesn't list, as after a restart. A panel has no clock, so the app says when
-"New order" may show. That empties the form and opens it, and the ticket never sends the old order
-again. Until a row of the broker's names it, an order nobody knows about counts as if it had gone
+other, and an order nobody has heard of comes back when the user does. Until the rows of the new
+account are there (§21), the form is shut and counts with none. While an order is on its way, or nobody
+knows what became of it, the form is shut too. That also holds for one by hand that the app lists as
+`unknown` and the broker doesn't list, as after a restart. A panel has no clock, so the app says when
+"New order" may show, and beside which order. That empties the form and opens it, unless another order
+keeps it shut, which the note names. The ticket never sends the old order again. Until a row of the broker's names it, an order nobody knows about counts as if it had gone
 through, whoever placed it: a buy's worst cost comes off the cash, and a sale's coins off what can be
 sold.
 

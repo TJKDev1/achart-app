@@ -3,12 +3,13 @@
 
 use std::cell::{Cell, RefCell};
 
-use achart_sdk::Panel as _;
+use achart_sdk::core::Timestamp;
 
 use super::TERMS;
 use super::against::exact;
-use super::made::{Account, FILLS, ORDERS, STANDING, data, market, time};
-use super::screen::{PAPER, REAL, Screen, account};
+use super::made::{Account, FILLS, ORDERS, STANDING, data, time};
+use super::screen::{PAPER, REAL, Screen};
+use crate::Step;
 use crate::order::{Asked, Order, OrderName};
 
 /// What a broker adds to a buy at the worst: its fee, and the slippage without a limit.
@@ -52,6 +53,10 @@ pub(super) enum Fate {
 }
 
 /// An order by hand. Sizes are in steps of 0.0001 and prices in steps of 0.1.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each of these can be true beside any other"
+)]
 #[derive(Clone, Debug)]
 pub(super) struct Made {
     /// The number of its call, or `None` for one that isn't from this ticket.
@@ -96,6 +101,17 @@ impl Made {
     }
 }
 
+fn borrowed(lines: &[String]) -> Vec<&str> {
+    lines.iter().map(String::as_str).collect()
+}
+
+/// How many steps `value` is, below 0 for a sale.
+pub(super) fn steps(value: f64, step: f64) -> i64 {
+    let count = Step::new(Some(step)).count(value.abs()).unwrap();
+    let count = i64::try_from(count).unwrap();
+    if value < 0.0 { -count } else { count }
+}
+
 /// What a buy costs at the worst.
 pub(super) fn cost(size: i64, price: i64, has_limit: bool) -> f64 {
     let slippage = if has_limit { 0.0 } else { SLIPPAGE };
@@ -116,7 +132,9 @@ pub(super) struct Place {
     pub(super) most: Option<i64>,
     pub(super) is_locked: bool,
     pub(super) is_connected: bool,
+    /// The orders by hand, and how many of them there were. Those of two accounts can have one name.
     pub(super) made: Vec<Made>,
+    pub(super) ids: i64,
     /// The order beside which the app says that another may start.
     pub(super) may_start: Option<usize>,
 }
@@ -134,6 +152,7 @@ impl Place {
             is_locked: false,
             is_connected: true,
             made: Vec::new(),
+            ids: 0,
             may_start: None,
         };
         vec![
@@ -146,6 +165,22 @@ impl Place {
 
     pub(super) fn is_live(&self) -> bool {
         self.app == REAL
+    }
+
+    /// The user sent `order` with this `call`, or the app lists it from before a restart.
+    pub(super) fn add(&mut self, order: &Order, call: Option<u64>) {
+        self.ids += 1;
+        self.made.push(Made {
+            call,
+            id: self.ids,
+            size: steps(order.size, 0.0001),
+            limit: order.limit.map(|limit| steps(limit, 0.1)),
+            fate: Fate::Open,
+            is_heard: call.is_none(),
+            is_sent: call.is_none(),
+            is_listed: call.is_none(),
+            is_let_go: false,
+        });
     }
 
     fn of_fate(&self, fate: Fate) -> impl Iterator<Item = &Made> {
@@ -187,7 +222,7 @@ impl Place {
         }
     }
 
-    pub(super) fn tell_account(&self, screen: &mut Screen) {
+    fn account_lines(&self) -> Vec<String> {
         let mut lines: Vec<String> = self.app.map(str::to_owned).into();
         lines.extend(self.most.map(|most| format!("most|{most}")));
         if self.is_locked {
@@ -197,11 +232,10 @@ impl Place {
             let (time, id) = self.made[at].name();
             lines.push(format!("new-order|{time}|{id}|Asked 0:12 ago"));
         }
-        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
-        screen.ticket.app_data(&account(&lines)).unwrap();
+        lines
     }
 
-    pub(super) fn tell_market(&self, screen: &mut Screen) {
+    fn market_lines(&self) -> Vec<String> {
         let mut lines = vec![format!("symbol|{0}/USD|{0}|USD", self.base)];
         if self.is_connected {
             lines.push("connected".to_owned());
@@ -211,11 +245,27 @@ impl Place {
             let (size, limit) = (exact(made.size, 4), made.limit(""));
             lines.push(format!("unknown|{time}|{id}|{size}|{limit}|"));
         }
-        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
-        screen.ticket.app_data(&market(&lines)).unwrap();
+        lines
     }
 
-    pub(super) fn tell_books(&self, screen: &mut Screen) {
+    pub(super) fn tell_account(&self, screen: &mut Screen) {
+        screen.tell_account(&borrowed(&self.account_lines()));
+    }
+
+    pub(super) fn tell_market(&self, screen: &mut Screen) {
+        screen.tell_market(&borrowed(&self.market_lines()));
+    }
+
+    /// The app names this account and this market, whose rows it connected in the step at `since`.
+    pub(super) fn tell_names(&self, screen: &mut Screen, since: Timestamp) {
+        screen.since = since.0;
+        let lines = [self.account_lines(), self.market_lines()];
+        let [app, lines] = lines.each_ref().map(|lines| borrowed(lines));
+        screen.name(&app, &lines);
+    }
+
+    /// The broker's rows as they are in the step at `now`, with which the ticket may start over.
+    pub(super) fn tell_books(&self, screen: &mut Screen, now: Timestamp, starting_over: bool) {
         let resting = self.of_fate(Fate::Rests).map(|made| {
             let (time, size) = (made.time(), exact(made.size, 4));
             format!("{time} {} {size} 0 {} - - -", made.id, made.limit("-"))
@@ -257,6 +307,6 @@ impl Place {
             ),
             ..Account::empty()
         };
-        books.give(&mut screen.ticket);
+        books.give_at(now, &mut screen.ticket, starting_over);
     }
 }

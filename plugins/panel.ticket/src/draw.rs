@@ -61,7 +61,7 @@ fn color(ink: Ink) -> ColorToken {
     }
 }
 
-/// `token`, or the faint one in a form that is closed.
+/// `token`, or the faint one in a form that is closed. That is for what the order is.
 pub(crate) fn or_faint(token: ColorToken, is_open: bool) -> ColorToken {
     if is_open {
         token
@@ -70,15 +70,24 @@ pub(crate) fn or_faint(token: ColorToken, is_open: bool) -> ColorToken {
     }
 }
 
+/// `token`, or in a form that is closed a colour that is fainter still, for all that only says what
+/// could be changed there. No text colour is that faint, and the edge of a control is.
+fn or_faded(token: ColorToken, is_open: bool) -> ColorToken {
+    if is_open { token } else { ColorToken::Border }
+}
+
 /// How often the see-through colour of a gain or a loss covers itself in a closed form, where it is a
 /// quarter of the full one in most themes. That comes to a little over half.
 const PALE: usize = 3;
 
-/// What a chosen option is written in, one over the other: `color`, or a pale one in a form that is
-/// closed. The side stays green or red there, so that nobody takes one order for the other.
+/// What an option is written in, one over the other: `color`, or a pale one in a form that is closed.
+/// The side stays green or red there, so that nobody takes one order for the other, and what isn't
+/// chosen is the palest.
 fn inks(color: ColorToken, is_open: bool) -> Vec<ColorToken> {
     if is_open {
         vec![color]
+    } else if color == ColorToken::TextMuted {
+        vec![or_faded(color, is_open)]
     } else if color == ColorToken::UpText {
         vec![ColorToken::UpFill; PALE]
     } else if color == ColorToken::DownText {
@@ -128,7 +137,7 @@ pub(crate) fn heading(place: Rect, free: &Words, pen: Pen<'_>) -> Vec<Command> {
 
 /// The name of a field or a choice.
 pub(crate) fn name(text: &str, place: Rect, is_open: bool, pen: Pen<'_>) -> Command {
-    let color = or_faint(ColorToken::TextMuted, is_open);
+    let color = or_faded(ColorToken::TextMuted, is_open);
     pen.write(text, place.x, place, (BODY, color))
 }
 
@@ -190,12 +199,7 @@ pub(crate) fn units(options: &[Choice<'_>], is_open: bool, pen: Pen<'_>) -> Vec<
     for option in options {
         if option.chosen.is_some() && !has_underline(pen) {
             commands.push(fill_round(option.place, ColorToken::Track, pen.lengths));
-            let edge = if is_open {
-                ColorToken::Border
-            } else {
-                ColorToken::Divider
-            };
-            commands.push(outline(option.place, edge, pen.lengths));
+            commands.push(outline(option.place, ColorToken::Border, pen.lengths));
             let lit = Choice {
                 is_lit: false,
                 ..*option
@@ -216,12 +220,11 @@ fn one_option(
 ) -> Vec<Command> {
     let mut commands = Vec::new();
     if option.chosen.is_some() {
-        let ground = if is_open {
+        commands.extend(if is_open || !has_underline(pen) {
             chosen_ground(option.place, pen.lengths)
         } else {
-            faint_ground(option.place, pen)
-        };
-        commands.extend(ground);
+            vec![faint_underline(option.place, pen)]
+        });
     } else if option.is_lit {
         commands.push(fill_round(option.place, ColorToken::Hover, pen.lengths));
     }
@@ -229,21 +232,15 @@ fn one_option(
     commands
 }
 
-/// What is under a chosen option in `place` of a form that is closed.
-fn faint_ground(place: Rect, pen: Pen<'_>) -> Vec<Command> {
+/// The line under a chosen option in `place` of a form that is closed.
+fn faint_underline(place: Rect, pen: Pen<'_>) -> Command {
     let line = pen.length(LengthToken::SelectedOptionUnderlineWidth);
-    if line > 0.0 {
-        let foot = Rect {
-            y: place.y + place.height - line,
-            height: line,
-            ..place
-        };
-        return vec![fill(foot, ColorToken::Border)];
-    }
-    vec![
-        fill_round(place, ColorToken::SelectedOption, pen.lengths),
-        outline(place, ColorToken::Divider, pen.lengths),
-    ]
+    let foot = Rect {
+        y: place.y + place.height - line,
+        height: line,
+        ..place
+    };
+    fill(foot, ColorToken::Border)
 }
 
 fn option_text(
@@ -426,7 +423,7 @@ pub(crate) fn caption(place: Rect, words: &Words, is_open: bool, pen: Pen<'_>) -
         ..place
     };
     let text = first_that_fits(&words.texts, style, place.width, pen)?;
-    let color = or_faint(color(words.ink), is_open);
+    let color = or_faded(color(words.ink), is_open);
     Some(pen.write_right(text, place, (style, color)))
 }
 
@@ -542,8 +539,24 @@ pub(crate) struct ButtonLook {
     pub(crate) is_ringed: bool,
 }
 
-/// `words` in the middle of the button `place`. The whole size is always there: without the coin's name
-/// if both don't fit, then smaller, then on a line of its own.
+/// `name` and the size without its coin, and then as much of the coin's name as has room beside it, or
+/// `None` if that is too little to tell it by.
+fn with_short_coin(words: &ButtonWords, style: Style, width: f32, pen: Pen<'_>) -> Option<String> {
+    let [with_coin, alone] = words.sizes.as_slice() else {
+        return None;
+    };
+    let coin = with_coin.strip_prefix(alone.as_str())?.trim_start();
+    let text = format!("{} {alone} ", words.name);
+    let coin = pen.fitted(coin, style, width - pen.advance(&text, style));
+    let letters = coin.chars().filter(|letter| letter.is_alphanumeric());
+    (letters.count() >= LEAST_COIN).then(|| format!("{text}{coin}"))
+}
+
+/// How many letters of a coin's name tell it from most others.
+const LEAST_COIN: usize = 3;
+
+/// `words` in the middle of the button `place`. The whole size is always there: beside a coin's name
+/// that is cut short if both don't fit, then without it, then smaller, then on a line of its own.
 fn on_button(place: Rect, words: &ButtonWords, color: ColorToken, pen: Pen<'_>) -> Vec<Command> {
     let ButtonWords { name, sizes } = words;
     let place = Rect {
@@ -555,6 +568,14 @@ fn on_button(place: Rect, words: &ButtonWords, color: ColorToken, pen: Pen<'_>) 
         return vec![write_whole(name, place, CENTRED, (BUTTON, color), pen)];
     };
     let texts: Vec<String> = sizes.iter().map(|size| format!("{name} {size}")).collect();
+    let whole = texts
+        .first()
+        .filter(|text| pen.fits(text, BUTTON, place.width));
+    let whole = whole.cloned();
+    let short = || with_short_coin(words, BUTTON, place.width, pen);
+    if let Some(text) = whole.or_else(short) {
+        return vec![pen.write_centred(&text, place, (BUTTON, color))];
+    }
     for style in [BUTTON, STRONG] {
         if let Some(text) = first_that_fits(&texts, style, place.width, pen) {
             return vec![pen.write_centred(text, place, (style, color))];
@@ -580,8 +601,9 @@ pub(crate) fn button(
     let grounds: &[ColorToken] = match look.over {
         Over::Elsewhere => &[],
         Over::Button => &[ColorToken::Hover],
-        // These two are nearly alike in AChart, so only both together differ from the first.
-        Over::Held => &[ColorToken::Hover, ColorToken::Track],
+        // These two are nearly alike in most themes, so only both together differ from the first. The
+        // one below covers what is under it in Swiss.
+        Over::Held => &[ColorToken::Track, ColorToken::Hover],
     };
     let grounds = grounds
         .iter()

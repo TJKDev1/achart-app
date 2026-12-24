@@ -1,14 +1,13 @@
 //! A press takes time, and what it does is what the button said when it went down.
 
-use achart_sdk::Panel as _;
 use achart_sdk::draw::Point;
 use achart_sdk::draw::input::{Button, NamedKey, PointerAction, TextEvent, TouchPhase};
 use achart_sdk::panel::Event;
 
 use super::made::{LIVE, data};
-use super::paper;
 use super::press::the_buy;
-use super::screen::{PAPER, REAL, Screen, account};
+use super::screen::{PAPER, REAL, Screen};
+use super::{TERMS, paper};
 use crate::ticket::{KIND, SEND, SIDE, UNIT, key_of};
 use crate::{Field, Kind, Side};
 
@@ -201,8 +200,8 @@ fn a_locked_account_takes_no_press_that_was_down() {
     let mut screen = Screen::with_buy();
     let point = screen.middle(SEND);
     screen.pointer(DOWN, point);
-    let locked = account(&["account|paper", "paper", "locked"]);
-    screen.ticket.app_data(&locked).unwrap();
+    let locked = ["account|paper", "paper", "locked"];
+    screen.tell_account(&locked);
     screen.pointer(UP, point);
     assert_eq!(screen.sent(), None);
 }
@@ -253,21 +252,28 @@ fn holds(screen: &mut Screen, standing: &str) {
 
 #[test]
 fn a_press_sends_nothing_the_account_takes_no_more() {
+    type Start = fn() -> Screen;
     type Change = fn(&mut Screen);
     let most: Change = |screen| {
         let lines = [PAPER[0], PAPER[1], PAPER[2], "most|1000"];
-        screen.ticket.app_data(&account(&lines)).unwrap();
+        screen.tell_account(&lines);
     };
     let poor: Change = |screen| holds(screen, "0.25 95060 0.1 1000 1000");
     let unsaid: Change = |screen| holds(screen, "0.25 95060 0.1 1000 -");
     let sold: Change = |screen| holds(screen, "0.01 95060 0.01 36342.18 31540.21");
+    // The market now takes sizes only in steps that this one doesn't fit.
+    let coarse: Change = |screen| {
+        let mut account = paper();
+        account.terms = data(TERMS, &["1 0.004 0.0025 - 0.0001 - 0.04 0.1 1"]);
+        account.give(&mut screen.ticket);
+    };
     let sale = || {
         let mut screen = Screen::on_paper();
         screen.choose(Side::Sell, Kind::Market);
         screen.fill(Field::Amount, "0.05");
         screen
     };
-    let cases: [(fn() -> Screen, Change, &str); 6] = [
+    let cases: [(Start, Change, &str); 7] = [
         (Screen::with_buy, most, "Over $1,000 max"),
         (Screen::with_buy, poor, "Over free $1,000.00"),
         (Screen::with_buy, unsaid, "Not known"),
@@ -275,6 +281,7 @@ fn a_press_sends_nothing_the_account_takes_no_more() {
         // Half of what is left now would be right, and isn't what the button said.
         (half, most, "Over $1,000 max"),
         (half, poor, ""),
+        (Screen::with_buy, coarse, ""),
     ];
     for (start, change, why) in cases {
         for with_key in [false, true] {

@@ -4,13 +4,14 @@ use achart_plugin_account_view::market::{self as markets, Broker};
 use achart_sdk::panel::AppData;
 
 use super::made::{LIVE, market};
-use super::screen::{REAL, account};
+use super::screen::{REAL, account as data};
 use crate::Kind;
-use crate::account::{ACCOUNT, Account, Before, Edge, Gate, NewOrder, Note, Press};
+use crate::account::{self, ACCOUNT, Account, Before, Edge, Gate, NewOrder, Note, Press};
 use crate::order::Answer;
 
 fn read(lines: &[&str]) -> Result<Option<Account>, String> {
-    Account::read(&account(lines))
+    let read = account::read(&data(lines))?;
+    Ok(read.map(|(account, _)| account))
 }
 
 fn the_account(lines: &[&str]) -> Account {
@@ -53,7 +54,7 @@ fn the_apps_data_says_which_account_it_is() {
         name: "ticket.account.2".into(),
         data: vec![0xff],
     };
-    assert_eq!(Account::read(&other), Ok(None));
+    assert_eq!(account::read(&other), Ok(None));
 }
 
 #[test]
@@ -73,7 +74,7 @@ fn an_account_that_isnt_sure_is_refused() {
         name: ACCOUNT.into(),
         data: vec![0xff],
     };
-    assert!(Account::read(&no_text).is_err());
+    assert!(account::read(&no_text).is_err());
 }
 
 fn note(edge: Edge, head: &str, more: &str) -> Note {

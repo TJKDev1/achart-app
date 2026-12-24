@@ -1,6 +1,7 @@
 //! Orders that nobody has heard of yet, while the user goes on: in another market, or beside them.
 
 use achart_sdk::Panel as _;
+use achart_sdk::core::Timestamp;
 use achart_sdk::draw::input::{Button, Input, Key, KeyState, Modifiers, NamedKey, PointerAction};
 use achart_sdk::panel::Event;
 
@@ -235,7 +236,7 @@ fn a_late_press_on_new_order_changes_nothing() {
     switch(&mut screen, &may_start(), &LIVE.map(str::to_owned));
     let point = screen.middle(NEW_ORDER);
     // The app takes it back before the ticket is drawn again.
-    screen.ticket.app_data(&account(&PAPER)).unwrap();
+    screen.tell_account(&PAPER);
     for action in [
         PointerAction::Pressed(Button::Primary),
         PointerAction::Released(Button::Primary),
@@ -403,4 +404,97 @@ fn an_order_is_let_go_in_its_own_account_and_market() {
         switch(&mut screen, &PAPER.map(str::to_owned), &lines);
         assert!(!screen.shows(NOTE));
     }
+}
+
+/// Another account in the same market, whose rows the app connects in the step at this time.
+fn connect_other(screen: &mut Screen, since: Timestamp) {
+    screen.since = since.0;
+    screen.switch(&["account|other", "paper"], &LIVE);
+}
+
+#[test]
+fn after_a_switch_the_form_is_shut_until_the_accounts_own_rows_come() {
+    let at = |later: i64| Timestamp(time("9/13:03").0 + later);
+    let is_shut = |screen: &Screen| {
+        let is_shut = screen.shows("Loading");
+        assert_eq!(
+            screen.shows("Free \u{2013}"),
+            is_shut,
+            "{:?}",
+            screen.shown()
+        );
+        let parts = &screen.ticket.seen.parts.all;
+        assert_eq!(parts.iter().all(|part| part.key != SEND), is_shut);
+        is_shut
+    };
+    let mut screen = Screen::with_buy();
+    assert!(!is_shut(&screen));
+    connect_other(&mut screen, at(500));
+    assert!(is_shut(&screen));
+    // More from the account before it.
+    paper().give_at(at(501), &mut screen.ticket, false);
+    screen.look();
+    assert!(is_shut(&screen));
+    paper().give_at(at(502), &mut screen.ticket, true);
+    screen.look();
+    assert!(!is_shut(&screen));
+
+    // The rows first.
+    let mut screen = Screen::with_buy();
+    paper().give_at(at(500), &mut screen.ticket, true);
+    connect_other(&mut screen, at(500));
+    assert!(!is_shut(&screen));
+    // A new connection of the same account shuts it too, and keeps what was typed.
+    screen.choose(Side::Buy, Kind::Limit);
+    screen.fill(Field::Amount, "0.05");
+    let point = screen.middle(SEND);
+    connect_other(&mut screen, at(501));
+    assert!(is_shut(&screen));
+    for action in [
+        PointerAction::Pressed(Button::Primary),
+        PointerAction::Released(Button::Primary),
+    ] {
+        screen.pointer(action, point);
+    }
+    screen.key(NamedKey::Enter);
+    assert_eq!(screen.sent(), None);
+    paper().give_at(at(501), &mut screen.ticket, true);
+    screen.look();
+    assert!(!is_shut(&screen));
+    assert_eq!(screen.text(Field::Amount), "0.0500");
+}
+
+#[test]
+fn rows_that_come_before_their_names_say_nothing_of_the_account_on_show() {
+    let mut screen = unknown();
+    // The other account has an order of the same name.
+    let mut other = paper();
+    other.orders = data(ORDERS, &["9/13:03 7 0.05 0 95400 - - -"]);
+    let since = Timestamp(time("9/13:03").0);
+    other.give_at(since, &mut screen.ticket, true);
+    connect_other(&mut screen, since);
+    assert!(!screen.shows(NOTE));
+    // Nobody knows more of the first one.
+    let since = Timestamp(since.0 + 1);
+    paper().give_at(since, &mut screen.ticket, true);
+    screen.since = since.0;
+    screen.switch(&PAPER, &LIVE);
+    assert!(screen.shows(NOTE));
+    assert_eq!(screen.ticket.sending, Sending::Unknown(name()));
+}
+
+#[test]
+fn nothing_goes_after_data_that_cant_be_read() {
+    let mut screen = Screen::with_buy();
+    let point = screen.middle(SEND);
+    screen.pointer(PointerAction::Pressed(Button::Primary), point);
+    let damaged = account(&["account|other"]);
+    assert!(screen.ticket.app_data(&damaged).is_err());
+    screen.pointer(PointerAction::Released(Button::Primary), point);
+    screen.key(NamedKey::Enter);
+    assert_eq!(screen.sent(), None);
+    assert!(!screen.shows("Paper buy 0.0500 BTC"));
+    screen.switch(&PAPER, &LIVE);
+    assert_eq!(screen.text(Field::Amount), "0.0500");
+    assert!(screen.shows("Paper buy 0.0500 BTC"));
 }

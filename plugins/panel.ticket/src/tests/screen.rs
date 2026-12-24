@@ -13,7 +13,7 @@ use achart_sdk::panel::{AppData, Event, Handled, View, Viewed};
 use achart_ui::Key;
 
 use super::half_em::HalfEm;
-use super::made::{Account, LIVE, market};
+use super::made::{Account, LIVE};
 use super::paper;
 use crate::account::ACCOUNT;
 use crate::order::{Asked, Host, News, Order, Sending};
@@ -37,6 +37,10 @@ pub(super) fn account(lines: &[&str]) -> AppData {
         name: ACCOUNT.into(),
         data: lines.join("\n").replace('|', "\t").into_bytes(),
     }
+}
+
+fn owned(lines: &[&str]) -> Vec<String> {
+    lines.iter().map(|&line| line.to_owned()).collect()
 }
 
 /// A text as the user sees it.
@@ -98,6 +102,11 @@ pub(super) fn take(order: &Order) -> Asked {
 /// A ticket and its last View.
 pub(super) struct Screen {
     pub(super) ticket: Ticket,
+    /// What the app said last of the account and of the market.
+    app: Vec<String>,
+    market: Vec<String>,
+    /// The time of the step in which it connected them.
+    pub(super) since: i64,
     pub(super) size: View,
     pub(super) lengths: Lengths,
     pub(super) viewed: Viewed,
@@ -108,15 +117,17 @@ impl Screen {
     pub(super) fn of(books: &Account, lines: &[&str], app: &[&str]) -> Self {
         let mut ticket = Ticket::new();
         ticket.host = Host(take);
-        ticket.app_data(&account(app)).unwrap();
-        ticket.app_data(&market(lines)).unwrap();
         books.give(&mut ticket);
         let mut screen = Self {
             ticket,
+            app: owned(app),
+            market: owned(lines),
+            since: 0,
             size: VIEW,
             lengths: Lengths::base(),
             viewed: Viewed::default(),
         };
+        screen.tell();
         screen.look();
         screen
     }
@@ -202,11 +213,36 @@ impl Screen {
         }));
     }
 
-    /// The app's data on the account and then on the market, as when the user switches.
+    /// The app says what it knows, without a View after it.
+    fn tell(&mut self) {
+        let since = [format!("since|{}", self.since)];
+        let lines = self.app.iter().chain(&since).chain(&self.market);
+        let lines: Vec<&str> = lines.map(String::as_str).collect();
+        self.ticket.app_data(&account(&lines)).unwrap();
+    }
+
+    /// The app says something else of the account.
+    pub(super) fn tell_account(&mut self, app: &[&str]) {
+        self.app = owned(app);
+        self.tell();
+    }
+
+    /// The app says something else of the market.
+    pub(super) fn tell_market(&mut self, lines: &[&str]) {
+        self.market = owned(lines);
+        self.tell();
+    }
+
+    /// The app names another account and another market, whose rows are there already.
     pub(super) fn switch(&mut self, app: &[&str], lines: &[&str]) {
-        self.ticket.app_data(&account(app)).unwrap();
-        self.ticket.app_data(&market(lines)).unwrap();
+        self.name(app, lines);
         self.look();
+    }
+
+    /// The app says all it knows, without a View after it.
+    pub(super) fn name(&mut self, app: &[&str], lines: &[&str]) {
+        self.app = owned(app);
+        self.tell_market(lines);
     }
 
     pub(super) fn key(&mut self, name: NamedKey) -> Handled {

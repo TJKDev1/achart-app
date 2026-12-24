@@ -1,7 +1,8 @@
 //! What the app tells the ticket of the account its orders go to, and what that allows.
 //!
 //! The data named [`ACCOUNT`] is UTF-8 text with a line for each thing, whose fields have a tab between
-//! them. The first field says what it is:
+//! them. A panel holds one piece of data, so this one has the lines on the market too, which are those
+//! of `achart_plugin_account_view::market`. The first field says what a line is:
 //!
 //! - `account`, then a name for the account. With another one the ticket starts empty, so an order for
 //!   one account never goes to the next;
@@ -19,10 +20,12 @@
 //!
 //! A reader skips lines it doesn't know, and fields after those it does. Data without a name, or that
 //! doesn't say which kind of account it is, is refused, since the ticket must never take one account for
-//! another. Which market it is, and whether its price is live, is in the data of
-//! `achart_plugin_account_view::market`.
+//! another.
+//!
+//! Until the rows are the account's own, which the line `since` tells, the ticket is shut as while an
+//! account loads, and it counts with no row at all.
 
-use achart_plugin_account_view::market::Broker;
+use achart_plugin_account_view::market::{self, Broker};
 use achart_sdk::panel::AppData;
 
 use crate::Kind;
@@ -60,18 +63,23 @@ pub(crate) struct NewOrder {
     pub(crate) asked: String,
 }
 
+/// The account and its broker's market in `data`, or `None` if the data is for something else.
+///
+/// # Errors
+///
+/// If the data isn't text, or doesn't say which account it is, whether that is of real money, or what
+/// the user's maximum is, or if its time zone can't be.
+pub(crate) fn read(data: &AppData) -> Result<Option<(Account, Broker)>, String> {
+    if data.name != ACCOUNT {
+        return Ok(None);
+    }
+    let text = std::str::from_utf8(&data.data).map_err(|error| error.to_string())?;
+    Ok(Some((Account::read(text)?, market::read_lines(text)?)))
+}
+
 impl Account {
-    /// The account in `data`, or `None` if the data is for something else.
-    ///
-    /// # Errors
-    ///
-    /// If the data isn't text, or doesn't say which account it is, whether that is of real money, or
-    /// what the user's maximum is.
-    pub(crate) fn read(data: &AppData) -> Result<Option<Self>, String> {
-        if data.name != ACCOUNT {
-            return Ok(None);
-        }
-        let text = std::str::from_utf8(&data.data).map_err(|error| error.to_string())?;
+    /// The account that the lines of `text` tell of.
+    fn read(text: &str) -> Result<Self, String> {
         let mut account = Self::default();
         let mut is_live = None;
         for line in text.lines() {
@@ -106,7 +114,7 @@ impl Account {
             return Err("no account".to_owned());
         }
         account.is_live = is_live.ok_or("neither live nor paper")?;
-        Ok(Some(account))
+        Ok(account)
     }
 
     /// Who takes the orders or refuses them.
@@ -120,16 +128,18 @@ impl Account {
             Answer::Sending | Answer::Placed => return None,
             // There should be a sign that something is going on (TJKDev1/achartengine#1127).
             Answer::Unknown => {
-                let more = match before.new_order {
-                    _ if let Some(other) = &before.other => format!("{other} · nothing sent again"),
-                    Some(new_order) if new_order.asked.is_empty() => {
+                let more = if let Some(other) = &before.other {
+                    format!("{other} · nothing sent again")
+                } else if let Some(NewOrder { asked, .. }) = before.new_order {
+                    if asked.is_empty() {
                         "No answer · nothing sent again".to_owned()
+                    } else {
+                        format!("{asked} · no answer")
                     }
-                    Some(new_order) => format!("{} · no answer", new_order.asked),
-                    None if self.is_live => {
-                        format!("Asking {} · nothing sent again", self.broker)
-                    }
-                    None => "Checking · nothing sent again".to_owned(),
+                } else if self.is_live {
+                    format!("Asking {} · nothing sent again", self.broker)
+                } else {
+                    "Checking · nothing sent again".to_owned()
                 };
                 return Some(Note::new(Edge::Warning, "Outcome unknown", &more));
             }

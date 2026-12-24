@@ -1,14 +1,13 @@
 //! When an order goes: once for a press, and only as the user has seen it.
 
-use achart_sdk::Panel as _;
 use achart_sdk::draw::Point;
 use achart_sdk::draw::input::{Button, KeyState, Modifiers, NamedKey, PointerAction, TextEvent};
 use achart_sdk::draw::theme::ColorToken;
 use achart_sdk::panel::Event;
 
-use super::made::{FILLS, LIVE, ORDERS, data, market, time};
+use super::made::{FILLS, LIVE, ORDERS, data, time};
 use super::paper;
-use super::screen::{PAPER, REAL, Screen, account, key, pointer};
+use super::screen::{PAPER, REAL, Screen, key, pointer};
 use crate::order::{News, Order, Sending};
 use crate::ticket::{SEND, key_of};
 use crate::{Field, Kind, Side};
@@ -332,6 +331,7 @@ fn while_nobody_knows_nothing_can_be_sent() {
     let mut account = paper();
     account.orders = data(ORDERS, &["9/13:03 7 0.05 0 95400 - - -"]);
     account.give(&mut screen.ticket);
+    screen.look();
     assert_eq!(screen.ticket.sending, Sending::Nothing);
 }
 
@@ -340,16 +340,16 @@ fn an_order_never_goes_to_another_account_or_market() {
     type Change = fn(&mut Screen);
     let changes: [(&str, Change); 3] = [
         ("another name", |screen| {
-            let other = account(&["account|other", "paper"]);
-            screen.ticket.app_data(&other).unwrap();
+            let other = ["account|other", "paper"];
+            screen.tell_account(&other);
         }),
         ("real money", |screen| {
-            let other = account(&["account|paper", "live"]);
-            screen.ticket.app_data(&other).unwrap();
+            let other = ["account|paper", "live"];
+            screen.tell_account(&other);
         }),
         ("another market", |screen| {
-            let other = market(&["symbol|ETH/USD|ETH|USD", "connected"]);
-            screen.ticket.app_data(&other).unwrap();
+            let other = ["symbol|ETH/USD|ETH|USD", "connected"];
+            screen.tell_market(&other);
         }),
     ];
     let enter = Event::Input(key(NamedKey::Enter, KeyState::Pressed, Modifiers::NONE));
@@ -367,8 +367,8 @@ fn an_order_never_goes_to_another_account_or_market() {
     }
     // The same ones again change nothing.
     let mut screen = Screen::with_buy();
-    screen.ticket.app_data(&account(&PAPER)).unwrap();
-    screen.ticket.app_data(&market(&LIVE)).unwrap();
+    screen.tell_account(&PAPER);
+    screen.tell_market(&LIVE);
     assert_eq!(screen.text(Field::Amount), "0.05");
     screen.key(NamedKey::Enter);
     assert_eq!(screen.sent(), Some(the_buy()));
@@ -380,7 +380,7 @@ fn a_shut_button_sends_nothing() {
     let locked: &[&str] = &["account|k", "live", "locked"];
     for app in [closed, locked] {
         let mut screen = Screen::with_buy();
-        screen.ticket.app_data(&account(app)).unwrap();
+        screen.tell_account(app);
         // The other account has its own draft.
         screen.look();
         if app == closed {
