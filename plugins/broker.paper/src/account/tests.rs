@@ -5,12 +5,14 @@ use super::{Account, Answer, MAX_AT_ONE_TIME, MAX_RESTING, OWN_IDS, ROOM_TO_SELL
 use crate::{Bar, Costs, Market, Name, Prices, Row, Time, UNTIL_CANCELLED};
 
 mod by_hand;
+mod cases;
 mod claims;
 mod closing;
 mod expired;
 mod first;
 mod keeping;
 mod random;
+mod saying;
 mod table;
 
 /// An account with 1,000 in cash and what it answered, in a market of cents and thousandths whose

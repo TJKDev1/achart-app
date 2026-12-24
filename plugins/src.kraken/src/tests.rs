@@ -18,6 +18,7 @@ use achart_sdk::{Settings, SettingsCodec};
 use crate::bars::bars_schema;
 use crate::catalog::{CACHE_FOR, decode_cache};
 use crate::kraken::{INTERVALS, Interval};
+use crate::terms::market_schema;
 use crate::{INTERVAL_CHOICES, SETTINGS, kraken_source, market};
 
 /// Fuel for each request, as the app gives it.
@@ -36,7 +37,11 @@ const UPDATE: &str = include_str!("fixtures/ws_update.json");
 const HEARTBEAT: &str = include_str!("fixtures/ws_heartbeat.json");
 const STATUS: &str = include_str!("fixtures/ws_status.json");
 const ASSET_PAIRS: &str = include_str!("fixtures/asset_pairs.json");
+const ASSET_PAIR: &str = include_str!("fixtures/asset_pair.json");
+const TERMS_URL: &str = "https://api.kraken.com/0/public/AssetPairs?pair=BTC%2FUSD";
 const ASSET_PAIRS_URL: &str = "https://api.kraken.com/0/public/AssetPairs";
+
+mod terms;
 
 pub(crate) fn wasm() -> Vec<u8> {
     achart_host_wasmtime::build_plugin!().unwrap()
@@ -137,7 +142,14 @@ impl Run {
         self.host.net.borrow_mut().sockets().len()
     }
 
+    /// The requests for bars.
     fn requests(&self) -> Vec<String> {
+        let mut requests = self.all_requests();
+        requests.retain(|url| url != TERMS_URL);
+        requests
+    }
+
+    fn all_requests(&self) -> Vec<String> {
         self.host
             .net
             .borrow()
@@ -774,7 +786,7 @@ fn the_node_is_a_journaled_source_of_bars() {
     let node = kraken_source(&defaults()).unwrap();
     assert!(node.inputs().is_empty());
     let outputs = node.outputs();
-    assert_eq!(outputs, [bars_schema()]);
+    assert_eq!(outputs, [bars_schema(), market_schema()]);
     let names: Vec<&str> = outputs[0]
         .columns
         .iter()

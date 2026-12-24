@@ -506,7 +506,7 @@ fn an_older_bar_never_counts_as_live() {
     paper.see(tick(10, 100.0));
     paper.hand(order(1.0));
     assert_eq!(paper.see(tick(5, 50.0)), []);
-    assert_eq!(paper.account.standing().pnl, Some(0.0));
+    assert_eq!(paper.account.standing().position, 0.0);
 }
 
 #[test]

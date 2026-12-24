@@ -192,6 +192,11 @@ dependencies = [
 [[package]]
 name = "achart-plugin-broker-paper"
 version = "0.0.0"
+dependencies = [
+ "achart-host-wasmtime",
+ "achart-sdk",
+ "achart-trading",
+]
 
 [[package]]
 name = "achart-plugin-chart-candles"
@@ -375,6 +380,14 @@ dependencies = [
  "achart-draw",
  "achart-view",
  "rmp",
+]
+
+[[package]]
+name = "achart-trading"
+version = "0.0.0"
+source = "git+https://github.com/TJKDev1/achartengine?rev=0eb47baeb130997a950778919144b3c7f7146f3e#0eb47baeb130997a950778919144b3c7f7146f3e"
+dependencies = [
+ "achart-core",
 ]
 
 [[package]]

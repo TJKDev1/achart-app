@@ -82,6 +82,11 @@ impl Market {
         self.smallest
     }
 
+    /// The step of its prices and that of its sizes.
+    pub(crate) fn steps(self) -> (f64, f64) {
+        (self.price(1), self.size(1))
+    }
+
     /// The steps of `price`, or `None` if it isn't a price: not a number, under one step or too
     /// large.
     pub(crate) fn price_steps(self, price: f64, round: Round) -> Option<i64> {
@@ -139,6 +144,11 @@ impl Costs {
     pub fn new(fee: u32, slippage: u32) -> Option<Self> {
         let is_part = |millionths: u32| i128::from(millionths) < MILLION;
         (is_part(fee) && is_part(slippage)).then_some(Self { fee, slippage })
+    }
+
+    /// The fee and the slippage as shares of what is traded.
+    pub(crate) fn shares(self) -> (f64, f64) {
+        (f64::from(self.fee) / 1e6, f64::from(self.slippage) / 1e6)
     }
 
     pub(crate) fn write(self, to: &mut Writer) {
@@ -214,7 +224,7 @@ fn steps(amount: f64, decimals: u8, round: Round) -> Option<i64> {
 }
 
 /// Ten to the power of `decimals`.
-fn power(decimals: u8) -> f64 {
+pub(crate) fn power(decimals: u8) -> f64 {
     (0..decimals).fold(1.0, |power, _| power * 10.0)
 }
 

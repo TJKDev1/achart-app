@@ -486,25 +486,18 @@ fn new_costs_are_for_new_orders() {
 }
 
 #[test]
-fn the_profit_counts_the_coins_at_the_last_closing_price() {
+fn the_profit_counts_the_coins_at_the_price_given() {
     let mut paper = Paper::new();
+    let pnl = |paper: &Paper, close| paper.account.standing().pnl(close);
+    assert_eq!(pnl(&paper, None), Some(0.0));
     paper.hold(2.0, 100.0);
-    let pnl = |paper: &Paper| paper.account.standing().pnl;
-    paper.see(tick(0, 110.009));
-    assert_eq!(
-        pnl(&paper),
-        Some(20.0),
-        "a price between two steps counts less"
-    );
-    // A bar without one leaves it.
-    paper.see(crate::Bar {
-        close: None,
-        ..tick(0, 90.0)
-    });
-    assert_eq!(pnl(&paper), Some(20.0));
+    assert_eq!(pnl(&paper, Some(110.0)), Some(20.0));
+    for no_price in [None, Some(f64::NAN), Some(f64::INFINITY), Some(0.0)] {
+        assert_eq!(pnl(&paper, no_price), None);
+    }
     paper.hand(order(-2.0));
     paper.see(tick(0, 95.0));
-    assert_eq!(pnl(&paper), Some(-10.0));
+    assert_eq!(pnl(&paper, None), Some(-10.0));
 }
 
 #[test]

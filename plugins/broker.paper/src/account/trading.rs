@@ -160,12 +160,11 @@ impl Doing<'_> {
         }
     }
 
-    /// What `sale` may sell now. One by hand has its coins. A strategy's at the market leaves what
-    /// orders by hand and stops that were reached claim, which can be more than when it was placed,
-    /// and a stop that was reached leaves what the user sells at the market.
+    /// What `sale` may sell now. One by hand has its coins. A strategy's that ends at once
+    /// leaves what orders by hand and stops that were reached claim, which can be more than when it
+    /// was placed, and a stop that was reached leaves what the user sells at the market.
     fn unclaimed_for(&self, sale: &Order) -> i64 {
-        // Of all sales, only a strategy's at the market goes after the others.
-        let is_last = sale.name.strategy && sale.sells_at_market();
+        let is_last = sale.sells_what_is_left();
         let others = self.account.resting.iter();
         let kept = others.filter(|other| {
             other.side == Side::Sell
@@ -182,17 +181,19 @@ impl Doing<'_> {
     /// a part of it. Those that are set aside are cut too, so all have their coins once they are
     /// taken back.
     fn cut_sales(&mut self, strategy: bool) {
-        // A sale at the market is cut when it trades.
-        let claims = self.account.alive(self.at);
-        let claims = claims.filter(|order| order.side == Side::Sell && !order.sells_at_market());
-        let claimed: i64 = claims.map(|order| order.size).sum();
-        let mut excess = claimed - self.account.held;
         for (name, size) in self.sales_to_cut(strategy) {
-            if excess <= 0 {
-                return;
+            // What a strategy sells at once may count on the same coins as an order by hand, which
+            // isn't cut for it.
+            let claims = self.account.alive(self.at).filter(|order| {
+                // A sale at the market is cut when it trades.
+                let is_claim = order.side == Side::Sell && !order.sells_at_market();
+                is_claim && (name.strategy || !order.sells_what_is_left())
+            });
+            let claimed: i64 = claims.map(|order| order.size).sum();
+            if claimed <= self.account.held {
+                continue;
             }
-            let left = size - excess;
-            excess -= size;
+            let left = size - (claimed - self.account.held);
             if left < self.account.market.smallest() {
                 self.end(name, Reason::NothingFree);
             } else if let Some(order) = self.account.order_mut(name) {
@@ -237,6 +238,7 @@ impl Doing<'_> {
         };
         let order = Order {
             name,
+            age: self.account.next_age(),
             side: Side::Sell,
             size,
             asked: size,
@@ -251,15 +253,21 @@ impl Doing<'_> {
             after,
             fresh: true,
             aside: false,
+            of: Some(entry.name.time),
         };
         self.say_resting(&order, None);
-        self.account.resting.push(order);
+        self.account.rest(order);
     }
 
-    /// Ends the order called `name`, if it rests.
+    /// Ends the order called `name`, if it rests. If its time is over, that is why (engine ADR 0105).
     pub(super) fn end(&mut self, name: Name, reason: Reason) {
         if let Some(at) = self.account.position_of(name) {
             let order = self.account.resting.remove(at);
+            let reason = if order.is_over(self.at) {
+                Reason::Expired
+            } else {
+                reason
+            };
             let ended = self.ended(&order, reason);
             self.answers.push(ended);
         }
@@ -290,8 +298,11 @@ impl Doing<'_> {
             let alive = account.alive(self.at);
             alive.filter(|order| order.side == Side::Sell)
         };
-        let live = sales().filter(|order| !order.sells_at_market() && !order.aside);
-        let mut claimed: i64 = live.map(|order| order.size).sum();
+        let live = || sales().filter(|order| !order.sells_at_market() && !order.aside);
+        let mut claimed: i64 = live().map(|order| order.size).sum();
+        // An order by hand can have the coins of these too, also of one that comes back here.
+        let left_over = live().filter(|order| order.sells_what_is_left());
+        let mut left_over: i64 = left_over.map(|order| order.size).sum();
         let [by_hand, by_strategy] = [false, true].map(|strategy| -> i64 {
             let waits = |order: &&Order| order.sells_at_market() && order.name.strategy == strategy;
             sales().filter(waits).map(|order| order.size).sum()
@@ -300,7 +311,12 @@ impl Doing<'_> {
         // The one that would be cut last comes back first.
         for (name, size) in self.sales_to_cut(false).into_iter().rev() {
             // An order by hand never gives way to a strategy's.
-            let waiting = by_hand + if name.strategy { by_strategy } else { 0 };
+            let waiting = by_hand
+                + if name.strategy {
+                    by_strategy
+                } else {
+                    -left_over
+                };
             if claimed + waiting + size > self.account.held {
                 continue;
             }
@@ -312,6 +328,9 @@ impl Doing<'_> {
                 order.fresh = true;
                 order.after = order.after.max(after);
                 claimed += size;
+                if order.sells_what_is_left() {
+                    left_over += size;
+                }
             }
         }
     }
@@ -319,12 +338,20 @@ impl Doing<'_> {
     /// Refuses the `row` that asks for an order called `name`.
     pub(super) fn refuse(&mut self, name: Name, row: &Row, reason: Reason) {
         let known = |number: Option<f64>| number.filter(|number| number.is_finite());
-        let asked = known(row.quantity);
+        // What it was to replace says what it would have been.
+        let old = row.replaces.and_then(|time| {
+            let old = Name { time, ..name };
+            let expired = self.account.expired.iter().map(|expired| &expired.order);
+            let mut known = self.account.resting.iter().chain(expired);
+            known.find(|order| order.name == old)
+        });
+        let (closes, of) = row.refused(old.map(|old| (old.side == Side::Sell, old.of)));
         let answer = Answer {
-            asked,
+            asked: known(row.quantity),
             limit: known(row.limit),
             stop: known(row.stop),
-            closes: asked.is_some_and(f64::is_sign_negative),
+            closes,
+            of,
             reason: Some(reason),
             ..self.about(name)
         };
@@ -358,6 +385,7 @@ impl Doing<'_> {
             limit: price(order.limit),
             stop: price(order.stop),
             closes: order.side == Side::Sell,
+            of: order.of,
             ..self.about(order.name)
         }
     }
@@ -380,6 +408,7 @@ impl Doing<'_> {
             limit: None,
             stop: None,
             closes: false,
+            of: None,
             reason: None,
         }
     }

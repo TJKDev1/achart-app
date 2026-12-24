@@ -21,8 +21,8 @@ Today that is two sources, `src.sample` and `src.kraken`, four series, `chart.ca
 `chart.line`, `chart.oscillator` and `chart.volume`, two indicators, `ind.ma` and `ind.rsi`, a
 drawing tool, `tool.trendline`, a panel, `panel.watchlist` (§19), and `shell.default`, which lays
 out every window with the Workstation layout. The engine's `ChartView` lays each chart out and draws
-the series the graph places on it. `broker.paper` is only a library so far (§20),
-`panel.positions` (§21) and `panel.ticket` (§22) aren't bundled yet.
+the series the graph places on it. `broker.paper` (§20), `panel.positions` (§21) and `panel.ticket`
+(§22) aren't bundled yet.
 
 Code goes in the engine when a second app on the engine would otherwise write it again; code
 that decides how AChart looks or which markets it trades on stays here (engine ADR 0023). When
@@ -1591,8 +1591,9 @@ picker (§12), whose next entry joins the list.
 ## 20. The paper broker
 
 `broker.paper` holds an account that fills orders at live prices without real money (engine ADR
-0105). So far it is the account alone, a library with no dependencies that the app doesn't use yet.
-The node around it is #199.
+0105). The app doesn't bundle it yet, which is the rest of #199.
+
+**The account** calls nothing of the engine's.
 
 `Account::step` takes one update: the rows a strategy appended, then what came of the prices, then
 the rows by hand. It returns an answer for each order it touched, and `open_orders` and `standing`
@@ -1619,13 +1620,56 @@ first and the account last, so a crash between two writes leaves the account as 
 store can make room by giving up the oldest page. Each value begins with a version and a checksum.
 The account's also has its name and its market. One that is damaged, from a newer version or of
 another market is an error without an account, so nothing writes over it. An account that starts over
-has pages of its own, and the old ones can be deleted once it is saved. It still knows the rows it
-took in, so none counts twice. A test keeps the largest account under the 64 KiB of one host call.
+has pages of its own and an empty history, so its first save fits where the old one did. The orders
+that end with it are told, but not again after a restart. The old pages can be deleted once it is
+saved. It still knows the rows it took in, so none counts twice. A test keeps the largest account
+under the 64 KiB of one host call. For that the id and the market's name may take 200 bytes each and
+the currency 20. An account with longer ones never begins, and the log says so.
 
 A test runs random orders and prices, sometimes with a restart in between, and works out the cash,
 the coins and their average cost a second time from the fills alone after every step. It also keeps
 its own list of the sales that rest, and checks for each that ends or gets smaller that one of these
-reasons holds, and that orders by hand trade first.
+reasons holds, and that orders by hand trade first. Another runs the engine's own table of what must
+come of stops and targets (`achart-trading`), which every broker has to pass.
+
+**The node** has four inputs, the bars, a strategy's `orders`, the user's `hand_orders` and the
+market's terms, and the outputs of engine ADR 0105: `fills`, `hand_fills`, `open_orders`,
+`positions` and `terms`. Only the bars are required. It asks for storage and for orders on paper.
+
+- *Reading.* `keeper.rs` reads the account at the first update. Until it is read the outputs hold
+  nothing but an empty list of fills, and orders wait. One that has waited for 10 seconds is refused
+  at the next update, whatever the account waits for. If the read fails, nothing is written and
+  orders are refused, since the next read may find an account, so a failed read never becomes a new
+  account. It reads again when something else wakes it, at most every 5 seconds. A new account
+  begins only if the store's keys, listed right before that, have neither the account nor a page of
+  it. It is saved before it takes its first row, since a page without its account looks like one that
+  was lost, and it is told once it is saved. The pages that the last save wrote, or at least the newest one, are read with the account. So
+  what filled in that save is told after a restart, however much it was, and so are at least the
+  last 128 orders that ended.
+- *Saving.* An answer is told only once it is saved. A save that the store refuses three times drops
+  the account and reads it again, and what was saved says which orders arrived. The refusals that the
+  node gives itself, without an account or for another market, aren't saved.
+- *Old pages.* A reset leaves the pages of the account before behind. Once the new one is saved, and
+  after each start, the node looks for them and deletes four in each update, or all at once if the
+  store is full. A save that found it full waits for that look to end. Without any of those the
+  account's own oldest page goes.
+- *Its market.* With the setting `market_terms` a new account waits until its source says the steps
+  of prices and sizes and the smallest order, so it never begins with guessed ones. If they are
+  finer than 12 decimals or can't be, none begins and the log says so. A saved one keeps those it
+  began with. If the source says that it has another market than the account's, the account
+  takes no price and refuses new orders, and the log says so. Cancels still work.
+- *Targets* come with #207. Until then an order with a `take_profit` is refused.
+- *Starting over.* A strategy that starts over loses its buys that rest and keeps its stops. When the
+  broker itself starts over, as after a restart or with a new wire, no order ends.
+- *What is saved of an account* holds its id, its market, the currency of its cash, what it started
+  with and the version of the format, so accounts can be put together later without going by their
+  keys (#227). The user never sees the id.
+
+**The market's terms** come from `src.kraken`'s second output, one row with the market's name, the
+currency, the smallest order and the steps. The name and the currency are there from the first
+update, and the numbers follow from one more request after the history, which is tried again until it
+succeeds and never holds up the chart. An account keeps the steps for good, so an answer about
+another pair, or with a step that can't be one, counts as a failed one. Charts don't read that output.
 
 ## 21. The positions panel
 
@@ -1718,16 +1762,19 @@ account are there (§21), the form is shut and counts with none. While an order 
 knows what became of it, the form is shut too. That also holds for one by hand that the app lists as
 `unknown` and the broker doesn't list, as after a restart. A panel has no clock, so the app says when
 "New order" may show, and beside which order. That empties the form and opens it, unless another order
-keeps it shut, which the note names. The ticket never sends the old order again. Until a row of the broker's names it, an order nobody knows about counts as if it had gone
-through, whoever placed it: a buy's worst cost comes off the cash, and a sale's coins off what can be
-sold. One that the ticket sent itself counts also before the app lists it, and from then on for as long
-as the app does.
+keeps it shut, which the note names. The ticket never sends the old order again.
+
+Until a row of the broker's names it, an order nobody knows about counts as if it had gone through,
+whoever placed it: a buy's worst cost comes off the cash, and a sale's coins off what can be sold. One
+that the ticket sent itself counts also before the app lists it, and from then on for as long as the app
+does.
 
 **What it offers is what the broker takes.** The cash is counted in whole steps of the market, with the
 fee and the slippage rounded up as the broker rounds them, so 100% is all of it and no step more. A
 limit counts there with the taker's fee, since it may take a price at once. A sale at the market can
 sell everything held but for what other sales by hand are about to sell, and any other sale what no
-resting sale claims. An account holds at most 9×10¹⁵ steps of coins, which an `f64` can count. A test
+resting sale claims. The account also takes a sale by hand of coins that a strategy's sale for one bar
+waits to sell. The ticket doesn't offer those, so there it offers less. An account holds at most 9×10¹⁵ steps of coins, which an `f64` can count. A test
 runs both against the paper account on thousands of random accounts.
 
 **What a sale leaves.** A sale at the market makes other sales smaller, by the order in engine ADR 0105.

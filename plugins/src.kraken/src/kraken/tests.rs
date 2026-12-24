@@ -1,8 +1,9 @@
 use achart_sdk::core::Timestamp;
 
 use super::{
-    Bar, Decimals, INTERVALS, Interval, MAX_PAIR_BYTES, Message, Pair, Refusal, ohlc_url,
-    pair_name, parse_asset_pairs, parse_message, parse_ohlc, rfc3339, subscribe_message, v2_symbol,
+    Bar, Decimals, INTERVALS, Interval, MAX_PAIR_BYTES, Message, Pair, Refusal, Terms,
+    decimal_step, ohlc_url, pair_name, parse_asset_pairs, parse_message, parse_ohlc, parse_terms,
+    rfc3339, subscribe_message, terms_url, v2_symbol,
 };
 
 const OHLC: &str = include_str!("../fixtures/ohlc.json");
@@ -358,4 +359,113 @@ fn a_typed_v1_name_becomes_the_v2_name() {
     assert_eq!(pair_name("XBT/USD").as_deref(), Some("BTC/USD"));
     assert_eq!(pair_name("xdg/eur").as_deref(), Some("DOGE/EUR"));
     assert_eq!(pair_name("AIXBT/USD").as_deref(), Some("AIXBT/USD"));
+}
+
+/// An answer about one pair whose fields are its name and `fields`.
+fn pair_with(fields: &str) -> String {
+    format!(r#"{{"error":[],"result":{{"BTC/USD":{{"wsname":"XBT/USD",{fields}}}}}}}"#)
+}
+
+#[test]
+fn the_terms_of_a_pair_are_read_from_its_own_answer() {
+    assert_eq!(
+        terms_url("BTC/USD"),
+        "https://api.kraken.com/0/public/AssetPairs?pair=BTC%2FUSD"
+    );
+    let btc = Terms {
+        min_size: 0.00006,
+        min_value: Some(0.5),
+        size_step: 0.000_000_01,
+        price_step: 0.1,
+    };
+    let answer = include_bytes!("../fixtures/asset_pair.json");
+    assert_eq!(parse_terms(200, answer, "BTC/USD"), Ok(btc));
+
+    // A tick of its own can be coarser than the decimals, and a pair may have none.
+    let read = |fields: &str| parse_terms(200, pair_with(fields).as_bytes(), "BTC/USD").ok();
+    let rest = r#""ordermin":"0.00006","lot_decimals":8,"pair_decimals":2"#;
+    let without = Terms {
+        min_value: None,
+        price_step: 0.01,
+        ..btc
+    };
+    assert_eq!(read(rest), Some(without));
+    assert_eq!(
+        read(&format!(r#"{rest},"tick_size":"0.25""#)),
+        Some(Terms {
+            price_step: 0.25,
+            ..without
+        })
+    );
+    // One that is there but can't be a step is a wrong answer, which the decimals don't mend.
+    for wrong in ["null", r#""0""#, r#""-1""#, r#""x""#] {
+        assert_eq!(
+            read(&format!(r#"{rest},"tick_size":{wrong}"#)),
+            None,
+            "{wrong}"
+        );
+    }
+}
+
+/// An account keeps the steps it began with, so those of another pair would stay wrong for ever.
+#[test]
+fn the_terms_of_another_pair_are_refused() {
+    let answer = include_bytes!("../fixtures/asset_pair.json");
+    let rest = r#""ordermin":"1","lot_decimals":8,"tick_size":"0.1""#;
+    let one = |name: &str| format!(r#""{name}":{{"wsname":"{name}",{rest}}}"#);
+    let of = |pairs: &str| format!(r#"{{"error":[],"result":{{{pairs}}}}}"#).into_bytes();
+    let nameless = pair_with(rest).replace("wsname", "altname");
+    for (answer, pair) in [
+        (answer.to_vec(), "ETH/USD"),
+        (answer.to_vec(), "BTC/EUR"),
+        (nameless.into_bytes(), "BTC/USD"),
+        (of(&[one("ETH/USD"), one("XBT/USD")].join(",")), "ETH/USD"),
+    ] {
+        let read = parse_terms(200, &answer, pair);
+        assert!(
+            matches!(read, Err(Refusal::Transient(_))),
+            "{pair}: {read:?}"
+        );
+    }
+    assert!(parse_terms(200, &of(&one("ETH/USD")), "ETH/USD").is_ok());
+}
+
+#[test]
+fn terms_that_miss_a_part_are_refused_and_can_be_asked_again() {
+    for fields in [
+        r#""lot_decimals":8,"tick_size":"0.1""#,
+        r#""ordermin":"0","lot_decimals":8,"tick_size":"0.1""#,
+        r#""ordermin":"1","tick_size":"0.1""#,
+        r#""ordermin":"1","lot_decimals":19,"tick_size":"0.1""#,
+        r#""ordermin":"1","lot_decimals":-1,"tick_size":"0.1""#,
+        // A loop up to there would hold up the app for seconds.
+        r#""ordermin":"1","lot_decimals":9000000000000000000,"tick_size":"0.1""#,
+        r#""ordermin":"1","lot_decimals":8"#,
+    ] {
+        let read = parse_terms(200, pair_with(fields).as_bytes(), "BTC/USD");
+        assert!(
+            matches!(read, Err(Refusal::Transient(_))),
+            "{fields}: {read:?}"
+        );
+    }
+    for (body, status) in [(r#"{"error":[],"result":{}}"#, 200), ("down", 520)] {
+        let read = parse_terms(status, body.as_bytes(), "BTC/USD");
+        assert!(matches!(read, Err(Refusal::Transient(_))), "{body}");
+    }
+    let limited = include_bytes!("../fixtures/ohlc_rate_limited.json");
+    assert!(matches!(
+        parse_terms(200, limited, "BTC/USD"),
+        Err(Refusal::Throttled(_))
+    ));
+}
+
+#[test]
+fn a_step_is_the_nearest_number_to_its_decimals() {
+    assert_eq!(decimal_step(0), Some(1.0));
+    assert_eq!(decimal_step(5), Some(0.000_01));
+    assert_eq!(decimal_step(8), Some(0.000_000_01));
+    assert_eq!(decimal_step(18), Some(1e-18));
+    assert_eq!(decimal_step(19), None);
+    assert_eq!(decimal_step(-1), None);
+    assert_eq!(decimal_step(i64::MAX), None);
 }

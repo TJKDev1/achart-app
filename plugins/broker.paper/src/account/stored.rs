@@ -101,6 +101,7 @@ impl Seen {
 impl Order {
     fn write(&self, to: &mut Writer) {
         self.name.write(to);
+        to.int(self.age);
         to.flag(self.side == Side::Buy);
         to.int(self.size);
         to.int(self.asked);
@@ -124,11 +125,13 @@ impl Order {
         self.costs.write(to);
         to.int(self.after);
         to.flag(self.aside);
+        to.maybe(self.of, Writer::int);
     }
 
     fn read(from: &mut Reader<'_>) -> Result<Self, Unreadable> {
         Ok(Self {
             name: Name::read(from)?,
+            age: from.int()?,
             side: if from.flag()? { Side::Buy } else { Side::Sell },
             size: from.int()?,
             asked: from.int()?,
@@ -151,6 +154,7 @@ impl Order {
             // It is in the step that placed it only, and a save comes after that.
             fresh: false,
             aside: from.flag()?,
+            of: from.maybe(Reader::int)?,
         })
     }
 }
@@ -167,6 +171,7 @@ impl Answer {
         to.maybe(self.limit, Writer::float);
         to.maybe(self.stop, Writer::float);
         to.flag(self.closes);
+        to.maybe(self.of, Writer::int);
         to.maybe(self.reason, |to, reason| to.put([reason as u8]));
     }
 
@@ -182,6 +187,7 @@ impl Answer {
             limit: from.maybe(Reader::float)?,
             stop: from.maybe(Reader::float)?,
             closes: from.flag()?,
+            of: from.maybe(Reader::int)?,
             reason: from.maybe(|from| {
                 let [place] = from.take()?;
                 let reason = Reason::ALL.get(usize::from(place));

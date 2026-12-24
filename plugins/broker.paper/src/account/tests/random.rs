@@ -8,7 +8,7 @@ use super::{bar, limit, order, stop};
 use crate::account::{Account, Answer, OWN_IDS, Reason, Step};
 use crate::amounts::Side;
 use crate::orders::Order;
-use crate::{Bar, Costs, Ledger, Market, Name, Prices, Row, Time};
+use crate::{Bar, Costs, Ledger, Market, Name, Prices, Row, Time, Title};
 
 /// How many runs there are, each with its own seed, and how many steps each has.
 const RUNS: u64 = 150;
@@ -251,6 +251,11 @@ impl Reckoning {
 /// Checks `account` against `reckoning`, and its claims against its open orders.
 fn check(account: &Account, reckoning: &Reckoning) {
     let standing = account.standing();
+    let ages = account.resting.iter().map(|order| order.age);
+    assert!(
+        ages.is_sorted_by(|one, next| one < next),
+        "each its own age"
+    );
     assert_eq!(account.cash, reckoning.cash);
     assert_eq!(i128::from(account.held), reckoning.coins);
     assert_eq!(whole(standing.position * SIZE_STEPS), reckoning.coins);
@@ -267,14 +272,17 @@ fn check(account: &Account, reckoning: &Reckoning) {
         let size = whole(order.remaining.abs() * SIZE_STEPS);
         assert_eq!(order.closes, order.remaining < 0.0);
         assert!(size >= 10, "at least the smallest: {order:?}");
-        if order.closes && !order.aside {
+        if order.closes {
             coins -= size;
+        }
+        if order.closes && !order.aside {
             let is_market = account
                 .resting
                 .iter()
-                .any(|rests| rests.name == order.name && rests.is_market() && rests.name.strategy);
-            // Only a strategy's sale that waits for a price can claim what others do too.
-            if !is_market {
+                .any(|rests| rests.name == order.name && rests.is_market());
+            // Only a strategy's sale that waits for a price or ends at once can claim what others do
+            // too.
+            if !(order.name.strategy && (is_market || order.until.is_none())) {
                 claimed += size;
             }
         }
@@ -294,7 +302,9 @@ fn check(account: &Account, reckoning: &Reckoning) {
         // strategy's never holds back an order by hand.
         let others = account.resting.iter().filter(|other| {
             let is_for = other.sells_at_market() && (order.name.strategy || !other.name.strategy);
-            is_for || (other.side == Side::Sell && !other.sells_at_market() && !other.aside)
+            let is_left = !order.name.strategy && other.sells_what_is_left();
+            let is_claim = other.side == Side::Sell && !other.sells_at_market() && !other.aside;
+            is_for || (is_claim && !is_left)
         });
         let claimed: i64 = others.map(|other| other.size).sum();
         assert!(
@@ -532,7 +542,7 @@ struct Book {
 impl Book {
     fn new(fresh: Account) -> Self {
         Self {
-            ledger: Ledger::open("", "", None, fresh.clone()).unwrap(),
+            ledger: Ledger::begin(Title::default(), Ok::<_, ()>(&[]), (0, fresh.clone())).unwrap(),
             stored: None,
             fresh,
         }
@@ -564,7 +574,9 @@ impl Book {
 
     /// Goes on with what is in the store, as after a restart. Only prices may be missing there.
     fn restart(&mut self) {
-        let read = Ledger::open("", "", self.stored.as_deref(), self.fresh.clone()).unwrap();
+        let read = Ledger::open("", "", Ok::<_, ()>(self.stored.as_deref())).unwrap();
+        let begun = || Ledger::begin(Title::default(), Ok::<_, ()>(&[]), (0, self.fresh.clone()));
+        let read = read.unwrap_or_else(|| begun().unwrap());
         assert_eq!(
             read.account().without_prices(),
             self.account().without_prices()
@@ -576,7 +588,7 @@ impl Book {
     /// orders have ended.
     fn start_over(&mut self, now: Time, (reckoning, watch): (&mut Reckoning, &mut Watch)) {
         let resting = self.account().resting.len();
-        self.ledger.start_over(now, self.fresh.clone());
+        self.ledger.start_over(now, (0, self.fresh.clone()));
         let ended = self.save();
         assert_eq!(ended.len(), resting);
         for answer in ended {
