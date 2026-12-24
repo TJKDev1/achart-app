@@ -12,7 +12,7 @@
 //! claimed again in an update that something else caused, at most every few seconds. If the host
 //! can't say whose it is, as on a network share where nothing can be locked, there is no account, as
 //! after a read that failed, and it is claimed again just as rarely. Once it is the node's own, it
-//! stays so until the node goes.
+//! stays so until the node goes, and claiming it once more, before another read, changes nothing.
 //!
 //! # Reading
 //!
@@ -49,6 +49,7 @@
 //! or after the next start, a few in each update. If the store is full, all of them go at once, and
 //! a save waits until it is known which there are.
 
+use achart_sdk::host::source::ConnectionState;
 use achart_sdk::host::{ErrorKind, HostError, LogLevel, log};
 
 use crate::ledger::{News, Save, Unreadable, read_page};
@@ -143,8 +144,7 @@ enum State {
     Claiming(Pending<bool>),
     /// Another node has it. It is claimed again once this time has come.
     Taken(Time),
-    /// It isn't read. It is read again once this time has come, or never if there is none. If it isn't
-    /// this node's own yet, it is claimed first.
+    /// It isn't read. It is claimed and read again once this time has come, or never if there is none.
     Unread(Option<Time>),
     /// The read is on its way.
     Reading(Pending<Option<Vec<u8>>>),
@@ -225,8 +225,8 @@ pub(crate) struct Keeper<S> {
     wanted: Wanted,
     store: S,
     state: State,
-    /// Whether the account is this node's own.
-    is_ours: bool,
+    /// What was last said of the account.
+    reported: Option<ConnectionState>,
     /// What waits for the account.
     waiting: Taken,
     /// What the account took in that the save on its way has, and what since.
@@ -248,7 +248,7 @@ impl<S: Store> Keeper<S> {
             wanted,
             store,
             state: State::Unread(None),
-            is_ours: false,
+            reported: None,
             waiting: Taken::default(),
             saving: Taken::default(),
             unsaved: Taken::default(),
@@ -273,13 +273,12 @@ impl<S: Store> Keeper<S> {
         }
     }
 
-    /// Goes on with the claim as far as the host's answer allows.
+    /// Claims the account if it is time for that, and asks for it once it is this node's own.
     fn go_on_claiming(&mut self, update: &Update) {
         let again = match self.state {
             State::Taken(again) => Some(again),
-            State::Unread(again) if !self.is_ours => again,
+            State::Unread(again) => again,
             State::Claiming(_)
-            | State::Unread(_)
             | State::Reading(_)
             | State::Paging(_)
             | State::New
@@ -292,9 +291,11 @@ impl<S: Store> Keeper<S> {
         if let State::Claiming(answer) = &mut self.state
             && let Some(answer) = answer.take()
         {
-            self.is_ours = matches!(answer, Ok(true));
             self.state = match answer {
-                Ok(true) => State::Unread(Some(Time::MIN)),
+                Ok(true) => match self.store.get(&Ledger::key(&self.wanted.id)) {
+                    Ok(answer) => State::Reading(answer),
+                    Err(error) => failed(error.kind, update.now),
+                },
                 Ok(false) => State::Taken(update.now.saturating_add(BETWEEN_READS)),
                 Err(error) => unclaimed(&error, update.now),
             };
@@ -335,7 +336,34 @@ impl<S: Store> Keeper<S> {
                 told.refused.extend(late);
             }
         }
+        self.report();
         told
+    }
+
+    /// Says how far the account is, if that changed. While it is claimed or read once more, what was
+    /// said before still holds, or the panels would show something else every few seconds.
+    fn report(&mut self) {
+        let before = self.reported.unwrap_or(ConnectionState::Connecting);
+        let state = match self.state {
+            State::Open(_) if !self.is_new => ConnectionState::Connected,
+            State::Taken(_) => ConnectionState::Offline,
+            State::Unread(_) => ConnectionState::Error,
+            State::New => ConnectionState::Connecting,
+            State::Reading(_) | State::Paging(_) | State::Listing(_) | State::Open(_)
+                if before == ConnectionState::Offline =>
+            {
+                ConnectionState::Connecting
+            }
+            State::Claiming(_)
+            | State::Reading(_)
+            | State::Paging(_)
+            | State::Listing(_)
+            | State::Open(_) => before,
+        };
+        if self.reported != Some(state) {
+            self.reported = Some(state);
+            self.store.report(state);
+        }
     }
 
     /// Whether a new account waits for the steps of its market.
@@ -360,16 +388,6 @@ impl<S: Store> Keeper<S> {
     /// Goes on with the read as far as the store's answers allow, once the account is this node's.
     fn read(&mut self, update: &Update, told: &mut Told) {
         self.go_on_claiming(update);
-        if let State::Unread(Some(again)) = self.state
-            && self.is_ours
-            && update.now >= again
-            && (update.has_cause || again == Time::MIN)
-        {
-            self.state = match self.store.get(&Ledger::key(&self.wanted.id)) {
-                Ok(answer) => State::Reading(answer),
-                Err(error) => failed(error.kind, update.now),
-            };
-        }
         if let State::Reading(answer) = &mut self.state
             && let Some(answer) = answer.take()
         {

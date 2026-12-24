@@ -1,7 +1,9 @@
-//! What the broker asks of the plugin's store, and the answers that later updates bring.
+//! What the broker asks of the plugin's store, and the answers that later updates bring. It also says
+//! how far its account is.
 
 use std::fmt;
 
+use achart_sdk::host::source::{ConnectionState, set_connection_state};
 use achart_sdk::host::{HostError, storage};
 
 /// What the store says, or why it couldn't.
@@ -36,6 +38,14 @@ pub(crate) trait Store: fmt::Debug {
     /// Deletes what is under `key`, some time. Whether it worked is never known.
     fn delete(&mut self, key: &str) -> Answered<()>;
     fn keys(&mut self) -> Answered<Pending<Vec<String>>>;
+    /// Says how far the account is, as a source says how its connection is. That is an agreement with
+    /// our app alone, since the outputs say nothing before there is an account:
+    ///
+    /// - `Connecting` while it is claimed or read, or waits for the steps of its market;
+    /// - `Connected` once it is there;
+    /// - `Offline` while another node has it;
+    /// - `Error` if it can't be read or claimed.
+    fn report(&mut self, state: ConnectionState);
 }
 
 /// The one the host keeps for the plugin.
@@ -66,6 +76,11 @@ impl Store for HostStore {
     fn keys(&mut self) -> Answered<Pending<Vec<String>>> {
         let mut token = storage::keys()?;
         Ok(Pending::new(move || token.take()))
+    }
+
+    fn report(&mut self, state: ConnectionState) {
+        // Without it the app goes on saying what it said before.
+        let _told = set_connection_state(state);
     }
 }
 

@@ -3,6 +3,7 @@
 #![expect(clippy::float_cmp, reason = "amounts on a step are exact")]
 
 use achart_sdk::host::ErrorKind;
+use achart_sdk::host::source::ConnectionState;
 
 use super::{BETWEEN_READS, DELETES, Keeper, LONGEST_WAIT, Told, Update, WRITES, Wanted};
 use crate::ledger::{MAX_PAGES, PAGE};
@@ -509,6 +510,16 @@ fn an_account_that_another_node_has_is_neither_read_nor_written() {
     assert_eq!(refused, [Some(2.0)]);
     assert!(told.refused.is_empty() && told.opened.is_none());
 
+    // Five seconds after the no it asks again, and not before.
+    let mut third = Run::new(&store);
+    third.answers();
+    store.asked(Ask::Claim);
+    third.wait(BETWEEN_READS - 2 * STEP);
+    third.price(100.0);
+    assert_eq!(store.asked(Ask::Claim), 0);
+    third.price(100.0);
+    assert_eq!(store.asked(Ask::Claim), 1);
+
     // It asks again after some seconds, and not because of an answer.
     store.asked(Ask::Claim);
     second.price(100.0);
@@ -562,6 +573,58 @@ fn a_claim_that_fails_leaves_no_account_and_is_tried_again() {
         run.price(100.0);
         assert!(run.settle().opened.is_some(), "{fault:?}");
     }
+}
+
+/// The panels say it before the user sends anything, and don't change with each new try.
+#[test]
+fn the_broker_says_how_far_its_account_is() {
+    use ConnectionState::{Connected, Connecting, Error, Offline};
+    let store = Shared::default();
+    let said = |store: &Shared| std::mem::take(&mut store.0.borrow_mut().reports);
+    let mut run = Run::new(&store);
+    assert_eq!(said(&store), []);
+    run.market = None;
+    run.settle();
+    run.market = Some(market());
+    // The store lists its keys, and the new account begins and is on its way to it.
+    run.price(100.0);
+    run.price(100.0);
+    store.be_slow(true);
+    run.price(100.0);
+    assert_eq!(said(&store), [Connecting], "it isn't saved yet");
+    store.be_slow(false);
+    run.settle();
+    run.price(101.0);
+    assert_eq!(said(&store), [Connected]);
+
+    store.0.borrow_mut().is_taken = true;
+    let mut run = Run::new(&store);
+    let again = |run: &mut Run| {
+        run.wait(BETWEEN_READS);
+        run.price(100.0);
+        run.settle();
+        said(&store)
+    };
+    assert_eq!(again(&mut run), [Offline]);
+    assert_eq!(again(&mut run), []);
+    store.0.borrow_mut().is_taken = false;
+    store.wrong(Ask::Get, Fault::Later(ErrorKind::Failed), 2);
+    // From here on it can only be a matter of reading it.
+    assert_eq!(again(&mut run), [Connecting, Error]);
+    assert_eq!(again(&mut run), []);
+    assert_eq!(again(&mut run), [Connected]);
+
+    // None is there, and it waits for its market. That is no error any more.
+    let store = Shared::default();
+    store.wrong(Ask::Get, Fault::Later(ErrorKind::Failed), 1);
+    let mut run = Run::new(&store);
+    run.market = None;
+    run.settle();
+    assert_eq!(said(&store), [Connecting, Error]);
+    run.wait(BETWEEN_READS);
+    run.price(100.0);
+    run.settle();
+    assert_eq!(said(&store), [Connecting]);
 }
 
 #[test]

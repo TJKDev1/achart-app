@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use achart_sdk::host::source::ConnectionState;
 use achart_sdk::host::{ErrorKind, HostError};
 
 use super::{Answered, Pending, Store};
@@ -49,6 +50,8 @@ pub(crate) struct Shelf {
     /// Whether the node that claimed last has heard that the account is its own. It may do nothing
     /// else with the store before that.
     is_claimed: bool,
+    /// What it was told of the account.
+    pub(crate) reports: Vec<ConnectionState>,
 }
 
 impl Shelf {
@@ -162,5 +165,9 @@ impl Store for Shared {
         self.call(Ask::Keys, |shelf| {
             Ok(shelf.values.keys().cloned().collect())
         })
+    }
+
+    fn report(&mut self, state: ConnectionState) {
+        self.0.borrow_mut().reports.push(state);
     }
 }
