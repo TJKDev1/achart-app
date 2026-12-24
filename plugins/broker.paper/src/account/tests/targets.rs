@@ -6,7 +6,9 @@ use super::keeping::{holding, moved, strategy};
 use super::{
     Paper, bar, decided, fills, limit, live, order, reasons, stop, stop_of, target_of, tick, why,
 };
-use crate::account::{Account, MAX_RESTING, Reason, Step};
+use crate::account::{Account, MAX_RESTING, ROOM_TO_SELL, Reason, Seen, Step};
+use crate::amounts::Side;
+use crate::orders::{Kind, Life, Order};
 use crate::{Costs, Market, Name, Row, UNTIL_CANCELLED};
 
 fn with_exits(row: Row, stop_loss: Option<f64>, take_profit: Option<f64>) -> Row {
@@ -157,6 +159,9 @@ fn an_order_has_no_more_exits_than_its_market_takes() {
             (order(1.0), target, 1),
             (order(1.0), both, 2),
             (order(1.0), (None, None), 0),
+            // The stop of a buy is no exit.
+            (stop(1.0, 110.0), target, 1),
+            (stop(1.0, 110.0), both, 2),
             // A stop is one itself. Alone it is only a sale, which every market takes.
             (stop(-1.0, 90.0), target, 2),
             (stop(-1.0, 90.0), (None, None), 0),
@@ -168,6 +173,62 @@ fn an_order_has_no_more_exits_than_its_market_takes() {
             );
         }
     }
+}
+
+/// Everything of both, compared with what they should be, since some of it shows only much later: the
+/// costs in the fee, and the age in the order in which sales are cut.
+#[test]
+fn the_exits_of_an_order_have_nothing_of_it_that_isnt_theirs() {
+    let mut paper = Paper::new();
+    let entry = Row {
+        limit: Some(105.0),
+        ..stop(2.0, 101.0)
+    };
+    let (name, _) = paper.hand(with_exits(entry, Some(90.0), Some(120.0)));
+    let placed = paper.now;
+    // No row of the order's time can come after this one, so the ids of its exits are known.
+    paper.hand(limit(0.1, 50.0));
+    paper.account.set_costs(Costs::new(4_000, 300).unwrap());
+    // The price is past the stop and over the limit, so the order rests as a limit order.
+    assert_eq!(paper.see(tick(1, 106.0)), []);
+    let entry = &paper.account.resting[0];
+    assert!(entry.reached && entry.stop_id.is_some() && entry.target_id.is_some());
+    assert_eq!(fills(&paper.see(tick(1, 104.0))), [(name, 2.0, 104.0)]);
+
+    let stop = Order {
+        name: stop_of(name),
+        age: 2,
+        side: Side::Sell,
+        size: 2_000,
+        asked: 2_000,
+        limit: None,
+        stop: Some(9_000),
+        reached: false,
+        life: Life::Until(UNTIL_CANCELLED),
+        stop_loss: None,
+        stop_id: None,
+        take_profit: None,
+        target_id: Some(target_of(name, 2).id),
+        worst: 1,
+        costs: Costs::new(4_000, 300).unwrap(),
+        after: placed,
+        fresh: true,
+        aside: false,
+        of: Some(name.time),
+        kind: Kind::Other,
+    };
+    let target = Order {
+        name: target_of(name, 1),
+        age: 3,
+        limit: Some(12_000),
+        stop: None,
+        kind: Kind::Target,
+        ..stop.clone()
+    };
+    assert_eq!(paper.account.resting[1..], [stop, target]);
+    // The new fee: 0.4 % of 2 at 120.
+    let sold = paper.see(tick(1, 120.0));
+    assert_eq!((sold[0].name, sold[0].fee), (target_of(name, 1), 0.96));
 }
 
 #[test]
@@ -212,6 +273,41 @@ fn a_target_keeps_out_of_the_bar_that_reached_its_stop() {
         ..new
     };
     assert_eq!(reasons(&filled), [(new, Reason::PartnerFilled)]);
+}
+
+/// Only the target beside that stop can't tell which came first.
+#[test]
+fn a_stop_that_was_reached_keeps_no_other_target_out_of_the_bar() {
+    let (mut paper, name) = with_both(2.0);
+    let (other, _) = paper.hand(with_exits(order(1.0), Some(80.0), Some(110.0)));
+    paper.see(tick(0, 100.0));
+    let row = Row {
+        limit: Some(125.0),
+        ..stop(-2.0, 90.0)
+    };
+    paper.hand(moved(stop_of(name), row));
+    let filled = paper.see(bar(10, [100.0, 121.0, 89.0, 100.0]));
+    assert_eq!(fills(&filled), [(target_of(other, 1), -1.0, 110.0)]);
+}
+
+/// Two sales at the market that are both there for the user at once, with limits beside them.
+#[test]
+fn a_sale_at_the_market_sets_aside_no_more_than_it_needs() {
+    // The first needs 1 of the newer limit, which is out of the way as a whole. The second has room.
+    let mut paper = holding(10.0);
+    paper.hand(limit(-4.0, 130.0));
+    let (newer, _) = paper.hand(limit(-4.0, 131.0));
+    paper.hand(order(-3.0));
+    assert_eq!(aside(&paper), [newer]);
+    paper.hand(order(-2.0));
+    assert_eq!(aside(&paper), [newer]);
+
+    // A strategy's sale at the market gets what the user leaves, so it takes no room from that.
+    let mut paper = holding(10.0);
+    paper.hand(limit(-4.0, 130.0));
+    strategy(&mut paper, (1, 7), order(-5.0));
+    paper.hand(order(-6.0));
+    assert_eq!(aside(&paper), []);
 }
 
 #[test]
@@ -352,6 +448,29 @@ fn a_stop_whose_time_is_over_cant_become_a_limit_order_beside_its_successor() {
     assert_eq!(paper.resting(), [(next, -3.0)]);
 }
 
+/// Its time was over in the bar in which the target sold all of it, and other coins are left.
+#[test]
+fn a_late_row_for_a_stop_whose_target_sold_everything_finds_it_gone() {
+    let mut paper = holding(2.0);
+    let entry = with_exits(order(3.0), Some(90.0), Some(120.0));
+    let (name, _) = strategy(&mut paper, (0, 7), entry);
+    paper.see(tick(1, 100.0));
+    let old = stop_of(name);
+    let short = Row {
+        until: Some(10),
+        ..stop(-3.0, 95.0)
+    };
+    let (short, _) = strategy(&mut paper, (1, old.id), moved(old, short));
+    paper.see(tick(10, 100.0));
+    let answers = paper.see(tick(11, 125.0));
+    assert_eq!(fills(&answers), [(target_of(name, 1), -3.0, 125.0)]);
+    assert_eq!(paper.position(), 2.0);
+    let (_, answers) = strategy(&mut paper, (10, old.id), moved(short, stop(-3.0, 96.0)));
+    assert_eq!(why(&answers), [Reason::Gone]);
+    // One that asks for less than a step isn't about something that is gone.
+    assert_eq!(why(&paper.hand(stop(-0.0004, 96.0)).1), [Reason::TooSmall]);
+}
+
 /// Only a sale beside another one can make that one smaller, so no other is remembered.
 #[test]
 fn a_sale_by_itself_is_forgotten() {
@@ -458,4 +577,45 @@ fn a_buy_with_two_exits_takes_the_place_of_two() {
     assert_eq!(why(&paper.hand(moved(single, both)).1), [Reason::TooMany]);
     paper.hand(cancel(last));
     assert_eq!(why(&paper.hand(moved(single, both)).1), [Reason::Replaced]);
+}
+
+/// A new target beside a stop takes a place too. For sales there are 50 more.
+#[test]
+fn a_stop_with_a_new_target_needs_two_places() {
+    let mut paper = holding(4.0);
+    for exits in [(Some(0.5), None), (None, Some(120.0))] {
+        for _ in 0..MAX_RESTING / 2 {
+            let row = with_exits(limit(0.01, 1.0), exits.0, exits.1);
+            assert_eq!(why(&paper.hand(row).1), [], "one exit takes one place");
+        }
+    }
+    for _ in 0..ROOM_TO_SELL - 2 {
+        assert_eq!(why(&paper.hand(limit(-0.01, 200.0)).1), []);
+    }
+    let with_target = with_exits(stop(-0.01, 90.0), None, Some(120.0));
+    let (name, answers) = paper.hand(with_target);
+    assert_eq!(why(&answers), []);
+    assert_eq!(paper.resting().len(), MAX_RESTING + ROOM_TO_SELL);
+    // One place is left.
+    paper.hand(cancel(target_of(name, 1)));
+    assert_eq!(why(&paper.hand(with_target).1), [Reason::TooMany]);
+    assert_eq!(why(&paper.hand(stop(-0.01, 90.0)).1), []);
+    assert_eq!(why(&paper.hand(stop(-0.01, 90.0)).1), [Reason::TooMany]);
+}
+
+/// Nothing is taken here, so a wrong id would be taken for a free one.
+#[test]
+fn the_first_names_of_exits_are_free() {
+    let entry = Name {
+        strategy: true,
+        time: 5,
+        id: 7,
+    };
+    let seen = Seen::default();
+    assert_eq!(seen.stop_id(entry), Some(4_294_967_303));
+    assert_eq!(seen.target_id(entry, None), Some(8_589_934_599));
+    assert_eq!(
+        seen.target_id(entry, Some(17_179_869_191)),
+        Some(17_179_869_191)
+    );
 }

@@ -235,15 +235,14 @@ impl Doing<'_> {
         // Nor do they see a bar from before their order by hand (see `place`).
         let newest = self.account.newest_time();
         let exit = Order {
-            age: 0,
             side: Side::Sell,
             size,
             asked: size,
             limit: None,
-            stop: None,
             reached: false,
             life: Life::Until(UNTIL_CANCELLED),
             stop_loss: None,
+            stop_id: None,
             take_profit: None,
             worst: 1,
             costs: self.account.costs,
@@ -255,34 +254,32 @@ impl Doing<'_> {
             fresh: true,
             aside: false,
             of: Some(entry.name.time),
-            kind: Kind::Other,
             ..entry.clone()
         };
         if let Some(price) = entry.stop_loss {
             let stop = self.account.market.price(price);
-            self.place_stop(&Order {
+            let reached = bar.close.is_some_and(|close| close <= stop);
+            let stop = Order {
                 stop: Some(price),
-                reached: bar.close.is_some_and(|close| close <= stop),
+                reached,
                 ..exit.clone()
-            });
+            };
+            self.place_stop(stop, entry.stop_id);
         }
         if let Some(price) = entry.take_profit {
             self.place_target(price, &exit);
         }
     }
 
-    /// Places `stop`, which came with an order and still has the name of that one.
-    fn place_stop(&mut self, stop: &Order) {
+    /// Places `stop`, which came with an order and still has the name of that one. Its own has `id` if
+    /// that is known.
+    fn place_stop(&mut self, mut stop: Order, id: Option<i64>) {
         let entry = stop.name;
         let seen = self.account.seen(entry.strategy);
-        if let Some(id) = stop.stop_id.or_else(|| seen.stop_id(entry)) {
-            let name = Name { id, ..entry };
-            seen.names.insert(name);
-            self.place_exit(Order {
-                name,
-                stop_id: None,
-                ..stop.clone()
-            });
+        if let Some(id) = id.or_else(|| seen.stop_id(entry)) {
+            stop.name = Name { id, ..entry };
+            seen.names.insert(stop.name);
+            self.place_exit(stop);
         }
     }
 
@@ -299,8 +296,6 @@ impl Doing<'_> {
             name,
             limit: Some(price),
             stop: None,
-            reached: false,
-            stop_id: None,
             kind: Kind::Target,
             ..like.clone()
         });
