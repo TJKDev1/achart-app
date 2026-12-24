@@ -1,4 +1,5 @@
 mod bars;
+mod names;
 
 use achart_chart::ChartView;
 use achart_core::{ChartId, Setting, Settings};
@@ -69,24 +70,52 @@ fn split(app: &mut AChart, host: &mut Host, window: WindowKey, chart: ChartId) -
     new
 }
 
-/// Gives `chart` Kraken's bars of ETH/USD in an hour, as an entry of its catalog does.
-fn show_kraken(app: &AChart, host: &mut Host, window: WindowKey, chart: ChartId) {
-    host.load_plugin(&kraken_wasm(), &[]).unwrap();
+/// Gives `chart` Kraken's bars of `pair` in an hour, as an entry of its catalog does.
+fn show_kraken(app: &AChart, host: &mut Host, window: WindowKey, chart: ChartId, pair: &str) {
+    if !crate::bundled::is_loaded(host, crate::bundled::KRAKEN_SOURCE) {
+        host.load_plugin(&kraken_wasm(), &[]).unwrap();
+    }
     let node = add_kraken(host);
     let own = LayerTarget {
         plugin: crate::bundled::KRAKEN_SOURCE.into(),
         scope: TargetScope::Node(node),
         variant: Variant::All,
     };
-    host.set_layer_value(&own, "pair", Some("ETH/USD".into()))
+    host.set_layer_value(&own, "pair", Some(pair.into()))
         .unwrap();
     let owner = Some(achart_core::Owner::Chart(chart));
     host.graph_mut().set_owner(node, owner).unwrap();
     let layout = app.windows.window(window).unwrap().layout().unwrap();
     let layout = layout.chart(chart).unwrap();
     charts::show_bars(host.graph_mut(), &app.bars, chart, layout, node).unwrap();
-    host.set_chart_symbol(chart, "ETH/USD".into()).unwrap();
+    host.set_chart_symbol(chart, pair.into()).unwrap();
     charts::name_timeframes(host, &[chart]).unwrap();
+}
+
+/// Opens an entry of the catalog test plugin on `chart`, whose bars are a minute long. No setting of
+/// that source answers to "timeframe".
+fn show_catalog(app: &mut AChart, host: &mut Host, window: WindowKey, chart: ChartId) {
+    host.load_plugin(&catalog_wasm(), &[]).unwrap();
+    let one_minute = Timeframe {
+        count: 1,
+        unit: TimeUnit::Minutes,
+        settings: Settings::new().with("minutes", 1_i64),
+    };
+    let picked = charts::Picked {
+        plugin: CATALOG_ID.into(),
+        entry: Entry {
+            id: "SYM001".into(),
+            title: "SYM001".into(),
+            detail: String::new(),
+            kind: EntryKind::Symbol("SYM001".into()),
+            settings: Settings::new().with("symbol", "SYM001"),
+            timeframes: vec![one_minute],
+        },
+        timeframe: None,
+        window,
+        chart,
+    };
+    charts::open(host, &mut app.windows, &app.bars, &picked, &[]).unwrap();
 }
 
 #[test]
@@ -120,7 +149,7 @@ fn a_chart_that_shares_a_catalogs_source_gets_its_own() {
     let (mut app, mut host) = app(&folder);
     let window = app.windows.keys()[0];
     let chart = chart_in(&app, window);
-    show_kraken(&app, &mut host, window, chart);
+    show_kraken(&app, &mut host, window, chart, "ETH/USD");
     let beside = split(&mut app, &mut host, window, chart);
     let pair = |host: &Host, chart| {
         let node = charts::bars_of(host.graph(), chart).unwrap().node;
@@ -162,27 +191,7 @@ fn a_timeframe_the_source_lacks_leaves_the_chart_as_it_is() {
     assert!(drawn.iter().any(says));
 
     // A source without the setting has no timeframe to pick either.
-    host.load_plugin(&catalog_wasm(), &[]).unwrap();
-    let one_minute = Timeframe {
-        count: 1,
-        unit: TimeUnit::Minutes,
-        settings: Settings::new().with("minutes", 1_i64),
-    };
-    let picked = charts::Picked {
-        plugin: CATALOG_ID.into(),
-        entry: Entry {
-            id: "SYM001".into(),
-            title: "SYM001".into(),
-            detail: String::new(),
-            kind: EntryKind::Symbol("SYM001".into()),
-            settings: Settings::new().with("symbol", "SYM001"),
-            timeframes: vec![one_minute],
-        },
-        timeframe: None,
-        window,
-        chart,
-    };
-    charts::open(&mut host, &mut app.windows, &app.bars, &picked, &[]).unwrap();
+    show_catalog(&mut app, &mut host, window, chart);
     pick(&mut app, &mut host, window, chart, "4h");
     assert_eq!(host.graph().chart(chart).unwrap().timeframe, "1m");
 }
@@ -197,15 +206,23 @@ fn a_chart_takes_the_name_of_the_interval_set_in_the_settings() {
         scope: TargetScope::Node(workspace::sample_node(&host).unwrap()),
         variant: Variant::All,
     };
-    let mut set = |field: &str, value: Setting| {
-        settings::edit_and_feed(&mut host, |host| {
+    let set = |host: &mut Host, field: &str, value: Setting| {
+        settings::edit_and_feed(host, |host| {
             host.set_layer_value(&target, field, Some(value))
         })
         .unwrap();
-        shown(&host, chart)
+        shown(host, chart)
     };
-    assert_eq!(set("interval", "15m".into()), both("15m"));
-    assert_eq!(set("live", false.into()), both("15m"));
+    assert_eq!(set(&mut host, "interval", "15m".into()), both("15m"));
+    assert_eq!(set(&mut host, "live", false.into()), both("15m"));
+    // An edit that leaves the bars leaves their name, however it's written. One that changes them
+    // names a chart that says none too.
+    for (name, live) in [("900s", true), ("", false)] {
+        host.set_chart_timeframe(chart, name.into()).unwrap();
+        let after = set(&mut host, "live", live.into());
+        assert_eq!(after, (name.into(), "15m".into()));
+    }
+    assert_eq!(set(&mut host, "interval", "4h".into()), both("4h"));
 }
 
 #[test]

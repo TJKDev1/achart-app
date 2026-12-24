@@ -337,8 +337,6 @@ fn redo_never_makes_a_name_without_its_bars() {
     let renamed = app.windows.set_timeframe(&mut host, window, chart, "15m");
     assert!(renamed.unwrap().is_some());
     assert!(app.run_command(&mut host, window, UNDO));
-    check(&mut app, &mut host, chart, 15, "15m");
-    assert!(app.run_command(&mut host, window, UNDO));
     check(&mut app, &mut host, chart, 60, "1h");
 }
 

@@ -21,6 +21,10 @@ use crate::toast::Walk;
 impl AChart {
     /// Loads the bars of `chart` in the timeframe the host just named it by, or takes the name back
     /// with a notice if its source has no such bars. The windows draw again either way.
+    ///
+    /// It takes back the host's latest step, so it counts on that step being the name's. A shell that
+    /// sets two timeframes in one event would have the second taken back for the first. No shell does,
+    /// and once engine #1050 lands the host asks before it names.
     pub(super) fn retime(&mut self, host: &mut Host, window: WindowKey, chart: ChartId) -> bool {
         let Some(named) = host.graph().chart(chart).map(|it| it.timeframe.clone()) else {
             return false;
@@ -34,9 +38,7 @@ impl AChart {
             self.notices.show_passing(window, error.label());
         }
         // Whatever failed, the chart never says another timeframe than its bars have.
-        if let Err(error) = charts::name_timeframes(host, &charts::misnamed(host)) {
-            report(&error);
-        }
+        charts::tidy_names(host);
         true
     }
 }
@@ -102,7 +104,8 @@ fn own_layer(plugin: &str, node: NodeId) -> LayerTarget {
 }
 
 /// The source that `chart` alone draws: the one whose own settings are `shared`, or a copy of it if
-/// another chart draws that too. The engine copies a source only for an entry of a catalog.
+/// another chart draws that too. If `chart` owned the shared one, the first of the others owns it from
+/// then on. The engine does all this only for an entry of a catalog.
 fn own_source(
     host: &mut Host,
     windows: &Windows,
@@ -112,13 +115,14 @@ fn own_source(
 ) -> Result<NodeId, String> {
     let before = charts::bars_of(host.graph(), chart).ok_or("the chart draws no bars")?;
     let source = before.node;
-    let is_shared = host.graph().charts().any(|(other, _)| {
+    let draws = |&other: &ChartId| {
         let drawn = charts::bars_of(host.graph(), other);
         other != chart && drawn.is_some_and(|bars| bars.node == source)
-    });
-    if !is_shared {
+    };
+    let other = host.graph().charts().map(|(other, _)| other).find(draws);
+    let Some(other) = other else {
         return Ok(source);
-    }
+    };
     let layout = windows
         .window(window)
         .and_then(|window| window.layout()?.chart(chart))
@@ -136,6 +140,10 @@ fn own_source(
             .map_err(|error| error.to_string())?;
     }
     charts::show_bars(host.graph_mut(), bars, chart, layout, copy)?;
+    if host.graph().owner(source) == Some(Owner::Chart(chart)) {
+        host.set_owner(Subject::Node(source), Some(Owner::Chart(other)))
+            .map_err(|error| error.to_string())?;
+    }
     charts::feed_readers(host, chart, Some(before));
     Ok(copy)
 }
@@ -153,7 +161,8 @@ fn entry_in(
         Ok(Some(LayerValues::Applied(values))) => values,
         _ => Settings::new(),
     };
-    // An entry holds only inputs, and the source keeps the rest.
+    // An entry holds only inputs. Opening it replaces the source's own settings, so the others, such
+    // as how it looks, go back to their defaults. Neither of the app's sources has any others.
     let groups = plugin_schema(host, &target.plugin)?.groups.iter();
     let settings = groups
         .filter(|group| group.role == GroupRole::Inputs)

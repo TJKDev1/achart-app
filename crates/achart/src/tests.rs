@@ -5,10 +5,11 @@ use std::path::{Path, PathBuf};
 use std::slice;
 
 use achart_chart::ChartView;
-use achart_core::{ChartId, ChartState, Settings, Timestamp, WindowId};
+use achart_core::{ChartId, ChartState, Owner, Settings, Timestamp, WindowId};
 use achart_desktop::{
-    App, Dialogs, FramePosition, FrameSize, Host, MultiWindowApp, NewChart, PLUGINS_FOLDER,
-    Preferences, SavedWindow, TrustMark, WORKSPACE_FILE, WindowFrame, WindowKey, Windows,
+    App, Dialogs, FramePosition, FrameSize, Host, LayerTarget, MultiWindowApp, NewChart,
+    PLUGINS_FOLDER, Preferences, SavedWindow, Subject, TargetScope, TrustMark, Variant,
+    WORKSPACE_FILE, WindowFrame, WindowKey, Windows,
 };
 use achart_draw::Color;
 use achart_draw::theme::ColorToken;
@@ -34,9 +35,9 @@ use crate::picker::draw::Surface;
 use crate::preferences;
 use crate::recent::{RECENT_FILE, Recent};
 use crate::test_support::{
-    CATALOG_ID, HalfEm, bars, bars_with_volume, candles_wasm, catalog_wasm, empty_folder,
-    empty_host, hand_empty_preferences, host_for, host_with_catalog, host_with_sample, redo,
-    run_catalog, sample_wasm, shell_wasm, store_at, undo, volume_wasm,
+    CATALOG_ID, HalfEm, add_plugin_node, bars, bars_with_volume, candles_wasm, catalog_wasm,
+    empty_folder, empty_host, hand_empty_preferences, host_for, host_with_catalog,
+    host_with_sample, redo, run_catalog, sample_wasm, shell_wasm, store_at, undo, volume_wasm,
 };
 use crate::trust::Trust;
 use crate::trust_mark;
@@ -752,6 +753,69 @@ fn a_workspace_whose_chart_had_a_wrong_name_is_saved_again() {
         assert_eq!(reopened.graph().chart(chart).unwrap().timeframe, "1h");
         assert_eq!(as_saved, was_right, "saved as {name}");
     }
+}
+
+/// Two charts of the sample, the first with a node that can't start once the chart has `when`, open
+/// again after `edit` gave them their names. Returns what each says it shows then, and whether the
+/// workspace is as saved.
+fn reopened_with_a_refused_name(
+    test: &str,
+    when: Variant,
+    edit: impl Fn(&mut Host, ChartId),
+) -> ([ChartState; 2], bool) {
+    let folder = empty_folder(test);
+    let (mut host, _) = host_for(&folder);
+    hand_empty_preferences(&mut host, &folder);
+    let started = workspace::open(&mut host, &folder, Access::Free, Location::Named).unwrap();
+    let bars = bars();
+    let (mut windows, _) = open_windows(&mut host, &started, &bars, &mut Dialogs::new()).unwrap();
+    charts::open_window(&mut host, &mut windows, &bars, started.source).unwrap();
+    let charts: Vec<ChartId> = host.graph().charts().map(|(chart, _)| chart).collect();
+    let &[first, second] = charts.as_slice() else {
+        panic!("a chart in each window");
+    };
+    for chart in [first, second] {
+        edit(&mut host, chart);
+    }
+    let node = add_plugin_node(&mut host, CATALOG_ID);
+    let owner = Some(Owner::Chart(first));
+    host.set_owner(Subject::Node(node), owner).unwrap();
+    let rule = LayerTarget {
+        plugin: CATALOG_ID.into(),
+        scope: TargetScope::Workspace,
+        variant: when,
+    };
+    host.set_layer_value(&rule, "symbol", Some("FRAGILE".into()))
+        .unwrap();
+    host.save_workspace(&folder, &windows.saved()).unwrap();
+
+    let (mut reopened, _) = host_for(&folder);
+    hand_empty_preferences(&mut reopened, &folder);
+    let started = workspace::open(&mut reopened, &folder, Access::Free, Location::Named).unwrap();
+    let (_, as_saved) = open_windows(&mut reopened, &started, &bars, &mut Dialogs::new()).unwrap();
+    let says = |chart| reopened.graph().chart(chart).unwrap().clone();
+    ([says(first), says(second)], as_saved)
+}
+
+#[test]
+fn a_workspace_opens_although_a_chart_cant_have_its_name() {
+    let (charts, as_saved) = reopened_with_a_refused_name(
+        "reopen-refused-timeframe",
+        Variant::Timeframe("1h".into()),
+        |host, chart| host.set_chart_timeframe(chart, "4h".into()).unwrap(),
+    );
+    let timeframes = charts.each_ref().map(|chart| chart.timeframe.as_str());
+    assert_eq!(timeframes, ["", "1h"], "none rather than a wrong one");
+    assert!(!as_saved);
+
+    let (charts, as_saved) = reopened_with_a_refused_name(
+        "reopen-refused-symbol",
+        Variant::Symbol(SAMPLE_SYMBOL.into()),
+        |host, chart| host.set_chart_symbol(chart, String::new()).unwrap(),
+    );
+    let symbols = charts.each_ref().map(|chart| chart.symbol.as_str());
+    assert_eq!(symbols, ["", SAMPLE_SYMBOL]);
+    assert!(!as_saved);
 }
 
 /// What `start` gives for the workspace in `folder` after `workspace.json` is set to `file`.

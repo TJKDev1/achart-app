@@ -4,9 +4,9 @@
 //! Its node outputs three bars, one each `minutes`, the last of them open at its first update. It
 //! keeps how many times it updated under `updates` in its store if the host grants it storage, so
 //! the tests can see where the host keeps its store. Its catalog lists the 120 symbols `SYM000`
-//! to `SYM119`, each in 1 or 5 minutes. A query matches each symbol that holds it, in any case, and a cursor
-//! is the offset of the next page in decimal. A few queries make the catalog misbehave, so the
-//! tests can see what the picker does then:
+//! to `SYM119`, each in 1 or 5 minutes. A query matches each symbol that holds it, in any case,
+//! and a cursor is the offset of the next page in decimal. A few queries make the catalog
+//! misbehave, so the tests can see what the picker does then:
 //!
 //! - `silent` is never answered;
 //! - `denied` is answered with `Denied`, and `down` with `Unavailable`;
