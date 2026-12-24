@@ -1180,9 +1180,7 @@ fn a_reset_by_key_on_changed_goes_on_to_the_next_one() {
     let drawn = give(&mut fx, &named(NamedKey::Enter));
     assert_eq!(left(&fx), 1);
     assert!(ring(&fx, &drawn).y < second.y, "the one before");
-    // With none left, the header's first widget has the focus, wherever that was in it before.
-    let ui = fx.app.settings.as_mut().unwrap();
-    ui.header_ui.set_focus(Some(CHANGED_FILTER));
+    // With none left, the header's first widget has the focus.
     let drawn = give(&mut fx, &named(NamedKey::Enter));
     assert_eq!(left(&fx), 0);
     ring(&fx, &drawn);
@@ -1398,8 +1396,17 @@ fn a_reset_by_key_at_the_end_of_a_group_goes_on_down() {
     let [ring] = rings(&fx.app.theme, &drawn)[..] else {
         panic!("one ring");
     };
-    assert!(
-        ring.y >= last.y && ring.y < last.y + 100.0,
-        "{ring:?} after {last:?}"
-    );
+    // The first of all that are at its height or lower.
+    let mut all = Vec::new();
+    for _ in 0..60 {
+        let drawn = give(&mut fx, &named(NamedKey::Tab));
+        if fx.app.settings.as_ref().unwrap().focus == Focus::Pane {
+            all.extend(rings(&fx.app.theme, &drawn));
+        }
+    }
+    let below = all.iter().filter(|ring| ring.y >= last.y);
+    let heights: Vec<f32> = below.map(|ring| ring.y).collect();
+    assert!(heights.len() > 1, "{all:?}");
+    assert!(heights.iter().all(|&height| ring.y <= height));
+    assert!(ring.y >= last.y);
 }

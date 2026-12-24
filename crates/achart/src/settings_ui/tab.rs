@@ -185,8 +185,8 @@ impl SettingsUi {
             return;
         }
         let lengths = Lengths::from_theme(env.theme);
-        self.pane_ui.set_focus(None);
-        // Every widget with its height, as Tab goes through them once.
+        // Every widget with its height, as Tab goes through them once. From one that is gone it goes to
+        // the first.
         let mut stops: Vec<(achart_ui::Key, f32)> = Vec::new();
         for _ in 0..MOST_WIDGETS {
             let tab = tab_key(false);
@@ -211,7 +211,6 @@ impl SettingsUi {
         }
         if nearest.is_none() {
             self.focus = Focus::Header;
-            self.header_ui.set_focus(None);
             self.step_on(env);
         }
     }
