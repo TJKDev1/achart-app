@@ -1,6 +1,6 @@
 //! Taking in a row: placing, replacing and cancelling an order.
 
-use super::{Doing, MAX_AT_ONE_TIME, MAX_RESTING, OWN_IDS, Reason};
+use super::{Doing, MAX_AT_ONE_TIME, MAX_RESTING, OWN_IDS, ROOM_TO_SELL, Reason};
 use crate::Time;
 use crate::amounts::{MAX_STEPS, Side};
 use crate::orders::{Asked, Life, Name, Order, Row};
@@ -41,7 +41,7 @@ impl Doing<'_> {
         seen.names.insert(name);
         let placed = match row.replaces {
             Some(time) => self.replace(Name { time, ..name }, (name, row, quantity)),
-            None if (0..OWN_IDS).contains(&id) => self.place((name, row, quantity)),
+            None if (0..OWN_IDS).contains(&id) => self.place((name, row, quantity), false),
             None => Err(Reason::Invalid),
         };
         if let Err(reason) = placed {
@@ -60,7 +60,7 @@ impl Doing<'_> {
         let is_same_side = new.2.is_sign_positive() == (old.side == Side::Buy);
         let answered = self.answers.len();
         let placed = if is_same_side {
-            self.place(new)
+            self.place(new, old.aside)
         } else {
             Err(Reason::Invalid)
         };
@@ -73,15 +73,19 @@ impl Doing<'_> {
         placed
     }
 
-    fn place(&mut self, (name, row, quantity): (Name, &Row, f64)) -> Result<(), Reason> {
+    /// Places the order of `row`, in the place of one that was set `aside` or not.
+    fn place(
+        &mut self,
+        (name, row, quantity): (Name, &Row, f64),
+        aside: bool,
+    ) -> Result<(), Reason> {
         let account = &*self.account;
-        let asked = Asked::read(row, quantity, account.market).ok_or(Reason::Invalid)?;
+        let last = account.last_price();
+        let asked = Asked::read(row, quantity, (account.market, last)).ok_or(Reason::Invalid)?;
         if asked.size < account.market.smallest() {
             return Err(Reason::TooSmall);
         }
-        if account.resting.len() >= MAX_RESTING {
-            return Err(Reason::TooMany);
-        }
+        let at_market = asked.limit.is_none() && asked.stop.is_none();
         let mut order = Order {
             name,
             side: asked.side,
@@ -95,8 +99,17 @@ impl Doing<'_> {
             costs: account.costs,
             after: self.placed_in(name),
             fresh: true,
-            aside: false,
+            aside: aside && !at_market,
         };
+        // Whatever rests, the user can get out.
+        let room = match order.side {
+            Side::Buy => MAX_RESTING,
+            Side::Sell if at_market => MAX_RESTING + 2 * ROOM_TO_SELL,
+            Side::Sell => MAX_RESTING + ROOM_TO_SELL,
+        };
+        if self.account.resting.len() >= room {
+            return Err(Reason::TooMany);
+        }
         let cut = match order.side {
             Side::Buy => self.check_buy(&order).map(|()| None)?,
             Side::Sell => self.cut_sale(&mut order)?,
@@ -108,7 +121,7 @@ impl Doing<'_> {
     /// The bar an order called `name` is placed in. A strategy that decided on the newest bar can
     /// send its row only later, and the bar it is dated by may not have arrived here.
     fn placed_in(&self, name: Name) -> Time {
-        let newest = self.account.bar.unwrap_or(Time::MIN);
+        let newest = self.account.newest_time();
         if name.strategy {
             newest.max(name.time)
         } else {
@@ -116,20 +129,16 @@ impl Doing<'_> {
         }
     }
 
-    /// The price a claim counts with: the limit, or else the stop or the last closing price with
-    /// the slippage.
+    /// The price a buy counts with: the limit, or else the stop or the last closing price with the
+    /// slippage. A sale claims no cash, so any price does.
     fn worst_price(&self, asked: &Asked) -> Result<i64, Reason> {
-        if let Some(limit) = asked.limit {
-            return Ok(limit);
+        if asked.side == Side::Sell {
+            return Ok(1);
         }
         let account = &*self.account;
-        let last = || account.close.and_then(|close| account.steps_down(close));
-        match asked.stop.or_else(last) {
-            Some(price) => Ok(account.costs.slipped(price, asked.side)),
-            // Only a buy counts with a price.
-            None if asked.side == Side::Sell => Ok(1),
-            None => Err(Reason::NoPrice),
-        }
+        let price = asked.stop.or(account.last_price());
+        let slipped = price.map(|price| account.costs.slipped(price, asked.side));
+        asked.limit.or(slipped).ok_or(Reason::NoPrice)
     }
 
     fn check_buy(&self, order: &Order) -> Result<(), Reason> {
@@ -151,11 +160,15 @@ impl Doing<'_> {
 
     /// Cuts the sale `order` down to the coins it may use. One at the market sets others aside for
     /// what it lacks. Returns why it is smaller, if it is.
+    ///
+    /// One in the place of an order that was set aside is set aside too, and may be as large as it
+    /// can be once nothing sells at the market any more.
     fn cut_sale(&mut self, order: &mut Order) -> Result<Option<Reason>, Reason> {
         let strategy = order.name.strategy;
-        let at_market = order.is_market();
+        let (at_market, aside) = (order.is_market(), order.aside);
         let may_set_aside =
             |other: &Order| at_market && !other.is_market() && (!strategy || other.name.strategy);
+        let leaves_out = |other: &Order| may_set_aside(other) || (aside && other.is_market());
         let sales = self
             .account
             .resting
@@ -163,7 +176,7 @@ impl Doing<'_> {
             .filter(|other| other.side == Side::Sell);
         // What was set aside before is used only by an order that could set it aside itself.
         let claimed: i64 = sales
-            .filter(|other| !may_set_aside(other))
+            .filter(|other| !leaves_out(other))
             .map(|other| other.size)
             .sum();
         let free = (self.account.held - claimed).max(0);

@@ -10,6 +10,8 @@ use crate::prices::Prices;
 /// The most orders that rest at once, so that a saved account stays under what the store takes in
 /// one call.
 const MAX_RESTING: usize = 200;
+/// How many more sales may rest, and as many again at the market. The user can always get out.
+const ROOM_TO_SELL: usize = 50;
 /// The most orders of one input at one time, for the same reason.
 const MAX_AT_ONE_TIME: usize = 250;
 /// The ids a strategy may choose from, and how far the ids the broker makes are apart.
@@ -132,8 +134,8 @@ struct Seen {
     last_row: Time,
     /// The time of its last answer.
     last_answer: Time,
-    /// The names of the orders dated at `last_row` and of those an order that rests may still need
-    /// one of. An earlier row is refused, so its name needn't be known.
+    /// The names of the orders that rest, those dated at `last_row`, and those that the stop of an
+    /// order that rests might get. Any other name is of an earlier row, which is refused.
     names: BTreeSet<Name>,
 }
 
@@ -161,10 +163,13 @@ pub struct Account {
     resting: Vec<Order>,
     by_hand: Seen,
     by_strategy: Seen,
-    /// The newest bar.
+    /// The last bar shown. After a jump back it is older than `newest`.
     bar: Option<Time>,
-    /// The last closing price.
+    /// The last closing price shown.
     close: Option<f64>,
+    /// The newest bar ever seen, with its closing price. An order is placed in it, whatever is
+    /// shown since, so no bar it could have seen counts as one after it.
+    newest: Option<(Time, Option<f64>)>,
     /// Whether the next bar comes after a gap, as the first one does.
     jumps: bool,
 }
@@ -193,6 +198,7 @@ impl Account {
             by_strategy: Seen::default(),
             bar: None,
             close: None,
+            newest: None,
             jumps: true,
         })
     }
@@ -258,7 +264,7 @@ impl Account {
     /// What it holds now.
     #[must_use]
     pub fn standing(&self) -> Standing {
-        let close = self.close.and_then(|close| self.steps_down(close));
+        let close = self.last_price();
         let worth = if self.held == 0 {
             Some(0)
         } else {
@@ -273,16 +279,22 @@ impl Account {
         }
     }
 
-    fn steps_down(&self, price: f64) -> Option<i64> {
-        self.market.price_steps(price, Round::Down)
-    }
-
     fn free_cash(&self) -> i128 {
         self.cash - self.resting.iter().map(Order::claimed_cash).sum::<i128>()
     }
 
     fn free_coins(&self) -> i64 {
         self.held - self.resting.iter().map(Order::claimed_coins).sum::<i64>()
+    }
+
+    /// The newest bar ever seen.
+    fn newest_time(&self) -> Time {
+        self.newest.map_or(Time::MIN, |(time, _)| time)
+    }
+
+    /// The last closing price in steps, or `None` before the first.
+    fn last_price(&self) -> Option<i64> {
+        self.market.price_steps(self.close?, Round::Down)
     }
 
     fn position_of(&self, name: Name) -> Option<usize> {
@@ -299,19 +311,19 @@ impl Account {
 
     /// Drops the names that no row and no order can take again.
     fn forget_names(&mut self) {
-        let making: BTreeSet<_> = {
-            let with_stop = self
-                .resting
-                .iter()
-                .filter(|order| order.stop_loss.is_some());
-            with_stop
-                .map(|order| (order.name.strategy, order.name.time))
-                .collect()
-        };
+        // A stop has its order's time, and its id and a multiple of 2^32.
+        let kind = |name: &Name| (name.strategy, name.time, name.id.rem_euclid(OWN_IDS));
+        let with_stop = self
+            .resting
+            .iter()
+            .filter(|order| order.stop_loss.is_some());
+        let making: BTreeSet<_> = with_stop.map(|order| kind(&order.name)).collect();
+        let resting: BTreeSet<_> = self.resting.iter().map(|order| order.name).collect();
         for seen in [&mut self.by_hand, &mut self.by_strategy] {
             let last = seen.last_row;
-            seen.names
-                .retain(|name| name.time == last || making.contains(&(name.strategy, name.time)));
+            seen.names.retain(|name| {
+                name.time == last || resting.contains(name) || making.contains(&kind(name))
+            });
         }
     }
 }

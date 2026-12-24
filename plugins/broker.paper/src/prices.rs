@@ -19,10 +19,25 @@ pub struct Bar {
     pub close: Option<f64>,
 }
 
+impl Bar {
+    /// The bar without what isn't a price of `market`, such as 0.
+    pub(crate) fn known(self, market: Market) -> Self {
+        let is_price = |&price: &f64| market.price_steps(price, Round::Down).is_some();
+        Self {
+            time: self.time,
+            open: self.open.filter(is_price),
+            high: self.high.filter(is_price),
+            low: self.low.filter(is_price),
+            close: self.close.filter(is_price),
+        }
+    }
+}
+
 /// What a step says of the prices.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Prices {
-    /// Nothing new.
+    /// The source sent nothing. What it sent again is not nothing: a closing price in `Live` counts
+    /// as one that arrived, even if it is the same as before.
     #[default]
     None,
     /// The newest bar changed or new ones began, in the order they did.
@@ -58,19 +73,6 @@ impl Shown {
             low: bar.close,
         }
     }
-
-    /// Without what isn't a price of `market`.
-    fn known(self, market: Market) -> Self {
-        let known = |price: Option<f64>| {
-            let is_price = |&price: &f64| market.price_steps(price, Round::Down).is_some();
-            price.filter(is_price)
-        };
-        Self {
-            open: known(self.open),
-            high: known(self.high),
-            low: known(self.low),
-        }
-    }
 }
 
 /// What an order does at some prices.
@@ -89,7 +91,7 @@ pub(crate) enum Trade {
 /// Where `order` fills at the prices `shown`, by the table of engine ADR 0049. Marks its stop as
 /// reached if it is.
 pub(crate) fn trade(order: &mut Order, shown: Shown, market: Market) -> Trade {
-    let Shown { open, high, low } = shown.known(market);
+    let Shown { open, high, low } = shown;
     let Some(open) = open else {
         return Trade::Missing;
     };

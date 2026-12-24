@@ -14,11 +14,13 @@ impl Doing<'_> {
             Prices::Jump(bar) => self.jump(bar),
             Prices::Live(bars) => {
                 for bar in bars {
+                    let shown = self.account.bar;
                     if self.account.jumps {
                         self.jump(bar);
-                    } else if self.account.bar.is_none_or(|newest| bar.time >= newest) {
-                        self.see(bar);
-                        self.trade_all(bar, true);
+                    } else if shown.is_none_or(|shown| bar.time >= shown) {
+                        let bar = bar.known(self.account.market);
+                        self.see(&bar);
+                        self.trade_all(&bar, true);
                     }
                 }
             }
@@ -28,26 +30,24 @@ impl Doing<'_> {
     /// Goes on at `bar` after a gap. Only its closing price counts, and only if it is new: a bar
     /// from before may come again with a price from before an order was placed.
     fn jump(&mut self, bar: &Bar) {
-        let is_new = match self.account.bar {
-            Some(newest) => {
-                bar.time > newest || (bar.time == newest && bar.close != self.account.close)
-            }
-            None => true,
-        };
+        let bar = bar.known(self.account.market);
+        let is_new = self.account.newest.is_none_or(|(newest, close)| {
+            bar.time > newest || (bar.time == newest && bar.close != close)
+        });
         for order in &mut self.account.resting {
             order.after = order.after.max(bar.time);
         }
         self.account.jumps = false;
-        self.see(bar);
-        self.trade_all(bar, is_new);
+        self.see(&bar);
+        self.trade_all(&bar, is_new);
     }
 
     fn see(&mut self, bar: &Bar) {
         self.account.bar = Some(bar.time);
-        let close = bar
-            .close
-            .filter(|&close| self.account.steps_down(close).is_some());
-        self.account.close = close.or(self.account.close);
+        self.account.close = bar.close.or(self.account.close);
+        if bar.time >= self.account.newest_time() {
+            self.account.newest = Some((bar.time, bar.close));
+        }
     }
 
     /// Ends the orders whose time is over at `bar`, and lets the others trade there if it `counts`.
@@ -134,7 +134,7 @@ impl Doing<'_> {
             stop_loss: None,
             worst: 1,
             costs: self.account.costs,
-            after: bar.time,
+            after: self.account.newest_time(),
             fresh: true,
             aside: false,
         };
@@ -145,8 +145,8 @@ impl Doing<'_> {
     /// multiple of 2^32 added.
     fn name_stop(&mut self, entry: Name) -> Option<Name> {
         let names = &mut self.account.seen(entry.strategy).names;
-        // One more try than there are names, so one of them is free.
-        let free = (1_i64..).take(names.len() + 1).find_map(|turn| {
+        // The entry's own name is none of these, so as many tries as there are names find a free one.
+        let free = (1_i64..).take(names.len()).find_map(|turn| {
             let id = turn.checked_mul(OWN_IDS)?.checked_add(entry.id)?;
             let name = Name { id, ..entry };
             (!names.contains(&name)).then_some(name)
@@ -193,7 +193,7 @@ impl Doing<'_> {
     /// it waits for the next closing price.
     fn take_back(&mut self, name: Name) {
         let (free, market) = (self.account.free_coins(), self.account.market);
-        let bar = self.account.bar.unwrap_or(Time::MIN);
+        let newest = self.account.newest_time();
         let order = self
             .account
             .resting
@@ -209,7 +209,7 @@ impl Doing<'_> {
         order.size = order.size.min(free);
         order.aside = false;
         order.fresh = true;
-        order.after = order.after.max(bar);
+        order.after = order.after.max(newest);
         if cut.is_some() {
             let order = order.clone();
             self.say_resting(&order, cut);
@@ -299,7 +299,7 @@ fn price_for(order: &mut Order, bar: &Bar, market: Market) -> Option<i64> {
 fn affordable(order: &Order, price: i64, cash: i128) -> i64 {
     // From the highest bit of a size down, so it takes the same few turns for any size.
     (0..i64::BITS - 1).rev().fold(0, |size, bit| {
-        let more = size | 1 << bit;
+        let more = size + (1 << bit);
         if more <= order.size && order.cost(price, more) <= cash {
             more
         } else {

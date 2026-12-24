@@ -151,6 +151,77 @@ fn a_sale_at_the_market_that_becomes_a_limit_gives_the_stop_back() {
 }
 
 #[test]
+fn a_stop_that_is_moved_while_it_is_set_aside_keeps_its_size() {
+    // A sale of a part, and one of all.
+    for size in [-4.0, -10.0] {
+        let mut paper = Paper::new();
+        let (name, _) = paper.hand(protected(limit(10.0, 100.0), 90.0));
+        paper.see(tick(0, 100.0));
+        let stop_name = stop_of(name);
+        let (sale, _) = paper.hand(order(size));
+        let (moved, answers) = paper.hand(Row {
+            id: Some(stop_name.id),
+            replaces: Some(stop_name.time),
+            ..stop(-10.0, 95.0)
+        });
+        let moved = Name {
+            id: stop_name.id,
+            ..moved
+        };
+        assert_eq!(reasons(&answers), [(stop_name, Reason::Replaced)]);
+        let open = paper.account.open_orders();
+        let of_stop = open.iter().find(|order| order.name == moved).unwrap();
+        assert!(of_stop.aside, "the sale still has its coins");
+        paper.hand(cancel(sale));
+        assert_eq!(paper.resting(), [(moved, -10.0)], "{size}");
+        // It is as large as what is held at most.
+        paper.hand(order(size));
+        let (larger, answers) = paper.hand(Row {
+            id: Some(moved.id),
+            replaces: Some(moved.time),
+            ..limit(-12.0, 120.0)
+        });
+        let larger = Name {
+            id: moved.id,
+            ..larger
+        };
+        let expected = [(moved, Reason::Replaced), (larger, Reason::CutToFree)];
+        assert_eq!(reasons(&answers), expected);
+    }
+}
+
+#[test]
+fn a_stop_that_becomes_a_sale_at_the_market_sells_at_the_next_price() {
+    let (mut paper, stop_name) = with_stop(5.0);
+    let (first, _) = paper.hand(order(-2.0));
+    // What the first sale has it can't have.
+    let (_, answers) = paper.hand(Row {
+        id: Some(stop_name.id),
+        replaces: Some(stop_name.time),
+        ..order(-5.0)
+    });
+    assert_eq!(why(&answers), [Reason::Replaced, Reason::CutToFree]);
+    assert!(!paper.account.open_orders()[1].aside);
+    let filled = paper.see(tick(0, 100.0));
+    assert_eq!(fills(&filled)[0], (first, -2.0, 100.0));
+    assert_eq!(fills(&filled)[1].1, -3.0);
+}
+
+#[test]
+fn a_close_that_is_no_price_reaches_no_stop() {
+    for close in [Some(0.0), Some(f64::NAN), Some(-5.0), None] {
+        let mut paper = Paper::new();
+        paper.hand(protected(limit(1.0, 95.0), 90.0));
+        paper.see(crate::Bar {
+            close,
+            ..bar(10, [100.0, 100.0, 94.0, 96.0])
+        });
+        assert_eq!(paper.position(), 1.0);
+        assert_eq!(fills(&paper.see(tick(10, 96.0))), [], "{close:?}");
+    }
+}
+
+#[test]
 fn a_replacement_cannot_take_the_name_of_a_stop() {
     let mut paper = Paper::new();
     let send = |paper: &mut Paper, time, id, row| {
@@ -180,34 +251,36 @@ fn a_replacement_cannot_take_the_name_of_a_stop() {
 
 #[test]
 fn a_stop_takes_the_next_free_name() {
-    let mut paper = Paper::new();
-    let at = |row| Row {
-        time: 50,
-        id: Some(0),
+    let (mut paper, first) = with_stop(1.0);
+    let at = |time, id, row| Row {
+        time,
+        id: Some(id),
         ..row
     };
-    paper.hold(1.0, 100.0);
-    let (old, _) = paper.hand(stop(-1.0, 80.0));
-    // A stop that was moved in the row's own step has the name the order's stop would get.
-    let (mut paper, first) = with_stop(1.0);
-    let moved = Row {
-        time: 50,
-        id: Some(first.id),
-        replaces: Some(first.time),
-        ..stop(-1.0, 85.0)
+    let send = |paper: &mut Paper, hand_rows| {
+        paper.step(Step {
+            hand_rows,
+            ..Step::default()
+        })
     };
-    paper.step(Step {
-        hand_rows: vec![moved, at(protected(order(1.0), 70.0))],
-        ..Step::default()
-    });
+    // A stop that was moved in the row's own step has the name the order's stop would get.
+    let moved = Row {
+        replaces: Some(first.time),
+        ..at(50, first.id, stop(-1.0, 85.0))
+    };
+    let buy = at(50, 0, protected(order(1.0), 70.0));
+    send(&mut paper, vec![moved, buy]);
+    // It ends, and another row comes, before the order fills. Its name stays taken.
+    let end = Row {
+        cancels: Some(50),
+        ..at(60, first.id, Row::default())
+    };
+    let ended = send(&mut paper, vec![end, at(60, 0, limit(1.0, 1.0))]);
+    assert_eq!(why(&ended), [Reason::Cancelled]);
     paper.see(tick(0, 100.0));
-    let ids: Vec<_> = paper
-        .resting()
-        .iter()
-        .map(|(name, _)| (name.time, name.id))
-        .collect();
-    assert_eq!(ids, [(50, 1 << 32), (50, 2 << 32)]);
-    assert_eq!(old.id, 0);
+    let names = paper.resting().into_iter().map(|(name, _)| name);
+    let ids: Vec<_> = names.map(|name| (name.time, name.id)).collect();
+    assert_eq!(ids, [(60, 0), (50, 2 << 32)]);
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! Tests of the account, one for each rule.
 #![expect(clippy::float_cmp, reason = "amounts on a step are exact")]
 
-use super::{Account, Answer, MAX_AT_ONE_TIME, MAX_RESTING, OWN_IDS, Reason, Step};
+use super::{Account, Answer, MAX_AT_ONE_TIME, MAX_RESTING, OWN_IDS, ROOM_TO_SELL, Reason, Step};
 use crate::{Bar, Costs, Market, Name, Prices, Row, Time, UNTIL_CANCELLED};
 
 mod by_hand;

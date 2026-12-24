@@ -1,8 +1,8 @@
 //! Tests of placing, replacing and cancelling, and of the cash.
 
 use super::{
-    MAX_AT_ONE_TIME, MAX_RESTING, Paper, by_hand_at, fills, limit, order, reasons, stop, stop_of,
-    tick, why,
+    MAX_AT_ONE_TIME, MAX_RESTING, Paper, ROOM_TO_SELL, by_hand_at, fills, limit, order, reasons,
+    stop, stop_of, tick, why,
 };
 use crate::account::{Account, Reason, Step};
 use crate::{Costs, Market, Name, Row};
@@ -99,7 +99,14 @@ fn a_stop_loss_is_for_a_buy_and_below_its_price() {
         ("at the limit", limit(1.0, 90.0), 90.0, false),
         ("below the stop", stop(1.0, 110.0), 109.0, true),
         ("over the stop", stop(1.0, 110.0), 111.0, false),
-        ("of a market order", order(1.0), 120.0, true),
+        ("of a market order", order(1.0), 99.99, true),
+        (
+            "of a market order at the last price",
+            order(1.0),
+            100.0,
+            false,
+        ),
+        ("of a market order over it", order(1.0), 200.0, false),
         ("of a sale", order(-1.0), 80.0, false),
     ];
     for (case, row, stop_loss, is_taken) in cases {
@@ -158,6 +165,93 @@ fn a_name_seen_before_is_skipped_and_an_earlier_row_is_refused() {
         ..Step::default()
     };
     assert_eq!(why(&paper.step(step)), []);
+}
+
+#[test]
+fn an_old_row_never_ends_an_order_that_rests() {
+    let mut paper = Paper::new();
+    let send = |paper: &mut Paper, time| {
+        let row = Row {
+            time,
+            id: Some(1),
+            ..limit(1.0, 90.0)
+        };
+        let step = Step {
+            strategy_rows: vec![row],
+            ..Step::default()
+        };
+        why(&paper.step(step))
+    };
+    assert_eq!(send(&mut paper, 1), []);
+    assert_eq!(send(&mut paper, 2), []);
+    assert_eq!(send(&mut paper, 1), [], "it rests, so nothing is said");
+    assert_eq!(paper.resting().len(), 2);
+    assert_eq!(send(&mut paper, 0), [Reason::Late], "a strategy's too");
+}
+
+#[test]
+fn a_strategy_cancels_only_its_own() {
+    let mut paper = Paper::new();
+    let (hand, _) = paper.hand(limit(1.0, 90.0));
+    let row = |cancels| Row {
+        time: hand.time,
+        id: Some(0),
+        cancels,
+        ..limit(1.0, 80.0)
+    };
+    let step = |row| Step {
+        strategy_rows: vec![row],
+        ..Step::default()
+    };
+    assert_eq!(why(&paper.step(step(row(Some(hand.time))))), []);
+    assert_eq!(why(&paper.step(step(row(None)))), []);
+    assert_eq!(paper.resting().len(), 2);
+    // Whatever the column says that only rows by hand have.
+    let cancelled = paper.step(step(row(Some(hand.time))));
+    assert_eq!(why(&cancelled), [Reason::Cancelled]);
+    assert!(cancelled[0].name.strategy);
+    assert_eq!(paper.resting(), [(hand, 1.0)]);
+}
+
+#[test]
+fn a_limit_filled_at_its_own_price_has_no_slippage() {
+    let mut paper = Paper::with(0, 100_000);
+    let (buy, _) = paper.hand(limit(1.0, 95.0));
+    let filled = paper.see(super::bar(10, [100.0, 100.0, 94.0, 100.0]));
+    assert_eq!(fills(&filled), [(buy, 1.0, 95.0)]);
+    let (sale, _) = paper.hand(limit(-1.0, 104.0));
+    let filled = paper.see(super::bar(20, [100.0, 105.0, 100.0, 100.0]));
+    assert_eq!(fills(&filled), [(sale, -1.0, 104.0)]);
+}
+
+#[test]
+fn getting_out_works_when_no_more_orders_to_buy_may_rest() {
+    let mut paper = Paper::new();
+    paper.hold(5.0, 100.0);
+    let mut last = Vec::new();
+    for _ in 0..=MAX_RESTING {
+        last = why(&paper.hand(limit(0.01, 1.0)).1);
+    }
+    assert_eq!(last, [Reason::TooMany]);
+    // Sales that may rest have room of their own, and one at the market has more.
+    let mut taken = 0;
+    for _ in 0..=ROOM_TO_SELL {
+        last = why(&paper.hand(limit(-0.01, 200.0)).1);
+        taken += usize::from(last.is_empty());
+    }
+    assert_eq!(last, [Reason::TooMany]);
+    assert_eq!(taken, ROOM_TO_SELL);
+    let mut taken = 0;
+    for _ in 0..=ROOM_TO_SELL {
+        last = why(&paper.hand(order(-0.09)).1);
+        taken += usize::from(last.is_empty());
+    }
+    assert_eq!(last, [Reason::TooMany]);
+    assert_eq!(taken, ROOM_TO_SELL);
+    paper.see(tick(0, 100.0));
+    let (sale, answers) = paper.hand(order(-5.0));
+    assert_eq!(why(&answers), [Reason::CutToFree]);
+    assert_eq!(fills(&paper.see(tick(0, 100.0))), [(sale, -0.5, 100.0)]);
 }
 
 #[test]
@@ -403,12 +497,21 @@ fn the_profit_counts_the_coins_at_the_last_closing_price() {
 #[test]
 fn only_the_names_that_can_come_again_are_kept() {
     let mut paper = Paper::new();
-    let (first, _) = paper.hand(Row {
+    // Two at one time, of which one ended at once. The stop of the other can't get its name.
+    let first = Row {
+        time: 1,
+        id: Some(0),
         stop_loss: Some(1.0),
         ..limit(1.0, 2.0)
-    });
+    };
+    let ended = Row {
+        id: Some(1),
+        ..order(0.001)
+    };
+    paper.step(rows(vec![first, Row { time: 1, ..ended }]));
+    let first = by_hand_at(1);
     for _ in 0..20 {
-        paper.hand(limit(1.0, 0.5));
+        paper.hand(order(0.001));
     }
     let last = by_hand_at(paper.now);
     assert_eq!(

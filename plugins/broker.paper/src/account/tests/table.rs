@@ -189,7 +189,8 @@ fn a_revised_bar_fills_nothing_at_a_price_seen_before() {
     for old in [bar(10, [99.0, 99.0, 80.0, 94.0]), tick(0, 90.0)] {
         assert_eq!(paper.jump(old), [], "{old:?}");
     }
-    assert_eq!(paper.jump(tick(10, 94.0)).len(), 2, "newer than the last");
+    assert_eq!(paper.jump(tick(10, 94.0)), [], "from before the orders");
+    assert_eq!(paper.jump(tick(10, 93.0)).len(), 2);
 }
 
 #[test]
@@ -262,6 +263,56 @@ fn a_stop_limit_past_its_stop_at_the_open_is_a_limit_from_then_on() {
     assert_eq!(fills(&paper.see(bar(10, [100.0, 100.0, 96.0, 96.0]))), []);
     let filled = paper.see(bar(20, [95.0, 95.0, 89.0, 91.0]));
     assert_eq!(fills(&filled), [(name, 1.0, 90.0)]);
+}
+
+#[test]
+fn a_bar_that_comes_again_after_an_older_one_is_no_new_bar() {
+    let mut paper = Paper::new();
+    let seen = bar(11, [100.0, 120.0, 50.0, 100.0]);
+    paper.see(seen);
+    paper.jump(tick(10, 100.0));
+    let (name, _) = paper.hand(limit(1.0, 60.0));
+    assert_eq!(paper.see(seen), [], "50 is from before the order");
+    // Nor is its closing price new in a jump, and one that differs is.
+    let (above, _) = paper.hand(limit(1.0, 101.0));
+    paper.jump(tick(10, 102.0));
+    assert_eq!(paper.jump(seen), []);
+    let filled = paper.jump(bar(11, [100.0, 120.0, 50.0, 99.0]));
+    assert_eq!(fills(&filled), [(above, 1.0, 99.0)]);
+    let filled = paper.see(bar(12, [99.0, 99.0, 55.0, 90.0]));
+    assert_eq!(fills(&filled), [(name, 1.0, 60.0)]);
+}
+
+#[test]
+fn a_jump_compares_with_the_last_closing_price_of_the_newest_bar() {
+    let mut paper = Paper::new();
+    paper.see(tick(10, 100.0));
+    paper.see(tick(10, 94.0));
+    paper.hand(limit(1.0, 95.0));
+    assert_eq!(paper.jump(tick(10, 94.0)), []);
+}
+
+#[test]
+fn the_older_bar_shown_now_still_brings_closing_prices() {
+    let mut paper = Paper::new();
+    paper.see(tick(11, 100.0));
+    paper.jump(tick(10, 100.0));
+    let (name, _) = paper.hand(limit(1.0, 95.0));
+    let filled = paper.see(bar(10, [100.0, 100.0, 80.0, 94.0]));
+    assert_eq!(fills(&filled), [(name, 1.0, 94.0)]);
+    assert_eq!(paper.see(tick(9, 50.0)), []);
+}
+
+#[test]
+fn a_strategys_order_waits_for_the_end_of_a_bar_that_has_not_arrived() {
+    let mut paper = Paper::new();
+    paper.step(Step {
+        strategy_rows: vec![decided(10, 0, limit(1.0, 95.0))],
+        ..Step::default()
+    });
+    assert_eq!(paper.see(bar(10, [94.0, 100.0, 90.0, 96.0])), []);
+    let filled = paper.see(bar(20, [96.0, 96.0, 94.0, 96.0]));
+    assert_eq!(fills(&filled)[0].2, 95.0);
 }
 
 #[test]

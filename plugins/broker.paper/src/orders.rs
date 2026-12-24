@@ -125,8 +125,12 @@ impl Asked {
     ///
     /// A price between two steps goes to the one that is no worse than asked: a limit to the better
     /// price for the user, and a stop to the later one. Only a buy has a stop-loss, and that is
-    /// below the order's own price.
-    pub(crate) fn read(row: &Row, quantity: f64, market: Market) -> Option<Self> {
+    /// below the price the order counts with, which for one at the market is the `last`.
+    pub(crate) fn read(
+        row: &Row,
+        quantity: f64,
+        (market, last): (Market, Option<i64>),
+    ) -> Option<Self> {
         let side = if quantity.is_sign_positive() {
             Side::Buy
         } else {
@@ -147,7 +151,7 @@ impl Asked {
         let (limit, stop) = (steps(row.limit, better)?, steps(row.stop, later)?);
         let stop_loss = steps(row.stop_loss, Round::Down)?;
         let is_below = |price: Option<i64>| price.is_none_or(|price| stop_loss < Some(price));
-        if stop_loss.is_some() && !(side == Side::Buy && is_below(limit.or(stop))) {
+        if stop_loss.is_some() && !(side == Side::Buy && is_below(limit.or(stop).or(last))) {
             return None;
         }
         Some(Self {
