@@ -63,7 +63,7 @@ belongs to the plugin, such as candle colours, and never shows level 6.
 | `panel.watchlist` | panel | Symbol lists with price, change and custom columns | A3 | 1, 2, 3 |
 | `panel.alerts` | panel | Alerts on price, drawings and indicators, and the "when X do Y" builder | A3 | 1, 2, 3, 4 |
 | `panel.home` | panel | The home page: movers, the macro calendar and favourites | A3 | 1, 2, 3 |
-| `broker.<exchange>` | broker | Orders, positions and balances on each exchange, live or paper | A4 | 2 |
+| `broker.paper` | broker | Orders, positions and balances with practice money, filled at a source's live prices. Live orders are the app's own (§3) | A4 | 2 |
 | `panel.ticket` | panel | The order ticket, with stop loss, TP1 and TP2 | A4 | 1, 2, 3 |
 | `panel.positions` | panel | Positions, open orders, balances and history; orders drag on the chart | A4 | 1, 2, 3 |
 | `ai.analysis` | compute | Analysis over several timeframes, and help writing, fixing, converting and explaining scripts | A5 | 2 |
@@ -80,7 +80,7 @@ The host provides the rest: the command palette (engine ADR 0075: drawn by `acha
 `palette.search` and `palette.ask`, and extended with AChart's `Intents` for alerts at a price,
 ratios and definitions), the trust screens (§3), several windows restored on restart with a
 TA or Trade mode each, app lock, the trust mark, keys in the OS keyring, a maximum order value,
-onboarding and signed updates.
+live trading, onboarding and signed updates.
 
 ## 3. The app is mostly plugins
 
@@ -91,25 +91,33 @@ the engine's SDK instead of writing native stand-ins (decided).
 ```
 achart-app
 ├── host (trusted, can't be replaced)
+│   └── live trading       a module for each exchange: Kraken, OKX ...
 └── plugins/ (first-party)
     ├── shell.default          the whole UI layout
     ├── chart.candles, chart.line, chart.vrvp ...
     ├── ind.ma, ind.rsi, ind.bb, ind.ichimoku, ind.avwap ...
     ├── tool.trendline, tool.fib, tool.brush ...
     ├── src.kraken, src.okx, src.hyperliquid ...   market data
-    ├── broker.kraken, broker.okx ...              trading
+    ├── broker.paper                               practice trading
     ├── panel.watchlist, panel.ticket, panel.positions, panel.home ...
     ├── svc.calendar, svc.sessions
     ├── script.chartscript     the scripting language
     └── ai.analysis, ai.sentiment
 ```
 
-Trading is the `broker.*` plugins plus the ticket and positions panels. A window in TA mode has those
-switched off.
+Trading is the ticket and positions panels, with `broker.paper` for practice money and the app itself
+for real money. A window in TA mode has them switched off.
+
+**Live trading is part of the app** (decided, [ADR 0007](adr/0007-live-trading-is-part-of-the-app.md)).
+Each exchange is a module of the host's own code, which builds, signs and sends the orders. It is
+listed with the plugins and can be switched off there. The paper broker, the ticket, the positions
+panel, strategies and price sources stay plugins, which can ask for an order and never send one. The
+cost is that an exchange for live trading can only be added in the app's own code, with a release,
+and that it is switched off rather than removed.
 
 Users can uninstall first-party plugins, with warnings, where practical (decided):
 
-- Indicators, drawing tools, panels and exchanges can be removed freely.
+- Indicators, drawing tools, panels, price sources and the paper broker can be removed freely.
 - A plugin that others depend on, such as `script.chartscript`, shows what will break before it goes.
 - The shell and the default chart series are **required**, but can be removed too, once the user
   types their name under a warning of what stops working. Without the shell a window has only the
@@ -130,7 +138,7 @@ These screens are the trust boundary. The host draws them itself, so no plugin c
 | Plugin manager | Installed plugins, permissions, CPU and memory use, logs, disable and uninstall |
 | Key entry | API keys go from host fields straight to the keyring |
 | App lock, crash and safe mode | "Plugin X stopped: ran out of fuel", with restart or disable |
-| Panic button | Cancel every order and stop every strategy, on a key no plugin can take |
+| Panic button | "Cancel all" cancels every order but the stop-losses and stops every strategy, on a key no plugin can take and with the app locked too. "Stops too" then cancels the rest |
 | Command palette | Search commands, symbols across every source's catalog, settings, workspaces and plugin providers, run plans, and open trust reviews without plugins seeing typed text (engine ADR 0075) |
 
 A plugin could draw a fake confirmation inside its own panel. Two defences:
@@ -166,7 +174,7 @@ as files in the workspace folder (engine ADR 0010), so anything can be shared, c
 | 3 | Layout | Docking, editable toolbars, windows, link groups for symbol, timeframe and crosshair, key bindings (including the command palette's), context menus | `shell` role, keymap and the bus |
 | 4 | No-code logic | Alert builder, "when X do Y" automations, conditional colours, a visual editor for the dataflow graph | The typed graph and `sink` |
 | 5 | Scripting | ChartScript (§6), with hot reload and AI help; "edit as script" on built-ins | `script.chartscript` |
-| 6 | Plugins | WASM plugins for chart types, tools, panels, sources and brokers | Every plugin role, with permissions |
+| 6 | Plugins | WASM plugins for chart types, tools, panels, sources and paper brokers | Every plugin role, with permissions |
 | 7 | Shells | A whole different UI on the same plugins; shells open and place the command palette (call 33) without drawing it | `shell` role |
 
 At every level:
@@ -275,8 +283,8 @@ when crossover(r, lower) {
 ### Strategies
 
 Strategies can be ChartScript or full plugins (proposed). Both become a `strategy` node that sends
-order intents (buy and sell requests) to a broker: an exchange plugin when live, the backtest
-simulator otherwise. Backtests, replay, results and safety limits then serve both.
+order intents (buy and sell requests) to a broker: the app's own when live, a paper broker or the
+backtest simulator otherwise. Backtests, replay, results and safety limits then serve both.
 
 ```chartscript
 chartscript 1
@@ -350,7 +358,7 @@ Each milestone ends in a build someone can use. The issues for each are in the
 | A1 Host and charting | The shell, chart series, themes, settings, layouts and workspaces as the user sees them, the trust screens, the symbol picker and the plugin developer mode |
 | A2 Indicators, drawings and ChartScript | The first-party indicators and drawing tools, a menu to add them, and `script.chartscript` |
 | A3 Data sources | Exchange source plugins with live data |
-| A4 Trading | Broker plugins, the order ticket, positions and order confirmation |
+| A4 Trading | The paper broker, the order ticket, positions and order confirmation, then live orders on a first exchange |
 | A5 AI | AI analysis behind a permission |
 | A6 Marketplace stage 1 | Finding and sharing themes, presets, layouts, scripts and plugins |
 | Release | Installers, signing and updates |
