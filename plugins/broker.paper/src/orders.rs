@@ -51,8 +51,28 @@ pub struct Row {
     pub closes: bool,
     /// The price at which what it buys is sold again.
     pub stop_loss: Option<f64>,
+    /// The price at which what it buys is sold at a profit. There are no such orders yet, so a row
+    /// that has one is refused: an order that rests without it would be a promise nobody keeps.
+    pub take_profit: Option<f64>,
     /// Whether the order that a row by hand cancels came from `orders`.
     pub strategy: bool,
+    /// Whether it waited too long for the account to be read. Its order is refused then, since the
+    /// price it was meant for may be long gone. A cancel is never too late.
+    pub late: bool,
+}
+
+impl Row {
+    /// Whether the order it asks for closes, and the time of the order that one came with, for the
+    /// answer that refuses it. `old` says both of the order it was to replace, if that one is known.
+    pub(crate) fn refused(&self, old: Option<(bool, Option<Time>)>) -> (bool, Option<Time>) {
+        let sells = self
+            .quantity
+            .is_some_and(|quantity| quantity.is_finite() && quantity.is_sign_negative());
+        let is_new_stop = sells && self.stop.is_some() && self.replaces.is_none();
+        // A stop placed by itself has its own time there.
+        let own = || is_new_stop.then_some(self.time);
+        old.unwrap_or_else(|| (self.closes || sells, own()))
+    }
 }
 
 /// How long an order lives.
@@ -71,6 +91,9 @@ pub(crate) enum Life {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Order {
     pub(crate) name: Name,
+    /// Its place among the orders, above that of any older one. One that takes the place of another
+    /// is as old as that one, also if that one had expired.
+    pub(crate) age: i64,
     pub(crate) side: Side,
     /// In steps. It fills whole or ends, so this is also what is left of it.
     pub(crate) size: i64,
@@ -94,6 +117,8 @@ pub(crate) struct Order {
     pub(crate) fresh: bool,
     /// Whether it is set aside for an order that closes at the market.
     pub(crate) aside: bool,
+    /// The time of the order it came with as a stop, or of the one whose place it took.
+    pub(crate) of: Option<Time>,
 }
 
 impl Order {
@@ -127,6 +152,14 @@ impl Order {
         self.side == Side::Sell && self.limit.is_none() && self.stop.is_none()
     }
 
+    /// Whether it is a strategy's sale that ends at once. It may wait for a price until then, and an
+    /// order by hand can count on the same coins, since what those claim is taken off when it trades
+    /// (engine ADR 0105).
+    pub(crate) fn sells_what_is_left(&self) -> bool {
+        let ends_at_once = self.sells_at_market() || matches!(self.life, Life::OneBar { .. });
+        self.name.strategy && self.side == Side::Sell && ends_at_once
+    }
+
     /// Whether it gives way to a sale at the market from the input `strategy` names. An order by hand
     /// never does to a strategy's, and one that was reached only does as a strategy's to one by hand,
     /// which trades first.
@@ -158,14 +191,6 @@ impl Order {
             Side::Sell => 0,
         }
     }
-
-    /// The coins that no other order may sell.
-    pub(crate) fn claimed_coins(&self) -> i64 {
-        if self.side == Side::Buy || self.aside {
-            return 0;
-        }
-        self.size
-    }
 }
 
 /// A sale that ended only because its time was over. A row can still replace it that was decided on
@@ -188,7 +213,7 @@ pub(crate) struct Asked {
 }
 
 impl Asked {
-    /// What `row` asks for, or `None` if a number of it can't be.
+    /// What `row` asks for, or `None` if a number of it can't be or it wants a target.
     ///
     /// A price between two steps goes to the one that is no worse than asked: a limit to the better
     /// price for the user, and a stop to the later one. Only a buy has a stop-loss, and that is
@@ -203,7 +228,7 @@ impl Asked {
         } else {
             Side::Sell
         };
-        if side == Side::Buy && row.closes {
+        if side == Side::Buy && row.closes || row.take_profit.is_some() {
             return None;
         }
         let (better, later) = match side {

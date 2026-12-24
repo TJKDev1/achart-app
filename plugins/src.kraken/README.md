@@ -7,9 +7,10 @@ of Kraken's spot pairs for the app's picker. It needs no account and no key.
 
 The node takes two settings: `pair`, Kraken's name for a spot pair such as `BTC/USD` (the older
 names `XBT` and `XDG` work too, as `BTC` and `DOGE`), and
-`interval`, one of 1, 5, 15 and 30 minutes, 1 and 4 hours, 1 day, 1 week and 15 days. It
-outputs the engine's bar schema: `time`, `open`, `high`, `low`, `close` and `volume`, keyed by
-`time`, when each bar opens. The volume is in the base currency.
+`interval`, one of 1, 5, 15 and 30 minutes, 1 and 4 hours, 1 day, 1 week and 15 days. Its first
+output has the engine's bar schema: `time`, `open`, `high`, `low`, `close` and `volume`, keyed by
+`time`, when each bar opens. The volume is in the base currency. The second names the
+[market](#the-market) and has the terms of an order there, for a broker.
 
 On its first update it asks the REST [OHLC endpoint](https://docs.kraken.com/api/docs/rest-api/get-ohlc-data)
 for the pair's history and opens the [WebSocket v2](https://docs.kraken.com/api/docs/websocket-v2/ohlc)
@@ -62,6 +63,29 @@ hundreds of BTC. The typical volume is the median of the first history's bars th
 with far less volume than that can show as 0. Until the history comes, the feed's bars show as
 many decimals as each value needs.
 
+## The market
+
+Bars don't say which market they are of, and a broker has to know the steps of its prices and sizes and
+its smallest order. The node's second output has all of that in one row. The terms are from the
+[AssetPairs](https://docs.kraken.com/api/docs/rest-api/get-tradable-asset-pairs) answer for the pair
+alone, about 1 KiB:
+
+| Column | From |
+|---|---|
+| `time` | When the node started |
+| `market` | `src.kraken:` and the pair, such as `src.kraken:BTC/USD` |
+| `currency` | The pair's quote, such as `USD` |
+| `min_size` | `ordermin`, in the base currency |
+| `min_value` | `costmin`, in the quote currency. Missing if the pair has none |
+| `size_step` | The last of `lot_decimals` decimals |
+| `price_step` | `tick_size`, or the last of `pair_decimals` decimals for a pair without one |
+
+The row is there from the node's first update, with the market and the currency, so a broker never gets
+a bar before it knows whose it is. The numbers are missing until the answer comes. The node asks once
+each time it starts, after the history, so a chart never waits for it. A request that fails is tried
+again after the same waits as the history's, for as long as the node runs, and never stops the chart. If
+Kraken changes the terms, the node has the new ones once it starts again.
+
 ## Quotes
 
 For a watchlist the plugin quotes many pairs at once (engine ADR 0102): each pair's last price and its
@@ -97,8 +121,8 @@ for storage, which only the catalog uses, for its copy of the pair list.
 
 Kraken [limits its public REST endpoints](https://support.kraken.com/hc/en-us/articles/206548367-What-are-the-API-rate-limits-)
 per IP address, and OHLC per IP address and pair; about one request a second stays within
-them. A node makes one REST request when it starts and one after each reconnect, never more
-than one a second. The catalog makes one request a day at most, unless its stored copy is lost.
+them. A node makes two REST requests when it starts, for the bars and for the pair's terms, and one
+after each reconnect, never more than one a second. The catalog makes one request a day at most, unless its stored copy is lost.
 
 Kraken's [WebSocket guide](https://docs.kraken.com/api/docs/guides/spot-ws-intro) allows about
 150 connection attempts per IP address in 10 minutes and bans an address that goes over for

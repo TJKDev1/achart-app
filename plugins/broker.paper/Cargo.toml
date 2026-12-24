@@ -14,11 +14,25 @@ authors.workspace = true
 # Plugins ship as wasm modules, not as crates.
 publish = false
 
-# A plain library until the node is around the account (#199), so there is no module to build yet.
+# The app doesn't bundle it until it can give a market its account (#199).
 
 # Read by `scripts/build-plugins.sh` and the schema lint.
 [package.metadata.achart]
 module = false
 
+# The module, and a library for tests of the ticket, which has to work out what this account allows.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
 [lints]
 workspace = true
+
+[dependencies]
+achart-sdk.workspace = true
+# The datasets that every broker takes and writes.
+achart-trading.workspace = true
+
+[dev-dependencies]
+# The table of what must come of stops and targets, which every broker runs.
+achart-trading = { workspace = true, features = ["testing"] }
+achart-host-wasmtime = { workspace = true, features = ["testing"] }

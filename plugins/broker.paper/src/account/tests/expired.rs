@@ -254,7 +254,8 @@ fn a_stop_that_expired_while_it_was_set_aside_comes_back_for_what_is_there() {
     let again = until(Some(40), stop(-10.0, 50.0));
     let (new, answers) = strategy(&mut paper, (10, 0), moved(old, again));
     assert_eq!(reasons(&answers), [(new, Reason::CutToFree)]);
-    let expected = [(sale, -6.0), (smaller, -3.0), (new, -7.0)];
+    // It is as old as the one it replaces.
+    let expected = [(new, -7.0), (sale, -6.0), (smaller, -3.0)];
     assert_eq!(paper.resting(), expected);
     assert_eq!(aside(&paper), [new]);
 
@@ -297,8 +298,8 @@ fn an_expired_stop_never_comes_back_beside_its_successor() {
     let (successor, _) = strategy(&mut paper, (10, 1), smaller);
     let (new, answers) = strategy(&mut paper, (10, 0), moved(old, row));
     assert_eq!(reasons(&answers), [(new, Reason::CutToFree)]);
-    // As a new order, so it goes after those that rest.
-    assert_eq!(paper.resting(), [(successor, -0.25), (new, -0.75)]);
+    // It is as old as the one it replaces, so it goes before those placed since.
+    assert_eq!(paper.resting(), [(new, -0.75), (successor, -0.25)]);
 }
 
 #[test]

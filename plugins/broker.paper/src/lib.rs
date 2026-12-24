@@ -1,8 +1,9 @@
 //! `broker.paper`: a broker that fills orders on paper, at the prices of a live source.
 //!
-//! This is its account: what it holds, which orders rest, and when one fills (engine ADR 0105). It
-//! calls nothing of the engine's. The node around it (#199) hands [`Account::step`] what one update
-//! brought, and writes the [`Answer`]s, the [`OpenOrder`]s and the [`Standing`] to its outputs.
+//! Its account knows what it holds, which orders rest, and when one fills (engine ADR 0105). That
+//! part calls nothing of the engine's. The node around it hands [`Account::step`] what one update
+//! brought, and writes the [`Answer`]s, the [`OpenOrder`]s and the [`Standing`] to its outputs, once
+//! they are saved.
 //!
 //! # A step
 //!
@@ -20,8 +21,21 @@
 //! its market, rounds up for a buy and down for a sale. A size rounds down.
 //!
 //! What a resting buy may cost and what a resting sale may sell is claimed, and no other order can
-//! use it, but for an order by hand (see [below](#by-hand-first)). The cash and the coins are therefore never below 0. What is held under the market's
-//! smallest order can't be sold until more is bought.
+//! use it, but for an order by hand (see [below](#by-hand-first)). The cash and the coins are
+//! therefore never below 0. What is held under the market's smallest order can't be sold until more
+//! is bought.
+//!
+//! The steps and the smallest order come from the source, and a new account waits for them. A saved
+//! one keeps those it began with, also when the exchange changes them later. An order can then be
+//! finer than the market allows, which does no harm on paper.
+//!
+//! # Its market
+//!
+//! An account trades one market, and bars don't say which one they are of. A source that says it, as
+//! `src.kraken` does in its second output, is checked before each price. If it is another one than
+//! the account's, as after a wrong connection, the account takes no price and no new order, and the
+//! log says so. What rests stays as it is, and a cancel still works. A price counts again once the
+//! source has the right market, as after a gap. With a source that doesn't say it, nobody can tell.
 //!
 //! An order fills whole. Only a buy that got a worse price than it counted with can lack cash. It
 //! is then cut down to what the cash pays for, and the rest ends. So there is no order here that
@@ -46,6 +60,13 @@
 //! reached inside a bar and whose limit doesn't allow that price rests from the next bar. Here it
 //! also fills at that bar's later closing prices, which are known to come after the stop.
 //!
+//! # Starting over
+//!
+//! A strategy that starts over ends its buys that rest. Its stops and its other sales stay, since they
+//! guard what is held. When the broker itself starts over, as after a restart, a new wire or an update
+//! that failed, its inputs begin with a reset too, but that says nothing of the strategy, so no order
+//! ends. If both start over in one step, nobody can tell, and all of them stay.
+//!
 //! # Stops
 //!
 //! A position loses a stop only by a cancel, a fill, the stop's own `until` or a sale of what it
@@ -53,17 +74,18 @@
 //!
 //! - A row that moves a stop and has no `until` keeps the lifetime of the old one. A new order in
 //!   any other place lives for one bar without one, as does one at the market.
-//! - A row whose `until` has passed is refused, so the old order stays. An `until` names the last bar
-//!   an order rests in by the time that opened. A strategy's row goes by the bar it comes with, and
+//! - A row that replaces an order is refused as late if its `until` has passed, its own or the one
+//!   it takes over from a stop, so the old order stays. A new order like that ends as expired. An `until` names the last bar an order rests in by
+//!   the time that opened. A strategy's row goes by the bar it comes with, and
 //!   one by hand by the bar shown, whatever the clock says. Only after a gap, while it isn't known
 //!   which bar is on, does the time of the row count.
 //! - A sale that ended only because its time was over can still be replaced by a row that was decided
 //!   on before: a strategy's that is dated no later than the last bar the sale could fill in, or one
 //!   by hand from before that bar ended. The new one counts as any other: it lives one bar without an
 //!   `until`, or is refused if the old one had one, and it gets only coins that no other order
-//!   claims. So a stop never comes back beside its successor, nor for another position. A buy whose
-//!   time is over, and any order that filled, was cancelled or was replaced, has ended for good. The
-//!   newest 50 such sales are kept.
+//!   claims. It is as old as the sale it replaces. So a stop never comes back beside its successor,
+//!   nor for another position. A buy whose time is over, and any order that filled, was cancelled or
+//!   was replaced, has ended for good. The newest 30 such sales are kept.
 //! - A cancel of an order whose time is over does nothing, so a row can still move a stop then.
 //! - A sale placed at the market sets aside the orders that claim what it needs, and once it filled
 //!   they are cut down to what is held. Those of the input that sold go first, then those of the
@@ -84,12 +106,30 @@
 //! At each price the orders by hand trade before those of a strategy, whichever came first (engine ADR
 //! 0105):
 //!
-//! - A strategy's sale at the market that waits for a price claims nothing against an order by hand.
-//!   When it trades, it sells what orders by hand leave, or ends if that is nothing.
+//! - A strategy's sale at the market or for one bar claims nothing against an order by hand while it
+//!   waits for its price. When it trades, it sells what orders by hand leave, or ends if that is
+//!   nothing. A sale by hand at the market sets aside one that is for one bar.
 //! - Nor does a strategy's stop that was reached and waits, against a sale by hand at the market.
 //! - A sale of a strategy neither sets aside nor cuts an order by hand, nor keeps one set aside that a
 //!   sale by hand did.
 //! - A strategy's buy that waits keeps the cash it claims, also against one by hand.
+//!
+//! # What an answer says
+//!
+//! That the time of an order is over goes before any other reason it ends for. Every order that can
+//! only sell says that it closes, and so does a refused replacement of one. The stop of an order
+//! names that order by its time, and so does everything that takes its place. A stop placed alone has
+//! its own time there, also when it is refused.
+//!
+//! An order that asks for a target is refused as invalid. There are none yet, and one that rested
+//! without its target would promise what nobody keeps.
+//!
+//! An order that no account took in, since there is none yet or the prices are another market's, is
+//! refused by the node alone. Such a refusal isn't saved: nothing came of the order, so after a
+//! restart it is only one that nobody knows.
+//!
+//! The coins that are free are those that none of the open orders is there to sell, whether or not
+//! an order by hand could still have them.
 //!
 //! # Names
 //!
@@ -112,10 +152,15 @@
 //! an answer out only once it is stored. The store has the account and the newest part of the
 //! history in one value, and the older parts in pages of 128 orders that are never changed, so a
 //! history of any length is read page by page. Each value begins with a version and a checksum. One
-//! that is damaged, from a newer version or of another market gives an error and no account, so
-//! nothing writes over it. In a full store the oldest page gives way to the account.
+//! that is damaged, from a newer version, of another market or with another id gives an error and no
+//! account, so nothing writes over it. In a full store the oldest page gives way to the account.
 //!
 //! What was saved goes on as after a gap: the price from before counts as seen.
+//!
+//! The value of an account also says what it is ([`Title`]): its id, its market and the currency of its
+//! cash, and what it started with. So accounts can be found and put together by what is saved, without
+//! their keys. The id isn't a name, so nothing here changes when the user calls the account something
+//! else.
 //!
 //! # What differs from the engine's `BacktestBroker`
 //!
@@ -133,13 +178,23 @@
 
 mod account;
 mod amounts;
+mod keeper;
 mod ledger;
+mod node;
 mod orders;
 mod prices;
+mod settings;
+mod store;
+mod tables;
+
+use achart_sdk::Settings;
+
+use crate::node::Paper;
+use crate::store::HostStore;
 
 pub use account::{Account, Answer, OpenOrder, Reason, Standing, Step};
 pub use amounts::{Costs, Market};
-pub use ledger::{Ledger, News, Save, Unreadable, read_page};
+pub use ledger::{Ledger, News, Save, Title, Unreadable, read_page};
 pub use orders::{Name, Row};
 pub use prices::{Bar, Prices};
 
@@ -148,3 +203,24 @@ pub type Time = i64;
 
 /// The `until` of an order that rests until it fills or is cancelled.
 pub const UNTIL_CANCELLED: Time = Time::MAX;
+
+/// The broker the settings describe.
+///
+/// # Errors
+///
+/// A message naming the setting that is wrong.
+fn paper_broker(settings: &Settings) -> Result<Paper<HostStore>, String> {
+    settings::wanted(settings).map(|wanted| Paper::new(wanted, HostStore))
+}
+
+achart_sdk::compute_plugin!(
+    paper_broker,
+    id = "broker.paper",
+    name = "Paper broker",
+    settings = settings::SETTINGS,
+    permissions = [
+        achart_sdk::Permission::Orders(achart_sdk::Orders::Paper),
+        // For the account.
+        achart_sdk::Permission::Storage,
+    ],
+);
