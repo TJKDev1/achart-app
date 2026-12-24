@@ -215,13 +215,24 @@ pub(crate) fn subject_title(host: &Host, subject: Subject) -> String {
         .unwrap_or_else(|| "Settings".to_owned())
 }
 
-/// The short name and the length of the moving average or RSI `node`, or `None` if it is another
-/// node. An average goes by its type. The chart's legend writes RSI's the same way, and an
-/// average's once engine #943 is in.
+/// The short name of `node`, or `None` if it isn't an indicator with a length.
 fn indicator_title(host: &Host, node: NodeId) -> Option<String> {
     let description = host.graph().description(node)?;
     let settings = Settings::decode(&description.settings).ok()?;
-    let name = match description.kind.as_str() {
+    with_length(host, &description.kind, &settings)
+}
+
+/// What an indicator of `plugin` with `settings` goes by, such as `EMA 20` or `RSI 14`, or the
+/// plugin's name if it has no length.
+pub(crate) fn indicator_name(host: &Host, plugin: &str, settings: &Settings) -> String {
+    with_length(host, plugin, settings).unwrap_or_else(|| display_name(host, plugin))
+}
+
+/// The short name and the length of a moving average or an RSI with `settings`, or `None` for
+/// another plugin. An average goes by its type. The chart's legend writes RSI's the same way, and
+/// an average's once engine #943 is in.
+fn with_length(host: &Host, plugin: &str, settings: &Settings) -> Option<String> {
+    let name = match plugin {
         MOVING_AVERAGE => {
             let kind = plugin_schema(host, MOVING_AVERAGE)?.field("type")?;
             format_setting(kind, settings.get("type")?)

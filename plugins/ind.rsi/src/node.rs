@@ -12,6 +12,12 @@ pub(crate) const COLUMN: &str = "rsi";
 /// The decimals the index shows, whatever its column has: it runs from 0 to 100, not in prices.
 const DECIMALS: u8 = 2;
 
+/// The most rows one update works out, which takes about 12 of the 100 million fuel the host pays
+/// for in a request. Reading the input takes about 147 a row more, and all of it comes with the
+/// first update. So the most bars the index can start on is about 600,000, and a year of 1-minute
+/// bars is 525,600.
+const ROWS_PER_UPDATE: usize = 20_000;
+
 /// The relative strength index of one column.
 ///
 /// A row without a value has no index, and the next one carries on from the last value before it.
@@ -19,19 +25,23 @@ const DECIMALS: u8 = 2;
 ///
 /// Each value depends on all the ones before it. The node keeps the maths as it was before the
 /// last row, so a new bar or a change of the forming one costs a row or two, and a change further
-/// back works out every row again.
+/// back works out every row again. It works through many rows in pieces, one an update, and asks
+/// the graph to update it again until it has them all.
 #[derive(Debug)]
 pub(crate) struct RelativeStrength {
     source: String,
     /// The maths before any row.
     empty: Rsi,
-    /// The maths after the first `settled_rows` rows, which is all of them but the last.
+    /// The maths after the first `settled_rows` rows: as a rule all but the last, which may still
+    /// change, and every one after a piece or once a last row was taken out.
     settled: Rsi,
     settled_rows: usize,
     /// The value of each row sent, `None` where it has none.
     values: Vec<Option<f64>>,
     /// Where the output rows sent end, `None` while none were.
     sent_end: Option<SentEnd>,
+    /// Whether the input has more rows than the pieces so far.
+    in_pieces: bool,
 }
 
 impl RelativeStrength {
@@ -49,19 +59,21 @@ impl RelativeStrength {
             settled_rows: 0,
             values: Vec::new(),
             sent_end: None,
+            in_pieces: false,
         })
     }
 
-    /// Works out the index of every row of `column` that the kept maths is behind on, which
-    /// covers each one from row `first` on.
-    fn work_out_from(&mut self, first: usize, column: Source<'_>) {
+    /// Works out the rows of `column` from `first` on, starting over if the kept maths is already
+    /// past it, and at most [`ROWS_PER_UPDATE`]. Returns the row it stopped before.
+    fn work_out_from(&mut self, first: usize, column: Source<'_>) -> usize {
         if first < self.settled_rows {
             self.settled = self.empty.clone();
             self.settled_rows = 0;
         }
         self.values.truncate(self.settled_rows);
         let rows = column.values.len();
-        while self.settled_rows < rows {
+        let end = rows.min(self.settled_rows.saturating_add(ROWS_PER_UPDATE));
+        while self.settled_rows < end {
             let value = column.get(self.settled_rows);
             if self.settled_rows + 1 == rows {
                 self.values.push(self.settled.peek(value));
@@ -70,6 +82,7 @@ impl RelativeStrength {
             self.values.push(self.settled.push(value));
             self.settled_rows += 1;
         }
+        end
     }
 
     /// The output rows from row `first` on, at `times`, under the licence of `meta`, the
@@ -132,13 +145,27 @@ impl Node for RelativeStrength {
             first_changed_row(sent, input.changes)
         };
         let first = first_changed.unwrap_or(0).min(times.len());
-        self.work_out_from(first, column);
+        let end = self.work_out_from(first, column);
+        let times = times.get(..end).unwrap_or_default();
+        // A piece that ends before the first changed row leaves out those sent after it.
+        let first = first.min(end);
         let rows = self.rows_from(first, times, &column.column.meta)?;
         let sent_end = std::mem::replace(&mut self.sent_end, SentEnd::of_times(times));
-        let changes = if first_changed.is_some() {
-            changes_from_row(first, sent, rows, sent_end)
-        } else {
+        let has_more = end < column.values.len();
+        // The rows of a piece are history, and only a revise says so.
+        let is_piece = std::mem::replace(&mut self.in_pieces, has_more) || has_more;
+        if has_more {
+            context.update_again();
+        }
+        let changes = if first_changed.is_none() {
             vec![Change::Reset(rows)]
+        } else if is_piece {
+            vec![Change::Revise {
+                rows: first..sent,
+                with: rows,
+            }]
+        } else {
+            changes_from_row(first, sent, rows, sent_end)
         };
         Ok(vec![changes])
     }

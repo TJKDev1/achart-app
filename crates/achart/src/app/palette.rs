@@ -41,6 +41,7 @@ use crate::installed;
 use crate::picker::{Picker, is_source};
 use crate::removal::{PRICES_COMMAND, REMOVED_COMMAND};
 use crate::settings_ui::appearance::AppChoices;
+use crate::settings_ui::catalog::indicator_name;
 use crate::{charts, preferences, report, shell};
 
 /// The file of an installed plugin's module in its folder, as `docs/ARCHITECTURE.md` §4 lays the
@@ -48,22 +49,31 @@ use crate::{charts, preferences, report, shell};
 const MODULE_FILE: &str = "plugin.wasm";
 
 /// The series that draws the columns of an added node of `plugin`: a line, or for RSI one with its
-/// levels, unless the user removed that.
-fn series_for(host: &Host, plugin: &str) -> PaletteAdd<'static> {
-    let has_levels = plugin == RSI && host.settings_schemas().any(|(kind, _)| kind == OSCILLATOR);
+/// levels, unless the user removed that. With no plugin nothing is drawn, so any does.
+fn series_for(host: &Host, plugin: Option<&str>) -> PaletteAdd<'static> {
+    let has_oscillator = || host.settings_schemas().any(|(kind, _)| kind == OSCILLATOR);
+    let has_levels = plugin == Some(RSI) && has_oscillator();
     PaletteAdd {
         series: if has_levels { OSCILLATOR } else { LINE },
     }
 }
 
-/// The plugin `effect` adds or previews, if it's an Add's.
+/// The plugin whose node `effect` adds or shows, if it's an Add's.
 fn added_plugin(effect: &PaletteEffect) -> Option<&str> {
-    if let PaletteEffect::Activate(PaletteAction::AddPlugin { plugin, .. })
-    | PaletteEffect::UpdatePreview { plugin, .. } = effect
-    {
-        Some(plugin)
-    } else {
-        None
+    match effect {
+        PaletteEffect::Activate(PaletteAction::AddPlugin { plugin, .. })
+        | PaletteEffect::UpdatePreview { plugin, .. }
+        | PaletteEffect::PreviewRow { plugin, .. } => Some(plugin),
+        PaletteEffect::Activate(_)
+        | PaletteEffect::Rebind(_)
+        | PaletteEffect::Close
+        | PaletteEffect::QueryChanged { .. }
+        | PaletteEffect::DisableSearchAsYouType { .. }
+        | PaletteEffect::AbandonPreview
+        | PaletteEffect::TogglePin { .. }
+        | PaletteEffect::SymbolSearchChanged(_)
+        | PaletteEffect::RunPlan { .. }
+        | PaletteEffect::SubmitAsk { .. } => None,
     }
 }
 
@@ -810,10 +820,10 @@ impl AChart {
         let added = if let PaletteEffect::Activate(PaletteAction::AddPlugin {
             plugin,
             inputs,
-            place,
+            ..
         }) = effect
         {
-            self.commit_add(host, effect, (plugin, inputs, *place))?
+            self.commit_add(host, effect, (plugin, inputs))?
         } else {
             self.apply_styled_add(host, effect)?
         };
@@ -830,33 +840,23 @@ impl AChart {
         })
     }
 
-    /// Adds the node of `effect`, an Add of `plugin` with `inputs` at `place`, with its lines'
-    /// colours, as one undo step.
+    /// Adds the node of `effect`, an Add of `plugin` with `inputs`, with its lines' colours, as one
+    /// undo step named after it, such as `EMA 20 added`.
+    ///
+    /// The engine named the step of what already shows, and a step keeps its name. So that goes
+    /// first, and the add makes a step of its own.
     fn commit_add(
         &mut self,
         host: &mut Host,
         effect: &PaletteEffect,
-        (plugin, inputs, place): (&str, &Settings, PanePlace),
+        (plugin, inputs): (&str, &Settings),
     ) -> Option<Result<PaletteAdded, PaletteAddError>> {
-        if self.palette.layer.is_previewing() {
-            // Enter can commit a value the preview doesn't show yet. Showing it first puts it,
-            // and its lines' colours, in the preview's undo group.
-            let preview = PaletteEffect::UpdatePreview {
-                plugin: plugin.to_owned(),
-                inputs: inputs.clone(),
-                place,
-            };
-            let _shown = self.apply_styled_add(host, &preview);
+        if let Some(Err(error)) = self.apply_styled_add(host, &PaletteEffect::AbandonPreview) {
+            return Some(Err(error));
         }
-        // Not the same check again: a preview the engine refused closed its group.
-        if self.palette.layer.is_previewing() {
-            return self.apply_styled_add(host, effect);
-        }
-        let name = host
-            .manifest(plugin)
-            .map_or(plugin, |manifest| manifest.display_name());
-        let label = format!("Add {name}");
-        host.graph_mut().begin_group_with_label(label);
+        let name = indicator_name(host, plugin, inputs);
+        host.graph_mut()
+            .begin_group_with_label(format!("{name} added"));
         let added = self.apply_styled_add(host, effect);
         host.graph_mut().end_group();
         added
@@ -875,7 +875,7 @@ impl AChart {
         effect: &PaletteEffect,
     ) -> Option<Result<PaletteAdded, PaletteAddError>> {
         let before = self.content_revision(host);
-        let series = series_for(host, added_plugin(effect).unwrap_or_default());
+        let series = series_for(host, added_plugin(effect));
         let applied = self
             .palette
             .layer
@@ -902,7 +902,7 @@ impl AChart {
         let app = installed_commands(host);
         let mut run = run_plan_command;
         let mut plan = PalettePlan {
-            add: series_for(host, plan_plugin(steps).unwrap_or_default()),
+            add: series_for(host, plan_plugin(steps)),
             app: &app,
             run_app_command: &mut run,
         };

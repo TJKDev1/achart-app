@@ -290,25 +290,140 @@ fn settings_out_of_range_are_refused() {
 }
 
 #[test]
-fn many_bars_stay_within_the_hosts_fuel() {
+fn a_flat_stretch_keeps_the_index_and_a_flat_market_has_the_highest() {
+    let index_of_all = |values: &[f64]| {
+        let mut node = relative_strength(&settings(3)).unwrap();
+        let input = closes(1, values);
+        let sent = update(&mut node, &input, &[Change::Reset(input.clone())]);
+        let [Change::Reset(output)] = &sent[..] else {
+            panic!("a reset: {sent:?}");
+        };
+        index_of(output)
+    };
+    // Up 2, down 1, up 2: 80 of 100 were gains, and no change takes from both alike.
+    let index = index_of_all(&[10.0, 12.0, 11.0, 13.0, 13.0, 13.0]);
+    for value in &index[3..] {
+        assert!((value.unwrap() - 80.0).abs() < 1e-9, "{index:?}");
+    }
+    // Nothing fell, as in a script's.
+    assert_eq!(index_of_all(&[10.0; 6])[3..], [Some(100.0); 3]);
+}
+
+/// Bars that go up and down, `count` of them from the time `first`.
+fn long(first: i64, count: u32) -> Dataset {
+    let bars: Vec<f64> = (0..count).map(|row| f64::from(row % 97)).collect();
+    closes(first, &bars)
+}
+
+/// The index of `input` in one pass of the maths, as rows.
+fn in_one_pass(length: u32, input: &Dataset) -> Dataset {
+    let ColumnValues::F64(values) = &input.column("close").unwrap().values else {
+        panic!("numbers");
+    };
+    let values: Vec<_> = values.iter().copied().map(Some).collect();
+    rows("rsi", 1, &by_the_maths(length, &values))
+}
+
+/// Updates `node` with `changes` and then until it stops asking, applying what it sends to
+/// `output`. Returns how many updates it took.
+fn settle(
+    node: &mut RelativeStrength,
+    input: &Dataset,
+    changes: &[Change],
+    output: &mut Dataset,
+) -> usize {
+    let mut changes = changes;
+    for updates in 1..=100 {
+        let mut rng = Rng::new(0);
+        let mut context = Context::new(Timestamp(0), &mut rng, false);
+        let input = Input {
+            dataset: input,
+            changes,
+        };
+        let sent = node.update(&mut context, &[input]).unwrap().remove(0);
+        let asks = context.wants_update_again();
+        let is_live = |change: &Change| matches!(change, Change::Append(_));
+        if updates > 1 || asks {
+            assert!(!sent.iter().any(is_live), "a piece is history");
+        }
+        for change in &sent {
+            change.apply(output).unwrap();
+        }
+        if !asks {
+            return updates;
+        }
+        changes = &[];
+    }
+    panic!("the index never finished");
+}
+
+#[test]
+fn a_change_between_two_pieces_reaches_the_index() {
+    let mut node = relative_strength(&settings(14)).unwrap();
+    let mut input = long(1, 70_000);
+    let first = update(&mut node, &input, &[Change::Reset(input.clone())]);
+    let [Change::Reset(piece)] = &first[..] else {
+        panic!("the first piece resets");
+    };
+    let mut output = piece.clone();
+    assert!(output.row_count() < 70_000, "a piece");
+    // An early bar changes and a new one arrives before the next piece.
+    let changes = [
+        Change::Revise {
+            rows: 10..11,
+            with: closes(11, &[500.0]),
+        },
+        Change::Append(closes(70_001, &[7.0])),
+    ];
+    for change in &changes {
+        change.apply(&mut input).unwrap();
+    }
+    assert!(settle(&mut node, &input, &changes, &mut output) > 2);
+    assert!(output == in_one_pass(14, &input), "every row");
+
+    // Whole again, a new bar is a live append.
+    let bar = Change::Append(closes(70_002, &[9.0]));
+    bar.apply(&mut input).unwrap();
+    let sent = update(&mut node, &input, &[bar]);
+    assert!(matches!(&sent[..], [Change::Append(row)] if row.row_count() == 1));
+    sent[0].apply(&mut output).unwrap();
+
+    // A late correction, past the first piece, recomputes in pieces too.
+    let late = [Change::Revise {
+        rows: 60_000..60_001,
+        with: closes(60_001, &[-40.0]),
+    }];
+    late[0].apply(&mut input).unwrap();
+    assert!(settle(&mut node, &input, &late, &mut output) > 2);
+    assert!(output == in_one_pass(14, &input), "corrected");
+}
+
+#[test]
+fn a_year_of_minutes_stays_within_the_hosts_fuel() {
+    const YEAR: u32 = 365 * 24 * 60;
     let wasm = achart_host_wasmtime::build_plugin!().unwrap();
-    let many: Vec<f64> = (0..100_000).map(|row| f64::from(row % 97)).collect();
-    let steps = [vec![vec![Change::Reset(closes(1, &many))]]];
+    let input = long(1, YEAR);
+    // The reset, then an update for each piece the index asks for.
+    let mut steps = vec![vec![Vec::new()]; 30];
+    steps[0] = vec![vec![Change::Reset(input.clone())]];
     let settings = settings(14);
     let plugin = plugin_node(&wasm, &settings.encode().unwrap(), FUEL).unwrap();
     let native = relative_strength(&settings).unwrap();
     let outputs = compare(Box::new(native), plugin, &steps).unwrap_or_else(|error| {
-        // The rest of the message is the outputs, 100,000 rows of them.
+        // The rest of the message is the outputs, half a million rows of them.
         let start: String = error.chars().take(300).collect();
         panic!("{start}")
     });
-    assert_eq!(outputs[0].as_ref().map(Dataset::row_count), Some(100_000));
+    assert!(
+        outputs == [Some(in_one_pass(14, &input))],
+        "the values of one pass"
+    );
 }
 
-/// Each request may use fuel for a few hundred rows, so one that works out all of them fails.
+/// 100 new bars take about 170,000 fuel here. Working out all 5,000 again would take 1.7 million.
 #[test]
 fn a_new_bar_and_a_forming_bar_cost_no_more_with_many_bars_before_them() {
-    const FUEL_FOR_A_FEW: u64 = 1_000_000;
+    const FUEL_FOR_A_FEW: u64 = 400_000;
     let wasm = achart_host_wasmtime::build_plugin!().unwrap();
     let bars: Vec<f64> = (0..100).map(|row| f64::from(row % 7)).collect();
     let mut steps = vec![Change::Reset(closes(1, &bars))];

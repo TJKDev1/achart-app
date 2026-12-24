@@ -4,12 +4,12 @@ use std::path::Path;
 
 use achart_core::{NodeId, SeriesId, Settings};
 use achart_desktop::{Host, MultiWindowApp as _, PaletteAction, PaletteEffect, Subject, WindowKey};
-use achart_draw::input::NamedKey;
+use achart_draw::input::{NamedKey, TextEvent};
 use achart_host::SettingsCodec as _;
 use achart_host::palette::{PanePlace, PlanStep};
 use achart_palette::check_plan;
 
-use super::{add, app_with_average, chart_of, draws_text};
+use super::{add, app_with_average, chart_of, draws_text, rest_on_row};
 use crate::app::palette::series_style;
 use crate::app::tests::press;
 use crate::app::{AChart, PALETTE, PALETTE_ADD};
@@ -104,8 +104,8 @@ fn rsi_opens_under_the_price_in_the_first_colour_and_goes_in_one_undo() {
         (share - 0.25).abs() < 1e-9,
         "a quarter of the height: {share}"
     );
-    assert_eq!(host.graph().undo_label(), Some("Add RSI"));
-    assert!(draws_text(&mut app, &mut host, window, "Add RSI"));
+    assert_eq!(host.graph().undo_label(), Some("RSI 14 added"));
+    assert!(draws_text(&mut app, &mut host, window, "RSI 14 added"));
 
     undo(&mut host, &mut app.windows);
     assert_eq!(added(&app, &host, window), averages, "one step");
@@ -250,4 +250,36 @@ fn a_workspace_with_rsi_opens_again_with_its_pane() {
     app.windows = windows;
     let window = app.windows.keys()[0];
     assert_eq!((added(&app, &again, window), panes(&app, window)), before);
+}
+
+#[test]
+fn rsi_added_from_a_row_that_showed_has_its_levels() {
+    let folder = empty_folder("palette-rsi-rested");
+    let (mut app, mut host, window) = app_with_rsi(&folder);
+    // `rsi` opens the form for its inputs, which takes over what the row showed.
+    for (query, enters, from) in [("rsi 14", 1, 1), ("rsi", 2, 100)] {
+        assert!(app.run_command(&mut host, window, PALETTE_ADD));
+        app.text(&mut host, window, TextEvent::Commit(query.into()))
+            .unwrap();
+        rest_on_row(&mut app, &mut host, from);
+        let shown = [line(OSCILLATOR, "rsi", "{color.line}", 1)];
+        assert_eq!(
+            added(&app, &host, window),
+            shown,
+            "{query} as its row shows"
+        );
+        for _ in 0..enters {
+            press(
+                &mut app,
+                &mut host,
+                window,
+                &named_key_press(NamedKey::Enter),
+            );
+        }
+        assert!(!app.palette.layer.is_open(), "{query} is added");
+        assert_eq!(added(&app, &host, window), shown, "{query}");
+        assert_eq!(host.graph().undo_label(), Some("RSI 14 added"));
+        undo(&mut host, &mut app.windows);
+        assert_eq!(added(&app, &host, window), []);
+    }
 }
