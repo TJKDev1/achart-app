@@ -590,6 +590,22 @@ the oscillator is back. An Ask plan draws all it adds with one kind of series, s
 oscillator only if RSI is all it adds. The step of an add is named after what it adds, as in `RSI 14
 added`.
 
+**Removing an indicator.** `indicators.rs` lists the indicators of a chart: the nodes it owns that
+read something, among them those the host keeps for a removed plugin. Removing one takes its series,
+its node and the panes that leaves empty, in one undo step named after it, as in `EMA 20 removed`.
+An indicator that reads it goes along, and the label says so first: `Remove EMA 20 with SMA 9`. If a
+series or a node of another chart still reads the node, it goes to that chart. The nodes of a
+removed plugin are built for the edit alone (`AChart::with_kept`), so a restore doesn't bring them
+back.
+
+The app lists a command for each indicator of the focused chart, `indicators.remove.<node>`, and one
+for all of them, so the search finds them by name. `AppIntents::removals` reads the phrases whose
+words the titles lack, such as `delete the ema 20` or `clear chart`. While any chart has an
+indicator, the menu of a chart has Remove indicator, which opens the search on `remove `. The shell
+isn't told of the commands for one indicator, since its menu can't tell charts apart. An indicator's
+settings page has Remove too, and goes on to its plugin's page. Hiding one, and buttons on the
+legend, need the engine.
+
 **Reconnecting.** The engine drops the wire into a node whose column its source doesn't have, and
 nothing in it wires the node again. `charts::feed_readers` does: it feeds the bars a chart's candles
 draw to the first input of each of the chart's nodes if nothing feeds it. When the chart opens
