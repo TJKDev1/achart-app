@@ -132,23 +132,24 @@ fn buy(ledger: &mut Ledger, now: i64, count: i64) {
     see(ledger, now, 100.0);
 }
 
-/// The longest id an account can have is far over what the host takes.
+/// The longest id an account can have is far over what the host takes. Each of the letters here has 3
+/// bytes, so a name that is cut anywhere else than between two would be no text.
 #[test]
 fn every_account_is_claimed_by_a_short_name_of_its_own() {
-    let long = "x".repeat(MAX_NAME - 1);
-    let ids = [
-        "",
-        "main",
-        "paper:src.kraken:BTC/USD",
-        "paper:src.kraken:BTC/EUR",
-    ];
-    let mut names: Vec<_> = ids.map(Ledger::claim).into();
-    names.extend(["a", "b"].map(|end| Ledger::claim(&format!("{long}{end}"))));
-    assert_eq!(names[0], "account:cbf29ce484222325");
-    assert!(names.iter().all(|name| name.len() == 24));
-    names.sort();
-    names.dedup();
-    assert_eq!(names.len(), 6);
+    let btc = Ledger::claim("paper:src.kraken:BTC/USD");
+    assert_eq!(btc, "account:paper:src.kraken:BTC/USD:fac63570d37dc125");
+    for (before, letters) in [("", 13), ("x", 12), ("xx", 12), ("xxx", 12)] {
+        let name = |last| Ledger::claim(&format!("{before}{}{last}", "\u{30d3}".repeat(60)));
+        let [one, other] = ["a", "b"].map(name);
+        let start = format!("account:{before}{}:", "\u{30d3}".repeat(letters));
+        assert!(
+            one.starts_with(&start) && other.starts_with(&start),
+            "{one}"
+        );
+        assert_ne!(one, other, "only their ends differ");
+        assert_eq!(one.len(), start.len() + 16);
+        assert!((62..=64).contains(&one.len()), "{}", one.len());
+    }
 }
 
 #[test]
