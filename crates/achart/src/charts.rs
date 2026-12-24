@@ -728,7 +728,7 @@ pub(crate) fn try_abandon(host: &mut Host, windows: &mut Windows) -> Result<(), 
     } else {
         Vec::new()
     };
-    let _others = windows.walked(host.graph(), &app_edits, |_, _, _| ChartView::new());
+    let _others = windows.walked(host, &app_edits, |_, _, _| ChartView::new());
     Ok(())
 }
 
