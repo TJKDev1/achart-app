@@ -24,7 +24,7 @@ use achart_ui::{
 use crate::layout::{Metrics, Strip, cut, text_width, ui_run};
 use crate::look::{Edge, Look, On};
 use crate::state::LayoutState;
-use crate::trade::{self, KEY_TICKET, KEY_TRADE, TradeBar};
+use crate::trade::{self, KEY_POSITIONS, KEY_TICKET, KEY_TRADE, Part, TradeBar};
 
 /// Surface ladder steps (DESIGN-SYSTEM §3): chart canvas, chrome strips, floating overlays.
 pub(crate) const READOUT_STEP: u8 = 0;
@@ -228,8 +228,8 @@ pub(crate) enum Message {
     ClosePanel(u64),
     /// Go to Trade mode, or back to TA.
     SetTrade(bool),
-    /// Show the order ticket, or close it.
-    ToggleTicket,
+    /// Show the order ticket or the positions, or close them.
+    TogglePart(Part),
 }
 
 /// What the top bar draws from besides the window: the installed commands and panels, the other
@@ -265,8 +265,8 @@ pub(crate) enum Compact {
     NoSource,
     /// Search becomes an icon.
     SearchIcon,
-    /// The button of the order ticket goes.
-    NoTicket,
+    /// The buttons of the order ticket and the positions go.
+    NoParts,
     /// The switch between TA and Trade goes. The Layout menu has it too.
     NoTrade,
     NoIndicators,
@@ -285,7 +285,7 @@ impl Compact {
         Self::OwnName,
         Self::NoSource,
         Self::SearchIcon,
-        Self::NoTicket,
+        Self::NoParts,
         Self::NoTrade,
         Self::NoIndicators,
         Self::NoChartType,
@@ -454,7 +454,7 @@ pub(crate) fn app_controls(
     let app = group(app);
     match bar.trade.filter(|_| compact < Compact::NoTrade) {
         Some(trade) => {
-            let mut groups = trade::controls(trade, compact < Compact::NoTicket);
+            let mut groups = trade::controls(trade, compact < Compact::NoParts);
             groups.push(app);
             row(Gap::Medium, with_dividers(groups))
         }
@@ -603,6 +603,7 @@ impl Finish {
             (KEY_LINK, on),
             (KEY_TRADE, Look::Quiet),
             (KEY_TICKET, on),
+            (KEY_POSITIONS, on),
             (KEY_LAYOUT, Look::Quiet),
             (KEY_SEARCH, Look::Unlabelled),
         ];
@@ -1254,7 +1255,7 @@ fn option_item(
 }
 
 /// Widgets in a row, `space.small` apart: one group of the top bar.
-fn group(mut children: Vec<Widget<'static, Message>>) -> Widget<'static, Message> {
+pub(crate) fn group(mut children: Vec<Widget<'static, Message>>) -> Widget<'static, Message> {
     if children.len() == 1
         && let Some(only) = children.pop()
     {

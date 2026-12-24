@@ -168,22 +168,55 @@ pub(crate) fn panel_wasm() -> Vec<u8> {
 
 /// The id by which the shell knows the order ticket.
 pub(crate) const TICKET_ID: &str = "panel.ticket";
+/// The id by which the shell knows the positions.
+pub(crate) const POSITIONS_ID: &str = "panel.positions";
 
 /// [`panel_wasm`]'s panel as the order ticket.
 pub(crate) fn ticket_wasm() -> Vec<u8> {
-    const TICKET: StaticManifest = StaticManifest {
-        id: TICKET_ID,
-        name: Some("Order"),
-        icon: None,
-        version: "1.0.0",
-        roles: &[Role::Panel],
-        permissions: &[],
-    };
+    const TICKET: StaticManifest = panel_named(TICKET_ID, "Order");
     const LEN: usize = TICKET.encoded_len();
     with_sections(
         &panel_wasm(),
         &[(manifest::SECTION, TICKET.encode::<LEN>().unwrap().to_vec())],
     )
+}
+
+/// [`ticket_wasm`]'s panel with one setting, the number `count`, which is 5 by default.
+pub(crate) fn ticket_with_a_setting_wasm() -> Vec<u8> {
+    const FIELDS: [StaticField; 1] = [StaticField::int("count", "Count", 5, 1..=99, 1)];
+    const SCHEMA: StaticSettingsSchema =
+        StaticSettingsSchema::new(&[StaticGroup::inputs("Inputs", &FIELDS)]);
+    const LEN: usize = settings_schema::static_len(&SCHEMA);
+    let schema = settings_schema::encode_static::<LEN>(&SCHEMA).unwrap();
+    with_sections(
+        &ticket_wasm(),
+        &[(settings_schema::SECTION, schema.to_vec())],
+    )
+}
+
+/// [`panel_wasm`]'s panel as the positions.
+pub(crate) fn positions_wasm() -> Vec<u8> {
+    const POSITIONS: StaticManifest = panel_named(POSITIONS_ID, "Positions");
+    const LEN: usize = POSITIONS.encoded_len();
+    with_sections(
+        &panel_wasm(),
+        &[(
+            manifest::SECTION,
+            POSITIONS.encode::<LEN>().unwrap().to_vec(),
+        )],
+    )
+}
+
+/// The manifest of a panel without permissions.
+const fn panel_named(id: &'static str, name: &'static str) -> StaticManifest {
+    StaticManifest {
+        id,
+        name: Some(name),
+        icon: None,
+        version: "1.0.0",
+        roles: &[Role::Panel],
+        permissions: &[],
+    }
 }
 
 /// The default shell's wasm build.

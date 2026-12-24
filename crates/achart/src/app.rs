@@ -6,6 +6,7 @@ mod removal;
 mod settings;
 mod timeframe;
 mod tools;
+mod trade;
 mod watchlist;
 
 use std::borrow::Cow;
@@ -29,7 +30,7 @@ use achart_draw::theme::{FontToken, LengthToken, Mode, Theme, WeightToken};
 use achart_draw::{Command, Font, Weight};
 use achart_host::catalog::Entry;
 use achart_host::settings_schema::ToSchema;
-use achart_host::{CommandFlags, Commands, Keybinding, MenuContext, MenuEntry};
+use achart_host::{CommandFlags, Commands, InvokeError, Keybinding, MenuContext, MenuEntry};
 
 use crate::bundled;
 use crate::charts::{self, Bars, Picked};
@@ -327,10 +328,12 @@ pub(crate) fn installed_commands(host: &Host) -> Commands {
 }
 
 /// The commands the shell's Installed takes: the [`installed_commands`] and those that tell it the
-/// sources' timeframes ([`timeframe::timeframe_commands`]).
+/// sources' timeframes ([`timeframe::timeframe_commands`]), and the one that opens the panels of its
+/// Trade mode ([`trade::open_command`]).
 pub(crate) fn shell_commands(host: &Host) -> Commands {
     let mut app = installed_commands(host);
     app.commands.extend(timeframe::timeframe_commands(host));
+    app.commands.extend(trade::open_command(host));
     app
 }
 
@@ -520,7 +523,8 @@ impl AChart {
                 let effects = self.handle_shell_effects(host);
                 redraw || effects
             }
-            Ok(CommandRun::Queued) => false,
+            // A key of a command that is hidden or greyed now does nothing.
+            Ok(CommandRun::Queued) | Err(InvokeError::Unavailable(_)) => false,
             Err(error) => {
                 report(&format!("couldn't run the command: {error}"));
                 false
@@ -562,6 +566,9 @@ impl AChart {
         }
         if command == crate::indicators::REMOVE {
             return self.removals_from_menu(host, window);
+        }
+        if command == trade::OPEN_TRADE {
+            return self.open_trade(host, window);
         }
         self.run_command(host, window, command)
     }
@@ -2295,5 +2302,3 @@ impl Failures {
 mod install_tests;
 #[cfg(test)]
 pub(crate) mod tests;
-#[cfg(test)]
-mod trade_tests;
