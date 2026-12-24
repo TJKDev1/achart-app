@@ -94,6 +94,8 @@ pub(crate) struct Order {
     pub(crate) fresh: bool,
     /// Whether it is set aside for an order that closes at the market.
     pub(crate) aside: bool,
+    /// The time of the order it came with as a stop, or of the one whose place it took.
+    pub(crate) of: Option<Time>,
 }
 
 impl Order {
@@ -157,14 +159,6 @@ impl Order {
             Side::Buy => self.cost(self.worst, self.size),
             Side::Sell => 0,
         }
-    }
-
-    /// The coins that no other order may sell.
-    pub(crate) fn claimed_coins(&self) -> i64 {
-        if self.side == Side::Buy || self.aside {
-            return 0;
-        }
-        self.size
     }
 }
 

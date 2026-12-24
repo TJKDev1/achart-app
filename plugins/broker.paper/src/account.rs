@@ -59,8 +59,12 @@ pub struct Answer {
     pub limit: Option<f64>,
     /// The price the order waits for, or waited for.
     pub stop: Option<f64>,
-    /// Whether the order can only make the position smaller.
+    /// Whether the order can only make the position smaller. A refused replacement of one that does
+    /// says so too, whatever its row asked for.
     pub closes: bool,
+    /// The time of the order that a stop came with, which what takes its place keeps. A stop placed
+    /// on its own has its own time, and any other order none.
+    pub of: Option<Time>,
     /// Why the order was refused, ended without a fill or is smaller than it was asked for.
     pub reason: Option<Reason>,
 }
@@ -77,7 +81,8 @@ impl Answer {
 /// It is saved by its place here, so a new one goes last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {
-    /// Its row is dated before the last one of its input, or its `until` has passed.
+    /// Its row is dated before the last one of its input, or it was to replace an order and its own
+    /// `until` has passed.
     Late,
     /// A number or its id can't be: a buy that closes, a stop-loss above the price, NaN.
     Invalid,
@@ -105,7 +110,8 @@ pub enum Reason {
     Cancelled,
     /// Its strategy or the account started over.
     Reset,
-    /// Its time is over.
+    /// Its time is over, whatever else happened to it then. A new order whose `until` has passed says
+    /// so in its first answer.
     Expired,
     /// The position it would make smaller is gone.
     Closed,
@@ -172,6 +178,8 @@ pub struct OpenOrder {
     pub closes: bool,
     /// The price at which what it buys is sold again.
     pub stop_loss: Option<f64>,
+    /// See [`Answer::of`].
+    pub of: Option<Time>,
     /// Whether it is set aside until an order that closes at the market has ended.
     pub aside: bool,
 }
@@ -181,7 +189,9 @@ pub struct OpenOrder {
 pub struct Standing {
     /// The coins held.
     pub position: f64,
-    /// The coins no resting order claims.
+    /// The coins that none of the [open orders](Account::open_orders) is there to sell, not below 0.
+    /// One that is set aside counts too, and so does a strategy's that an order by hand could sell
+    /// before.
     pub free_position: f64,
     /// What each coin held cost on average, before fees, or `None` if none is held. A sale of a
     /// part leaves it as it is.
@@ -392,6 +402,7 @@ impl Account {
             },
             closes: order.side == Side::Sell,
             stop_loss: price(order.stop_loss),
+            of: order.of,
             aside: order.aside,
         });
         open.collect()
@@ -425,10 +436,12 @@ impl Account {
         self.cash - self.alive(at).map(Order::claimed_cash).sum::<i128>()
     }
 
-    /// Orders by hand and a strategy's sale that waits can claim the same coins.
     fn free_coins(&self) -> i64 {
-        let claimed: i64 = self.resting.iter().map(Order::claimed_coins).sum();
-        (self.held - claimed).max(0)
+        let sales = self.resting.iter();
+        let sales = sales.filter(|order| order.side == Side::Sell);
+        // Two of them can count on the same coins.
+        let sold: i64 = sales.map(|order| order.size).sum();
+        (self.held - sold).max(0)
     }
 
     /// The first bar of `prices` that is shown, or the one shown now if none is.

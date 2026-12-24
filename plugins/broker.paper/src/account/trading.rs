@@ -251,15 +251,21 @@ impl Doing<'_> {
             after,
             fresh: true,
             aside: false,
+            of: Some(entry.name.time),
         };
         self.say_resting(&order, None);
         self.account.resting.push(order);
     }
 
-    /// Ends the order called `name`, if it rests.
+    /// Ends the order called `name`, if it rests. If its time is over, that is why (engine ADR 0105).
     pub(super) fn end(&mut self, name: Name, reason: Reason) {
         if let Some(at) = self.account.position_of(name) {
             let order = self.account.resting.remove(at);
+            let reason = if order.is_over(self.at) {
+                Reason::Expired
+            } else {
+                reason
+            };
             let ended = self.ended(&order, reason);
             self.answers.push(ended);
         }
@@ -320,11 +326,22 @@ impl Doing<'_> {
     pub(super) fn refuse(&mut self, name: Name, row: &Row, reason: Reason) {
         let known = |number: Option<f64>| number.filter(|number| number.is_finite());
         let asked = known(row.quantity);
+        // What it was to replace says what it would have been.
+        let old = row.replaces.and_then(|time| {
+            let old = Name { time, ..name };
+            let expired = self.account.expired.iter().map(|expired| &expired.order);
+            let mut known = self.account.resting.iter().chain(expired);
+            known.find(|order| order.name == old)
+        });
+        let of = old.and_then(|old| old.of);
+        let is_sale = asked.is_some_and(f64::is_sign_negative);
+        let closes = old.map_or(row.closes || is_sale, |old| old.side == Side::Sell);
         let answer = Answer {
             asked,
             limit: known(row.limit),
             stop: known(row.stop),
-            closes: asked.is_some_and(f64::is_sign_negative),
+            closes,
+            of,
             reason: Some(reason),
             ..self.about(name)
         };
@@ -358,6 +375,7 @@ impl Doing<'_> {
             limit: price(order.limit),
             stop: price(order.stop),
             closes: order.side == Side::Sell,
+            of: order.of,
             ..self.about(order.name)
         }
     }
@@ -380,6 +398,7 @@ impl Doing<'_> {
             limit: None,
             stop: None,
             closes: false,
+            of: None,
             reason: None,
         }
     }

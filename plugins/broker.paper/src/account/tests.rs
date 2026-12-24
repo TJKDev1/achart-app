@@ -11,6 +11,7 @@ mod expired;
 mod first;
 mod keeping;
 mod random;
+mod saying;
 mod table;
 
 /// An account with 1,000 in cash and what it answered, in a market of cents and thousandths whose

@@ -131,10 +131,20 @@ impl Doing<'_> {
         let account = &*self.account;
         let last = account.last_price();
         let asked = Asked::read(row, quantity, (account.market, last)).ok_or(Reason::Invalid)?;
+        let at_market = asked.limit.is_none() && asked.stop.is_none();
+        let is_stop = asked.side == Side::Sell && asked.stop.is_some();
+        // That its time is over goes before any other reason. The old order stays if there is one, so
+        // the new one is refused, and ends otherwise (engine ADR 0105).
+        let life = self
+            .life_of((name, row), old.map(|(_, old)| old).filter(|_| !at_market))
+            .ok_or(if old.is_some() {
+                Reason::Late
+            } else {
+                Reason::Expired
+            })?;
         if asked.size < account.market.smallest() {
             return Err(Reason::TooSmall);
         }
-        let at_market = asked.limit.is_none() && asked.stop.is_none();
         let mut order = Order {
             name,
             side: asked.side,
@@ -143,7 +153,7 @@ impl Doing<'_> {
             limit: asked.limit,
             stop: asked.stop,
             reached: false,
-            life: self.life_of((name, row), old.map(|(_, old)| old).filter(|_| !at_market))?,
+            life,
             stop_loss: asked.stop_loss,
             stop_id: None,
             worst: self.worst_price(&asked)?,
@@ -153,6 +163,9 @@ impl Doing<'_> {
             after: account.newest_time().max(name.time).max(since),
             fresh: true,
             aside: !at_market && old.is_some_and(|(_, old)| old.aside),
+            of: old
+                .and_then(|(_, old)| old.of)
+                .or(is_stop.then_some(name.time)),
         };
         // Whatever rests, the user can get out. One in the place of another adds none.
         let room = match order.side {
@@ -174,11 +187,11 @@ impl Doing<'_> {
         Ok(())
     }
 
-    /// How long the order of `row` lives, or [`Reason::Late`] if that is over already.
+    /// How long the order of `row` lives, or `None` if that is over already.
     ///
     /// Without an `until` it lives for one bar. In the place of a stop it lives as long as that one,
     /// so a row that moves a stop and leaves `until` out doesn't end it with the next bar.
-    fn life_of(&self, (name, row): (Name, &Row), old: Option<&Order>) -> Result<Life, Reason> {
+    fn life_of(&self, (name, row): (Name, &Row), old: Option<&Order>) -> Option<Life> {
         let of_stop = old.filter(|old| old.is_stop()).map(|old| old.life);
         let kept = match of_stop {
             Some(Life::Until(until)) => Some(until),
@@ -191,19 +204,16 @@ impl Doing<'_> {
         } else {
             self.at
         };
-        match row.until.or(kept) {
-            Some(until) if until < now => Err(Reason::Late),
-            Some(until) => Ok(Life::Until(until)),
-            None => {
-                let account = &*self.account;
-                // After a gap it isn't known which bar is on, so its own is the first that arrives.
-                let shown = account.bar.filter(|_| !account.jumps);
-                Ok(Life::OneBar {
-                    placed: name.placed_in(shown.unwrap_or(Time::MAX)),
-                    bar: None,
-                })
-            }
+        if let Some(until) = row.until.or(kept) {
+            return (until >= now).then_some(Life::Until(until));
         }
+        let account = &*self.account;
+        // After a gap it isn't known which bar is on, so its own is the first that arrives.
+        let shown = account.bar.filter(|_| !account.jumps);
+        Some(Life::OneBar {
+            placed: name.placed_in(shown.unwrap_or(Time::MAX)),
+            bar: None,
+        })
     }
 
     /// The price a buy counts with: the limit, or else the stop or the last closing price with the

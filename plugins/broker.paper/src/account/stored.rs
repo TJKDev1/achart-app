@@ -124,6 +124,7 @@ impl Order {
         self.costs.write(to);
         to.int(self.after);
         to.flag(self.aside);
+        to.maybe(self.of, Writer::int);
     }
 
     fn read(from: &mut Reader<'_>) -> Result<Self, Unreadable> {
@@ -151,6 +152,7 @@ impl Order {
             // It is in the step that placed it only, and a save comes after that.
             fresh: false,
             aside: from.flag()?,
+            of: from.maybe(Reader::int)?,
         })
     }
 }
@@ -167,6 +169,7 @@ impl Answer {
         to.maybe(self.limit, Writer::float);
         to.maybe(self.stop, Writer::float);
         to.flag(self.closes);
+        to.maybe(self.of, Writer::int);
         to.maybe(self.reason, |to, reason| to.put([reason as u8]));
     }
 
@@ -182,6 +185,7 @@ impl Answer {
             limit: from.maybe(Reader::float)?,
             stop: from.maybe(Reader::float)?,
             closes: from.flag()?,
+            of: from.maybe(Reader::int)?,
             reason: from.maybe(|from| {
                 let [place] = from.take()?;
                 let reason = Reason::ALL.get(usize::from(place));

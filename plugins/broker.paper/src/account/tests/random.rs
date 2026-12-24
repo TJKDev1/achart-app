@@ -267,8 +267,10 @@ fn check(account: &Account, reckoning: &Reckoning) {
         let size = whole(order.remaining.abs() * SIZE_STEPS);
         assert_eq!(order.closes, order.remaining < 0.0);
         assert!(size >= 10, "at least the smallest: {order:?}");
-        if order.closes && !order.aside {
+        if order.closes {
             coins -= size;
+        }
+        if order.closes && !order.aside {
             let is_market = account
                 .resting
                 .iter()

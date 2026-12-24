@@ -70,6 +70,7 @@ fn order(id: i64) -> Order {
         after: 20,
         fresh: false,
         aside: id % 7 == 0,
+        of: Some(21),
     }
 }
 
@@ -133,6 +134,7 @@ fn the_fullest_account_fits_one_call_to_the_store() {
         limit: Some(1.0),
         stop: Some(1.0),
         closes: false,
+        of: Some(0),
         reason: Some(Reason::Late),
     };
     let (name, market) = ("n".repeat(200), "m".repeat(200));
@@ -167,6 +169,7 @@ fn every_reason_is_read_as_it_was_written() {
         limit: Some(5.0),
         stop: None,
         closes: true,
+        of: Some(8),
         reason,
     };
     let reasons = Reason::ALL.into_iter().map(Some);
@@ -184,7 +187,7 @@ fn every_reason_is_read_as_it_was_written() {
     (0..2).for_each(|_| to.int(0));
     to.flag(false);
     to.int(0);
-    (0..4).for_each(|_| to.flag(false));
+    (0..5).for_each(|_| to.flag(false));
     to.maybe(Some([16]), Writer::put);
     let bytes = to.finish();
     let read = Answer::read(&mut Reader::new(&bytes).unwrap());
