@@ -630,35 +630,63 @@ pub(crate) fn other_average_wasm() -> Vec<u8> {
     )
 }
 
+/// A compute plugin with the id `$id` whose settings are `$fields`, an array of `$count`.
+macro_rules! settings_wasm {
+    ($id:expr, $count:literal, $fields:expr) => {{
+        const MANIFEST: StaticManifest = StaticManifest {
+            id: $id,
+            name: None,
+            icon: None,
+            version: "1.0.0",
+            roles: &[Role::Compute],
+            permissions: &[],
+        };
+        const LEN: usize = MANIFEST.encoded_len();
+        const FIELDS: [StaticField; $count] = $fields;
+        const SCHEMA: StaticSettingsSchema =
+            StaticSettingsSchema::new(&[StaticGroup::inputs("Inputs", &FIELDS)]);
+        const SCHEMA_LEN: usize = settings_schema::static_len(&SCHEMA);
+        let schema = settings_schema::encode_static::<SCHEMA_LEN>(&SCHEMA).unwrap();
+        with_sections(
+            &sample_wasm(),
+            &[
+                (
+                    manifest::SECTION,
+                    MANIFEST.encode::<LEN>().unwrap().to_vec(),
+                ),
+                (settings_schema::SECTION, schema.to_vec()),
+            ],
+        )
+    }};
+}
+
 /// The id of [`one_number_wasm`]'s plugin.
 pub(crate) const ONE_NUMBER_ID: &str = "test.number";
 
 /// A plugin whose one setting is a number, `count`.
 pub(crate) fn one_number_wasm() -> Vec<u8> {
-    const NUMBER: StaticManifest = StaticManifest {
-        id: ONE_NUMBER_ID,
-        name: None,
-        icon: None,
-        version: "1.0.0",
-        roles: &[Role::Compute],
-        permissions: &[],
-    };
-    const LEN: usize = NUMBER.encoded_len();
-    const FIELDS: [StaticField; 1] = [StaticField::int("count", "Count", 5, 1..=99, 1)];
-    const SCHEMA: StaticSettingsSchema =
-        StaticSettingsSchema::new(&[StaticGroup::inputs("Inputs", &FIELDS)]);
-    const SCHEMA_LEN: usize = settings_schema::static_len(&SCHEMA);
-    with_sections(
-        &sample_wasm(),
-        &[
-            (manifest::SECTION, NUMBER.encode::<LEN>().unwrap().to_vec()),
-            (
-                settings_schema::SECTION,
-                settings_schema::encode_static::<SCHEMA_LEN>(&SCHEMA)
-                    .unwrap()
-                    .to_vec(),
-            ),
-        ],
+    settings_wasm!(
+        ONE_NUMBER_ID,
+        1,
+        [StaticField::int("count", "Count", 5, 1..=99, 1)]
+    )
+}
+
+/// The id of [`column_first_wasm`]'s plugin.
+pub(crate) const COLUMN_FIRST_ID: &str = "test.column";
+
+/// A plugin whose first setting is a column, which is typed where no chart says which there are and
+/// refuses to be empty, with numbers under it that make its form scroll in a low window.
+pub(crate) fn column_first_wasm() -> Vec<u8> {
+    settings_wasm!(
+        COLUMN_FIRST_ID,
+        4,
+        [
+            StaticField::column("source", "Source", "close", &[achart_core::ColumnType::F64]),
+            StaticField::int("first", "First", 5, 1..=99, 1),
+            StaticField::int("second", "Second", 5, 1..=99, 1),
+            StaticField::int("third", "Third", 5, 1..=99, 1),
+        ]
     )
 }
 

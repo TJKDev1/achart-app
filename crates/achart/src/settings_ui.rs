@@ -50,8 +50,8 @@ use self::search::{Destination, SearchHit, search_fields};
 use self::sidebar::nav_ui;
 use self::views::{
     ChromeMessage, HeaderMode, REMOVE_BUTTON, RESET_PAGE, SCOPE_MENU, SCOPE_SWITCH, app_dot,
-    bar_tree, changed_tree, header_tree, more_tree, origin_tree, preview_title, scopes_tree,
-    search_control_key, search_tree, why_tree,
+    bar_tree, changed_tree, done_key, header_tree, more_tree, origin_tree, preview_title,
+    scopes_tree, search_control_key, search_tree, why_tree,
 };
 
 /// The name of the app's own page.
@@ -541,6 +541,9 @@ impl SettingsUi {
         // Every action in the card closes it.
         if heard.closed.is_none() && heard.response.messages.is_empty() {
             self.origin = Some(open);
+        } else if !heard.response.messages.is_empty() && matches!(input, Input::Key(_)) {
+            // The dot goes with its value, and the setting's control is right after it.
+            self.step_on(env);
         }
         Some(self.chrome_outcome(env.host, heard.response))
     }
@@ -967,8 +970,27 @@ impl SettingsUi {
             let committed = self.commit_draft();
             outcome.actions.splice(0..0, committed);
             outcome.redraw = true;
+            self.leave_done(env, input);
         }
         outcome
+    }
+
+    /// Moves the focus on from Done, which goes with what was typed: Tab to what comes after it, and
+    /// a press on it back to its field.
+    fn leave_done(&mut self, env: SettingsEnv<'_>, input: &Input) {
+        if self.pane() != Pane::Search {
+            return;
+        }
+        let results = search_fields(env, self.chart, &self.query).hits.len();
+        let mut fields = (0..results).map(search_control_key);
+        let left = fields.find(|&field| self.pane_ui.focus() == Some(done_key(field)));
+        if left.is_none() {
+            return;
+        }
+        self.pane_ui.set_focus(left);
+        if tab::direction(input).is_some() {
+            self.step_on(env);
+        }
     }
 
     /// Takes the draft of a field that lost the focus, and returns its edit.

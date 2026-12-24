@@ -36,6 +36,20 @@ pub(super) fn elsewhere(action: PointerAction) -> Input {
     })
 }
 
+/// A press of Tab, or of Shift+Tab to go `back`.
+fn tab_key(back: bool) -> Input {
+    let tab = Key::Named(NamedKey::Tab);
+    Input::Key(KeyEvent {
+        key: tab.clone(),
+        unmodified: tab,
+        modifiers: Modifiers {
+            shift: back,
+            ..Modifiers::default()
+        },
+        state: KeyState::Pressed,
+    })
+}
+
 /// A press away from every widget, which sends what is typed in a field and takes its focus.
 const PRESS: PointerAction = PointerAction::Pressed(Button::Primary);
 
@@ -67,6 +81,14 @@ impl SettingsUi {
     /// While text is being composed the key is the input method's: moving the focus would throw
     /// away what isn't committed yet.
     pub(super) fn tab(&mut self, env: SettingsEnv<'_>, input: &Input, back: bool) -> Outcome {
+        // The pointer stays where it is, whatever the inputs on the way say of it.
+        let cursor = self.cursor;
+        let outcome = self.tab_on(env, input, back);
+        self.cursor = cursor;
+        outcome
+    }
+
+    fn tab_on(&mut self, env: SettingsEnv<'_>, input: &Input, back: bool) -> Outcome {
         if self.is_composing() {
             return Outcome::consumed(false);
         }
@@ -109,15 +131,17 @@ impl SettingsUi {
             Focus::Pane
         };
         if self.by_key {
-            let tab = Key::Named(NamedKey::Tab);
-            let step = Input::Key(KeyEvent {
-                key: tab.clone(),
-                unmodified: tab,
-                modifiers: Modifiers::default(),
-                state: KeyState::Pressed,
-            });
-            let _entered = self.drive_part(env, &step, self.focus);
+            self.step_on(env);
         }
+    }
+
+    /// Goes on to the next widget of the part with the focus, as Tab does inside it. Nothing is
+    /// typed there, so there is nothing to send.
+    pub(super) fn step_on(&mut self, env: SettingsEnv<'_>) {
+        let step = tab_key(false);
+        let cursor = self.cursor;
+        let _stepped = self.drive_part(env, &step, self.focus);
+        self.cursor = cursor;
     }
 
     /// Gives the Tab `input` to the part with the focus. Says what it did, and whether it went past
@@ -158,9 +182,28 @@ impl SettingsUi {
         let outcome = self.drive_form_input(env, input);
         let after = self.screen.clone();
         drop(self.drive_form_input(env, &settle));
-        let is_left = had_focus && (self.screen == end || self.screen == as_it_was);
+        let is_left = had_focus
+            && (self.screen == end || self.screen == as_it_was || self.is_at_end(env, input));
         self.screen = after;
         (outcome, is_left)
+    }
+
+    /// Whether the form's focus is where the Tab `input` takes it from no focus at all, as far as
+    /// the form is now. A value refused on the way left a note under its field, which moved what
+    /// a form that scrolls shows, so its copy from before the note is no match.
+    fn is_at_end(&mut self, env: SettingsEnv<'_>, input: &Input) -> bool {
+        let settle = elsewhere(PointerAction::Moved);
+        let now = self.screen.clone();
+        let _left = self.leave(env, Focus::Form);
+        drop(self.drive_form_input(env, input));
+        drop(self.drive_form_input(env, &settle));
+        let end = std::mem::replace(&mut self.screen, now);
+        // There and back, which scrolls to it in the form with the note.
+        let back = direction(input).unwrap_or_default();
+        drop(self.drive_form_input(env, &tab_key(!back)));
+        drop(self.drive_form_input(env, input));
+        drop(self.drive_form_input(env, &settle));
+        self.screen == end
     }
 
     /// Takes the focus from the widgets of `part`, and returns the edits of what was typed there.

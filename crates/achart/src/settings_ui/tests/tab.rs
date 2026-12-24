@@ -1,7 +1,7 @@
 //! Tests of Tab and Shift+Tab through the parts of the dialog.
 
 use achart_core::Setting;
-use achart_desktop::{LogicalSize, MultiWindowApp as _, Subject, Variant};
+use achart_desktop::{Cursor, LogicalSize, MultiWindowApp as _, Subject, Variant};
 use achart_draw::input::{
     Input, KeyState, Modifiers, NamedKey, PointerAction, PointerEvent, TextEvent, TouchEvent,
     TouchPhase,
@@ -9,6 +9,7 @@ use achart_draw::input::{
 use achart_draw::theme::{ColorToken, LengthToken, Mode, Theme};
 use achart_draw::{Command, Length, Paint, Point, Rect};
 use achart_host::View;
+use achart_host::settings_schema::ToSchema as _;
 
 use super::super::catalog::{default_target, plugin_schema};
 use super::super::layout::contains;
@@ -17,15 +18,16 @@ use super::super::tab::direction;
 use super::super::views::{
     ChromeMessage, REMOVE_BUTTON, RESET_PAGE, SCOPE_SWITCH, SEARCH_FIELD, VIEW_SWITCH,
 };
-use super::super::{Action, Change, Focus, Page, SettingsEnv, SettingsUi, SubjectOpen};
+use super::super::{Action, Change, EditTarget, Focus, Page, SettingsEnv, SettingsUi, SubjectOpen};
 use super::interactions::{draws_ring, named, rings};
 use super::pages::{candles, with_average};
 use super::{
-    Fixture, SIZE, add_average, click, drawn_text, key_press, plugin_defaults, release, send,
+    Fixture, SIZE, add_average, click, drawn_text, key_press, near, plugin_defaults, release, send,
 };
 use crate::bundled::{CANDLES, LINE, MOVING_AVERAGE, SAMPLE_SOURCE};
 use crate::test_support::{
-    CATALOG_ID, ONE_NUMBER_ID, catalog_wasm, find_text_origin, one_number_wasm,
+    CATALOG_ID, COLUMN_FIRST_ID, ONE_NUMBER_ID, catalog_wasm, column_first_wasm, find_text_origin,
+    one_number_wasm,
 };
 
 fn shift_tab() -> Input {
@@ -644,6 +646,173 @@ fn only_the_head_of_a_page_with_views_has_small_buttons() {
     let size = |commands: &[Command], text: &str| look_of(commands, text).unwrap().1;
     assert_ne!(size(&of_average, "Remove"), size(&of_average, "Form"));
     assert_eq!(size(&changed, "Reset chart"), size(&changed, "All charts"));
+}
+
+/// Gives `input` to the app's open dialog, and returns the frame after it.
+fn give(fx: &mut Fixture, input: &Input) -> Vec<Command> {
+    drop(fx.app.input(&mut fx.host, fx.window, input, SIZE));
+    fx.app.draw(&mut fx.host, fx.window, SIZE).unwrap()
+}
+
+#[test]
+fn a_reset_by_key_in_a_dots_card_leaves_the_focus_on_the_setting() {
+    let mut fx = Fixture::new("tab-card-reset");
+    let on = [("hollow", Some(Setting::Bool(true)))];
+    fx.host
+        .set_your_defaults(CANDLES, &Variant::All, &on)
+        .unwrap();
+    let light = Action::Edit {
+        target: EditTarget::App {
+            field: "mode".into(),
+        },
+        change: Change::Set(Setting::Str("light".into())),
+    };
+    fx.app
+        .apply_settings_actions(&mut fx.host, fx.window, vec![light]);
+    let enter = named(NamedKey::Enter);
+    for page in [Destination::Plugin(CANDLES.into()), Destination::App] {
+        fx.app.open_settings_full(&mut fx.host, fx.window);
+        let ui = fx.app.settings.as_mut().unwrap();
+        ui.open_destination(&fx.host, page.clone());
+        ui.focus = if page == Destination::App {
+            Focus::Pane
+        } else {
+            Focus::Form
+        };
+        // No other stop is as small as the dot.
+        let dot = (0..8).find(|_| {
+            let drawn = give(&mut fx, &named(NamedKey::Tab));
+            let ring = rings(&fx.app.theme, &drawn).pop();
+            ring.is_some_and(|ring| ring.width < 20.0)
+        });
+        assert!(dot.is_some(), "{page:?}");
+        // The dot opens its card, whose Reset has the focus.
+        let card = give(&mut fx, &enter);
+        assert!(
+            drawn_text(&card).iter().any(|text| text == "Default"),
+            "{page:?}"
+        );
+        let reset = give(&mut fx, &enter);
+        assert!(
+            !drawn_text(&reset).iter().any(|text| text == "Default"),
+            "{page:?}"
+        );
+        assert_eq!(rings(&fx.app.theme, &reset).len(), 1, "{page:?}");
+        // The next key is the control's.
+        let revision = fx
+            .host
+            .preferences()
+            .unwrap()
+            .app(&crate::SETTINGS.to_schema());
+        let hollow = |fx: &Fixture| {
+            let schema = plugin_schema(&fx.host, CANDLES).unwrap();
+            fx.preferences()
+                .plugin(CANDLES, schema)
+                .get("hollow")
+                .cloned()
+        };
+        let before = (revision, hollow(&fx));
+        let key = if page == Destination::App {
+            NamedKey::ArrowRight
+        } else {
+            NamedKey::Space
+        };
+        give(&mut fx, &named(key));
+        let app = fx
+            .host
+            .preferences()
+            .unwrap()
+            .app(&crate::SETTINGS.to_schema());
+        assert_ne!((app, hollow(&fx)), before, "{page:?}");
+    }
+}
+
+#[test]
+fn done_leaves_the_focus_in_the_results() {
+    let mut fx = Fixture::new("tab-done");
+    fx.host.load_plugin(&catalog_wasm(), &[]).unwrap();
+    fx.app.open_settings_full(&mut fx.host, fx.window);
+    let ui = fx.app.settings.as_mut().unwrap();
+    // The symbol, then the minutes.
+    send(ui, &fx.host, vec![ChromeMessage::Search("market".into())]);
+    ui.focus = Focus::Header;
+    let area = |fx: &Fixture| fx.app.settings.as_ref().unwrap().text_area();
+    let on_symbol = (0..6).any(|_| {
+        give(&mut fx, &named(NamedKey::Tab));
+        area(&fx).is_some()
+    });
+    assert!(on_symbol);
+    let symbol = area(&fx).unwrap().field;
+    let text = |fx: &mut Fixture, text: &str| {
+        let event = TextEvent::Commit(text.into());
+        drop(fx.app.text(&mut fx.host, fx.window, event));
+        fx.app.draw(&mut fx.host, fx.window, SIZE).unwrap()
+    };
+    let has_done = |commands: &[Command]| drawn_text(commands).iter().any(|text| text == "Done");
+    assert!(has_done(&text(&mut fx, "X")));
+
+    // Leaving the field sends the text, and Done goes with it, so Tab goes on to the minutes.
+    let next = give(&mut fx, &named(NamedKey::Tab));
+    assert!(!has_done(&next), "it was sent");
+    assert_eq!(rings(&fx.app.theme, &next).len(), 1);
+    assert_eq!(fx.app.settings.as_ref().unwrap().focus, Focus::Pane);
+    assert!(area(&fx).unwrap().field.y > symbol.y, "the next result's");
+    give(&mut fx, &shift_tab());
+    assert!(near(area(&fx).unwrap().field.y, symbol.y), "and back");
+
+    // A press on Done leaves the focus in its field.
+    let typed = text(&mut fx, "Y");
+    let done = find_text_origin(&typed, "Done").unwrap();
+    let done = Point::new(done.x + 4.0, done.y - 4.0);
+    give(&mut fx, &click(done));
+    let sent = give(&mut fx, &release(done));
+    assert!(!has_done(&sent));
+    assert!(near(area(&fx).unwrap().field.y, symbol.y));
+}
+
+#[test]
+fn a_refused_value_doesnt_keep_the_focus_in_the_form() {
+    let mut fx = Fixture::new("tab-refused");
+    fx.host.load_plugin(&column_first_wasm(), &[]).unwrap();
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    // In the low window the form scrolls to what has the focus.
+    for size in [SIZE, LogicalSize::new(1024, 250)] {
+        let mut ui = SettingsUi::open_plugin(fx.window, None, COLUMN_FIRST_ID);
+        drop(ui.draw(env, size));
+        drop(ui.input(env, &named(NamedKey::Tab), size));
+        drop(ui.draw(env, size));
+        for _ in 0.."close".len() {
+            drop(ui.input(env, &named(NamedKey::Backspace), size));
+        }
+        drop(ui.draw(env, size));
+        let outcome = ui.input(env, &shift_tab(), size);
+        assert_eq!(outcome.actions, [], "no column is no value");
+        let drawn = drawn_text(&ui.draw(env, size));
+        assert_eq!(ui.focus, Focus::Header, "{size:?}: {drawn:?}");
+    }
+}
+
+#[test]
+fn tab_leaves_the_pointer_as_it_was() {
+    let (fx, ..) = with_average("tab-cursor");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), MOVING_AVERAGE);
+    let commands = ui.draw(env, SIZE);
+    let length = find_text_origin(&commands, "20").unwrap();
+    let rests = Input::Pointer(PointerEvent {
+        action: PointerAction::Moved,
+        point: Point::new(length.x + 2.0, length.y - 4.0),
+        modifiers: Modifiers::default(),
+    });
+    drop(ui.input(env, &rests, SIZE));
+    assert_eq!(ui.cursor(), Cursor::Text);
+    for key in [named(NamedKey::Tab), named(NamedKey::Tab), shift_tab()] {
+        drop(ui.input(env, &key, SIZE));
+        drop(ui.draw(env, SIZE));
+        assert_eq!(ui.cursor(), Cursor::Text);
+    }
 }
 
 #[test]

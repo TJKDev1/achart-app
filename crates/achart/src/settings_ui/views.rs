@@ -963,7 +963,7 @@ fn draft_control(
             Gap::Small,
             vec![
                 input,
-                button(key.child(2), "Done", ButtonKind::Quiet, submit),
+                button(done_key(key), "Done", ButtonKind::Quiet, submit),
             ],
         )
     } else {
@@ -1105,6 +1105,11 @@ fn colour_search_control(key: Key, hit: &SearchHit) -> Widget<'static, ChromeMes
 /// The key of the control of the result at `index` in Search.
 pub(super) fn search_control_key(index: usize) -> Key {
     SEARCH_CONTROL.child(index as u64)
+}
+
+/// The key of the button that sends what was typed in the text field `field` of a result.
+pub(super) fn done_key(field: Key) -> Key {
+    field.child(2)
 }
 
 fn line_style_label(style: LineStyle) -> &'static str {
