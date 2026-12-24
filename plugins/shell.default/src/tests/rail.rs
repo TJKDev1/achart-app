@@ -1,6 +1,7 @@
 //! Tests of the drawing-tools rail: its buttons, which one is on, and their tooltips.
 
 use achart_sdk::Shell as _;
+use achart_sdk::core::WindowId;
 use achart_sdk::draw::input::{Input, PointerAction};
 use achart_sdk::draw::theme::{ColorToken, LengthToken, Lengths};
 use achart_sdk::draw::{Command, Paint, Point};
@@ -273,6 +274,19 @@ fn clicking_the_pointer_makes_no_tool_active() {
     let pointer = rail_button(&shell, 0);
     click(&mut shell, pointer, &Lengths::base());
     assert_eq!(shell.actions.calls, [Recorded::SetActiveTool(None)]);
+}
+
+#[test]
+fn a_tool_takes_a_click_down_to_its_buttons_foot() {
+    let mut shell = viewed_shell();
+    let middle = rail_button(&shell, 1);
+    let control = shell.windows[&WindowId(0)].metrics.rail_control;
+    let foot = Point::new(middle.x, middle.y + control / 2.0 - 1.0);
+    click(&mut shell, foot, &Lengths::base());
+    let [Recorded::RunCommand { id, .. }] = shell.actions.calls.as_slice() else {
+        panic!("one command: {:?}", shell.actions.calls);
+    };
+    assert_eq!(id, "tool.use.tool.trendline");
 }
 
 #[test]

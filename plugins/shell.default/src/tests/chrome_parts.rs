@@ -7,8 +7,9 @@ use achart_sdk::core::{ChartId, WindowId};
 use achart_sdk::draw::input::{
     Button as PointerButton, Input, PointerAction, TouchEvent, TouchPhase,
 };
-use achart_sdk::draw::theme::{ColorToken, LengthToken, Lengths};
-use achart_sdk::draw::{Command, Paint, Point, Rect};
+use achart_sdk::draw::text::{Measure, Metrics as TextMetrics, Run};
+use achart_sdk::draw::theme::{ColorToken, LengthToken, Lengths, WeightToken};
+use achart_sdk::draw::{Command, Paint, Point, Rect, Weight};
 use achart_sdk::host::command::Availability;
 use achart_sdk::host::source::ConnectionState;
 use achart_sdk::panel::{Cursor, Event};
@@ -17,7 +18,7 @@ use achart_sdk::shell::{
     ZoneLabel,
 };
 use achart_sdk::view::{ChangeDirection, ChangeSince, Readout as ViewReadout, ReadoutChange};
-use achart_ui::{Button, ButtonIcon, ButtonKind, Icon, Widget};
+use achart_ui::{Button, ButtonIcon, ButtonKind, Icon, Ui, Widget};
 
 use super::details::{custom_lengths, installed_command, rect};
 use super::{
@@ -25,17 +26,18 @@ use super::{
     send, single_chart_view,
 };
 use crate::chrome::{
-    ADD_COMMAND, ChartType, CommandRef, Compact, DARK_MODE_COMMAND, Fit, Message, PALETTE_COMMAND,
-    SETTINGS_COMMAND, TopBar, app_controls, bar_width, chart_controls, chart_types, keys,
-    natural_width, search_content, top_bar_tree,
+    ADD_COMMAND, ChartType, CommandRef, Compact, DARK_MODE_COMMAND, Finish, Fit, KEY_SEARCH,
+    Message, PALETTE_COMMAND, SETTINGS_COMMAND, TopBar, app_controls, bar_width, chart_controls,
+    chart_types, keys, natural_width, search_content, top_bar_tree,
 };
-use crate::layout::{Geometry, Metrics, Wanted, text_width};
+use crate::layout::{Geometry, Metrics, Strip, Wanted, text_width};
 use crate::readout::{change_color, readout_item};
 use crate::state::LayoutState;
 use crate::status::{
     RightEnd, connection_color, connection_label, removed_mark, short_offset, status_commands,
     zone_label,
 };
+use crate::surface::{Env, view_top_bar};
 use crate::{TOGGLE_TOOLS_COMMAND, Workstation, window_bounds};
 
 /// [`custom_lengths`] with a 15 px icon, so the icon's side differs from every other length.
@@ -535,6 +537,148 @@ fn the_search_field_shows_its_shortcuts_keys_in_caps() {
     assert_eq!(keys("⇧⌘P"), ["⇧", "⌘", "P"]);
     assert_eq!(keys("⌘Space"), ["⌘", "Space"]);
     assert_eq!(keys("F1"), ["F1"]);
+}
+
+/// A font whose strong text is twice as wide as the other, and whose spaces are `space` wide.
+struct Uneven {
+    letter: f32,
+    space: f32,
+}
+
+impl Measure for Uneven {
+    fn measure(&self, run: &Run<'_>) -> TextMetrics {
+        let mut metrics = FixedMeasure.measure(run);
+        let width = if run.content == "\u{a0}" {
+            self.space
+        } else {
+            self.letter
+        };
+        let strong = run.weight == Weight::Token(WeightToken::Strong);
+        #[expect(clippy::cast_precision_loss, reason = "a label has few letters")]
+        let letters = run.content.chars().count() as f32;
+        metrics.advance = letters * width * if strong { 2.0 } else { 1.0 };
+        metrics
+    }
+}
+
+#[test]
+fn a_strong_button_is_as_wide_as_its_strong_label() {
+    let mut lengths = Lengths::base();
+    lengths.set_length(LengthToken::TextMd, 10.0);
+    lengths.set_length(LengthToken::MediumSpace, 5.0);
+    let metrics = Metrics::of(&lengths, &FixedMeasure, RAIL);
+    let fit = Fit {
+        width: 1_000.0,
+        metrics: &metrics,
+        measure: &Uneven {
+            letter: 5.5,
+            space: 5.5,
+        },
+    };
+    let button = |kind| {
+        Widget::Button(Button {
+            key: achart_ui::Key::named("b"),
+            label: "More".into(),
+            icon: ButtonIcon::None,
+            kind,
+            on_press: Some(Message::Search),
+        })
+    };
+    // Four characters of 5.5, twice as wide when strong, and 5 on each side.
+    let strong = natural_width(&button(ButtonKind::StrongQuiet), fit);
+    assert!(near(strong, 54.0), "{strong}");
+    assert!(near(natural_width(&button(ButtonKind::Quiet), fit), 32.0));
+}
+
+#[test]
+fn the_search_fields_label_is_filled_up_to_the_nearest_half_space() {
+    let mut lengths = Lengths::base();
+    lengths.set_length(LengthToken::TextMd, 13.0);
+    lengths.set_length(LengthToken::MediumSpace, 6.0);
+    let metrics = Metrics::of(&lengths, &FixedMeasure, RAIL);
+    let installed = Installed::default();
+    let spaces = |space| {
+        let measure = Uneven { letter: 8.0, space };
+        let mut bar = bar(&installed, &metrics);
+        bar.fit.measure = &measure;
+        let app = app_controls(
+            &single_chart_view(None),
+            &LayoutState::default(),
+            &bar,
+            Compact::Full,
+        );
+        button(&app, "Search").label.chars().count() - "Search".len()
+    };
+    // 180 less 12 for the padding and 48 for "Search" leaves 120.
+    assert_eq!(spaces(10.0), 12);
+    assert_eq!(spaces(9.0), 13, "13.3 of them");
+    assert_eq!(spaces(7.0), 17, "17.1 of them");
+    assert_eq!(spaces(6.8), 18, "17.6 of them");
+    assert_eq!(spaces(16.0), 7, "7.5 of them");
+    assert_eq!(
+        spaces(0.0),
+        200,
+        "spaces without a width don't go on for ever"
+    );
+}
+
+#[test]
+fn the_search_fields_content_lies_inside_its_button() {
+    let mut lengths = Lengths::base();
+    for (token, length) in [
+        (LengthToken::TextMd, 10.0),
+        (LengthToken::SmallSpace, 3.0),
+        (LengthToken::MediumSpace, 5.0),
+        (LengthToken::FocusWidth, 3.0),
+        (LengthToken::IconSize, 8.0),
+    ] {
+        lengths.set_length(token, length);
+    }
+    let finish = Finish {
+        looks: Vec::new(),
+        search: search_content(&Installed::default()),
+    };
+    // Ten characters of 5.5 and 5 on each side: 65 wide.
+    let tree = Widget::button(
+        KEY_SEARCH,
+        "Search\u{a0}\u{a0}\u{a0}\u{a0}",
+        Message::Search,
+    );
+    let content = |control: f32| {
+        let mut lengths = lengths.clone();
+        lengths.set_length(LengthToken::ControlHeight, control);
+        let metrics = Metrics::of(&lengths, &FixedMeasure, RAIL);
+        let strip = Strip {
+            rect: rect(0.0, 0.0, 400.0, 50.0),
+            origin: Point::new(0.0, 0.0),
+            width: 400.0,
+            height: 50.0,
+        };
+        let env = Env {
+            lengths: &lengths,
+            measure: &FixedMeasure,
+        };
+        let mut ui = Ui::new();
+        let top = view_top_bar(&mut ui, &tree, (strip, false), &finish, (&metrics, env));
+        let field = ui.rect_of(&tree, KEY_SEARCH, &lengths, &FixedMeasure);
+        let clip = top.commands.into_iter().find_map(|command| match command {
+            Command::Clip { offset, rect, .. } => Some((offset, rect)),
+            _ => None,
+        });
+        (field.unwrap(), clip)
+    };
+    let (field, clip) = content(30.0);
+    assert_eq!((field.x, field.width, field.height), (3.0, 65.0, 30.0));
+    let (offset, clip) = clip.expect("a field's content");
+    // The padding of 5 holds the 3 that a focus ring reaches.
+    assert!(near(offset.x, 5.0) && near(clip.width, 61.0));
+    assert!(clip.height > 0.0 && clip.height < 26.0, "{clip:?}");
+    let above = offset.y - field.y;
+    let below = field.y + field.height - (offset.y + clip.height);
+    assert!(near(above, below), "{above} above and {below} below");
+
+    // Search in a narrow window is no wider than twice its height.
+    assert_eq!(content(32.5).1, None);
 }
 
 #[test]

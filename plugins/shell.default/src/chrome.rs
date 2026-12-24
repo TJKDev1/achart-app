@@ -80,6 +80,8 @@ const KEY_MODE: Key = Key::named("top.mode");
 
 /// The width of the search field: 180 px at 13 px `size.text-md`.
 const SEARCH_EM_WIDTH: f32 = 180.0 / 13.0;
+/// More spaces than any font needs for that, for one whose spaces have no width.
+const MOST_SEARCH_SPACES: u16 = 200;
 
 const KEY_DOCK_TABS: Key = Key::named("dock.tabs");
 /// Close button for the active docked panel, an icon named "Close panel".
@@ -420,13 +422,9 @@ fn search_label(fit: Fit<'_>) -> String {
     let width = |text: &str| text_width(text, metrics.text_md, measure);
     let missing = SEARCH_EM_WIDTH * metrics.text_md - 2.0 * metrics.space_md - width("Search");
     let space = width("\u{a0}");
-    let mut label = "Search".to_owned();
-    let mut added = space / 2.0;
-    while space > 0.0 && added < missing {
-        label.push('\u{a0}');
-        added += space;
-    }
-    label
+    // To the nearest half space.
+    let spaces = (0..MOST_SEARCH_SPACES).take_while(|&n| (f32::from(n) + 0.5) * space < missing);
+    format!("Search{}", "\u{a0}".repeat(spaces.count()))
 }
 
 /// What the search field shows, muted: the magnifier, its name, and at the end the keys of the
@@ -457,7 +455,7 @@ pub(crate) fn keys(shortcut: &str) -> Vec<String> {
         .collect();
     match parts.as_slice() {
         // macOS writes the modifiers' signs right before the key.
-        [signs] if signs.starts_with(['⌃', '⌥', '⇧', '⌘']) => {
+        [signs] => {
             let key = signs.trim_start_matches(['⌃', '⌥', '⇧', '⌘']);
             let modifiers = signs
                 .chars()
