@@ -487,7 +487,9 @@ Before each step the app:
 - drops the step's journal, since nothing reads it yet;
 - wakes every source, each node with no inputs: the sample source, which adds a bar for each
   interval that started since the last one, and the sources entries opened (§12), such as one
-  whose wait to reconnect is over;
+  whose wait to reconnect is over or whose connection went silent. A timer brings the steps, so they
+  come while nothing arrives and nobody touches the app, and a source that no chart draws gets them
+  too;
 - while the source picker is open, sends it the query or page it waits for, steps the catalogs
   and takes their answers (§12);
 - while the command palette is open, runs its Enter that waits for catalogs and ticks its
@@ -844,7 +846,8 @@ nothing for the new one (engine #885).
 
 **Sources' connections.** `src.sample` reports Connected from its first update. `src.kraken`
 reports Connecting until its first connection succeeds or ends, Connected while a
-subscription holds, Reconnecting while it waits to try again and Error once the node stops,
+subscription holds, Reconnecting while it waits to try again, as after 30 seconds in which Kraken
+sent nothing, not even its heartbeat, and Error once the node stops,
 each time it changes. A report
 is a host call (Connection state, call 38), so it adds no network traffic.
 Secondary-clicking a chart opens a context menu that marks a toggle command that is on with a

@@ -26,7 +26,7 @@ use achart_sdk::host::{ErrorKind, HostError, LogLevel, SocketEvent, log};
 use achart_sdk::quotes::{self, EntryAnswer, QuoteAnswer, QuotedEntries};
 
 use crate::backoff::{AFTER_CLOSE, Backoff, HELD};
-use crate::connection::ConnectionReport;
+use crate::connection::{ConnectionReport, LastHeard};
 use crate::kraken::{
     TickerMessage, WS_HOST, WS_URL, pair_name, parse_ticker_message, ticker_message,
 };
@@ -37,8 +37,6 @@ const LICENCE: Licence = Licence {
     export: LicenceRule::Allowed,
     redistribute: LicenceRule::Forbidden,
 };
-/// How long the connection may bring nothing before it counts as lost, as after the computer slept.
-const SILENT_FOR: i64 = 30_000_000_000;
 /// How many pairs one message asks for.
 const PAIRS_PER_MESSAGE: usize = 100;
 /// How long after Kraken refused a pair it is asked for again.
@@ -100,7 +98,7 @@ impl KrakenQuotes {
         match net::connect(WS_URL, &[]) {
             Ok(connection) => {
                 self.connection = Some(connection);
-                self.feed.heard_at = Some(now);
+                self.feed.heard.note(now);
             }
             Err(error) => {
                 refuse_if_denied(&error)?;
@@ -187,8 +185,7 @@ pub(crate) struct Feed {
     is_open: bool,
     /// When Kraken first answered on this connection.
     answered_at: Option<Timestamp>,
-    /// When the connection started or last brought something.
-    heard_at: Option<Timestamp>,
+    heard: LastHeard,
     /// Whether a connection ended before, so the next is a reconnect.
     was_lost: bool,
     backoff: Backoff,
@@ -222,7 +219,7 @@ impl Feed {
         event: Result<SocketEvent, HostError>,
         now: Timestamp,
     ) -> Result<Heard, NodeError> {
-        self.heard_at = Some(now);
+        self.heard.note(now);
         match event {
             Ok(SocketEvent::Opened { .. }) => self.is_open = true,
             Ok(SocketEvent::Text(text)) => return Ok(self.read_message(&text, now)),
@@ -313,10 +310,9 @@ impl Feed {
         messages
     }
 
-    /// Whether the connection brought nothing for [`SILENT_FOR`].
+    /// Whether the connection fell silent.
     pub(crate) fn is_silent(&self, now: Timestamp) -> bool {
-        self.heard_at
-            .is_some_and(|heard| now.0.saturating_sub(heard.0) >= SILENT_FOR)
+        self.heard.is_silent(now)
     }
 
     /// Notes that the connection ended at `now`, so the next asks for the whole set again.
