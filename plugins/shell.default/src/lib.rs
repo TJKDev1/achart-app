@@ -335,9 +335,8 @@ impl<A> Workstation<A> {
     }
 
     /// The charts of `view` where `geometry` has them, with the corner readout whenever one chart
-    /// fills that place, and where the readout's price is. Multi-chart split layouts
-    /// (`chart: None`) don't expose per-pane rectangles in `WindowView`, so omitting the readout
-    /// avoids drawing one chart's price across another pane.
+    /// fills that place, and where the readout's price is. The charts of a split have no readouts
+    /// yet (#214).
     fn charts(
         &mut self,
         view: &WindowView,

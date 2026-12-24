@@ -804,15 +804,15 @@ connection stands as the source last reported it (Connected, Connecting, Reconne
 Failed, the last two in `color.warning`), and the View's time zone as its city and a short offset,
 such as `New York UTC−5`. The app keeps its toasts and notices above the status bar and the chart's
 dates. Over a single chart the shell draws a top-left price readout and moves the chart's legend
-below it through the Charts item; split views have no readout, since `WindowView` gives no per-pane
-rectangles. The readout writes the symbol, the source's name and the timeframe, then the price,
-which is the close of candles (engine ADR 0065), and its change and change in percent in
-`color.up-text`, `color.down-text` or `color.text-muted` as it rose, fell or stayed, and muted after
-that what the change is measured from. The engine draws the last price's line of that chart from the
-right of the readout: the shell gives it the widest the readout has been, so the line doesn't move
-with every price. The bars are sized from `size.control`, the height
-`achart-ui` draws its controls at, and icons from `size.icon`. Restore on a chart whose bundled
-plugin the user removed brings it back (§5); for any other plugin it opens the plugin manager.
+below it through the Charts item. The charts of a split have no readouts yet (#214). The readout
+writes the symbol, the source's name and the timeframe, then the price, which is the close of
+candles (engine ADR 0065), and its change and change in percent in `color.up-text`,
+`color.down-text` or `color.text-muted` as it rose, fell or stayed, and muted after that what the
+change is measured from. The engine draws the last price's line of that chart from the right of the
+readout: the shell gives it the widest the readout has been, so the line doesn't move with every
+price. The bars are sized from `size.control`, the height `achart-ui` draws its controls at, and
+icons from `size.icon`. Restore on a chart whose bundled plugin the user removed brings it back
+(§5); for any other plugin it opens the plugin manager.
 
 **Chart types, tools and the mode.** The app lists the host's chart-type commands
 (`Host::chart_type_commands`, `chart.type.<kind>`) and, for each loaded tool plugin, a
