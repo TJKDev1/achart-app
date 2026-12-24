@@ -3,11 +3,12 @@
 use achart_core::Setting;
 use achart_desktop::{LogicalSize, Platform, Subject, Variant};
 use achart_draw::input::{Input, Key, KeyEvent, KeyState, Modifiers, NamedKey, TextEvent};
-use achart_draw::theme::{LengthToken, Lengths, Mode, Theme};
-use achart_draw::{Command, Point};
+use achart_draw::theme::{ColorToken, LengthToken, Lengths, Mode, Theme, ThemeFile};
+use achart_draw::{Command, Point, Rect};
 
+use super::super::layout::round_line;
 use super::super::pages::mark_changed;
-use super::super::sidebar::{find_keys, is_find, search_words};
+use super::super::sidebar::{find_keys, is_find, search_words, width_of};
 use super::super::views::{CLEAR_FIELD, SEARCH_FIELD};
 use super::super::{Action, Change, EditTarget, Focus, Page, SettingsUi, changed_entries, pages};
 use super::interactions::{named, rings};
@@ -86,6 +87,51 @@ fn a_narrow_search_field_drops_its_keys_and_then_a_word() {
 }
 
 #[test]
+fn a_key_with_a_long_name_needs_room_for_its_cap() {
+    let fx = Fixture::new("sidebar-long-key");
+    let lengths = Lengths::from_theme(&Theme::new(Mode::Dark));
+    let sizes = (&lengths, fx.host.measurer());
+    let fits = |first, width: f32| search_words(width, [first, "F"], sizes).1;
+    // The cap of F is as wide as a line is high, and that of Ctrl as its name with `small` at both
+    // ends.
+    let name = width_of("Ctrl", LengthToken::TextXs, sizes);
+    let small = lengths.length(LengthToken::SmallSpace);
+    let line = 1.5 * lengths.length(LengthToken::TextMd);
+    let wider = name + 2.0 * small - line;
+    assert!(wider > 4.0, "{name}");
+    let mut widths = (0..400_u16).map(|step| 150.0 + f32::from(step) / 4.0);
+    let least = widths.find(|&width| fits("F", width)).unwrap();
+    assert!(!fits("Ctrl", least + wider - 0.5));
+    assert!(fits("Ctrl", least + wider + 0.25));
+}
+
+#[test]
+fn the_search_field_says_the_longest_words_it_has_room_for() {
+    let fx = Fixture::new("sidebar-room");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let lengths = Lengths::from_theme(&theme);
+    let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
+    drop(ui.input(env, &f_with(primary()), SIZE));
+    let mut said = Vec::new();
+    for width in (480..800).step_by(8) {
+        let drawn = ui.draw(env, LogicalSize::new(width, 700));
+        let [ring] = rings(&theme, &drawn)[..] else {
+            panic!("one ring at {width}");
+        };
+        // The ring's line has its middle half its width outside the field.
+        let field = ring.width - theme.length(LengthToken::FocusWidth);
+        let keys = find_keys(Platform::current());
+        let (words, _) = search_words(field, keys, (&lengths, fx.host.measurer()));
+        let texts = drawn_text(&drawn);
+        assert!(texts.iter().any(|text| text == words), "{words} at {width}");
+        said.push(words);
+    }
+    said.dedup();
+    assert_eq!(said, ["Search", "Search settings"]);
+}
+
+#[test]
 fn the_shortcut_goes_to_the_search_and_sends_what_was_typed() {
     let (fx, ..) = with_average("sidebar-find");
     let theme = Theme::new(Mode::Dark);
@@ -146,6 +192,41 @@ fn the_shortcut_selects_what_is_already_searched_for() {
     drop(ui.input(env, &f_with(primary()), SIZE));
     drop(ui.text(env, &TextEvent::Commit("wick".into())));
     assert_eq!(ui.query, "wick");
+}
+
+#[test]
+fn the_rings_corners_are_rounder_than_the_fields() {
+    // Two lengths whose sum, difference and product all differ.
+    let text = "radius.small = 4\nwidth.focus = 2\n";
+    let file = ThemeFile::parse("rounder", text).unwrap();
+    let theme = file.theme(Mode::Dark).unwrap();
+    let field = Rect {
+        x: 50.0,
+        y: 20.0,
+        width: 100.0,
+        height: 28.0,
+    };
+    // The outline is a thin line inside the field's edge, and the ring one round it. A corner's
+    // radius is from where the line leaves the left side to where it reaches the top.
+    let lines = [
+        (LengthToken::ThinLineWidth, 0.0, 4.0),
+        (LengthToken::FocusWidth, 2.0, 6.0),
+    ];
+    for (width, reach, expected) in lines {
+        let line = round_line(&theme, (ColorToken::Focus, width), field, reach);
+        let Command::Polyline { points, .. } = line else {
+            panic!("a line: {line:?}");
+        };
+        let middle = reach - theme.length(width) / 2.0;
+        let (left, top) = (field.x - middle, field.y - middle);
+        let least = |values: Vec<f32>| values.into_iter().fold(f32::INFINITY, f32::min);
+        let on_top = points.iter().filter(|point| near(point.y, top));
+        let on_left = points.iter().filter(|point| near(point.x, left));
+        let across = least(on_top.map(|point| point.x).collect()) - left;
+        let down = least(on_left.map(|point| point.y).collect()) - top;
+        assert!(near(across, expected), "{across} for a reach of {reach}");
+        assert!(near(down, expected), "{down} for a reach of {reach}");
+    }
 }
 
 #[test]

@@ -77,7 +77,11 @@ pub(super) fn is_find(input: &Input, platform: Platform) -> bool {
 }
 
 /// How wide `text` is in `size`.
-fn width_of(text: &str, size: LengthToken, (lengths, measure): (&Lengths, &dyn Measure)) -> f32 {
+pub(super) fn width_of(
+    text: &str,
+    size: LengthToken,
+    (lengths, measure): (&Lengths, &dyn Measure),
+) -> f32 {
     let run = Run {
         content: text,
         size: lengths.length(size),
