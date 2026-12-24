@@ -447,9 +447,17 @@ fn a_value_moves_only_where_it_changes_nothing_else() {
             own,
             "{held:?}"
         );
-        let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), MOVING_AVERAGE);
-        let offered = moves(&mut ui, fx.env(&theme), "length");
-        assert_eq!(labels(&offered), everywhere, "{held:?}");
+        // The average's own page says the same of the value for all charts.
+        let change = ChromeMessage::ChangeFor {
+            subject: Subject::Node(node),
+            target: defaults_of(MOVING_AVERAGE, Variant::All),
+        };
+        send(&mut ui, &fx.host, vec![change]);
+        let mut defaults = SettingsUi::open_plugin(fx.window, Some(fx.chart), MOVING_AVERAGE);
+        for ui in [&mut ui, &mut defaults] {
+            let offered = moves(ui, fx.env(&theme), "length");
+            assert_eq!(labels(&offered), everywhere, "{held:?} on {:?}", ui.page());
+        }
         if let Some(variant) = &held {
             rule(&mut fx, variant, None);
         }
