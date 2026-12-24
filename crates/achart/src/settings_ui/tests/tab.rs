@@ -16,7 +16,8 @@ use super::super::layout::contains;
 use super::super::search::Destination;
 use super::super::tab::direction;
 use super::super::views::{
-    ChromeMessage, REMOVE_BUTTON, RESET_PAGE, SCOPE_SWITCH, SEARCH_FIELD, VIEW_SWITCH,
+    CHANGED_FILTER, ChromeMessage, REMOVE_BUTTON, RESET_CHART_BUTTON, RESET_PAGE, SCOPE_SWITCH,
+    SEARCH_FIELD, VIEW_SWITCH,
 };
 use super::super::{Action, Change, EditTarget, Focus, Page, SettingsEnv, SettingsUi, SubjectOpen};
 use super::interactions::{draws_ring, named, rings};
@@ -1132,13 +1133,15 @@ fn all_settings_by_key_goes_to_the_first_setting_of_the_page() {
     }
 }
 
-#[test]
-fn a_reset_by_key_on_changed_goes_on_to_the_next_one() {
-    let mut fx = Fixture::new("tab-changed-reset");
+/// The app's dialog on Changed with four settings of Candles, and the focus on the page.
+fn on_changed(name: &str) -> Fixture {
+    let mut fx = Fixture::new(name);
+    let colour = |hex: &str| Some(Setting::Str(hex.into()));
     let on = [
         ("hollow", Some(Setting::Bool(true))),
-        ("up_body", Some(Setting::Str("#123456".into()))),
-        ("down_body", Some(Setting::Str("#654321".into()))),
+        ("up_body", colour("#123456")),
+        ("down_body", colour("#654321")),
+        ("up_wick", colour("#abcdef")),
     ];
     fx.host
         .set_your_defaults(CANDLES, &Variant::All, &on)
@@ -1147,35 +1150,60 @@ fn a_reset_by_key_on_changed_goes_on_to_the_next_one() {
     let ui = fx.app.settings.as_mut().unwrap();
     send(ui, &fx.host, vec![ChromeMessage::SelectChanged]);
     ui.focus = Focus::Pane;
-    let left = |fx: &Fixture| {
-        let chart = Some(fx.chart);
-        super::super::changed_entries(&fx.host, fx.preferences(), chart).total()
+    fx
+}
+
+/// How many settings Changed lists.
+fn left(fx: &Fixture) -> usize {
+    super::super::changed_entries(&fx.host, fx.preferences(), Some(fx.chart)).total()
+}
+
+#[test]
+fn a_reset_by_key_on_changed_goes_on_to_the_next_one() {
+    let mut fx = on_changed("tab-changed-reset");
+    let ring = |fx: &Fixture, drawn: &[Command]| {
+        let [ring] = rings(&fx.app.theme, drawn)[..] else {
+            panic!("one ring");
+        };
+        ring
     };
-    assert_eq!(left(&fx), 3);
-    // To the second, then the last, whose place nothing takes.
-    let mut at = Vec::new();
-    for _ in 0..2 {
-        let drawn = give(&mut fx, &named(NamedKey::Tab));
-        at = rings(&fx.app.theme, &drawn);
+    give(&mut fx, &named(NamedKey::Tab));
+    let drawn = give(&mut fx, &named(NamedKey::Tab));
+    let second = ring(&fx, &drawn);
+    // The next one takes its place, until it was the last.
+    for now in [3, 2] {
+        let drawn = give(&mut fx, &named(NamedKey::Enter));
+        assert_eq!((left(&fx), ring(&fx, &drawn)), (now, second));
     }
-    let second = at[0];
-    let next = give(&mut fx, &named(NamedKey::Enter));
-    assert_eq!(left(&fx), 2);
-    assert_eq!(
-        rings(&fx.app.theme, &next),
-        [second],
-        "the third is there now"
-    );
-    let next = give(&mut fx, &named(NamedKey::Enter));
+    let drawn = give(&mut fx, &named(NamedKey::Enter));
     assert_eq!(left(&fx), 1);
-    let [first] = rings(&fx.app.theme, &next)[..] else {
-        panic!("one ring");
-    };
-    assert!(first.y < second.y, "the one before");
-    // With none left, the focus is on what the page shows.
-    let last = give(&mut fx, &named(NamedKey::Enter));
+    assert!(ring(&fx, &drawn).y < second.y, "the one before");
+    // With none left, the header's first widget has the focus, wherever that was in it before.
+    let ui = fx.app.settings.as_mut().unwrap();
+    ui.header_ui.set_focus(Some(RESET_CHART_BUTTON));
+    let drawn = give(&mut fx, &named(NamedKey::Enter));
     assert_eq!(left(&fx), 0);
-    assert_eq!(rings(&fx.app.theme, &last).len(), 1);
+    ring(&fx, &drawn);
+    let ui = fx.app.settings.as_ref().unwrap();
+    assert_eq!(
+        (ui.focus, ui.header_ui.focus()),
+        (Focus::Header, Some(CHANGED_FILTER))
+    );
+}
+
+#[test]
+fn a_press_on_the_last_reset_on_changed_brings_up_no_ring() {
+    let mut fx = on_changed("tab-changed-press");
+    let mut drawn = fx.app.draw(&mut fx.host, fx.window, SIZE).unwrap();
+    for now in (0..4).rev() {
+        // The first row's, after the header's "Reset chart".
+        let mut parts = drawn.chunks(1).rev();
+        let at = parts.find_map(|part| find_text_origin(part, "Reset"));
+        let at = at.unwrap();
+        drawn = press(&mut fx, Point::new(at.x + 4.0, at.y - 4.0));
+        assert_eq!(left(&fx), now);
+    }
+    assert_eq!(rings(&fx.app.theme, &drawn), []);
     assert_eq!(fx.app.settings.as_ref().unwrap().focus, Focus::Header);
 }
 
@@ -1212,4 +1240,27 @@ fn a_step_of_the_focus_leaves_the_pointer_as_it_was() {
     ui.cursor = Cursor::Text;
     ui.step_on(env);
     assert_eq!(ui.cursor(), Cursor::Text);
+}
+
+#[test]
+fn a_reset_by_key_in_why_leaves_the_focus_on_its_row() {
+    let mut fx = Fixture::new("tab-why-reset");
+    let on = [("hollow", Some(Setting::Bool(true)))];
+    fx.host
+        .set_your_defaults(CANDLES, &Variant::All, &on)
+        .unwrap();
+    fx.app
+        .open_settings_plugin(&mut fx.host, fx.window, CANDLES);
+    let ui = fx.app.settings.as_mut().unwrap();
+    let shows = vec![
+        ChromeMessage::SetWhy(true),
+        ChromeMessage::OpenWhy(Some("hollow".into())),
+    ];
+    send(ui, &fx.host, shows);
+    ui.focus = Focus::Pane;
+    let drawn = give(&mut fx, &named(NamedKey::Tab));
+    assert_eq!(rings(&fx.app.theme, &drawn).len(), 1);
+    let drawn = give(&mut fx, &named(NamedKey::Enter));
+    assert_eq!(mode_and_hollow(&fx)[1], Some(Setting::Bool(false)));
+    assert_eq!(rings(&fx.app.theme, &drawn).len(), 1);
 }

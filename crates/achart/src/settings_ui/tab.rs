@@ -6,12 +6,14 @@
 //! first widget, or to the last with Shift.
 
 use achart_desktop::Platform;
+use achart_draw::Rect;
 use achart_draw::input::{
     Button, Input, Key, KeyEvent, KeyState, Modifiers, NamedKey, PointerAction, PointerEvent,
 };
-use achart_ui::Ui;
+use achart_draw::theme::Lengths;
+use achart_ui::{Ui, Widget};
 
-use super::views::changed_resets;
+use super::views::ChromeMessage;
 use super::{Action, Focus, NOWHERE, Outcome, Rings, SettingsEnv, SettingsUi, pages};
 
 /// Which way `input` moves the focus: `Some(true)` for Shift+Tab, or `None` for any other input.
@@ -68,15 +70,18 @@ fn select_all() -> Input {
     })
 }
 
+/// The most widgets a page is searched for the nearest one.
+const MOST_WIDGETS: usize = 1_000;
+
 /// What the focus does once the edits of an input are made, since it goes by what they change.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Follow {
     /// It selects the text of the field it went to, so typing takes the place of the new value.
     Select,
     /// It goes to the page that opened.
     Enter,
-    /// It goes to the Reset on Changed that is at this place now, if the one it was on is gone.
-    NextReset(usize),
+    /// It goes to the widget of the page nearest to this height, unless the one it was on stayed.
+    Near(f32),
 }
 
 /// A press away from every widget, which sends what is typed in a field and takes its focus.
@@ -160,7 +165,7 @@ impl SettingsUi {
                 drop(self.draw_form(env));
                 self.enter_page(env);
             }
-            Some(Follow::NextReset(place)) => self.go_to_reset(env, place),
+            Some(Follow::Near(y)) => self.go_near(env, y),
             None => {}
         }
     }
@@ -172,23 +177,53 @@ impl SettingsUi {
         self.cursor = cursor;
     }
 
-    /// Goes from a Reset on Changed that is gone to the one at `place` now, or the last. With none
-    /// left the page has only words, so the focus goes to the header.
-    fn go_to_reset(&mut self, env: SettingsEnv<'_>, place: usize) {
-        let resets = changed_resets(&self.changed_groups(env));
-        if resets.iter().any(|&key| self.pane_ui.focus() == Some(key)) {
+    /// Goes to the first widget of the page that is at `y` or lower, or to the last one above it. With
+    /// none left the page has only words, so the focus goes to the header.
+    fn go_near(&mut self, env: SettingsEnv<'_>, y: f32) {
+        let tree = self.build_pane_view(&self.pane(), env, self.pane_area().height);
+        if self.focused_at(env, &tree).is_some() {
             return;
         }
-        let next = resets.get(place).or(resets.last()).copied();
-        self.pane_ui.set_focus(next);
+        let lengths = Lengths::from_theme(env.theme);
+        self.pane_ui.set_focus(None);
+        let mut above = None;
+        for _ in 0..MOST_WIDGETS {
+            let step = tab_key(false);
+            drop(
+                self.pane_ui
+                    .input(&tree, &step, &lengths, env.host.measurer()),
+            );
+            match self.focused_at(env, &tree) {
+                Some(at) if at.y >= y => break,
+                // Tab went round to the first one again.
+                Some(at) if above.is_some_and(|(_, height)| at.y < height) => {
+                    self.pane_ui.set_focus(above.map(|(key, _)| key));
+                    break;
+                }
+                Some(at) => above = self.pane_ui.focus().map(|key| (key, at.y)),
+                None => break,
+            }
+        }
         if !self.by_key() {
             self.rings = Rings::None;
         }
-        if next.is_none() {
+        if self.pane_ui.focus().is_none() {
             self.focus = Focus::Header;
             self.header_ui.set_focus(None);
             self.step_on(env);
         }
+    }
+
+    /// Where the page's widget with the focus is in `tree`, or `None` if it isn't there.
+    pub(super) fn focused_at(
+        &mut self,
+        env: SettingsEnv<'_>,
+        tree: &Widget<'_, ChromeMessage>,
+    ) -> Option<Rect> {
+        let lengths = Lengths::from_theme(env.theme);
+        let focus = self.pane_ui.focus()?;
+        self.pane_ui
+            .rect_of(tree, focus, &lengths, env.host.measurer())
     }
 
     /// Leaves the row of scopes, which has nothing to focus any more, for the page under it.

@@ -34,8 +34,8 @@ use achart_view::Chart;
 
 use self::appearance::{AppChoices, app_fields};
 use self::catalog::{
-    ChangedGroups, ChangedIn, bars_schema, changed_entries, chart_reset_plan, default_target,
-    display_name, input_schema, non_default_settings, plugin_schema, subject_title,
+    ChangedIn, bars_schema, changed_entries, chart_reset_plan, default_target, display_name,
+    input_schema, non_default_settings, plugin_schema, subject_title,
 };
 pub(crate) use self::layout::ShellBars;
 use self::layout::{
@@ -51,8 +51,8 @@ use self::sidebar::nav_ui;
 use self::tab::Follow;
 use self::views::{
     ChromeMessage, HeaderMode, REMOVE_BUTTON, RESET_PAGE, SCOPE_MENU, SCOPE_SWITCH, app_dot,
-    bar_tree, changed_resets, changed_tree, done_key, header_tree, more_tree, origin_tree,
-    preview_title, scopes_tree, search_control_key, search_tree, why_tree,
+    bar_tree, changed_tree, done_key, header_tree, more_tree, origin_tree, preview_title,
+    scopes_tree, search_control_key, search_tree, why_tree,
 };
 
 /// The name of the app's own page.
@@ -1304,10 +1304,9 @@ impl SettingsUi {
         let opens = |message: &ChromeMessage| matches!(message, ChromeMessage::Open(_));
         if response.messages.iter().any(opens) {
             self.follow = Some(Follow::Enter);
-        } else if pane == Pane::Changed && !response.messages.is_empty() {
-            let resets = changed_resets(&self.changed_groups(env));
-            let at = |&key: &achart_ui::Key| self.pane_ui.focus() == Some(key);
-            self.follow = resets.iter().position(at).map(Follow::NextReset);
+        } else if matches!(pane, Pane::Changed | Pane::Why) && !response.messages.is_empty() {
+            // A Reset there can go with its row.
+            self.follow = self.focused_at(env, &tree).map(|at| Follow::Near(at.y));
         }
         let pressed = response.messages.iter().find_map(|message| {
             if let ChromeMessage::OpenOrigin(field) = message {
@@ -1690,15 +1689,6 @@ impl SettingsUi {
         }
     }
 
-    /// What Changed lists now.
-    fn changed_groups(&self, env: SettingsEnv<'_>) -> ChangedGroups {
-        let groups = changed_entries(env.host, env.preferences, self.chart);
-        match self.changed_only {
-            Some(only) => groups.only(only),
-            None => groups,
-        }
-    }
-
     fn build_pane_view(
         &self,
         pane: &Pane,
@@ -1714,7 +1704,14 @@ impl SettingsUi {
                 let results = search_fields(env, self.chart, &self.query);
                 search_tree(&results, height, self.draft.as_ref())
             }
-            Pane::Changed | Pane::Form => changed_tree(&self.changed_groups(env), height),
+            Pane::Changed | Pane::Form => {
+                let groups = changed_entries(host, preferences, self.chart);
+                let groups = match self.changed_only {
+                    Some(only) => groups.only(only),
+                    None => groups,
+                };
+                changed_tree(&groups, height)
+            }
             Pane::Why => {
                 let entries = pages::why_on(host, preferences, self.chart, &self.page);
                 why_tree(&entries, self.why_open.as_deref(), height)

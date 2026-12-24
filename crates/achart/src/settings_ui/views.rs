@@ -36,9 +36,9 @@ pub(super) const SCOPE_SWITCH: Key = Key::named("settings.scope");
 pub(super) const SCOPE_MENU: Key = Key::named("settings.scope.rule");
 const MORE_SWITCH: Key = Key::named("settings.more");
 pub(super) const RESET_PAGE: Key = Key::named("settings.reset");
-const RESET_CHART_BUTTON: Key = Key::named("settings.reset_chart");
+pub(super) const RESET_CHART_BUTTON: Key = Key::named("settings.reset_chart");
 const PANE_SCROLL: Key = Key::named("settings.pane.scroll");
-const CHANGED_FILTER: Key = Key::named("settings.changed.filter");
+pub(super) const CHANGED_FILTER: Key = Key::named("settings.changed.filter");
 const WHY_OPEN: Key = Key::named("settings.why.open");
 const WHY_RESET: Key = Key::named("settings.why.reset");
 pub(super) const ORIGIN_RESET: Key = Key::named("settings.origin.reset");
@@ -640,7 +640,7 @@ pub(crate) fn changed_tree(groups: &ChangedGroups, height: f32) -> Widget<'stati
         cells.push(Widget::styled(group.name.clone(), TextStyle::Strong));
         cells.extend((1..CHANGED_COLUMNS).map(|_| blank()));
         for (index, row) in group.rows.iter().enumerate() {
-            let key = changed_reset(group_id, index);
+            let key = CHANGED_RESET.child(group_id as u64).child(index as u64);
             cells.extend([
                 Widget::text(row.label.clone()),
                 Widget::text(row.value.clone()),
@@ -654,22 +654,6 @@ pub(crate) fn changed_tree(groups: &ChangedGroups, height: f32) -> Widget<'stati
     }
     let grid = grid(CHANGED_COLUMNS, cells);
     scrolled(PANE_SCROLL, height, Gap::None, vec![grid])
-}
-
-/// The key of the Reset of row `index` of group `group` on Changed.
-fn changed_reset(group: usize, index: usize) -> Key {
-    CHANGED_RESET.child(group as u64).child(index as u64)
-}
-
-/// The keys of the Resets of `groups` on Changed, in order.
-pub(super) fn changed_resets(groups: &ChangedGroups) -> Vec<Key> {
-    let mut keys = Vec::new();
-    for (at, group) in groups.0.iter().enumerate() {
-        let rows = group.rows.iter().enumerate();
-        let with_reset = rows.filter(|(_, row)| row.reset.is_some());
-        keys.extend(with_reset.map(|(index, _)| changed_reset(at, index)));
-    }
-    keys
 }
 
 /// Reset, at its own width in a grid's last column.
