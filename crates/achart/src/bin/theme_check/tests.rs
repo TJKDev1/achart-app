@@ -9,9 +9,9 @@ use achart_draw::theme::{BuiltIn, Layer, Mode, Modes, Theme, ThemeFile};
 use crate::cvd::{CvdKind, fifth_root, oklab_distance, simulate};
 use crate::rules::{
     COLOURFUL_CHROMA, MIN_CVD_DISTANCE, Violation, below_cvd_distance, check_clear_signal_cvd,
-    check_file, check_folder, check_lines_apart, check_red_up_swap, check_resolved_theme,
-    closer_than, exceeds_neutral_chroma, hue_distance, list_toml_stems, modes_for, stack_label,
-    within_teal_band,
+    check_file, check_folder, check_lines_apart, check_lines_on_the_chart, check_red_up_swap,
+    check_resolved_theme, closer_than, exceeds_neutral_chroma, hue_distance, list_toml_stems,
+    modes_for, stack_label, within_teal_band,
 };
 use crate::{parse_args, run};
 
@@ -253,6 +253,46 @@ fn lines_that_share_a_chart_must_look_apart() {
         found.contains("`color.series-1` and `color.series-2` are too close under deuteranopia"),
         "{found}"
     );
+}
+
+#[test]
+fn lines_must_show_against_the_candles_and_the_chart() {
+    let found = |text: &str| {
+        let mut violations = Vec::new();
+        check_lines_on_the_chart("lines", &theme_from_toml(text, Mode::Dark), &mut violations);
+        violations
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let clear = (1..9)
+        .map(|number| format!("color.series-{number} = \"#f0cd52\""))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let base = "color.background = \"#091619\"\ncolor.up = \"#56cf78\"\ncolor.down = \"#ff7980\"\n";
+    assert_eq!(found(&format!("{base}{clear}")), "");
+
+    let with_last = |colour: &str| {
+        let lines = clear.replace(
+            "color.series-8 = \"#f0cd52\"",
+            &format!("color.series-8 = \"{colour}\""),
+        );
+        found(&format!("{base}{lines}"))
+    };
+    let up = with_last("#56cf78");
+    assert!(
+        up.contains("`color.series-8` is too close to `color.up`"),
+        "{up}"
+    );
+    assert!(!up.contains("color.down"), "{up}");
+    let down = with_last("#ff7980");
+    assert!(
+        down.contains("`color.series-8` is too close to `color.down`"),
+        "{down}"
+    );
+    let faint = with_last("#5a6466");
+    assert!(faint.contains("`color.series-8` is too faint"), "{faint}");
 }
 
 #[test]

@@ -59,6 +59,10 @@ pub(crate) const MIN_CVD_DISTANCE: f64 = 0.14;
 pub(crate) const MIN_LINE_DISTANCE: f64 = 0.12;
 /// The same distance as someone with a common kind of colour blindness sees it.
 pub(crate) const MIN_CVD_LINE_DISTANCE: f64 = 0.07;
+/// The least `OKLab` distance between a line and a candle.
+pub(crate) const MIN_CANDLE_DISTANCE: f64 = 0.05;
+/// The least contrast of a line with the chart, since the legend writes values in its colour.
+pub(crate) const MIN_LINE_CONTRAST: f64 = 4.5;
 /// How many lines a chart often has at once.
 const COMMON_LINES: usize = 4;
 /// The lines' colours, in the order the app gives them out.
@@ -316,9 +320,9 @@ pub(crate) fn check_resolved_theme(
     if has_clear_signal {
         check_clear_signal_cvd(target, theme, violations);
     } else if theme_name != LOW_LIGHT {
-        // Low light has too little light and no blue to tell eight lines apart by, and Clear
-        // signal dashes the lines whose colours are close.
+        // Low light and Clear signal have close lines of their own (#180).
         check_lines_apart(target, theme, violations);
+        check_lines_on_the_chart(target, theme, violations);
     }
     match theme_name {
         LOW_LIGHT => {
@@ -584,6 +588,41 @@ pub(crate) fn check_lines_apart(target: &str, theme: &Theme, violations: &mut Ve
                     ));
                 }
             }
+        }
+    }
+}
+
+/// Verifies each line differs from the candles it crosses, and that its values can be read in the
+/// legend, on the chart's background.
+pub(crate) fn check_lines_on_the_chart(
+    target: &str,
+    theme: &Theme,
+    violations: &mut Vec<Violation>,
+) {
+    for series in SERIES {
+        let line = theme.color(series);
+        for candle in [ColorToken::Up, ColorToken::Down] {
+            let distance = oklab_distance(line, theme.color(candle));
+            if closer_than(distance, MIN_CANDLE_DISTANCE) {
+                violations.push(Violation::new(
+                    target,
+                    format!(
+                        "`{}` is too close to `{}` (OKLab {distance:.3} < {MIN_CANDLE_DISTANCE})",
+                        series.name(),
+                        candle.name()
+                    ),
+                ));
+            }
+        }
+        let contrast = line.contrast(theme.color(ColorToken::Background));
+        if closer_than(contrast, MIN_LINE_CONTRAST) {
+            violations.push(Violation::new(
+                target,
+                format!(
+                    "`{}` is too faint for its values in the legend ({contrast:.2}:1 < {MIN_LINE_CONTRAST}:1)",
+                    series.name()
+                ),
+            ));
         }
     }
 }
