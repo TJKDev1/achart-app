@@ -544,7 +544,7 @@ colour. `chart.volume` wraps the engine's histogram
 with settings and a legend of its own, so its tests also check what it binds and draws.
 
 A crate in `plugins/` that has no module yet says `module = false` under `[package.metadata.achart]`,
-and the script skips it. Any other crate must build one.
+and the script and the schema lint skip it. Any other crate must build one.
 
 To add a first-party plugin:
 

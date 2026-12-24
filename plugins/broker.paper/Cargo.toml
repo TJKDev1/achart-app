@@ -16,7 +16,7 @@ publish = false
 
 # A plain library until the node is around the account (#199), so there is no module to build yet.
 
-# Read by `scripts/build-plugins.sh`.
+# Read by `scripts/build-plugins.sh` and the schema lint.
 [package.metadata.achart]
 module = false
 
