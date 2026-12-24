@@ -76,6 +76,17 @@ impl Run {
         self.update(Update::default())
     }
 
+    /// Goes on until the account is told, and has `check` look at each update before that.
+    fn open(&mut self, check: impl Fn()) {
+        for _ in 0..20 {
+            if self.answers().opened.is_some() {
+                return;
+            }
+            check();
+        }
+        panic!("no account after 20 updates");
+    }
+
     /// Goes on until every answer was taken, and gives all that was told.
     fn settle(&mut self) -> Told {
         let mut all = Told::default();
@@ -713,7 +724,10 @@ fn a_reset_starts_once_and_is_told_once_it_is_saved() {
     }
     // Nor does a new account start over at once.
     let mut run = Run::with(&Shared::default(), reset());
-    assert!(run.settle().news.is_empty());
+    let told = run.settle();
+    assert_eq!((told.opened.is_some(), told.news.len()), (true, 1));
+    assert_eq!(told.sums(), (0.0, vec![]));
+    assert_eq!(run.ledger().unwrap().run(), 1);
 }
 
 /// The store took the reset and said that it didn't. The next read finds it, and nothing after that
@@ -735,8 +749,7 @@ fn a_reset_that_arrived_although_the_store_said_no_is_told_once() {
     run.wait(BETWEEN_READS);
     run.price(100.0);
     let opened = run.settle().opened.unwrap();
-    let ended: Vec<_> = opened.history.iter().map(|answer| answer.reason).collect();
-    assert_eq!(ended, [Some(Reason::Reset)]);
+    assert_eq!((opened.history.len(), opened.open_orders.len()), (0, 0));
     run.send(&[order(1.0)]);
     let told = run.settle();
     assert_eq!((told.opened.is_none(), told.news.len()), (true, 1));
@@ -852,9 +865,7 @@ fn the_pages_from_before_a_reset_are_deleted_a_few_at_a_time() {
     };
     store.asked(Ask::Delete);
     let mut run = Run::with(&store, fourth());
-    while run.answers().opened.is_none() {
-        assert_eq!(store.asked(Ask::Delete), 0);
-    }
+    run.open(|| assert_eq!(store.asked(Ask::Delete), 0));
     assert_eq!(dead_pages(&store, 4), pages);
     run.answers();
     assert_eq!(dead_pages(&store, 4), pages - DELETES);
@@ -878,7 +889,7 @@ fn a_full_store_loses_the_pages_from_before_a_reset_first() {
         ..wanted()
     };
     let mut run = Run::with(&store, wanted);
-    while run.answers().opened.is_none() {}
+    run.open(|| ());
     let account = store.0.borrow().values[&Ledger::key("main")].len();
     store.0.borrow_mut().room = Some(account + 1_000);
     let mut told = run.send(&[order(1.0)]);
@@ -886,6 +897,90 @@ fn a_full_store_loses_the_pages_from_before_a_reset_first() {
     told.add(run.settle());
     assert_eq!((told.news.len(), told.refused.len()), (1, 0));
     assert_eq!(dead_pages(&store, 2), 0);
+}
+
+/// Its pages would come first, and without an account they look like one that was lost.
+#[test]
+fn a_new_account_is_saved_before_its_first_orders() {
+    let store = Shared::default();
+    let mut run = Run::new(&store);
+    // These end at once, more than a page of them, and came before the account did.
+    let mut told = run.send(&vec![order(0.001); 130]);
+    for _ in 0..8 {
+        told.add(run.answers());
+        let keys = store.keys_now();
+        assert!(
+            keys.is_empty() || keys[0] == Ledger::key("main"),
+            "{keys:?}"
+        );
+        // It opens after an end of the app at any moment.
+        if !keys.is_empty() {
+            assert!(run.ledger().is_some());
+        }
+    }
+    assert_eq!(told.sums().1.len(), 130);
+    assert_eq!(run.ledger().unwrap().page_keys().count(), 1);
+}
+
+/// Two hundred orders end with it, which would take a page, and the old ones can't go yet.
+#[test]
+fn a_reset_needs_no_more_room_than_the_account_had() {
+    let store = Shared::default();
+    let mut run = Run::opened(&store);
+    run.buy(100);
+    run.send(&vec![limit(0.01, 0.5); 200]);
+    run.settle();
+    let used: usize = store.0.borrow().values.values().map(Vec::len).sum();
+    store.0.borrow_mut().room = Some(used);
+
+    let reset = Wanted {
+        resets: 1,
+        ..wanted()
+    };
+    let mut run = Run::with(&store, reset);
+    let told = run.settle();
+    assert!(told.opened.unwrap().history.is_empty());
+    let ended = told.news.iter().flat_map(|news| &news.answers);
+    let ended: Vec<_> = ended.map(|answer| answer.reason).collect();
+    assert_eq!(ended, vec![Some(Reason::Reset); 200]);
+    assert_eq!(run.ledger().unwrap().run(), 1);
+}
+
+/// An order can come before the store has said which pages are left over.
+#[test]
+fn a_full_store_waits_for_the_list_of_old_pages() {
+    let reset = || Wanted {
+        resets: 1,
+        ..wanted()
+    };
+    for list_fails in [false, true] {
+        let store = Shared::default();
+        reset_and_filled(&store, 0);
+        // The app ends once the new account is saved and before the old pages go.
+        let mut run = Run::with(&store, reset());
+        run.open(|| ());
+        assert_eq!(dead_pages(&store, 1), 1_000 / PAGE);
+        let used: usize = store.0.borrow().values.values().map(Vec::len).sum();
+        store.0.borrow_mut().room = Some(used);
+
+        let mut run = Run::with(&store, reset());
+        let mut told = run.send(&vec![limit(0.01, 0.5); 100]);
+        if list_fails {
+            store.wrong(Ask::Keys, Fault::Later(ErrorKind::Failed), 1);
+        }
+        told.add(run.settle());
+        let open = |run: &Run| run.ledger().unwrap().account().open_orders().len();
+        if list_fails {
+            // The save fails like any other, and the next read brings the next list.
+            assert!(told.news.is_empty());
+            run.wait(BETWEEN_READS);
+            run.price(1.0);
+            assert_eq!((run.settle().refused.len(), open(&run)), (100, 0));
+        } else {
+            assert_eq!((told.refused.len(), open(&run)), (0, 100));
+        }
+        assert_eq!(dead_pages(&store, 1), 0);
+    }
 }
 
 #[test]

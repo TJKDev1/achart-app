@@ -176,6 +176,11 @@ impl Ledger {
         let newest_from = from.take().map(u64::from_le_bytes)?;
         let recent = Answer::read_all(&mut from)?;
         from.finish()?;
+        // Numbers that no save has would name more pages than there can be.
+        let kept = pages.checked_sub(given_up);
+        if kept.is_none_or(|kept| kept > MAX_PAGES) || newest_from > pages {
+            return Err(Unreadable::Damaged);
+        }
         Ok(Some(Self {
             pages,
             given_up,
@@ -187,7 +192,8 @@ impl Ledger {
     }
 
     /// A new account that holds what `fresh` does, once [`open`](Self::open) said that
-    /// there is none. `keys` is what the store answered when it was asked for all its keys, and `run`
+    /// there is none. It needs a [save](Self::save) of its own before its first [step](Self::step): a
+    /// page of its history without an account would look like an account that was lost. `keys` is what the store answered when it was asked for all its keys, and `run`
     /// how often the user had an account with this id start over.
     ///
     /// # Errors
@@ -210,7 +216,10 @@ impl Ledger {
         if keys.iter().any(|key| page_of(key, &title.id).is_some()) {
             return Err(Unreadable::Damaged);
         }
-        Ok(Self::with(title, (run, fresh)))
+        Ok(Self {
+            changes: 1,
+            ..Self::with(title, (run, fresh))
+        })
     }
 
     /// An account without a history.
@@ -257,12 +266,16 @@ impl Ledger {
         if !answers.is_empty() || before != self.account.without_prices() {
             self.changes += 1;
         }
-        self.take_down(answers);
+        let last = answers.iter().filter(|answer| answer.is_last());
+        self.recent.extend(last);
+        self.tell_later(answers);
     }
 
     /// Goes on with what the account `fresh` holds at the time `now`, and ends the orders of the old
-    /// one. The history begins with those. A row that was taken in before stays taken in. `run` is
-    /// how often it started over then, which only grows.
+    /// one. Their answers are told like any other and aren't part of the history, which begins empty,
+    /// so the save needs no more room than the one before. A restart right after that save tells only the
+    /// new account. A row that was taken in before stays taken
+    /// in. `run` is how often it started over then, which only grows.
     pub fn start_over(&mut self, now: Time, (run, fresh): (u64, Account)) {
         let ended = self.account.start_over(now, fresh);
         self.run = run.max(self.run + 1);
@@ -272,12 +285,10 @@ impl Ledger {
         self.newest_from = 0;
         self.recent.clear();
         self.changes += 1;
-        self.take_down(ended);
+        self.tell_later(ended);
     }
 
-    fn take_down(&mut self, answers: Vec<Answer>) {
-        let last = answers.iter().filter(|answer| answer.is_last());
-        self.recent.extend(last);
+    fn tell_later(&mut self, answers: Vec<Answer>) {
         self.answered += count(answers.len());
         self.untold.extend(answers);
     }

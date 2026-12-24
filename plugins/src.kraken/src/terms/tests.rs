@@ -123,3 +123,10 @@ fn the_market_belongs_to_this_plugin() {
     let wasm = achart_host_wasmtime::build_plugin!().unwrap();
     assert_eq!(achart_host::read_manifest(&wasm).unwrap().id, SOURCE);
 }
+
+/// The engine writes nodes to its log, where an answer of Kraken's has no place.
+#[test]
+fn a_request_shows_nothing_of_its_answer() {
+    let request = Request(Box::new(|| None));
+    assert_eq!(format!("{request:?}"), "Request");
+}

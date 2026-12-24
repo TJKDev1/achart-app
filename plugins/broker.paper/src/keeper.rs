@@ -9,7 +9,8 @@
 //!
 //! If the store says that nothing is saved, and has no pages of such an account either, a new one
 //! begins, as soon as the steps of its market are known. The store lists its keys right before that,
-//! so an account that another node saved meanwhile is found and read.
+//! so an account that another node saved meanwhile is found and read. The new one is saved before it
+//! takes its first order, and told once it is. So is one that starts over.
 //!
 //! An order that waited for ten seconds and still has no account is refused, however long the steps
 //! or an answer of the store take.
@@ -32,11 +33,12 @@
 //! # Old pages
 //!
 //! A reset leaves the pages of the old account behind. They are deleted once the new one is saved,
-//! or after the next start, a few in each update. If the store is full, all of them go at once.
+//! or after the next start, a few in each update. If the store is full, all of them go at once, and
+//! a save waits until it is known which there are.
 
 use achart_sdk::host::{ErrorKind, LogLevel, log};
 
-use crate::ledger::{News, Save, Unreadable, read_page};
+use crate::ledger::{MAX_PAGES, News, Save, Unreadable, read_page};
 use crate::store::{Answered, Pending, Store};
 use crate::{
     Account, Answer, Bar, Costs, Ledger, Market, OpenOrder, Prices, Row, Standing, Step, Time,
@@ -50,6 +52,9 @@ const LONGEST_WAIT: Time = 10_000_000_000;
 const BETWEEN_READS: Time = 5_000_000_000;
 /// How often a value is written before the account is dropped.
 const WRITES: u32 = 3;
+/// How many saves an update begins at most. Another follows only if a full store refused the one before
+/// at once and old pages went for it, one of the account's at a time.
+const SAVES: u64 = MAX_PAGES + 2;
 /// How many old pages an update deletes. The store may write its whole file for each.
 const DELETES: usize = 4;
 
@@ -206,8 +211,8 @@ pub(crate) struct Keeper<S> {
     saving: Taken,
     unsaved: Taken,
     doubt: Option<Doubt>,
-    /// Whether the account was reset as it was read. Then it is told with its first save.
-    was_reset: bool,
+    /// Whether the account is new or started over. Then it is told with its first save.
+    is_new: bool,
     /// The store's keys on their way, to look for old pages, and those found.
     looking: Option<Pending<Vec<String>>>,
     left_over: Vec<String>,
@@ -223,7 +228,7 @@ impl<S: Store> Keeper<S> {
             saving: Taken::default(),
             unsaved: Taken::default(),
             doubt: None,
-            was_reset: false,
+            is_new: false,
             looking: None,
             left_over: Vec::new(),
         }
@@ -233,10 +238,13 @@ impl<S: Store> Keeper<S> {
     pub(crate) fn update(&mut self, update: Update) -> Told {
         let mut told = Told::default();
         self.note_rows(&update);
+        self.take_keys();
         self.settle(update.now, &mut told);
         let was_open = matches!(self.state, State::Open(_));
         if !was_open {
             self.read(&update, &mut told);
+            // A new one is saved before it takes its first row.
+            self.save(update.now, &mut told);
         }
         match &mut self.state {
             State::Open(open) => {
@@ -320,7 +328,8 @@ impl<S: Store> Keeper<S> {
         }
     }
 
-    /// Reads one page after another, and opens the account once all are there.
+    /// Reads one page after another, and opens the account once all are there. It ends, as each round
+    /// takes one of the keys, and an account has at most [`MAX_PAGES`].
     fn read_pages(&mut self, now: Time, told: &mut Told) {
         while let State::Paging(paging) = &mut self.state
             && let Some(answer) = paging.answer.take()
@@ -422,10 +431,10 @@ impl<S: Store> Keeper<S> {
             && let Some(fresh) = self.wanted.fresh(market)
         {
             ledger.start_over(now, (self.wanted.resets, fresh));
-            self.was_reset = true;
-        } else {
-            self.was_reset = false;
-            self.look_for_pages();
+        }
+        self.is_new = ledger.needs_save();
+        self.look_for_pages();
+        if !self.is_new {
             told.opened = Some(Opened {
                 history: [pages, ledger.recent()].concat(),
                 open_orders: ledger.account().open_orders(),
@@ -448,16 +457,20 @@ impl<S: Store> Keeper<S> {
         self.looking = self.store.keys().ok();
     }
 
-    /// Deletes some of the pages that the open account left behind.
-    fn clean_up(&mut self) {
-        let State::Open(open) = &self.state else {
-            return;
-        };
-        if let Some(Ok(keys)) = self.looking.as_mut().and_then(Pending::take) {
-            let mut keys = keys;
+    /// Picks the pages that the open account left behind from the store's keys, once they are there.
+    fn take_keys(&mut self) {
+        if let State::Open(open) = &self.state
+            && let Some(answer) = self.looking.as_mut().and_then(Pending::take)
+        {
+            self.looking = None;
+            let mut keys = answer.unwrap_or_default();
             keys.retain(|key| open.ledger.is_left_over(key));
             self.left_over = keys;
         }
+    }
+
+    /// Deletes some of those pages.
+    fn clean_up(&mut self) {
         let kept = self.left_over.len().saturating_sub(DELETES);
         for page in self.left_over.drain(kept..) {
             let _deleted = self.store.delete(&page);
@@ -466,9 +479,13 @@ impl<S: Store> Keeper<S> {
 
     /// Saves what isn't, if nothing is on its way.
     fn save(&mut self, now: Time, told: &mut Told) {
-        while let State::Open(open) = &mut self.state
-            && open.saving.is_none()
-        {
+        for _ in 0..SAVES {
+            let State::Open(open) = &mut self.state else {
+                return;
+            };
+            if open.saving.is_some() {
+                return;
+            }
             if !open.ledger.needs_save() {
                 self.unsaved = Taken::default();
                 return;
@@ -490,6 +507,11 @@ impl<S: Store> Keeper<S> {
         };
         let room = match saving.go_on(&mut self.store) {
             Outcome::Waits => {
+                open.saving = Some(saving);
+                return;
+            }
+            // Which pages can go isn't known yet.
+            Outcome::Full if self.looking.is_some() => {
                 open.saving = Some(saving);
                 return;
             }
@@ -534,7 +556,7 @@ impl<S: Store> Keeper<S> {
             let _deleted = self.store.delete(page);
         }
         let market = open.ledger.account().market();
-        if std::mem::take(&mut self.was_reset) {
+        if std::mem::take(&mut self.is_new) {
             self.look_for_pages();
             told.opened = Some(Opened {
                 history: Vec::new(),
@@ -630,18 +652,20 @@ impl Saving {
         }
     }
 
-    /// Goes on as far as the store's answers allow.
+    /// Goes on as far as the store's answers allow. It ends, as each round stores a value or counts as
+    /// one of the few writes a value gets.
     fn go_on(&mut self, store: &mut impl Store) -> Outcome {
         loop {
-            let answer = match &mut self.answer {
-                Ok(answer) => match answer.take() {
-                    Some(answer) => answer.map_err(|error| error.kind),
+            // An error stays, so it is there again if this is asked once more.
+            if let Ok(answer) = &mut self.answer {
+                match answer.take() {
+                    Some(Ok(())) => {}
+                    Some(Err(error)) => self.answer = Err(error),
                     None => return Outcome::Waits,
-                },
-                Err(error) => Err(error.kind),
-            };
-            match answer {
-                Ok(()) => {
+                }
+            }
+            match self.answer.as_ref().map_err(|error| error.kind) {
+                Ok(_) => {
                     self.stored += 1;
                     self.writes = 0;
                 }

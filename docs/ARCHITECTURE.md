@@ -1620,10 +1620,11 @@ first and the account last, so a crash between two writes leaves the account as 
 store can make room by giving up the oldest page. Each value begins with a version and a checksum.
 The account's also has its name and its market. One that is damaged, from a newer version or of
 another market is an error without an account, so nothing writes over it. An account that starts over
-has pages of its own, and the old ones can be deleted once it is saved. It still knows the rows it
-took in, so none counts twice. A test keeps the largest account under the 64 KiB of one host call.
-For that the id and the market's name may take 200 bytes each and the currency 20. An account with
-longer ones never begins, and the log says so.
+has pages of its own and an empty history, so its first save fits where the old one did. The orders
+that end with it are told, but not again after a restart. The old pages can be deleted once it is
+saved. It still knows the rows it took in, so none counts twice. A test keeps the largest account
+under the 64 KiB of one host call. For that the id and the market's name may take 200 bytes each and
+the currency 20. An account with longer ones never begins, and the log says so.
 
 A test runs random orders and prices, sometimes with a restart in between, and works out the cash,
 the coins and their average cost a second time from the fills alone after every step. It also keeps
@@ -1641,7 +1642,8 @@ market's terms, and the outputs of engine ADR 0105: `fills`, `hand_fills`, `open
   orders are refused, since the next read may find an account, so a failed read never becomes a new
   account. It reads again when something else wakes it, at most every 5 seconds. A new account
   begins only if the store's keys, listed right before that, have neither the account nor a page of
-  it. The pages that the last save wrote, or at least the newest one, are read with the account. So
+  it. It is saved before it takes its first row, since a page without its account looks like one that
+  was lost, and it is told once it is saved. The pages that the last save wrote, or at least the newest one, are read with the account. So
   what filled in that save is told after a restart, however much it was, and so are at least the
   last 128 orders that ended.
 - *Saving.* An answer is told only once it is saved. A save that the store refuses three times drops
@@ -1649,7 +1651,8 @@ market's terms, and the outputs of engine ADR 0105: `fills`, `hand_fills`, `open
   node gives itself, without an account or for another market, aren't saved.
 - *Old pages.* A reset leaves the pages of the account before behind. Once the new one is saved, and
   after each start, the node looks for them and deletes four in each update, or all at once if the
-  store is full.
+  store is full. A save that found it full waits for that look to end. Without any of those the
+  account's own oldest page goes.
 - *Its market.* With the setting `market_terms` a new account waits until its source says the steps
   of prices and sizes and the smallest order, so it never begins with guessed ones. If they are
   finer than 12 decimals or can't be, none begins and the log says so. A saved one keeps those it

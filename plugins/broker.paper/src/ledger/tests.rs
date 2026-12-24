@@ -80,8 +80,11 @@ fn fresh() -> Account {
 }
 
 /// A ledger after a first price of 100.
+/// A new account that was saved and saw a price.
 fn opened() -> Ledger {
     let mut ledger = begun("main");
+    let empty = ledger.save();
+    ledger.stored(empty);
     see(&mut ledger, 1, 100.0);
     ledger
 }
@@ -646,13 +649,10 @@ fn an_account_that_starts_over_leaves_the_old_one_whole_until_it_is_saved() {
     ledger.start_over(4, (0, fresh()));
     assert_eq!(ledger.account().standing(), fresh().standing());
     assert_eq!(ledger.account().open_orders(), []);
-    // What rested has ended, which the new history begins with.
-    let ended: Vec<_> = ledger
-        .recent()
-        .iter()
-        .map(|last| (last.name.id, last.reason))
-        .collect();
-    assert_eq!(ended, [(7, Some(Reason::Reset))]);
+    // What rested has ended, which is told and isn't part of the new history.
+    let ended = ledger.untold.last().unwrap();
+    assert_eq!((ended.name.id, ended.reason), (7, Some(Reason::Reset)));
+    assert_eq!(ledger.recent(), []);
     assert_eq!(ledger.page_keys().count(), 0);
     see(&mut ledger, 4, 100.0);
     buy(&mut ledger, 5, 200);
@@ -660,7 +660,7 @@ fn an_account_that_starts_over_leaves_the_old_one_whole_until_it_is_saved() {
     // One that was on its way says nothing of the new account.
     ledger.stored(late);
     assert!(ledger.needs_save());
-    assert_eq!(ledger.recent().len(), 301);
+    assert_eq!(ledger.recent().len(), 300);
     let next = ledger.save();
     assert_eq!(next.values.len(), 3);
     store.put(&next, 1);
@@ -676,7 +676,7 @@ fn an_account_that_starts_over_leaves_the_old_one_whole_until_it_is_saved() {
     assert!(ledger.is_left_over(&old[0]));
     let read = store.open().unwrap();
     assert!(read.is_left_over(&old[0]));
-    assert_eq!(names(&store.history(&read)).len(), 301);
+    assert_eq!(names(&store.history(&read)).len(), 300);
 }
 
 #[test]
@@ -846,6 +846,36 @@ fn a_page_given_up_after_a_restart_is_saved() {
     assert_eq!(store.history(&read).len(), 400 - PAGE);
 }
 
+/// Whoever reads them would otherwise go through pages without an end.
+#[test]
+fn numbers_of_pages_that_no_save_has_are_damaged() {
+    let ledger = opened();
+    let read = |[pages, given_up, newest_from]: [u64; 3]| {
+        let mut to = super::Writer::new();
+        ledger.title.write(&mut to);
+        ledger.account.write(&mut to);
+        for number in [0, pages, given_up, newest_from] {
+            to.put(number.to_le_bytes());
+        }
+        Answer::write_all(&[], &mut to);
+        let value = to.finish();
+        let read = Ledger::open("main", MARKET, Ok::<_, ()>(Some(&*value)));
+        read.map(|read| read.unwrap().page_keys().count())
+    };
+    let most = usize::try_from(MAX_PAGES).unwrap();
+    assert_eq!(read([MAX_PAGES, 0, MAX_PAGES]), Ok(most));
+    assert_eq!(read([40, 40 - MAX_PAGES, 0]), Ok(most));
+    assert_eq!(read([3, 3, 3]), Ok(0));
+    for numbers in [
+        [MAX_PAGES + 1, 0, 0],
+        [u64::MAX, 0, 0],
+        [3, 4, 3],
+        [3, 0, 4],
+    ] {
+        assert_eq!(read(numbers), Err(Unreadable::Damaged), "{numbers:?}");
+    }
+}
+
 /// The pages to read after a restart are those of the last save, and never one that is gone.
 #[test]
 fn the_newest_pages_are_none_that_were_given_up_or_from_before_a_reset() {
@@ -859,7 +889,9 @@ fn the_newest_pages_are_none_that_were_given_up_or_from_before_a_reset() {
     assert_eq!(pages.len(), 3);
     assert_eq!(newest(&store), pages[1..]);
 
-    while ledger.give_up_page().is_some() {}
+    for _ in &pages {
+        assert!(ledger.give_up_page().is_some());
+    }
     save(&mut ledger, &mut store);
     assert_eq!(newest(&store), [""; 0]);
 
@@ -924,8 +956,9 @@ fn an_account_that_starts_over_takes_no_row_a_second_time() {
                 .collect::<Vec<_>>()
         };
         send(&mut ledger, &rows);
+        let before = ledger.untold.len();
         ledger.start_over(4, (0, fresh()));
-        assert_eq!(ledger.recent().len(), 3, "each ended");
+        assert_eq!(ledger.untold.len() - before, 3, "each ended");
         // Also once it is saved and read.
         let mut read = ledger_after_a_gap(&ledger);
         for ledger in [&mut ledger, &mut read] {
