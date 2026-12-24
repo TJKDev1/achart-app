@@ -6,7 +6,8 @@ use std::cell::Cell;
 use achart_core::{ChartId, ColumnValues, NodeId, Owner, Setting, Timestamp};
 use achart_desktop::{
     CommandRef, Host, LayerTarget, LogicalSize, MultiWindowApp as _, PaletteAction, PaletteEffect,
-    Preferences, Subject, TargetScope, Variant, WindowKey, chord_from_text,
+    Preferences, ShellEffect, Subject, TargetScope, TimeframeOutcome, Variant, WindowKey,
+    chord_from_text,
 };
 use achart_draw::Point;
 use achart_draw::input::{
@@ -672,4 +673,50 @@ fn a_press_on_a_timeframe_the_host_refuses_says_so() {
     assert!(!users.iter().any(tells), "only the shell has them");
     assert_eq!(host.graph().revision(), before, "nothing to undo");
     assert_eq!(shown(&host, chart), super::both("1h"));
+}
+
+/// The host names no step that loads another timeframe, so the app makes each again. If it can't, the
+/// host's own has to come back whole.
+#[test]
+fn a_step_that_cant_be_made_again_stays_as_the_host_made_it() {
+    let folder = empty_folder("bars-not-named");
+    let (mut app, mut host, window) = full_app(&folder);
+    let chart = chart_in(&app, window);
+    assert!(app.windows.shell_command(&mut host, window, "new-window"));
+    app.handle_shell_effects(&mut host);
+    let second = app.windows.keys()[1];
+    let drawn = |host: &Host| {
+        let node = charts::bars_of(host.graph(), chart).unwrap().node;
+        (shown(host, chart), node, host.graph().owner(node))
+    };
+    let before = drawn(&host);
+
+    // The chart had another name before the step, and it isn't in the window that asks.
+    for (asks, said_before) in [(window, "15m"), (second, "1h")] {
+        let set = app.windows.set_timeframe(&mut host, window, chart, "4h");
+        let TimeframeOutcome::Loaded { old, opened } = set.unwrap() else {
+            panic!("the sample has it");
+        };
+        assert_eq!(old, "1h");
+        let made = drawn(&host);
+        assert_eq!(made.0, super::both("4h"));
+        let effect = ShellEffect::TimeframeChanged {
+            window: asks,
+            chart,
+            old: said_before.into(),
+            opened,
+        };
+        assert!(app.apply_shell_effect(&mut host, effect));
+
+        assert_eq!(drawn(&host), made, "{said_before}");
+        assert_eq!(host.graph().undo_label(), None, "as the host left it");
+        assert!(!host.graph().can_redo(), "nothing is left half made");
+        check(&mut app, &mut host, chart, 240, "4h");
+        assert!(app.run_command(&mut host, window, UNDO));
+        assert_eq!(drawn(&host), before, "one step takes it all back");
+        check(&mut app, &mut host, chart, 60, "1h");
+        assert!(app.run_command(&mut host, window, REDO));
+        assert_eq!(drawn(&host), made);
+        assert!(app.run_command(&mut host, window, UNDO));
+    }
 }

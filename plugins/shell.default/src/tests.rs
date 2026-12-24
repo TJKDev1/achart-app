@@ -1592,6 +1592,7 @@ mod active_chart;
 mod chrome_parts;
 mod details;
 mod marks;
+mod odd_sizes;
 mod rail;
 mod top_bar;
 mod trade;
