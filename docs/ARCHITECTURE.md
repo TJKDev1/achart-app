@@ -1229,7 +1229,7 @@ that changes nothing leaves it too: the form has one widget, whose typed text th
 is being composed Tab does nothing, since a move of the focus would throw it away. A control that
 goes with what it did leaves the focus beside it: Reset in a dot's card on the setting's own
 control, Done in Search in its field, from where Tab goes on, and Reset on Changed or in "Why this
-value?" on the nearest widget of the page, or in the header if none is left. All settings in a
+value?" on the widget that takes its place, or in the header if none is left. All settings in a
 result goes to the first setting of the page it opens, and Escape in a result back to the search
 field. What goes by a value that an edit changes, such as the text a field selects, waits until the
 edit is made (`tab::Follow`), at the next draw or input. After a press the focus shows no ring on a

@@ -6,7 +6,6 @@
 //! first widget, or to the last with Shift.
 
 use achart_desktop::Platform;
-use achart_draw::Rect;
 use achart_draw::input::{
     Button, Input, Key, KeyEvent, KeyState, Modifiers, NamedKey, PointerAction, PointerEvent,
 };
@@ -74,14 +73,15 @@ fn select_all() -> Input {
 const MOST_WIDGETS: usize = 1_000;
 
 /// What the focus does once the edits of an input are made, since it goes by what they change.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Follow {
     /// It selects the text of the field it went to, so typing takes the place of the new value.
     Select,
     /// It goes to the page that opened.
     Enter,
-    /// It goes to the widget of the page nearest to this height, unless the one it was on stayed.
-    Near(f32),
+    /// It goes to the widget of the page at this place in the order of Tab, unless the one it was on
+    /// stayed.
+    Near(usize),
 }
 
 /// A press away from every widget, which sends what is typed in a field and takes its focus.
@@ -165,7 +165,7 @@ impl SettingsUi {
                 drop(self.draw_form(env));
                 self.enter_page(env);
             }
-            Some(Follow::Near(y)) => self.go_near(env, y),
+            Some(Follow::Near(place)) => self.go_near(env, place),
             None => {}
         }
     }
@@ -177,54 +177,47 @@ impl SettingsUi {
         self.cursor = cursor;
     }
 
-    /// Goes to the first widget of the page that is at `y` or lower, or to the last one above it. With
-    /// none left the page has only words, so the focus goes to the header.
-    fn go_near(&mut self, env: SettingsEnv<'_>, y: f32) {
+    /// Goes to the widget of the page that has `place` now in the order of Tab, or to the last one.
+    /// With none left the page has only words, so the focus goes to the header.
+    fn go_near(&mut self, env: SettingsEnv<'_>, place: usize) {
         let tree = self.build_pane_view(&self.pane(), env, self.pane_area().height);
-        if self.focused_at(env, &tree).is_some() {
+        let stops = self.page_stops(env, &tree);
+        if self.pane_ui.focus().is_some_and(|key| stops.contains(&key)) {
             return;
         }
-        let lengths = Lengths::from_theme(env.theme);
-        // Every widget with its height, as Tab goes through them once. From one that is gone it goes to
-        // the first.
-        let mut stops: Vec<(achart_ui::Key, f32)> = Vec::new();
-        for _ in 0..MOST_WIDGETS {
-            let tab = tab_key(false);
-            drop(
-                self.pane_ui
-                    .input(&tree, &tab, &lengths, env.host.measurer()),
-            );
-            let at = self.focused_at(env, &tree);
-            let Some(stop) = self.pane_ui.focus().zip(at.map(|at| at.y)) else {
-                break;
-            };
-            if stops.iter().any(|(key, _)| *key == stop.0) {
-                break;
-            }
-            stops.push(stop);
-        }
-        let below = stops.iter().find(|(_, height)| *height >= y);
-        let nearest = below.or(stops.last()).map(|(key, _)| *key);
-        self.pane_ui.set_focus(nearest);
         if !self.by_key() {
             self.rings = Rings::None;
         }
-        if nearest.is_none() {
+        if stops.is_empty() {
             self.focus = Focus::Header;
-            self.step_on(env);
+        } else {
+            // A step of Tab scrolls to the widget, so it starts at the one before.
+            let before = place.min(stops.len() - 1).checked_sub(1);
+            let before = before.and_then(|before| stops.get(before));
+            self.pane_ui.set_focus(before.copied());
         }
+        self.step_on(env);
     }
 
-    /// Where the page's widget with the focus is in `tree`, or `None` if it isn't there.
-    pub(super) fn focused_at(
-        &mut self,
+    /// The widgets of the page as `tree` that take the focus, in the order Tab goes through them.
+    pub(super) fn page_stops(
+        &self,
         env: SettingsEnv<'_>,
         tree: &Widget<'_, ChromeMessage>,
-    ) -> Option<Rect> {
+    ) -> Vec<achart_ui::Key> {
         let lengths = Lengths::from_theme(env.theme);
-        let focus = self.pane_ui.focus()?;
-        self.pane_ui
-            .rect_of(tree, focus, &lengths, env.host.measurer())
+        // A copy, since Tab scrolls the page.
+        let mut ui = self.pane_ui.clone();
+        ui.set_focus(None);
+        let mut stops = Vec::new();
+        for _ in 0..MOST_WIDGETS {
+            drop(ui.input(tree, &tab_key(false), &lengths, env.host.measurer()));
+            match ui.focus() {
+                Some(key) if !stops.contains(&key) => stops.push(key),
+                Some(_) | None => break,
+            }
+        }
+        stops
     }
 
     /// Leaves the row of scopes, which has nothing to focus any more, for the page under it.

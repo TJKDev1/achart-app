@@ -16,8 +16,8 @@ use super::super::layout::contains;
 use super::super::search::Destination;
 use super::super::tab::direction;
 use super::super::views::{
-    CHANGED_FILTER, ChromeMessage, REMOVE_BUTTON, RESET_PAGE, SCOPE_SWITCH, SEARCH_FIELD,
-    VIEW_SWITCH,
+    CHANGED_FILTER, ChromeMessage, REMOVE_BUTTON, RESET_CHART_BUTTON, RESET_PAGE, SCOPE_SWITCH,
+    SEARCH_FIELD, VIEW_SWITCH,
 };
 use super::super::{Action, Change, EditTarget, Focus, Page, SettingsEnv, SettingsUi, SubjectOpen};
 use super::interactions::{draws_ring, named, rings};
@@ -1409,4 +1409,134 @@ fn a_reset_by_key_at_the_end_of_a_group_goes_on_down() {
     assert!(heights.len() > 1, "{all:?}");
     assert!(heights.iter().all(|&height| ring.y <= height));
     assert!(ring.y >= last.y);
+}
+
+/// A tap of a finger at `point`.
+fn tap(fx: &mut Fixture, point: Point) -> Vec<Command> {
+    let mut drawn = Vec::new();
+    for phase in [TouchPhase::Started, TouchPhase::Ended] {
+        let touch = TouchEvent {
+            finger: 1,
+            phase,
+            point,
+        };
+        drawn = give(fx, &Input::Touch(touch));
+    }
+    drawn
+}
+
+#[test]
+fn a_tap_after_a_reset_by_a_press_does_what_a_press_does() {
+    let lists = |by_touch: bool| {
+        let (mut fx, ..) = with_average("tab-tap-after-reset");
+        let on = [("length", Some(Setting::Int(5)))];
+        fx.host
+            .set_your_defaults(MOVING_AVERAGE, &Variant::All, &on)
+            .unwrap();
+        fx.app
+            .open_settings_plugin(&mut fx.host, fx.window, MOVING_AVERAGE);
+        let page = reset_in_card(&mut fx, "Length", By::Pointer);
+        let at = find_text_origin(&page, "Close").unwrap();
+        let at = Point::new(at.x + 4.0, at.y - 4.0);
+        let drawn = if by_touch {
+            tap(&mut fx, at)
+        } else {
+            press(&mut fx, at)
+        };
+        drawn_text(&drawn).iter().any(|text| text == "High")
+    };
+    assert!(lists(false), "a press opens the list");
+    assert!(lists(true));
+}
+
+/// The dialog in a window `height` tall, on a page of Candles with every colour of a candle set.
+fn with_colours(name: &str, shows: Vec<ChromeMessage>) -> Fixture {
+    let mut fx = Fixture::new(name);
+    let fields = [
+        "up_body",
+        "up_border",
+        "up_wick",
+        "down_body",
+        "down_border",
+        "down_wick",
+    ];
+    let on = fields.map(|field| (field, Some(Setting::Str("#123456".into()))));
+    fx.host
+        .set_your_defaults(CANDLES, &Variant::All, &on)
+        .unwrap();
+    fx.app
+        .open_settings_plugin(&mut fx.host, fx.window, CANDLES);
+    let ui = fx.app.settings.as_mut().unwrap();
+    send(ui, &fx.host, shows);
+    ui.focus = Focus::Pane;
+    fx
+}
+
+/// Tab until the ring is beside `label`, which may have to scroll there, then Enter. Returns the
+/// labels beside the ring before and after, in a window of `size`.
+fn reset_beside(
+    fx: &mut Fixture,
+    label: &str,
+    labels: &[&'static str],
+    size: LogicalSize<u32>,
+) -> Option<&'static str> {
+    let enter = |fx: &mut Fixture, key: NamedKey| {
+        drop(fx.app.input(&mut fx.host, fx.window, &named(key), size));
+        let drawn = fx.app.draw(&mut fx.host, fx.window, size).unwrap();
+        let ring = rings(&fx.app.theme, &drawn).pop()?;
+        let is_beside = |label: &&&'static str| {
+            let mut parts = drawn.chunks(1).rev();
+            let at = parts.find_map(|part| find_text_origin(part, label));
+            at.is_some_and(|at| ring.y < at.y && at.y < ring.y + ring.height)
+        };
+        labels.iter().find(is_beside).copied()
+    };
+    let found = (0..40).any(|_| enter(fx, NamedKey::Tab) == Some(label));
+    assert!(found, "{label}");
+    enter(fx, NamedKey::Enter)
+}
+
+#[test]
+fn the_nearest_widget_is_the_next_one_on_a_page_that_scrolled() {
+    let labels = [
+        "Up body",
+        "Up border",
+        "Up wick",
+        "Down body",
+        "Down border",
+        "Down wick",
+    ];
+    let shows = vec![
+        ChromeMessage::SetWhy(true),
+        ChromeMessage::OpenWhy(Some("up_wick".into())),
+    ];
+    let mut fx = with_colours("tab-scrolled-why", shows);
+    let size = LogicalSize::new(1024, 420);
+    let after = reset_beside(&mut fx, "Up wick", &labels, size);
+    assert_eq!(after, Some("Down body"));
+
+    let mut fx = with_colours("tab-scrolled-changed", vec![ChromeMessage::SelectChanged]);
+    let size = LogicalSize::new(1024, 340);
+    let after = reset_beside(&mut fx, "Down wick", &labels, size);
+    assert_eq!(after, Some("Down border"));
+}
+
+#[test]
+fn reset_chart_by_key_leaves_the_focus_in_the_header() {
+    let (mut fx, ..) = with_average("tab-reset-chart");
+    fx.app.open_settings_full(&mut fx.host, fx.window);
+    let ui = fx.app.settings.as_mut().unwrap();
+    send(ui, &fx.host, vec![ChromeMessage::SelectChanged]);
+    ui.focus = Focus::Header;
+    give(&mut fx, &named(NamedKey::Tab));
+    let ui = fx.app.settings.as_ref().unwrap();
+    assert_eq!(ui.header_ui.focus(), Some(RESET_CHART_BUTTON));
+    let drawn = give(&mut fx, &named(NamedKey::Enter));
+    assert!(!drawn_text(&drawn).iter().any(|text| text == "Reset chart"));
+    let ui = fx.app.settings.as_ref().unwrap();
+    assert_eq!(
+        (ui.focus, ui.header_ui.focus()),
+        (Focus::Header, Some(CHANGED_FILTER))
+    );
+    assert_eq!(rings(&fx.app.theme, &drawn).len(), 1);
 }

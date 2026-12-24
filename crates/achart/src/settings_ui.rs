@@ -50,9 +50,9 @@ use self::search::{Destination, SearchHit, search_fields};
 use self::sidebar::nav_ui;
 use self::tab::Follow;
 use self::views::{
-    ChromeMessage, HeaderMode, REMOVE_BUTTON, RESET_PAGE, SCOPE_MENU, SCOPE_SWITCH, app_dot,
-    bar_tree, changed_tree, done_key, header_tree, more_tree, origin_tree, preview_title,
-    scopes_tree, search_control_key, search_tree, why_tree,
+    CHANGED_FILTER, ChromeMessage, HeaderMode, REMOVE_BUTTON, RESET_CHART_BUTTON, RESET_PAGE,
+    SCOPE_MENU, SCOPE_SWITCH, app_dot, bar_tree, changed_tree, done_key, header_tree, more_tree,
+    origin_tree, preview_title, scopes_tree, search_control_key, search_tree, why_tree,
 };
 
 /// The name of the app's own page.
@@ -733,6 +733,15 @@ impl SettingsUi {
         self.header_ui.set_compact(self.has_compact_header());
         let focused = self.focus == Focus::Header && self.by_key();
         let measure = env.host.measurer();
+        // Reset chart goes with the last value it took back.
+        if self.header_ui.focus() == Some(RESET_CHART_BUTTON) {
+            let button = self
+                .header_ui
+                .rect_of(&tree, RESET_CHART_BUTTON, lengths, measure);
+            if button.is_none() {
+                self.header_ui.set_focus(Some(CHANGED_FILTER));
+            }
+        }
         let frame = self
             .header_ui
             .view(&tree, area_of(header, focused), lengths, measure);
@@ -984,7 +993,10 @@ impl SettingsUi {
                 self.rings = Rings::Pressed;
                 self.form_composing = false;
             }
-            Input::Touch(_) => self.form_composing = false,
+            Input::Touch(_) => {
+                self.rings = Rings::Pressed;
+                self.form_composing = false;
+            }
             Input::Pointer(_) | Input::Wheel(_) => {}
         }
         let (draft, field) = (self.draft.clone(), self.pane_ui.focus());
@@ -1306,7 +1318,10 @@ impl SettingsUi {
             self.follow = Some(Follow::Enter);
         } else if matches!(pane, Pane::Changed | Pane::Why) && !response.messages.is_empty() {
             // A Reset there can go with its row.
-            self.follow = self.focused_at(env, &tree).map(|at| Follow::Near(at.y));
+            let stops = self.page_stops(env, &tree);
+            let focus = self.pane_ui.focus();
+            let place = stops.iter().position(|&key| Some(key) == focus);
+            self.follow = place.map(Follow::Near);
         }
         let pressed = response.messages.iter().find_map(|message| {
             if let ChromeMessage::OpenOrigin(field) = message {
