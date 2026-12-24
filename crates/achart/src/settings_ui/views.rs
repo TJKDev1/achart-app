@@ -26,6 +26,7 @@ use crate::indicators::Indicator;
 // Widget keys for the sidebar, header and custom views.
 const SIDEBAR_SCROLL: Key = Key::named("settings.sidebar.scroll");
 pub(super) const SEARCH_FIELD: Key = Key::named("settings.sidebar.search");
+const CLEAR_FIELD: Key = Key::named("settings.sidebar.clear");
 const NAV_SECTION: Key = Key::named("settings.nav");
 const CLOSE_BUTTON: Key = Key::named("settings.close");
 const ALL_SETTINGS_BUTTON: Key = Key::named("settings.all_settings");
@@ -147,9 +148,18 @@ pub(crate) struct NavItem {
     /// A number at the row's right end, such as how many settings changed, or while a search
     /// shows, how many of its results are on the page.
     pub(crate) count: Option<usize>,
+    /// Whether a setting on the page changed, which a dot in the number's place says.
+    pub(crate) changed: bool,
     /// Whether it is the page on show.
     pub(crate) active: bool,
     pub(crate) message: ChromeMessage,
+}
+
+impl NavItem {
+    /// Whether it opens `page`.
+    pub(super) fn opens(&self, page: &Destination) -> bool {
+        matches!(&self.message, ChromeMessage::Open(opened) if opened == page)
+    }
 }
 
 /// Pages under one heading of the navigation.
@@ -170,20 +180,23 @@ impl Rows for NavSection {
     }
 
     fn parts(&self, index: usize) -> RowParts<'_> {
-        let count = self.items.get(index).and_then(|item| item.count);
+        let item = self.items.get(index);
+        let count = item.and_then(|item| item.count);
+        let count = count.map(|count| RowEnd::Text(count.to_string().into()));
+        // A dot is drawn as one that is on, and a row without a change has none that is off.
+        let dot = item.filter(|item| item.changed).map(|_| RowEnd::Dot(true));
         RowParts {
-            end: count
-                .map(|count| RowEnd::Text(count.to_string().into()))
-                .into_iter()
-                .collect(),
+            end: count.or(dot).into_iter().collect(),
             ..RowParts::default()
         }
     }
 }
 
-/// Builds the navigation: a search field, then `sections` in the `nav_height` under it.
+/// Builds the navigation: a search field that says `words` while it is empty, then `sections` in
+/// the `nav_height` under it.
 pub(crate) fn sidebar_tree<'a>(
     query: &str,
+    words: &'static str,
     sections: &'a [NavSection],
     nav_height: f32,
 ) -> Widget<'a, ChromeMessage> {
@@ -211,20 +224,41 @@ pub(crate) fn sidebar_tree<'a>(
         key: SEARCH_FIELD,
         text: query.to_owned().into(),
         label: "Search settings".into(),
-        placeholder: "Search settings".into(),
-        look: FieldLook::Box,
+        placeholder: words.into(),
+        // With a magnifier and no outline, which `SettingsUi::draw_sidebar` draws.
+        look: FieldLook::Search,
         on_change: Some(Handler::new(ChromeMessage::Search)),
         on_submit: None,
     });
+    let mut field = vec![search];
+    if !query.is_empty() {
+        field.push(Widget::Button(Button {
+            key: CLEAR_FIELD,
+            label: "Clear search".into(),
+            icon: ButtonIcon::Only(Icon::CLOSE),
+            kind: ButtonKind::Quiet,
+            on_press: Some(ChromeMessage::ClearSearch),
+        }));
+    }
     Widget::Stack(Stack {
         axis: Axis::Column,
-        gap: Gap::Medium,
+        gap: Gap::None,
         padding: Gap::None,
         children: vec![
-            search,
+            Widget::Stack(Stack {
+                axis: Axis::Row,
+                gap: Gap::None,
+                padding: Gap::Medium,
+                children: field,
+            }),
             scrolled(SIDEBAR_SCROLL, nav_height, Gap::None, items),
         ],
     })
+}
+
+/// The keys that go to the search, each in a cap, at the right end of the search field.
+pub(super) fn search_keys(keys: [&'static str; 2]) -> Widget<'static, ChromeMessage> {
+    row(Gap::None, vec![Widget::Fill, Widget::key_hint(keys, "")])
 }
 
 /// A heading of the navigation, smaller than the pages under it and three times as far from the

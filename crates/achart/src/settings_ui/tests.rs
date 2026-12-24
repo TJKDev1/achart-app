@@ -4,6 +4,7 @@ mod origin;
 mod page_input;
 mod pages;
 mod preview;
+mod sidebar;
 mod tab;
 mod views_tests;
 
@@ -664,9 +665,9 @@ fn a_chart_wide_value_sets_an_objects_own_apart_from_the_charts() {
     let groups: Vec<_> = changed
         .0
         .iter()
-        .map(|group| (&*group.name, group.subject))
+        .map(|group| (&*group.name, group.page.clone()))
         .collect();
-    let group = |node| ("EMA 50", Some(Subject::Node(node)));
+    let group = |node| ("EMA 50", Destination::Subject(Subject::Node(node)));
     assert_eq!(groups, [group(average), group(twin)]);
 }
 
@@ -1071,7 +1072,17 @@ fn assert_layout_case(theme: &Theme, case: &LayoutCase) {
     let nav = [x, y + bar, nav_width, height - bar];
     if case.page.is_some() {
         same(layout.nav.unwrap(), nav);
-        assert_eq!(layout.sidebar, Some(inset(layout.nav.unwrap(), pad)));
+        // The rows' fills start at the padding, two rings' reach inside the area.
+        let top = small - ring;
+        same(
+            layout.sidebar.unwrap(),
+            [
+                x + pad - 2.0 * ring,
+                y + bar + top,
+                nav_width - 2.0 * pad + 4.0 * ring,
+                height - bar - top - pad,
+            ],
+        );
     } else {
         assert_eq!((layout.nav, layout.sidebar), (None, None));
     }

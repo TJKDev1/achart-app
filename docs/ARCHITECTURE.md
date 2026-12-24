@@ -1176,7 +1176,11 @@ column at most 680 px wide, under a header with its title. The heights are the d
 (`ui-mocks/settings/04-prototype.html`), so the first field is at the same height on every page of
 settings; the Quick panel is tighter. Each part has its own `achart-ui` `Ui`. Its colours are
 resolved for the surface it is on before they join the window's, since colours such as
-`color.selected-row` depend on that surface. The navigation is one list per heading. The bar, the
+`color.selected-row` depend on that surface. The navigation (`settings_ui::sidebar`) is one list per
+heading, whose rows are half of `space.small` taller than a control. A page that Changed lists
+something of has a dot, whose place a search gives to its counts. The search field has the engine's
+look for a search box, and the app draws the outline and the ring round it and the button that
+clears it. While it is empty the keys that go to it show at its right, if they fit. The bar, the
 navigation's pages, the header, the row of scopes and More settings show their focus ring only after
 a key, because they already show what a press did. The search field, the form and the pages without
 one (Appearance, Search, Changed and "Why this value?") show theirs after a press too.

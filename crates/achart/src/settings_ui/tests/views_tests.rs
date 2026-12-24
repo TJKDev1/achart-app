@@ -4,8 +4,8 @@ use achart_draw::Paint;
 use achart_draw::theme::{ColorToken, Lengths, Mode, Theme, ThemeFile};
 use achart_host::settings_schema::{Choice, FieldKind};
 use achart_ui::{
-    Area, ButtonIcon, ButtonKind, CheckLook, Grid, Icon, Menu, MenuItem, MenuTrigger, RowEnd,
-    TextStyle, Ui, Widget,
+    Area, ButtonIcon, ButtonKind, CheckLook, FieldLook, Grid, Icon, Menu, MenuItem, MenuTrigger,
+    RowEnd, TextStyle, Ui, Widget,
 };
 
 use super::super::appearance::{AppChoices, app_fields};
@@ -904,6 +904,8 @@ fn the_navigation_lists_pages_under_headings_with_counts_at_the_right() {
     let item = |label: &str, count, active| NavItem {
         label: label.into(),
         count,
+        // A number takes the dot's place.
+        changed: label != "Volume",
         active,
         message: ChromeMessage::UseNearest(label.into()),
     };
@@ -921,11 +923,24 @@ fn the_navigation_lists_pages_under_headings_with_counts_at_the_right() {
             items: vec![item("Candles", None, false), item("Volume", None, true)],
         },
     ];
-    let tree = sidebar_tree("que", &sections, 300.0);
-    let [Widget::TextField(search), nav] = cells(&tree) else {
+    let empty = sidebar_tree("", "Search", &sections, 300.0);
+    let [Widget::TextField(search)] = cells(&cells(&empty)[0]) else {
+        panic!("nothing to clear: {empty:?}");
+    };
+    assert_eq!(
+        (&*search.placeholder, search.look),
+        ("Search", FieldLook::Search)
+    );
+    let tree = sidebar_tree("que", "Search", &sections, 300.0);
+    let [field, nav] = cells(&tree) else {
         panic!("expected a search field and the pages: {tree:?}");
     };
+    let [Widget::TextField(search), Widget::Button(clear)] = cells(field) else {
+        panic!("expected the field and a button that clears it: {field:?}");
+    };
     assert_eq!(search.text, "que");
+    assert_eq!(clear.icon, ButtonIcon::Only(Icon::CLOSE));
+    assert_eq!(clear.on_press, Some(ChromeMessage::ClearSearch));
     let [Widget::List(changed), space, heading, Widget::List(plugins)] = unwrap_column(nav) else {
         panic!("a section with no pages shows no heading: {nav:?}");
     };
@@ -939,6 +954,7 @@ fn the_navigation_lists_pages_under_headings_with_counts_at_the_right() {
     assert_eq!((plugins.shown, plugins.selected), (2, Some(1)));
     assert_eq!(plugins.rows.len(), 2);
     assert_eq!(plugins.rows.row(1), "Volume");
+    assert_eq!(plugins.rows.parts(0).end, [RowEnd::Dot(true)]);
     assert_eq!(plugins.rows.parts(1).end, []);
     assert_ne!(changed.key, plugins.key);
     assert_eq!(
@@ -1062,12 +1078,12 @@ fn changed_lists_each_value_beside_its_default_and_where_it_is_set() {
     let groups = ChangedGroups(vec![
         ChangedGroup {
             name: "Appearance".into(),
-            subject: None,
+            page: Destination::App,
             rows: vec![row("Light or dark", "Dark", "System", "App")],
         },
         ChangedGroup {
             name: "EMA 50".into(),
-            subject: None,
+            page: Destination::Plugin("ind.ma".into()),
             rows: vec![
                 row("Length", "50 bars", "20 bars", "This chart"),
                 row("Type", "SMA", "EMA", "BTC charts"),

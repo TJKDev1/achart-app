@@ -18,6 +18,7 @@ use achart_host::{LayerValues, Resolved, SettingsCodec as _};
 
 use super::EditTarget;
 use super::appearance::{AppChoices, app_fields, overlays_on};
+use super::search::Destination;
 use crate::app::palette::series_style::is_given_pair;
 use crate::bundled::{MOVING_AVERAGE, RSI};
 use crate::charts::bars_of;
@@ -63,9 +64,8 @@ pub(crate) struct ChangedRow {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ChangedGroup {
     pub(crate) name: String,
-    /// The object whose settings these are, or `None` for a plugin's or the app's. Two averages
-    /// can have one name.
-    pub(crate) subject: Option<Subject>,
+    /// The page that has them. Two averages can have one name.
+    pub(crate) page: Destination,
     pub(crate) rows: Vec<ChangedRow>,
 }
 
@@ -109,15 +109,15 @@ impl ChangedGroups {
         rows.any(|row| row.reset.as_ref() == Some(&reset) && row.value == value)
     }
 
-    /// Adds `row` to the group of `subject` called `name`.
-    fn add(&mut self, name: &str, subject: Option<Subject>, row: ChangedRow) {
+    /// Adds `row` to the group of `page`, called `name`.
+    fn add(&mut self, name: &str, page: &Destination, row: ChangedRow) {
         let mut groups = self.0.iter_mut();
-        if let Some(group) = groups.find(|group| group.name == name && group.subject == subject) {
+        if let Some(group) = groups.find(|group| group.page == *page) {
             group.rows.push(row);
         } else {
             self.0.push(ChangedGroup {
                 name: name.to_owned(),
-                subject,
+                page: page.clone(),
                 rows: vec![row],
             });
         }
@@ -489,6 +489,7 @@ pub(crate) fn changed_entries(
     let mut defaults = ChangedGroups::default();
     for (id, schema) in host.settings_schemas() {
         let values = preferences.plugin(id, schema);
+        let page = Destination::Plugin(id.to_owned());
         for field in schema.fields() {
             if let Some(value) = changed_value(field, &values) {
                 let reset = EditTarget::Plugin {
@@ -496,7 +497,7 @@ pub(crate) fn changed_entries(
                     field: field.name.clone(),
                 };
                 let row = changed_row(field, value, ALL_CHARTS, ChangedIn::AllCharts, Some(reset));
-                defaults.add(&display_name(host, id), None, row);
+                defaults.add(&display_name(host, id), &page, row);
             }
         }
     }
@@ -505,7 +506,7 @@ pub(crate) fn changed_entries(
     }
     for group in defaults.0 {
         for row in group.rows {
-            groups.add(&group.name, group.subject, row);
+            groups.add(&group.name, &group.page, row);
         }
     }
     groups
@@ -524,7 +525,7 @@ fn collect_app_changed(host: &Host, preferences: &Preferences, groups: &mut Chan
             field: field.name.clone(),
         };
         let row = changed_row(field, value, APP_PLACE, ChangedIn::App, Some(reset));
-        groups.add(super::APP_PAGE, None, row);
+        groups.add(super::APP_PAGE, &Destination::App, row);
     };
     for field in app_schema.fields() {
         if field.name != OVERLAYS_SETTING
@@ -590,7 +591,11 @@ fn collect_chart_changed(
         let labels = named_stack_labels(host, &stack);
         // A plugin's own page and its one series or node on the chart share a group.
         let is_named_apart = subject.name != display_name(host, &subject.plugin);
-        let group = is_named_apart.then_some(subject.subject);
+        let page = if is_named_apart {
+            Destination::Subject(subject.subject)
+        } else {
+            Destination::Plugin(subject.plugin.clone())
+        };
         let given = given_to_line(host, subject.subject, schema, &stack, &resolved);
         for field in schema.fields() {
             let setters = resolved.setters(&field.name);
@@ -629,7 +634,7 @@ fn collect_chart_changed(
                     && target.variant == Variant::All
                     && defaults.has(&subject.plugin, &field.name, &row.value);
                 if !is_listed {
-                    groups.add(&subject.name, group, row);
+                    groups.add(&subject.name, &page, row);
                 }
             }
         }

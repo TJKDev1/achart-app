@@ -261,7 +261,21 @@ impl Layout {
         };
         Self {
             nav: has_nav.then_some(nav),
-            sidebar: has_nav.then(|| inset(nav, theme.length(LengthToken::MediumSpace))),
+            sidebar: has_nav.then(|| {
+                let pad = theme.length(LengthToken::MediumSpace);
+                // `achart-ui` insets a scrolled column by two rings' reach, so a row's fill starts
+                // `pad` from the navigation's edges, and the search field has that around it.
+                let reach = 2.0 * theme.length(LengthToken::FocusWidth);
+                let rows = inset(nav, pad);
+                let ring = theme.length(LengthToken::FocusWidth);
+                let top = (theme.length(LengthToken::SmallSpace) - ring).max(0.0);
+                Rect {
+                    x: rows.x - reach,
+                    y: nav.y + top,
+                    width: rows.width + 2.0 * reach,
+                    height: (nav.height - top - pad).max(0.0),
+                }
+            }),
             preview,
             ..self.with_rows(theme, has_nav, page)
         }
@@ -409,6 +423,28 @@ pub(super) fn track_end(theme: &Theme, switch: Rect, button: Rect) -> Vec<Comman
     }];
     theme.resolve_tokens(&mut commands, Theme::BACKGROUND_STEP);
     commands
+}
+
+/// A line of `color` and `width` round the control in `rect`, whose outer edge is `reach` outside
+/// it, as `achart-ui` draws a control's outline and the ring round one.
+pub(super) fn round_line(
+    theme: &Theme,
+    (color, width): (ColorToken, LengthToken),
+    rect: Rect,
+    reach: f32,
+) -> Command {
+    let middle = reach - theme.length(width) / 2.0;
+    let radius = theme.length(LengthToken::SmallRadius) + reach;
+    let mut points = outline(inset(rect, -middle), [radius; 4]);
+    points.extend(points.first().copied());
+    Command::Polyline {
+        stroke: Stroke {
+            color: Paint::Token(color),
+            width: Length::Token(width),
+            dash: Dash::SOLID,
+        },
+        points,
+    }
 }
 
 /// The outline of `rect`, in the divider's colour.

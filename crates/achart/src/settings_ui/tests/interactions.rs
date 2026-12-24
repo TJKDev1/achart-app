@@ -13,10 +13,10 @@ use super::super::appearance::{app_fields, shown_fields};
 use super::super::catalog::{ChangedIn, default_target, plugin_schema, stack_labels};
 use super::super::layout::{Layout, Shape, contains};
 use super::super::search::{Destination, search_fields};
+use super::super::sidebar::{nav_height, nav_lengths, nav_ui};
 use super::super::views::ChromeMessage;
 use super::super::{
-    Action, Change, EditTarget, Page, Region, SettingsEnv, SettingsUi, SubjectOpen, nav_height,
-    nav_ui, search_title,
+    Action, Change, EditTarget, Page, Region, SettingsEnv, SettingsUi, SubjectOpen, search_title,
 };
 use super::{
     Fixture, SIZE, click, drawn_text, escape, key_press, near, primary, redo_key, release, send,
@@ -613,7 +613,7 @@ fn a_press_on_clear_ends_the_search() {
 }
 
 #[test]
-fn navigation_rows_are_a_control_tall_and_fill_what_the_search_field_leaves() {
+fn navigation_rows_fill_what_the_search_field_leaves() {
     let side = Rect {
         x: 0.0,
         y: 0.0,
@@ -621,23 +621,22 @@ fn navigation_rows_are_a_control_tall_and_fill_what_the_search_field_leaves() {
         height: 500.0,
     };
     let mut lengths = Lengths::base();
-    // 500, less a 28 px field, an 8 px gap and two 2 px rings.
-    assert!(near(nav_height(side, &lengths), 460.0));
+    // 500, less a 28 px field with 8 px above and below it, and two 2 px rings.
+    assert!(near(nav_height(side, &lengths), 452.0));
     // A line of 1.5 times 30, with 4 px above and below, is taller than a control.
     lengths.set_length(LengthToken::TextMd, 30.0);
-    assert!(near(nav_height(side, &lengths), 435.0));
+    assert!(near(nav_height(side, &lengths), 427.0));
     // Two rings of 3 px take 2 px more.
     lengths.set_length(LengthToken::FocusWidth, 3.0);
-    assert!(near(nav_height(side, &lengths), 433.0));
+    assert!(near(nav_height(side, &lengths), 425.0));
     let short = Rect {
         height: 20.0,
         ..side
     };
     assert!(near(nav_height(short, &lengths), 0.0));
-    assert_eq!(
-        nav_ui().roles().row_height,
-        Some(LengthToken::ControlHeight)
-    );
+    // The rows are 2 px taller than a control.
+    let row = nav_ui().roles().row_height.unwrap();
+    assert!(near(nav_lengths(&Lengths::base()).length(row), 30.0));
 }
 
 /// A fixture with moving averages, whose Source is typed while no chart says which columns it has.
