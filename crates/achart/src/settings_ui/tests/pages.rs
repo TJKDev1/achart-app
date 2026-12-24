@@ -433,14 +433,19 @@ fn two_lines_of_one_average_go_by_their_columns() {
     assert_eq!(labels, ["Form", "Ma", "Upper", "Why this value?"]);
 }
 
-#[test]
-fn a_line_of_prices_can_reset_its_column() {
-    let (mut fx, _, line) = with_average("pages-price-line");
+/// Adds a line of the prices the candles show, as `line` is otherwise.
+pub(super) fn add_price_line(fx: &mut Fixture, line: SeriesId) -> Subject {
     let (candles, _) = candles_of(fx.host.graph(), fx.chart).unwrap();
     let graph = fx.host.graph_mut();
     let mut prices = graph.series(line).unwrap().clone();
     prices.inputs = graph.series(candles).unwrap().inputs.clone();
-    let prices = Subject::Series(graph.add_series(prices).unwrap());
+    Subject::Series(graph.add_series(prices).unwrap())
+}
+
+#[test]
+fn a_line_of_prices_can_reset_its_column() {
+    let (mut fx, _, line) = with_average("pages-price-line");
+    let prices = add_price_line(&mut fx, line);
     let Page::Subject { target, .. } = own_page(&fx, prices) else {
         panic!("a subject's page");
     };

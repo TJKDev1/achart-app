@@ -11,7 +11,7 @@ use super::super::sidebar::{find_keys, is_find, search_words};
 use super::super::views::{CLEAR_FIELD, SEARCH_FIELD};
 use super::super::{Action, Change, EditTarget, Focus, Page, SettingsUi, changed_entries, pages};
 use super::interactions::{named, rings};
-use super::pages::{add_drawn, candles, copy_of, own_page, with_average};
+use super::pages::{add_drawn, add_price_line, candles, copy_of, own_page, with_average};
 use super::{Fixture, SIZE, click, drawn_text, escape, key_press, near, primary, release};
 use crate::bundled::{CANDLES, MOVING_AVERAGE};
 use crate::charts::candles_of;
@@ -290,6 +290,38 @@ fn an_object_named_as_its_plugin_has_its_dot_on_its_own_row() {
         .set_your_defaults(OTHER_AVERAGE_ID, &Variant::All, &on)
         .unwrap();
     assert_eq!(dotted(&fx), ["Other"]);
+}
+
+#[test]
+fn an_averages_line_is_apart_from_a_line_of_prices() {
+    let (mut fx, average, line) = with_average("sidebar-dots-prices");
+    set_own(&mut fx, Subject::Node(average), "length", None);
+    let prices = add_price_line(&mut fx, line);
+    for subject in [Subject::Series(line), prices] {
+        set_own(&mut fx, subject, "line_style", Some(dashed()));
+    }
+    assert_eq!(dotted(&fx), ["Line", "> EMA 20"]);
+    assert_eq!(groups(&fx), ["EMA 20 line", "Line"]);
+}
+
+#[test]
+fn escape_leaves_the_focus_on_a_page_of_the_navigation() {
+    let fx = Fixture::new("sidebar-escape-page");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
+    drop(ui.input(env, &f_with(primary()), SIZE));
+    drop(ui.text(env, &TextEvent::Commit("up".into())));
+    for _ in 0..2 {
+        drop(ui.draw(env, SIZE));
+        drop(ui.input(env, &named(NamedKey::Tab), SIZE));
+    }
+    let on_a_page = ui.sidebar_ui.focus();
+    assert!(
+        on_a_page.is_some() && on_a_page != Some(CLEAR_FIELD) && on_a_page != Some(SEARCH_FIELD)
+    );
+    drop(ui.input(env, &escape(), SIZE));
+    assert_eq!((ui.query.as_str(), ui.sidebar_ui.focus()), ("", on_a_page));
 }
 
 #[test]
