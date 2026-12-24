@@ -846,6 +846,30 @@ fn a_page_given_up_after_a_restart_is_saved() {
     assert_eq!(store.history(&read).len(), 400 - PAGE);
 }
 
+/// The pages to read after a restart are those of the last save, and never one that is gone.
+#[test]
+fn the_newest_pages_are_none_that_were_given_up_or_from_before_a_reset() {
+    let (mut ledger, mut store) = (opened(), Store::default());
+    let newest = |store: &Store| -> Vec<_> { store.open().unwrap().newest_page_keys().collect() };
+    buy(&mut ledger, 2, 200);
+    save(&mut ledger, &mut store);
+    buy(&mut ledger, 3, 200);
+    save(&mut ledger, &mut store);
+    let pages: Vec<_> = ledger.page_keys().collect();
+    assert_eq!(pages.len(), 3);
+    assert_eq!(newest(&store), pages[1..]);
+
+    while ledger.give_up_page().is_some() {}
+    save(&mut ledger, &mut store);
+    assert_eq!(newest(&store), [""; 0]);
+
+    ledger.start_over(4, (0, fresh()));
+    save(&mut ledger, &mut store);
+    assert_eq!(newest(&store), [""; 0]);
+    assert_eq!(store.open().unwrap(), ledger_after_a_gap(&ledger));
+    assert_eq!(ledger.newest_from, 0);
+}
+
 #[test]
 fn a_resting_order_is_saved_once() {
     let (mut ledger, mut store) = (opened(), Store::default());
