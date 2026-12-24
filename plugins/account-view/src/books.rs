@@ -10,6 +10,7 @@ use achart_sdk::core::{
     Change, ColumnSpec, ColumnType, ColumnValues, Dataset, Input, Precision, Schema, Timestamp,
 };
 
+use crate::numbers::needed_decimals;
 use crate::reason;
 
 /// The ids that the broker gives the stops and the targets it makes start here (engine ADR 0105).
@@ -44,6 +45,11 @@ mod name {
     pub(super) const REASON: &str = "reason";
     pub(super) const MESSAGE: &str = "message";
     pub(super) const TAKER_FEE: &str = "taker_fee";
+    pub(super) const MAKER_FEE: &str = "maker_fee";
+    pub(super) const SLIPPAGE: &str = "slippage";
+    pub(super) const MIN_SIZE: &str = "min_size";
+    pub(super) const MIN_VALUE: &str = "min_value";
+    pub(super) const EXITS: &str = "exits";
     pub(super) const SIZE_STEP: &str = "size_step";
     pub(super) const PRICE_STEP: &str = "price_step";
     pub(super) const CLOSE: &str = "close";
@@ -116,8 +122,8 @@ pub struct Order {
     pub prices: Option<Prices>,
     /// Whether it can only make the position smaller.
     pub closes: bool,
-    /// Whether it came with another order, as its stop or its target.
-    pub is_exit: bool,
+    /// The time of the order it came with, as its stop or its target, which it shares with its partner.
+    pub of: Option<i64>,
     /// Whether nobody knows what became of it, so that it can't be moved or cancelled.
     pub is_unknown: bool,
 }
@@ -199,10 +205,32 @@ pub struct Books {
     pub last: Option<f64>,
     /// How the market writes its numbers.
     pub decimals: Decimals,
-    /// What a market order costs, as a share of its value.
-    pub taker_fee: Option<f64>,
+    /// What an order costs and may be.
+    pub terms: Terms,
     /// The news of the strategy's orders and of those by hand.
     ledgers: [Ledger; 2],
+}
+
+/// What an order costs and may be, as far as the broker says. Fees and slippage are shares, so 0.0026
+/// is 0.26 %.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Terms {
+    /// The fee of an order that takes a price it finds.
+    pub taker_fee: Option<f64>,
+    /// The fee of one that rests first.
+    pub maker_fee: Option<f64>,
+    /// How much worse than the price the broker counts a buy without a limit.
+    pub slippage: Option<f64>,
+    /// The smallest order, in units.
+    pub min_size: Option<f64>,
+    /// The smallest order, in the quote currency.
+    pub min_value: Option<f64>,
+    /// What sizes are multiples of.
+    pub size_step: Option<f64>,
+    /// What prices are multiples of.
+    pub price_step: Option<f64>,
+    /// How many of a stop and a target an order may carry.
+    pub exits: Option<i64>,
 }
 
 /// How many decimals the market's steps have, where the broker says so.
@@ -260,6 +288,25 @@ pub fn inputs() -> Vec<Schema> {
 }
 
 impl Books {
+    /// The orders that rest, those of `unknown` first, whose outcome nobody knows. One of those that
+    /// the broker still lists is one order, with the broker's numbers.
+    #[must_use]
+    pub fn orders_with(&self, unknown: &[Order]) -> Vec<Order> {
+        let mut listed: Vec<Option<Order>> = self.orders.iter().copied().map(Some).collect();
+        let mut orders = Vec::new();
+        for one in unknown {
+            let mut places = listed.iter_mut();
+            let same = places.find(|place| place.is_some_and(|order| order.name.is(one.name)));
+            let order = same.and_then(Option::take).unwrap_or(*one);
+            orders.push(Order {
+                is_unknown: true,
+                ..order
+            });
+        }
+        orders.extend(listed.into_iter().flatten());
+        orders
+    }
+
     /// Takes in what changed in the `inputs`, or all of them when `starting_over`.
     pub fn read(&mut self, inputs: &[Input<'_>], starting_over: bool) -> Changed {
         let [positions, orders, fills, hand_fills, terms, bars] = inputs else {
@@ -284,15 +331,13 @@ impl Books {
             hand.read(hand_fills, starting_over, true);
             self.news = newest(&strategy.news, &hand.news);
         }
-        if is_new(terms) {
-            self.taker_fee = last_row(terms.dataset).and_then(|row| row.f64(name::TAKER_FEE));
-        }
         if is_new(bars) {
             self.last = last_row(bars.dataset).and_then(|row| row.f64(name::CLOSE));
         }
         let before = self.decimals;
         if inputs.iter().any(is_new) {
-            self.decimals = read_decimals(inputs);
+            self.terms = last_row(terms.dataset).map(read_terms).unwrap_or_default();
+            self.decimals = read_decimals(inputs, &self.terms);
         }
         if has_news || self.decimals != before {
             Changed::History
@@ -305,21 +350,19 @@ impl Books {
 }
 
 /// The market's decimals: those of the steps the broker gives, or else of its own columns.
-fn read_decimals(inputs: &[Input<'_>]) -> Decimals {
-    use name::{AVERAGE, CLOSE, LIMIT, POSITION, PRICE, PRICE_STEP, QUANTITY, REMAINING};
-    use name::{SIZE_STEP, STOP};
-    let [positions, orders, fills, hand_fills, terms, bars] = inputs else {
+fn read_decimals(inputs: &[Input<'_>], terms: &Terms) -> Decimals {
+    use name::{AVERAGE, CLOSE, LIMIT, POSITION, PRICE, QUANTITY, REMAINING, STOP};
+    let [positions, orders, fills, hand_fills, _, bars] = inputs else {
         return Decimals::default();
     };
-    let step = |name: &str| {
-        let step = last_row(terms.dataset)?.f64(name)?;
-        (step > 0.0)
-            .then_some(Precision::Step(step))?
-            .fixed_decimals()
-    };
     let of = |input: &Input<'_>, name: &str| {
-        let column = input.dataset.column(name)?;
-        column.meta.precision.fixed_decimals()
+        let precision = input.dataset.column(name)?.meta.precision;
+        // The engine counts the decimals of a step only up to the ninth.
+        if let Precision::Step(step) = precision {
+            Some(needed_decimals(step))
+        } else {
+            precision.fixed_decimals()
+        }
     };
     let prices = [
         (positions, AVERAGE),
@@ -339,9 +382,30 @@ fn read_decimals(inputs: &[Input<'_>]) -> Decimals {
         columns.find_map(|(input, name)| of(input, name))
     };
     Decimals {
-        price: step(PRICE_STEP).or_else(|| columns(&prices)),
-        size: step(SIZE_STEP).or_else(|| columns(&sizes)),
+        price: terms
+            .price_step
+            .map(needed_decimals)
+            .or_else(|| columns(&prices)),
+        size: terms
+            .size_step
+            .map(needed_decimals)
+            .or_else(|| columns(&sizes)),
         bars: of(bars, CLOSE),
+    }
+}
+
+fn read_terms(row: Row<'_>) -> Terms {
+    let least = |name: &str| row.f64(name).filter(|&value| value >= 0.0);
+    let step = |name: &str| row.f64(name).filter(|&value| value > 0.0);
+    Terms {
+        taker_fee: row.f64(name::TAKER_FEE),
+        maker_fee: row.f64(name::MAKER_FEE),
+        slippage: least(name::SLIPPAGE),
+        min_size: least(name::MIN_SIZE),
+        min_value: least(name::MIN_VALUE),
+        size_step: step(name::SIZE_STEP),
+        price_step: step(name::PRICE_STEP),
+        exits: row.i64(name::EXITS),
     }
 }
 
@@ -373,7 +437,7 @@ fn read_order(row: Row<'_>) -> Option<Order> {
         filled: row.f64(name::FILLED),
         prices: row.prices(),
         closes: row.bool(name::CLOSES) == Some(true),
-        is_exit: row.time(name::OF).is_some(),
+        of: row.time(name::OF).map(|time| time.0),
         is_unknown: false,
     })
 }

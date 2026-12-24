@@ -21,8 +21,8 @@ Today that is two sources, `src.sample` and `src.kraken`, four series, `chart.ca
 `chart.line`, `chart.oscillator` and `chart.volume`, two indicators, `ind.ma` and `ind.rsi`, a
 drawing tool, `tool.trendline`, a panel, `panel.watchlist` (§19), and `shell.default`, which lays
 out every window with the Workstation layout. The engine's `ChartView` lays each chart out and draws
-the series the graph places on it. `broker.paper` is only a library so far (§20), and
-`panel.positions` isn't bundled yet (§21).
+the series the graph places on it. `broker.paper` is only a library so far (§20),
+`panel.positions` isn't bundled yet (§21), and `panel.ticket` has only its sums (§22).
 
 Code goes in the engine when a second app on the engine would otherwise write it again; code
 that decides how AChart looks or which markets it trades on stays here (engine ADR 0023). When
@@ -1672,3 +1672,35 @@ from the least, then from the greatest, then puts the broker's order back. In a 
 columns go, for every row alike and in the turn that `table.rs` gives them: a number is never cut,
 since one without its end reads as another. If the user has scrolled a table and a row arrives above
 the ones on show, those stay in place.
+
+## 22. The order ticket
+
+`panel.ticket` is only its sums so far, a library without a look (#201). `Draft` is what the user typed
+and chose, and `Sums` is what that comes to on an account. It reads the account like the positions
+panel (§21).
+
+**What it offers is what the broker takes.** The cash is counted in whole steps of the market, with the
+fee and the slippage rounded up as the broker rounds them, so 100% is all of it and no step more. A
+limit counts there with the taker's fee, since it may take a price at once. A sale at the market can
+sell everything held but for what other sales by hand are about to sell, and any other sale what no
+resting sale claims. An account holds at most 9×10¹⁵ steps of coins, which an `f64` can count. A test
+runs both against the paper account on thousands of random accounts.
+
+**What a sale leaves.** A sale at the market makes other sales smaller, by the order in engine ADR 0105.
+`cuts` says how many stops, targets and limits are left and what they cover together. The broker doesn't
+say which stop is the newest, so it tries every one as the newest and names only what is the same for
+all, and nothing beyond eight orders. What is said of a stop is what the stop covers, and never the
+size of its target: the two are named as one only where they are left with the same. While another sale
+is about to trade, nothing is named at all. A stop with a limit that the last price allows may be, since
+the price may have reached the stop before and the broker doesn't say so.
+
+**What it says of a field** is on the field, in a few words. A number is put on the market's step when
+the user leaves the field, a price on the nearest one and a size on the one below, and an Enter that
+changes a number that way sends nothing.
+
+**A comma can mean two things**, so one function in `plugins/account-view` (`typed`) reads every field
+with a number in trading. `0,05` and `1.250,5` can mean only one number and are read as that. `1,500`
+and `1.500` are read as the app writes numbers, 1500 and 1.5. Anything else is refused, and nothing is
+repaired. A number that was typed or pasted with a comma, with points for thousands or with a `k`, as in
+`95k`, is written out first and never goes on the same press. Nor does one that is typed as `1.500`,
+unless the field writes that number just so, as in a market whose prices have three decimals.
