@@ -151,7 +151,7 @@ them next to `color.up`, `color.down` and `color.accent`.
 | Group | Tokens |
 |---|---|
 | Surfaces | `color.background` (behind the chart) and `color.surface-1` for docked panels; `color.surface-2` for menus and popovers, and in light mode for every floating panel; `color.surface-3` for dialogs in dark mode; `color.surface-4`, which only exists so a control on a dialog has a step above it; `color.chrome` (the title bar), `color.divider`, `color.scrim` |
-| Text | `color.text`, `color.text-muted`, `color.text-faint` (disabled controls only) |
+| Text | `color.text`, `color.text-muted`, `color.text-faint` (disabled controls, and the scales in AChart) |
 | Interaction | `color.accent`, `color.accent-hover`, `color.on-accent`, `color.focus`, `color.hover`, `color.track` (behind segmented controls), `color.border` (the outline of inputs and buttons) |
 | Market | `color.up`, `color.down`, `color.neutral` for marks such as candles; `color.up-text`, `color.down-text` for prices and changes written in them |
 | Candles | `color.candle-up-body`, `color.candle-up-border`, `color.candle-up-wick`, the same three for down; a body of `#00000000` is hollow |
@@ -165,8 +165,7 @@ them next to `color.up`, `color.down` and `color.accent`.
 The candle tokens default to `color.up` and `color.down`, so most themes set two colours and the
 candles follow. Graphite sets the volume tokens to the same two at 28% opacity, so the candles show
 through the bars drawn over them, and volume follows Red up. AChart in light mode uses 30% and 25%,
-and Swiss 25%. Print uses its text ink instead, at
-20% for rising bars and 45% for falling ones. Print and Stone set the candle tokens themselves, and
+and Swiss 25%. Print uses its text ink instead, at 20% for rising bars and 45% for falling ones. Print and Stone set the candle tokens themselves, and
 Print sets `color.last-price-up` and `color.last-price-down` so the last-price tag shows the last
 bar's direction. How wide a candle body is, 0.7 of the bar spacing by default, is a setting of the
 candle series, not a theme token, because it decides where the series puts the bodies.
@@ -179,18 +178,24 @@ the same step, corners, shadow and edge as the engine's. Settings is a page in a
 `color.background` in both modes.
 
 `color.up-text` and `color.down-text` are what prices and changes are written in. In AChart and Swiss
-they are the candles' own green and red, which reach 4.5:1 on every surface there. A theme whose
+they are the candles' own green and red, which reach 4.5:1 up to `color.surface-3`. A theme whose
 candles are too faint for text mixes them toward its ink, as Graphite does. A theme never writes a
 colour of its own for a selected row's up and down: they follow the text's, so Red up and Clear signal
 still change them.
 
-AChart and Swiss take their values from the approved design, written as mixes of the canvas and the
-ink so that Projector's contrast still moves them. AChart's scales are fainter than its other text,
-and a hovered row is about half as strong as a selected one.
+AChart and Swiss follow the approved design. Their greys are mixes of the canvas and the ink, or of
+the canvas and a warm grey for Swiss's lines in light mode, so Projector's contrast and a new canvas
+still move them. AChart's scales are fainter than its other text, and a hovered row is about half as
+strong as a selected one.
 
-Three values differ from the design on purpose. Its series colours include blues, and blue is kept
-for `color.live`, so both themes keep Graphite's series. AChart's light dividers and Swiss's light
-outlines are a little darker, to reach the least contrast in §8 on every surface.
+Some values differ from the design on purpose:
+
+- **Series:** the design's include blues, and blue is kept for `color.live`, so both themes keep
+  Graphite's series, and its warning and info colours with them.
+- **Lines in light mode:** AChart's dividers and Swiss's outlines are a little darker, so that the
+  engine finds no contrast too low on any surface.
+- **Swiss's docked panels** are one small step from the chart, where the design uses the same colour
+  for both, so the surface ladder isn't flat. Its accent in dark mode is Graphite's.
 
 `color.grid` stays faint, near 1.1:1 against the background in most themes, so the lines don't
 compete with the candles. Print's dots cover a quarter of each line and take a stronger colour.
@@ -294,7 +299,7 @@ for every screen, not a token.
 | `width.thin` | 1 px | Dividers, grid and candle strokes; 1.5 px with Projector |
 | `width.line` | 2 px | Series and indicator lines; 3 px with Projector |
 | `width.drawing` | 2 px | Trend lines, fibs |
-| `dash.grid`, `dash.crosshair`, `dash.drawing`, `dash.series-1` to `dash.series-8` | `"none"`, and `"4 4"` for the crosshair | In multiples of the line width. Print dots its grid and dashes series 2, which EMA 50 uses by default |
+| `dash.grid`, `dash.crosshair`, `dash.drawing`, `dash.series-1` to `dash.series-8` | `"none"`, and `"4 4"` for the crosshair | In multiples of the line width. Print dots its grid, dashes series 2, which EMA 50 uses by default, and keeps its crosshair solid |
 | `motion.fast`, `motion.normal`, `motion.slow` | 100, 200, 300 ms | 0 when the OS asks for reduced motion |
 
 ## 4. Rules for every screen
