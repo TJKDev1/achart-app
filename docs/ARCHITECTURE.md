@@ -20,7 +20,7 @@ Today that is two sources, `src.sample` and `src.kraken`, four series, `chart.ca
 `chart.line`, `chart.oscillator` and `chart.volume`, two indicators, `ind.ma` and `ind.rsi`, a
 drawing tool, `tool.trendline`, a panel, `panel.watchlist` (§19), and `shell.default`, which lays
 out every window with the Workstation layout. The engine's `ChartView` lays each chart out and draws
-the series the graph places on it.
+the series the graph places on it. `broker.paper` is only a library so far (§20).
 
 Code goes in the engine when a second app on the engine would otherwise write it again; code
 that decides how AChart looks or which markets it trades on stays here (engine ADR 0023). When
@@ -542,6 +542,9 @@ series; the app's tests check its id and settings, and that a chart draws candle
 body, border and wick that have none of their own, so its tests also check which part gets which
 colour. `chart.volume` wraps the engine's histogram
 with settings and a legend of its own, so its tests also check what it binds and draws.
+
+A crate in `plugins/` that has no module yet says `module = false` under `[package.metadata.achart]`,
+and the script skips it. Any other crate must build one.
 
 To add a first-party plugin:
 
@@ -1517,3 +1520,19 @@ picker (§12), whose next entry joins the list.
 | `panel.watchlist` | Ctrl+Shift+L (⇧⌘L) | Opens the panel in the window, brings it forward if the shell left it out, or closes it if it's on screen |
 | `panel.watchlist.add` | none | Opens the picker to add a symbol |
 | `panel.watchlist.remove` | none | Removes the active chart's symbol |
+
+## 20. The paper broker
+
+`broker.paper` holds an account that fills orders at live prices without real money (engine ADR
+0105). So far it is the account alone, a library with no dependencies that the app doesn't use yet.
+The node around it is #199.
+
+`Account::step` takes one update: the rows a strategy appended, then what came of the prices, then
+the rows by hand. It returns an answer for each order it touched, and `open_orders` and `standing`
+say what rests and what is held. Prices and sizes are whole numbers of the market's steps, and cash
+is a whole number of price step times size step, so no sum drifts. Only the fee and the slippage
+round, against the user. What a resting order may cost or sell is claimed, so neither cash nor coins
+go below 0. The crate's docs list what differs from the engine's `BacktestBroker`.
+
+A test runs random orders and prices and works out the cash and the coins a second time from the
+fills alone after every step.

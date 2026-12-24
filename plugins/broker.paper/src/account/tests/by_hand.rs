@@ -446,18 +446,11 @@ fn an_account_can_hold_only_what_it_can_count() {
     };
     let both = rows(vec![cheap(1), cheap(2)]);
     assert_eq!(why(&account.clone().step(&both)), [Reason::TooLarge]);
-    let up_to_the_most = rows(vec![cheap(1), buy(2, 4e12), buy(3, 0.001)]);
-    let up_to_the_most = Step {
-        hand_rows: up_to_the_most
-            .hand_rows
-            .into_iter()
-            .map(|row| Row {
-                limit: Some(0.01),
-                ..row
-            })
-            .collect(),
-        ..Step::default()
+    let the_rest = |time, size| Row {
+        limit: Some(0.01),
+        ..buy(time, size)
     };
-    assert_eq!(why(&account.step(&up_to_the_most)), [Reason::TooLarge]);
-    assert_eq!(account.open_orders().len(), 2);
+    let up_to_the_most = rows(vec![cheap(1), the_rest(2, 4e12), the_rest(3, 0.001)]);
+    let refused = [(by_hand_at(3), Reason::TooLarge)];
+    assert_eq!(reasons(&account.step(&up_to_the_most)), refused);
 }

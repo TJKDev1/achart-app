@@ -141,8 +141,8 @@ impl Doing<'_> {
         self.rest(order, None);
     }
 
-    /// The name of the stop of the order called `entry`: its time, and its id
-    /// with the first free multiple of 2^32. Its id is under 2^32, or that of what it replaced.
+    /// The name of the stop of the order called `entry`: its time, and its id with the first free
+    /// multiple of 2^32 added.
     fn name_stop(&mut self, entry: Name) -> Option<Name> {
         let names = &mut self.account.seen(entry.strategy).names;
         // One more try than there are names, so one of them is free.

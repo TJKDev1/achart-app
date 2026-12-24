@@ -19,7 +19,8 @@
 //! for a buy and down for a sale. A size rounds down.
 //!
 //! What a resting buy may cost and what a resting sale may sell is claimed, and no other order can
-//! use it. The cash and the coins are therefore never below 0.
+//! use it. The cash and the coins are therefore never below 0. What is held under the market's
+//! smallest order can't be sold until more is bought.
 //!
 //! An order fills whole. Only a buy that got a worse price than it counted with can lack cash. It is
 //! then cut down to what the cash pays for, and the rest ends. So there is no order here that filled
