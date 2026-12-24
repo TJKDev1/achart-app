@@ -79,8 +79,13 @@ impl Run {
         let close = self.dice.price(80, 40);
         // Back by up to 3, or on.
         let gap = i64::try_from(self.dice.below(8)).unwrap() - 3;
-        match self.dice.below(12) {
+        match self.dice.below(13) {
             0 => Prices::None,
+            // The same bar without a closing price that is one.
+            12 => Prices::Live(vec![Bar {
+                close: Some(0.0),
+                ..self.shown
+            }]),
             1 => {
                 self.shown = bar(self.shown.time + gap, [100.0, 130.0, 70.0, close]);
                 Prices::Jump(self.shown)
@@ -227,16 +232,29 @@ fn check(account: &Account, reckoning: &Reckoning) {
 }
 
 /// What each order may have seen, kept apart from the account.
-#[derive(Default)]
 struct Watch {
     /// The newest bar so far and its closing price.
     newest: (Time, Option<f64>),
     /// The bar each order was placed in. It fills by the whole of a later one only.
     placed: BTreeMap<Name, Time>,
     ended: BTreeSet<Name>,
+    /// The bar shown last.
+    shown: Time,
+    /// How many new bars each order for one bar has seen.
+    bars: BTreeMap<Name, usize>,
 }
 
 impl Watch {
+    fn new() -> Self {
+        Self {
+            newest: (Time::MIN, None),
+            placed: BTreeMap::new(),
+            ended: BTreeSet::new(),
+            shown: Time::MIN,
+            bars: BTreeMap::new(),
+        }
+    }
+
     /// Checks the answers of `step`. Without slippage, also that no fill is at a price from before
     /// its order.
     fn check(&mut self, step: &Step, answers: &[Answer], account: &Account, exact: bool) {
@@ -247,8 +265,11 @@ impl Watch {
             Prices::None => (None, false),
         };
         if let Some(bar) = bar.filter(|bar| bar.time >= self.newest.0) {
-            self.newest = (bar.time, bar.close);
+            let close = bar.close.filter(|&close| close > 0.0);
+            let had = before.1.filter(|_| bar.time == before.0);
+            self.newest = (bar.time, close.or(had));
         }
+        self.count_bars(account, bar, jumps);
         if let Some(bar) = bar.filter(|_| jumps) {
             for placed in self.placed.values_mut() {
                 *placed = bar.time.max(*placed);
@@ -262,12 +283,27 @@ impl Watch {
                     let shown = bar.low.unwrap()..=bar.high.unwrap();
                     assert!(shown.contains(&price), "{price} in {bar:?}");
                 } else {
-                    assert_eq!(Some(price), bar.close);
+                    assert_eq!(Some(price), bar.close, "{answer:?}");
                 }
                 let is_new = bar.time > before.0 || (bar.time == before.0 && bar.close != before.1);
                 assert!(!jumps || is_new, "an old price: {answer:?}");
             }
             self.follow(answer, step, account, before.0);
+        }
+    }
+
+    /// Checks that an order for one bar is gone when the second new bar after its own is shown.
+    fn count_bars(&mut self, account: &Account, bar: Option<Bar>, jumps: bool) {
+        let open = account.open_orders();
+        let is_new = !jumps && bar.is_some_and(|bar| bar.time > self.shown);
+        self.shown = bar.map_or(self.shown, |bar| bar.time);
+        for order in open.iter().filter(|order| order.until.is_none()) {
+            if let Some(bars) = self.bars.get_mut(&order.name) {
+                *bars += usize::from(is_new);
+                assert!(*bars < 2, "it outlived its bar: {order:?}");
+            } else {
+                self.bars.insert(order.name, 0);
+            }
         }
     }
 
@@ -313,7 +349,7 @@ fn the_account_is_what_its_fills_make_it_after_every_step() {
             coins: 0,
         };
         let mut run = Run::new(seed);
-        let mut watch = Watch::default();
+        let mut watch = Watch::new();
         for _ in 0..STEPS {
             let step = run.step();
             let answers = account.step(&step);

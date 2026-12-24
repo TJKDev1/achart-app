@@ -293,6 +293,78 @@ fn a_jump_compares_with_the_last_closing_price_of_the_newest_bar() {
 }
 
 #[test]
+fn a_bar_that_comes_without_its_closing_price_keeps_the_one_it_had() {
+    for close in [None, Some(0.0)] {
+        let mut paper = Paper::new();
+        paper.see(tick(10, 100.0));
+        paper.hand(order(1.0));
+        paper.see(Bar {
+            close,
+            ..tick(10, 100.0)
+        });
+        assert_eq!(paper.jump(tick(10, 100.0)), [], "{close:?}");
+        assert_eq!(paper.jump(tick(10, 101.0)).len(), 1, "{close:?}");
+        // A new bar has none of the last one's, so its first closing price is new.
+        paper.hand(order(1.0));
+        paper.see(Bar {
+            time: 11,
+            close,
+            ..Bar::default()
+        });
+        assert_eq!(paper.jump(tick(11, 101.0)).len(), 1, "{close:?}");
+    }
+}
+
+#[test]
+fn an_order_for_one_bar_goes_by_the_bars_that_are_shown() {
+    let one_bar = Row {
+        until: None,
+        ..limit(1.0, 50.0)
+    };
+    // Placed after a jump back, and before one.
+    for before in [true, false] {
+        let mut paper = Paper::new();
+        paper.jump(tick(100, 100.0));
+        if before {
+            paper.hand(one_bar);
+        }
+        paper.jump(tick(10, 100.0));
+        if !before {
+            paper.hand(one_bar);
+        }
+        paper.see(tick(10, 101.0));
+        paper.see(tick(11, 100.0));
+        paper.see(tick(11, 101.0));
+        assert_eq!(paper.resting().len(), 1, "its bar is on");
+        assert_eq!(why(&paper.see(tick(12, 100.0))), [Reason::Expired]);
+    }
+    // Its bar had come before the jump back, so the next one ends it.
+    let mut paper = Paper::new();
+    paper.hand(one_bar);
+    paper.see(tick(100, 100.0));
+    paper.jump(tick(10, 100.0));
+    assert_eq!(why(&paper.see(tick(11, 100.0))), [Reason::Expired]);
+    // One of a strategy that comes with its bar, or with one that has no price for it.
+    for close in [Some(100.0), None] {
+        let mut paper = Paper::new();
+        paper.jump(tick(100, 100.0));
+        paper.jump(tick(10, 100.0));
+        let bar = Bar {
+            close,
+            ..tick(11, 100.0)
+        };
+        paper.step(Step {
+            strategy_rows: vec![decided(10, 0, one_bar)],
+            ..live([bar])
+        });
+        let next = why(&paper.see(tick(12, 100.0)));
+        assert_eq!(next.is_empty(), close.is_none(), "{close:?}");
+        paper.see(tick(13, 100.0));
+        assert_eq!(paper.resting(), []);
+    }
+}
+
+#[test]
 fn the_older_bar_shown_now_still_brings_closing_prices() {
     let mut paper = Paper::new();
     paper.see(tick(11, 100.0));

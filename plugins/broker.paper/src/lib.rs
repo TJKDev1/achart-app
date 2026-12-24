@@ -33,6 +33,9 @@
 //! closing price that arrives in a later step, since that bar's high and low may be older. A bar
 //! older than one seen before is never one after an order.
 //!
+//! An order for one bar lives by the bars that are shown, also after a jump back to an older one: it
+//! ends when the second new bar after the one shown at its placing arrives.
+//!
 //! The stop-limit order is where this differs from ADR 0049 itself. There, one whose stop is reached
 //! inside a bar and whose limit doesn't allow that price rests from the next bar. Here it also fills
 //! at that bar's later closing prices, which are known to come after the stop.
@@ -48,7 +51,7 @@
 //!
 //! # Limits
 //!
-//! At most 200 orders rest, 50 more if they sell, and 50 more again if they sell at the market, so
+//! At most 200 orders rest besides replacements of them, 50 more if they sell, and 50 more again if they sell at the market, so
 //! the user can always get out. An input can place 250 orders at one time. With that a saved account
 //! stays under the 64 KiB the store takes in one call.
 //!

@@ -46,8 +46,12 @@ pub struct Row {
 /// How long an order lives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Life {
-    /// One bar, whose time it has once that bar arrived.
-    OneBar(Option<Time>),
+    /// The first bar after the one shown at `placed` that has the prices it needs. It has that
+    /// bar's time once it came.
+    OneBar {
+        placed: Time,
+        bar: Option<Time>,
+    },
     Until(Time),
 }
 

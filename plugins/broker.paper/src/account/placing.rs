@@ -41,7 +41,7 @@ impl Doing<'_> {
         seen.names.insert(name);
         let placed = match row.replaces {
             Some(time) => self.replace(Name { time, ..name }, (name, row, quantity)),
-            None if (0..OWN_IDS).contains(&id) => self.place((name, row, quantity), false),
+            None if (0..OWN_IDS).contains(&id) => self.place((name, row, quantity), None),
             None => Err(Reason::Invalid),
         };
         if let Err(reason) = placed {
@@ -60,7 +60,7 @@ impl Doing<'_> {
         let is_same_side = new.2.is_sign_positive() == (old.side == Side::Buy);
         let answered = self.answers.len();
         let placed = if is_same_side {
-            self.place(new, old.aside)
+            self.place(new, Some(&old))
         } else {
             Err(Reason::Invalid)
         };
@@ -73,11 +73,11 @@ impl Doing<'_> {
         placed
     }
 
-    /// Places the order of `row`, in the place of one that was set `aside` or not.
+    /// Places the order of `row`, in the place of `old` if there is one.
     fn place(
         &mut self,
         (name, row, quantity): (Name, &Row, f64),
-        aside: bool,
+        old: Option<&Order>,
     ) -> Result<(), Reason> {
         let account = &*self.account;
         let last = account.last_price();
@@ -85,6 +85,10 @@ impl Doing<'_> {
         if asked.size < account.market.smallest() {
             return Err(Reason::TooSmall);
         }
+        let one_bar = Life::OneBar {
+            placed: account.bar.unwrap_or(Time::MIN),
+            bar: None,
+        };
         let at_market = asked.limit.is_none() && asked.stop.is_none();
         let mut order = Order {
             name,
@@ -93,21 +97,21 @@ impl Doing<'_> {
             limit: asked.limit,
             stop: asked.stop,
             reached: false,
-            life: row.until.map_or(Life::OneBar(None), Life::Until),
+            life: row.until.map_or(one_bar, Life::Until),
             stop_loss: asked.stop_loss,
             worst: self.worst_price(&asked)?,
             costs: account.costs,
             after: self.placed_in(name),
             fresh: true,
-            aside: aside && !at_market,
+            aside: !at_market && old.is_some_and(|old| old.aside),
         };
-        // Whatever rests, the user can get out.
+        // Whatever rests, the user can get out. A replacement adds no order.
         let room = match order.side {
             Side::Buy => MAX_RESTING,
             Side::Sell if at_market => MAX_RESTING + 2 * ROOM_TO_SELL,
             Side::Sell => MAX_RESTING + ROOM_TO_SELL,
         };
-        if self.account.resting.len() >= room {
+        if old.is_none() && self.account.resting.len() >= room {
             return Err(Reason::TooMany);
         }
         let cut = match order.side {

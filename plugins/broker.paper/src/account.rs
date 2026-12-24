@@ -251,7 +251,7 @@ impl Account {
             limit: price(order.limit),
             stop: price(order.stop),
             until: match order.life {
-                Life::OneBar(_) => None,
+                Life::OneBar { .. } => None,
                 Life::Until(until) => Some(until),
             },
             closes: order.side == Side::Sell,

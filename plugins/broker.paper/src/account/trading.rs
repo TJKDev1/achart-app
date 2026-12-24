@@ -36,6 +36,11 @@ impl Doing<'_> {
         });
         for order in &mut self.account.resting {
             order.after = order.after.max(bar.time);
+            if let Life::OneBar { placed, bar: its } = &mut order.life {
+                // Its bar may be gone, or the ones up to it. It counts from the bar shown now.
+                *placed = bar.time;
+                *its = its.map(|its| its.min(bar.time));
+            }
         }
         self.account.jumps = false;
         self.see(&bar);
@@ -45,8 +50,11 @@ impl Doing<'_> {
     fn see(&mut self, bar: &Bar) {
         self.account.bar = Some(bar.time);
         self.account.close = bar.close.or(self.account.close);
-        if bar.time >= self.account.newest_time() {
-            self.account.newest = Some((bar.time, bar.close));
+        let newest = self.account.newest;
+        if newest.is_none_or(|(newest, _)| bar.time >= newest) {
+            let before = newest.filter(|(newest, _)| *newest == bar.time);
+            let close = bar.close.or(before.and_then(|(_, close)| close));
+            self.account.newest = Some((bar.time, close));
         }
     }
 
@@ -145,8 +153,8 @@ impl Doing<'_> {
     /// multiple of 2^32 added.
     fn name_stop(&mut self, entry: Name) -> Option<Name> {
         let names = &mut self.account.seen(entry.strategy).names;
-        // The entry's own name is none of these, so as many tries as there are names find a free one.
-        let free = (1_i64..).take(names.len()).find_map(|turn| {
+        // One more try than there are names, so one of them is free.
+        let free = (1_i64..).take(names.len() + 1).find_map(|turn| {
             let id = turn.checked_mul(OWN_IDS)?.checked_add(entry.id)?;
             let name = Name { id, ..entry };
             (!names.contains(&name)).then_some(name)
@@ -264,7 +272,7 @@ impl Doing<'_> {
 /// Whether the time of `order` is over at a bar that opened at `time`.
 fn is_over(order: &Order, time: Time) -> bool {
     match order.life {
-        Life::OneBar(bar) => bar.is_some_and(|bar| time > bar),
+        Life::OneBar { bar, .. } => bar.is_some_and(|bar| time > bar),
         Life::Until(until) => time > until,
     }
 }
@@ -272,17 +280,23 @@ fn is_over(order: &Order, time: Time) -> bool {
 /// Where `order` fills at the prices of `bar` it may use, in steps, if it does.
 fn price_for(order: &mut Order, bar: &Bar, market: Market) -> Option<i64> {
     let rested_before = bar.time > order.after;
-    if order.aside || (order.fresh && !rested_before) {
-        return None;
-    }
     let shown = if rested_before {
         Shown::whole(bar)
     } else {
         Shown::closing(bar)
     };
-    let done = trade(order, shown, market);
-    if rested_before && done != Trade::Missing && order.life == Life::OneBar(None) {
-        order.life = Life::OneBar(Some(bar.time));
+    // One that is set aside doesn't trade, nor does one placed in this step at its closing price. The
+    // bar is one of theirs all the same.
+    let done = if order.aside || (order.fresh && !rested_before) {
+        bar.close.map_or(Trade::Missing, |_| Trade::No)
+    } else {
+        trade(order, shown, market)
+    };
+    if let Life::OneBar { placed, bar: its } = &mut order.life
+        && bar.time > *placed
+        && done != Trade::Missing
+    {
+        *its = Some(bar.time);
     }
     match done {
         Trade::At(price) => Some(price),
@@ -299,7 +313,7 @@ fn price_for(order: &mut Order, bar: &Bar, market: Market) -> Option<i64> {
 fn affordable(order: &Order, price: i64, cash: i128) -> i64 {
     // From the highest bit of a size down, so it takes the same few turns for any size.
     (0..i64::BITS - 1).rev().fold(0, |size, bit| {
-        let more = size + (1 << bit);
+        let more = size | 1 << bit;
         if more <= order.size && order.cost(price, more) <= cash {
             more
         } else {

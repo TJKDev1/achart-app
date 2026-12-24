@@ -233,6 +233,19 @@ fn getting_out_works_when_no_more_orders_to_buy_may_rest() {
         last = why(&paper.hand(limit(0.01, 1.0)).1);
     }
     assert_eq!(last, [Reason::TooMany]);
+    // A replacement adds none, so it needs no room.
+    paper.hand(limit(-0.01, 200.0));
+    let replacing = Row {
+        replaces: Some(paper.resting()[0].0.time),
+        ..limit(0.01, 2.0)
+    };
+    assert_eq!(why(&paper.hand(replacing).1), [Reason::Replaced]);
+    let sale = paper.resting()[MAX_RESTING - 1];
+    paper.hand(Row {
+        cancels: Some(sale.0.time),
+        ..Row::default()
+    });
+    assert_eq!(sale.1, -0.01);
     // Sales that may rest have room of their own, and one at the market has more.
     let mut taken = 0;
     for _ in 0..=ROOM_TO_SELL {

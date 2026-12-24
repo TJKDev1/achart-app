@@ -444,6 +444,22 @@ fn a_rest_under_the_smallest_order_has_no_stop() {
 }
 
 #[test]
+fn the_one_bar_of_an_order_passes_while_it_is_set_aside() {
+    let mut paper = Paper::new();
+    paper.hold(5.0, 100.0);
+    let (one_bar, _) = paper.hand(Row {
+        until: None,
+        ..stop(-5.0, 50.0)
+    });
+    paper.hand(order(-2.0));
+    // The sale fills in that bar, and what is left goes back for the rest of it.
+    paper.see(tick(10, 100.0));
+    assert_eq!(paper.resting(), [(one_bar, -3.0)]);
+    let ended = paper.see(tick(20, 100.0));
+    assert_eq!(reasons(&ended), [(one_bar, Reason::Expired)]);
+}
+
+#[test]
 fn what_is_set_aside_still_expires() {
     let mut paper = Paper::new();
     paper.hold(1.0, 100.0);
