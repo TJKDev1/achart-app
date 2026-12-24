@@ -755,19 +755,9 @@ fn run_reports_cli_config_and_violation_errors() {
     }
 }
 
-#[test]
-fn every_first_party_plugin_passes_the_schema_lint() {
-    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(Path::parent)
-        .unwrap();
-    let plugins_dir = repo_root.join("plugins");
-    let config_path = plugins_dir.join("schema-lint.toml");
-
-    let dir = TempDir::new("bundled");
-    // `--plugins-dir plugins` checks this list against `plugins/*/Cargo.toml`, so adding a new
-    // plugin crate fails here on purpose until it is added below.
-    let built: [(&str, Vec<u8>); 8] = [
+/// The id of each first-party plugin with its wasm build.
+fn built_plugins() -> [(&'static str, Vec<u8>); 10] {
+    [
         (
             "src.sample",
             achart_host_wasmtime::build_plugin!("achart-plugin-src-sample").unwrap(),
@@ -789,8 +779,16 @@ fn every_first_party_plugin_passes_the_schema_lint() {
             achart_host_wasmtime::build_plugin!("achart-plugin-chart-volume").unwrap(),
         ),
         (
+            "chart.oscillator",
+            achart_host_wasmtime::build_plugin!("achart-plugin-chart-oscillator").unwrap(),
+        ),
+        (
             "ind.ma",
             achart_host_wasmtime::build_plugin!("achart-plugin-ind-ma").unwrap(),
+        ),
+        (
+            "ind.rsi",
+            achart_host_wasmtime::build_plugin!("achart-plugin-ind-rsi").unwrap(),
         ),
         (
             "shell.default",
@@ -800,7 +798,22 @@ fn every_first_party_plugin_passes_the_schema_lint() {
             "tool.trendline",
             achart_host_wasmtime::build_plugin!("achart-plugin-tool-trendline").unwrap(),
         ),
-    ];
+    ]
+}
+
+#[test]
+fn every_first_party_plugin_passes_the_schema_lint() {
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .unwrap();
+    let plugins_dir = repo_root.join("plugins");
+    let config_path = plugins_dir.join("schema-lint.toml");
+
+    let dir = TempDir::new("bundled");
+    // `--plugins-dir plugins` checks this list against `plugins/*/Cargo.toml`, so adding a new
+    // plugin crate fails here on purpose until it is added below.
+    let built = built_plugins();
     for (id, wasm) in built {
         fs::write(dir.join(&format!("{id}.wasm")), wasm).unwrap();
     }

@@ -43,8 +43,12 @@ pub(crate) const CANDLES: &str = "chart.candles";
 pub(crate) const LINE: &str = "chart.line";
 /// The id of the volume bars a new workspace's chart shows under its price.
 pub(crate) const VOLUME: &str = "chart.volume";
+/// The id of the oscillator, a line between two levels on an axis from 0 to 100.
+pub(crate) const OSCILLATOR: &str = "chart.oscillator";
 /// The id of the moving average, an indicator the palette adds to a chart.
 pub(crate) const MOVING_AVERAGE: &str = "ind.ma";
+/// The id of the relative strength index, an indicator the palette adds in a pane of its own.
+pub(crate) const RSI: &str = "ind.rsi";
 /// The id of the trend line, a drawing tool.
 pub(crate) const TRENDLINE: &str = "tool.trendline";
 /// The bundled theme the app starts with and maps `default` to when preferences omit or reset
@@ -60,6 +64,7 @@ pub(crate) fn series_title(kind: &str) -> &'static str {
         CANDLES => "Candles",
         LINE => "Line",
         VOLUME => "Volume",
+        OSCILLATOR => "Oscillator",
         _ => "Series",
     }
 }
@@ -109,7 +114,17 @@ pub(crate) fn table() -> Vec<Bundled> {
             required: false,
         },
         Bundled {
+            id: OSCILLATOR,
+            grants: Vec::new(),
+            required: false,
+        },
+        Bundled {
             id: MOVING_AVERAGE,
+            grants: Vec::new(),
+            required: false,
+        },
+        Bundled {
+            id: RSI,
             grants: Vec::new(),
             required: false,
         },
@@ -132,7 +147,7 @@ pub(crate) fn icon(id: &str) -> Option<Icon> {
     match id {
         SAMPLE_SOURCE | KRAKEN_SOURCE => Some(Icon::SYMBOL),
         CANDLES => Some(Icon::CANDLES),
-        LINE | MOVING_AVERAGE => Some(Icon::LINE),
+        LINE | MOVING_AVERAGE | OSCILLATOR | RSI => Some(Icon::LINE),
         VOLUME => Some(Icon::LAYERS),
         SHELL_DEFAULT => Some(Icon::PANE),
         TRENDLINE => Some(Icon::TREND_LINE),
@@ -148,7 +163,9 @@ pub(crate) fn summary(id: &str) -> &'static str {
         CANDLES => "Prices as candlesticks",
         LINE => "Prices as a line",
         VOLUME => "Volume under the price",
+        OSCILLATOR => "A line between levels",
         MOVING_AVERAGE => "Simple and exponential",
+        RSI => "Relative strength index",
         SHELL_DEFAULT => "Bars, tabs and panels",
         TRENDLINE => "Lines between two points",
         _ => "",

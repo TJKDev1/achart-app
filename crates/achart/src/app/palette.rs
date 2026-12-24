@@ -28,32 +28,76 @@ use achart_draw::input::{
 use achart_draw::text::Measure;
 use achart_draw::theme::Theme;
 use achart_draw::{Command, Rect};
-use achart_host::palette::PanePlace;
+use achart_host::palette::{PanePlace, PlanStep};
 use achart_palette::{
-    CatalogEntry, ChartNodeSnapshot, ChartSnapshot, InputAlias, KeyEdit, KeyFeedback, SymbolQuote,
-    SymbolSource, Workspace,
+    CatalogEntry, ChartNodeSnapshot, ChartSnapshot, CheckedStep, InputAlias, KeyEdit, KeyFeedback,
+    SymbolQuote, SymbolSource, Workspace,
 };
 
 use self::intents::AppIntents;
 use super::{AChart, PALETTE_PIN, installed_commands, user_commands};
-use crate::bundled::{self, Bundled, LINE, MOVING_AVERAGE};
+use crate::bundled::{self, Bundled, LINE, MOVING_AVERAGE, OSCILLATOR, RSI};
 use crate::installed;
 use crate::picker::{Picker, is_source};
 use crate::removal::{PRICES_COMMAND, REMOVED_COMMAND};
 use crate::settings_ui::appearance::AppChoices;
+use crate::settings_ui::catalog::indicator_name;
 use crate::{charts, preferences, report, shell};
 
 /// The file of an installed plugin's module in its folder, as `docs/ARCHITECTURE.md` §4 lays the
 /// data folder out.
 const MODULE_FILE: &str = "plugin.wasm";
 
-/// The series an added node's columns are drawn with: a line.
-const ADD_SERIES: PaletteAdd<'static> = PaletteAdd { series: LINE };
+/// The series that draws the columns of an added node of `plugin`: a line, or for RSI one with its
+/// levels, unless the user removed that. With no plugin nothing is drawn, so any does.
+fn series_for(host: &Host, plugin: Option<&str>) -> PaletteAdd<'static> {
+    let has_oscillator = || host.settings_schemas().any(|(kind, _)| kind == OSCILLATOR);
+    let has_levels = plugin == Some(RSI) && has_oscillator();
+    PaletteAdd {
+        series: if has_levels { OSCILLATOR } else { LINE },
+    }
+}
+
+/// The plugin whose node `effect` adds or shows, if it's an Add's.
+fn added_plugin(effect: &PaletteEffect) -> Option<&str> {
+    match effect {
+        PaletteEffect::Activate(PaletteAction::AddPlugin { plugin, .. })
+        | PaletteEffect::UpdatePreview { plugin, .. }
+        | PaletteEffect::PreviewRow { plugin, .. } => Some(plugin),
+        PaletteEffect::Activate(_)
+        | PaletteEffect::Rebind(_)
+        | PaletteEffect::Close
+        | PaletteEffect::QueryChanged { .. }
+        | PaletteEffect::DisableSearchAsYouType { .. }
+        | PaletteEffect::AbandonPreview
+        | PaletteEffect::TogglePin { .. }
+        | PaletteEffect::SymbolSearchChanged(_)
+        | PaletteEffect::RunPlan { .. }
+        | PaletteEffect::SubmitAsk { .. } => None,
+    }
+}
+
+/// The plugin that every Add step of `steps` adds, if they add one alone. The engine draws a
+/// whole plan's adds with one kind of series.
+fn plan_plugin(steps: &[CheckedStep]) -> Option<&str> {
+    let mut plugins = steps.iter().filter_map(|step| {
+        if let PlanStep::Add { plugin, .. } = &step.step {
+            Some(plugin.as_str())
+        } else {
+            None
+        }
+    });
+    let first = plugins.next()?;
+    plugins.all(|plugin| plugin == first).then_some(first)
+}
 
 /// What else traders type for the moving average.
 const MOVING_AVERAGE_ALIASES: [&str; 1] = ["MA"];
 /// The averages traders name by their type, each with the `type` it sets.
 const MOVING_AVERAGE_TYPES: [(&str, &str); 2] = [("SMA", "sma"), ("EMA", "ema")];
+/// What else finds RSI, by its whole name and by what it is.
+const RSI_ALIASES: [&str; 1] = ["Relative strength index"];
+const RSI_KEYWORDS: [&str; 3] = ["momentum", "oscillator", "overbought"];
 
 /// The palette and what its rows are built from.
 #[derive(Debug)]
@@ -283,6 +327,11 @@ fn palette_sources(host: &Host, keymap: &Keymap, origins: &Origins) -> PaletteSo
                 inputs: Settings::new().with("type", value),
             });
             plugin.input_aliases = types.into();
+        } else if plugin.plugin_id == RSI {
+            plugin.aliases = RSI_ALIASES.map(str::to_owned).to_vec();
+            plugin.keywords = RSI_KEYWORDS.map(str::to_owned).to_vec();
+            // Its values run from 0 to 100, so over the price it would be a flat line at the foot.
+            plugin.default_place = PanePlace::New;
         }
     }
     sources
@@ -771,10 +820,10 @@ impl AChart {
         let added = if let PaletteEffect::Activate(PaletteAction::AddPlugin {
             plugin,
             inputs,
-            place,
+            ..
         }) = effect
         {
-            self.commit_add(host, effect, (plugin, inputs, *place))?
+            self.commit_add(host, effect, (plugin, inputs))?
         } else {
             self.apply_styled_add(host, effect)?
         };
@@ -791,33 +840,23 @@ impl AChart {
         })
     }
 
-    /// Adds the node of `effect`, an Add of `plugin` with `inputs` at `place`, with its lines'
-    /// colours, as one undo step.
+    /// Adds the node of `effect`, an Add of `plugin` with `inputs`, with its lines' colours, as one
+    /// undo step named after it, such as `EMA 20 added`.
+    ///
+    /// The engine named the step of what already shows, and a step keeps its name. So that goes
+    /// first, and the add makes a step of its own.
     fn commit_add(
         &mut self,
         host: &mut Host,
         effect: &PaletteEffect,
-        (plugin, inputs, place): (&str, &Settings, PanePlace),
+        (plugin, inputs): (&str, &Settings),
     ) -> Option<Result<PaletteAdded, PaletteAddError>> {
-        if self.palette.layer.is_previewing() {
-            // Enter can commit a value the preview doesn't show yet. Showing it first puts it,
-            // and its lines' colours, in the preview's undo group.
-            let preview = PaletteEffect::UpdatePreview {
-                plugin: plugin.to_owned(),
-                inputs: inputs.clone(),
-                place,
-            };
-            let _shown = self.apply_styled_add(host, &preview);
+        if let Some(Err(error)) = self.apply_styled_add(host, &PaletteEffect::AbandonPreview) {
+            return Some(Err(error));
         }
-        // Not the same check again: a preview the engine refused closed its group.
-        if self.palette.layer.is_previewing() {
-            return self.apply_styled_add(host, effect);
-        }
-        let name = host
-            .manifest(plugin)
-            .map_or(plugin, |manifest| manifest.display_name());
-        let label = format!("Add {name}");
-        host.graph_mut().begin_group_with_label(label);
+        let name = indicator_name(host, plugin, inputs);
+        host.graph_mut()
+            .begin_group_with_label(format!("{name} added"));
         let added = self.apply_styled_add(host, effect);
         host.graph_mut().end_group();
         added
@@ -836,10 +875,11 @@ impl AChart {
         effect: &PaletteEffect,
     ) -> Option<Result<PaletteAdded, PaletteAddError>> {
         let before = self.content_revision(host);
+        let series = series_for(host, added_plugin(effect));
         let applied = self
             .palette
             .layer
-            .apply_add(&mut self.windows, host, effect, &ADD_SERIES)?;
+            .apply_add(&mut self.windows, host, effect, &series)?;
         if let Ok(PaletteAdded::Previewed(added) | PaletteAdded::Added(added)) = &applied {
             series_style::style(host, added.placement.chart, &added.series);
         }
@@ -856,13 +896,13 @@ impl AChart {
         window: WindowKey,
         effect: &PaletteEffect,
     ) -> Option<bool> {
-        let PaletteEffect::RunPlan { undo_title, .. } = effect else {
+        let PaletteEffect::RunPlan { undo_title, steps } = effect else {
             return None;
         };
         let app = installed_commands(host);
         let mut run = run_plan_command;
         let mut plan = PalettePlan {
-            add: ADD_SERIES,
+            add: series_for(host, plan_plugin(steps)),
             app: &app,
             run_app_command: &mut run,
         };

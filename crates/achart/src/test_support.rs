@@ -129,6 +129,16 @@ pub(crate) fn moving_average_wasm() -> Vec<u8> {
     achart_host_wasmtime::build_plugin!("achart-plugin-ind-ma").unwrap()
 }
 
+/// The oscillator's wasm build.
+pub(crate) fn oscillator_wasm() -> Vec<u8> {
+    achart_host_wasmtime::build_plugin!("achart-plugin-chart-oscillator").unwrap()
+}
+
+/// The relative strength index's wasm build.
+pub(crate) fn rsi_wasm() -> Vec<u8> {
+    achart_host_wasmtime::build_plugin!("achart-plugin-ind-rsi").unwrap()
+}
+
 /// The trend line's wasm build.
 pub(crate) fn trendline_wasm() -> Vec<u8> {
     achart_host_wasmtime::build_plugin!("achart-plugin-tool-trendline").unwrap()
@@ -150,7 +160,9 @@ pub(crate) fn bundled_folder(folder: &Path) -> PathBuf {
         ("chart.candles", candles_wasm()),
         ("chart.line", line_wasm()),
         ("chart.volume", volume_wasm()),
+        ("chart.oscillator", oscillator_wasm()),
         ("ind.ma", moving_average_wasm()),
+        ("ind.rsi", rsi_wasm()),
         ("tool.trendline", trendline_wasm()),
         ("shell.default", shell_wasm()),
     ] {

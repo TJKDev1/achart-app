@@ -195,14 +195,19 @@ fn each_row_says_how_the_workspace_uses_its_plugin() {
             ConfirmLevel::TypeName,
         ),
         (
-            "Line, Series, Not used, New indicators draw nothing",
+            "Line, Series, Not used, New lines draw nothing",
             ConfirmLevel::None,
         ),
         ("Volume, Series, Not used, Not used", ConfirmLevel::None),
         (
+            "Oscillator, Series, Not used, New RSI has no levels",
+            ConfirmLevel::None,
+        ),
+        (
             "Moving average, Indicator, Not used, Not used",
             ConfirmLevel::None,
         ),
+        ("RSI, Indicator, Not used, Not used", ConfirmLevel::None),
         (
             "Workstation, Layout, All windows, Top bar, tabs and panels go",
             ConfirmLevel::TypeName,

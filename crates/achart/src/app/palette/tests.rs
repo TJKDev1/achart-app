@@ -1,3 +1,5 @@
+mod rsi;
+
 use std::fs;
 use std::path::Path;
 
@@ -1012,13 +1014,8 @@ fn each_average_takes_the_next_series_colour_in_its_adds_undo_step() {
     assert_eq!(line_styles(&app, &host, window), expected[..1]);
     add(&mut app, &mut host, window, "ma sma 50");
     assert_eq!(line_styles(&app, &host, window), expected[..2]);
-    assert_eq!(host.graph().undo_label(), Some("Add Moving average"));
-    assert!(draws_text(
-        &mut app,
-        &mut host,
-        window,
-        "Add Moving average"
-    ));
+    assert_eq!(host.graph().undo_label(), Some("SMA 50 added"));
+    assert!(draws_text(&mut app, &mut host, window, "SMA 50 added"));
 
     // With no inputs named, Enter opens the form, whose preview has the colour already.
     add(&mut app, &mut host, window, "moving average");
@@ -1117,7 +1114,7 @@ fn a_second_averages_preview_leaves_the_undo_toast() {
     assert_eq!(app.content_revision(&host), before);
     app.close_palette(&mut host);
     assert_eq!(app.content_revision(&host), before);
-    let toast = "Add Moving average";
+    let toast = "EMA 20 added";
     assert!(
         draws_text(&mut app, &mut host, window, toast),
         "still there"

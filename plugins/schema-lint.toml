@@ -20,6 +20,12 @@ unitless = ["bar_fraction"]
 # Volume bars have style settings only; the up and down colours are the quick-panel controls.
 primary_style = ["up", "down"]
 
+["chart.oscillator"]
+# Overbought and oversold are values of an index from 0 to 100, which has no unit.
+unitless = ["overbought", "oversold"]
+# A line's colour is its primary quick-panel control (#28).
+primary_style = ["color"]
+
 ["chart.line"]
 # A line's colour is its primary quick-panel control (#28).
 primary_style = ["color"]

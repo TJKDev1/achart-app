@@ -16,10 +16,11 @@ achart-app
 The host is small on purpose. It finds the data folder, loads the bundled plugins, opens the
 workspace, opens a window and saves. Everything a user sees inside the window is meant to come from
 plugins written against the engine's public plugin API, the same API anyone can use (VISION §3).
-Today that is two sources, `src.sample` and `src.kraken`, three series, `chart.candles`,
-`chart.line` and `chart.volume`, one indicator, `ind.ma`, a drawing tool, `tool.trendline`, and
-`shell.default`, which lays out every window with the Workstation layout. The engine's `ChartView`
-lays each chart out and draws the series the graph places on it.
+Today that is two sources, `src.sample` and `src.kraken`, four series, `chart.candles`,
+`chart.line`, `chart.oscillator` and `chart.volume`, two indicators, `ind.ma` and `ind.rsi`, a
+drawing tool, `tool.trendline`, and `shell.default`, which lays out every window with the
+Workstation layout. The engine's `ChartView` lays each chart out and draws the series the graph
+places on it.
 
 Code goes in the engine when a second app on the engine would otherwise write it again; code
 that decides how AChart looks or which markets it trades on stays here (engine ADR 0023). When
@@ -41,6 +42,7 @@ The app uses only the engine's public API, through these crates:
 | `achart-sdk` | Used by plugins only, to export a node, series or shell to the host |
 | `achart-ui` | Used by `shell.default` and host screens (settings and trust-mark setup) for widgets built on theme tokens |
 | `achart-market-series` | Used by `chart.candles` only, for the engine's candles |
+| `achart-indicator-maths` | Used by `ind.rsi` only, for the maths ChartScript's `rsi` runs too |
 | `achart-indicators` | Used by `ind.ma` only, for the engine's simple and exponential averages |
 | `achart-host-wasmtime` | Used by tests only, to build a plugin for wasm32 and run it |
 | `achart-series` | Why a series' outputs don't fit, which the notices read (§11) |
@@ -180,8 +182,10 @@ app lists the missing plugins and stops. The log points to `scripts/build-plugin
 | `src.kraken` | `net` to `api.kraken.com` and `ws.kraken.com`; `storage`, for its catalog's copy of the pair list | no |
 | `chart.candles` | none | yes |
 | `chart.line` | none | no |
+| `chart.oscillator` | none | no |
 | `chart.volume` | none | no |
 | `ind.ma` | none | no |
+| `ind.rsi` | none | no |
 | `shell.default` | none | yes |
 | `tool.trendline` | none | no |
 
@@ -494,14 +498,15 @@ tries again. The same failure at every step is reported once, until a step succe
 Each first-party plugin is a crate in `plugins/<id>/`, where `<id>` is the plugin's id, such as
 `src.sample`. It is a `cdylib` and depends on `achart-sdk`. A series the engine already draws
 natively also depends on the engine crate that has it, such as `achart-market-series`, and an
-indicator on `achart-indicators`. It is licensed MIT OR Apache-2.0, so authors can copy it into a
-plugin under any licence ([ADR 0001](adr/0001-plugin-crates-are-permissive.md)).
+indicator on `achart-indicators` or `achart-indicator-maths`. It is licensed MIT OR Apache-2.0, so
+authors can copy it into a plugin under any licence ([ADR
+0001](adr/0001-plugin-crates-are-permissive.md)).
 
 `scripts/build-plugins.sh` builds every plugin crate for `wasm32-unknown-unknown` with the
 workspace's `plugin` profile, then copies each module beside both the debug and the release
 binary, so `cargo run` and `cargo run --release` find them. The profile inherits `release` and
 adds `opt-level = "s"`, fat LTO and `strip = "symbols"`; only the script uses it, so the native
-app and the tests build as before. The three `chart.*` series draw every frame, and at
+app and the tests build as before. The `chart.*` series draw every frame, and at
 `"s"` the candles' Draw took 30 to 60 % longer against engine ADR 0070's budget, so they build with
 `plugin-series`, the same profile at `opt-level = 3`. The script also remaps the
 workspace, cargo home and rustup home to `/achart`, `/cargo` and `/rustup` with
@@ -514,6 +519,7 @@ one is over its budget:
 | Default (`src.sample`) | 72,000 | Core, ABI and SDK baseline |
 | `chart.candles` | 70,000 | Engine market-series candle drawing |
 | `chart.line` | 68,000 | Single-value line series |
+| `chart.oscillator` | 65,000 | The engine's line between two levels |
 | `chart.volume` | 65,000 | Engine histogram drawing |
 | `src.kraken` | 152,000 | Catalog, JSON reader and SDK network calls |
 | `shell.default` | 198,000 | `achart-ui` widget library for the Workstation layout |
@@ -563,6 +569,26 @@ average 20`; naming the type waits for engine #943. A simple average sums each w
 200 bars over 10,000 rows would run out of the host's fuel for one request. `average.rs` hands a
 long history over in pieces and asks for another update until it's done (`Context::update_again`).
 While a long average recomputes its history, its newest values are missing for a few steps.
+
+**RSI.** `ind.rsi` is a compute plugin with a length and a source column, whose values are in the
+column `rsi`, with two decimals whatever the source has. It runs `achart-indicator-maths` a bar at a
+time, as ChartScript's `rsi` does, so the two agree to the bit. The node keeps the maths as it was
+before the last bar, so a tick costs one bar, and a change further back works out every bar again,
+20,000 bars an update (`Context::update_again`), as `ind.ma` does. Reading its input costs fuel too
+and comes whole with the first update, so an RSI can start on about 600,000 bars. A year of 1-minute
+bars is 525,600. A bar without a value has no index, and the next one carries on from the last value
+before it.
+
+`chart.oscillator` draws it: the engine's line, with the band between the overbought and the
+oversold level filled behind it, a line at each level, dashed unless the user picks another style,
+and an axis that always holds 0 to 100. The colour and the levels are therefore the line's settings,
+and the length is the node's. It is a plugin of its own because a compute plugin can't draw, and
+levels in `chart.line` would show on every average and price line. The palette adds RSI in a pane of
+its own at the foot of the chart, a quarter of its height, and draws it with a plain `chart.line` if
+the user removed the oscillator. A chart that has an RSI already then keeps its pane, empty, until
+the oscillator is back. An Ask plan draws all it adds with one kind of series, so it uses the
+oscillator only if RSI is all it adds. The step of an add is named after what it adds, as in `RSI 14
+added`.
 
 **Reconnecting.** The engine drops the wire into a node whose column its source doesn't have, and
 nothing in it wires the node again. `charts::feed_readers` does: it feeds the bars a chart's candles
@@ -1112,7 +1138,8 @@ graph, on the newest bars and without legends, so the window's chart keeps its r
 the screen puts it under everything else, where an open list still covers it.
 
 Every page shows human-readable plugin names and scope labels. A moving average on a chart goes by
-its type and length, such as `EMA 20`, and its line as `EMA 20 line`. A preset scope shows the
+its type and length, such as `EMA 20`, RSI by its name and length, and a line by what it draws, such
+as `EMA 20 line`. A preset scope shows the
 built-in preset's label or the user file's name without its extension. App settings read only
 `SETTINGS`, so internal `[app]` keys in `preferences.toml` such as `picker.pinned` never appear in
 Settings, Search or Changed. A search result whose place doesn't hold the value it shows, since
@@ -1213,7 +1240,8 @@ which a chart opens with a symbol. The host doesn't know which plugins are bundl
 installed, so the app marks them: a plugin of the bundled table (§5) is bundled and sorts first,
 and one the user installed was installed when its folder was made, or else when its `plugin.wasm`
 last changed (§6). One whose times can't be read sorts last. It marks the search and Ask providers
-the same way. `ind.ma` also goes by `MA`, and by `SMA` and `EMA`, which set its type too, so `sma
+the same way. `ind.rsi` opens in a new pane and is found by its whole name too. `ind.ma` also goes
+by `MA`, and by `SMA` and `EMA`, which set its type too, so `sma
 50` adds a simple average of 50 bars. An input that names a column takes only the columns of the
 chart's bars, so `ema 20 clo` has no row. The rows are built when the box opens, with the ones
 `app/palette/rows.rs` adds:
@@ -1273,14 +1301,14 @@ would run them, a plugin's on the bus and the shell's in the shell. An Add row g
 `PaletteLayer::apply_add`. A contained plugin's form previews its node in an undo group the host
 leaves open, and replaces the node as the values change. The selected Add row previews the same way
 once the selection rests on it, if its plugin can do nothing outside the graph. A preview whose node
-fails in a step is taken back after it (`PaletteLayer::after_step`). Add closes the group, so the add is one
-undo step, which the Undo toast names. Each `f64` column of the node's outputs is drawn by
-`chart.line`, in the series colour that the fewest others on the chart use, with that colour's dash
-(`app/palette/series_style.rs`). Both become the line's own values in the add's undo step, unless
-the user set another colour or line style for every line. An Ask plan runs through
-`PaletteLayer::apply_plan` as one undo step with the palette's label, and its Command steps through
-the app's callback. None of the app's commands is plannable, since none makes an undoable edit a
-plan could hold, so the checks refuse such a step.
+fails in a step is taken back after it (`PaletteLayer::after_step`). Add closes the group, so the
+add is one undo step, which the Undo toast names. Each `f64` column of the node's outputs is drawn
+by `chart.line`, or RSI's by `chart.oscillator`, in the series colour that the fewest others in its
+pane use, with that colour's dash (`app/palette/series_style.rs`). Both become the line's own values
+in the add's undo step, unless the user set another colour or line style for every line. An Ask plan
+runs through `PaletteLayer::apply_plan` as one undo step with the palette's label, and its Command
+steps through the app's callback. None of the app's commands is plannable, since none makes an
+undoable edit a plan could hold, so the checks refuse such a step.
 
 **Edits from outside.** The layer takes its preview back before any edit that doesn't come from
 the palette, so the edit doesn't join the preview's undo group (`before_outside_edit`):
