@@ -4,8 +4,8 @@ use achart_draw::Paint;
 use achart_draw::theme::{ColorToken, Lengths, Mode, Theme, ThemeFile};
 use achart_host::settings_schema::{Choice, FieldKind};
 use achart_ui::{
-    Area, ButtonIcon, ButtonKind, CheckLook, Icon, Menu, MenuItem, MenuTrigger, RowEnd, TextStyle,
-    Ui, Widget,
+    Area, ButtonIcon, ButtonKind, CheckLook, Grid, Icon, Menu, MenuItem, MenuTrigger, RowEnd,
+    TextStyle, Ui, Widget,
 };
 
 use super::super::appearance::{AppChoices, app_fields};
@@ -628,6 +628,7 @@ fn sample_scopes() -> Scopes {
             ("This chart", ChromeMessage::SetWhy(false)),
             ("All charts", ChromeMessage::SetWhy(true)),
         ],
+        place: "All charts",
         shown: 0,
         rules: vec![("BTC charts".to_owned(), ChromeMessage::ClearSearch)],
         rule: None,
@@ -952,25 +953,31 @@ fn the_appearance_page_puts_a_dot_label_and_control_in_columns() {
     std::fs::write(&path, "version = 1\n\n[app]\nmode = \"dark\"\n").unwrap();
     let preferences = achart_desktop::Preferences::open(&path).unwrap();
     let tree = app_tree(app_fields(&preferences, &AppChoices::default()), 400.0);
-    let [Widget::Grid(grid)] = unwrap_column(&tree) else {
-        panic!("expected one grid: {tree:?}");
+    // As in a plugin's form: the main settings, then under a heading each other group, with a line
+    // between them.
+    let [Widget::Grid(grid), Widget::Stack(others)] = unwrap_column(&tree) else {
+        panic!("expected the main settings, then the others: {tree:?}");
     };
-    assert_eq!(grid.columns, 3);
-    let rows = grid_rows(&tree);
-    let rows: Vec<_> = rows.iter().map(|row| (&*row[0], &*row[1])).collect();
-    assert_eq!(
-        rows,
-        [
-            ("\u{2022}", "Light or dark"),
-            ("", "Theme"),
-            ("", "Adjustments"),
-            ("", "Clear signal"),
-            ("", "Red up"),
-            ("", "Projector"),
-            ("", "Plugins"),
-            ("", "Confirm removals"),
-        ]
-    );
+    let rows = |grid: &Grid<'_, ChromeMessage>| -> Vec<(String, String)> {
+        assert_eq!(grid.columns, 3);
+        let rows = grid.children.chunks(3);
+        rows.map(|row| (words(&row[0]), words(&row[1]))).collect()
+    };
+    let row = |dot: &str, label: &str| (dot.to_owned(), label.to_owned());
+    let main = [row("\u{2022}", "Light or dark"), row("", "Theme")];
+    assert_eq!(rows(grid), main);
+    let [
+        Widget::Grid(adjustments),
+        Widget::Divider,
+        Widget::Grid(plugins),
+    ] = &others.children[..]
+    else {
+        panic!("expected two groups: {others:?}");
+    };
+    let labels = ["Adjustments", "Clear signal", "Red up", "Projector"];
+    assert_eq!(rows(adjustments), labels.map(|label| row("", label)));
+    let labels = ["Plugins", "Confirm removals"];
+    assert_eq!(rows(plugins), labels.map(|label| row("", label)));
     let Widget::Segmented(mode) = &cells(&grid.children[2])[0] else {
         panic!("expected the modes side by side");
     };

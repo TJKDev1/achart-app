@@ -29,9 +29,9 @@ use super::catalog::{
     plugin_schema, preset_label, scope_label, why_entries,
 };
 use super::layout::{
-    Layout, MAX_FULL_HEIGHT, MAX_FULL_WIDTH, MAX_PAGE_WIDTH, MAX_QUICK_WIDTH, Shape, area_of,
-    clipped_frame, contains, frame_commands, local_input, to_cursor, translate_commands,
-    translate_text_area,
+    Layout, MAX_FULL_HEIGHT, MAX_FULL_WIDTH, MAX_PAGE_WIDTH, MAX_QUICK_WIDTH, Room, Shape,
+    ShellBars, area_of, clipped_frame, contains, frame_commands, local_input, to_cursor,
+    translate_commands, translate_text_area,
 };
 use super::search::{Destination, levenshtein, nearest_term, search_fields};
 use super::undo::{PrefSnapshot, PrefUndo, write_app_setting};
@@ -82,6 +82,7 @@ impl Fixture {
             preferences: self.preferences(),
             theme,
             choices: &self.app.app_choices,
+            bars: ShellBars::default(),
         }
     }
 
@@ -1016,16 +1017,15 @@ struct LayoutCase {
     page: Option<(f32, f32)>,
 }
 
-/// The line between the scopes and the form is as wide as the page, midway between them.
-fn assert_rule(theme: &Theme, layout: &Layout) {
-    let Command::Segments { segments, .. } = layout.scopes_rule(theme) else {
+/// The line between the scopes and the form is as wide as the page, at `rule`.
+fn assert_rule(layout: &Layout, rule: f32) {
+    let Command::Segments { segments, .. } = layout.scopes_rule() else {
         panic!("a line");
     };
     let [[from, to]] = segments[..] else {
         panic!("one line: {segments:?}");
     };
     let form = layout.form;
-    let rule = form.y - theme.length(LengthToken::MediumSpace);
     let ends = [
         (from.x, form.x),
         (from.y, rule),
@@ -1049,15 +1049,13 @@ fn assert_layout_case(theme: &Theme, case: &LayoutCase) {
         Shape::Quick { height: None }
     };
     let layout = Layout::compute(theme, size, shape);
-    let same = |rect: Rect, expected: [f32; 4]| {
-        let found = [rect.x, rect.y, rect.width, rect.height];
-        let near = found.iter().zip(expected).all(|(&a, b)| near(a, b));
-        assert!(near, "{window:?}: {found:?} isn't {expected:?}");
+    let x = (f32::from(window.0) - width) / 2.0;
+    // The panel of one object is in the middle.
+    let y = if case.page.is_some() {
+        margin
+    } else {
+        (f32::from(window.1) - height) / 2.0
     };
-    let (x, y) = (
-        (f32::from(window.0) - width) / 2.0,
-        (f32::from(window.1) - height) / 2.0,
-    );
     same(layout.dialog, [x, y, width, height]);
     let bar = control + 2.0 * small;
     same(layout.bar, [x, y, width, bar]);
@@ -1078,23 +1076,99 @@ fn assert_layout_case(theme: &Theme, case: &LayoutCase) {
     } else {
         assert_eq!((layout.nav, layout.sidebar), (None, None));
     }
-    let page_w = (width - nav_width - 2.0 * beside).min(MAX_PAGE_WIDTH);
-    let (page_x, header_y) = (x + nav_width + beside, y + bar + margin);
+    let page = Rect {
+        x: x + nav_width + beside,
+        y: y + bar,
+        width: (width - nav_width - 2.0 * beside).min(MAX_PAGE_WIDTH),
+        height: height - bar,
+    };
+    assert_rows(theme, &layout, page);
+}
+
+fn same(rect: Rect, expected: [f32; 4]) {
+    let found = [rect.x, rect.y, rect.width, rect.height];
+    let near = found.iter().zip(expected).all(|(&a, b)| near(a, b));
+    assert!(near, "{found:?} isn't {expected:?}");
+}
+
+/// The parts of `page` are under each other, tighter in the panel of one object.
+fn assert_rows(theme: &Theme, layout: &Layout, page: Rect) {
+    let pad = theme.length(LengthToken::MediumSpace);
+    let margin = theme.length(LengthToken::LargeSpace);
+    let control = theme.length(LengthToken::ControlHeight);
+    let ring = theme.length(LengthToken::FocusWidth);
+    let (above, between, slack) = if layout.nav.is_some() {
+        (margin + pad, margin, ring)
+    } else {
+        (margin, pad, 0.0)
+    };
+    let header_y = page.y + above + slack;
     let row = control + 2.0 * ring;
-    same(layout.header, [page_x, header_y - ring, page_w, row]);
-    let foot = y + height - pad;
-    let below = header_y + control + pad;
+    same(layout.header, [page.x, header_y - ring, page.width, row]);
+    let foot = page.y + page.height - pad;
+    let down_from = |top: f32| [page.x, top, page.width, (foot - top).max(0.0)];
+    let below = header_y + control + between;
+    same(layout.pane, down_from(below));
+    let scopes_y = below + slack;
+    same(layout.scopes, [page.x, scopes_y - ring, page.width, row]);
+    let rule = scopes_y + control + f32::midpoint(between, pad);
+    assert_rule(layout, rule);
+    let form_y = rule + between + 1.5 * slack;
+    same(layout.form, down_from(form_y));
+    let reach = 2.0 * ring;
+    let [x, y, width, height] = down_from(form_y - reach);
+    same(layout.fields, [x - reach, y, width + 2.0 * reach, height]);
+    same(layout.table, down_from(rule + pad));
+}
+
+/// The heights in `ui-mocks/settings/04-prototype.html`, from the foot of the dialog's bar.
+#[test]
+fn a_page_has_the_designs_heights() {
+    let layout = Layout::compute(&Theme::new(Mode::Dark), SIZE, Shape::Full);
+    let bar = layout.bar.y + layout.bar.height;
+    let middle = |rect: Rect| rect.y + rect.height / 2.0 - bar;
+    assert!(near(layout.bar.height, 36.0));
+    assert!(near(middle(layout.header), 40.0));
+    assert!(near(middle(layout.scopes), 86.0));
+    assert_rule(&layout, bar + 112.0);
+    // The first field's middle, half a row of 36 under the form's top.
+    assert!(near(layout.form.y + 18.0 - bar, 149.0));
+}
+
+#[test]
+fn the_dialog_goes_between_the_shells_bars() {
+    let theme = Theme::new(Mode::Dark);
+    let dialog = |height: u32, top: f32, foot: f32, shape: Shape| {
+        let size = LogicalSize::new(1440, height);
+        let bars = ShellBars { top, foot };
+        Layout::compute(&theme, Room { size, bars }, shape).dialog
+    };
+    let full = dialog(868, 40.0, 24.5, Shape::Full);
+    same(full, [140.0, 48.0, 1160.0, 787.0]);
+    let with_preview = dialog(868, 40.0, 24.5, Shape::FullWithPreview);
+    assert_eq!(with_preview, full);
+    // Taller than it gets, the room under it stays free, and the margin is where there's no bar.
     same(
-        layout.pane,
-        [page_x, below, page_w, (foot - below).max(0.0)],
+        dialog(1200, 40.0, 24.5, Shape::Full),
+        [140.0, 48.0, 1160.0, 820.0],
     );
-    same(layout.scopes, [page_x, below - ring, page_w, row]);
-    let form_y = below + control + 2.0 * pad;
     same(
-        layout.form,
-        [page_x, form_y, page_w, (foot - form_y).max(0.0)],
+        dialog(600, 40.0, 0.0, Shape::Full),
+        [140.0, 48.0, 1160.0, 536.0],
     );
-    assert_rule(theme, &layout);
+    same(
+        dialog(600, 0.0, 40.0, Shape::Full),
+        [140.0, 16.0, 1160.0, 536.0],
+    );
+    // The panel is in the middle of what the bars leave.
+    let quick = Shape::Quick {
+        height: Some(200.0),
+    };
+    same(dialog(600, 40.0, 40.0, quick), [400.0, 200.0, 640.0, 200.0]);
+    same(
+        dialog(30, 40.0, 40.0, Shape::Full),
+        [140.0, 30.0, 1160.0, 0.0],
+    );
 }
 
 #[test]
@@ -1149,6 +1223,8 @@ fn a_window_too_small_for_the_dialog_gives_no_negative_size() {
             layout.bar_content,
             layout.pane,
             layout.form,
+            layout.fields,
+            layout.table,
         ];
         for rect in rects.chain(shown).chain([layout.header, layout.scopes]) {
             assert!(rect.width >= 0.0 && rect.height >= 0.0, "{rect:?}");

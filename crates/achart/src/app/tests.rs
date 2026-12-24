@@ -14,7 +14,7 @@ use achart_draw::input::{
     TextEvent, TouchEvent, TouchPhase,
 };
 use achart_draw::theme::{LengthToken, Mode, Theme};
-use achart_draw::{Command, Point};
+use achart_draw::{Command, Point, Rect};
 
 use super::{
     AChart, AUTOSAVE_EVERY, DARK_MODE, Failures, OPEN, PIN, PLUGINS, POINTER, REDO, Saver, UNDO,
@@ -22,6 +22,7 @@ use super::{
 };
 use crate::foot;
 use crate::picker::{PICKER_STATE, PINNED};
+use crate::settings_ui::ShellBars;
 use crate::test_support::{
     CATALOG_ID, FEED_ID, bars, catalog_wasm, feed_wasm, hand_empty_preferences,
 };
@@ -2110,7 +2111,7 @@ fn multi_window_shell_delegates_forward_text_cursor_and_title_bar_state() {
     app.windows
         .set_title_bar(
             window,
-            Some(achart_draw::Rect {
+            Some(Rect {
                 x: 0.0,
                 y: 0.0,
                 width: 1200.0,
@@ -2617,6 +2618,65 @@ fn toasts_and_notices_sit_above_the_dates_and_the_status_bar() {
         plain_app.status_bar_height(&plain_host, window).abs() < f32::EPSILON,
         "no shell, no status bar"
     );
+}
+
+/// Every rectangle across a window `width` wide that `commands` fill.
+fn strips(commands: &[Command], width: f32) -> Vec<Rect> {
+    let mut found = Vec::new();
+    for command in commands {
+        if let Command::Clip {
+            offset, commands, ..
+        } = command
+        {
+            let inside = strips(commands, width).into_iter();
+            found.extend(inside.map(|rect| Rect {
+                x: rect.x + offset.x,
+                y: rect.y + offset.y,
+                ..rect
+            }));
+        } else if let Command::FillRects { rects, .. } = command {
+            found.extend(rects.iter().filter(|rect| rect.width >= width).copied());
+        }
+    }
+    found
+}
+
+#[test]
+fn settings_open_between_the_bars_the_shell_draws() {
+    let folder = empty_folder("settings-between-bars");
+    let (mut app, mut host) = app_with_shell(&folder);
+    let window = app.windows.keys()[0];
+    // In the second theme a line of text is taller than a control.
+    let themes = app.theme_files.themes.clone();
+    fs::create_dir_all(&themes).unwrap();
+    let large = "version = 1\nsize.text-md = 40\nspace.small = 5\n";
+    fs::write(themes.join("large.toml"), large).unwrap();
+    let mut heights = Vec::new();
+    for theme in ["default", "large"] {
+        app.appearance.theme = theme.into();
+        app.rebuild_theme();
+        assert!(app.theme_problems.is_empty(), "{:?}", app.theme_problems);
+        let bars = app.shell_bars(&host, window);
+        let size = LogicalSize::new(1200, 700);
+        let drawn = strips(&app.draw(&mut host, window, size).unwrap(), 1200.0);
+        let has = |top: f32, foot: f32| {
+            let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+            let is_it = |rect: &Rect| near(rect.y, top) && near(rect.y + rect.height, foot);
+            drawn.iter().any(is_it)
+        };
+        assert!(has(0.0, bars.top), "{theme}: {bars:?} in {drawn:?}");
+        assert!(
+            has(700.0 - bars.foot, 700.0),
+            "{theme}: {bars:?} in {drawn:?}"
+        );
+        heights.push(bars.top);
+    }
+    assert!(heights[1] > heights[0] + 10.0, "{heights:?}");
+
+    let (plain, plain_host) = super::tests::app(&empty_folder("settings-no-bars"));
+    let window = plain.windows.keys()[0];
+    let none = plain.shell_bars(&plain_host, window);
+    assert_eq!(none, ShellBars::default(), "no shell, no bars");
 }
 
 #[test]

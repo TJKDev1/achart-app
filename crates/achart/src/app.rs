@@ -47,7 +47,7 @@ use crate::removal::{
 use crate::report;
 use crate::settings_ui::appearance::AppChoices;
 use crate::settings_ui::undo::PrefUndo;
-use crate::settings_ui::{SettingsEnv, SettingsUi, SubjectOpen};
+use crate::settings_ui::{SettingsEnv, SettingsUi, ShellBars, SubjectOpen};
 use crate::shell;
 use crate::toast::{Pointed, Toasts, Walk};
 use crate::trust::{Removal, RemovalOutcome, Trust};
@@ -1094,25 +1094,54 @@ impl AChart {
         self.status_bar_height(host, window) + if is_dated { TIME_AXIS_HEIGHT } else { 0.0 }
     }
 
-    /// The height of the status bar `shell.default` draws along the foot of `window` while it
-    /// shows a chart, or 0 when it draws none: a line of `size.text-sm`, `space.small` above
-    /// and below it, and its divider, as the shell's `Metrics::status_h` measures it.
-    pub(crate) fn status_bar_height(&self, host: &Host, window: WindowKey) -> f32 {
-        let shows = host.shell() == Some(bundled::SHELL_DEFAULT)
-            && host.shell_failure().is_none()
-            && !self.windows.shown_charts(window).is_empty();
-        if !shows {
+    /// How much of `window` the bars that `shell.default` draws at its top and foot take.
+    pub(crate) fn shell_bars(&self, host: &Host, window: WindowKey) -> ShellBars {
+        ShellBars {
+            top: self.top_bar_height(host),
+            foot: self.status_bar_height(host, window),
+        }
+    }
+
+    /// Whether `shell.default` draws the windows.
+    fn has_default_shell(host: &Host) -> bool {
+        host.shell() == Some(bundled::SHELL_DEFAULT) && host.shell_failure().is_none()
+    }
+
+    /// The height of the bar `shell.default` draws along the top of a window, or 0 when it draws
+    /// none: a control and three times `space.small`, as the shell's `Metrics::top_bar_h` measures
+    /// it.
+    fn top_bar_height(&self, host: &Host) -> f32 {
+        if !Self::has_default_shell(host) {
             return 0.0;
         }
-        let size = self.theme.length(LengthToken::TextSm).max(1.0);
+        let small = self.theme.length(LengthToken::SmallSpace).max(0.0);
+        let line = self.line_height(host, LengthToken::TextMd);
+        let control = self.theme.length(LengthToken::ControlHeight);
+        control.max(line + 2.0 * small).max(1.0) + 3.0 * small
+    }
+
+    /// The height of a line of text of `size`, as the shell measures it.
+    fn line_height(&self, host: &Host, size: LengthToken) -> f32 {
+        let size = self.theme.length(size).max(1.0);
         let run = Run {
             content: "Ag",
             size,
             font: Font::Token(FontToken::Ui),
             weight: Weight::Token(WeightToken::Text),
         };
-        let line = host.measurer().measure(&run).height().max(size);
-        line + 2.0 * self.theme.length(LengthToken::SmallSpace).max(0.0)
+        host.measurer().measure(&run).height().max(size)
+    }
+
+    /// The height of the status bar `shell.default` draws along the foot of `window` while it
+    /// shows a chart, or 0 when it draws none: a line of `size.text-sm`, `space.small` above
+    /// and below it, and its divider, as the shell's `Metrics::status_h` measures it.
+    pub(crate) fn status_bar_height(&self, host: &Host, window: WindowKey) -> f32 {
+        let shows = Self::has_default_shell(host) && !self.windows.shown_charts(window).is_empty();
+        if !shows {
+            return 0.0;
+        }
+        self.line_height(host, LengthToken::TextSm)
+            + 2.0 * self.theme.length(LengthToken::SmallSpace).max(0.0)
             + self.theme.length(LengthToken::ThinLineWidth).max(1.0)
     }
 
@@ -1767,6 +1796,7 @@ impl MultiWindowApp for AChart {
             self.notices.draw(window, foot)
         });
         let above = self.toast_above(host, window);
+        let bars = self.shell_bars(host, window);
         if let Some(picker) = &self.picker
             && picker.window == window
         {
@@ -1775,7 +1805,7 @@ impl MultiWindowApp for AChart {
         if let Some(settings) = &mut self.settings
             && settings.window == window
         {
-            let env = SettingsEnv::new(host, &self.theme, &self.app_choices);
+            let env = SettingsEnv::new(host, &self.theme, &self.app_choices, bars);
             if let Some((id, rect)) = settings.preview(env, size)
                 && let Some(shown) = self.windows.window(window)
                 && let Some(view) = shown.view(id)
@@ -1784,7 +1814,7 @@ impl MultiWindowApp for AChart {
                 let theme = self.windows.theme(window).unwrap_or(&self.theme);
                 settings.draw_preview(host, (view, id, chart), rect, theme)?;
             }
-            let env = SettingsEnv::new(host, &self.theme, &self.app_choices);
+            let env = SettingsEnv::new(host, &self.theme, &self.app_choices, bars);
             commands.extend(settings.draw(env, size));
         }
         // Toast renders above settings so Undo stays visible and clickable (docs/SETTINGS.md §10).

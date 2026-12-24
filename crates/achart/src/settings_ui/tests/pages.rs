@@ -13,10 +13,12 @@ use achart_host::{SettingsCodec as _, View};
 use super::super::catalog::{
     changed_entries, default_target, display_name, plugin_schema, why_entries,
 };
-use super::super::pages::{Scopes, advanced_fields, nav_sections, scopes, views};
+use super::super::pages::{
+    Scopes, advanced_fields, nav_sections, plugin_views, scopes, views, why_on,
+};
 use super::super::search::{Destination, search_fields};
 use super::super::views::ChromeMessage;
-use super::super::{Action, Page, SettingsUi, SubjectOpen};
+use super::super::{Action, EditTarget, Page, SettingsUi, SubjectOpen};
 use super::interactions::named;
 use super::{Fixture, SIZE, click, drawn_text, release, send};
 use crate::bundled::{CANDLES, LINE, MOVING_AVERAGE, SAMPLE_SOURCE};
@@ -46,8 +48,9 @@ fn open_subject(subject: Subject) -> ChromeMessage {
     ChromeMessage::Open(Destination::Subject(subject))
 }
 
-fn open_plugin(plugin: &str) -> ChromeMessage {
-    ChromeMessage::Open(Destination::Plugin(plugin.into()))
+/// What the row of scopes sends for `destination`.
+fn open_place(destination: Destination) -> ChromeMessage {
+    ChromeMessage::OpenPlace(destination)
 }
 
 /// The candles of the fixture's chart.
@@ -78,7 +81,7 @@ pub(super) fn own_page(fx: &Fixture, subject: Subject) -> Page {
 }
 
 fn scopes_of(fx: &Fixture, page: &Page) -> Scopes {
-    scopes(&fx.host, fx.preferences(), Some(fx.chart), page).expect("a plugin's page")
+    scopes(&fx.host, fx.preferences(), Some(fx.chart), (page, None)).expect("a plugin's page")
 }
 
 /// Each heading of the navigation with its pages, the one on show in brackets.
@@ -142,8 +145,11 @@ fn a_page_changes_this_chart_all_charts_or_a_rule_for_its_symbol() {
     let (fx, average, _) = with_average("pages-scopes");
     let candles = candles(&fx);
     let places = [
-        ("This chart", open_subject(candles)),
-        ("All charts", open_plugin(CANDLES)),
+        ("This chart", open_place(Destination::Subject(candles))),
+        (
+            "All charts",
+            open_place(Destination::Plugin(CANDLES.into())),
+        ),
     ];
     let everywhere = scopes_of(&fx, &Page::Plugin(CANDLES.into()));
     assert_eq!((&everywhere.places[..], everywhere.shown), (&places[..], 1));
@@ -161,14 +167,73 @@ fn a_page_changes_this_chart_all_charts_or_a_rule_for_its_symbol() {
     let rule = scopes_of(&fx, &page_of(candles, btc));
     assert_eq!((rule.shown, rule.rule.as_deref()), (2, Some("BTC charts")));
 
-    // An indicator's own page is for every chart, since each average has its own.
-    let averages = scopes_of(&fx, &Page::Plugin(MOVING_AVERAGE.into()));
-    assert_eq!((averages.places, averages.rules), (Vec::new(), Vec::new()));
+    // An indicator's page for every chart leads to the only average.
+    let averages = Page::Plugin(MOVING_AVERAGE.into());
+    let everywhere = scopes_of(&fx, &averages);
     let one = scopes_of(&fx, &own_page(&fx, Subject::Node(average)));
-    assert_eq!(one.places[1].1, open_plugin(MOVING_AVERAGE));
-    for page in [Page::App, Page::Changed] {
-        assert_eq!(scopes(&fx.host, fx.preferences(), None, &page), None);
+    assert_eq!((everywhere.shown, one.shown), (1, 0));
+    assert_eq!(everywhere.places, one.places);
+    let page = Destination::Plugin(MOVING_AVERAGE.into());
+    assert_eq!(one.places[1].1, open_place(page));
+
+    let of = |page: &Page| scopes(&fx.host, fx.preferences(), None, (page, None));
+    assert_eq!(of(&Page::Changed), None);
+    for (page, place) in [(Page::App, "App"), (averages, "All charts")] {
+        let only = of(&page).expect("a row");
+        assert_eq!((only.places, only.place), (Vec::new(), place));
     }
+}
+
+#[test]
+fn a_plugins_page_says_where_your_defaults_come_from() {
+    let (mut fx, ..) = with_average("pages-why-defaults");
+    let page = Page::Plugin(MOVING_AVERAGE.into());
+    let why = |fx: &Fixture, page: &Page| {
+        why_on(&fx.host, fx.preferences(), Some(fx.chart), page)
+            .into_iter()
+            .map(|entry| (entry.label, entry.winner.value, entry.winner.place))
+            .collect::<Vec<_>>()
+    };
+    let words = |row: [&str; 3]| {
+        let [label, value, place] = row.map(str::to_owned);
+        (label, value, place)
+    };
+    let unset = ["Type", "Length", "Source"]
+        .into_iter()
+        .zip(["EMA", "20 bars", "Close"]);
+    let unset: Vec<_> = unset
+        .map(|(label, value)| words([label, value, "Default"]))
+        .collect();
+    assert_eq!(why(&fx, &page), unset);
+
+    let on = [("length", Some(Setting::Int(33)))];
+    fx.host
+        .set_your_defaults(MOVING_AVERAGE, &Variant::All, &on)
+        .unwrap();
+    assert_eq!(
+        why(&fx, &page)[1],
+        words(["Length", "33 bars", "All charts"])
+    );
+    let entries = why_on(&fx.host, fx.preferences(), Some(fx.chart), &page);
+    let covered: Vec<_> = entries[1].covered.iter().map(|one| &*one.value).collect();
+    assert_eq!(covered, ["20 bars"]);
+    let target = EditTarget::Plugin {
+        plugin: MOVING_AVERAGE.into(),
+        field: "length".into(),
+    };
+    assert_eq!(entries[1].winner.reset, Some(target));
+
+    // The candles' page is also the page of the chart's own, so it says what they are.
+    let candles = candles(&fx);
+    let Page::Subject { target, .. } = own_page(&fx, candles) else {
+        panic!("a subject's page");
+    };
+    let hollow = Some(Setting::Bool(true));
+    fx.host.set_layer_value(&target, "hollow", hollow).unwrap();
+    let of_candles = why(&fx, &Page::Plugin(CANDLES.into()));
+    assert_eq!(of_candles, why(&fx, &own_page(&fx, candles)));
+    assert!(of_candles.iter().any(|(_, _, place)| place == "This item"));
+    assert_eq!(why(&fx, &Page::App), []);
 }
 
 #[test]
@@ -255,6 +320,9 @@ fn an_averages_views_are_its_form_its_line_and_why() {
     let (of_candles, shown) = views(&fx.host, Some(fx.chart), candles(&fx), false);
     let labels: Vec<_> = of_candles.iter().map(|(label, _)| label.as_str()).collect();
     assert_eq!((labels, shown), (vec!["Form", "Why this value?"], 0));
+    let (of_plugin, shown) = plugin_views(true);
+    assert_eq!((&of_plugin, shown), (&of_candles, 1));
+    assert_eq!(plugin_views(false), (of_plugin, 0));
     let (elsewhere, _) = views(&fx.host, Some(ChartId(999)), average, false);
     assert_eq!(elsewhere.len(), 2, "another chart's lines aren't its");
 }
@@ -387,8 +455,11 @@ fn a_source_no_chart_owns_has_values_of_its_own_and_not_this_charts() {
     let everywhere = Page::Plugin(SAMPLE_SOURCE.into());
     let own = own_page(&fx, sample);
     let places = [
-        ("This source", open_subject(sample)),
-        ("All charts", open_plugin(SAMPLE_SOURCE)),
+        ("This source", open_place(Destination::Subject(sample))),
+        (
+            "All charts",
+            open_place(Destination::Plugin(SAMPLE_SOURCE.into())),
+        ),
     ];
     assert_eq!(scopes_of(&fx, &everywhere).places, [], "it has none");
     assert_eq!(scopes_of(&fx, &own).places, places);

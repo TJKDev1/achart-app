@@ -68,6 +68,8 @@ pub(crate) enum ChromeMessage {
     UseNearest(String),
     SelectChanged,
     Open(Destination),
+    /// Opens the page of the same settings in another place, in the view that is on show.
+    OpenPlace(Destination),
     ExpandFull,
     SetWhy(bool),
     /// Opens the "Why this value?" row of a field, and closes the one that was open.
@@ -523,12 +525,15 @@ fn scopes_row(
 ) -> Vec<Widget<'static, ChromeMessage>> {
     let mut children = Vec::new();
     let mut control = Vec::new();
-    if !scopes.places.is_empty() {
-        if tight.has_lead {
-            children.push(Widget::styled("Change for", TextStyle::Small));
-        }
-        control.push(places_switch(scopes, tight));
+    if tight.has_lead {
+        children.push(Widget::styled("Change for", TextStyle::Small));
     }
+    control.push(if scopes.places.is_empty() {
+        // Nothing to choose, so no control that looks as if there were.
+        Widget::text(scopes.place)
+    } else {
+        places_switch(scopes, tight)
+    });
     if !scopes.rules.is_empty() {
         let items = scopes.rules.iter().cloned();
         // A chevron alone: the switch beside it names the rule once one is chosen.
@@ -644,17 +649,22 @@ fn grid(
     })
 }
 
-/// Builds the Appearance page: a dot on what isn't the default, the label and the control, each
-/// in a column of its own. The controls are Search's.
+/// The columns of the Appearance page, as wide as those of a plugin's form in the engine: the dot,
+/// the label and the control.
+const APP_COLUMNS: [Track; 2] = [Track::Length(LengthToken::IconSize), Track::Ems(15.4)];
+
+/// Builds the Appearance page: a dot on what isn't the default, the label and the control, set out
+/// as a plugin's form is. The controls are Search's.
 pub(super) fn app_tree(
     (schema, values): (SettingsSchema, Settings),
     height: f32,
 ) -> Widget<'static, ChromeMessage> {
-    let mut cells = Vec::new();
+    let (mut column, mut others) = (Vec::new(), Vec::new());
     for (index, group) in shown_fields(schema, &values).groups.into_iter().enumerate() {
+        let mut cells = Vec::new();
         // The page's title names the first group.
         if index > 0 {
-            let heading = Widget::styled(group.label.clone(), TextStyle::Muted);
+            let heading = Widget::styled(group.label.clone(), TextStyle::SmallStrong);
             cells.extend([blank(), heading, blank()]);
         }
         for field in group.fields {
@@ -683,8 +693,26 @@ pub(super) fn app_tree(
                 ),
             ]);
         }
+        // The first group is apart from the others, and a line parts those.
+        let part = if index > 0 { &mut others } else { &mut column };
+        if !part.is_empty() {
+            part.push(Widget::Divider);
+        }
+        part.push(Widget::Grid(Grid {
+            columns: 3,
+            widths: APP_COLUMNS.to_vec(),
+            rows: RowHeight::Control(Gap::Small),
+            gap: Gap::Small,
+            children: cells,
+        }));
     }
-    scrolled(PANE_SCROLL, height, Gap::None, vec![grid(3, cells)])
+    column.push(Widget::Stack(Stack {
+        axis: Axis::Column,
+        gap: Gap::Medium,
+        padding: Gap::None,
+        children: others,
+    }));
+    scrolled(PANE_SCROLL, height, Gap::Large, column)
 }
 
 /// A cell of a grid with nothing in it.

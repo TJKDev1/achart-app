@@ -48,7 +48,7 @@ impl SettingsUi {
             (true, Focus::Bar),
             (self.layout.sidebar.is_some(), Focus::Sidebar),
             (true, Focus::Header),
-            (has_form && self.scopes(env).is_some(), Focus::Scopes),
+            (self.scopes(env).is_some(), Focus::Scopes),
             (has_form, Focus::Form),
             (!has_form, Focus::Pane),
             (has_more, Focus::More),
@@ -166,7 +166,7 @@ impl SettingsUi {
             Focus::Header => self.drive_header(env, input, layout.header),
             Focus::Scopes => self.drive_scopes(env, input, layout.scopes),
             Focus::Form => self.drive_form_input(env, input),
-            Focus::Pane => self.drive_pane(env, input, layout.pane),
+            Focus::Pane => self.drive_pane(env, input, self.pane_area()),
             Focus::More => self
                 .more_at
                 .map_or_else(Outcome::default, |at| self.drive_more(env, input, at)),

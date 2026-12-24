@@ -1126,14 +1126,18 @@ grouped as Chart, Indicators, Sources and Other. A chart's indicators are indent
 plugin. `ShellEffect::OpenSettings` opens Quick mode for one object at `View::Primary` with an "All
 settings" switch to Full mode.
 
-`settings_ui::layout` places the dialog's parts: a bar with the title and Close, the navigation on
-`color.surface-1`, and the page on `color.background` in a column at most 680 px wide, under a
-header with its title. Each part has its own `achart-ui` `Ui`. Its colours are resolved for the
-surface it is on before they join the window's, since colours such as `color.selected-row` depend on
-that surface. The navigation is one list per heading. The bar, the navigation's pages, the header,
-the row of scopes and More settings show their focus ring only after a key, because they already
-show what a press did. The search field, the form and the pages without one (Appearance, Search,
-Changed and "Why this value?") show theirs after a press too.
+`settings_ui::layout` puts the dialog between the bars that `shell.default` draws, `space.medium`
+from each, and at most 820 px high. `AChart::shell_bars` measures the bars as the shell does.
+Without that shell the dialog keeps `space.large` from the window's edges. Its parts are a bar with
+the title and Close, the navigation on `color.surface-1`, and the page on `color.background` in a
+column at most 680 px wide, under a header with its title. The heights are the design's
+(`ui-mocks/settings/04-prototype.html`), so the first field is at the same height on every page of
+settings; the Quick panel is tighter. Each part has its own `achart-ui` `Ui`. Its colours are
+resolved for the surface it is on before they join the window's, since colours such as
+`color.selected-row` depend on that surface. The navigation is one list per heading. The bar, the
+navigation's pages, the header, the row of scopes and More settings show their focus ring only after
+a key, because they already show what a press did. The search field, the form and the pages without
+one (Appearance, Search, Changed and "Why this value?") show theirs after a press too.
 
 Tab goes through the bar, the navigation, the header, the row of scopes, the page and More settings,
 and round; Shift+Tab goes the other way, and both skip a part with nothing to focus
@@ -1145,20 +1149,24 @@ form has one widget, whose typed text that sends. While text is being composed T
 since a move of the focus would throw it away.
 
 **A plugin's page** (`settings_ui::pages`) has the engine's form under the app's own header, which
-`SettingsScreen::draw_in` leaves to the app. The row under the title says whose values the page
-changes: This chart, which is the object's own values, All charts, which is your defaults, or a rule
-for the chart's symbol or timeframe. At its right Reset empties that layer as one undo step. The row
-leaves words out until it fits on one line, first the name after Reset, and in the end cuts a chosen
-rule's name. It counts Reset's room also while Reset doesn't show, so nothing in it moves when a
-value changes. The menu of rules is on the switch's track, and a chosen rule becomes one of the
-switch's options. Under the form, More settings shows the advanced fields of a plugin that has any.
-A plugin with several objects on a chart, and any indicator, has a page for each of them under its
-own, which then changes all charts only. An indicator's object also has the line that draws it, as a
-view beside Form and "Why this value?". A source no chart owns says This source instead of This
-chart, since every chart that reads it shares its values, and its plugin's page leads there only
-while it has some. The Quick panel is the same page of one object without the navigation, as tall as
-its form. A press outside the form reaches the form first, so a number typed there is sent before
-another page opens.
+`SettingsScreen::draw_in` leaves to the app. The header has the title, Remove for an indicator, and
+the views: Form, Line for what an indicator's object draws, and "Why this value?". The row under the
+title says whose values the page changes: This chart, which is the object's own values, All charts,
+which is your defaults, or a rule for the chart's symbol or timeframe. Where a page has only one
+place, such as All charts for a plugin that isn't on the chart, the row says so in words, without a
+control. Appearance has the row too, for App. Another place keeps the view on show. At its right
+Reset empties that layer as one undo step. The row leaves words out until it fits on one line, first
+the name after Reset, and in the end cuts a chosen rule's name. It counts Reset's room also while
+Reset doesn't show, so nothing in it moves when a value changes. The menu of rules is on the
+switch's track, and a chosen rule becomes one of the switch's options. Under the form, More settings
+shows the advanced fields of a plugin that has any. A plugin with several objects on a chart, and
+any indicator, has a page for each of them under its own, which then changes all charts. From there
+This chart leads back to the object the page was opened from, or to the only one. On the page of a
+plugin whose objects have their own, "Why this value?" says what your defaults hold. A source no
+chart owns says This source instead of This chart, since every chart that reads it shares its
+values, and its plugin's page leads there only while it has some. The Quick panel is the same page
+of one object without the navigation, as tall as its form. A press outside the form reaches the form
+first, so a number typed there is sent before another page opens.
 
 A colour in the form opens the engine's own picker beside its field. The dot of a changed value
 sends `FormEdit::Origin`, for which the screen opens an `achart_ui::Card` (`settings_ui::origin`):

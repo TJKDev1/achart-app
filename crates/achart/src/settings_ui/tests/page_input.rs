@@ -14,7 +14,9 @@ use super::super::views::{ChromeMessage, SCOPE_MENU};
 use super::super::{Action, Focus, Page, Region, SettingsEnv, SettingsUi, SubjectOpen, in_window};
 use super::interactions::{draws_ring, named};
 use super::pages::{candles, defaults_of, own_page, page_of, with_average};
-use super::{Fixture, SIZE, click, drawn_text, escape, near, release, send};
+use super::{
+    Fixture, SIZE, add_average, click, drawn_text, escape, near, plugin_defaults, release, send,
+};
 use crate::bundled::{CANDLES, LINE, MOVING_AVERAGE, SAMPLE_SOURCE};
 use crate::test_support::{CATALOG_ID, catalog_wasm, find_text_origin};
 
@@ -241,14 +243,14 @@ fn a_menu_of_rules_past_the_dialog_takes_its_press() {
     let theme = Theme::new(Mode::Dark);
     let env = fx.env(&theme);
     // With no room under the row, the menu opens above it.
-    let (ui, list) = rules_open(&fx, env, LogicalSize::new(1024, 150));
+    let (ui, list) = rules_open(&fx, env, LogicalSize::new(1024, 180));
     assert!(list.y >= 0.0 && list.y + list.height <= ui.layout.scopes.y + 5.0);
 
-    let low = LogicalSize::new(1024, 205);
+    let low = LogicalSize::new(1024, 235);
     let (mut ui, list) = rules_open(&fx, env, low);
-    assert!(list.y > ui.layout.scopes.y && list.y + list.height <= 205.0);
+    assert!(list.y > ui.layout.scopes.y && list.y + list.height <= 235.0);
     let dialog = ui.layout.dialog;
-    let on_list = (0..205u8)
+    let on_list = (0..235u8)
         .map(|y| Point::new(list.x + list.width / 2.0, f32::from(y)))
         .filter(|&point| contains(list, point) && !contains(dialog, point));
     let past: Vec<_> = on_list.collect();
@@ -269,7 +271,7 @@ fn a_forms_dropdown_past_the_dialog_takes_its_press() {
     let (fx, ..) = with_average("pages-form-dropdown");
     let theme = Theme::new(Mode::Dark);
     let env = fx.env(&theme);
-    let size = LogicalSize::new(1024, 205);
+    let size = LogicalSize::new(1024, 250);
     let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), SAMPLE_SOURCE);
     press_text(&mut ui, env, "1 hour", size);
     drop(ui.draw(env, size));
@@ -299,30 +301,136 @@ fn why_and_back_keeps_whose_values_the_page_changes() {
     };
     send(&mut ui, &fx.host, vec![change, ChromeMessage::SetWhy(true)]);
     drop(ui.draw(env, SIZE));
-    // The row's place belongs to the table there.
-    let row = ui.layout.scopes;
+    // The row stays over the table, and both take presses.
+    let (row, table) = (ui.layout.scopes, ui.layout.table);
     let on_row = Point::new(row.x + 5.0, row.y + 10.0);
-    assert_eq!(ui.region_at(env, on_row), Region::ViewBody(ui.layout.pane));
+    assert_eq!(ui.region_at(env, on_row), Region::Scopes(row));
+    let on_table = Point::new(table.x + 5.0, table.y + 5.0);
+    assert_eq!(ui.region_at(env, on_table), Region::ViewBody(table));
     let (views, _) = views(&fx.host, Some(fx.chart), average, true);
     send(&mut ui, &fx.host, vec![views[0].1.clone()]);
     assert_eq!((ui.page(), ui.why), (&rule, false));
 }
 
 #[test]
-fn the_row_shows_only_where_it_has_something_to_say() {
-    let (mut fx, ..) = with_average("pages-row");
+fn every_page_of_settings_has_the_same_head_and_its_first_field_at_one_height() {
+    let (mut fx, average, line) = with_average("pages-head");
     fx.host.load_plugin(&catalog_wasm(), &[]).unwrap();
     let theme = Theme::new(Mode::Dark);
     let env = fx.env(&theme);
-    for (plugin, has_row) in [(CANDLES, true), (CATALOG_ID, false), (LINE, false)] {
-        let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), plugin);
+    let plugin = |id: &str| Destination::Plugin(id.to_owned());
+    // Each page with its first field, and whose values it changes. The catalog has a heading first.
+    let pages = [
+        (Destination::App, "Light or dark", "App"),
+        (plugin(CANDLES), "Up", "All charts"),
+        (Destination::Subject(candles(&fx)), "Up", "This chart"),
+        (plugin(CATALOG_ID), "", "All charts"),
+        (plugin(LINE), "Colour", "All charts"),
+        (plugin(MOVING_AVERAGE), "Type", "All charts"),
+        (
+            Destination::Subject(Subject::Node(average)),
+            "Type",
+            "This chart",
+        ),
+        (
+            Destination::Subject(Subject::Series(line)),
+            "Colour",
+            "This chart",
+        ),
+    ];
+    let mut heads = Vec::new();
+    let mut fields = Vec::new();
+    for (page, field, place) in pages {
+        let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
+        ui.open_destination(&fx.host, page.clone());
         let commands = ui.draw(env, SIZE);
-        let line = ui.layout.scopes_rule(&theme);
-        assert_eq!(commands.contains(&line), has_row, "{plugin}");
-        let Layout { pane, form, .. } = ui.layout;
-        let expected = if has_row { form } else { pane };
-        assert!(near(ui.form_area(env).y, expected.y), "{plugin}");
+        assert!(commands.contains(&ui.layout.scopes_rule()), "{page:?}");
+        // The navigation may say the same, and comes before the page.
+        let at = |text: &str| {
+            let mut parts = commands.chunks(1).rev();
+            let origin = parts.find_map(|part| find_text_origin(part, text));
+            origin.unwrap_or_else(|| panic!("{text} on {page:?}: {:?}", drawn_text(&commands)))
+        };
+        heads.push([at("Change for").x, at("Change for").y, at(place).y]);
+        if !field.is_empty() {
+            fields.push(at(field));
+        }
     }
+    let same_head = heads.iter().flatten().zip(heads[0].iter().cycle());
+    assert!(
+        same_head.into_iter().all(|(&a, &b)| near(a, b)),
+        "{heads:?}"
+    );
+    // The main labels of a plugin are larger, in the middle of a row as tall.
+    let same_field = |at: &Point| near(at.x, fields[0].x) && (at.y - fields[0].y).abs() < 1.0;
+    assert!(fields.iter().all(same_field), "{fields:?}");
+}
+
+#[test]
+fn a_page_leads_back_to_the_object_it_was_opened_from() {
+    let (mut fx, first, _) = with_average("pages-back");
+    let inputs = plugin_defaults(&fx);
+    let second = add_average(&mut fx, &inputs);
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), MOVING_AVERAGE);
+    let texts = drawn_text(&ui.draw(env, SIZE));
+    assert!(!texts.iter().any(|text| text == "This chart"), "which one?");
+    for average in [first, second] {
+        let page = own_page(&fx, Subject::Node(average));
+        ui.open_destination(&fx.host, Destination::Subject(Subject::Node(average)));
+        press_text(&mut ui, env, "All charts", SIZE);
+        // Also after a press on the same page in the navigation.
+        let everywhere = Destination::Plugin(MOVING_AVERAGE.into());
+        ui.open_destination(&fx.host, everywhere);
+        assert_eq!(ui.page(), &Page::Plugin(MOVING_AVERAGE.into()));
+        press_text(&mut ui, env, "This chart", SIZE);
+        assert_eq!(ui.page(), &page);
+    }
+    // Another plugin's page isn't about it.
+    ui.open_destination(&fx.host, Destination::Plugin(SAMPLE_SOURCE.into()));
+    let texts = drawn_text(&ui.draw(env, SIZE));
+    assert!(!texts.iter().any(|text| text == "This chart"));
+}
+
+#[test]
+fn why_stays_on_show_from_place_to_place() {
+    let (fx, average, _) = with_average("pages-why-place");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
+    let average = Destination::Subject(Subject::Node(average));
+    ui.open_destination(&fx.host, average.clone());
+    press_text(&mut ui, env, "Why this value?", SIZE);
+    let open = ChromeMessage::OpenWhy(Some("length".into()));
+    send(&mut ui, &fx.host, vec![open]);
+    press_text(&mut ui, env, "All charts", SIZE);
+    assert_eq!(ui.page(), &Page::Plugin(MOVING_AVERAGE.into()));
+    assert_eq!((ui.why, ui.why_open.as_deref()), (true, Some("length")));
+    // The navigation opens a page on its form.
+    ui.open_destination(&fx.host, average);
+    assert_eq!((ui.why, &ui.why_open), (false, &None));
+}
+
+#[test]
+fn the_menu_of_rules_opens_over_the_table_of_why() {
+    let fx = with_rules("pages-why-rules");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), CANDLES);
+    press_text(&mut ui, env, "Why this value?", SIZE);
+    let button = rules_button(&mut ui, env, SIZE);
+    drop(press(&mut ui, env, button, SIZE));
+    let commands = ui.draw(env, SIZE);
+    let last = |text: &str| {
+        let has = |part: &[Command]| find_text_origin(part, text).is_some();
+        commands.chunks(1).rposition(has).expect(text)
+    };
+    assert!(last("BTC charts") > last("Set by"), "over it");
+    press_text(&mut ui, env, "BTC charts", SIZE);
+    let btc = defaults_of(CANDLES, Variant::Symbol("BTC".into()));
+    assert_eq!(ui.page(), &page_of(candles(&fx), btc));
+    assert!(ui.why);
 }
 
 #[test]
@@ -398,13 +506,13 @@ fn more_settings_starts_under_the_labels_and_keeps_its_room() {
     let env = fx.env(&theme);
     let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), CATALOG_ID);
     drop(ui.draw(env, SIZE));
-    let pane = ui.layout.pane;
+    let whole = ui.layout.form;
     let form = ui.form_area(env);
     assert_eq!(
         form,
         Rect {
-            height: pane.height - 40.0,
-            ..pane
+            height: whole.height - 40.0,
+            ..whole
         }
     );
     let height = ui.draw_form(env).unwrap().height;
@@ -466,11 +574,12 @@ fn the_row_shows_a_ring_for_keys_and_leaves_them_when_it_goes() {
     assert_eq!(ui.page(), &own_page(&fx, candles(&fx)));
     assert!(draws_ring(&theme, &ui.draw(env, SIZE)));
 
-    // An average's page for all charts has no row, so the keys go to the navigation.
     ui.open_destination(&fx.host, Destination::Subject(Subject::Node(average)));
     press_text(&mut ui, env, "All charts", SIZE);
     assert_eq!(ui.page(), &Page::Plugin(MOVING_AVERAGE.into()));
     assert_eq!(ui.focus, Focus::Scopes);
+    // Changed has no row, so the keys go to the navigation.
+    send(&mut ui, &fx.host, vec![ChromeMessage::SelectChanged]);
     drop(ui.input(env, &named(NamedKey::Tab), SIZE));
     assert_eq!(ui.focus, Focus::Sidebar);
 }

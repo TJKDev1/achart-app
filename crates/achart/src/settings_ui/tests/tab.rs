@@ -14,7 +14,9 @@ use super::super::catalog::default_target;
 use super::super::layout::contains;
 use super::super::search::Destination;
 use super::super::tab::direction;
-use super::super::views::{ChromeMessage, REMOVE_BUTTON, RESET_PAGE, SCOPE_SWITCH, SEARCH_FIELD};
+use super::super::views::{
+    ChromeMessage, REMOVE_BUTTON, RESET_PAGE, SCOPE_SWITCH, SEARCH_FIELD, VIEW_SWITCH,
+};
 use super::super::{Action, Change, Focus, Page, SettingsEnv, SettingsUi, SubjectOpen};
 use super::interactions::{draws_ring, named, rings};
 use super::pages::{candles, with_average};
@@ -42,7 +44,7 @@ fn part_with_focus(ui: &SettingsUi, env: SettingsEnv<'_>) -> Rect {
         Focus::Header => layout.header,
         Focus::Scopes => layout.scopes,
         Focus::Form => ui.form_area(env),
-        Focus::Pane => layout.pane,
+        Focus::Pane => ui.pane_area(),
         Focus::More => ui.more_at.expect("More settings"),
     }
 }
@@ -143,16 +145,22 @@ fn tab_skips_a_part_with_nothing_to_focus() {
         order.truncate(5);
         order
     };
-    // No views and no row of scopes on a source's page, and no More settings.
+    // Only one place to change on a source's page, so its row has no control, and no More settings.
     let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), SAMPLE_SOURCE);
     let order = parts(&mut ui, 24);
     assert_eq!(
-        order[..4],
-        [Focus::Bar, Focus::Sidebar, Focus::Form, Focus::Bar]
+        order,
+        [
+            Focus::Bar,
+            Focus::Sidebar,
+            Focus::Header,
+            Focus::Form,
+            Focus::Bar
+        ]
     );
     let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), CATALOG_ID);
     let order = parts(&mut ui, 24);
-    assert_eq!(order[2..5], [Focus::Form, Focus::More, Focus::Bar]);
+    assert_eq!(order[2..5], [Focus::Header, Focus::Form, Focus::More]);
 
     // The Quick panel has no navigation.
     let stack = fx.host.settings_stack(Subject::Node(average)).unwrap();
@@ -214,7 +222,7 @@ fn leaving_a_form_with_tab_sends_what_was_typed() {
         panic!("the length, once: {actions:?}");
     };
     assert_eq!(change, &Change::Set(Setting::Int(33)));
-    assert_eq!(ui.focus, Focus::Sidebar, "before the form");
+    assert_eq!(ui.focus, Focus::Scopes, "before the form");
     let commands = ui.draw(env, SIZE);
     assert!(drawn_text(&commands).iter().any(|text| text == "20"));
 }
@@ -388,7 +396,7 @@ fn tab_leaves_a_form_with_one_field_and_sends_what_was_typed() {
     let env = fx.env(&theme);
     for (key, next) in [
         (named(NamedKey::Tab), Focus::Bar),
-        (shift_tab(), Focus::Sidebar),
+        (shift_tab(), Focus::Header),
     ] {
         let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), ONE_NUMBER_ID);
         drop(ui.draw(env, SIZE));
@@ -581,8 +589,8 @@ fn a_reset_by_key_leaves_the_focus_beside_it() {
         fx.app.draw(&mut fx.host, fx.window, SIZE).unwrap()
     };
     fx.app.settings.as_mut().unwrap().focus = Focus::Header;
-    // The places, the menu of rules, and Reset.
-    for _ in 0..3 {
+    // The views, the places, the menu of rules, and Reset.
+    for _ in 0..4 {
         key(&mut fx, NamedKey::Tab);
     }
     let focused = |fx: &Fixture| {
@@ -690,19 +698,14 @@ fn remove_is_quiet_until_the_pointer_or_the_focus_is_on_it() {
     assert_eq!(ui.header_ui.focus(), Some(REMOVE_BUTTON));
     assert_eq!(color_of(&let_go, "Remove"), muted);
 
-    // The next page doesn't have it, so the next key goes to that page's form.
+    // The next page doesn't have it, so the next key goes to that page's views.
     drop(input(&mut fx, &named(NamedKey::Enter)));
     assert!(fx.host.graph().description(average).is_none());
     let ui = fx.app.settings.as_ref().unwrap();
     assert_eq!(ui.page(), &Page::Plugin(MOVING_AVERAGE.into()));
     let first = input(&mut fx, &named(NamedKey::Tab));
     let ui = fx.app.settings.as_ref().unwrap();
-    assert_eq!(ui.focus, Focus::Form);
-    let [ring] = rings(&fx.app.theme, &first)[..] else {
-        panic!("one ring");
-    };
-    assert!(contains(
-        ui.form_area(fx.env(&fx.app.theme)),
-        Point::new(ring.x, ring.y)
-    ));
+    assert_eq!(ui.focus, Focus::Header);
+    assert_eq!(ui.header_ui.focus(), Some(VIEW_SWITCH));
+    assert_eq!(rings(&fx.app.theme, &first).len(), 1);
 }
