@@ -3,7 +3,8 @@
 use achart_core::Setting;
 use achart_desktop::{LogicalSize, MultiWindowApp as _, Subject, Variant};
 use achart_draw::input::{
-    Input, KeyState, Modifiers, NamedKey, PointerAction, PointerEvent, TextEvent,
+    Input, KeyState, Modifiers, NamedKey, PointerAction, PointerEvent, TextEvent, TouchEvent,
+    TouchPhase,
 };
 use achart_draw::theme::{LengthToken, Mode, Theme};
 use achart_draw::{Point, Rect};
@@ -17,9 +18,11 @@ use super::super::views::{ChromeMessage, RESET_PAGE, SCOPE_SWITCH, SEARCH_FIELD}
 use super::super::{Action, Change, Focus, Page, SettingsEnv, SettingsUi, SubjectOpen};
 use super::interactions::{draws_ring, named, rings};
 use super::pages::{candles, with_average};
-use super::{Fixture, SIZE, click, drawn_text, key_press, send};
+use super::{Fixture, SIZE, click, drawn_text, key_press, release, send};
 use crate::bundled::{CANDLES, LINE, MOVING_AVERAGE, SAMPLE_SOURCE};
-use crate::test_support::{CATALOG_ID, ONE_NUMBER_ID, catalog_wasm, one_number_wasm};
+use crate::test_support::{
+    CATALOG_ID, ONE_NUMBER_ID, catalog_wasm, find_text_origin, one_number_wasm,
+};
 
 fn shift_tab() -> Input {
     let tab = achart_draw::input::Key::Named(NamedKey::Tab);
@@ -456,6 +459,87 @@ fn tab_leaves_text_being_composed_alone() {
     drop(ui.text(env, &TextEvent::Commit("21".into())));
     let outcome = ui.input(env, &named(NamedKey::Tab), SIZE);
     assert_eq!((outcome.actions.len(), ui.focus), (1, Focus::Bar));
+}
+
+/// How a composition in a form ends without the form getting any text of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ends {
+    PressInNavigation,
+    PressOnField,
+    TapOnField,
+    OtherPage,
+    InputMethodGivesUp,
+    WindowLosesKeyboard,
+}
+
+/// Ends the composition in the form of `ui`, the sample's page, as `how` says.
+fn end_composition(ui: &mut SettingsUi, env: SettingsEnv<'_>, how: Ends) {
+    // The start of a page's name in the navigation, or the switch at the right of its field's.
+    let beside = |ui: &mut SettingsUi, text: &str, right: f32| {
+        let at = find_text_origin(&ui.draw(env, SIZE), text).expect(text);
+        Point::new(at.x + right, at.y - 4.0)
+    };
+    let live_bars = 214.0;
+    match how {
+        Ends::PressInNavigation | Ends::PressOnField => {
+            let at = if how == Ends::PressOnField {
+                beside(ui, "Live bars", live_bars)
+            } else {
+                beside(ui, "Candles", 4.0)
+            };
+            drop(ui.input(env, &click(at), SIZE));
+            drop(ui.input(env, &release(at), SIZE));
+        }
+        Ends::TapOnField => {
+            let point = beside(ui, "Live bars", live_bars);
+            for phase in [TouchPhase::Started, TouchPhase::Ended] {
+                let tap = TouchEvent {
+                    finger: 1,
+                    phase,
+                    point,
+                };
+                drop(ui.input(env, &Input::Touch(tap), SIZE));
+            }
+        }
+        Ends::OtherPage => {
+            ui.open_destination(env.host, Destination::Plugin(CANDLES.into()));
+        }
+        Ends::InputMethodGivesUp => drop(ui.text(env, &composing(""))),
+        Ends::WindowLosesKeyboard => drop(ui.text(env, &TextEvent::FocusLost)),
+    }
+}
+
+#[test]
+fn tab_moves_on_once_a_composition_in_the_form_ended_without_a_word() {
+    let fx = Fixture::new("tab-composition-ends");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let tab = named(NamedKey::Tab);
+    let mut stuck = vec![
+        Ends::PressInNavigation,
+        Ends::PressOnField,
+        Ends::TapOnField,
+        Ends::OtherPage,
+        Ends::InputMethodGivesUp,
+        Ends::WindowLosesKeyboard,
+    ];
+    stuck.retain(|&how| {
+        let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), SAMPLE_SOURCE);
+        drop(ui.draw(env, SIZE));
+        let found = (0..8).any(|_| {
+            drop(ui.input(env, &tab, SIZE));
+            drop(ui.draw(env, SIZE));
+            ui.text_area().is_some()
+        });
+        assert!(found && ui.focus == Focus::Form, "a number of the form");
+        drop(ui.text(env, &composing("2")));
+        end_composition(&mut ui, env, how);
+        ui.focus = Focus::Form;
+        let before = rings(&theme, &ui.draw(env, SIZE));
+        drop(ui.input(env, &tab, SIZE));
+        before == rings(&theme, &ui.draw(env, SIZE))
+    });
+    assert_eq!(stuck, []);
 }
 
 #[test]

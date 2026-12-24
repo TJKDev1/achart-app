@@ -251,7 +251,8 @@ pub(crate) struct SettingsUi {
     /// the row of scopes and More settings show their focus ring only then: they already show what
     /// a press did. The form, and the pages without one, show theirs after a press too.
     by_key: bool,
-    /// Whether an input method is composing text in the form, whose widgets are the engine's.
+    /// Whether an input method is composing text in the form, whose widgets are the engine's. A
+    /// press and another page end that without a text event.
     form_composing: bool,
 }
 
@@ -910,8 +911,12 @@ impl SettingsUi {
         }
         match input {
             Input::Key(_) => self.by_key = true,
-            Input::Pointer(_) if is_primary_press(input) => self.by_key = false,
-            Input::Pointer(_) | Input::Wheel(_) | Input::Touch(_) => {}
+            Input::Pointer(_) if is_primary_press(input) => {
+                self.by_key = false;
+                self.form_composing = false;
+            }
+            Input::Touch(_) => self.form_composing = false,
+            Input::Pointer(_) | Input::Wheel(_) => {}
         }
         let (draft, field) = (self.draft.clone(), self.pane_ui.focus());
         let mut outcome = self.route_input(env, input);
@@ -1440,6 +1445,7 @@ impl SettingsUi {
     fn switch_page(&mut self, page: Page) {
         let more = self.screen.advanced() && self.page.plugin() == page.plugin();
         self.page = page;
+        self.form_composing = false;
         self.query.clear();
         self.why = false;
         self.why_open = None;
