@@ -8,9 +8,9 @@ use achart_host::settings_schema::{Importance, SettingsSchema};
 use achart_host::{LayerValues, View};
 
 use super::catalog::{
-    ALL_CHARTS, ChartSubject, SHARED_PLACE, chart_subjects, default_target, display_name,
-    format_setting, given_again, is_shared, non_default_settings, own_place, plugin_schema,
-    scope_label, subject_plugin, subject_title,
+    ALL_CHARTS, APP_PLACE, ChartSubject, SHARED_PLACE, WhyEntry, chart_subjects, default_target,
+    display_name, format_setting, given_again, is_shared, non_default_settings, own_place,
+    plugin_schema, scope_label, subject_plugin, subject_title, why_defaults, why_entries,
 };
 use super::search::{Destination, SearchHit, SearchResults};
 use super::views::{ChromeMessage, NavItem, NavSection, WHY};
@@ -121,6 +121,25 @@ fn object_on(host: &Host, chart: Option<ChartId>, plugin: &str) -> Option<Subjec
         return None;
     }
     objects.first().map(|object| object.subject)
+}
+
+/// The object of `plugin` on `chart` that This chart leads to from its page for all charts: the one
+/// it is also the page of, the one the page was opened from, which is `from`, or the only one.
+fn object_beside(
+    host: &Host,
+    chart: Option<ChartId>,
+    plugin: &str,
+    from: Option<Subject>,
+) -> Option<Subject> {
+    let own = object_on(host, chart, plugin);
+    let mut objects = chart_subjects(host, chart?);
+    objects.retain(|object| object.plugin == plugin);
+    let opened = objects.iter().find(|object| Some(object.subject) == from);
+    let only = match &objects[..] {
+        [only] => Some(only),
+        _ => None,
+    };
+    own.or_else(|| opened.or(only).map(|object| object.subject))
 }
 
 /// The navigation: Changed with `changed` as its count, Appearance, then each plugin with
@@ -279,6 +298,32 @@ pub(super) fn views(
     (views, shown)
 }
 
+/// The views of a plugin's page for all charts, as [`views`] gives those of an object: a line of
+/// what the plugin works out has a page of its own.
+pub(super) fn plugin_views(why: bool) -> (Vec<(String, ChromeMessage)>, usize) {
+    let form = ("Form".to_owned(), ChromeMessage::SetWhy(false));
+    let sources = (WHY.to_owned(), ChromeMessage::SetWhy(true));
+    (vec![form, sources], usize::from(why))
+}
+
+/// Each field of `page` with where its value was set, for "Why this value?". The page of a plugin
+/// that is also its one object's says what applies to that object.
+pub(super) fn why_on(
+    host: &Host,
+    preferences: &Preferences,
+    chart: Option<ChartId>,
+    page: &Page,
+) -> Vec<WhyEntry> {
+    match page {
+        Page::App | Page::Changed => Vec::new(),
+        Page::Subject { subject, .. } => why_entries(host, *subject),
+        Page::Plugin(id) => object_on(host, chart, id).map_or_else(
+            || why_defaults(host, preferences, id),
+            |object| why_entries(host, object),
+        ),
+    }
+}
+
 /// The name of the column the line `subject` draws.
 fn column_of(host: &Host, subject: Subject) -> Option<String> {
     let schema = plugin_schema(host, &subject_plugin(host, subject)?)?;
@@ -293,6 +338,8 @@ pub(super) struct Scopes {
     /// This chart, or This source for one that several charts may read, and All charts, with the
     /// page of each, if there is more than one.
     pub(super) places: Vec<(&'static str, ChromeMessage)>,
+    /// The place the page changes when it is the only one, such as All charts.
+    pub(super) place: &'static str,
     /// The index in `places` of the one the page changes. One past the end for a rule.
     pub(super) shown: usize,
     /// The rules for the chart's symbol and timeframe, and the name of the one the page changes.
@@ -302,6 +349,26 @@ pub(super) struct Scopes {
     pub(super) reset: Option<(String, LayerTarget)>,
     /// The name of what Reset resets, also while it has nothing to reset.
     pub(super) name: String,
+}
+
+impl Scopes {
+    /// Whether nothing in the row takes a press or the focus.
+    pub(super) fn is_only_words(&self) -> bool {
+        self.places.is_empty() && self.rules.is_empty() && self.reset.is_none()
+    }
+
+    /// The scopes of a page that only ever changes `place`, with nothing to reset.
+    fn only(place: &'static str) -> Self {
+        Self {
+            places: Vec::new(),
+            place,
+            shown: 0,
+            rules: Vec::new(),
+            rule: None,
+            reset: None,
+            name: String::new(),
+        }
+    }
 }
 
 /// `own_name`, such as This chart, and All charts for `object`, of `plugin`, whose layers are
@@ -331,8 +398,8 @@ fn places_of(
     } else {
         let everywhere = Destination::Plugin(plugin.to_owned());
         (
-            ChromeMessage::Open(Destination::Subject(object)),
-            ChromeMessage::Open(everywhere),
+            ChromeMessage::OpenPlace(Destination::Subject(object)),
+            ChromeMessage::OpenPlace(everywhere),
         )
     };
     vec![(own_name, here), (ALL_CHARTS, everywhere)]
@@ -376,17 +443,22 @@ pub(super) fn rules_on(host: &Host, chart: Option<ChartId>, plugin: &str) -> Vec
 }
 
 /// The page that changes your defaults for `rule` of `plugin`, which is on one of its objects on
-/// `chart`, or `None` if the chart has none.
+/// `chart`, or `None` if the chart has none: on the one that This chart leads to from the page
+/// opened from the page of `from`, or else the first.
 pub(super) fn rule_page(
     host: &Host,
     chart: Option<ChartId>,
-    plugin: &str,
+    (plugin, from): (&str, Option<Subject>),
     rule: Variant,
 ) -> Option<Page> {
-    let objects = chart_subjects(host, chart?);
-    let object = objects.into_iter().find(|object| object.plugin == plugin)?;
+    let first = || {
+        let mut objects = chart_subjects(host, chart?).into_iter();
+        let object = objects.find(|object| object.plugin == plugin)?;
+        Some(object.subject)
+    };
+    let subject = object_beside(host, chart, plugin, from).or_else(first)?;
     Some(Page::Subject {
-        subject: object.subject,
+        subject,
         target: LayerTarget {
             variant: rule,
             ..your_defaults(plugin)
@@ -443,17 +515,19 @@ pub(super) fn advanced_fields(host: &Host, page: &Page) -> usize {
         .count()
 }
 
-/// The scopes of `page`, or `None` for one that changes the app's own settings.
+/// The scopes of `page`, which was opened from the page of `from`, or `None` for one without
+/// settings of its own.
 pub(super) fn scopes(
     host: &Host,
     preferences: &Preferences,
     chart: Option<ChartId>,
-    page: &Page,
+    (page, from): (&Page, Option<Subject>),
 ) -> Option<Scopes> {
     let (plugin, object, target) = match page {
-        Page::App | Page::Changed => return None,
+        Page::Changed => return None,
+        Page::App => return Some(Scopes::only(APP_PLACE)),
         Page::Plugin(id) => {
-            let object = object_on(host, chart, id);
+            let object = object_beside(host, chart, id, from);
             (id.clone(), object, your_defaults(id))
         }
         Page::Subject {
@@ -489,6 +563,7 @@ pub(super) fn scopes(
     let name = reset_name(host, &target);
     Some(Scopes {
         places,
+        place: ALL_CHARTS,
         shown,
         rules,
         rule,

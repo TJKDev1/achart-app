@@ -56,6 +56,12 @@ The settings page is one surface the host draws (engine ADR 0064) in one of thre
   it. It remembers its size, position and monitor, and comes to the front if it is already
   open.
 
+The dialog starts 8 px below the toolbar and ends 8 px above the status bar, so it covers none of
+their labels, and is at most 820 px high.
+
+Every page of settings has one head: the title, with the views at its right, then "Change for" with
+the scope and Reset, then a line. The first field is at the same height on every page.
+
 Tab goes through the bar, the navigation, the page's header, the row that says whose values it
 changes, the fields and More settings, then round. Shift+Tab goes the other way.
 
@@ -95,9 +101,10 @@ Users see a few scopes, never the engine's stack.
 
 The scope control is a segmented control: This chart · All charts, plus one menu segment with
 "BTC-PERP charts", "BTC-PERP 1h charts" and "Other symbol or timeframe…". "This chart" hovers as
-"This chart, any symbol". The chart's own symbol and timeframe variants appear only in the
-advanced view. App settings show no scope control and say "App" wherever a scope shows: Changed,
-History, the dot's card.
+"This chart, any symbol". The chart's own symbol and timeframe variants appear only in the advanced
+view. Where there is only one scope, the page says it in words in the control's place. App settings
+show no scope control and say "App" wherever a scope shows: the page's head, Changed, History, the
+dot's card.
 
 Precedence follows ADR 0062: a narrower scope beats a variant of a broader one. A value set on
 this chart beats "BTC-PERP charts", because the user set it while looking at this chart.
@@ -193,7 +200,8 @@ here. A value the same as the one it covers changes nothing and isn't listed: an
 
 **Why this value?** is the page's advanced view: a table of each field's value and where it is set.
 A row opens to the values that one covers, the next to apply first, each with Reset (ADR 0062's
-`Resolved::setters`).
+`Resolved::setters`). On a page for all charts it lists your defaults as the preferences file has
+them, as the form there does; a workspace that keeps its own copy of them may use another value.
 
 **Inspect.** Right-click any pixel, or press Shift+F10 or Menu on a focused object. The card names the
 object, the setting and the token that drew it. Actions, in order: "Change for this chart", "Edit

@@ -361,6 +361,9 @@ pub(super) fn own_place(host: &Host, object: Subject) -> &'static str {
 /// The name of the place of a plugin's values for every chart.
 pub(super) const ALL_CHARTS: &str = "All charts";
 
+/// Where the app's own settings apply.
+pub(super) const APP_PLACE: &str = "App";
+
 /// The name of the place of a shared source's own values.
 pub(super) const SHARED_PLACE: &str = "This source";
 
@@ -520,7 +523,7 @@ fn collect_app_changed(host: &Host, preferences: &Preferences, groups: &mut Chan
         let reset = EditTarget::App {
             field: field.name.clone(),
         };
-        let row = changed_row(field, value, "App", ChangedIn::App, Some(reset));
+        let row = changed_row(field, value, APP_PLACE, ChangedIn::App, Some(reset));
         groups.add(super::APP_PAGE, None, row);
     };
     for field in app_schema.fields() {
@@ -745,6 +748,46 @@ pub(crate) fn why_entries(host: &Host, subject: Subject) -> Vec<WhyEntry> {
         .collect()
 }
 
+/// Each field of `plugin` with its value in your defaults for all charts, and where that is set:
+/// for all charts, or nowhere.
+pub(super) fn why_defaults(host: &Host, preferences: &Preferences, plugin: &str) -> Vec<WhyEntry> {
+    let Some(schema) = plugin_schema(host, plugin) else {
+        return Vec::new();
+    };
+    let values = preferences.plugin(plugin, schema);
+    let entry = |field: &Field| {
+        let default = default_source(field);
+        let set = changed_value(field, &values).map(|value| WhySource {
+            place: ALL_CHARTS.to_owned(),
+            value: format_setting(field, value),
+            reset: Some(EditTarget::Plugin {
+                plugin: plugin.to_owned(),
+                field: field.name.clone(),
+            }),
+        });
+        let (winner, covered) = match set {
+            Some(set) => (set, vec![default]),
+            None => (default, Vec::new()),
+        };
+        WhyEntry {
+            field: field.name.clone(),
+            label: field.label.clone(),
+            winner,
+            covered,
+        }
+    };
+    schema.fields().map(entry).collect()
+}
+
+/// `field`'s default, which every other value covers.
+fn default_source(field: &Field) -> WhySource {
+    WhySource {
+        place: "Default".to_owned(),
+        value: format_setting(field, &field.default_value()),
+        reset: None,
+    }
+}
+
 fn why_entry(
     field: &Field,
     resolved: &Resolved,
@@ -762,11 +805,7 @@ fn why_entry(
                 .get(index)
                 .and_then(|target| layer_reset(target, field)),
         });
-    let default = WhySource {
-        place: "Default".to_owned(),
-        value: format_setting(field, &field.default_value()),
-        reset: None,
-    };
+    let default = default_source(field);
     let first = sources.next();
     let mut covered: Vec<_> = sources.collect();
     let winner = match first {

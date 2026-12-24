@@ -37,6 +37,79 @@ const EMPTY: Rect = Rect {
     height: 0.0,
 };
 
+/// How much of a window's top and foot the shell's bars take, 0 for a bar it doesn't draw.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct ShellBars {
+    pub(crate) top: f32,
+    pub(crate) foot: f32,
+}
+
+/// The window the dialog is in. The dialog goes between its bars.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Room {
+    pub(crate) size: LogicalSize<u32>,
+    pub(crate) bars: ShellBars,
+}
+
+impl From<LogicalSize<u32>> for Room {
+    fn from(size: LogicalSize<u32>) -> Self {
+        let bars = ShellBars::default();
+        Self { size, bars }
+    }
+}
+
+impl Room {
+    fn window(self) -> Rect {
+        #[expect(clippy::cast_precision_loss, reason = "window sizes fit in f32")]
+        let (width, height) = (self.size.width as f32, self.size.height as f32);
+        Rect {
+            width,
+            height,
+            ..EMPTY
+        }
+    }
+
+    /// Where the dialog of `shape` goes: `space.medium` from each bar, so it covers none of their
+    /// labels, or with the margin it has at its sides where there is no bar.
+    fn dialog(self, theme: &Theme, shape: Shape) -> Rect {
+        let margin = theme.length(LengthToken::LargeSpace);
+        let window = self.window();
+        let beside = |bar: f32| {
+            if bar > 0.0 {
+                // On whole pixels its edges stay sharp.
+                (bar + theme.length(LengthToken::MediumSpace)).ceil()
+            } else {
+                margin
+            }
+        };
+        let top = beside(self.bars.top).min(window.height);
+        // The line along its foot is drawn under its edge, and the one along its top inside it.
+        let line = if self.bars.foot > 0.0 {
+            theme.length(LengthToken::ThinLineWidth)
+        } else {
+            0.0
+        };
+        let free = (window.height - top - beside(self.bars.foot) - line).max(0.0);
+        let (max_width, max_height) = match shape {
+            Shape::Full | Shape::FullWithPreview => (MAX_FULL_WIDTH, MAX_FULL_HEIGHT),
+            Shape::Quick { height } => (MAX_QUICK_WIDTH, height.unwrap_or(f32::INFINITY)),
+        };
+        let width = (window.width - 2.0 * margin).clamp(0.0, max_width);
+        let height = free.min(max_height);
+        Rect {
+            x: (window.width - width) / 2.0,
+            y: match shape {
+                // The whole dialog hangs from the top bar.
+                Shape::Full | Shape::FullWithPreview => top,
+                // A panel as tall as its form is in the middle.
+                Shape::Quick { .. } => (top + (free - height) / 2.0).floor(),
+            },
+            width,
+            height,
+        }
+    }
+}
+
 /// Which of its two shapes the dialog has.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Shape {
@@ -66,14 +139,23 @@ pub(crate) struct Layout {
     pub(crate) sidebar: Option<Rect>,
     /// The page's title and buttons.
     pub(crate) header: Rect,
-    /// The row under the title that says whose values a plugin's page changes.
+    /// The row under the title that says whose values a page of settings changes.
     pub(crate) scopes: Rect,
-    /// Where a page's content goes: under the header.
+    /// Where the content of a page without that row goes: under the header.
     pub(crate) pane: Rect,
-    /// Where a plugin's form goes: under [`scopes`](Self::scopes).
+    /// Where a page's fields go: under [`scopes`](Self::scopes).
     pub(crate) form: Rect,
+    /// Where the fields of a page that draws them itself go, so that they end up in the same place:
+    /// `achart-ui` insets a scrolled column by two focus rings' reach, which the engine's form
+    /// makes up for.
+    pub(crate) fields: Rect,
+    /// Where a page's table goes, closer under [`scopes`](Self::scopes), since it starts with its
+    /// headings.
+    pub(crate) table: Rect,
     /// The surface of the preview, from the bar to the dialog's foot, if there is one.
     pub(crate) preview: Option<Rect>,
+    /// The height of the line between [`scopes`](Self::scopes) and what is under them.
+    rule: f32,
     /// The radius of the dialog's corners, 0 for square ones.
     radius: f32,
 }
@@ -91,80 +173,57 @@ impl Default for Layout {
             scopes: EMPTY,
             pane: EMPTY,
             form: EMPTY,
+            fields: EMPTY,
+            table: EMPTY,
             preview: None,
+            rule: 0.0,
             radius: 0.0,
         }
     }
 }
 
 impl Layout {
-    /// Computes the dialog's regions for a window of `size` in `theme`.
+    /// Computes the dialog's regions in the window `room` in `theme`.
     #[must_use]
-    pub(crate) fn compute(theme: &Theme, size: LogicalSize<u32>, shape: Shape) -> Self {
+    pub(crate) fn compute(theme: &Theme, room: impl Into<Room>, shape: Shape) -> Self {
         let small = theme.length(LengthToken::SmallSpace);
         let margin = theme.length(LengthToken::LargeSpace);
         // `achart-ui` insets what it draws by a focus ring's reach.
         let ring = theme.length(LengthToken::FocusWidth);
         let control = theme.length(LengthToken::ControlHeight) + 2.0 * ring;
-        #[expect(clippy::cast_precision_loss, reason = "window sizes fit in f32")]
-        let (win_w, win_h) = (size.width as f32, size.height as f32);
-        let window = Rect {
-            width: win_w,
-            height: win_h,
-            ..EMPTY
-        };
-        let (max_w, max_h) = match shape {
-            Shape::Full | Shape::FullWithPreview => (MAX_FULL_WIDTH, MAX_FULL_HEIGHT),
-            Shape::Quick { height } => (MAX_QUICK_WIDTH, height.unwrap_or(f32::INFINITY)),
-        };
-        let width = (win_w - 2.0 * margin).clamp(0.0, max_w);
-        let height = (win_h - 2.0 * margin).clamp(0.0, max_h);
-        let dialog = Rect {
-            x: (win_w - width) / 2.0,
-            y: (win_h - height) / 2.0,
-            width,
-            height,
-        };
+        let room = room.into();
+        let dialog = room.dialog(theme, shape);
         let bar = Rect {
-            height: (control + 2.0 * (small - ring)).min(height),
+            height: (control + 2.0 * (small - ring)).min(dialog.height),
             ..dialog
         };
         let bar_content = Rect {
             x: bar.x + margin,
             y: bar.y + small - ring,
-            width: (width - margin - small).max(0.0),
+            width: (bar.width - margin - small).max(0.0),
             height: (bar.height - 2.0 * (small - ring)).max(0.0),
         };
         let under_bar = Rect {
             y: bar.y + bar.height,
-            height: height - bar.height,
+            height: dialog.height - bar.height,
             ..dialog
         };
         let framed = Self {
-            window,
+            window: room.window(),
             dialog,
             bar,
             bar_content,
-            nav: None,
-            sidebar: None,
-            header: EMPTY,
-            scopes: EMPTY,
-            pane: under_bar,
-            form: EMPTY,
-            preview: None,
             radius: theme.length(LengthToken::LargeRadius),
+            ..Self::default()
         };
-        framed.with_page(theme, shape)
+        framed.with_columns(theme, shape, under_bar)
     }
 
-    /// This layout with a page's column in place of everything under the bar, beside the
-    /// navigation and the preview if `shape` has them.
-    fn with_page(self, theme: &Theme, shape: Shape) -> Self {
+    /// This layout with the columns of `under_bar`: a page, beside the navigation and the preview if
+    /// `shape` has them.
+    fn with_columns(self, theme: &Theme, shape: Shape, under_bar: Rect) -> Self {
         let has_nav = !matches!(shape, Shape::Quick { .. });
-        let pad = theme.length(LengthToken::MediumSpace);
         let margin = theme.length(LengthToken::LargeSpace);
-        let ring = theme.length(LengthToken::FocusWidth);
-        let under_bar = self.pane;
         let nav_width = if has_nav {
             (under_bar.width * SIDEBAR_RATIO)
                 .clamp(MIN_SIDEBAR_WIDTH, SIDEBAR_WIDTH)
@@ -195,40 +254,72 @@ impl Layout {
         } else {
             ((room - MAX_PAGE_WIDTH) / 2.0).clamp(margin, 2.0 * margin)
         };
-        let header = Rect {
+        let page = Rect {
             x: nav.x + nav_width + beside,
-            y: under_bar.y + margin - ring,
             width: (room - 2.0 * beside).clamp(0.0, MAX_PAGE_WIDTH),
-            height: theme.length(LengthToken::ControlHeight) + 2.0 * ring,
-        };
-        let foot = under_bar.y + under_bar.height - pad;
-        let below = |top: f32| Rect {
-            y: top,
-            height: (foot - top).max(0.0),
-            ..header
-        };
-        let under_header = header.y + header.height;
-        let scopes = Rect {
-            y: under_header + pad - 2.0 * ring,
-            ..header
+            ..under_bar
         };
         Self {
             nav: has_nav.then_some(nav),
-            sidebar: has_nav.then(|| inset(nav, pad)),
+            sidebar: has_nav.then(|| inset(nav, theme.length(LengthToken::MediumSpace))),
+            preview,
+            ..self.with_rows(theme, has_nav, page)
+        }
+    }
+
+    /// This layout with the parts of `page` under each other. A page beside the navigation has the
+    /// design's room above its title and between its parts, and the panel of one object is tighter.
+    fn with_rows(self, theme: &Theme, has_nav: bool, page: Rect) -> Self {
+        let pad = theme.length(LengthToken::MediumSpace);
+        let margin = theme.length(LengthToken::LargeSpace);
+        let ring = theme.length(LengthToken::FocusWidth);
+        let (above, between, slack) = if has_nav {
+            (margin + pad, margin, ring)
+        } else {
+            (margin, pad, 0.0)
+        };
+        let row = |y: f32| Rect {
+            y,
+            height: theme.length(LengthToken::ControlHeight) + 2.0 * ring,
+            ..page
+        };
+        let foot = page.y + page.height - pad;
+        let below = |top: f32| Rect {
+            y: top,
+            height: (foot - top).max(0.0),
+            ..page
+        };
+        let header = row(page.y + above + slack - ring);
+        let under_header = header.y + header.height;
+        let scopes = row(under_header + between + slack - 2.0 * ring);
+        let rule = scopes.y + scopes.height + f32::midpoint(between, pad) - ring;
+        let form = rule + between + 1.5 * slack;
+        Self {
             header,
             scopes,
-            pane: below(under_header + pad - ring),
-            // Twice the gap, with a line in its middle.
-            form: below(scopes.y + scopes.height + 2.0 * pad - ring),
-            preview,
+            rule,
+            pane: below(under_header + between - ring),
+            form: below(form),
+            fields: Rect {
+                x: page.x - 2.0 * ring,
+                width: page.width + 4.0 * ring,
+                ..below(form - 2.0 * ring)
+            },
+            table: below(rule + pad),
             ..self
         }
     }
 
-    /// The line between a page's scopes and its form.
+    /// The line between a page's scopes and what is under them, as wide as the title and the views
+    /// over it.
     pub(crate) fn scopes_rule(self, theme: &Theme) -> Command {
-        let y = self.form.y - theme.length(LengthToken::MediumSpace);
-        let (left, right) = (self.form.x, self.form.x + self.form.width);
+        let y = self.rule;
+        // `achart-ui` insets what it draws by a focus ring's reach.
+        let ring = theme.length(LengthToken::FocusWidth);
+        let (left, right) = (
+            self.header.x + ring,
+            self.header.x + self.header.width - ring,
+        );
         Command::Segments {
             stroke: Stroke {
                 color: Paint::Token(ColorToken::Divider),

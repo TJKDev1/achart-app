@@ -17,7 +17,9 @@ use super::super::{
 };
 use super::interactions::{draws_ring, named};
 use super::pages::{candles, defaults_of, page_of, with_average};
-use super::{Fixture, SIZE, click, drawn_text, escape, near, release, send};
+use super::{
+    Fixture, SIZE, add_average, click, drawn_text, escape, near, plugin_defaults, release, send,
+};
 use crate::bundled::{CANDLES, KRAKEN_SOURCE, LINE, MOVING_AVERAGE, SAMPLE_SOURCE, SHELL_DEFAULT};
 use crate::test_support::{find_text_origin, kraken_wasm, shell_wasm};
 
@@ -128,6 +130,53 @@ fn a_value_set_for_all_charts_resets_on_its_page() {
         field: "up".into(),
     };
     assert_eq!(origin.reset, Some(expected));
+}
+
+#[test]
+fn a_changed_setting_of_the_app_has_the_dot_and_the_card_too() {
+    let mut fx = Fixture::new("origin-app");
+    let edit = Action::Edit {
+        target: EditTarget::App {
+            field: "mode".into(),
+        },
+        change: Change::Set(Setting::Str("light".into())),
+    };
+    fx.app
+        .apply_settings_actions(&mut fx.host, fx.window, vec![edit]);
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
+    let card = open(&mut ui, env, "Light or dark");
+    assert_eq!(
+        card,
+        [
+            "Set for App",
+            "Value",
+            "Light",
+            "Default",
+            "System",
+            "Reset"
+        ]
+    );
+    let commands = ui.draw(env, SIZE);
+    let at = find_text_origin(&commands, "Reset").unwrap();
+    let actions = press(&mut ui, env, Point::new(at.x + 4.0, at.y - 4.0));
+    let reset = Action::Edit {
+        target: EditTarget::App {
+            field: "mode".into(),
+        },
+        change: Change::Reset,
+    };
+    assert_eq!(actions, [reset]);
+
+    // By key it starts on Reset, as a form's does.
+    let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
+    drop(ui.draw(env, SIZE));
+    drop(ui.input(env, &named(NamedKey::Tab), SIZE));
+    drop(ui.input(env, &named(NamedKey::Enter), SIZE));
+    assert!(draws_ring(&theme, &ui.draw(env, SIZE)));
+    let enter = ui.input(env, &named(NamedKey::Enter), SIZE).actions;
+    assert_eq!(enter.len(), 1, "{enter:?}");
 }
 
 #[test]
@@ -541,20 +590,51 @@ fn a_value_moves_only_where_it_replaces_nothing_another_workspace_saved() {
     assert_eq!(labels(&moves(&mut page, fx.env(&theme), "length")), nowhere);
 }
 
+/// Moves your default `value` of `field` for all charts to BTC charts.
+fn to_btc(plugin: &str, field: &str, value: Setting) -> Action {
+    Action::Move(Move {
+        from: defaults_of(plugin, Variant::All),
+        to: btc(),
+        field: field.into(),
+        value,
+    })
+}
+
+#[test]
+fn a_page_follows_its_value_to_a_rule_on_the_object_it_was_opened_from() {
+    let (mut fx, node, _) = with_average("origin-follow-from");
+    let inputs = plugin_defaults(&fx);
+    let second = add_average(&mut fx, &inputs);
+    set_for_all(&mut fx.host, MOVING_AVERAGE, "length", Setting::Int(100));
+    fx.app.open_settings_full(&mut fx.host, fx.window);
+    for average in [second, node] {
+        let settings = fx.app.settings.as_mut().unwrap();
+        settings.open_destination(&fx.host, Destination::Subject(Subject::Node(average)));
+        settings.open_destination(&fx.host, Destination::Plugin(MOVING_AVERAGE.into()));
+        let narrow = to_btc(MOVING_AVERAGE, "length", Setting::Int(100));
+        fx.app
+            .apply_settings_actions(&mut fx.host, fx.window, vec![narrow]);
+        let expected = page_of(Subject::Node(average), defaults_of(MOVING_AVERAGE, btc()));
+        assert_eq!(fx.app.settings.as_ref().unwrap().page(), &expected);
+        drop(fx.host.undo_with_preferences().unwrap());
+    }
+
+    // Opened from no object's page, it goes to the first average, and not to the candles before it.
+    fx.app
+        .open_settings_plugin(&mut fx.host, fx.window, MOVING_AVERAGE);
+    let narrow = to_btc(MOVING_AVERAGE, "length", Setting::Int(100));
+    fx.app
+        .apply_settings_actions(&mut fx.host, fx.window, vec![narrow]);
+    let first = page_of(Subject::Node(node), defaults_of(MOVING_AVERAGE, btc()));
+    assert_eq!(fx.app.settings.as_ref().unwrap().page(), &first);
+}
+
 #[test]
 fn a_page_for_all_charts_follows_its_value_to_a_rule() {
     let (mut fx, node, _) = with_average("origin-follow");
     set_for_all(&mut fx.host, CANDLES, "hollow", Setting::Bool(true));
     fx.app
         .open_settings_plugin(&mut fx.host, fx.window, CANDLES);
-    let to_btc = |plugin: &str, field: &str, value| {
-        Action::Move(Move {
-            from: defaults_of(plugin, Variant::All),
-            to: btc(),
-            field: field.into(),
-            value,
-        })
-    };
     let narrow = to_btc(CANDLES, "hollow", Setting::Bool(true));
     fx.app
         .apply_settings_actions(&mut fx.host, fx.window, vec![narrow]);

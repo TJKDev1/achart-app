@@ -157,7 +157,12 @@ fn the_quick_panel_has_no_preview() {
 /// What the fixture's window draws, and where in it the preview's chart is.
 fn drawn(fx: &mut Fixture) -> (Vec<Command>, Option<Rect>) {
     let commands = fx.app.draw(&mut fx.host, fx.window, WIDE).unwrap();
-    let env = SettingsEnv::new(&fx.host, &fx.app.theme, &fx.app.app_choices);
+    let env = SettingsEnv::new(
+        &fx.host,
+        &fx.app.theme,
+        &fx.app.app_choices,
+        fx.app.shell_bars(&fx.host, fx.window),
+    );
     let settings = fx.app.settings.as_ref();
     let preview = settings.and_then(|settings| settings.preview(env, WIDE));
     (commands, preview.map(|(_, rect)| rect))

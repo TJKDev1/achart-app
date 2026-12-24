@@ -94,8 +94,9 @@ impl AChart {
             return true;
         };
         let input = input.as_ref();
+        let bars = self.shell_bars(host, window);
         let outcome = {
-            let env = SettingsEnv::new(host, &self.theme, &self.app_choices);
+            let env = SettingsEnv::new(host, &self.theme, &self.app_choices, bars);
             let Some(settings) = &mut self.settings else {
                 return false;
             };
@@ -126,8 +127,9 @@ impl AChart {
         window: WindowKey,
         event: &TextEvent,
     ) -> bool {
+        let bars = self.shell_bars(host, window);
         let outcome = {
-            let env = SettingsEnv::new(host, &self.theme, &self.app_choices);
+            let env = SettingsEnv::new(host, &self.theme, &self.app_choices, bars);
             let Some(settings) = &mut self.settings else {
                 return false;
             };

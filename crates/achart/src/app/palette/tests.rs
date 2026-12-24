@@ -1762,6 +1762,7 @@ fn source_offers_the_bars_columns_in_search_and_on_both_pages() {
         preferences: crate::preferences::of(&host),
         theme: &app.theme,
         choices: &app.app_choices,
+        bars: app.shell_bars(&host, window),
     };
     let results = search_fields(env, Some(chart), "source");
     let columns_of = |page: &str, place: &str| {

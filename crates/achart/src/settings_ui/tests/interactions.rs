@@ -335,8 +335,8 @@ fn a_page_title_sits_at_one_height_with_and_without_controls_beside_it() {
 /// Opens the Theme menu in a window of `size`, and returns where its last row is.
 fn last_theme_row(ui: &mut SettingsUi, env: SettingsEnv<'_>, size: LogicalSize<u32>) -> Point {
     drop(ui.draw(env, size));
-    let pane = Layout::compute(env.theme, size, Shape::Full).pane;
-    let theme = Point::new(pane.x + 140.0, pane.y + 60.0);
+    let fields = Layout::compute(env.theme, size, Shape::Full).fields;
+    let theme = Point::new(fields.x + 240.0, fields.y + 60.0);
     drop(ui.input(env, &click(theme), size));
     drop(ui.input(env, &release(theme), size));
     drop(ui.draw(env, size));
@@ -349,16 +349,16 @@ fn a_menu_that_reaches_past_the_dialog_still_takes_the_press() {
     let fx = Fixture::new("settings-menu-overflow");
     let theme = Theme::new(Mode::Dark);
     let env = fx.env(&theme);
-    let size = LogicalSize::new(640, 300);
+    let size = LogicalSize::new(640, 420);
     let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
     let last = last_theme_row(&mut ui, env, size);
     let layout = Layout::compute(&theme, size, Shape::Full);
     assert!(
-        !contains(layout.pane, last),
+        !contains(layout.fields, last),
         "{last:?} in {:?}",
-        layout.pane
+        layout.fields
     );
-    assert_eq!(ui.region_at(env, last), Region::ViewBody(layout.pane));
+    assert_eq!(ui.region_at(env, last), Region::ViewBody(layout.fields));
     let picked = Action::Edit {
         target: EditTarget::App {
             field: THEME_SETTING.into(),
@@ -371,7 +371,7 @@ fn a_menu_that_reaches_past_the_dialog_still_takes_the_press() {
 }
 
 #[test]
-fn only_a_chart_objects_page_offers_why() {
+fn every_page_of_a_plugin_offers_why() {
     let fx = Fixture::new("settings-why-offered");
     let theme = Theme::new(Mode::Dark);
     let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
@@ -381,7 +381,8 @@ fn only_a_chart_objects_page_offers_why() {
         text.iter().any(|line| line == "Why this value?")
     };
     assert!(offers(Destination::Subject(Subject::Node(fx.sample))));
-    assert!(!offers(Destination::Plugin(SAMPLE_SOURCE.into())));
+    assert!(offers(Destination::Plugin(SAMPLE_SOURCE.into())));
+    assert!(offers(Destination::Plugin(crate::bundled::CANDLES.into())));
     assert!(!offers(Destination::App));
 }
 
@@ -451,15 +452,16 @@ fn a_press_in_a_form_goes_to_the_form() {
     let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
     drop(ui.draw(env, SIZE));
     let layout = Layout::compute(&theme, SIZE, Shape::Full);
-    let inside = Point::new(layout.pane.x + 5.0, layout.pane.y + 5.0);
+    let inside = Point::new(layout.form.x + 5.0, layout.form.y + 5.0);
     let beside = Point::new(layout.form.x - 5.0, layout.form.y + 5.0);
-    assert_eq!(ui.region_at(env, inside), Region::ViewBody(layout.pane));
+    let on_row = Point::new(layout.scopes.x + 5.0, layout.scopes.y + 5.0);
+    assert_eq!(ui.region_at(env, inside), Region::ViewBody(layout.fields));
+    assert_eq!(ui.region_at(env, on_row), Region::Scopes(layout.scopes));
     ui.open_destination(
         &fx.host,
         Destination::Plugin(crate::bundled::CANDLES.into()),
     );
-    assert_eq!(ui.region_at(env, inside), Region::Scopes(layout.scopes));
-    let inside = Point::new(layout.form.x + 5.0, layout.form.y + 5.0);
+    assert_eq!(ui.region_at(env, on_row), Region::Scopes(layout.scopes));
     assert_eq!(ui.region_at(env, inside), Region::FormBody);
     assert_eq!(ui.region_at(env, beside), Region::FormBody, "nobody else's");
     let outside = Point::new(1.0, 1.0);

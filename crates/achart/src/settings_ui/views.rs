@@ -10,8 +10,8 @@ use achart_draw::text::Measure;
 use achart_draw::theme::{ColorToken, LengthToken, Lengths};
 use achart_host::settings_schema::{FieldKind, LineStyle, SettingsSchema, same_setting};
 use achart_ui::{
-    Area, Axis, Button, ButtonIcon, ButtonKind, CheckLook, Checkbox, Choices, FieldLook, Gap, Grid,
-    Handler, Icon, Key, List, Menu, MenuItem, MenuTrigger, NumberField, RowEnd, RowHeight,
+    Area, Axis, Button, ButtonIcon, ButtonKind, CheckLook, Checkbox, Choices, Dot, FieldLook, Gap,
+    Grid, Handler, Icon, Key, List, Menu, MenuItem, MenuTrigger, NumberField, RowEnd, RowHeight,
     RowParts, Rows, Scroll, Stack, Swatch, SwatchField, TextField, TextStyle, Track, Ui, Widget,
 };
 
@@ -68,11 +68,15 @@ pub(crate) enum ChromeMessage {
     UseNearest(String),
     SelectChanged,
     Open(Destination),
+    /// Opens the page of the same settings in another place, in the view that is on show.
+    OpenPlace(Destination),
     ExpandFull,
     SetWhy(bool),
     /// Opens the "Why this value?" row of a field, and closes the one that was open.
     OpenWhy(Option<String>),
     FilterChanged(Option<ChangedIn>),
+    /// Opens the card of a changed setting of the app.
+    OpenOrigin(String),
     /// Changes `target` on the page of `subject`: a rule for a symbol or timeframe, or in the
     /// Quick panel, which stays open, any layer.
     ChangeFor {
@@ -523,12 +527,15 @@ fn scopes_row(
 ) -> Vec<Widget<'static, ChromeMessage>> {
     let mut children = Vec::new();
     let mut control = Vec::new();
-    if !scopes.places.is_empty() {
-        if tight.has_lead {
-            children.push(Widget::styled("Change for", TextStyle::Small));
-        }
-        control.push(places_switch(scopes, tight));
+    if tight.has_lead {
+        children.push(Widget::styled("Change for", TextStyle::Small));
     }
+    control.push(if scopes.places.is_empty() {
+        // Nothing to choose, so no control that looks as if there were.
+        Widget::text(scopes.place)
+    } else {
+        places_switch(scopes, tight)
+    });
     if !scopes.rules.is_empty() {
         let items = scopes.rules.iter().cloned();
         // A chevron alone: the switch beside it names the rule once one is chosen.
@@ -644,17 +651,27 @@ fn grid(
     })
 }
 
-/// Builds the Appearance page: a dot on what isn't the default, the label and the control, each
-/// in a column of its own. The controls are Search's.
+/// The columns of the Appearance page, as wide as those of a plugin's form in the engine: the dot,
+/// the label and the control.
+const APP_COLUMNS: [Track; 2] = [Track::Length(LengthToken::IconSize), Track::Ems(15.4)];
+
+/// The key of the dot of the app's setting `field`.
+pub(super) fn app_dot(field: &str) -> Key {
+    Key::named(&format!("settings.app.dot.{field}"))
+}
+
+/// Builds the Appearance page: a dot on what isn't the default, the label and the control, set out
+/// as a plugin's form is. The controls are Search's.
 pub(super) fn app_tree(
     (schema, values): (SettingsSchema, Settings),
     height: f32,
 ) -> Widget<'static, ChromeMessage> {
-    let mut cells = Vec::new();
+    let (mut column, mut others) = (Vec::new(), Vec::new());
     for (index, group) in shown_fields(schema, &values).groups.into_iter().enumerate() {
+        let mut cells = Vec::new();
         // The page's title names the first group.
         if index > 0 {
-            let heading = Widget::styled(group.label.clone(), TextStyle::Muted);
+            let heading = Widget::styled(group.label.clone(), TextStyle::SmallStrong);
             cells.extend([blank(), heading, blank()]);
         }
         for field in group.fields {
@@ -673,18 +690,52 @@ pub(super) fn app_tree(
                 held: true,
                 columns: Vec::new(),
             };
-            cells.extend([
-                Widget::styled(if changed { "\u{2022}" } else { "" }, TextStyle::Muted),
-                Widget::text(hit.field.label.clone()),
-                // A row, so the control keeps its own width in the last column.
-                row(
-                    Gap::None,
-                    vec![search_control(Key::named(&hit.field.name), &hit, None)],
-                ),
-            ]);
+            cells.extend(app_row(&hit, changed, index == 0));
         }
+        // The first group is apart from the others, and a line parts those.
+        let part = if index > 0 { &mut others } else { &mut column };
+        if !part.is_empty() {
+            part.push(Widget::Divider);
+        }
+        part.push(Widget::Grid(Grid {
+            columns: 3,
+            widths: APP_COLUMNS.to_vec(),
+            rows: RowHeight::Control(Gap::Small),
+            gap: Gap::Small,
+            children: cells,
+        }));
     }
-    scrolled(PANE_SCROLL, height, Gap::None, vec![grid(3, cells)])
+    column.push(Widget::Stack(Stack {
+        axis: Axis::Column,
+        gap: Gap::Medium,
+        padding: Gap::None,
+        children: others,
+    }));
+    scrolled(PANE_SCROLL, height, Gap::Large, column)
+}
+
+/// The cells of the app's setting `hit`: a dot if it is `changed`, its label, larger for one of the
+/// main settings, and its control.
+fn app_row(hit: &SearchHit, changed: bool, is_main: bool) -> [Widget<'static, ChromeMessage>; 3] {
+    let name = &hit.field.name;
+    let dot = Widget::Dot(Dot {
+        key: app_dot(name),
+        label: format!("{}, changed", hit.field.label).into(),
+        faint: false,
+        on_press: Some(ChromeMessage::OpenOrigin(name.clone())),
+    });
+    let style = if is_main {
+        TextStyle::Lead
+    } else {
+        TextStyle::Body
+    };
+    let control = search_control(Key::named(name), hit, None);
+    [
+        if changed { dot } else { blank() },
+        Widget::styled(hit.field.label.clone(), style),
+        // A row, so the control keeps its own width in the last column.
+        row(Gap::None, vec![control]),
+    ]
 }
 
 /// A cell of a grid with nothing in it.
@@ -1045,7 +1096,7 @@ pub(crate) fn why_tree(
             Widget::text(entry.winner.place.clone()),
         ]);
         if entry.covered.is_empty() {
-            cells.push(blank());
+            cells.push(row_end());
             continue;
         }
         let toggle = Widget::Button(Button {
@@ -1077,8 +1128,22 @@ pub(crate) fn why_tree(
         PANE_SCROLL,
         height,
         Gap::None,
-        vec![grid(headings.len(), cells)],
+        vec![Widget::Grid(Grid {
+            columns: headings.len(),
+            widths: vec![Track::Fill, Track::Fill, Track::Fill],
+            // With the gap, 40 px a row.
+            rows: RowHeight::Control(Gap::Small),
+            gap: Gap::Small,
+            children: cells,
+        })],
     )
+}
+
+/// The end of a row with nothing there. A grid gives a row of only texts no room for a control, and
+/// this isn't one, so every row of the table is as tall. Its two gaps are about as wide as the
+/// button that opens a row, so the columns stay where they are when no row has one.
+fn row_end() -> Widget<'static, ChromeMessage> {
+    row(Gap::Large, vec![blank(), blank(), blank()])
 }
 
 /// The row of a value that another covers.
@@ -1089,7 +1154,7 @@ fn covered_cells(
 ) -> [Widget<'static, ChromeMessage>; 4] {
     let muted = |text: &str| Widget::styled(text.to_owned(), TextStyle::Muted);
     let reset = source.reset.clone();
-    let reset = reset.map_or_else(blank, |target| {
+    let reset = reset.map_or_else(row_end, |target| {
         row(
             Gap::None,
             vec![Widget::Fill, why_reset(index, rank, target)],

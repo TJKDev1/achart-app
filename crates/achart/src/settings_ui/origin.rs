@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use achart_core::{ChartId, Owner, Setting};
+use achart_core::{ChartId, Owner, Setting, Settings};
 use achart_desktop::{FormWithoutNode, Host, LayerTarget, Subject, TargetScope, Variant};
 use achart_draw::text::Measure;
 use achart_draw::theme::{LengthToken, Lengths, Theme};
@@ -14,8 +14,8 @@ use achart_ui::{Card, CardPlace};
 
 use super::EditTarget;
 use super::catalog::{
-    ALL_CHARTS, defaults_label, format_setting, layer_field_value, layer_reset, named_stack_labels,
-    own_place,
+    ALL_CHARTS, APP_PLACE, changed_value, defaults_label, format_setting, layer_field_value,
+    layer_reset, named_stack_labels, own_place,
 };
 use super::layout::card_rule;
 use super::pages::{rules_on, your_defaults};
@@ -314,6 +314,23 @@ pub(super) fn of_defaults(
         moves: chart.map_or_else(Vec::new, |chart| {
             narrowed(host, chart, plugin, field, &entry.value)
         }),
+    })
+}
+
+/// What the card says of the app's own setting `field`, whose saved ones are `values`, or `None` if
+/// it isn't changed.
+pub(super) fn of_app(field: &Field, values: &Settings) -> Option<Origin> {
+    let value = changed_value(field, values)?;
+    Some(Origin {
+        set: set_for(APP_PLACE),
+        values: vec![
+            OriginValue::new("Value", field, value),
+            OriginValue::new("Default", field, &field.default_value()),
+        ],
+        reset: Some(EditTarget::App {
+            field: field.name.clone(),
+        }),
+        moves: Vec::new(),
     })
 }
 

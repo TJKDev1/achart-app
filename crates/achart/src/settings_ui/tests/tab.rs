@@ -10,15 +10,19 @@ use achart_draw::theme::{ColorToken, LengthToken, Mode, Theme};
 use achart_draw::{Command, Length, Paint, Point, Rect};
 use achart_host::View;
 
-use super::super::catalog::default_target;
+use super::super::catalog::{default_target, plugin_schema};
 use super::super::layout::contains;
 use super::super::search::Destination;
 use super::super::tab::direction;
-use super::super::views::{ChromeMessage, REMOVE_BUTTON, RESET_PAGE, SCOPE_SWITCH, SEARCH_FIELD};
+use super::super::views::{
+    ChromeMessage, REMOVE_BUTTON, RESET_PAGE, SCOPE_SWITCH, SEARCH_FIELD, VIEW_SWITCH,
+};
 use super::super::{Action, Change, Focus, Page, SettingsEnv, SettingsUi, SubjectOpen};
 use super::interactions::{draws_ring, named, rings};
 use super::pages::{candles, with_average};
-use super::{Fixture, SIZE, click, drawn_text, key_press, release, send};
+use super::{
+    Fixture, SIZE, add_average, click, drawn_text, key_press, plugin_defaults, release, send,
+};
 use crate::bundled::{CANDLES, LINE, MOVING_AVERAGE, SAMPLE_SOURCE};
 use crate::test_support::{
     CATALOG_ID, ONE_NUMBER_ID, catalog_wasm, find_text_origin, one_number_wasm,
@@ -42,7 +46,7 @@ fn part_with_focus(ui: &SettingsUi, env: SettingsEnv<'_>) -> Rect {
         Focus::Header => layout.header,
         Focus::Scopes => layout.scopes,
         Focus::Form => ui.form_area(env),
-        Focus::Pane => layout.pane,
+        Focus::Pane => ui.pane_area(),
         Focus::More => ui.more_at.expect("More settings"),
     }
 }
@@ -143,16 +147,23 @@ fn tab_skips_a_part_with_nothing_to_focus() {
         order.truncate(5);
         order
     };
-    // No views and no row of scopes on a source's page, and no More settings.
+    // Only one place to change on a source's page, so its row has no control, and no More settings.
     let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), SAMPLE_SOURCE);
+    assert!(!ui.parts(env).contains(&Focus::Scopes));
     let order = parts(&mut ui, 24);
     assert_eq!(
-        order[..4],
-        [Focus::Bar, Focus::Sidebar, Focus::Form, Focus::Bar]
+        order,
+        [
+            Focus::Bar,
+            Focus::Sidebar,
+            Focus::Header,
+            Focus::Form,
+            Focus::Bar
+        ]
     );
     let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), CATALOG_ID);
     let order = parts(&mut ui, 24);
-    assert_eq!(order[2..5], [Focus::Form, Focus::More, Focus::Bar]);
+    assert_eq!(order[2..5], [Focus::Header, Focus::Form, Focus::More]);
 
     // The Quick panel has no navigation.
     let stack = fx.host.settings_stack(Subject::Node(average)).unwrap();
@@ -214,7 +225,7 @@ fn leaving_a_form_with_tab_sends_what_was_typed() {
         panic!("the length, once: {actions:?}");
     };
     assert_eq!(change, &Change::Set(Setting::Int(33)));
-    assert_eq!(ui.focus, Focus::Sidebar, "before the form");
+    assert_eq!(ui.focus, Focus::Scopes, "before the form");
     let commands = ui.draw(env, SIZE);
     assert!(drawn_text(&commands).iter().any(|text| text == "20"));
 }
@@ -388,7 +399,7 @@ fn tab_leaves_a_form_with_one_field_and_sends_what_was_typed() {
     let env = fx.env(&theme);
     for (key, next) in [
         (named(NamedKey::Tab), Focus::Bar),
-        (shift_tab(), Focus::Sidebar),
+        (shift_tab(), Focus::Header),
     ] {
         let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), ONE_NUMBER_ID);
         drop(ui.draw(env, SIZE));
@@ -581,8 +592,8 @@ fn a_reset_by_key_leaves_the_focus_beside_it() {
         fx.app.draw(&mut fx.host, fx.window, SIZE).unwrap()
     };
     fx.app.settings.as_mut().unwrap().focus = Focus::Header;
-    // The places, the menu of rules, and Reset.
-    for _ in 0..3 {
+    // The views, the places, the menu of rules, and Reset.
+    for _ in 0..4 {
         key(&mut fx, NamedKey::Tab);
     }
     let focused = |fx: &Fixture| {
@@ -639,6 +650,93 @@ fn only_the_head_of_a_page_with_views_has_small_buttons() {
 }
 
 #[test]
+fn a_reset_by_key_goes_on_to_the_page_when_its_row_is_only_words() {
+    let (mut fx, ..) = with_average("tab-reset-words");
+    let inputs = plugin_defaults(&fx);
+    add_average(&mut fx, &inputs);
+    let on = [("length", Some(Setting::Int(33)))];
+    let input = |fx: &mut Fixture, input: &Input| {
+        drop(fx.app.input(&mut fx.host, fx.window, input, SIZE));
+        drop(fx.app.draw(&mut fx.host, fx.window, SIZE).unwrap());
+    };
+    let page = |fx: &mut Fixture| {
+        fx.host
+            .set_your_defaults(MOVING_AVERAGE, &Variant::All, &on)
+            .unwrap();
+        fx.app
+            .open_settings_plugin(&mut fx.host, fx.window, MOVING_AVERAGE);
+        let ui = fx.app.settings.as_mut().unwrap();
+        ui.focus = Focus::Header;
+    };
+    // With two averages the row has no places, so Reset comes right after the views.
+    page(&mut fx);
+    for _ in 0..2 {
+        input(&mut fx, &named(NamedKey::Tab));
+    }
+    let ui = fx.app.settings.as_ref().unwrap();
+    assert_eq!(
+        (ui.focus, ui.scopes_ui.focus()),
+        (Focus::Scopes, Some(RESET_PAGE))
+    );
+    input(&mut fx, &named(NamedKey::Enter));
+    assert!(
+        !drawn_text(&fx.app.draw(&mut fx.host, fx.window, SIZE).unwrap())
+            .iter()
+            .any(|text| text.starts_with("Reset"))
+    );
+    // The type, the first field, has the focus and its ring, and takes the next key.
+    let ui = fx.app.settings.as_ref().unwrap();
+    assert_eq!(ui.focus, Focus::Form);
+    let drawn = fx.app.draw(&mut fx.host, fx.window, SIZE).unwrap();
+    assert_eq!(rings(&fx.app.theme, &drawn).len(), 1);
+    input(&mut fx, &named(NamedKey::ArrowLeft));
+    let schema = plugin_schema(&fx.host, MOVING_AVERAGE).unwrap();
+    let values = fx.preferences().plugin(MOVING_AVERAGE, schema);
+    assert_eq!(values.str("type").unwrap(), "sma");
+
+    // After a press on it, no ring comes up that nobody asked for.
+    page(&mut fx);
+    let drawn = fx.app.draw(&mut fx.host, fx.window, SIZE).unwrap();
+    let at = find_text_origin(&drawn, "Reset Moving average").unwrap();
+    let at = Point::new(at.x + 4.0, at.y - 4.0);
+    input(&mut fx, &click(at));
+    input(&mut fx, &release(at));
+    assert_eq!(fx.app.settings.as_ref().unwrap().focus, Focus::Form);
+    let drawn = fx.app.draw(&mut fx.host, fx.window, SIZE).unwrap();
+    assert_eq!(rings(&fx.app.theme, &drawn), []);
+}
+
+#[test]
+fn a_part_shows_no_hover_once_the_pointer_is_on_another() {
+    let (fx, average, _) = with_average("tab-hover-left");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
+    ui.open_destination(&fx.host, Destination::Subject(Subject::Node(average)));
+    let at_rest = ui.draw(env, SIZE);
+    let dialog = ui.layout.dialog;
+    let corner = Point::new(
+        dialog.x + dialog.width - 2.0,
+        dialog.y + dialog.height - 2.0,
+    );
+    let mut hover = |point: Point| {
+        let moved = Input::Pointer(PointerEvent {
+            action: PointerAction::Moved,
+            point,
+            modifiers: Modifiers::default(),
+        });
+        drop(ui.input(env, &moved, SIZE));
+        ui.draw(env, SIZE)
+    };
+    for text in ["Remove", "All charts", "Candles", "SMA"] {
+        let at = find_text_origin(&at_rest, text).unwrap();
+        let hovered = hover(Point::new(at.x + 4.0, at.y - 4.0));
+        assert_ne!(hovered, at_rest, "{text} says the pointer is on it");
+        assert_eq!(hover(corner), at_rest, "{text} doesn't any more");
+    }
+}
+
+#[test]
 fn remove_is_quiet_until_the_pointer_or_the_focus_is_on_it() {
     let (mut fx, average, _) = with_average("tab-remove");
     fx.app.open_settings_full(&mut fx.host, fx.window);
@@ -690,19 +788,14 @@ fn remove_is_quiet_until_the_pointer_or_the_focus_is_on_it() {
     assert_eq!(ui.header_ui.focus(), Some(REMOVE_BUTTON));
     assert_eq!(color_of(&let_go, "Remove"), muted);
 
-    // The next page doesn't have it, so the next key goes to that page's form.
+    // The next page doesn't have it, so the next key goes to that page's views.
     drop(input(&mut fx, &named(NamedKey::Enter)));
     assert!(fx.host.graph().description(average).is_none());
     let ui = fx.app.settings.as_ref().unwrap();
     assert_eq!(ui.page(), &Page::Plugin(MOVING_AVERAGE.into()));
     let first = input(&mut fx, &named(NamedKey::Tab));
     let ui = fx.app.settings.as_ref().unwrap();
-    assert_eq!(ui.focus, Focus::Form);
-    let [ring] = rings(&fx.app.theme, &first)[..] else {
-        panic!("one ring");
-    };
-    assert!(contains(
-        ui.form_area(fx.env(&fx.app.theme)),
-        Point::new(ring.x, ring.y)
-    ));
+    assert_eq!(ui.focus, Focus::Header);
+    assert_eq!(ui.header_ui.focus(), Some(VIEW_SWITCH));
+    assert_eq!(rings(&fx.app.theme, &first).len(), 1);
 }
