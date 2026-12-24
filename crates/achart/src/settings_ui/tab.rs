@@ -186,28 +186,30 @@ impl SettingsUi {
         }
         let lengths = Lengths::from_theme(env.theme);
         self.pane_ui.set_focus(None);
-        let mut above = None;
+        // Every widget with its height, as Tab goes through them once.
+        let mut stops: Vec<(achart_ui::Key, f32)> = Vec::new();
         for _ in 0..MOST_WIDGETS {
-            let step = tab_key(false);
+            let tab = tab_key(false);
             drop(
                 self.pane_ui
-                    .input(&tree, &step, &lengths, env.host.measurer()),
+                    .input(&tree, &tab, &lengths, env.host.measurer()),
             );
-            match self.focused_at(env, &tree) {
-                Some(at) if at.y >= y => break,
-                // Tab went round to the first one again.
-                Some(at) if above.is_some_and(|(_, height)| at.y < height) => {
-                    self.pane_ui.set_focus(above.map(|(key, _)| key));
-                    break;
-                }
-                Some(at) => above = self.pane_ui.focus().map(|key| (key, at.y)),
-                None => break,
+            let at = self.focused_at(env, &tree);
+            let Some(stop) = self.pane_ui.focus().zip(at.map(|at| at.y)) else {
+                break;
+            };
+            if stops.iter().any(|(key, _)| *key == stop.0) {
+                break;
             }
+            stops.push(stop);
         }
+        let below = stops.iter().find(|(_, height)| *height >= y);
+        let nearest = below.or(stops.last()).map(|(key, _)| *key);
+        self.pane_ui.set_focus(nearest);
         if !self.by_key() {
             self.rings = Rings::None;
         }
-        if self.pane_ui.focus().is_none() {
+        if nearest.is_none() {
             self.focus = Focus::Header;
             self.header_ui.set_focus(None);
             self.step_on(env);
@@ -235,7 +237,6 @@ impl SettingsUi {
     /// Goes to the page: after a key to its first widget as Tab does, and after a press without a
     /// ring on it.
     fn enter_page(&mut self, env: SettingsEnv<'_>) {
-        self.pane_ui.set_focus(None);
         self.focus = if self.shows_form() {
             Focus::Form
         } else {

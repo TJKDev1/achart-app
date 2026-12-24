@@ -16,8 +16,8 @@ use super::super::layout::contains;
 use super::super::search::Destination;
 use super::super::tab::direction;
 use super::super::views::{
-    CHANGED_FILTER, ChromeMessage, REMOVE_BUTTON, RESET_CHART_BUTTON, RESET_PAGE, SCOPE_SWITCH,
-    SEARCH_FIELD, VIEW_SWITCH,
+    CHANGED_FILTER, ChromeMessage, REMOVE_BUTTON, RESET_PAGE, SCOPE_SWITCH, SEARCH_FIELD,
+    VIEW_SWITCH,
 };
 use super::super::{Action, Change, EditTarget, Focus, Page, SettingsEnv, SettingsUi, SubjectOpen};
 use super::interactions::{draws_ring, named, rings};
@@ -1030,6 +1030,8 @@ fn what_is_typed_after_a_reset_takes_the_place_of_the_whole_value() {
         assert_eq!(length(&fx), 20, "{by:?}");
         let typed = TextEvent::Commit("7".into());
         drop(fx.app.text(&mut fx.host, fx.window, typed));
+        let drawn = fx.app.draw(&mut fx.host, fx.window, SIZE).unwrap();
+        assert_eq!(rings(&fx.app.theme, &drawn).len(), 1, "it shows where");
         give(&mut fx, &named(NamedKey::Enter));
         assert_eq!(length(&fx), 7, "{by:?}");
     }
@@ -1180,7 +1182,7 @@ fn a_reset_by_key_on_changed_goes_on_to_the_next_one() {
     assert!(ring(&fx, &drawn).y < second.y, "the one before");
     // With none left, the header's first widget has the focus, wherever that was in it before.
     let ui = fx.app.settings.as_mut().unwrap();
-    ui.header_ui.set_focus(Some(RESET_CHART_BUTTON));
+    ui.header_ui.set_focus(Some(CHANGED_FILTER));
     let drawn = give(&mut fx, &named(NamedKey::Enter));
     assert_eq!(left(&fx), 0);
     ring(&fx, &drawn);
@@ -1189,6 +1191,63 @@ fn a_reset_by_key_on_changed_goes_on_to_the_next_one() {
         (ui.focus, ui.header_ui.focus()),
         (Focus::Header, Some(CHANGED_FILTER))
     );
+}
+
+#[test]
+fn keys_faster_than_the_window_draws_find_the_focus_too() {
+    // Two Resets, the first of the last row, which nothing takes the place of.
+    let mut fx = on_changed("tab-fast-resets");
+    for _ in 0..4 {
+        give(&mut fx, &named(NamedKey::Tab));
+    }
+    for _ in 0..2 {
+        drop(
+            fx.app
+                .input(&mut fx.host, fx.window, &named(NamedKey::Enter), SIZE),
+        );
+    }
+    assert_eq!(left(&fx), 2);
+
+    // A Reset in a card, and a number.
+    let (mut fx, ..) = with_average("tab-fast-number");
+    let on = [("length", Some(Setting::Int(5)))];
+    fx.host
+        .set_your_defaults(MOVING_AVERAGE, &Variant::All, &on)
+        .unwrap();
+    fx.app
+        .open_settings_plugin(&mut fx.host, fx.window, MOVING_AVERAGE);
+    let page = fx.app.draw(&mut fx.host, fx.window, SIZE).unwrap();
+    let at = find_text_origin(&page, "Length").unwrap();
+    press(&mut fx, Point::new(at.x - 10.0, at.y - 4.0));
+    give(&mut fx, &named(NamedKey::Tab));
+    drop(
+        fx.app
+            .input(&mut fx.host, fx.window, &named(NamedKey::Enter), SIZE),
+    );
+    let typed = TextEvent::Commit("7".into());
+    drop(fx.app.text(&mut fx.host, fx.window, typed));
+    give(&mut fx, &named(NamedKey::Enter));
+    let schema = plugin_schema(&fx.host, MOVING_AVERAGE).unwrap();
+    let values = fx.preferences().plugin(MOVING_AVERAGE, schema);
+    assert_eq!(values.int("length").unwrap(), 7);
+}
+
+#[test]
+fn a_press_on_a_reset_whose_place_nothing_takes_brings_up_no_ring() {
+    let mut fx = on_changed("tab-changed-press-last");
+    let mut last = None;
+    for _ in 0..4 {
+        let drawn = give(&mut fx, &named(NamedKey::Tab));
+        last = rings(&fx.app.theme, &drawn).pop();
+    }
+    let last = last.unwrap();
+    let middle = Point::new(last.x + last.width / 2.0, last.y + last.height / 2.0);
+    let drawn = press(&mut fx, middle);
+    assert_eq!(left(&fx), 3);
+    assert_eq!(rings(&fx.app.theme, &drawn), []);
+    // The one above has the focus all the same.
+    give(&mut fx, &named(NamedKey::Enter));
+    assert_eq!(left(&fx), 2);
 }
 
 #[test]
@@ -1239,13 +1298,18 @@ fn a_step_of_the_focus_leaves_the_pointer_as_it_was() {
     drop(ui.draw(env, SIZE));
     ui.cursor = Cursor::Text;
     ui.step_on(env);
+    ui.select_text(env);
     assert_eq!(ui.cursor(), Cursor::Text);
 }
 
-#[test]
-fn a_reset_by_key_in_why_leaves_the_focus_on_its_row() {
-    let mut fx = Fixture::new("tab-why-reset");
-    let on = [("hollow", Some(Setting::Bool(true)))];
+/// The app's dialog on "Why this value?" of Candles, whose hollow candles your defaults set, with
+/// that row open and the focus on the page.
+fn on_why(name: &str) -> Fixture {
+    let mut fx = Fixture::new(name);
+    let on = [
+        ("hollow", Some(Setting::Bool(true))),
+        ("up_body", Some(Setting::Str("#123456".into()))),
+    ];
     fx.host
         .set_your_defaults(CANDLES, &Variant::All, &on)
         .unwrap();
@@ -1258,9 +1322,84 @@ fn a_reset_by_key_in_why_leaves_the_focus_on_its_row() {
     ];
     send(ui, &fx.host, shows);
     ui.focus = Focus::Pane;
-    let drawn = give(&mut fx, &named(NamedKey::Tab));
-    assert_eq!(rings(&fx.app.theme, &drawn).len(), 1);
+    fx
+}
+
+/// Presses Tab until the ring is round a widget at the height of `label`, and returns its ring.
+fn to_row(fx: &mut Fixture, label: &str) -> Rect {
+    let page = fx.app.draw(&mut fx.host, fx.window, SIZE).unwrap();
+    let at = find_text_origin(&page, label).unwrap();
+    for _ in 0..20 {
+        let drawn = give(fx, &named(NamedKey::Tab));
+        let ring = rings(&fx.app.theme, &drawn).pop().unwrap();
+        if ring.y < at.y && at.y < ring.y + ring.height {
+            return ring;
+        }
+    }
+    panic!("nothing to focus beside {label}");
+}
+
+#[test]
+fn a_reset_by_key_in_why_goes_to_the_nearest_widget() {
+    let mut fx = on_why("tab-why-reset");
+    let reset = to_row(&mut fx, "Hollow up candles");
     let drawn = give(&mut fx, &named(NamedKey::Enter));
     assert_eq!(mode_and_hollow(&fx)[1], Some(Setting::Bool(false)));
-    assert_eq!(rings(&fx.app.theme, &drawn).len(), 1);
+    // The one other row that opens.
+    let [ring] = rings(&fx.app.theme, &drawn)[..] else {
+        panic!("one ring");
+    };
+    assert_ne!(ring, reset);
+    give(&mut fx, &named(NamedKey::Enter));
+    let ui = fx.app.settings.as_ref().unwrap();
+    assert_eq!(ui.why_open.as_deref(), Some("up_body"));
+}
+
+#[test]
+fn a_row_of_why_opens_and_closes_under_the_focus() {
+    let mut fx = on_why("tab-why-row");
+    let reset = to_row(&mut fx, "Hollow up candles");
+    let toggle = to_row(&mut fx, "Hollow up candles");
+    assert!(toggle.x > reset.x);
+    for open in [None, Some("hollow"), None] {
+        let drawn = give(&mut fx, &named(NamedKey::Enter));
+        let ui = fx.app.settings.as_ref().unwrap();
+        assert_eq!(ui.why_open.as_deref(), open);
+        assert_eq!(rings(&fx.app.theme, &drawn), [toggle]);
+    }
+}
+
+#[test]
+fn a_reset_by_key_at_the_end_of_a_group_goes_on_down() {
+    let (mut fx, ..) = with_average("tab-changed-groups");
+    let on = [
+        ("hollow", Some(Setting::Bool(true))),
+        ("up_body", Some(Setting::Str("#123456".into()))),
+    ];
+    fx.host
+        .set_your_defaults(CANDLES, &Variant::All, &on)
+        .unwrap();
+    for (field, value) in [
+        ("length", Setting::Int(33)),
+        ("source", Setting::from("high")),
+    ] {
+        fx.host
+            .set_your_defaults(MOVING_AVERAGE, &Variant::All, &[(field, Some(value))])
+            .unwrap();
+    }
+    fx.app.open_settings_full(&mut fx.host, fx.window);
+    let ui = fx.app.settings.as_mut().unwrap();
+    send(ui, &fx.host, vec![ChromeMessage::SelectChanged]);
+    ui.focus = Focus::Pane;
+    let last = to_row(&mut fx, "Up body");
+    let before = left(&fx);
+    let drawn = give(&mut fx, &named(NamedKey::Enter));
+    assert_eq!(left(&fx), before - 1);
+    let [ring] = rings(&fx.app.theme, &drawn)[..] else {
+        panic!("one ring");
+    };
+    assert!(
+        ring.y >= last.y && ring.y < last.y + 100.0,
+        "{ring:?} after {last:?}"
+    );
 }
