@@ -37,6 +37,7 @@ use achart_palette::{
 use self::intents::AppIntents;
 use super::{AChart, PALETTE_PIN, installed_commands, user_commands};
 use crate::bundled::{self, Bundled, LINE, MOVING_AVERAGE, OSCILLATOR, RSI};
+use crate::indicators::{self, Indicator};
 use crate::installed;
 use crate::picker::{Picker, is_source};
 use crate::removal::{PRICES_COMMAND, REMOVED_COMMAND};
@@ -148,6 +149,8 @@ pub(crate) struct RowInputs {
     pub(crate) workspaces: Vec<Workspace>,
     /// The overlays a phrase lies on the theme or takes off, by their file names.
     pub(crate) overlays: Vec<String>,
+    /// The indicators a phrase takes off the chart.
+    pub(crate) indicators: Vec<Indicator>,
 }
 
 impl RowInputs {
@@ -173,6 +176,7 @@ impl RowInputs {
         let intents = AppIntents {
             sources: &sources,
             overlays: &self.overlays,
+            indicators: &self.indicators,
         };
         f(&QueryContext {
             sources: &sources,
@@ -218,6 +222,7 @@ impl AppPalette {
                 symbol_tabs: Vec::new(),
                 workspaces: Vec::new(),
                 overlays: Vec::new(),
+                indicators: Vec::new(),
             },
             plans: PlanSources::default(),
             taken_at: None,
@@ -304,10 +309,17 @@ fn nanos_since_epoch(time: SystemTime) -> Option<i64> {
 fn palette_sources(host: &Host, keymap: &Keymap, origins: &Origins) -> PaletteSources {
     let mut sources =
         PaletteSources::commands(host, &user_commands(host), keymap, Platform::current());
-    // The pin's chord works in the symbols' tabs; as a row it would have no tab to pin. The other
-    // two tell the shell what is removed, and Restore rows say what to do about it.
+    // The pin's chord works in the symbols' tabs; as a row it would have no tab to pin. The next
+    // two tell the shell what is removed, and Restore rows say what to do about it. The last opens
+    // the search on the rows that remove an indicator.
     sources.app_commands.retain(|command| {
-        ![PALETTE_PIN, REMOVED_COMMAND, PRICES_COMMAND].contains(&command.command.id.as_str())
+        ![
+            PALETTE_PIN,
+            REMOVED_COMMAND,
+            PRICES_COMMAND,
+            indicators::REMOVE,
+        ]
+        .contains(&command.command.id.as_str())
     });
     for command in &mut sources.plugin_commands {
         (command.bundled, command.installed_at) = origins.of(&command.plugin_id);
@@ -481,6 +493,14 @@ impl AChart {
         let mut sources = palette_sources(host, &self.keymap, origins);
         rows::add_settings(&mut sources, host, &self.app_choices, chart);
         rows::choose_add_columns(&mut sources, host, chart);
+        let indicators = chart.map_or_else(Vec::new, |chart| indicators::on(host, chart));
+        let removals = achart_host::Commands {
+            commands: indicators::commands(&indicators),
+            ..achart_host::Commands::default()
+        };
+        let removals = PaletteSources::commands(host, &removals, &self.keymap, Platform::current());
+        sources.app_commands.extend(removals.app_commands);
+        self.palette.inputs.indicators = indicators;
         self.palette.inputs.commands = sources;
     }
 

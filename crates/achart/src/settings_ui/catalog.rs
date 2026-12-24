@@ -184,8 +184,8 @@ pub(crate) fn value_or_default(field: &Field, values: &Settings) -> Setting {
 
 /// Human-readable display name for `plugin_id` (`docs/SETTINGS.md` §1: names, never ids).
 ///
-/// Uses the manifest's declared display name when present, or formats the final dot segment in
-/// sentence case (for example `"chart.candles"` -> `"Candles"`).
+/// Uses the manifest's declared display name when present, also for a plugin the user removed, or
+/// formats the final dot segment in sentence case (for example `"chart.candles"` -> `"Candles"`).
 #[must_use]
 pub(crate) fn display_name(host: &Host, plugin_id: &str) -> String {
     if let Some(name) = host
@@ -194,7 +194,8 @@ pub(crate) fn display_name(host: &Host, plugin_id: &str) -> String {
     {
         return name.to_owned();
     }
-    humanize_id(plugin_id)
+    let removed = host.removed_plugins().get(plugin_id);
+    removed.cloned().unwrap_or_else(|| humanize_id(plugin_id))
 }
 
 /// Human-readable title for `subject`, or `"Settings"` if it is no longer in the graph. A chart
@@ -234,8 +235,12 @@ pub(crate) fn indicator_name(host: &Host, plugin: &str, settings: &Settings) -> 
 fn with_length(host: &Host, plugin: &str, settings: &Settings) -> Option<String> {
     let name = match plugin {
         MOVING_AVERAGE => {
-            let kind = plugin_schema(host, MOVING_AVERAGE)?.field("type")?;
-            format_setting(kind, settings.get("type")?)
+            let schema = plugin_schema(host, MOVING_AVERAGE);
+            match schema.and_then(|schema| schema.field("type")) {
+                Some(kind) => format_setting(kind, settings.get("type")?),
+                // The user removed the plugin. Its types are abbreviations, such as `ema`.
+                None => settings.str("type").ok()?.to_uppercase(),
+            }
         }
         RSI => display_name(host, RSI),
         _ => return None,

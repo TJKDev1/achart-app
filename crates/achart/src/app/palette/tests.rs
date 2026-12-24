@@ -1,3 +1,4 @@
+mod removals;
 mod rsi;
 
 use std::fs;

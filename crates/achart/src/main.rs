@@ -66,6 +66,7 @@ mod data_folder;
 mod dialogs;
 mod foot;
 mod in_use;
+mod indicators;
 mod installed;
 mod notice;
 mod panel;
@@ -192,6 +193,7 @@ fn prepare(reports: &mut Vec<String>) -> Result<Launch, Box<dyn Error>> {
         palette: AppPalette::new(),
         latest_input: None,
         chart_type_shown: None,
+        has_indicators: false,
         pref_undo: None,
         toasts: Toasts::default(),
         recent,

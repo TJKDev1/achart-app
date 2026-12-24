@@ -1,5 +1,6 @@
 //! What AChart does in its windows while it runs.
 
+mod indicators;
 pub(crate) mod palette;
 mod removal;
 mod settings;
@@ -27,7 +28,7 @@ use achart_draw::theme::{FontToken, LengthToken, Mode, Theme, WeightToken};
 use achart_draw::{Command, Font, Weight};
 use achart_host::catalog::Entry;
 use achart_host::settings_schema::ToSchema;
-use achart_host::{CommandFlags, Commands, Keybinding};
+use achart_host::{CommandFlags, Commands, Keybinding, MenuContext, MenuEntry};
 
 use crate::bundled;
 use crate::charts::{self, Bars, Picked};
@@ -111,6 +112,8 @@ pub(crate) struct AChart {
     pub(crate) latest_input: Option<(WindowKey, LogicalSize<u32>)>,
     /// The chart whose type the chart-type commands mark, as the app last told the host.
     pub(crate) chart_type_shown: Option<ChartId>,
+    /// Whether a chart had an indicator to remove when the shell last heard of the commands.
+    pub(crate) has_indicators: bool,
     /// The most recent app setting edit, which Undo walks outside the workspace graph.
     pub(crate) pref_undo: Option<PrefUndo>,
     /// The notice each window shows: a series problem, or one of the app's own.
@@ -280,6 +283,16 @@ pub(crate) fn installed_commands(host: &Host) -> Commands {
     tools::add_commands(&mut app, host);
     app.commands.extend(mark_command(host, &bundled::table()));
     app.commands.extend(prices_command(host));
+    if crate::indicators::any(host) {
+        app.commands.push(achart_host::Command::new(
+            crate::indicators::REMOVE,
+            "Remove indicator",
+        ));
+        app.menu.push(MenuEntry {
+            context: MenuContext::Chart,
+            command: crate::indicators::REMOVE.into(),
+        });
+    }
     app
 }
 
@@ -403,6 +416,7 @@ impl AChart {
             palette: AppPalette::new(),
             latest_input: None,
             chart_type_shown: None,
+            has_indicators: false,
             pref_undo: None,
             notices,
             toasts: Toasts::default(),
@@ -752,6 +766,10 @@ impl AChart {
             _ if let Some(plugin) = command.strip_prefix(RESTORE_COMMAND) => {
                 self.restore_bundled(host, window, &[plugin.to_owned()]);
                 true
+            }
+            crate::indicators::REMOVE => self.search_removals(host, window),
+            _ if let Some(which) = command.strip_prefix(crate::indicators::REMOVE_ONE) => {
+                self.remove_indicators(host, window, which)
             }
             _ => match palette_command(command) {
                 Some(palette) => self.open_palette(host, window, palette.scope, None),
@@ -1507,6 +1525,7 @@ impl MultiWindowApp for AChart {
         }
         self.sync_toggles(host);
         self.sync_prices(host);
+        self.sync_indicators(host);
         self.sync_chart_type(host);
         self.notices.step(now, host.graph(), host.series());
         let revision = self.content_revision(host);
