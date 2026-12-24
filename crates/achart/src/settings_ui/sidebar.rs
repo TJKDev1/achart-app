@@ -2,7 +2,7 @@
 //! (`docs/SETTINGS.md` §7).
 
 use achart_desktop::{Platform, TextArea};
-use achart_draw::input::{Input, Key, KeyEvent, KeyState, TextEvent};
+use achart_draw::input::{Input, Key, KeyState, TextEvent};
 use achart_draw::text::{Measure, Run};
 use achart_draw::theme::{ColorToken, FontToken, LengthToken, Lengths, WeightToken};
 use achart_draw::{Command, Font, Rect, Weight};
@@ -128,7 +128,7 @@ impl SettingsUi {
         let tree = self.sidebar(&nav, side, (lengths, measure));
         let is_searching = self.sidebar_ui.focus() == Some(SEARCH_FIELD);
         let has_focus = self.focus == Focus::Sidebar;
-        let rings = self.by_key || is_searching;
+        let rings = self.by_key() || is_searching;
         let lengths = nav_lengths(lengths);
         let mut frame =
             self.sidebar_ui
@@ -239,29 +239,22 @@ impl SettingsUi {
         self.layout.sidebar.is_some() && is_find(input, Platform::current())
     }
 
-    /// Ends the search on Escape. The button that ends it goes with it, and leaves the focus in the
-    /// field as a press on it does.
+    /// Ends the search on Escape. Its results and the button that ends it go with it, and leave the
+    /// focus in the field as a press on the button does.
     pub(super) fn escape_search(&mut self) {
         self.query.clear();
-        if self.focus == Focus::Sidebar && self.sidebar_ui.focus() == Some(CLEAR_FIELD) {
+        let on_clear = self.sidebar_ui.focus() == Some(CLEAR_FIELD);
+        if self.focus == Focus::Pane || (self.focus == Focus::Sidebar && on_clear) {
             self.focus_search();
         }
     }
 
-    /// Goes to the search field on `shortcut`, and sends what was typed where the focus was. What
-    /// the field has is selected, so typing starts a new search.
-    pub(super) fn find(&mut self, env: SettingsEnv<'_>, shortcut: &Input) -> Outcome {
+    /// Goes to the search field, and sends what was typed where the focus was. What the field has
+    /// is selected, so typing starts a new search.
+    pub(super) fn find(&mut self, env: SettingsEnv<'_>) -> Outcome {
         let actions = self.leave(env, self.focus);
         self.focus_search();
-        if let Input::Key(event) = shortcut {
-            let a = Key::Character("a".into());
-            let select_all = Input::Key(KeyEvent {
-                key: a.clone(),
-                unmodified: a,
-                ..event.clone()
-            });
-            let _selected = self.drive_part(env, &select_all, Focus::Sidebar);
-        }
+        self.select_text(env);
         Outcome {
             actions,
             redraw: true,

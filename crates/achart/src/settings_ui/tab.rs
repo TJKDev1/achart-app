@@ -8,9 +8,11 @@
 use achart_draw::input::{
     Button, Input, Key, KeyEvent, KeyState, Modifiers, NamedKey, PointerAction, PointerEvent,
 };
-use achart_ui::Ui;
+use achart_draw::theme::Lengths;
+use achart_ui::{Ui, Widget};
 
-use super::{Action, Focus, NOWHERE, Outcome, SettingsEnv, SettingsUi, pages};
+use super::views::ChromeMessage;
+use super::{Action, Focus, NOWHERE, Outcome, Rings, SettingsEnv, SettingsUi, pages};
 
 /// Which way `input` moves the focus: `Some(true)` for Shift+Tab, or `None` for any other input.
 pub(super) fn direction(input: &Input) -> Option<bool> {
@@ -34,6 +36,50 @@ pub(super) fn elsewhere(action: PointerAction) -> Input {
         point: NOWHERE,
         modifiers: Modifiers::default(),
     })
+}
+
+/// A press of Tab, or of Shift+Tab to go `back`.
+fn tab_key(back: bool) -> Input {
+    let tab = Key::Named(NamedKey::Tab);
+    Input::Key(KeyEvent {
+        key: tab.clone(),
+        unmodified: tab,
+        modifiers: Modifiers {
+            shift: back,
+            ..Modifiers::default()
+        },
+        state: KeyState::Pressed,
+    })
+}
+
+/// A press of the key that selects all of a field's text. A field takes it with Control on every
+/// platform, macOS too.
+fn select_all() -> Input {
+    let a = Key::Character("a".into());
+    Input::Key(KeyEvent {
+        key: a.clone(),
+        unmodified: a,
+        modifiers: Modifiers {
+            control: true,
+            ..Modifiers::default()
+        },
+        state: KeyState::Pressed,
+    })
+}
+
+/// The most widgets a page is searched for the nearest one.
+const MOST_WIDGETS: usize = 1_000;
+
+/// What the focus does once the edits of an input are made, since it goes by what they change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Follow {
+    /// It selects the text of the field it went to, so typing takes the place of the new value.
+    Select,
+    /// It goes to the page that opened.
+    Enter,
+    /// It goes to the widget of the page at this place in the order of Tab, unless the one it was on
+    /// stayed.
+    Near(usize),
 }
 
 /// A press away from every widget, which sends what is typed in a field and takes its focus.
@@ -67,6 +113,14 @@ impl SettingsUi {
     /// While text is being composed the key is the input method's: moving the focus would throw
     /// away what isn't committed yet.
     pub(super) fn tab(&mut self, env: SettingsEnv<'_>, input: &Input, back: bool) -> Outcome {
+        // The pointer stays where it is, whatever the inputs on the way say of it.
+        let cursor = self.cursor;
+        let outcome = self.tab_on(env, input, back);
+        self.cursor = cursor;
+        outcome
+    }
+
+    fn tab_on(&mut self, env: SettingsEnv<'_>, input: &Input, back: bool) -> Outcome {
         if self.is_composing() {
             return Outcome::consumed(false);
         }
@@ -99,25 +153,97 @@ impl SettingsUi {
         outcome
     }
 
-    /// Leaves the row of scopes, which has nothing to focus any more: a key goes on to the first
-    /// widget under it as Tab does, and a press takes the focus to the page without a ring on it.
+    /// Does what the focus still has to do after the last input, now that its edits are made.
+    pub(super) fn follow(&mut self, env: SettingsEnv<'_>) {
+        match self.follow.take() {
+            Some(Follow::Select) => self.select_text(env),
+            Some(Follow::Enter) => {
+                // The engine's form learns that it is part of a page when it first draws. Before
+                // that a key would go to a title it doesn't show.
+                drop(self.draw_form(env));
+                self.enter_page(env);
+            }
+            Some(Follow::Near(place)) => self.go_near(env, place),
+            None => {}
+        }
+    }
+
+    /// Selects the text of the field with the focus, if it is one.
+    pub(super) fn select_text(&mut self, env: SettingsEnv<'_>) {
+        let cursor = self.cursor;
+        let _selected = self.drive_part(env, &select_all(), self.focus);
+        self.cursor = cursor;
+    }
+
+    /// Goes to the widget of the page that has `place` now in the order of Tab, or to the last one.
+    /// With none left the page has only words, so the focus goes to the header.
+    fn go_near(&mut self, env: SettingsEnv<'_>, place: usize) {
+        let tree = self.build_pane_view(&self.pane(), env, self.pane_area().height);
+        let stops = self.page_stops(env, &tree);
+        if self.pane_ui.focus().is_some_and(|key| stops.contains(&key)) {
+            return;
+        }
+        if !self.by_key() {
+            self.rings = Rings::None;
+        }
+        if stops.is_empty() {
+            self.focus = Focus::Header;
+        } else {
+            // A step of Tab scrolls to the widget, so it starts at the one before.
+            let before = place.min(stops.len() - 1).checked_sub(1);
+            let before = before.and_then(|before| stops.get(before));
+            self.pane_ui.set_focus(before.copied());
+        }
+        self.step_on(env);
+    }
+
+    /// The widgets of the page as `tree` that take the focus, in the order Tab goes through them.
+    pub(super) fn page_stops(
+        &self,
+        env: SettingsEnv<'_>,
+        tree: &Widget<'_, ChromeMessage>,
+    ) -> Vec<achart_ui::Key> {
+        let lengths = Lengths::from_theme(env.theme);
+        // A copy, since Tab scrolls the page.
+        let mut ui = self.pane_ui.clone();
+        ui.set_focus(None);
+        let mut stops = Vec::new();
+        for _ in 0..MOST_WIDGETS {
+            drop(ui.input(tree, &tab_key(false), &lengths, env.host.measurer()));
+            match ui.focus() {
+                Some(key) if !stops.contains(&key) => stops.push(key),
+                Some(_) | None => break,
+            }
+        }
+        stops
+    }
+
+    /// Leaves the row of scopes, which has nothing to focus any more, for the page under it.
     pub(super) fn leave_scopes(&mut self, env: SettingsEnv<'_>) {
         self.scopes_ui.set_focus(None);
+        self.enter_page(env);
+    }
+
+    /// Goes to the page: after a key to its first widget as Tab does, and after a press without a
+    /// ring on it.
+    fn enter_page(&mut self, env: SettingsEnv<'_>) {
         self.focus = if self.shows_form() {
             Focus::Form
         } else {
             Focus::Pane
         };
-        if self.by_key {
-            let tab = Key::Named(NamedKey::Tab);
-            let step = Input::Key(KeyEvent {
-                key: tab.clone(),
-                unmodified: tab,
-                modifiers: Modifiers::default(),
-                state: KeyState::Pressed,
-            });
-            let _entered = self.drive_part(env, &step, self.focus);
+        if self.by_key() {
+            self.step_on(env);
         }
+    }
+
+    /// Goes on to the next widget of the part with the focus, as Tab does inside it. Nothing is
+    /// typed there, so there is nothing to send.
+    pub(super) fn step_on(&mut self, env: SettingsEnv<'_>) {
+        let step = tab_key(false);
+        let cursor = self.cursor;
+        let _stepped = self.drive_part(env, &step, self.focus);
+        self.cursor = cursor;
     }
 
     /// Gives the Tab `input` to the part with the focus. Says what it did, and whether it went past
@@ -158,9 +284,28 @@ impl SettingsUi {
         let outcome = self.drive_form_input(env, input);
         let after = self.screen.clone();
         drop(self.drive_form_input(env, &settle));
-        let is_left = had_focus && (self.screen == end || self.screen == as_it_was);
+        let is_left = had_focus
+            && (self.screen == end || self.screen == as_it_was || self.is_at_end(env, input));
         self.screen = after;
         (outcome, is_left)
+    }
+
+    /// Whether the form's focus is where the Tab `input` takes it from no focus at all, as far as
+    /// the form is now. A value refused on the way left a note under its field, which moved what
+    /// a form that scrolls shows, so its copy from before the note is no match.
+    fn is_at_end(&mut self, env: SettingsEnv<'_>, input: &Input) -> bool {
+        let settle = elsewhere(PointerAction::Moved);
+        let now = self.screen.clone();
+        let _left = self.leave(env, Focus::Form);
+        drop(self.drive_form_input(env, input));
+        drop(self.drive_form_input(env, &settle));
+        let end = std::mem::replace(&mut self.screen, now);
+        // There and back, which scrolls to it in the form with the note.
+        let back = direction(input).unwrap_or_default();
+        drop(self.drive_form_input(env, &tab_key(!back)));
+        drop(self.drive_form_input(env, input));
+        drop(self.drive_form_input(env, &settle));
+        self.screen == end
     }
 
     /// Takes the focus from the widgets of `part`, and returns the edits of what was typed there.

@@ -36,9 +36,9 @@ pub(super) const SCOPE_SWITCH: Key = Key::named("settings.scope");
 pub(super) const SCOPE_MENU: Key = Key::named("settings.scope.rule");
 const MORE_SWITCH: Key = Key::named("settings.more");
 pub(super) const RESET_PAGE: Key = Key::named("settings.reset");
-const RESET_CHART_BUTTON: Key = Key::named("settings.reset_chart");
+pub(super) const RESET_CHART_BUTTON: Key = Key::named("settings.reset_chart");
 const PANE_SCROLL: Key = Key::named("settings.pane.scroll");
-const CHANGED_FILTER: Key = Key::named("settings.changed.filter");
+pub(super) const CHANGED_FILTER: Key = Key::named("settings.changed.filter");
 const WHY_OPEN: Key = Key::named("settings.why.open");
 const WHY_RESET: Key = Key::named("settings.why.reset");
 pub(super) const ORIGIN_RESET: Key = Key::named("settings.origin.reset");
@@ -963,7 +963,7 @@ fn draft_control(
             Gap::Small,
             vec![
                 input,
-                button(key.child(2), "Done", ButtonKind::Quiet, submit),
+                button(done_key(key), "Done", ButtonKind::Quiet, submit),
             ],
         )
     } else {
@@ -1105,6 +1105,11 @@ fn colour_search_control(key: Key, hit: &SearchHit) -> Widget<'static, ChromeMes
 /// The key of the control of the result at `index` in Search.
 pub(super) fn search_control_key(index: usize) -> Key {
     SEARCH_CONTROL.child(index as u64)
+}
+
+/// The key of the button that sends what was typed in the text field `field` of a result.
+pub(super) fn done_key(field: Key) -> Key {
+    field.child(2)
 }
 
 fn line_style_label(style: LineStyle) -> &'static str {

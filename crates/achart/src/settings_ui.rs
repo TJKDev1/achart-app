@@ -48,10 +48,11 @@ use self::pages::Scopes;
 use self::preview::Preview;
 use self::search::{Destination, SearchHit, search_fields};
 use self::sidebar::nav_ui;
+use self::tab::Follow;
 use self::views::{
-    ChromeMessage, HeaderMode, REMOVE_BUTTON, RESET_PAGE, SCOPE_MENU, SCOPE_SWITCH, app_dot,
-    bar_tree, changed_tree, header_tree, more_tree, origin_tree, preview_title, scopes_tree,
-    search_control_key, search_tree, why_tree,
+    CHANGED_FILTER, ChromeMessage, HeaderMode, REMOVE_BUTTON, RESET_CHART_BUTTON, RESET_PAGE,
+    SCOPE_MENU, SCOPE_SWITCH, app_dot, bar_tree, changed_tree, done_key, header_tree, more_tree,
+    origin_tree, preview_title, scopes_tree, search_control_key, search_tree, why_tree,
 };
 
 /// The name of the app's own page.
@@ -206,6 +207,18 @@ enum Pane {
     Why,
 }
 
+/// Where the focus shows its ring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rings {
+    /// In every part, after a key.
+    All,
+    /// After a press, in the form, the search field and the pages without a form. The other parts
+    /// already show what the press did.
+    Pressed,
+    /// Nowhere, after a press that left the focus on a control it wasn't on.
+    None,
+}
+
 /// Which hit region a pointer, wheel or touch event landed in.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Region {
@@ -285,13 +298,13 @@ pub(crate) struct SettingsUi {
     more_at: Option<Rect>,
     /// The part of the dialog the pointer is on.
     pointed: Option<Focus>,
-    /// Whether the last input was a key rather than a press. The bar, the navigation, the header,
-    /// the row of scopes and More settings show their focus ring only then: they already show what
-    /// a press did. The form, and the pages without one, show theirs after a press too.
-    by_key: bool,
+    /// Where the focus shows, after the last input.
+    rings: Rings,
     /// Whether an input method is composing text in the form, whose widgets are the engine's. A
     /// press and another page end that without a text event.
     form_composing: bool,
+    /// What the focus does once the edits of the last input are made.
+    follow: Option<Follow>,
 }
 
 impl SettingsUi {
@@ -357,8 +370,9 @@ impl SettingsUi {
             scopes_list: None,
             more_at: None,
             pointed: None,
-            by_key: false,
+            rings: Rings::Pressed,
             form_composing: false,
+            follow: None,
         }
     }
 
@@ -462,6 +476,7 @@ impl SettingsUi {
     /// Draws the Settings overlay in `size` with `env`.
     pub(crate) fn draw(&mut self, env: SettingsEnv<'_>, size: LogicalSize<u32>) -> Vec<Command> {
         self.layout = Layout::compute(env.theme, env.room(size), self.shape(env));
+        self.follow(env);
         if self.is_quick() {
             self.fit_form(env, size);
         }
@@ -541,6 +556,16 @@ impl SettingsUi {
         // Every action in the card closes it.
         if heard.closed.is_none() && heard.response.messages.is_empty() {
             self.origin = Some(open);
+        } else if !heard.response.messages.is_empty() {
+            // The dot goes with its value, and the setting's control is right after it. Its text
+            // is another one once the value is.
+            self.step_on(env);
+            self.follow = Some(Follow::Select);
+            self.rings = if matches!(input, Input::Key(_)) {
+                Rings::All
+            } else {
+                Rings::None
+            };
         }
         Some(self.chrome_outcome(env.host, heard.response))
     }
@@ -683,7 +708,7 @@ impl SettingsUi {
     fn draw_bar(&mut self, env: SettingsEnv<'_>, lengths: &Lengths, commands: &mut Vec<Command>) {
         let bar = self.layout.bar_content;
         let tree = bar_tree(self.is_quick());
-        let focused = self.focus == Focus::Bar && self.by_key;
+        let focused = self.focus == Focus::Bar && self.by_key();
         let measure = env.host.measurer();
         let frame = self
             .bar_ui
@@ -706,8 +731,17 @@ impl SettingsUi {
         let header = self.layout.header;
         let tree = self.build_header(env);
         self.header_ui.set_compact(self.has_compact_header());
-        let focused = self.focus == Focus::Header && self.by_key;
+        let focused = self.focus == Focus::Header && self.by_key();
         let measure = env.host.measurer();
+        // Reset chart goes with the last value it took back.
+        if self.header_ui.focus() == Some(RESET_CHART_BUTTON) {
+            let button = self
+                .header_ui
+                .rect_of(&tree, RESET_CHART_BUTTON, lengths, measure);
+            if button.is_none() {
+                self.header_ui.set_focus(Some(CHANGED_FILTER));
+            }
+        }
         let frame = self
             .header_ui
             .view(&tree, area_of(header, focused), lengths, measure);
@@ -787,7 +821,7 @@ impl SettingsUi {
             height: lengths.length(LengthToken::ControlHeight) + 2.0 * ring,
         };
         self.more_at = Some(at);
-        let focused = self.focus == Focus::More && self.by_key;
+        let focused = self.focus == Focus::More && self.by_key();
         let tree = more_tree(count, self.screen.advanced());
         let measure = env.host.measurer();
         let frame = self
@@ -839,7 +873,7 @@ impl SettingsUi {
         self.scopes_ui
             .set_popover_bounds(Some(self.layout.window_from(at)));
         // A press shows no ring, as in the navigation, but the menu needs the focus to be open.
-        let shows = self.by_key || self.scopes_ui.focus() == Some(SCOPE_MENU);
+        let shows = self.by_key() || self.scopes_ui.focus() == Some(SCOPE_MENU);
         let focused = self.focus == Focus::Scopes && shows;
         let frame = self
             .scopes_ui
@@ -899,7 +933,9 @@ impl SettingsUi {
             &tree,
             area_of(
                 area,
-                self.focus == Focus::Pane && self.colour_pick.is_none(),
+                self.focus == Focus::Pane
+                    && self.colour_pick.is_none()
+                    && self.rings != Rings::None,
             ),
             lengths,
             env.host.measurer(),
@@ -930,6 +966,7 @@ impl SettingsUi {
         size: LogicalSize<u32>,
     ) -> Outcome {
         self.layout = Layout::compute(env.theme, env.room(size), self.shape(env));
+        self.follow(env);
         if self.finds(input) {
             // They take every key while they are open.
             self.origin = None;
@@ -949,12 +986,17 @@ impl SettingsUi {
             return Outcome::consumed(true);
         }
         match input {
-            Input::Key(_) => self.by_key = true,
+            Input::Key(_) => {
+                self.rings = Rings::All;
+            }
             Input::Pointer(_) if is_primary_press(input) => {
-                self.by_key = false;
+                self.rings = Rings::Pressed;
                 self.form_composing = false;
             }
-            Input::Touch(_) => self.form_composing = false,
+            Input::Touch(_) => {
+                self.rings = Rings::Pressed;
+                self.form_composing = false;
+            }
             Input::Pointer(_) | Input::Wheel(_) => {}
         }
         let (draft, field) = (self.draft.clone(), self.pane_ui.focus());
@@ -967,8 +1009,28 @@ impl SettingsUi {
             let committed = self.commit_draft();
             outcome.actions.splice(0..0, committed);
             outcome.redraw = true;
+            outcome.actions.extend(self.leave_done(env, input));
         }
         outcome
+    }
+
+    /// Moves the focus on from Done, which goes with what was typed: Tab to what comes after it, and
+    /// a press on it back to its field.
+    fn leave_done(&mut self, env: SettingsEnv<'_>, input: &Input) -> Vec<Action> {
+        if self.pane() != Pane::Search {
+            return Vec::new();
+        }
+        let results = search_fields(env, self.chart, &self.query).hits.len();
+        let mut fields = (0..results).map(search_control_key);
+        let left = fields.find(|&field| self.pane_ui.focus() == Some(done_key(field)));
+        if left.is_none() {
+            return Vec::new();
+        }
+        self.pane_ui.set_focus(left);
+        match tab::direction(input) {
+            Some(back) => self.tab(env, input, back).actions,
+            None => Vec::new(),
+        }
     }
 
     /// Takes the draft of a field that lost the focus, and returns its edit.
@@ -1032,6 +1094,10 @@ impl SettingsUi {
     /// Routes committed or preedit IME text to the focused field (engine form, active pane or
     /// sidebar search field).
     pub(crate) fn text(&mut self, env: SettingsEnv<'_>, event: &TextEvent) -> Outcome {
+        self.follow(env);
+        if self.rings == Rings::None {
+            self.rings = Rings::Pressed;
+        }
         let measure = env.host.measurer();
         let picked = self.colour_pick_event(env, |picker, colours| {
             picker.text(colours, event, env.theme, measure)
@@ -1187,7 +1253,7 @@ impl SettingsUi {
     fn key_input(&mut self, env: SettingsEnv<'_>, input: &Input) -> Outcome {
         self.focus = self.focused_part(env);
         if self.finds(input) && !self.is_composing() {
-            return self.find(env, input);
+            return self.find(env);
         }
         // The form of an object that is gone uses no key, so Escape still closes Settings.
         let mut outcome = match tab::direction(input) {
@@ -1247,6 +1313,17 @@ impl SettingsUi {
         let response = self
             .pane_ui
             .input(&tree, &local, &lengths, env.host.measurer());
+        let opens = |message: &ChromeMessage| matches!(message, ChromeMessage::Open(_));
+        if response.messages.iter().any(opens) {
+            self.follow = Some(Follow::Enter);
+        } else if matches!(pane, Pane::Changed | Pane::Why) && !response.messages.is_empty() {
+            // A Reset there can go with its row. Without a message every row stays, and the page isn't
+            // searched each time the pointer moves.
+            let stops = self.page_stops(env, &tree);
+            let focus = self.pane_ui.focus();
+            let place = stops.iter().position(|&key| Some(key) == focus);
+            self.follow = place.map(Follow::Near);
+        }
         let pressed = response.messages.iter().find_map(|message| {
             if let ChromeMessage::OpenOrigin(field) = message {
                 Some(field.clone())
@@ -1260,7 +1337,8 @@ impl SettingsUi {
             let dot = self
                 .pane_ui
                 .rect_of(&tree, key, &lengths, env.host.measurer());
-            self.origin = dot.map(|dot| OriginCard::new(field, in_window(dot, rect), self.by_key));
+            self.origin =
+                dot.map(|dot| OriginCard::new(field, in_window(dot, rect), self.by_key()));
         }
         outcome
     }
@@ -1291,11 +1369,25 @@ impl SettingsUi {
         outcome
     }
 
+    /// Whether the last input was a key rather than a press.
+    fn by_key(&self) -> bool {
+        self.rings == Rings::All
+    }
+
     fn draw_form(&mut self, env: SettingsEnv<'_>) -> Option<FormFrame> {
         let area = self.form_area(env);
-        self.with_form_context(env.host, env.preferences, |screen, context| {
+        // The engine's form always shows its focus, so a quiet one draws without it.
+        let with_focus = (self.rings == Rings::None).then(|| self.screen.clone());
+        if self.rings == Rings::None {
+            let _nothing_typed = self.leave(env, Focus::Form);
+        }
+        let frame = self.with_form_context(env.host, env.preferences, |screen, context| {
             screen.draw_in(context, env.theme, area, env.host.measurer())
-        })
+        });
+        if let Some(screen) = with_focus {
+            self.screen = screen;
+        }
+        frame
     }
 
     fn with_form_context<R>(
@@ -1358,7 +1450,7 @@ impl SettingsUi {
                 }
                 FormEdit::Origin { field, anchor } => {
                     // A press shows no ring, as in the navigation.
-                    self.origin = Some(OriginCard::new(field, anchor, self.by_key));
+                    self.origin = Some(OriginCard::new(field, anchor, self.by_key()));
                     outcome.redraw = true;
                 }
                 // The page has its own control for whose values it changes.
@@ -1425,7 +1517,11 @@ impl SettingsUi {
                 }
                 // `drive_pane` knows where the dot is.
                 ChromeMessage::OpenOrigin(_) => {}
-                ChromeMessage::UseNearest(term) => self.query = term,
+                ChromeMessage::UseNearest(term) => {
+                    self.query = term;
+                    // Its button goes with the page that found nothing.
+                    self.focus_search();
+                }
                 ChromeMessage::SelectChanged => self.switch_page(Page::Changed),
                 ChromeMessage::Open(destination) => self.open_destination(host, destination),
                 ChromeMessage::OpenPlace(destination) => {
@@ -1569,7 +1665,7 @@ impl SettingsUi {
             Pane::Form | Pane::Why => match &self.page {
                 Page::Subject { subject, .. } if !self.is_quick() => {
                     let (views, shown) = pages::views(host, self.chart, *subject, self.why);
-                    let is_focused = self.focus == Focus::Header && self.by_key;
+                    let is_focused = self.focus == Focus::Header && self.by_key();
                     let on = [
                         self.header_ui.hovered(),
                         self.header_ui.focus().filter(|_| is_focused),
