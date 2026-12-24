@@ -133,7 +133,12 @@ impl Account {
 
     /// Hands all of it to `node`, as after a start.
     pub(crate) fn give(&self, node: &mut dyn Node) {
-        self.step(node, true, |_| true);
+        self.give_at(time("9/13:02"), node, true);
+    }
+
+    /// Hands all of it to `node` in the step at `now`.
+    pub(crate) fn give_at(&self, now: Timestamp, node: &mut dyn Node, starting_over: bool) {
+        self.step_with(node, (now, starting_over), &self.changes(|_| true));
     }
 
     /// Hands `node` only its bars, as after a trade.
@@ -143,29 +148,33 @@ impl Account {
 
     /// Hands `node` only what goes to its input at `index`.
     pub(crate) fn give_only(&self, index: usize, node: &mut dyn Node) {
-        self.step(node, false, |input| input == index);
+        self.step(node, |input| input == index);
     }
 
     /// Hands `node` the `rows` that joined its input at `index`, of which this has all.
     pub(crate) fn join(&self, index: usize, rows: Dataset, node: &mut dyn Node) {
         let mut changes = [const { Vec::new() }; 6];
         changes[index] = vec![Change::Append(rows)];
-        self.step_with(node, false, &changes);
+        self.step_with(node, (time("9/13:02"), false), &changes);
     }
 
     /// A step in which nothing changed.
     pub(crate) fn give_nothing(&self, node: &mut dyn Node) {
-        self.step(node, false, |_| false);
+        self.step(node, |_| false);
     }
 
-    fn step(&self, node: &mut dyn Node, starting_over: bool, is_new: impl Fn(usize) -> bool) {
+    fn step(&self, node: &mut dyn Node, is_new: impl Fn(usize) -> bool) {
+        self.step_with(node, (time("9/13:02"), false), &self.changes(is_new));
+    }
+
+    /// The inputs that are new as a whole.
+    fn changes(&self, is_new: impl Fn(usize) -> bool) -> [Vec<Change>; 6] {
         let mut index = 0..;
-        let changes = self.sets().map(|dataset| {
+        self.sets().map(|dataset| {
             let is_new = index.next().is_some_and(&is_new);
             let reset = is_new.then(|| Change::Reset(dataset.clone()));
             reset.into_iter().collect()
-        });
-        self.step_with(node, starting_over, &changes);
+        })
     }
 
     fn sets(&self) -> [&Dataset; 6] {
@@ -179,21 +188,28 @@ impl Account {
         ]
     }
 
-    /// A step with these `changes` of the inputs.
-    fn step_with(&self, node: &mut dyn Node, starting_over: bool, changes: &[Vec<Change>; 6]) {
+    /// The step at this time with these `changes` of the inputs, in which `node` may start over.
+    fn step_with(
+        &self,
+        node: &mut dyn Node,
+        (now, starting_over): (Timestamp, bool),
+        changes: &[Vec<Change>; 6],
+    ) {
         let sets = self.sets();
         let inputs = sets.into_iter().zip(changes);
         let inputs: Vec<Input<'_>> = inputs
             .map(|(dataset, changes)| Input { dataset, changes })
             .collect();
         let mut rng = Rng::new(1);
-        let mut context = Context::new(time("9/13:02"), &mut rng, starting_over);
+        let mut context = Context::new(now, &mut rng, starting_over);
         assert_eq!(node.update(&mut context, &inputs), Ok(Vec::new()));
     }
 }
 
-/// The app's data with `lines`, each of whose fields are parted by `|`.
+/// The app's data with `lines`, each of whose fields are parted by `|`. All rows are of this market
+/// unless a line says since when.
 pub(crate) fn market(lines: &[&str]) -> AppData {
+    let lines = [&["since|0"], lines].concat();
     AppData {
         name: MARKET.into(),
         data: lines.join("\n").replace('|', "\t").into_bytes(),

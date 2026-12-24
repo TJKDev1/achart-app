@@ -32,7 +32,8 @@ impl Node for Reader {
         context: &mut Context<'_>,
         inputs: &[Input<'_>],
     ) -> Result<Vec<Vec<Change>>, NodeError> {
-        self.0.read(inputs, context.starting_over());
+        self.0
+            .read(inputs, context.starting_over().then(|| context.now()));
         Ok(Vec::new())
     }
 }

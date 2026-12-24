@@ -1643,7 +1643,15 @@ whether the broker still needs a key, is still reading its account or can't read
 source is connected, the user's time zone, and the orders whose outcome nobody knows. The line of
 such an order ends in `strategy` if a strategy placed it, also when it is a cancel by hand that has
 no answer, since the broker's own order of that name is the one meant. `market.rs` there has the
-layout. The panel only shows: it has no permission, and sends no order.
+layout.
+
+The rows and the app's data reach the panel on two ways, and after a switch either can come first. So
+the data also has the time of the step in which the app connected this account and this market. Rows
+from a start of the panel before that are the last account's, and until it starts over it says
+"Loading". Without the time it stays so. The engine starts a panel over only once every input has
+something, and a step's time never goes back, so nothing old passes for new.
+
+The panel only shows: it has no permission, and sends no order.
 
 **What it claims.** A value that is missing shows as a dash. "None", "No orders" and the like are
 promises, so they show only where the broker says enough to be sure. An input without data reads as

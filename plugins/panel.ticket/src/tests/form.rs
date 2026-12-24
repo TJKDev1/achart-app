@@ -3,7 +3,7 @@
 use achart_plugin_account_view::books::Books;
 use achart_plugin_account_view::numbers::money;
 
-use super::made::{Account, LIVE, ORDERS, data, market as lines};
+use super::made::{Account, LIVE, ORDERS, data};
 use super::{TERMS, holding, paper, read, ready, sums, sums as sums_of, wrong};
 use achart_plugin_account_view::typed::Typed;
 
@@ -439,7 +439,6 @@ fn an_order_without_an_answer_still_claims_its_coins() {
     };
     assert_eq!(on(&LIVE), Some(0.1));
     assert_eq!(on(&[LIVE[0], unknown]), Some(0.05));
-    assert_eq!(lines(&LIVE).data.len(), 32);
     // One whose size can't be read could claim everything.
     let mut account = paper();
     account.orders = data(ORDERS, &["9/13:02 1 - 0 - 94400 yes -"]);
