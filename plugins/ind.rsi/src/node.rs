@@ -42,6 +42,8 @@ pub(crate) struct RelativeStrength {
     sent_end: Option<SentEnd>,
     /// Whether the input has more rows than the pieces so far.
     in_pieces: bool,
+    /// How many rows the input had at the last update, which its changes count from.
+    input_rows: usize,
 }
 
 impl RelativeStrength {
@@ -60,6 +62,7 @@ impl RelativeStrength {
             values: Vec::new(),
             sent_end: None,
             in_pieces: false,
+            input_rows: 0,
         })
     }
 
@@ -139,10 +142,12 @@ impl Node for RelativeStrength {
         };
         let (times, column) = time_and_source(input.dataset, &self.source)?;
         let sent = self.values.len();
+        let input_rows = std::mem::replace(&mut self.input_rows, column.values.len());
         let first_changed = if context.starting_over() {
             None
         } else {
-            first_changed_row(sent, input.changes)
+            // Between two pieces the bar that ticks is past the rows sent, so nothing starts over.
+            first_changed_row(input_rows, input.changes).map(|first| first.min(sent))
         };
         let first = first_changed.unwrap_or(0).min(times.len());
         let end = self.work_out_from(first, column);

@@ -131,7 +131,7 @@ shows "Applied Fast" with Undo.
 
 An indicator's preset covers the inputs of the line that draws it too: the length in "7 bars,
 80/20" is `ind.rsi`'s, and the levels are `chart.oscillator`'s. This isn't built yet, since the
-engine's presets hold the values of one plugin.
+engine's presets hold the values of one plugin (TJKDev1/achartengine#1058).
 
 On an object, applying a preset makes the object follow it, and removes the object's own values
 that the preset sets. At All charts, applying a preset copies its values into your defaults.
@@ -140,7 +140,8 @@ that the preset sets. At All charts, applying a preset copies its values into yo
 
 - **Reset** in the dot's card removes the value from the layer that set it.
 - **Reset RSI** on the quick panel and the page removes the plugin's values at the scope being
-  edited.
+  edited. It takes back what the view shows: on Form RSI's length and source, and on Line the
+  line's values, its levels among them.
 - **Reset chart** removes every value that applies to this chart: the chart's values, its
   objects' own values, their variants, and the symbol and timeframe rules that apply here. The
   rules also reach other charts with that symbol or timeframe, so the toast names them: "Chart

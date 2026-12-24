@@ -2,8 +2,11 @@
 
 use std::path::Path;
 
-use achart_core::{NodeId, SeriesId, Settings};
-use achart_desktop::{Host, MultiWindowApp as _, PaletteAction, PaletteEffect, Subject, WindowKey};
+use achart_core::{NodeId, SeriesId, Setting, Settings};
+use achart_desktop::{
+    Host, LayerTarget, MultiWindowApp as _, PaletteAction, PaletteEffect, Subject, TargetScope,
+    Variant, WindowKey,
+};
 use achart_draw::input::{NamedKey, TextEvent};
 use achart_host::SettingsCodec as _;
 use achart_host::palette::{PanePlace, PlanStep};
@@ -223,6 +226,43 @@ fn rsi_goes_by_its_length_and_a_reset_keeps_its_line() {
     app.apply_settings_actions(&mut host, window, vec![Action::ResetChart(chart)]);
     assert_eq!(subject_title(&host, node), "RSI 14");
     assert_eq!(added(&app, &host, window), before);
+}
+
+#[test]
+fn a_reset_of_rsi_leaves_its_levels_and_one_of_its_line_takes_them_back() {
+    let folder = empty_folder("palette-rsi-reset");
+    let (mut app, mut host, window) = app_with_rsi(&folder);
+    add(&mut app, &mut host, window, "rsi 7");
+    let node = rsi_node(&app, &host, window);
+    let line = series_style::series_on(&host, chart_of(&app, window))
+        .into_iter()
+        .find(|&id| host.graph().series(id).unwrap().kind == OSCILLATOR)
+        .unwrap();
+    let own = |plugin: &str, scope| LayerTarget {
+        plugin: plugin.into(),
+        scope,
+        variant: Variant::All,
+    };
+    let form = own(RSI, TargetScope::Node(node));
+    let line_view = own(OSCILLATOR, TargetScope::Series(line));
+    host.set_layer_value(&line_view, "overbought", Some(Setting::Int(80)))
+        .unwrap();
+    app.settings = Some(SettingsUi::open_full(window, Some(chart_of(&app, window))));
+    let read = |host: &Host| {
+        let length = host.resolve_settings(Subject::Node(node)).unwrap();
+        let level = host.resolve_settings(Subject::Series(line)).unwrap();
+        let length = length.settings.int("length").unwrap();
+        (length, level.settings.int("overbought").unwrap())
+    };
+    assert_eq!(read(&host), (7, 80));
+    app.apply_settings_actions(&mut host, window, vec![Action::ResetLayer(form)]);
+    assert_eq!(
+        read(&host),
+        (14, 80),
+        "the Form page doesn't show the levels"
+    );
+    app.apply_settings_actions(&mut host, window, vec![Action::ResetLayer(line_view)]);
+    assert_eq!(read(&host), (14, 70));
 }
 
 #[test]

@@ -223,7 +223,7 @@ fn effects(subject: Subject<'_>) -> Vec<String> {
     // The palette draws an added indicator's columns with these series: RSI's with the oscillator
     // while it is there, and any other's with the line.
     if manifest.id == LINE {
-        lines.push("New averages draw nothing".into());
+        lines.push("New lines draw nothing".into());
     } else if manifest.id == OSCILLATOR {
         lines.push("New RSI has no levels".into());
     }

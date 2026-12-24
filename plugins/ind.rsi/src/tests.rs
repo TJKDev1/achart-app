@@ -399,6 +399,40 @@ fn a_change_between_two_pieces_reaches_the_index() {
 }
 
 #[test]
+fn a_tick_between_two_pieces_restarts_nothing() {
+    let mut node = relative_strength(&settings(14)).unwrap();
+    let mut input = long(1, 100_000);
+    let first = update(&mut node, &input, &[Change::Reset(input.clone())]);
+    let [Change::Reset(piece)] = &first[..] else {
+        panic!("the first piece resets");
+    };
+    let mut output = piece.clone();
+    // The forming bar moves at every update, and now and then the next one opens.
+    let mut updates = 1;
+    while output.row_count() < input.row_count() {
+        let last = i64::try_from(input.row_count()).unwrap();
+        let tick = if updates % 2 == 0 {
+            Change::Append(closes(last + 1, &[50.0]))
+        } else {
+            Change::UpdateLast(closes(last, &[f64::from(updates)]))
+        };
+        tick.apply(&mut input).unwrap();
+        let mut rng = Rng::new(0);
+        let mut context = Context::new(Timestamp(0), &mut rng, false);
+        let given = Input {
+            dataset: &input,
+            changes: &[tick],
+        };
+        for change in node.update(&mut context, &[given]).unwrap().remove(0) {
+            change.apply(&mut output).unwrap();
+        }
+        updates += 1;
+        assert!(updates <= 6, "{} rows after {updates}", output.row_count());
+    }
+    assert!(output == in_one_pass(14, &input), "every row");
+}
+
+#[test]
 fn a_year_of_minutes_stays_within_the_hosts_fuel() {
     const YEAR: u32 = 365 * 24 * 60;
     let wasm = achart_host_wasmtime::build_plugin!().unwrap();

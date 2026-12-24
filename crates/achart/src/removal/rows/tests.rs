@@ -195,7 +195,7 @@ fn each_row_says_how_the_workspace_uses_its_plugin() {
             ConfirmLevel::TypeName,
         ),
         (
-            "Line, Series, Not used, New averages draw nothing",
+            "Line, Series, Not used, New lines draw nothing",
             ConfirmLevel::None,
         ),
         ("Volume, Series, Not used, Not used", ConfirmLevel::None),
