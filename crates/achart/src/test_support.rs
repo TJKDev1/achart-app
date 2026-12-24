@@ -18,7 +18,7 @@ use achart_draw::text::{Boundary, Measure, Metrics, Run};
 use achart_draw::theme::ColorToken;
 use achart_draw::{Command, Paint, Rect};
 use achart_host::SettingsCodec;
-use achart_host::manifest::{self, Permission, Role, StaticManifest, StaticPermission};
+use achart_host::manifest::{self, Orders, Permission, Role, StaticManifest, StaticPermission};
 use achart_host::read_settings_schema;
 use achart_host::settings_schema::{self, StaticField, StaticGroup, StaticSettingsSchema};
 use achart_host_wasmtime::WasmtimeRuntime;
@@ -218,6 +218,14 @@ const fn panel_named(id: &'static str, name: &'static str) -> StaticManifest {
         permissions: &[],
         ..StaticManifest::BLANK
     }
+}
+
+/// Loads the paper broker, which the app doesn't bundle yet, with what it will be granted: orders on
+/// paper, never any others, and a store.
+pub(crate) fn load_paper(host: &mut Host) {
+    let wasm = achart_host_wasmtime::build_plugin!("achart-plugin-broker-paper").unwrap();
+    let grants = [Permission::Orders(Orders::Paper), Permission::Storage];
+    host.load_plugin(&wasm, &grants).unwrap();
 }
 
 /// The default shell's wasm build.

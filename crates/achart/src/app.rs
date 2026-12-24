@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use achart_chart::ChartView;
-use achart_core::{ChartId, Graph, Timestamp, Walked};
+use achart_core::{ChartId, Graph, NodeId, Timestamp, Walked};
 use achart_desktop::{
     Appearance, CHART_TYPE_COMMAND, ChartWindow, CommandRun, Cursor, DesktopError, Dialogs, Host,
     Keymap, LogicalSize, ModeSetting, MultiWindowApp, Owner, PluginLoaded, PreferencesUndoError,
@@ -32,6 +32,7 @@ use achart_host::catalog::Entry;
 use achart_host::settings_schema::ToSchema;
 use achart_host::{CommandFlags, Commands, InvokeError, Keybinding, MenuContext, MenuEntry};
 
+use crate::broker;
 use crate::bundled;
 use crate::charts::{self, Bars, Picked};
 use crate::foot::{self, Foot};
@@ -301,6 +302,8 @@ pub(crate) struct Told {
     pub(crate) chart_type: Option<ChartId>,
     /// Whether a chart had an indicator to remove.
     pub(crate) has_indicators: bool,
+    /// Whether the chart in use could get a paper account.
+    pub(crate) offers_paper: bool,
 }
 
 /// Every command the app offers with the plugins loaded in `host`: its own [`commands`], one for
@@ -474,22 +477,47 @@ impl AChart {
     /// saver take the shell's state as the start's ([`Saver::shell_started`]).
     pub(crate) fn start_shell(&mut self, host: &mut Host) {
         self.rebuild_keymap(host);
-        shell::start(host, &self.theme, &self.keymap);
+        self.run_shell(host);
         if let Some(saver) = &mut self.saver {
             saver.shell_started(host, &self.windows);
         }
+    }
+
+    /// Starts the configured shell ([`shell::start`]), and tells it of the command that goes with the
+    /// chart in use too.
+    fn run_shell(&mut self, host: &mut Host) {
+        shell::start(host, &self.theme, &self.keymap);
+        if self.told.offers_paper {
+            self.rebuild_keymap(host);
+        }
+    }
+
+    /// The [`shell_commands`], with the one that goes with the chart in use.
+    fn shell_commands(&self, host: &Host) -> Commands {
+        self.with_offered(shell_commands(host))
+    }
+
+    /// The [`user_commands`], with the one that goes with the chart in use.
+    fn user_commands(&self, host: &Host) -> Commands {
+        self.with_offered(user_commands(host))
+    }
+
+    fn with_offered(&self, mut app: Commands) -> Commands {
+        let offered = self.told.offers_paper.then(trade::paper_command);
+        app.commands.extend(offered);
+        app
     }
 
     /// Builds the keymap again from the app's commands, those of the plugins loaded on `host`,
     /// and the user's changes, and updates any running shell's `Installed` snapshot.
     pub(crate) fn rebuild_keymap(&mut self, host: &mut Host) {
         self.keymap = Keymap::new(
-            &user_commands(host),
+            &self.user_commands(host),
             &host.bus().commands(),
             preferences::of(host).keys(),
         );
         host.shell_installed(
-            &shell_commands(host),
+            &self.shell_commands(host),
             &self.keymap,
             shell::RESERVED_COMMANDS,
         );
@@ -881,6 +909,7 @@ impl AChart {
             SHOW_WATCHLIST => self.toggle_watchlist(host, window),
             WATCHLIST_ADD => self.pick_for_watchlist(host),
             WATCHLIST_REMOVE => self.unlist_active(host, window),
+            trade::ADD_PAPER => self.add_paper(host, window),
             _ if command.starts_with(CHART_TYPE_COMMAND) => self.run_chart_type(host, command),
             POINTER => tools::use_tool(host, None),
             _ if let Some(tool) = bundled::tool_of_command(command) => {
@@ -1697,6 +1726,7 @@ impl MultiWindowApp for AChart {
         self.sync_prices(host);
         self.sync_indicators(host);
         self.sync_chart_type(host);
+        self.sync_paper(host);
         self.notices.step(now, host.graph(), host.series());
         let revision = self.content_revision(host);
         self.toasts.step(now, revision);
@@ -2119,6 +2149,8 @@ pub(crate) struct Saver {
     kept: bool,
     /// The graph's revision less the palette's previews, once the app has said it.
     content: Option<u64>,
+    /// The paper accounts there were at the last [`autosave`](Self::autosave), or at the open.
+    accounts: Vec<NodeId>,
 }
 
 /// What `host` runs now with `windows`, as a save would hold it, at the revision `content` if the app
@@ -2180,6 +2212,7 @@ impl Saver {
             untouched: None,
             kept: false,
             content: None,
+            accounts: broker::brokers(host).collect(),
         }
     }
 
@@ -2192,6 +2225,7 @@ impl Saver {
             untouched: None,
             kept: false,
             content: None,
+            accounts: Vec::new(),
         }
     }
 
@@ -2270,6 +2304,9 @@ impl Saver {
     /// Saves if an autosave is due at `now` and the graph, `windows` or shell state changed since
     /// the last save. The first call only starts the clock. Returns whether it saved.
     ///
+    /// A new paper account is saved at once: its broker saves each order before it answers, and an
+    /// account that a crash took would leave those behind.
+    ///
     /// # Errors
     ///
     /// As [`save`](Self::save). The next autosave tries again.
@@ -2279,14 +2316,17 @@ impl Saver {
         windows: &Windows,
         now: Timestamp,
     ) -> Result<bool, WorkspaceError> {
-        let Some(last) = self.last_due else {
+        let accounts = broker::brokers(host).collect();
+        let before = std::mem::replace(&mut self.accounts, accounts);
+        let new_account = self.accounts.iter().any(|it| !before.contains(it));
+        let since = self.last_due.map(|last| now.0.saturating_sub(last.0));
+        let is_due = since.is_some_and(|since| since >= AUTOSAVE_EVERY);
+        if since.is_none() || is_due {
             self.last_due = Some(now);
-            return Ok(false);
-        };
-        if now.0.saturating_sub(last.0) < AUTOSAVE_EVERY {
+        }
+        if !is_due && !new_account {
             return Ok(false);
         }
-        self.last_due = Some(now);
         let current = snapshot(host, windows, self.content);
         if self.saved.as_ref() == Some(&current) || self.is_untouched(&current) {
             return Ok(false);

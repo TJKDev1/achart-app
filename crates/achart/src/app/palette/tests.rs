@@ -1359,7 +1359,12 @@ fn an_adds_column_is_a_choice_only_with_its_default() {
     let (app, host, window) = app_with_average(&folder);
     let chart = Some(chart_of(&app, window));
     for (name, is_choice) in [("high", true), ("vwap", false)] {
-        let mut sources = palette_sources(&host, &app.keymap, &app.origins());
+        let mut sources = palette_sources(
+            &host,
+            &app.user_commands(&host),
+            &app.keymap,
+            &app.origins(),
+        );
         let fields = |sources: &mut achart_desktop::PaletteSources| {
             let average = sources
                 .add_plugins

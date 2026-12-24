@@ -12,7 +12,7 @@ use crate::removal::PRICES_COMMAND;
 use crate::removal::rows::Usage;
 use crate::removal::sources;
 use crate::toast::Walk;
-use crate::{charts, preferences, removal, report, shell, workspace};
+use crate::{charts, preferences, removal, report, workspace};
 
 impl AChart {
     /// Carries out what the user asked the plugin manager, open in `window`, to do with the
@@ -297,7 +297,7 @@ impl AChart {
             .iter()
             .any(|id| choice == ShellChoice::Plugin(id.clone()) && is_loaded(host, id));
         if came_back && host.shell().is_none() {
-            shell::start(host, &self.theme, &self.keymap);
+            self.run_shell(host);
         }
     }
 

@@ -24,7 +24,6 @@ use crate::settings_ui::undo::{PrefSnapshot, PrefUndo, write_app_setting};
 use crate::settings_ui::{
     Action as SettingsAction, Change, EditTarget, Move, SettingsEnv, SettingsUi, SubjectOpen,
 };
-use crate::shell;
 use crate::toast::Walk;
 
 struct FieldEdit<'a> {
@@ -314,7 +313,7 @@ impl AChart {
                 .appearance(&preferences::of(host).app(&crate::SETTINGS.to_schema()));
             self.rebuild_theme();
         } else if field == SHELL_SETTING {
-            shell::start(host, &self.theme, &self.keymap);
+            self.run_shell(host);
         }
     }
 

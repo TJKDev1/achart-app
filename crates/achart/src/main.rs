@@ -62,6 +62,7 @@ use crate::unsaved::Unsaved;
 use crate::workspace::{Location, Started, Unopened};
 
 mod app;
+mod broker;
 mod bundled;
 mod charts;
 mod data_folder;
@@ -517,7 +518,7 @@ fn open_windows(
     windows
         .restore(host.graph(), &started.windows, |_, _, _| ChartView::new())
         .map_err(|error| error.to_string())?;
-    let tidied = removal::sources::tidy(host, &[]);
+    let tidied = removal::sources::tidy(host, &[]) | (broker::connect_all(host) > 0);
     let as_saved = if windows.keys().is_empty() {
         let window = charts::open_window(host, &mut windows, bars, sample)?;
         open_watchlist(host, &mut windows, window);

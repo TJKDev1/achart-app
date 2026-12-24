@@ -36,9 +36,7 @@ use achart_palette::{
 
 use self::intents::AppIntents;
 use super::indicators::NO_INDICATORS;
-use super::{
-    AChart, PALETTE_PIN, WATCHLIST_REMOVE, installed_commands, shell_commands, user_commands,
-};
+use super::{AChart, PALETTE_PIN, WATCHLIST_REMOVE, installed_commands};
 use crate::bundled::{self, Bundled, LINE, MOVING_AVERAGE, OSCILLATOR, RSI};
 use crate::indicators::{self, Indicator};
 use crate::installed;
@@ -314,11 +312,15 @@ fn nanos_since_epoch(time: SystemTime) -> Option<i64> {
     i64::try_from(since.as_nanos()).ok()
 }
 
-/// The palette's rows from the commands of the app and of the plugins loaded in `host`, each
+/// The palette's rows from the commands `app` and of the plugins loaded in `host`, each
 /// marked bundled or with when it was installed, as `origins` says.
-fn palette_sources(host: &Host, keymap: &Keymap, origins: &Origins) -> PaletteSources {
-    let mut sources =
-        PaletteSources::commands(host, &user_commands(host), keymap, Platform::current());
+fn palette_sources(
+    host: &Host,
+    app: &achart_host::Commands,
+    keymap: &Keymap,
+    origins: &Origins,
+) -> PaletteSources {
+    let mut sources = PaletteSources::commands(host, app, keymap, Platform::current());
     // The pin's chord works in the symbols' tabs; as a row it would have no tab to pin. The next
     // two tell the shell what is removed, and Restore rows say what to do about it. The last opens
     // the search on the rows that remove an indicator.
@@ -501,7 +503,7 @@ impl AChart {
 
     fn refresh_palette_sources(&mut self, host: &Host, window: WindowKey, origins: &Origins) {
         let chart = self.windows.window(window).and_then(ChartWindow::focus);
-        let mut sources = palette_sources(host, &self.keymap, origins);
+        let mut sources = palette_sources(host, &self.user_commands(host), &self.keymap, origins);
         rows::add_settings(&mut sources, host, &self.app_choices, chart);
         rows::choose_add_columns(&mut sources, host, chart);
         let unlists = |listed: &mut AppCommand| listed.command.id == WATCHLIST_REMOVE;
@@ -573,7 +575,7 @@ impl AChart {
 
     /// Keys owns conflict, save and Undo feedback. Publish the new bindings before the next key.
     pub(super) fn rebind(&mut self, host: &mut Host, window: WindowKey, edit: &KeyEdit) {
-        let app = user_commands(host);
+        let app = self.user_commands(host);
         let keys = PaletteKeys {
             app: &app,
             plugins: &host.bus().commands(),
@@ -593,7 +595,7 @@ impl AChart {
             Ok(Some(map)) => {
                 self.keymap = map;
                 host.shell_installed(
-                    &shell_commands(host),
+                    &self.shell_commands(host),
                     &self.keymap,
                     shell::RESERVED_COMMANDS,
                 );
