@@ -2517,7 +2517,7 @@ fn chart_type_commands_switch_the_focused_charts_type_and_mark_it() {
         .expect("a focused chart");
     assert_eq!(host.command_state(None, "chart.type.chart.candles"), None);
     app.sync_chart_type(&mut host);
-    assert_eq!(app.chart_type_shown, Some(chart));
+    assert_eq!(app.told.chart_type, Some(chart));
     assert_eq!(
         host.command_state(None, "chart.type.chart.candles"),
         Some(true)
@@ -2542,10 +2542,10 @@ fn chart_type_commands_switch_the_focused_charts_type_and_mark_it() {
         "no such chart type"
     );
 
-    app.chart_type_shown = None;
+    app.told.chart_type = None;
     app.sync_chart_type(&mut host);
     assert_eq!(
-        app.chart_type_shown,
+        app.told.chart_type,
         Some(chart),
         "follows the focused chart"
     );

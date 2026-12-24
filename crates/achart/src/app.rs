@@ -110,10 +110,8 @@ pub(crate) struct AChart {
     /// which shell effects don't carry; the chord's own key sets it, so it is current when
     /// Inspect runs.
     pub(crate) latest_input: Option<(WindowKey, LogicalSize<u32>)>,
-    /// The chart whose type the chart-type commands mark, as the app last told the host.
-    pub(crate) chart_type_shown: Option<ChartId>,
-    /// Whether a chart had an indicator to remove when the shell last heard of the commands.
-    pub(crate) has_indicators: bool,
+    /// What the shell last heard of the charts.
+    pub(crate) told: Told,
     /// The most recent app setting edit, which Undo walks outside the workspace graph.
     pub(crate) pref_undo: Option<PrefUndo>,
     /// The notice each window shows: a series problem, or one of the app's own.
@@ -272,6 +270,15 @@ pub(crate) fn commands() -> Commands {
     }
 }
 
+/// What the shell last heard of the charts, whose commands change with them.
+#[derive(Debug, Default)]
+pub(crate) struct Told {
+    /// The chart whose type the chart-type commands mark, as the app last told the host.
+    pub(crate) chart_type: Option<ChartId>,
+    /// Whether a chart had an indicator to remove.
+    pub(crate) has_indicators: bool,
+}
+
 /// Every command the app offers with the plugins loaded in `host`: its own [`commands`], one for
 /// each chart type (`Host::chart_type_commands`) and those of the drawing tools
 /// ([`tools::add_commands`]). The shell's Installed takes this list.
@@ -415,8 +422,7 @@ impl AChart {
             settings: None,
             palette: AppPalette::new(),
             latest_input: None,
-            chart_type_shown: None,
-            has_indicators: false,
+            told: Told::default(),
             pref_undo: None,
             notices,
             toasts: Toasts::default(),
@@ -1151,8 +1157,8 @@ impl AChart {
     /// another chart's type, which marks that chart.
     pub(crate) fn sync_chart_type(&mut self, host: &mut Host) {
         let focused = self.focused_chart();
-        if focused != self.chart_type_shown || !chart_type_marked(host, focused) {
-            self.chart_type_shown = focused;
+        if focused != self.told.chart_type || !chart_type_marked(host, focused) {
+            self.told.chart_type = focused;
             host.set_command_chart(focused);
         }
     }
@@ -1163,7 +1169,7 @@ impl AChart {
         let Some(chart) = self.focused_chart() else {
             return false;
         };
-        self.chart_type_shown = Some(chart);
+        self.told.chart_type = Some(chart);
         match host.run_chart_type_command(chart, command) {
             Some(Ok(changed)) => changed,
             Some(Err(error)) => {

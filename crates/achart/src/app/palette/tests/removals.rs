@@ -17,7 +17,7 @@ use crate::bundled::{MOVING_AVERAGE, RSI};
 use crate::indicators::{self, Indicator, REMOVE};
 use crate::settings_ui::search::Destination;
 use crate::settings_ui::{Action, Page};
-use crate::test_support::{empty_folder, full_app, named_key_press, redo, undo};
+use crate::test_support::{empty_folder, find_text_origin, full_app, named_key_press, redo, undo};
 use crate::workspace;
 
 /// The indicators on the focused chart of `window`.
@@ -240,7 +240,7 @@ fn a_charts_menu_opens_the_search_on_what_can_go() {
             .filter(|entry| entry.context == MenuContext::Chart);
         chart.any(|entry| entry.command == REMOVE)
     };
-    assert!(!in_menu(&host) && !app.has_indicators);
+    assert!(!in_menu(&host) && !app.told.has_indicators);
     let opens = |app: &mut AChart, host: &mut Host| {
         let run = ShellEffect::RunCommand {
             window,
@@ -257,7 +257,7 @@ fn a_charts_menu_opens_the_search_on_what_can_go() {
     add(&mut app, &mut host, window, "ema 20");
     app.before_step(&mut host, achart_core::Timestamp(1))
         .unwrap();
-    assert!(in_menu(&host) && app.has_indicators);
+    assert!(in_menu(&host) && app.told.has_indicators);
     assert!(opens(&mut app, &mut host));
     let row = app.palette.layer.palette().selected_row().unwrap();
     assert_eq!(row.title, "Remove EMA 20");
@@ -270,7 +270,7 @@ fn a_charts_menu_opens_the_search_on_what_can_go() {
     assert_eq!(listed(&app, &host, window), []);
     app.before_step(&mut host, achart_core::Timestamp(2))
         .unwrap();
-    assert!(!in_menu(&host) && !app.has_indicators);
+    assert!(!in_menu(&host) && !app.told.has_indicators);
 }
 
 #[test]
@@ -317,7 +317,8 @@ fn only_an_indicators_page_can_remove() {
     ] {
         let settings = app.settings.as_mut().unwrap();
         settings.open_destination(&host, Destination::Subject(subject));
-        let shows = draws_text(&mut app, &mut host, window, "Remove");
+        let commands = app.draw(&mut host, window, super::SIZE).unwrap();
+        let shows = find_text_origin(&commands, "Remove").is_some();
         assert_eq!(shows, removes, "{subject:?}");
     }
 }

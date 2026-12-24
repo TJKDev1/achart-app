@@ -285,15 +285,7 @@ pub(crate) fn header_tree(title: String, mode: HeaderMode) -> Widget<'static, Ch
             shown,
             remove,
         } => {
-            if let Some(indicator) = remove {
-                let remove = Action::RemoveIndicator(indicator.node);
-                children.push(button(
-                    REMOVE_BUTTON,
-                    indicator.remove_here_label(),
-                    ButtonKind::Quiet,
-                    ChromeMessage::Act(remove),
-                ));
-            }
+            children.extend(remove.map(|indicator| remove_button(&indicator)));
             let (labels, messages): (Vec<_>, Vec<_>) = views.into_iter().unzip();
             children.push(choose(VIEW_SWITCH, "View", labels, messages, shown));
         }
@@ -328,6 +320,16 @@ pub(crate) fn header_tree(title: String, mode: HeaderMode) -> Widget<'static, Ch
         HeaderMode::Plain => {}
     }
     row(Gap::Small, children)
+}
+
+/// The button that takes `indicator`, whose page it is on, off the chart.
+fn remove_button(indicator: &Indicator) -> Widget<'static, ChromeMessage> {
+    button(
+        REMOVE_BUTTON,
+        indicator.remove_here_label(),
+        ButtonKind::Quiet,
+        ChromeMessage::Act(Action::RemoveIndicator(indicator.node)),
+    )
 }
 
 /// Two or more options side by side, each sending its message.

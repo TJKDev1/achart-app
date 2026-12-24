@@ -87,8 +87,8 @@ impl AChart {
     /// Tells the shell whether a chart's menu can remove an indicator, once that changes.
     pub(super) fn sync_indicators(&mut self, host: &mut Host) {
         let any = indicators::any(host);
-        if any != self.has_indicators {
-            self.has_indicators = any;
+        if any != self.told.has_indicators {
+            self.told.has_indicators = any;
             self.rebuild_keymap(host);
         }
     }
