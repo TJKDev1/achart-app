@@ -20,6 +20,7 @@ use achart_draw::{Command, Paint, Rect};
 use achart_host::SettingsCodec;
 use achart_host::manifest::{self, Permission, Role, StaticManifest, StaticPermission};
 use achart_host::read_settings_schema;
+use achart_host::settings_schema::{self, StaticField, StaticGroup, StaticSettingsSchema};
 use achart_host_wasmtime::WasmtimeRuntime;
 
 use crate::app::AChart;
@@ -562,6 +563,38 @@ pub(crate) fn user_wasm() -> Vec<u8> {
         &[
             (manifest::SECTION, USER.encode::<LEN>().unwrap().to_vec()),
             (SERVICES_SECTION, services(&[], &[("prices", "^1")])),
+        ],
+    )
+}
+
+/// The id of [`one_number_wasm`]'s plugin.
+pub(crate) const ONE_NUMBER_ID: &str = "test.number";
+
+/// A plugin whose one setting is a number, `count`.
+pub(crate) fn one_number_wasm() -> Vec<u8> {
+    const NUMBER: StaticManifest = StaticManifest {
+        id: ONE_NUMBER_ID,
+        name: None,
+        icon: None,
+        version: "1.0.0",
+        roles: &[Role::Compute],
+        permissions: &[],
+    };
+    const LEN: usize = NUMBER.encoded_len();
+    const FIELDS: [StaticField; 1] = [StaticField::int("count", "Count", 5, 1..=99, 1)];
+    const SCHEMA: StaticSettingsSchema =
+        StaticSettingsSchema::new(&[StaticGroup::inputs("Inputs", &FIELDS)]);
+    const SCHEMA_LEN: usize = settings_schema::static_len(&SCHEMA);
+    with_sections(
+        &sample_wasm(),
+        &[
+            (manifest::SECTION, NUMBER.encode::<LEN>().unwrap().to_vec()),
+            (
+                settings_schema::SECTION,
+                settings_schema::encode_static::<SCHEMA_LEN>(&SCHEMA)
+                    .unwrap()
+                    .to_vec(),
+            ),
         ],
     )
 }

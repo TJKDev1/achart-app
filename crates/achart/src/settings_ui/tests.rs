@@ -4,6 +4,7 @@ mod origin;
 mod page_input;
 mod pages;
 mod preview;
+mod tab;
 mod views_tests;
 
 use std::collections::BTreeSet;

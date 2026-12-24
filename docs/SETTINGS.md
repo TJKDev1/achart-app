@@ -56,6 +56,9 @@ The settings page is one surface the host draws (engine ADR 0064) in one of thre
   it. It remembers its size, position and monitor, and comes to the front if it is already
   open.
 
+Tab goes through the bar, the navigation, the page's header, the row that says whose values it
+changes, the fields and More settings, then round. Shift+Tab goes the other way.
+
 The dialog header holds expand and pop-out icon buttons; Ctrl+Shift+O pops out. App ›
 Appearance › "Open settings as" offers **Last used** (the default), Dialog, Full screen and
 Window. On Last used the header shows the mode buttons and the app remembers the last mode. A

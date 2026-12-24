@@ -1,0 +1,199 @@
+//! Tab through the parts of the dialog: the bar, the navigation, the header, the row of scopes, the
+//! page and More settings, then round to the bar again (`docs/SETTINGS.md` §3).
+//!
+//! Each part has widgets of its own, and Tab goes round inside them without a word when it passes
+//! the last. So a part is left when Tab takes the focus where it goes from no focus at all: to the
+//! first widget, or to the last with Shift.
+
+use achart_draw::input::{
+    Button, Input, Key, KeyEvent, KeyState, Modifiers, NamedKey, PointerAction, PointerEvent,
+};
+use achart_ui::Ui;
+
+use super::{Action, Focus, NOWHERE, Outcome, SettingsEnv, SettingsUi, pages};
+
+/// Which way `input` moves the focus: `Some(true)` for Shift+Tab, or `None` for any other input.
+pub(super) fn direction(input: &Input) -> Option<bool> {
+    let Input::Key(KeyEvent {
+        key: Key::Named(NamedKey::Tab),
+        modifiers,
+        state: KeyState::Pressed | KeyState::Repeated,
+        ..
+    }) = input
+    else {
+        return None;
+    };
+    let is_plain = !(modifiers.control || modifiers.alt || modifiers.meta);
+    is_plain.then_some(modifiers.shift)
+}
+
+/// A pointer that does `action` away from every widget.
+pub(super) fn elsewhere(action: PointerAction) -> Input {
+    Input::Pointer(PointerEvent {
+        action,
+        point: NOWHERE,
+        modifiers: Modifiers::default(),
+    })
+}
+
+/// A press away from every widget, which sends what is typed in a field and takes its focus.
+const PRESS: PointerAction = PointerAction::Pressed(Button::Primary);
+
+impl SettingsUi {
+    /// The parts the dialog shows now, in the order Tab goes through them.
+    pub(super) fn parts(&self, env: SettingsEnv<'_>) -> Vec<Focus> {
+        let has_form = self.shows_form();
+        let has_more = has_form && pages::advanced_fields(env.host, &self.page) > 0;
+        let parts = [
+            (true, Focus::Bar),
+            (self.layout.sidebar.is_some(), Focus::Sidebar),
+            (true, Focus::Header),
+            (has_form && self.scopes(env).is_some(), Focus::Scopes),
+            (has_form, Focus::Form),
+            (!has_form, Focus::Pane),
+            (has_more, Focus::More),
+        ];
+        let shown = parts.into_iter().filter(|&(is_shown, _)| is_shown);
+        shown.map(|(_, part)| part).collect()
+    }
+
+    /// Moves the focus with `input`, a Tab that goes `back` or not: on inside its part, or past the
+    /// part's end to the next one with something to focus.
+    ///
+    /// While text is being composed the key is the input method's: moving the focus would throw
+    /// away what isn't committed yet.
+    pub(super) fn tab(&mut self, env: SettingsEnv<'_>, input: &Input, back: bool) -> Outcome {
+        if self.is_composing() {
+            return Outcome::consumed(false);
+        }
+        let (mut outcome, is_left) = self.tab_inside(env, input);
+        if outcome.used && !is_left {
+            return outcome;
+        }
+        // A lone field has nowhere inside its part to go, in the form too, so only this sends what
+        // was typed in it.
+        outcome.actions.extend(self.leave(env, self.focus));
+        let mut parts = self.parts(env);
+        if back {
+            parts.reverse();
+        }
+        // From the part after this one, round to this one again.
+        let here = parts.iter().position(|&part| part == self.focus);
+        let (before, after) = parts.split_at(here.map_or(0, |here| here + 1));
+        for &part in after.iter().chain(before) {
+            outcome.actions.extend(self.leave(env, part));
+            let entered = self.drive_part(env, input, part);
+            outcome.actions.extend(entered.actions);
+            if entered.used {
+                self.focus = part;
+                break;
+            }
+        }
+        // Even with nothing to focus, Tab is no key for the window under the dialog.
+        outcome.used = true;
+        outcome.redraw = true;
+        outcome
+    }
+
+    /// Gives the Tab `input` to the part with the focus. Says what it did, and whether it went past
+    /// the part's last widget, or its first with Shift.
+    fn tab_inside(&mut self, env: SettingsEnv<'_>, input: &Input) -> (Outcome, bool) {
+        let part = self.focus;
+        let Some(ui) = self.ui_of(part) else {
+            return self.tab_in_form(env, input);
+        };
+        let before = ui.clone();
+        ui.set_focus(None);
+        drop(self.drive_part(env, input, part));
+        let end = self.focused_in(part);
+        if let Some(ui) = self.ui_of(part) {
+            *ui = before.clone();
+        }
+        let outcome = self.drive_part(env, input, part);
+        let is_left = before.focus().is_some() && self.focused_in(part) == end;
+        (outcome, is_left)
+    }
+
+    /// [`tab_inside`](Self::tab_inside) for the engine's form, which doesn't say which of its
+    /// widgets has the focus. Two forms in the same state have it on the same one, so this never
+    /// leaves the form too early. A Tab that changes nothing had only its one widget to go to, whose
+    /// caret and typed text tell it from a form just entered.
+    fn tab_in_form(&mut self, env: SettingsEnv<'_>, input: &Input) -> (Outcome, bool) {
+        let before = self.screen.clone();
+        // The pointer may be over a widget, which says nothing about the focus.
+        let settle = elsewhere(PointerAction::Moved);
+        drop(self.drive_form_input(env, &settle));
+        let as_it_was = self.screen.clone();
+        let _typed = self.leave(env, Focus::Form);
+        drop(self.drive_form_input(env, &settle));
+        let had_focus = self.screen != as_it_was;
+        drop(self.drive_form_input(env, input));
+        let end = std::mem::replace(&mut self.screen, before);
+
+        let outcome = self.drive_form_input(env, input);
+        let after = self.screen.clone();
+        drop(self.drive_form_input(env, &settle));
+        let is_left = had_focus && (self.screen == end || self.screen == as_it_was);
+        self.screen = after;
+        (outcome, is_left)
+    }
+
+    /// Takes the focus from the widgets of `part`, and returns the edits of what was typed there.
+    fn leave(&mut self, env: SettingsEnv<'_>, part: Focus) -> Vec<Action> {
+        let mut actions = self.drive_part(env, &elsewhere(PRESS), part).actions;
+        if let Some(ui) = self.ui_of(part) {
+            ui.set_focus(None);
+        } else {
+            // The first press only closes an open list.
+            actions.extend(self.drive_part(env, &elsewhere(PRESS), part).actions);
+        }
+        actions
+    }
+
+    /// Gives `input` to `part` where it was last drawn.
+    pub(super) fn drive_part(
+        &mut self,
+        env: SettingsEnv<'_>,
+        input: &Input,
+        part: Focus,
+    ) -> Outcome {
+        let layout = self.layout;
+        match part {
+            Focus::Bar => self.drive_bar(env, input, layout.bar_content),
+            Focus::Sidebar => layout.sidebar.map_or_else(Outcome::default, |side| {
+                self.drive_sidebar(env, input, side)
+            }),
+            Focus::Header => self.drive_header(env, input, layout.header),
+            Focus::Scopes => self.drive_scopes(env, input, layout.scopes),
+            Focus::Form => self.drive_form_input(env, input),
+            Focus::Pane => self.drive_pane(env, input, layout.pane),
+            Focus::More => self
+                .more_at
+                .map_or_else(Outcome::default, |at| self.drive_more(env, input, at)),
+        }
+    }
+
+    /// The widgets of `part`, or `None` for the form, which keeps its own.
+    fn ui_of(&mut self, part: Focus) -> Option<&mut Ui> {
+        match part {
+            Focus::Bar => Some(&mut self.bar_ui),
+            Focus::Sidebar => Some(&mut self.sidebar_ui),
+            Focus::Header => Some(&mut self.header_ui),
+            Focus::Scopes => Some(&mut self.scopes_ui),
+            Focus::Form => None,
+            Focus::Pane => Some(&mut self.pane_ui),
+            Focus::More => Some(&mut self.more_ui),
+        }
+    }
+
+    /// Whether text is being composed in the part with the focus.
+    fn is_composing(&mut self) -> bool {
+        let in_form = self.form_composing;
+        self.ui_of(self.focus)
+            .map_or(in_form, |ui| ui.is_composing())
+    }
+
+    fn focused_in(&mut self, part: Focus) -> Option<achart_ui::Key> {
+        self.ui_of(part).and_then(|ui| ui.focus())
+    }
+}

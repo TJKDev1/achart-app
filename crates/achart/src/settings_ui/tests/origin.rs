@@ -229,6 +229,8 @@ fn a_card_opened_by_key_starts_on_reset() {
     assert!(!draws_ring(&theme, &pressed[card..]), "a press has no ring");
     drop(ui.input(env, &escape(), SIZE));
 
+    // From the first of the form's widgets.
+    ui.screen = achart_desktop::SettingsScreen::new();
     ui.focus = Focus::Form;
     for _ in 0..8 {
         drop(ui.input(env, &named(NamedKey::Tab), SIZE));

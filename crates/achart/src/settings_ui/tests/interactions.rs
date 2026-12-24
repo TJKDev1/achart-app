@@ -227,17 +227,49 @@ fn outside_padding_and_header_pointer_events_route_accurately() {
 /// Whether `commands`, or those they clip, stroke in the focus ring's width, in pixels as a
 /// region's commands are once drawn.
 pub(super) fn draws_ring(theme: &Theme, commands: &[Command]) -> bool {
-    let ring = Length::Pixels(theme.length(LengthToken::FocusWidth));
-    commands.iter().any(|command| {
-        if let Command::Clip { commands, .. } = command {
-            return draws_ring(theme, commands);
+    !rings(theme, commands).is_empty()
+}
+
+/// Where `commands`, or those they clip, stroke in the focus ring's width, in the window.
+pub(super) fn rings(theme: &Theme, commands: &[Command]) -> Vec<Rect> {
+    // The engine's form keeps its lengths as the theme's tokens.
+    let token = LengthToken::FocusWidth;
+    let ring = [Length::Token(token), Length::Pixels(theme.length(token))];
+    let mut found = Vec::new();
+    for command in commands {
+        if let Command::Clip {
+            offset, commands, ..
+        } = command
+        {
+            found.extend(rings(theme, commands).into_iter().map(|ring| Rect {
+                x: ring.x + offset.x,
+                y: ring.y + offset.y,
+                ..ring
+            }));
+        } else if let Command::StrokeRects { stroke, rects } = command
+            && ring.contains(&stroke.width)
+        {
+            found.extend(rects);
+        } else if let Command::Polyline { stroke, points } = command
+            && ring.contains(&stroke.width)
+        {
+            found.push(around(points));
         }
-        matches!(
-            command,
-            Command::StrokeRects { stroke, .. } | Command::Polyline { stroke, .. }
-                if stroke.width == ring
-        )
-    })
+    }
+    found
+}
+
+/// The least rectangle around `points`.
+fn around(points: &[Point]) -> Rect {
+    let least = |of: fn(&Point) -> f32| points.iter().map(of).fold(f32::INFINITY, f32::min);
+    let most = |of: fn(&Point) -> f32| points.iter().map(of).fold(f32::NEG_INFINITY, f32::max);
+    let (x, y) = (least(|point| point.x), least(|point| point.y));
+    Rect {
+        x,
+        y,
+        width: most(|point| point.x) - x,
+        height: most(|point| point.y) - y,
+    }
 }
 
 #[test]
