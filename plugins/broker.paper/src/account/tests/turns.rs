@@ -3,9 +3,11 @@
 
 use super::keeping::{hand, holding, moved, strategy};
 use super::{
-    Paper, bar, decided, fills, limit, order, reasons, stop, stop_of, target_of, tick, why,
+    Paper, bar, by_hand_at, decided, fills, limit, order, reasons, stop, stop_of, target_of, tick,
+    why,
 };
 use crate::account::{MAX_SOLD, Reason, Step};
+use crate::orders::Sold;
 use crate::{Name, Row};
 
 fn with_exits(row: Row, stop_loss: f64, take_profit: f64) -> Row {
@@ -258,7 +260,7 @@ fn a_stop_by_hand_is_moved_after_the_clock_went_back() {
     let mut paper = Paper::new();
     paper.see(tick(0, 1.0));
     paper.hold(50.0, 1.0);
-    let names: Vec<_> = (0..MAX_SOLD + 1)
+    let names: Vec<_> = (0..=MAX_SOLD)
         .map(|_| {
             let (name, _) = paper.hand(with_exits(order(2.0), 0.5, 2.0));
             paper.see(tick(0, 1.0));
@@ -286,6 +288,24 @@ fn a_stop_by_hand_is_moved_after_the_clock_went_back() {
     assert_eq!(alone.map(|it| it.remaining).collect::<Vec<_>>(), [-3.0]);
     paper.see(tick(5_001, 0.5));
     assert_eq!(paper.position(), 50.0);
+}
+
+/// A row can be from before any of the forgotten sales, also from before one that came earlier by a
+/// clock that was ahead.
+#[test]
+fn the_latest_time_of_the_forgotten_sales_counts() {
+    let mut paper = Paper::new();
+    let sold = |time| Sold {
+        of: by_hand_at(0),
+        time,
+        claimed: 1,
+        size: 1,
+    };
+    let times = [900, 500].into_iter().chain([1_000; MAX_SOLD]);
+    paper.account.sold = times.map(sold).collect();
+    paper.account.forget_names();
+    assert_eq!(paper.account.seen(false).forgotten, 900);
+    assert_eq!(paper.account.sold.len(), MAX_SOLD);
 }
 
 /// Only what could be from before a forgotten sale gets no more than the old order has left. Of the
