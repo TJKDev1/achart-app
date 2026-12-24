@@ -1223,9 +1223,12 @@ and round; Shift+Tab goes the other way, and both skip a part with nothing to fo
 (`settings_ui::tab`). A `Ui` goes round inside itself and doesn't say so. The screen leaves a part
 when Tab takes the focus where it would from no focus at all. The form's own `Ui` is private, so the
 screen compares two copies of it for that. Their states are the same only with the focus in the same
-place, so Tab never leaves the form before its end. A Tab that changes nothing leaves it too: the
-form has one widget, whose typed text that sends. While text is being composed Tab does nothing,
-since a move of the focus would throw it away.
+place, so Tab never leaves the form before its end. A value the form refuses leaves a note that
+moves what a scrolled form shows, so the two are compared once more with the note in both. A Tab
+that changes nothing leaves it too: the form has one widget, whose typed text that sends. While text
+is being composed Tab does nothing, since a move of the focus would throw it away. A control that
+goes with what it did leaves the focus beside it: Reset in a dot's card on the setting's own
+control, and Done in Search in its field, from where Tab goes on.
 
 **A plugin's page** (`settings_ui::pages`) has the engine's form under the app's own header, which
 `SettingsScreen::draw_in` leaves to the app. The header has the title, Remove for an indicator, and
