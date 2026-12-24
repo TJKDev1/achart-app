@@ -7,7 +7,8 @@
 //! - 4 bytes `u32` count of per-window isolated-chart tabs, followed by `(window_id: u64, chart_id: u64)`
 //! - 4 bytes `u32` count of per-window active panel tabs, followed by `(window_id: u64, node: u64)`
 //! - 4 bytes `u32` count of windows with a [`TradeLayout`] other than the first, followed by
-//!   `(window_id: u64, flags: u64)` (`bit 0`: in Trade mode; `bit 1`: the ticket is closed)
+//!   `(window_id: u64, flags: u64)` (`bit 0`: in Trade mode; `bit 1`: the ticket is closed;
+//!   `bit 2`: the positions are closed)
 //!
 //! Version 1 ends before that last table, and every window is as it starts. The shell still writes
 //! it while that is so.
@@ -18,6 +19,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use achart_sdk::core::{ChartId, WindowId};
 use achart_sdk::shell::{KeyboardTarget, WindowChart, WindowPanel, WindowView};
 
+use crate::trade::Part;
+
 const MAGIC: &[u8; 4] = b"ACSD";
 const VERSION: u8 = 2;
 /// The version without a table of [`TradeLayout`]s.
@@ -25,9 +28,10 @@ const VERSION_WITHOUT_TRADE: u8 = 1;
 const FLAG_RAIL: u8 = 0b01;
 const FLAG_PANELS: u8 = 0b10;
 const VALID_FLAGS: u8 = 0b11;
-const FLAG_TRADE: u8 = 0b01;
-const FLAG_TICKET_CLOSED: u8 = 0b10;
-const VALID_TRADE_FLAGS: u8 = 0b11;
+const FLAG_TRADE: u8 = 0b001;
+const FLAG_TICKET_CLOSED: u8 = 0b010;
+const FLAG_POSITIONS_CLOSED: u8 = 0b100;
+const VALID_TRADE_FLAGS: u8 = 0b111;
 
 /// Encoded size of one `(u64, u64)` table entry.
 const PAIR_BYTES: usize = 16;
@@ -65,21 +69,41 @@ impl fmt::Display for StateError {
     }
 }
 
-/// What a window shows for trading, as it starts: TA mode, and with Trade chosen the ticket too.
+/// What a window shows for trading, as it starts: TA mode, and with Trade chosen both
+/// its parts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TradeLayout {
     /// The user chose Trade.
     pub(crate) on: bool,
     /// The user closed the ticket.
     pub(crate) ticket_closed: bool,
+    /// The user closed the positions under the charts.
+    pub(crate) positions_closed: bool,
 }
 
 impl TradeLayout {
+    /// Whether the user closed `part`.
+    pub(crate) const fn is_closed(self, part: Part) -> bool {
+        match part {
+            Part::Ticket => self.ticket_closed,
+            Part::Positions => self.positions_closed,
+        }
+    }
+
+    /// Closes `part`, or shows it.
+    pub(crate) const fn set_closed(&mut self, part: Part, closed: bool) {
+        match part {
+            Part::Ticket => self.ticket_closed = closed,
+            Part::Positions => self.positions_closed = closed,
+        }
+    }
+
     /// The flags that are set, added up, since each has a bit of its own.
     fn flags(self) -> u8 {
         let flags = [
             (self.on, FLAG_TRADE),
             (self.ticket_closed, FLAG_TICKET_CLOSED),
+            (self.positions_closed, FLAG_POSITIONS_CLOSED),
         ];
         let set = flags.into_iter().filter(|&(is_set, _)| is_set);
         set.map(|(_, flag)| flag).sum()
@@ -93,6 +117,7 @@ impl TradeLayout {
         Ok(Self {
             on: known & FLAG_TRADE != 0,
             ticket_closed: known & FLAG_TICKET_CLOSED != 0,
+            positions_closed: known & FLAG_POSITIONS_CLOSED != 0,
         })
     }
 }

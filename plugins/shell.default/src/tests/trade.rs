@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use achart_sdk::Shell as _;
 use achart_sdk::core::{ChartId, WindowId};
-use achart_sdk::draw::input::PointerAction;
+use achart_sdk::draw::input::{Modifiers, PointerAction};
 use achart_sdk::draw::theme::{LengthToken, Lengths};
 use achart_sdk::draw::{Command, Point, Rect};
 use achart_sdk::host::command::Availability;
@@ -14,6 +14,7 @@ use achart_sdk::shell::{
 use achart_ui::{ButtonKind, Widget};
 
 use super::chrome_parts::buttons;
+use super::details::installed_command;
 use super::details::text_origins;
 use super::top_bar::{flat, items, menu, roomy};
 use super::{
@@ -22,9 +23,14 @@ use super::{
 };
 use crate::Workstation;
 use crate::chrome::{Compact, Message, TopBar, app_controls};
-use crate::layout::{DockGeometry, Docked, Geometry, Metrics, TicketGeometry, Wanted};
+use crate::layout::{DockGeometry, Docked, Geometry, Metrics, Wanted, close_strip};
 use crate::state::{LayoutState, StateError, TradeLayout};
-use crate::trade::{KEY_TICKET, MODE_COMMAND, TICKET, TICKET_COMMAND, Ticket, TradeBar};
+use crate::trade::{
+    KEY_TICKET, MODE_COMMAND, OPEN_PARTS_COMMAND, Part, Showing, TradeBar, close_button,
+};
+
+const TICKET: &str = Part::Ticket.plugin();
+const TICKET_COMMAND: &str = Part::Ticket.command();
 
 const WINDOW: WindowId = WindowId(0);
 /// The nodes of the panels in [`view`].
@@ -99,7 +105,7 @@ fn trading() -> LayoutState {
     let mut state = LayoutState::default();
     let layout = TradeLayout {
         on: true,
-        ticket_closed: false,
+        ..TradeLayout::default()
     };
     state.trade.insert(WINDOW, layout);
     state
@@ -126,7 +132,7 @@ fn dock(shell: &Workstation<Recorder>) -> DockGeometry {
     shell.windows[&WINDOW].geometry.dock.expect("a dock")
 }
 
-fn ticket(shell: &Workstation<Recorder>) -> TicketGeometry {
+fn ticket(shell: &Workstation<Recorder>) -> Rect {
     dock(shell).ticket.expect("a ticket in the dock")
 }
 
@@ -153,6 +159,12 @@ fn polylines(commands: &[Command], out: &mut Vec<Vec<Point>>) {
             polylines(commands, out);
         }
     }
+}
+
+/// The bar in Trade mode with only the ticket's plugin.
+const fn ticket_only(ticket: Showing) -> TradeBar {
+    let positions = Showing::Missing;
+    TradeBar::On { ticket, positions }
 }
 
 /// The app's controls at the right of the bar with `trade`, less what `compact` leaves out.
@@ -301,12 +313,12 @@ fn the_cross_forgets_the_pointer_that_pressed_it() {
     let cross = |viewed: ShellViewed| viewed.items.last().cloned();
     let mut shell = started(trading(), &both);
     let still = cross(show(&mut shell, &both));
-    let at = middle(ticket(&shell).close.rect);
+    let at = middle(close_strip(ticket(&shell), &shell.windows[&WINDOW].metrics).rect);
     click(&mut shell, at, &lengths());
     assert_eq!(on_show(&mut shell, &both), [LIST]);
     let away = pointer_event(PointerAction::Moved, Point::new(300.0, 300.0));
     send(&mut shell, away, &lengths());
-    shell.apply_message(WINDOW, Message::ToggleTicket);
+    shell.apply_message(WINDOW, Message::TogglePart(Part::Ticket));
     assert_eq!(cross(show(&mut shell, &both)), still, "without its hover");
 }
 
@@ -347,13 +359,13 @@ fn trade_in_a_window_without_room_changes_only_the_mode() {
     );
     let bar =
         |shell: &Workstation<Recorder>| shell.trade_bar(WINDOW, &shell.windows[&WINDOW].geometry);
-    assert_eq!(bar(&shell), Some(TradeBar::On(Ticket::NoRoom)));
+    assert_eq!(bar(&shell), Some(ticket_only(Showing::NoRoom)));
 
     // With room it opens once the user asks for it, in each of these ways.
     let roomy = view(&[LIST]);
     for ask in [
         |shell: &mut Workstation<Recorder>| {
-            shell.apply_message(WINDOW, Message::ToggleTicket);
+            shell.apply_message(WINDOW, Message::TogglePart(Part::Ticket));
         },
         |shell: &mut Workstation<Recorder>| {
             shell.apply_message(WINDOW, Message::SetTrade(true));
@@ -362,7 +374,7 @@ fn trade_in_a_window_without_room_changes_only_the_mode() {
     ] {
         let mut shell = started(trading(), &roomy);
         assert_eq!(on_show(&mut shell, &roomy), [LIST]);
-        assert_eq!(bar(&shell), Some(TradeBar::On(Ticket::Closed)));
+        assert_eq!(bar(&shell), Some(ticket_only(Showing::Closed)));
         assert_eq!(shell.actions.calls, []);
         ask(&mut shell);
         let opened = Recorded::OpenPanel(WINDOW, TICKET.into());
@@ -427,7 +439,7 @@ fn a_ticket_alone_fills_the_dock_and_only_one_below_a_list_has_a_divider() {
                 None
             }
         });
-        let area = ticket(&shell).area;
+        let area = ticket(&shell);
         let above = [
             Point::new(area.x, area.y - 0.5),
             Point::new(area.x + area.width, area.y - 0.5),
@@ -445,7 +457,7 @@ fn a_ticket_alone_fills_the_dock_and_only_one_below_a_list_has_a_divider() {
 
     let mut shell = started(trading(), &view(&[ORDER]));
     let frame = dock(&shell).frame;
-    let area = ticket(&shell).area;
+    let area = ticket(&shell);
     assert!(near(area.y, frame.y) && near(area.height, frame.height));
     assert_eq!(placed(&show(&mut shell, &view(&[ORDER]))), [(ORDER, area)]);
     let title = Point::new(area.x + 20.0, area.y + 15.0);
@@ -458,12 +470,12 @@ fn the_cross_at_the_end_of_the_tickets_heading_closes_it() {
     let mut shell = started(trading(), &both);
     let viewed = show(&mut shell, &both);
     let place = ticket(&shell);
-    let cross = place.close.rect;
+    let cross = close_strip(place, &shell.windows[&WINDOW].metrics).rect;
     // A control, 4 in from the corner of the ticket's area.
     let control = shell.windows[&WINDOW].metrics.control;
-    let corner = place.area.x + place.area.width - 4.0;
+    let corner = place.x + place.width - 4.0;
     assert!(near(cross.x + cross.width, corner) && near(cross.width, control));
-    assert!(near(cross.y, place.area.y + 4.0) && near(cross.height, control));
+    assert!(near(cross.y, place.y + 4.0) && near(cross.height, control));
     let Some(Item::Drawing {
         commands, regions, ..
     }) = viewed.items.last()
@@ -518,16 +530,16 @@ fn the_cross_at_the_end_of_the_tickets_heading_closes_it() {
 fn a_closed_ticket_stays_closed_through_ta_until_it_is_shown_again() {
     let both = view(&[LIST, ORDER]);
     let mut shell = started(trading(), &both);
-    shell.apply_message(WINDOW, Message::ToggleTicket);
+    shell.apply_message(WINDOW, Message::TogglePart(Part::Ticket));
     for on in [false, true] {
         shell.apply_message(WINDOW, Message::SetTrade(on));
         assert_eq!(on_show(&mut shell, &both), [LIST], "Trade {on}");
     }
-    shell.apply_message(WINDOW, Message::ToggleTicket);
+    shell.apply_message(WINDOW, Message::TogglePart(Part::Ticket));
     assert_eq!(on_show(&mut shell, &both), [LIST, ORDER]);
 
     // With the dock hidden the ticket is too, and showing it or choosing Trade brings the dock back.
-    for message in [Message::ToggleTicket, Message::SetTrade(true)] {
+    for message in [Message::TogglePart(Part::Ticket), Message::SetTrade(true)] {
         shell.apply_message(WINDOW, Message::TogglePanels);
         assert_eq!(on_show(&mut shell, &both), []);
         shell.apply_message(WINDOW, message);
@@ -556,11 +568,11 @@ fn the_ticket_gives_way_before_the_dock_in_a_small_window() {
         assert_eq!(geometry.fits_ticket, has_ticket);
         assert!(geometry.charts.width >= shell.windows[&WINDOW].metrics.min_chart_w);
         let shown = if has_ticket {
-            Ticket::Shown
+            Showing::Shown
         } else {
-            Ticket::NoRoom
+            Showing::NoRoom
         };
-        assert_eq!(shell.trade_bar(WINDOW, geometry), Some(TradeBar::On(shown)));
+        assert_eq!(shell.trade_bar(WINDOW, geometry), Some(ticket_only(shown)));
 
         // What is open doesn't change what fits.
         shell.apply_message(WINDOW, Message::SetTrade(false));
@@ -575,6 +587,7 @@ fn a_dock_needs_more_height_than_its_heading() {
     let wanted = Wanted {
         rail: false,
         dock: Some(Docked::Panels),
+        positions: false,
         status: false,
     };
     let least = metrics.top_bar_h + metrics.dock_header_h;
@@ -588,7 +601,7 @@ fn a_dock_needs_more_height_than_its_heading() {
 fn a_ticket_without_room_is_left_alone() {
     let small = sized(863.0, 800.0);
     let mut shell = started(trading(), &small);
-    shell.apply_message(WINDOW, Message::ToggleTicket);
+    shell.apply_message(WINDOW, Message::TogglePart(Part::Ticket));
     run_cmd(&mut shell, TICKET_COMMAND).unwrap();
     assert!(run_cmd(&mut shell, "show-panel.panel.ticket").is_err());
     shell.apply_message(WINDOW, Message::OpenPanel(TICKET.into()));
@@ -644,20 +657,20 @@ fn opening_the_ticket_as_a_panel_goes_to_trade() {
 #[test]
 fn the_bar_has_the_switch_and_in_trade_the_tickets_button() {
     let flat_bar = |trade, compact| flat(&controls(trade, compact)).join(", ");
-    let on = Some(TradeBar::On(Ticket::Shown));
+    let on = Some(ticket_only(Showing::Shown));
     let rest = "|, Search, menu Layout";
     let bar = flat_bar(Some(TradeBar::Off), Compact::Full);
     assert_eq!(bar, format!("seg TA Trade@0, {rest}"));
     let bar = flat_bar(on, Compact::SearchIcon);
     assert_eq!(bar, format!("Order ticket, |, seg TA Trade@1, {rest}"));
-    let bar = flat_bar(on, Compact::NoTicket);
+    let bar = flat_bar(on, Compact::NoParts);
     assert_eq!(bar, format!("seg TA Trade@1, {rest}"));
     assert_eq!(flat_bar(on, Compact::NoTrade), "Search, menu Layout");
 
     let last = |trade| layout_items(&controls(trade, Compact::NoTrade)).split_off(6);
     assert_eq!(last(Some(TradeBar::Off)), ["Trade mode"]);
     assert_eq!(last(on), ["TA mode", "Hide ticket"]);
-    assert_eq!(last(Some(TradeBar::On(Ticket::Closed))), ["TA mode"]);
+    assert_eq!(last(Some(ticket_only(Showing::Closed))), ["TA mode"]);
     assert_eq!(layout_items(&controls(None, Compact::Full)).len(), 5);
 }
 
@@ -682,11 +695,19 @@ fn the_switch_chooses_the_mode_it_names() {
 #[test]
 fn the_tickets_button_is_on_while_it_shows_and_greyed_without_room() {
     for (ticket, kind, message) in [
-        (Ticket::Shown, ButtonKind::On, Some(Message::ToggleTicket)),
-        (Ticket::Closed, ButtonKind::Off, Some(Message::ToggleTicket)),
-        (Ticket::NoRoom, ButtonKind::Off, None),
+        (
+            Showing::Shown,
+            ButtonKind::On,
+            Some(Message::TogglePart(Part::Ticket)),
+        ),
+        (
+            Showing::Closed,
+            ButtonKind::Off,
+            Some(Message::TogglePart(Part::Ticket)),
+        ),
+        (Showing::NoRoom, ButtonKind::Off, None),
     ] {
-        let bar = controls(Some(TradeBar::On(ticket)), Compact::Full);
+        let bar = controls(Some(ticket_only(ticket)), Compact::Full);
         let buttons = buttons(&bar);
         let button = buttons.iter().find(|button| button.key == KEY_TICKET);
         let button = button.expect("the ticket's button");
@@ -721,10 +742,19 @@ fn the_tickets_icon_is_a_panel_at_the_right() {
 
 #[test]
 fn a_windows_mode_and_closed_ticket_are_saved_for_each_window() {
-    let layouts = [(true, false), (true, true), (false, true)];
+    let layouts = [
+        (true, false, false),
+        (true, true, false),
+        (false, true, true),
+        (true, false, true),
+    ];
     let mut state = LayoutState::default();
-    for (window, (on, ticket_closed)) in (0..).zip(layouts) {
-        let layout = TradeLayout { on, ticket_closed };
+    for (window, (on, ticket_closed, positions_closed)) in (0..).zip(layouts) {
+        let layout = TradeLayout {
+            on,
+            ticket_closed,
+            positions_closed,
+        };
         state.trade.insert(WindowId(window), layout);
     }
     state.active_panel.insert(WindowId(1), LIST);
@@ -737,10 +767,10 @@ fn a_windows_mode_and_closed_ticket_are_saved_for_each_window() {
 
     let mut unknown = saved.clone();
     let flags = saved.len() - 8;
-    unknown[flags] = 0b100;
+    unknown[flags] = 0b1000;
     assert_eq!(
         LayoutState::decode(&unknown),
-        Err(StateError::UnknownFlags(0b100))
+        Err(StateError::UnknownFlags(0b1000))
     );
     unknown[flags] = 0;
     unknown[flags + 1] = 1;
@@ -765,4 +795,390 @@ fn a_layout_from_before_trade_mode_reads_and_stays_as_it_was() {
     assert_eq!(state.encode(None), old);
     state.trade.insert(WINDOW, TradeLayout::default());
     assert_eq!(state.encode(None), old, "TA needs no new version");
+}
+
+/// The positions' node in [`with_strip`].
+const POSITIONS: u64 = 13;
+
+/// The plugins of [`installed`] with the positions'.
+fn both_installed() -> Installed {
+    let mut installed = installed(true);
+    installed.panels.push(PanelPlugin {
+        plugin: Part::Positions.plugin().into(),
+        name: "Positions".into(),
+    });
+    installed
+}
+
+/// `view` with the positions' panel too.
+fn with_strip(mut view: WindowView) -> WindowView {
+    view.panels.push(WindowPanel {
+        node: POSITIONS,
+        plugin: Part::Positions.plugin().into(),
+        title: "Positions".into(),
+    });
+    view
+}
+
+/// A shell in Trade mode with both plugins that has drawn `view`.
+fn with_both(view: &WindowView) -> Workstation<Recorder> {
+    let mut shell = Workstation::with_actions(trading(), Recorder::default());
+    shell.installed(both_installed()).unwrap();
+    show(&mut shell, view);
+    shell
+}
+
+#[test]
+fn the_positions_have_a_strip_under_the_charts_beside_the_dock() {
+    // 13 px text: 172 high, or 148 in a window at most 808 high.
+    for (height, strip_h) in [(809.0, 172.0), (808.0, 148.0)] {
+        let view = with_strip(sized(1200.0, height));
+        let mut shell = with_both(&view);
+        let viewed = show(&mut shell, &view);
+        let geometry = shell.windows[&WINDOW].geometry;
+        let strip = geometry.positions.expect("the strip");
+        assert!(placed(&viewed).contains(&(POSITIONS, strip)));
+        let (charts, dock) = (geometry.charts, dock(&shell).frame);
+        let foot = dock.y + dock.height;
+        assert!(near(charts.y + charts.height, foot - strip_h));
+        // The divider above it is part of its height.
+        assert!(near(strip.y, foot - strip_h + 1.0) && near(strip.y + strip.height, foot));
+        assert!(near(strip.x, charts.x) && near(strip.x + strip.width, dock.x));
+        let Some(Item::Drawing { commands, .. }) = viewed.items.first() else {
+            panic!("the strips");
+        };
+        let y = strip.y - 0.5;
+        let divider = [Point::new(strip.x, y), Point::new(strip.x + strip.width, y)];
+        assert!(commands.iter().any(|command| matches!(
+            command,
+            Command::Segments { segments, .. } if segments.contains(&divider)
+        )));
+    }
+}
+
+#[test]
+fn each_part_closes_and_opens_by_itself() {
+    let view = with_strip(view(&[LIST, ORDER]));
+    let mut shell = with_both(&view);
+    assert_eq!(on_show(&mut shell, &view), [LIST, ORDER, POSITIONS]);
+    let strip = shell.windows[&WINDOW].geometry.positions.unwrap();
+    let cross = close_strip(strip, &shell.windows[&WINDOW].metrics).rect;
+    click(&mut shell, middle(cross), &lengths());
+    assert_eq!(on_show(&mut shell, &view), [LIST, ORDER]);
+    let geometry = shell.windows[&WINDOW].geometry;
+    let foot = dock(&shell).frame.y + dock(&shell).frame.height;
+    assert!(near(geometry.charts.y + geometry.charts.height, foot));
+
+    shell.apply_message(WINDOW, Message::TogglePart(Part::Ticket));
+    assert_eq!(on_show(&mut shell, &view), [LIST]);
+    shell.apply_message(WINDOW, Message::TogglePart(Part::Positions));
+    assert_eq!(on_show(&mut shell, &view), [LIST, POSITIONS]);
+    // The strip isn't in the dock, so it neither goes with it nor brings it back.
+    shell.apply_message(WINDOW, Message::TogglePanels);
+    assert_eq!(on_show(&mut shell, &view), [POSITIONS]);
+    for _ in 0..2 {
+        shell.apply_message(WINDOW, Message::TogglePart(Part::Positions));
+        show(&mut shell, &view);
+    }
+    assert_eq!(on_show(&mut shell, &view), [POSITIONS]);
+    assert_eq!(shell.actions.calls, []);
+}
+
+#[test]
+fn the_strip_gives_way_before_the_ticket() {
+    // 624 beside a dock of 288, and 442 of height for the charts above 148 between the bars' 60.
+    for ((width, height), panels) in [
+        ((912.0, 800.0), vec![LIST, ORDER, POSITIONS]),
+        ((911.0, 800.0), vec![LIST, ORDER]),
+        ((1200.0, 650.0), vec![LIST, ORDER, POSITIONS]),
+        ((1200.0, 649.0), vec![LIST, ORDER]),
+        ((1200.0, 646.0), vec![LIST]),
+        ((863.0, 800.0), vec![LIST]),
+    ] {
+        let view = with_strip(sized(width, height));
+        let mut shell = with_both(&view);
+        assert_eq!(on_show(&mut shell, &view), panels, "{width} by {height}");
+        let fits = panels.contains(&POSITIONS);
+        // Closing the ticket makes no room for the strip.
+        shell.apply_message(WINDOW, Message::TogglePart(Part::Ticket));
+        assert_eq!(on_show(&mut shell, &view).contains(&POSITIONS), fits);
+        assert_eq!(shell.windows[&WINDOW].geometry.fits_positions, fits);
+    }
+}
+
+#[test]
+fn a_ticket_without_room_leaves_none_for_the_strip_at_any_size_of_controls() {
+    // Controls so high that the list above the ticket needs more than the charts above the strip.
+    let mut lengths = lengths();
+    lengths.set_length(LengthToken::ControlHeight, 80.0);
+    let view = with_strip(sized(1200.0, 860.0));
+    let mut shell = with_both(&view);
+    shell.view(&view, &lengths, &FixedMeasure).unwrap();
+    let geometry = shell.windows[&WINDOW].geometry;
+    assert!(!geometry.fits_ticket && !geometry.fits_positions);
+}
+
+#[test]
+fn trade_has_the_app_open_what_is_missing_in_one_step() {
+    let list = view(&[LIST]);
+    let mut shell = Workstation::with_actions(LayoutState::default(), Recorder::default());
+    shell.installed(both_installed()).unwrap();
+    show(&mut shell, &list);
+    shell.apply_message(WINDOW, Message::SetTrade(true));
+    let open = |part: Part| Recorded::OpenPanel(WINDOW, part.plugin().into());
+    let each = [open(Part::Ticket), open(Part::Positions)];
+    assert_eq!(shell.actions.calls, each, "an app without the command");
+
+    let mut installed = both_installed();
+    let command = installed_command(None, OPEN_PARTS_COMMAND, None);
+    installed.commands.push(command);
+    shell.installed(installed).unwrap();
+    let command = Recorded::RunCommand {
+        window: WINDOW,
+        plugin: None,
+        id: OPEN_PARTS_COMMAND.into(),
+        node: None,
+    };
+    // Both, also when the user had closed one, or else just the one that is missing.
+    for (panels, call) in [
+        (view(&[LIST]), command),
+        (view(&[LIST, ORDER]), open(Part::Positions)),
+    ] {
+        show(&mut shell, &panels);
+        shell.apply_message(WINDOW, Message::SetTrade(false));
+        shell
+            .state
+            .trade
+            .entry(WINDOW)
+            .or_default()
+            .positions_closed = true;
+        shell.actions.calls.clear();
+        shell.apply_message(WINDOW, Message::SetTrade(true));
+        assert_eq!(shell.actions.calls, [call]);
+        assert!(!shell.state.trade[&WINDOW].positions_closed);
+    }
+    shell.actions.calls.clear();
+    let all = with_strip(view(&[LIST, ORDER]));
+    show(&mut shell, &all);
+    shell.apply_message(WINDOW, Message::SetTrade(false));
+    shell.apply_message(WINDOW, Message::SetTrade(true));
+    assert_eq!(shell.actions.calls, [], "nothing is missing");
+}
+
+#[test]
+fn trade_stays_while_one_of_its_panels_is_open() {
+    let all = with_strip(view(&[LIST, ORDER]));
+    let mut shell = with_both(&all);
+    assert_eq!(on_show(&mut shell, &view(&[LIST, ORDER])), [LIST, ORDER]);
+    assert!(shell.is_trading(WINDOW));
+    // The button opens the one that went.
+    shell.apply_message(WINDOW, Message::TogglePart(Part::Positions));
+    let opened = Recorded::OpenPanel(WINDOW, Part::Positions.plugin().into());
+    assert_eq!(shell.actions.calls, [opened]);
+    assert_eq!(on_show(&mut shell, &all), [LIST, ORDER, POSITIONS]);
+    assert_eq!(on_show(&mut shell, &view(&[LIST])), [LIST], "both undone");
+    assert!(!shell.is_trading(WINDOW));
+}
+
+#[test]
+fn the_positions_alone_are_enough_for_trade() {
+    let mut only = both_installed();
+    only.panels.retain(|panel| panel.plugin != TICKET);
+    let mut shell = Workstation::with_actions(trading(), Recorder::default());
+    shell.installed(only).unwrap();
+    let view = with_strip(view(&[LIST]));
+    assert_eq!(on_show(&mut shell, &view), [LIST, POSITIONS]);
+    assert!(near(dock(&shell).frame.width, 232.0));
+    let bar = shell.trade_bar(WINDOW, &shell.windows[&WINDOW].geometry);
+    let trade = TradeBar::On {
+        ticket: Showing::Missing,
+        positions: Showing::Shown,
+    };
+    assert_eq!(bar, Some(trade));
+    let flat = flat(&controls(bar, Compact::Full));
+    assert_eq!(flat[..3], ["Positions", "|", "seg TA Trade@1"]);
+    let items = layout_items(&controls(bar, Compact::Full));
+    assert_eq!(items[6..], ["TA mode", "Hide positions"]);
+    assert!(run_cmd(&mut shell, TICKET_COMMAND).is_err());
+    run_cmd(&mut shell, Part::Positions.command()).unwrap();
+    assert_eq!(on_show(&mut shell, &view), [LIST]);
+}
+
+#[test]
+fn p_is_the_default_key_of_the_positions() {
+    let bound: Vec<_> = crate::COMMANDS
+        .keybindings
+        .iter()
+        .filter(|bound| bound.command == Part::Positions.command())
+        .collect();
+    let [bound] = bound.as_slice() else {
+        panic!("one key: {bound:?}");
+    };
+    assert_eq!(bound.chord.key, achart_sdk::commands::Key::Character("p"));
+    assert!(!bound.chord.primary && bound.chord.modifiers == Modifiers::NONE);
+}
+
+/// A shell in TA with both plugins and an app that opens their panels, that has drawn `view`.
+fn with_opener(view: &WindowView) -> Workstation<Recorder> {
+    let mut installed = both_installed();
+    let command = installed_command(None, OPEN_PARTS_COMMAND, None);
+    installed.commands.push(command);
+    let mut shell = Workstation::with_actions(LayoutState::default(), Recorder::default());
+    shell.installed(installed).unwrap();
+    show(&mut shell, view);
+    shell
+}
+
+#[test]
+fn commands_before_the_next_view_open_no_second_panel() {
+    let list = view(&[LIST]);
+    let mut shell = with_opener(&list);
+    for on in [true, false, true] {
+        run_cmd(&mut shell, MODE_COMMAND).unwrap();
+        assert_eq!(shell.is_trading(WINDOW), on);
+    }
+    assert_eq!(
+        shell.actions.calls.len(),
+        1,
+        "one step: {:?}",
+        shell.actions.calls
+    );
+    // The panels are on their way, so the key closes the positions and shows them again.
+    for closed in [true, false] {
+        run_cmd(&mut shell, Part::Positions.command()).unwrap();
+        assert_eq!(shell.state.trade[&WINDOW].positions_closed, closed);
+    }
+    assert_eq!(shell.actions.calls.len(), 1);
+    let all = with_strip(view(&[LIST, ORDER]));
+    assert_eq!(on_show(&mut shell, &all), [LIST, ORDER, POSITIONS]);
+
+    // The app opened nothing after all, so the button does.
+    let mut shell = with_opener(&list);
+    run_cmd(&mut shell, MODE_COMMAND).unwrap();
+    assert_eq!(on_show(&mut shell, &list), [LIST]);
+    for part in Part::ALL {
+        shell.apply_message(WINDOW, Message::TogglePart(part));
+        shell.apply_message(WINDOW, Message::TogglePart(part));
+    }
+    assert_eq!(shell.actions.calls.len(), 3, "{:?}", shell.actions.calls);
+}
+
+#[test]
+fn trade_opens_only_the_parts_with_room() {
+    let narrow = WindowView {
+        panels: view(&[LIST]).panels,
+        ..sized(911.0, 800.0)
+    };
+    let mut shell = with_opener(&narrow);
+    shell.apply_message(WINDOW, Message::SetTrade(true));
+    let open = |part: Part| Recorded::OpenPanel(WINDOW, part.plugin().into());
+    assert_eq!(shell.actions.calls, [open(Part::Ticket)]);
+    // In a wider window the strip waits for the user.
+    let both = view(&[LIST, 1]);
+    assert_eq!(on_show(&mut shell, &ticket_at(both, 1)), [LIST, 1]);
+    shell.apply_message(WINDOW, Message::SetTrade(true));
+    assert_eq!(
+        shell.actions.calls,
+        [open(Part::Ticket), open(Part::Positions)]
+    );
+}
+
+/// `view` with the panel `node` as the order ticket.
+fn ticket_at(mut view: WindowView, node: u64) -> WindowView {
+    for panel in &mut view.panels {
+        if panel.node == node {
+            panel.plugin = TICKET.into();
+        }
+    }
+    view
+}
+
+#[test]
+fn removing_the_positions_plugin_leaves_the_rest_as_it_was() {
+    let all = with_strip(view(&[LIST, ORDER]));
+    let mut shell = with_both(&all);
+    let saved = shell.save().unwrap();
+    shell.installed(installed(true)).unwrap();
+    assert_eq!(on_show(&mut shell, &all), [LIST, ORDER]);
+    assert_eq!(shell.save().unwrap(), saved);
+    shell.installed(both_installed()).unwrap();
+    assert_eq!(on_show(&mut shell, &all), [LIST, ORDER, POSITIONS]);
+}
+
+#[test]
+fn each_cross_forgets_the_pointer_that_pressed_it() {
+    let all = with_strip(view(&[LIST, ORDER]));
+    let mut shell = with_both(&all);
+    let still = show(&mut shell, &all);
+    for part in Part::ALL {
+        let chrome = &shell.windows[&WINDOW];
+        let area = chrome.geometry.part(part).expect("it shows");
+        let at = middle(close_strip(area, &chrome.metrics).rect);
+        click(&mut shell, at, &lengths());
+        show(&mut shell, &all);
+        let away = pointer_event(PointerAction::Moved, Point::new(300.0, 200.0));
+        send(&mut shell, away, &lengths());
+        shell.apply_message(WINDOW, Message::TogglePart(part));
+        assert_eq!(show(&mut shell, &all), still, "{part:?}");
+    }
+}
+
+#[test]
+fn closing_a_window_leaves_the_others_modes_as_they_are() {
+    let all = with_strip(view(&[LIST, ORDER]));
+    let mut shell = with_both(&all);
+    let other = WindowView {
+        window: WindowId(1),
+        ..all.clone()
+    };
+    // In TA, with both panels open and hidden.
+    assert_eq!(on_show(&mut shell, &other), [LIST]);
+    run_cmd(&mut shell, "forget-window").unwrap();
+    assert_eq!(on_show(&mut shell, &other), [LIST]);
+}
+
+#[test]
+fn a_screen_reader_hears_what_each_button_shows_or_closes() {
+    let bar = controls(
+        Some(TradeBar::On {
+            ticket: Showing::Shown,
+            positions: Showing::Shown,
+        }),
+        Compact::Full,
+    );
+    let labels = |widget: &Widget<'static, Message>| -> Vec<String> {
+        let buttons = buttons(widget).into_iter();
+        buttons.map(|button| button.label.to_string()).collect()
+    };
+    assert_eq!(labels(&bar)[..2], ["Order ticket", "Positions"]);
+    let close = Part::ALL.map(|part| labels(&close_button(part)).concat());
+    assert_eq!(close, ["Close ticket", "Close positions"]);
+}
+
+#[test]
+fn a_hidden_dock_comes_back_only_for_a_ticket_to_show() {
+    let all = with_strip(view(&[LIST, ORDER]));
+    let without_ticket = with_strip(view(&[LIST]));
+    // The dock hidden and the ticket closed: neither Trade nor a redo of the strip shows the dock.
+    let mut shell = with_both(&all);
+    shell.apply_message(WINDOW, Message::TogglePart(Part::Ticket));
+    shell.apply_message(WINDOW, Message::TogglePanels);
+    shell.apply_message(WINDOW, Message::SetTrade(false));
+    shell.apply_message(WINDOW, Message::SetTrade(true));
+    assert_eq!(on_show(&mut shell, &all), [POSITIONS]);
+    assert_eq!(on_show(&mut shell, &view(&[LIST, ORDER])), []);
+    assert_eq!(on_show(&mut shell, &all), [POSITIONS]);
+    // A redo of the ticket does.
+    assert_eq!(on_show(&mut shell, &without_ticket), [POSITIONS]);
+    assert_eq!(on_show(&mut shell, &all), [LIST, ORDER, POSITIONS]);
+
+    // Not in a window without room for it, though.
+    let low = |view: WindowView| WindowView {
+        panels: view.panels,
+        ..sized(1200.0, 640.0)
+    };
+    let mut shell = with_both(&low(without_ticket.clone()));
+    shell.apply_message(WINDOW, Message::TogglePanels);
+    show(&mut shell, &low(without_ticket));
+    assert_eq!(on_show(&mut shell, &low(all)), []);
 }

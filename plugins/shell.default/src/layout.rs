@@ -10,6 +10,8 @@ use achart_sdk::draw::theme::{FontToken, LengthToken, Lengths, WeightToken};
 use achart_sdk::draw::{Font, Point, Rect, Weight};
 use achart_ui::Area as UiArea;
 
+use crate::trade::Part;
+
 /// Em-multiples of `size.text-md` that keep docked panels and charts readable across text scales.
 /// The dock is 232 px wide at 13 px `size.text-md`.
 const DOCK_EM_WIDTH: f32 = 232.0 / 13.0;
@@ -26,6 +28,15 @@ const TICKET_EM_HEIGHT: f32 = 457.0 / 13.0;
 const LOW_TICKET_EM_HEIGHT: f32 = 443.0 / 13.0;
 /// 808 px at 13 px `size.text-md`, which is a window of 840 px less its title bar.
 const LOW_WINDOW_EM_HEIGHT: f32 = 808.0 / 13.0;
+/// The height of the strip under the charts, 172 px at 13 px `size.text-md`, and 148 px in a window no
+/// higher than [`LOW_WINDOW_EM_HEIGHT`].
+const POSITIONS_EM_HEIGHT: f32 = 172.0 / 13.0;
+const LOW_POSITIONS_EM_HEIGHT: f32 = 148.0 / 13.0;
+/// The least width of that strip beside the widest dock, 624 px at 13 px `size.text-md`.
+const MIN_POSITIONS_EM_WIDTH: f32 = 48.0;
+/// The least height it leaves the charts, 442 px at 13 px `size.text-md`, so that it gives way before
+/// the ticket does.
+const MIN_CHART_EM_HEIGHT: f32 = 34.0;
 /// How many controls high the list above the ticket stays at least, about four rows of the watchlist.
 const LEAST_LIST_CONTROLS: f32 = 4.0;
 /// The widest name the rail writes, before it cuts it: 5 em, 65 px at 13 px `size.text-md`.
@@ -79,6 +90,8 @@ pub(crate) struct Wanted {
     pub(crate) rail: bool,
     /// What to show in the right panel dock, or `None` with the toggle off or nothing to show.
     pub(crate) dock: Option<Docked>,
+    /// Show the positions in a strip under the charts.
+    pub(crate) positions: bool,
     /// Show the status bar at the window's foot: the window has a chart to report on.
     pub(crate) status: bool,
 }
@@ -278,17 +291,7 @@ pub(crate) struct DockGeometry {
     pub(crate) frame: Rect,
     pub(crate) header: Strip,
     pub(crate) panel: Rect,
-    pub(crate) ticket: Option<TicketGeometry>,
-}
-
-/// Where the order ticket is: its area, the button that closes it, and whether a divider stands above.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct TicketGeometry {
-    pub(crate) area: Rect,
-    /// A control at the end of the area's first row, `space.small` in from the corner. The ticket
-    /// draws its own heading in that row and leaves this place free.
-    pub(crate) close: Strip,
-    pub(crate) is_below: bool,
+    pub(crate) ticket: Option<Rect>,
 }
 
 /// Full Workstation geometry computed for one window's content rectangle.
@@ -302,12 +305,32 @@ pub(crate) struct Geometry {
     pub(crate) fits_dock: bool,
     /// Whether the window has room for the order ticket, shown or not.
     pub(crate) fits_ticket: bool,
+    /// The positions, in a strip under the charts beside the dock.
+    pub(crate) positions: Option<Rect>,
+    /// Whether the window has room for the positions, shown or not.
+    pub(crate) fits_positions: bool,
     /// The status bar along the window's foot, below the rail, the charts and the dock.
     pub(crate) status: Option<Rect>,
     pub(crate) charts: Rect,
 }
 
 impl Geometry {
+    /// Where `part` is, if it shows.
+    pub(crate) fn part(&self, part: Part) -> Option<Rect> {
+        match part {
+            Part::Ticket => self.dock?.ticket,
+            Part::Positions => self.positions,
+        }
+    }
+
+    /// Whether the window has room for `part`, shown or not.
+    pub(crate) const fn fits(&self, part: Part) -> bool {
+        match part {
+            Part::Ticket => self.fits_ticket,
+            Part::Positions => self.fits_positions,
+        }
+    }
+
     /// Splits `content` into the top bar, optional left rail, optional right panel dock
     /// and the remaining chart area.
     pub(crate) fn compute(content: Rect, metrics: &Metrics, wanted: Wanted) -> Self {
@@ -329,23 +352,24 @@ impl Geometry {
             width: (body.width - rail_used).max(0.0),
             height: body.height,
         };
-        let ticket_h = ticket_height(content, metrics);
+        let room = PartRoom::of(content, remaining, metrics);
         let fits_dock = dock_width(remaining, metrics.dock_w, metrics).is_some();
-        let fits_ticket = remaining.width / 3.0 >= TICKET_DOCK_EM_WIDTH * metrics.text_md
-            && remaining.height
-                >= ticket_h + metrics.dock_header_h + LEAST_LIST_CONTROLS * metrics.control;
         let dock = wanted.dock.and_then(|docked| {
-            let ticket_h = (docked.has_ticket() && fits_ticket).then_some(ticket_h);
+            let ticket_h = (docked.has_ticket() && room.fits_ticket).then_some(room.ticket_h);
             let has_panels = docked.has_panels();
             let holds = has_panels || ticket_h.is_some();
             holds.then(|| compute_dock(remaining, metrics, ticket_h, has_panels))?
         });
         let dock_used = dock.map_or(0.0, |dock| dock.frame.width);
-        let charts = Rect {
-            x: remaining.x,
-            y: remaining.y,
+        let beside = Rect {
             width: (remaining.width - dock_used).max(0.0),
-            height: remaining.height,
+            ..remaining
+        };
+        let (charts, positions) = if wanted.positions && room.fits_positions {
+            let (charts, positions) = split_positions(beside, room.positions_h, metrics);
+            (charts, Some(positions))
+        } else {
+            (beside, None)
         };
         Self {
             content,
@@ -353,7 +377,9 @@ impl Geometry {
             rail,
             dock,
             fits_dock,
-            fits_ticket,
+            fits_ticket: room.fits_ticket,
+            positions,
+            fits_positions: room.fits_positions,
             status,
             charts,
         }
@@ -411,16 +437,6 @@ fn compute_rail(body: Rect, metrics: &Metrics, enabled: bool) -> Option<Strip> {
             height: (body.height - above).max(0.0),
         },
     )
-}
-
-/// How high the order ticket is in a window with this `content`.
-fn ticket_height(content: Rect, metrics: &Metrics) -> f32 {
-    let em = if content.height <= LOW_WINDOW_EM_HEIGHT * metrics.text_md {
-        LOW_TICKET_EM_HEIGHT
-    } else {
-        TICKET_EM_HEIGHT
-    };
-    em * metrics.text_md
 }
 
 /// How wide the dock at the right of `area` is, of the `wanted` width, if it has room for one beside
@@ -481,16 +497,12 @@ fn compute_dock(
     };
     let ticket = ticket_h.map(|_| {
         let divider = if has_panels { metrics.border } else { 0.0 };
-        compute_ticket(
-            Rect {
-                x: inner_x,
-                y: frame.y + panels_h + divider,
-                width: inner_w,
-                height: frame.height - panels_h - divider,
-            },
-            metrics,
-            has_panels,
-        )
+        Rect {
+            x: inner_x,
+            y: frame.y + panels_h + divider,
+            width: inner_w,
+            height: frame.height - panels_h - divider,
+        }
     });
     Some(DockGeometry {
         frame,
@@ -500,8 +512,10 @@ fn compute_dock(
     })
 }
 
-/// The order ticket in `area`.
-fn compute_ticket(area: Rect, metrics: &Metrics, is_below: bool) -> TicketGeometry {
+/// The button that closes the part of Trade mode in `area`: a control at the end of the area's first
+/// row, `space.small` in from the corner. The part draws its own heading in that row and leaves this
+/// place free.
+pub(crate) fn close_strip(area: Rect, metrics: &Metrics) -> Strip {
     let rect = Rect {
         x: area.x + area.width - metrics.space_sm - metrics.control,
         y: area.y + metrics.space_sm,
@@ -509,16 +523,59 @@ fn compute_ticket(area: Rect, metrics: &Metrics, is_below: bool) -> TicketGeomet
         height: metrics.control,
     };
     let reach = metrics.control + 2.0 * metrics.ring;
-    TicketGeometry {
-        area,
-        close: Strip {
-            rect,
-            origin: Point::new(rect.x - metrics.ring, rect.y - metrics.ring),
-            width: reach,
-            height: reach,
-        },
-        is_below,
+    Strip {
+        rect,
+        origin: Point::new(rect.x - metrics.ring, rect.y - metrics.ring),
+        width: reach,
+        height: reach,
     }
+}
+
+/// The room a window has for the parts of Trade mode, shown or not, and how high they are.
+struct PartRoom {
+    ticket_h: f32,
+    fits_ticket: bool,
+    positions_h: f32,
+    fits_positions: bool,
+}
+
+impl PartRoom {
+    /// The room in `area`, beside the rail, of a window with this `content`. The positions give way
+    /// first, and what is open makes no difference.
+    fn of(content: Rect, area: Rect, metrics: &Metrics) -> Self {
+        let text_md = metrics.text_md;
+        let is_low = content.height <= LOW_WINDOW_EM_HEIGHT * text_md;
+        let em = |low: f32, high: f32| if is_low { low } else { high } * text_md;
+        let ticket_h = em(LOW_TICKET_EM_HEIGHT, TICKET_EM_HEIGHT);
+        let positions_h = em(LOW_POSITIONS_EM_HEIGHT, POSITIONS_EM_HEIGHT);
+        let list_h = metrics.dock_header_h + LEAST_LIST_CONTROLS * metrics.control;
+        let dock_w = TICKET_DOCK_EM_WIDTH * text_md;
+        let fits_ticket = area.width / 3.0 >= dock_w && area.height >= ticket_h + list_h;
+        let fits_positions = fits_ticket
+            && area.width >= dock_w + MIN_POSITIONS_EM_WIDTH * text_md
+            && area.height >= positions_h + MIN_CHART_EM_HEIGHT * text_md;
+        Self {
+            ticket_h,
+            fits_ticket,
+            positions_h,
+            fits_positions,
+        }
+    }
+}
+
+/// What is left of `area` above the positions, `height` high with the divider above them, and where
+/// those are.
+fn split_positions(area: Rect, height: f32, metrics: &Metrics) -> (Rect, Rect) {
+    let above = Rect {
+        height: area.height - height,
+        ..area
+    };
+    let positions = Rect {
+        y: above.y + above.height + metrics.border,
+        height: height - metrics.border,
+        ..area
+    };
+    (above, positions)
 }
 
 /// Measures the width of one UI label in the default UI face.

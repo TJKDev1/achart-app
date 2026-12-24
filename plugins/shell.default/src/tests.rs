@@ -450,6 +450,7 @@ fn geometry_hides_dock_without_panels_and_caps_dock_at_one_third() {
         Wanted {
             rail: true,
             dock: None,
+            positions: false,
             status: false,
         },
     );
@@ -469,6 +470,7 @@ fn geometry_hides_dock_without_panels_and_caps_dock_at_one_third() {
         Wanted {
             rail: true,
             dock: Some(Docked::Panels),
+            positions: false,
             status: false,
         },
     );
@@ -501,6 +503,7 @@ fn geometry_collapses_rail_and_dock_on_narrow_windows() {
         Wanted {
             rail: true,
             dock: Some(Docked::Panels),
+            positions: false,
             status: false,
         },
     );

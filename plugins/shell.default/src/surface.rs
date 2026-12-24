@@ -170,6 +170,15 @@ impl SurfaceCollector {
         self.regions.push(rect);
     }
 
+    /// Appends the divider above the positions under the charts, if they show.
+    pub(crate) fn append_positions(&mut self, positions: Option<Rect>, border: f32) {
+        self.commands
+            .extend(positions.map(|positions| Command::Segments {
+                stroke: divider_stroke(),
+                segments: vec![divider_above(positions, border)],
+            }));
+    }
+
     /// Appends the right panel dock's surface-1 header strip, its dividers, at the left and above a
     /// ticket below the panels, and the header's hit region. No line parts the header from the panel,
     /// whose heading it is.
@@ -184,11 +193,9 @@ impl SurfaceCollector {
             Point::new(left_x, dock.frame.y),
             Point::new(left_x, dock.frame.y + dock.frame.height),
         ];
-        let above = dock.ticket.filter(|ticket| ticket.is_below).map(|ticket| {
-            let y = ticket.area.y - border / 2.0;
-            let end = ticket.area.x + ticket.area.width;
-            [Point::new(ticket.area.x, y), Point::new(end, y)]
-        });
+        // A ticket that fills the dock stands below the top bar's divider.
+        let ticket = dock.ticket.filter(|ticket| ticket.y > dock.frame.y);
+        let above = ticket.map(|ticket| divider_above(ticket, border));
         self.commands.push(Command::Segments {
             stroke: divider_stroke(),
             segments: [left].into_iter().chain(above).collect(),
@@ -197,6 +204,12 @@ impl SurfaceCollector {
             .extend(draw_strip(dock.header, None, ui_commands));
         self.regions.push(dock.header.rect);
     }
+}
+
+/// The line of a divider `border` thick that ends where `area` starts.
+fn divider_above(area: Rect, border: f32) -> [Point; 2] {
+    let y = area.y - border / 2.0;
+    [Point::new(area.x, y), Point::new(area.x + area.width, y)]
 }
 
 /// Wraps an open top-bar menu popover as a surface-2 draw item clipped to the window.

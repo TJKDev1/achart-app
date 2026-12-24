@@ -183,6 +183,7 @@ fn geometry_places_top_bar_and_rail_from_non_zero_origin() {
         Wanted {
             rail: true,
             dock: Some(Docked::Panels),
+            positions: false,
             status: false,
         },
     );
@@ -217,6 +218,7 @@ fn geometry_places_dock_and_charts_from_non_zero_origin() {
         Wanted {
             rail: true,
             dock: Some(Docked::Panels),
+            positions: false,
             status: false,
         },
     );
@@ -269,6 +271,7 @@ fn geometry_enforces_exact_dock_and_rail_collapse_thresholds() {
         Wanted {
             rail: true,
             dock: Some(Docked::Panels),
+            positions: false,
             status: false,
         },
     );
@@ -277,6 +280,7 @@ fn geometry_enforces_exact_dock_and_rail_collapse_thresholds() {
     let dock_only = Wanted {
         rail: false,
         dock: Some(Docked::Panels),
+        positions: false,
         status: false,
     };
     // 600 px width clamps dock to 600 / 3 = 200 (< dock_w 260).
