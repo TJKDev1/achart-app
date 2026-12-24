@@ -28,7 +28,7 @@ fn the_hosts_news_say_where_the_order_is() {
         sending
     };
     assert_eq!(heard(News::Sent(name)), Sending::Waiting(Some(name)));
-    assert_eq!(heard(News::Answered(name)), Sending::Answered(name));
+    assert_eq!(heard(News::Answered(name)), Sending::Unknown(name));
     assert_eq!(heard(News::Unknown(name)), Sending::Unknown(name));
     let not_sent = |word: &str| heard(News::NotSent(word.to_owned()));
     assert_eq!(not_sent("late"), Sending::NotSent("late".to_owned()));
@@ -67,36 +67,33 @@ fn the_brokers_rows_say_what_became_of_it() {
     let name = (time("9/13:03").0, 7);
     let of = |orders: &[&str], fills: &[&str]| {
         let books = read(&rows(orders, fills));
-        let answers = [Sending::Answered(name), Sending::Unknown(name)];
-        answers.map(|sending| sending.answer(&books))
+        Sending::Unknown(name).answer(&books)
     };
-    let both = |answer: Answer| [Some(answer.clone()), Some(answer)];
-    let waits = [Some(Answer::Sending), Some(Answer::Unknown)];
-    assert_eq!(of(&[], &[]), waits);
-    assert_eq!(
-        of(&["9/13:03 7 0.05 0 95400 - - -"], &[]),
-        both(Answer::Placed)
-    );
+    // Also after the broker's answer, whose row is there before it.
+    let unknown = Some(Answer::Unknown);
+    let placed = Some(Answer::Placed);
+    assert_eq!(of(&[], &[]), unknown);
+    assert_eq!(of(&["9/13:03 7 0.05 0 95400 - - -"], &[]), placed);
     // An order of another time or id is another one.
     let others = [
         "9/13:02 7 0.05 0 95400 - - -",
         "9/13:03 8 0.05 0 95400 - - -",
     ];
-    assert_eq!(of(&others, &[]), waits);
+    assert_eq!(of(&others, &[]), unknown);
     let row = |rest: &str| format!("9/13:03 9/13:03 7 {rest}");
     let one = |rest: &str| of(&[], &[&row(rest)]);
-    assert_eq!(one("0.05 0 0.05 95400 - - - -"), both(Answer::Placed));
-    assert_eq!(one("0.02 0.03 0.05 95400 - - - -"), both(Answer::Placed));
-    let refused = |why: &str| both(Answer::Refused(why.to_owned()));
+    assert_eq!(one("0.05 0 0.05 95400 - - - -"), placed);
+    assert_eq!(one("0.02 0.03 0.05 95400 - - - -"), placed);
+    let refused = |why: &str| Some(Answer::Refused(why.to_owned()));
     assert_eq!(one("0 0 0.05 - - - no-cash -"), refused("Too little cash"));
     // The exchange's own words say more than ours.
     let own = one("0 0 0.05 - - - exchange Funds_low");
     assert_eq!(own, refused("Funds low"));
-    let ended = both(Answer::Ended("Cancelled".to_owned()));
+    let ended = Some(Answer::Ended("Cancelled".to_owned()));
     assert_eq!(one("0 0 0.05 - - - cancelled -"), ended);
     // The rows of another order say nothing of it.
     let other = "9/13:03 9/13:03 8 0 0 0.05 - - - no-cash -";
-    assert_eq!(of(&[], &[other]), waits);
+    assert_eq!(of(&[], &[other]), unknown);
 }
 
 #[test]
@@ -112,19 +109,36 @@ fn a_strategys_row_is_never_the_users_order() {
     assert_eq!(answer, Some(Answer::Unknown));
 }
 
+/// A broker doesn't save the refusals it makes itself, so the row is gone once it starts over.
 #[test]
-fn an_answer_of_a_broker_without_rows_leaves_it_unknown() {
-    let name = (1, 7);
-    let mut account = paper();
-    account.orders = data("time", &[]);
-    account.fills = data("time", &[]);
-    account.hand_fills = data("time", &[]);
-    let answer = Sending::Answered(name).answer(&read(&account));
-    assert_eq!(answer, Some(Answer::Unknown));
-    // One of the two is enough to wait for.
-    account.orders = data(ORDERS, &[]);
-    let answer = Sending::Answered(name).answer(&read(&account));
-    assert_eq!(answer, Some(Answer::Sending));
+fn what_a_row_said_of_an_order_that_isnt_placed_stays() {
+    let name = (time("9/13:03").0, 7);
+    let row = |rest: &str| rows(&[], &[&format!("9/13:03 9/13:03 7 {rest}")]);
+    let none = read(&rows(&[], &[]));
+    let sent = Sending::Unknown(name);
+    for (rest, answer) in [
+        (
+            "0 0 0.05 - - - no-cash -",
+            Answer::Refused("Too little cash".to_owned()),
+        ),
+        (
+            "0 0 0.05 - - - cancelled -",
+            Answer::Ended("Cancelled".to_owned()),
+        ),
+    ] {
+        let mut told = sent.told(&read(&row(rest))).expect(rest);
+        assert_eq!(told, Sending::Told(name, answer.clone()));
+        assert_eq!(told.name(), Some(name));
+        // Neither other rows nor late news change it.
+        for news in [News::Unknown(name), News::Answered(name), News::Lost] {
+            told.hear(news);
+            assert_eq!(told.answer(&none), Some(answer.clone()));
+        }
+    }
+    // One that is placed goes on, and of one that no row names there is nothing to keep.
+    assert_eq!(sent.told(&read(&row("0.05 0 0.05 95400 - - - -"))), None);
+    assert_eq!(sent.told(&none), None);
+    assert_eq!(on_its_way().told(&none), None);
 }
 
 fn error(kind: ErrorKind) -> HostError {

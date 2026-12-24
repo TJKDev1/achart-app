@@ -8,7 +8,7 @@ use achart_sdk::core::Timestamp;
 use super::TERMS;
 use super::against::exact;
 use super::made::{Account, FILLS, ORDERS, STANDING, data, time};
-use super::screen::{PAPER, REAL, Screen};
+use super::screen::{PAPER, REAL, Screen, Told};
 use crate::Step;
 use crate::order::{Asked, Order, OrderName};
 
@@ -28,7 +28,7 @@ thread_local! {
 pub(super) fn host(order: &Order) -> Asked {
     ASKED.with_borrow_mut(|asked| asked.push(order.clone()));
     if SEES.get() {
-        Asked::Taken(None)
+        Asked::Taken(Box::new(Told::default()))
     } else {
         Asked::Denied
     }

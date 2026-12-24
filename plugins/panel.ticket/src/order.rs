@@ -3,6 +3,8 @@
 //! A press asks the host for one order, and [`News`] says what became of that, as the engine tells a
 //! panel (engine ADR 0105). [`Host`] is the only place where the ticket asks.
 
+use std::fmt;
+
 use achart_plugin_account_view::books::{
     Books, Name, News as Row, Order as Listed, Outcome, Prices,
 };
@@ -14,6 +16,9 @@ use achart_sdk::host::order::{
 use achart_sdk::host::{ErrorKind, HostError};
 
 use crate::{Draft, Kind, Side, Sums};
+
+/// How far apart two numbers may be that were written as text in between, as a part of them.
+const ROUNDING: f64 = 1e-9;
 
 /// An order's time and its id, by which the broker's rows name it.
 pub(crate) type OrderName = (i64, i64);
@@ -67,6 +72,18 @@ impl Order {
         }
     }
 
+    /// Whether `listed` may be this order: it has the same side, size and prices.
+    pub(crate) fn is_like(&self, listed: &Listed) -> bool {
+        let is_same = |one: Option<f64>, other: Option<f64>| match (one, other) {
+            (Some(one), Some(other)) => (one - other).abs() <= one.abs() * ROUNDING,
+            (one, other) => one.is_none() && other.is_none(),
+        };
+        is_same(Some(self.size), listed.remaining)
+            && listed.prices.is_some_and(|prices| {
+                is_same(self.limit, prices.limit) && is_same(self.stop, prices.stop)
+            })
+    }
+
     /// The order as the app would list it while nobody knows what became of it.
     pub(crate) fn unknown(&self, name: OrderName) -> Listed {
         Listed {
@@ -112,11 +129,30 @@ impl News {
     }
 }
 
+/// Where the news of one order come from.
+pub(crate) trait Line: fmt::Debug {
+    /// The oldest news that nobody has read, if there are any now.
+    fn next_news(&mut self) -> Option<Result<OrderNews, HostError>>;
+
+    /// Whether the last of them was read.
+    fn has_ended(&self) -> bool;
+}
+
+impl Line for OrderCall {
+    fn next_news(&mut self) -> Option<Result<OrderNews, HostError>> {
+        Self::next_news(self)
+    }
+
+    fn has_ended(&self) -> bool {
+        Self::has_ended(self)
+    }
+}
+
 /// What the host says at once when it is asked for an order.
 #[derive(Debug)]
 pub(crate) enum Asked {
-    /// It takes the order on, and the news come through this. A test brings them itself.
-    Taken(Option<OrderCall>),
+    /// It takes the order on, and the news come through this.
+    Taken(Box<dyn Line>),
     /// It takes no order from this press, as from the click that brings the window to the front, or
     /// from this panel. It doesn't say which.
     Denied,
@@ -139,7 +175,7 @@ impl Default for Host {
             ask: |order| {
                 // The app asks nothing about a new order, so it needs no place for that.
                 match request_order(OrderRequest::Place(order.request()), None) {
-                    Ok(call) => Asked::Taken(Some(call)),
+                    Ok(call) => Asked::Taken(Box::new(call)),
                     Err(error) => Asked::of(error.kind),
                 }
             },
@@ -169,11 +205,12 @@ pub(crate) enum Sending {
     Nothing,
     /// It is on its way, or waits for the broker. It has its name once it went out.
     Waiting(Option<OrderName>),
-    /// The broker's rows say what became of it.
-    Answered(OrderName),
-    /// No answer came.
+    /// It went out, and no row of the broker's has said yet what became of it.
     Unknown(OrderName),
-    /// Nothing came at all, not even its name, and nothing will.
+    /// A row said this of it. The broker may start over without that row, since it doesn't save the
+    /// refusals it makes itself.
+    Told(OrderName, Answer),
+    /// It may have gone out, and nobody said under which name. Only the app can tell.
     Lost,
     /// It never went out, for this reason.
     NotSent(String),
@@ -199,11 +236,15 @@ pub(crate) enum Answer {
 impl Sending {
     /// Takes in the news of the order that waits.
     pub(crate) fn hear(&mut self, news: News) {
+        if matches!(self, Self::Told(..)) {
+            // The rows have said more than any news.
+            return;
+        }
         let name = self.name();
         *self = match news {
             News::Sent(name) => Self::Waiting(Some(name)),
-            News::Answered(name) => Self::Answered(name),
-            News::Unknown(name) => Self::Unknown(name),
+            // An answer says that there is a row, and not what is in it.
+            News::Answered(name) | News::Unknown(name) => Self::Unknown(name),
             // The user took it back, or a question about it went unanswered: they know.
             News::NotSent(word)
                 if matches!(
@@ -221,10 +262,21 @@ impl Sending {
     /// The name of the order that the ticket still shows, once it has one.
     pub(crate) fn name(&self) -> Option<OrderName> {
         match self {
-            Self::Answered(name) | Self::Unknown(name) => Some(*name),
+            Self::Unknown(name) | Self::Told(name, _) => Some(*name),
             Self::Waiting(name) => *name,
             Self::Nothing | Self::Lost | Self::NotSent(_) => None,
         }
+    }
+
+    /// The order with what the rows of `books` say of it now, if that is to be kept: that it wasn't
+    /// placed.
+    pub(crate) fn told(&self, books: &Books) -> Option<Self> {
+        let Self::Unknown(name) = self else {
+            return None;
+        };
+        let told = found(*name, books);
+        let told = told.filter(|told| matches!(told, Answer::Refused(_) | Answer::Ended(_)));
+        told.map(|told| Self::Told(*name, told))
     }
 
     /// What became of the order, as far as the broker's `books` show it. An answer alone doesn't say
@@ -235,16 +287,8 @@ impl Sending {
             Self::Waiting(_) => Some(Answer::Sending),
             Self::Lost => Some(Answer::Unknown),
             Self::NotSent(word) => Some(Answer::NotSent(why_not_sent(word).to_owned())),
-            Self::Answered(name) => {
-                let tells = books.knows_news || books.knows_orders;
-                // Its rows come with the answer or right after it.
-                let waits = if tells {
-                    Answer::Sending
-                } else {
-                    Answer::Unknown
-                };
-                Some(found(*name, books).unwrap_or(waits))
-            }
+            Self::Told(_, told) => Some(told.clone()),
+            // The rows come before the answer, so one that no row names stays unknown.
             Self::Unknown(name) => Some(found(*name, books).unwrap_or(Answer::Unknown)),
         }
     }

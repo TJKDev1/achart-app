@@ -16,12 +16,11 @@ use achart_sdk::draw::input::{
 };
 use achart_sdk::draw::text::Measure;
 use achart_sdk::draw::theme::Lengths;
-use achart_sdk::host::order::OrderCall;
 use achart_sdk::panel::{self, AppData, Cursor, Handled, View, Viewed};
 use achart_ui::{Key, Response, Ui};
 
 use crate::account::{self, Account, Before, Gate, NewOrder, Press};
-use crate::order::{Answer, Asked, Host, News, Order, OrderName, Sending};
+use crate::order::{Answer, Asked, Host, Line, News, Order, OrderName, Sending};
 use crate::parts::Parts;
 use crate::sums::unlisted;
 use crate::words::About;
@@ -215,7 +214,7 @@ pub(crate) struct Ticket {
     let_go: Vec<LetGo>,
     pub(crate) host: Host,
     /// Where the news of each call come from, until the last of them.
-    lines: Vec<(u64, OrderCall)>,
+    lines: Vec<(u64, Box<dyn Line>)>,
     /// As the host said for the last View or input. In between it says nothing.
     way: Way,
     /// Whether the user tried to send the draft, so that an empty field is a mistake.
@@ -537,6 +536,9 @@ impl Ticket {
     /// Only a View and an input do this. The host hands over the app's data before those, and rows that
     /// come before it may be another account's, with an order of the same name.
     fn follow(&mut self) {
+        if let Some(told) = self.sending.told(self.books()) {
+            self.sending = told;
+        }
         if self.sending.answer(self.books()) != Some(Answer::Placed) {
             return;
         }
@@ -613,6 +615,23 @@ impl Ticket {
         listed.any(|order| order.name.is(Name::by_hand(name)))
     }
 
+    /// Finds an order that went out without a name among those the app lists: the one with its side, its
+    /// size and its prices.
+    fn find_lost(&mut self) {
+        let Some(order) = self
+            .order
+            .as_ref()
+            .filter(|_| self.sending == Sending::Lost)
+        else {
+            return;
+        };
+        let listed = self.unsettled().find(|listed| order.is_like(listed));
+        let name = listed.and_then(|listed| Some((listed.name.time, listed.name.id?)));
+        if let Some(name) = name {
+            self.sending = Sending::Unknown(name);
+        }
+    }
+
     /// Counts these orders as the ones that the app lists.
     fn count(&mut self, orders: impl IntoIterator<Item = Row>) {
         if let Broker::Ready(market) = &mut self.broker {
@@ -640,9 +659,7 @@ impl Ticket {
         let Some(beside) = self.new_order().map(|new_order| new_order.beside) else {
             return;
         };
-        // The form was shut to all others while the last one was on its way. So one without a name is
-        // the one that the app names.
-        let is_own = self.sending.name() == Some(beside) || self.sending == Sending::Lost;
+        let is_own = self.sending.name() == Some(beside);
         let is_of_other = self.is_open() && !is_own;
         let order = self.order.take_if(|_| is_own);
         let order = order.filter(|_| !self.lists(beside));
@@ -692,7 +709,7 @@ impl Ticket {
             // say.
             Asked::Denied => return,
             Asked::Refused => (Sending::NotSent(String::new()), None),
-            Asked::Taken(line) => (Sending::Waiting(None), line),
+            Asked::Taken(line) => (Sending::Waiting(None), Some(line)),
         };
         self.hide();
         self.was_tried = false;
@@ -1127,6 +1144,7 @@ impl Panel for Ticket {
         let symbol = self.market().map(|market| market.symbol.clone());
         self.symbol = symbol.or(self.symbol.take());
         self.go_home();
+        self.find_lost();
         self.count_let_go();
         self.check_presses();
         Ok(())

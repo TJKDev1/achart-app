@@ -307,7 +307,7 @@ fn one_press_on_the_ticket_puts_one_order_in_the_brokers_list() {
 }
 
 #[test]
-fn an_order_that_never_went_out_is_the_only_one_not_sent() {
+fn an_order_that_never_went_out_is_not_sent_and_says_why() {
     let mut desk = Desk::new("ticket-not-sent");
     desk.connect();
     desk.step();
@@ -319,25 +319,38 @@ fn an_order_that_never_went_out_is_the_only_one_not_sent() {
     desk.step();
     assert!(desk.shows("Not sent") && desk.shows("No connection"));
     assert_eq!((desk.requests(), desk.open_orders()), (vec![], vec![]));
+}
 
-    // The broker starts over once the order is out and before its answer is heard, so nobody knows what
-    // became of it until the broker has read its account again.
+#[test]
+fn an_order_without_an_answer_is_unknown_until_the_broker_lists_it() {
+    let mut desk = Desk::new("ticket-unknown");
     desk.connect();
     desk.step();
+    desk.fill_in_a_buy();
     let button = desk.find("Paper buy 2");
     desk.click(button);
     let requests = desk.requests();
     let state = |desk: &Desk| desk.host.hand_order_state(requests[0]);
     desk.step();
     assert!(matches!(state(&desk), Some(HandOrderState::Sent(_))));
-    desk.host.restart(desk.broker).unwrap();
-    desk.step();
-    assert!(matches!(state(&desk), Some(HandOrderState::Unknown(_))));
-    assert!(desk.shows("Loading") && !desk.shows("Not sent"));
-    for _ in 0..3 {
+    // The broker loses its prices for a moment, so it starts over before its answer is heard. The
+    // ticket that sent the order stays.
+    let prices = desk.broker.input(0);
+    let graph = desk.host.graph_mut();
+    let source = graph.disconnect(prices).unwrap();
+    for _ in 0..2 {
         desk.step();
-        assert!(!desk.shows("Not sent"));
+        assert!(matches!(state(&desk), Some(HandOrderState::Unknown(_))));
+        assert!(desk.shows("Outcome unknown") && desk.shows("2.0000"));
+        assert!(!desk.shows("Not sent") && !desk.shows(SENDING));
+        desk.click(button);
+        desk.key(NamedKey::Enter);
+        assert_eq!(desk.requests(), []);
     }
+    desk.host.graph_mut().connect(source, prices).unwrap();
+    desk.step();
     assert!(matches!(state(&desk), Some(HandOrderState::Answered(_))));
     assert_eq!(desk.open_orders(), [(2.0, 50.0)]);
+    // The row says that it rests, so the form is empty for the next one.
+    assert!(!desk.shows("Outcome unknown") && !desk.shows("2.0000"));
 }

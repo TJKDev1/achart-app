@@ -1794,7 +1794,9 @@ showed, and only if that is still the one the user has: after any other input th
 first. An order that went leaves nothing on show to send, so a double click or a held Enter makes one.
 A press that makes a field write its number out sends nothing, and it doesn't matter whether that was
 Enter in the field or a click on the button, which leaves the field before it is pressed. That press
-stays spent until every finger and button is up. A press that ends what an input method composes sends
+stays spent until every finger and button is up. The second press of a double click can send a number
+right after the first one wrote it out. That is enough on paper, and with real money a confirmation
+always comes, with the number in it. A press that ends what an input method composes sends
 nothing either. "Placed" is never taken from an answer alone, but from the broker's rows.
 
 While the button is held down the form keeps its numbers, and the release sends what the button said
@@ -1812,10 +1814,17 @@ keyboard, all are.
 one request for each press. While `can_order` says that no broker is connected, the button is shut and
 the form stays open. The host answers that only for a View and an input, so the ticket keeps the last
 answer for the steps between them. An order with a price has no end (`UNTIL_CANCELLED`), as without one
-it would last for one bar. Each step reads the news of every call. "Not sent" shows only when the host
-says that the order never went out. If the news fail, the order counts as one nobody knows about, with
-its name if the host gave it. Without a name, the order the app names for "New order" is that one. A
-test in the app presses the button of the real module, in the real host, until the order is in the
+it would last for one bar. Each step reads all the news of every call. "Not sent" shows only when the
+host says that the order never went out.
+
+"Sending…" shows until the broker has answered, or started over before it did. From then on only the
+broker's rows say what became of the order, and one that no row names is "Outcome unknown". That an order was refused or ended stays once a
+row has said it, since the broker doesn't save the refusals it makes itself and may start over without
+them. If the news fail before the host gave the order a name, no row can be known as its own. Then only
+the app can settle it: the ticket takes the name of an order the app lists as `unknown`, if that has the
+same side, size and prices.
+
+A test in the app presses the button of the real module, in the real host, until the order is in the
 list of the real paper broker (`app/trade/tests/ticket.rs`).
 
 **Whose order it is.** Another account or another market empties the draft and the fields' undo. Each
