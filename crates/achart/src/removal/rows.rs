@@ -10,7 +10,7 @@ use achart_host::manifest::{Manifest, Role};
 use achart_host::settings_schema::ToSchema;
 
 use super::{CONFIRM, module_of, removed_ids};
-use crate::bundled::{self, Bundled, LINE, granted, is_loaded};
+use crate::bundled::{self, Bundled, LINE, OSCILLATOR, granted, is_loaded};
 use crate::picker;
 use crate::settings_ui::catalog::humanize_id;
 
@@ -220,9 +220,12 @@ fn effects(subject: Subject<'_>) -> Vec<String> {
     if usage.windows > 0 {
         lines.push(format!("{name} leaves {}", count(usage.windows, "window")));
     }
-    // The palette draws an added indicator's columns with this series.
+    // The palette draws an added indicator's columns with these series: RSI's with the oscillator
+    // while it is there, and any other's with the line.
     if manifest.id == LINE {
-        lines.push("New indicators draw nothing".into());
+        lines.push("New averages draw nothing".into());
+    } else if manifest.id == OSCILLATOR {
+        lines.push("New RSI has no levels".into());
     }
     if searched {
         lines.push(format!("{name} leaves search"));

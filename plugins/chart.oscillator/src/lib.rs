@@ -8,7 +8,7 @@
 use achart_sdk::Settings;
 use achart_sdk::core::{ColumnType, Dataset};
 use achart_sdk::draw::theme::LengthToken;
-use achart_sdk::draw::{Command, Dash, Point, Rect, Stroke};
+use achart_sdk::draw::{Command, Point, Rect, Stroke};
 use achart_sdk::series::{Bound, Drawn, Line, Series, SeriesError};
 use achart_sdk::settings_schema::{Field, Group, SettingsSchema};
 use achart_sdk::view::Frame;
@@ -29,14 +29,8 @@ impl Oscillator {
             // An indicator with a line between levels has one column to draw.
             &[Field::column("column", "Source", "rsi", &[ColumnType::F64]).advanced()],
         ),
-        Group::style(
-            "Style",
-            &[
-                Field::colour("color", "Colour", "{color.line}").primary(),
-                Field::line_style_token("line_style", "Line style", "{dash.series-1}"),
-            ],
-        ),
-        Group::style(
+        // Inputs, since they say how to read the index, so a preset may hold them.
+        Group::inputs(
             "Levels",
             &[
                 Field::int("overbought", "Overbought", 70, 0..=100, 1)
@@ -45,7 +39,15 @@ impl Oscillator {
                 Field::int("oversold", "Oversold", 30, 0..=100, 1)
                     .advanced()
                     .with_keywords(&["level", "lower"]),
+            ],
+        ),
+        Group::style(
+            "Style",
+            &[
+                Field::colour("color", "Colour", "{color.line}").primary(),
+                Field::line_style_token("line_style", "Line style", "{dash.series-1}"),
                 Field::colour("level_color", "Level colour", "{color.border}").advanced(),
+                Field::line_style_token("level_style", "Level style", "dashed").advanced(),
                 Field::colour("band_color", "Band colour", "{color.hover}").advanced(),
             ],
         ),
@@ -76,41 +78,43 @@ impl Series for Oscillator {
     }
 }
 
-/// The band between the two levels of `settings`, then a dashed line at each, from one side of
-/// `frame` to the other.
+/// The band between the two levels of `settings`, then a line at each, from one side of `frame` to
+/// the other. A level with no place on the axis, such as 0 on a logarithmic one, has no line, and
+/// the band needs both.
 fn levels(settings: &Settings, frame: &Frame) -> Result<Vec<Command>, SeriesError> {
     let y_of = |name: &str| -> Result<f32, SeriesError> {
         #[expect(clippy::cast_precision_loss, reason = "a level is at most 100")]
         let level = settings.int(name)? as f64;
         Ok(pixel(frame.y.pixel_of(level)))
     };
-    let (overbought, oversold) = (y_of("overbought")?, y_of("oversold")?);
+    let mut places = vec![y_of("overbought")?, y_of("oversold")?];
+    places.retain(|y| y.is_finite());
     let across = frame.x.pixels();
     let (left, right) = (pixel(across.min()), pixel(across.max()));
-    // The user may set the levels the other way round.
-    let top = overbought.min(oversold);
-    let band = Rect {
-        x: left,
-        y: top,
-        width: right - left,
-        height: overbought.max(oversold) - top,
-    };
-    let stroke = Stroke {
-        color: achart_sdk::paint_setting(settings, "level_color")?,
-        width: LengthToken::ThinLineWidth.into(),
-        dash: Dash::DASHED,
-    };
-    let line_at = |y: f32| [Point::new(left, y), Point::new(right, y)];
-    Ok(vec![
-        Command::FillRects {
+    let mut commands = Vec::new();
+    if let [overbought, oversold] = places[..] {
+        // The user may set the levels the other way round.
+        let top = overbought.min(oversold);
+        commands.push(Command::FillRects {
             color: achart_sdk::paint_setting(settings, "band_color")?,
-            rects: vec![band],
+            rects: vec![Rect {
+                x: left,
+                y: top,
+                width: right - left,
+                height: overbought.max(oversold) - top,
+            }],
+        });
+    }
+    let line_at = |y: f32| [Point::new(left, y), Point::new(right, y)];
+    commands.push(Command::Segments {
+        stroke: Stroke {
+            color: achart_sdk::paint_setting(settings, "level_color")?,
+            width: LengthToken::ThinLineWidth.into(),
+            dash: achart_sdk::dash_setting(settings, "level_style")?,
         },
-        Command::Segments {
-            stroke,
-            segments: vec![line_at(overbought), line_at(oversold)],
-        },
-    ])
+        segments: places.into_iter().map(line_at).collect(),
+    });
+    Ok(commands)
 }
 
 #[expect(

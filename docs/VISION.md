@@ -41,7 +41,7 @@ belongs to the plugin, such as candle colours, and never shows level 6.
 | `chart.vrvp` | series | Volume profile of the visible range, with its point of control and value area | A2 | 1, 2 |
 | `ind.ma` | compute | Simple, exponential and weighted moving averages | A2 | 1, 2, 4, 5 |
 | `ind.bb` | compute | Bollinger Bands | A2 | 1, 2, 4, 5 |
-| `ind.rsi` | compute | RSI with overbought and oversold levels | A2 | 1, 2, 4, 5 |
+| `ind.rsi` | compute | RSI, whose levels `chart.oscillator` draws | A2 | 1, 2, 4, 5 |
 | `ind.adx` | compute | ADX with the directional lines | A2 | 1, 2, 4, 5 |
 | `ind.ichimoku` | compute | The Ichimoku cloud | A2 | 1, 2, 4, 5 |
 | `ind.avwap` | compute | VWAP anchored where the user clicks, or anchored by itself at a session or swing | A2 | 1, 2, 4, 5 |

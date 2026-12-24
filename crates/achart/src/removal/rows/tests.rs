@@ -195,11 +195,14 @@ fn each_row_says_how_the_workspace_uses_its_plugin() {
             ConfirmLevel::TypeName,
         ),
         (
-            "Line, Series, Not used, New indicators draw nothing",
+            "Line, Series, Not used, New averages draw nothing",
             ConfirmLevel::None,
         ),
         ("Volume, Series, Not used, Not used", ConfirmLevel::None),
-        ("Oscillator, Series, Not used, Not used", ConfirmLevel::None),
+        (
+            "Oscillator, Series, Not used, New RSI has no levels",
+            ConfirmLevel::None,
+        ),
         (
             "Moving average, Indicator, Not used, Not used",
             ConfirmLevel::None,

@@ -123,10 +123,15 @@ changed on that line.
 
 ### Presets
 
-A preset is a named set of values for one plugin (ADR 0062). Presets are radio rows with their
-values ("7 bars, 80/20"), the same in the quick panel and on the page. A preset sets exactly what
-it holds. Built-in presets hold inputs only, so they never touch colours; a user's or shared
-preset that holds colours says so in its row. Applying one shows "Applied Fast" with Undo.
+A preset is a named set of values for one plugin (ADR 0062), or for an indicator and its line.
+Presets are radio rows with their values ("7 bars, 80/20"), the same in the quick panel and on
+the page. A preset sets exactly what it holds. Built-in presets hold inputs only, so they never
+touch colours; a user's or shared preset that holds colours says so in its row. Applying one
+shows "Applied Fast" with Undo.
+
+An indicator's preset covers the inputs of the line that draws it too: the length in "7 bars,
+80/20" is `ind.rsi`'s, and the levels are `chart.oscillator`'s. This isn't built yet, since the
+engine's presets hold the values of one plugin.
 
 On an object, applying a preset makes the object follow it, and removes the object's own values
 that the preset sets. At All charts, applying a preset copies its values into your defaults.

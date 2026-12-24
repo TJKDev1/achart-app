@@ -573,15 +573,22 @@ While a long average recomputes its history, its newest values are missing for a
 **RSI.** `ind.rsi` is a compute plugin with a length and a source column, whose values are in the
 column `rsi`, with two decimals whatever the source has. It runs `achart-indicator-maths` a bar at a
 time, as ChartScript's `rsi` does, so the two agree to the bit. The node keeps the maths as it was
-before the last bar, so a tick costs one bar, and a change further back works out every bar again. A
-bar without a value has no index, and the next one carries on from the last value before it.
+before the last bar, so a tick costs one bar, and a change further back works out every bar again,
+20,000 bars an update (`Context::update_again`), as `ind.ma` does. Reading its input costs fuel too
+and comes whole with the first update, so an RSI can start on about 600,000 bars. A year of 1-minute
+bars is 525,600. A bar without a value has no index, and the next one carries on from the last value
+before it.
 
 `chart.oscillator` draws it: the engine's line, with the band between the overbought and the
-oversold level filled behind it, a dashed line at each level, and an axis that always holds 0 to
-100. The colour and the levels are therefore the line's settings, and the length is the node's. The
-palette adds RSI in a pane of its own at the foot of the chart, a quarter of its height, and draws
-it with a plain `chart.line` if the user removed the oscillator. An Ask plan draws all it adds with
-one kind of series, so it uses the oscillator only if RSI is all it adds.
+oversold level filled behind it, a line at each level, dashed unless the user picks another style,
+and an axis that always holds 0 to 100. The colour and the levels are therefore the line's settings,
+and the length is the node's. It is a plugin of its own because a compute plugin can't draw, and
+levels in `chart.line` would show on every average and price line. The palette adds RSI in a pane of
+its own at the foot of the chart, a quarter of its height, and draws it with a plain `chart.line` if
+the user removed the oscillator. A chart that has an RSI already then keeps its pane, empty, until
+the oscillator is back. An Ask plan draws all it adds with one kind of series, so it uses the
+oscillator only if RSI is all it adds. The step of an add is named after what it adds, as in `RSI 14
+added`.
 
 **Reconnecting.** The engine drops the wire into a node whose column its source doesn't have, and
 nothing in it wires the node again. `charts::feed_readers` does: it feeds the bars a chart's candles

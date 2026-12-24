@@ -1,11 +1,11 @@
 use achart_host_wasmtime::testing::{plugin_series, read_settings_schema};
 use achart_sdk::Settings;
 use achart_sdk::core::{Column, ColumnValues, Dataset, Timestamp};
-use achart_sdk::draw::theme::{ColorToken, LengthToken};
+use achart_sdk::draw::theme::{ColorToken, DashToken, LengthToken};
 use achart_sdk::draw::{Command, Dash, Paint, Point, Rect, Stroke};
 use achart_sdk::series::{Line, Series};
-use achart_sdk::settings_schema::ToSchema;
-use achart_sdk::view::{FitColumn, Frame, LinearScale, Span, TimeScale, XScale, YScale};
+use achart_sdk::settings_schema::{GroupRole, ToSchema};
+use achart_sdk::view::{FitColumn, Frame, LinearScale, LogScale, Span, TimeScale, XScale, YScale};
 
 use super::Oscillator;
 
@@ -103,6 +103,76 @@ fn the_levels_move_and_may_cross() {
         let expected = [overbought, oversold].map(|level: u8| 200.0 - 2.0 * f32::from(level));
         assert_eq!(places, expected);
     }
+}
+
+#[test]
+fn equal_levels_are_two_lines_in_one_place_and_a_band_of_no_height() {
+    let settings = defaults().with("overbought", 50).with("oversold", 50);
+    let (band, lines) = levels(&settings);
+    assert_eq!((band.y, band.height), (100.0, 0.0));
+    assert_eq!(lines[0], lines[1]);
+}
+
+#[test]
+fn levels_outside_the_visible_axis_lie_beyond_the_plot() {
+    // The user dragged the axis to 40 to 60, 10 pixels a value.
+    let values = Span::new(40.0, 60.0);
+    let near = Frame {
+        y: YScale::Linear(LinearScale::new(values, Span::new(200.0, 0.0)).unwrap()),
+        ..frame()
+    };
+    let drawn = super::levels(&defaults(), &near).unwrap();
+    let [
+        Command::FillRects { rects, .. },
+        Command::Segments { segments, .. },
+    ] = &drawn[..]
+    else {
+        panic!("the band, then the levels: {drawn:?}");
+    };
+    assert_eq!((rects[0].y, rects[0].height), (-100.0, 400.0), "all of it");
+    assert_eq!((segments[0][0].y, segments[1][0].y), (-100.0, 300.0));
+}
+
+#[test]
+fn a_level_with_no_place_on_the_axis_has_no_line_and_no_band() {
+    let values = Span::new(1.0, 100.0);
+    let log = Frame {
+        y: YScale::Log(LogScale::new(values, Span::new(200.0, 0.0)).unwrap()),
+        ..frame()
+    };
+    let drawn = super::levels(&defaults().with("oversold", 0), &log).unwrap();
+    let [Command::Segments { segments, .. }] = &drawn[..] else {
+        panic!("one level and no band: {drawn:?}");
+    };
+    assert_eq!(segments.len(), 1);
+    assert!(segments[0][0].y > 0.0 && segments[0][0].y < 200.0);
+}
+
+#[test]
+fn the_levels_follow_their_style() {
+    let settings = defaults().with("level_style", "{dash.crosshair}");
+    let drawn = super::levels(&settings, &frame()).unwrap();
+    let Some(Command::Segments { stroke, .. }) = drawn.last() else {
+        panic!("the levels: {drawn:?}");
+    };
+    assert_eq!(stroke.dash, Dash::Token(DashToken::Crosshair));
+}
+
+#[test]
+fn a_preset_may_hold_the_levels() {
+    let schema = Oscillator::SETTINGS.to_schema();
+    let mut inputs = schema
+        .groups
+        .iter()
+        .filter(|group| group.role == GroupRole::Inputs);
+    for level in ["overbought", "oversold"] {
+        assert!(
+            inputs
+                .clone()
+                .any(|group| group.fields.iter().any(|field| field.name == level))
+        );
+    }
+    assert!(inputs.all(|group| group.fields.iter().all(|field| field.name != "level_color")));
 }
 
 #[test]

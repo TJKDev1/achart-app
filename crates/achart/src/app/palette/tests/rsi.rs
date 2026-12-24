@@ -226,7 +226,7 @@ fn rsi_goes_by_its_length_and_a_reset_keeps_its_line() {
 }
 
 #[test]
-fn a_workspace_with_rsi_opens_again_with_its_pane() {
+fn a_workspace_with_rsi_opens_again_with_its_pane_also_without_the_oscillator() {
     let folder = empty_folder("palette-rsi-reopen");
     let (mut app, mut host, window) = app_with_rsi(&folder);
     add(&mut app, &mut host, window, "ema 20");
@@ -234,22 +234,28 @@ fn a_workspace_with_rsi_opens_again_with_its_pane() {
     let before = (added(&app, &host, window), panes(&app, window));
     host.save_workspace(&folder, &app.windows.saved()).unwrap();
 
-    let mut again = crate::test_support::host_with_sample(&folder);
-    for series in [line_wasm(), oscillator_wasm()] {
-        again.load_series_plugin(&series).unwrap();
+    // The save without it keeps the series for the next time it is there.
+    for has_oscillator in [true, false, true] {
+        let mut again = crate::test_support::host_with_sample(&folder);
+        again.load_series_plugin(&line_wasm()).unwrap();
+        if has_oscillator {
+            again.load_series_plugin(&oscillator_wasm()).unwrap();
+        }
+        for plugin in [moving_average_wasm(), rsi_wasm()] {
+            again.load_plugin(&plugin, &[]).unwrap();
+        }
+        let access = crate::in_use::Access::Free;
+        let named = workspace::Location::Named;
+        let started = workspace::open(&mut again, &folder, access, named).unwrap();
+        let bars = crate::test_support::bars();
+        let mut dialogs = achart_desktop::Dialogs::new();
+        let (windows, _) = crate::open_windows(&mut again, &started, &bars, &mut dialogs).unwrap();
+        app.windows = windows;
+        let window = app.windows.keys()[0];
+        let opened = (added(&app, &again, window), panes(&app, window));
+        assert_eq!(opened, before, "oscillator: {has_oscillator}");
+        again.save_workspace(&folder, &app.windows.saved()).unwrap();
     }
-    for plugin in [moving_average_wasm(), rsi_wasm()] {
-        again.load_plugin(&plugin, &[]).unwrap();
-    }
-    let access = crate::in_use::Access::Free;
-    let named = workspace::Location::Named;
-    let started = workspace::open(&mut again, &folder, access, named).unwrap();
-    let bars = crate::test_support::bars();
-    let mut dialogs = achart_desktop::Dialogs::new();
-    let (windows, _) = crate::open_windows(&mut again, &started, &bars, &mut dialogs).unwrap();
-    app.windows = windows;
-    let window = app.windows.keys()[0];
-    assert_eq!((added(&app, &again, window), panes(&app, window)), before);
 }
 
 #[test]
