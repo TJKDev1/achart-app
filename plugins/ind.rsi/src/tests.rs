@@ -1,8 +1,8 @@
 use achart_host_wasmtime::testing::{compare, plugin_node, read_settings_schema};
 use achart_indicator_maths::{Indicator as _, Rsi};
 use achart_sdk::core::{
-    Change, Column, ColumnMeta, ColumnType, ColumnValues, Context, Dataset, Input, Node, Precision,
-    Rng, Timestamp, Validity,
+    Change, Column, ColumnMeta, ColumnType, ColumnValues, Context, Dataset, Input, Licence,
+    LicenceRule, Node, Precision, Rng, Timestamp, Validity,
 };
 use achart_sdk::settings_schema::ToSchema as _;
 use achart_sdk::{Settings, SettingsCodec as _};
@@ -209,6 +209,39 @@ fn the_wasm_build_agrees_with_the_native_node_through_every_kind_of_change() {
 }
 
 #[test]
+fn no_bars_have_no_index() {
+    let mut node = relative_strength(&settings(3)).unwrap();
+    let input = closes(1, &[]);
+    let sent = update(&mut node, &input, &[Change::Reset(input.clone())]);
+    assert_eq!(sent, [Change::Reset(rows("rsi", 1, &[]))]);
+}
+
+#[test]
+fn the_index_keeps_the_licence_of_its_source() {
+    let licence = Licence {
+        export: LicenceRule::Forbidden,
+        ..Licence::default()
+    };
+    let meta = ColumnMeta {
+        licence,
+        ..ColumnMeta::default()
+    };
+    let times = (1..).take(CLOSES.len()).map(Timestamp).collect();
+    let columns = vec![
+        Column::new("time", ColumnValues::Timestamp(times)),
+        Column::new("close", ColumnValues::F64(CLOSES.to_vec())).with_meta(meta),
+    ];
+    let input = Dataset::new(columns, Some("time")).unwrap();
+    let mut node = relative_strength(&settings(3)).unwrap();
+    let sent = update(&mut node, &input, &[Change::Reset(input.clone())]);
+    let [Change::Reset(output)] = &sent[..] else {
+        panic!("a reset: {sent:?}");
+    };
+    let index = output.column("rsi").unwrap();
+    assert_eq!(index.meta.licence, licence);
+}
+
+#[test]
 fn the_ports_name_the_source_and_the_index() {
     let node = relative_strength(&settings(14).with("source", "high")).unwrap();
     assert_eq!(node.inputs()[0].columns[0].name, "high");
@@ -270,4 +303,24 @@ fn many_bars_stay_within_the_hosts_fuel() {
         panic!("{start}")
     });
     assert_eq!(outputs[0].as_ref().map(Dataset::row_count), Some(100_000));
+}
+
+/// Each request may use fuel for a few hundred rows, so one that works out all of them fails.
+#[test]
+fn a_new_bar_and_a_forming_bar_cost_no_more_with_many_bars_before_them() {
+    const FUEL_FOR_A_FEW: u64 = 1_000_000;
+    let wasm = achart_host_wasmtime::build_plugin!().unwrap();
+    let bars: Vec<f64> = (0..100).map(|row| f64::from(row % 7)).collect();
+    let mut steps = vec![Change::Reset(closes(1, &bars))];
+    steps.extend((1..50).map(|hundred| Change::Append(closes(1 + 100 * hundred, &bars))));
+    steps.extend([9.0, 8.0].map(|close| Change::UpdateLast(closes(5_000, &[close]))));
+    let steps: Vec<_> = steps.into_iter().map(|change| vec![vec![change]]).collect();
+    let settings = settings(14);
+    let plugin = plugin_node(&wasm, &settings.encode().unwrap(), FUEL_FOR_A_FEW).unwrap();
+    let native = relative_strength(&settings).unwrap();
+    let outputs = compare(Box::new(native), plugin, &steps).unwrap_or_else(|error| {
+        let start: String = error.chars().take(300).collect();
+        panic!("{start}")
+    });
+    assert_eq!(outputs[0].as_ref().map(Dataset::row_count), Some(5_000));
 }
