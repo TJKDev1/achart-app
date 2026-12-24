@@ -14,6 +14,7 @@
 //! - `state`: versioned binary layout persistence (`Save` / `Start`)
 //! - `layout`: theme-scaled metrics and responsive strip geometry
 //! - `chrome`: `achart-ui` widget trees for the top bar and the dock header
+//! - `look`: how the bar's and the rail's controls look where the design differs from `achart-ui`
 //! - `rail`: the drawing-tools rail and its tooltips
 //! - `readout`: the corner price readout
 //! - `status`: the status bar
@@ -62,13 +63,13 @@ use chrome::{
 };
 use context::{ContextAction, ContextMenu, MenuView};
 use layout::{Geometry, Metrics, Wanted, contains, rail_lengths, to_window_rect};
-use rail::{Tool, rail_tree, tip_after, tip_item, tools, written_labels};
+use rail::{Rail, Tool, active_key, rail_tree, tip_after, tip_item, tools, written_labels};
 use readout::readout_item;
 use state::LayoutState;
 use status::{Mark, RightEnd, removed_mark, status_commands};
 use surface::{
-    Env, StripEdge, SurfaceCollector, draw_rail, drive, from_ui, ignored, map_cursor, popover_item,
-    redraw_used, view_strip, view_top_bar, with_redraw,
+    Env, StripEdge, SurfaceCollector, draw_rail, drive, finish_top_bar, from_ui, ignored,
+    map_cursor, popover_item, redraw_used, view_strip, with_redraw,
 };
 
 /// The app command id that opens the source picker when present in `Installed`.
@@ -797,8 +798,12 @@ impl<A: Actions> Workstation<A> {
             measure: env.measure,
         };
         let top_tree = self.top_tree(view, fit);
-        let finish = Finish::of(&self.installed);
-        let tool_tree = rail_tree(&self.tools(), &metrics, env.measure);
+        let finish = Finish::of(&self.installed, fit, env.lengths);
+        let tools = self.tools();
+        let rail = Rail {
+            tree: rail_tree(&tools, &metrics, env.measure),
+            on: active_key(&tools),
+        };
         let dock_tree = self
             .state
             .active_panel_in(view)
@@ -807,18 +812,11 @@ impl<A: Actions> Workstation<A> {
         let (status, mark) = self.status_bar(view, geometry, &metrics, env);
         let chrome = self.refresh_chrome(view, geometry, metrics);
         chrome.mark = mark;
+        let ui = &mut chrome.top_ui;
         // Menus open below the bar, anywhere in the window, not over their own buttons.
-        chrome
-            .top_ui
-            .set_popover_bounds(Some(window_bounds(view, geometry.top_bar)));
-
-        let top = view_top_bar(
-            &mut chrome.top_ui,
-            &top_tree,
-            (geometry.top_bar, focused),
-            &finish,
-            (&metrics, env),
-        );
+        ui.set_popover_bounds(Some(window_bounds(view, geometry.top_bar)));
+        let mut top = view_strip(ui, &top_tree, geometry.top_bar, focused, env);
+        finish_top_bar(&mut top, ui, &top_tree, &finish, env);
         chrome.top_popover = top
             .popover
             .as_ref()
@@ -831,9 +829,9 @@ impl<A: Actions> Workstation<A> {
             metrics.border,
             top.commands,
         );
-        if let Some(rail) = geometry.rail {
-            let commands = draw_rail(&mut chrome.rail_ui, &tool_tree, rail, (&metrics, env));
-            surface.append_strip(rail, StripEdge::Right, metrics.border, commands);
+        if let Some(strip) = geometry.rail {
+            let commands = draw_rail(&mut chrome.rail_ui, &rail, strip, &metrics, env);
+            surface.append_strip(strip, StripEdge::Right, metrics.border, commands);
         }
         if let (Some(dock), Some(tree)) = (geometry.dock, dock_tree.as_ref()) {
             let frame = view_strip(&mut chrome.dock_ui, tree, dock.header, false, env);

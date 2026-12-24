@@ -1,9 +1,9 @@
 //! Theme-scaled geometry for the Workstation layout (DESIGN-SYSTEM §2 and §4).
 //!
 //! Every size derives from the theme's [`Lengths`] tokens and measured text, so no pixel size is
-//! hardcoded. The top bar is one control high with `space.medium` above and below it. When a window
-//! shrinks, the drawing-tools rail and panel dock collapse before the chart loses its minimum
-//! space.
+//! hardcoded. The top bar is one control and three times `space.small` high, with the control in the
+//! middle. When a window shrinks, the drawing-tools rail and panel dock collapse before the chart
+//! loses its minimum space.
 
 use achart_sdk::draw::text::{Measure, Run};
 use achart_sdk::draw::theme::{FontToken, LengthToken, Lengths, WeightToken};
@@ -104,13 +104,12 @@ pub(crate) struct Metrics {
     pub(crate) min_chart_w: f32,
 }
 
-/// The theme's lengths for the rail's widgets, whose buttons are larger than a control, closer
-/// together, and filled while on in every theme, also in one that underlines them.
+/// The theme's lengths for the rail's widgets, whose buttons are larger than a control and closer
+/// together.
 pub(crate) fn rail_lengths(lengths: &Lengths, metrics: &Metrics) -> Lengths {
     let mut rail = lengths.clone();
     rail.set_length(LengthToken::ControlHeight, metrics.rail_control);
     rail.set_length(LengthToken::SmallSpace, metrics.rail_gap);
-    rail.set_length(LengthToken::SelectedOptionUnderlineWidth, 0.0);
     rail
 }
 
@@ -289,9 +288,10 @@ fn compute_status(content: Rect, below_bar: f32, metrics: &Metrics, wanted: bool
     })
 }
 
-/// The top bar: a control in the middle of its height, `space.medium` in from the sides. Its
-/// `achart-ui` area reaches `width.focus` further on each side, since `achart-ui` lays widgets out
-/// that far inside its area.
+/// The top bar: a control in the middle of its height, `space.medium` in from the sides, and
+/// `space.small` more at the left, where the symbol's button shows no edge. Its `achart-ui` area
+/// reaches `width.focus` further on each side, since `achart-ui` lays widgets out that far inside
+/// its area.
 fn compute_top_bar(content: Rect, metrics: &Metrics) -> Strip {
     let top_h = metrics.top_bar_h.min(content.height.max(0.0));
     let inset = (metrics.space_md - metrics.ring).max(0.0);
@@ -303,8 +303,8 @@ fn compute_top_bar(content: Rect, metrics: &Metrics) -> Strip {
             width: content.width.max(0.0),
             height: top_h,
         },
-        origin: Point::new(content.x + inset, content.y + above),
-        width: (content.width - 2.0 * inset).max(0.0),
+        origin: Point::new(content.x + inset + metrics.space_sm, content.y + above),
+        width: (content.width - 2.0 * inset - metrics.space_sm).max(0.0),
         height: metrics.control + 2.0 * metrics.ring,
     }
 }
@@ -377,6 +377,22 @@ pub(crate) fn text_width(text: &str, size: f32, measure: &dyn Measure) -> f32 {
         .measure(&ui_run(text, size, Weight::Token(WeightToken::Text)))
         .advance
         .max(0.0)
+}
+
+/// `name` whole if it `fits`, or else as much of its start as fits before an ellipsis, which is all
+/// that is left when nothing does.
+pub(crate) fn cut(name: &str, fits: impl Fn(&str) -> bool) -> String {
+    if fits(name) {
+        return name.to_owned();
+    }
+    let mut start = name.to_owned();
+    while start.pop().is_some() {
+        let written = format!("{}\u{2026}", start.trim_end());
+        if fits(&written) {
+            return written;
+        }
+    }
+    "\u{2026}".to_owned()
 }
 
 /// Measures the single-line height of the UI face at `size` and `weight`.

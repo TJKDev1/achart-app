@@ -178,12 +178,13 @@ fn geometry_places_top_bar_and_rail_from_non_zero_origin() {
     );
     let bar_h = metrics.top_bar_h;
     assert!(near_rect(geo.top_bar.rect, rect(10.0, 20.0, 1000.0, bar_h)));
-    // `space.medium` 8 in and the control in the middle of the bar's height above its divider,
-    // less the focus ring's 3 that `achart-ui` keeps inside the area.
-    assert!(near_pt(geo.top_bar.origin, Point::new(15.0, 22.0)));
-    assert!(near(geo.top_bar.width, 990.0));
+    // `space.medium` 8 in, and `space.small` 4 more at the left, and the control in the middle of
+    // the bar's height above its divider, less the focus ring's 3 that `achart-ui` keeps inside
+    // the area.
+    assert!(near_pt(geo.top_bar.origin, Point::new(19.0, 22.0)));
+    assert!(near(geo.top_bar.width, 986.0));
     assert!(near(geo.top_bar.height, 26.0 + 6.0));
-    assert!(near(geo.top_bar.inner_width(metrics.ring), 984.0));
+    assert!(near(geo.top_bar.inner_width(metrics.ring), 980.0));
 
     let tb = geo.rail.expect("rail visible");
     let body_y = 20.0 + bar_h;

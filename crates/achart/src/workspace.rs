@@ -543,10 +543,12 @@ pub(crate) fn starting_range() -> ChartRange {
     Latest::new(BAR_WIDTH, BARS_OF_ROOM).map_or(ChartRange::All, ChartRange::Latest)
 }
 
-/// The windows of `host`, whose charts open on the [`starting_range`].
+/// The windows of `host`, whose charts open as [`new_chart`] makes them, also one the shell splits
+/// off or opens in a new window.
 pub(crate) fn new_windows(host: &Host) -> Windows {
     let mut windows = Windows::new(host.bus());
     windows.set_starting_range(starting_range());
+    windows.set_new_chart_panes(new_chart().panes);
     windows
 }
 

@@ -88,6 +88,15 @@ const LIVE_MAX_HUE: f64 = 249.0;
 /// Brand teal colours reserved for the logo (`DESIGN-SYSTEM.md` §6).
 const BRAND_TEALS: [Color; 2] = [Color::rgb(0x0B, 0x72, 0x85), Color::rgb(0x2E, 0xB5, 0xCC)];
 
+/// The least contrast of what tells a control's state (`DESIGN-SYSTEM.md` §3).
+const MIN_CONTROL_CONTRAST: f64 = 3.0;
+
+/// Minimum `OKLab` distance between the fills of a button that is on and a hovered one.
+const MIN_FILL_DISTANCE: f64 = 0.02;
+
+/// The step of `shell.default`'s bars on the ladder of surfaces (`DESIGN-SYSTEM.md` §3).
+const CHROME_STEP: u8 = 1;
+
 /// One design-system rule violation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Violation {
@@ -315,6 +324,7 @@ pub(crate) fn check_resolved_theme(
     check_neutral_accent(target, theme, violations);
     check_forbidden_hues(target, theme, violations);
     check_series(target, theme_name, overlays, theme, violations);
+    check_chosen_button(target, theme_name, theme, violations);
 
     let has_clear_signal = overlays.contains(&CLEAR_SIGNAL);
     if has_clear_signal {
@@ -342,6 +352,72 @@ pub(crate) fn check_resolved_theme(
             }
         }
     }
+}
+
+/// Checks that a button that is on in the top bar or the rail, as `shell.default` draws it
+/// (`plugins/shell.default/src/look.rs`), can't be taken for one under the pointer: its mark, its
+/// underline or its outline stands 3 to 1 against both the bar and a hovered button, and where the
+/// approved design sets the fills, those differ as well.
+fn check_chosen_button(
+    target: &str,
+    theme_name: &str,
+    theme: &Theme,
+    violations: &mut Vec<Violation>,
+) {
+    let color = |token| theme.paint(Paint::Token(token), CHROME_STEP);
+    let bar = color(ColorToken::Surface1);
+    let hovered = over(color(ColorToken::Hover), bar);
+    let is_drawn = |width| theme.length(width) > 0.0;
+    let (fill, sign) = if is_drawn(LengthToken::SelectedOptionUnderlineWidth) {
+        (
+            ColorToken::PaletteSelectedRow,
+            ColorToken::SelectedOptionUnderline,
+        )
+    } else if is_drawn(LengthToken::SelectedRowMarkWidth) {
+        (ColorToken::PaletteSelectedRow, ColorToken::SelectedRowMark)
+    } else {
+        (ColorToken::SelectedOption, ColorToken::SelectedOptionEdge)
+    };
+    let drawn = over(color(sign), bar);
+    let contrast = drawn.contrast(bar).min(drawn.contrast(hovered));
+    if closer_than(contrast, MIN_CONTROL_CONTRAST) {
+        violations.push(Violation::new(
+            target,
+            format!(
+                "`{}` sets a button that is on apart by {contrast:.2}, less than \
+                 {MIN_CONTROL_CONTRAST}",
+                sign.name()
+            ),
+        ));
+    }
+    let distance = oklab_distance(over(color(fill), bar), hovered);
+    if matches!(theme_name, ACHART | SWISS) && closer_than(distance, MIN_FILL_DISTANCE) {
+        violations.push(Violation::new(
+            target,
+            format!(
+                "`{}` looks like `color.hover` (OKLab {distance:.3} < {MIN_FILL_DISTANCE})",
+                fill.name()
+            ),
+        ));
+    }
+}
+
+/// `front` laid over the opaque `back`.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a blend of two bytes lies from 0 to 255 and is rounded"
+)]
+pub(crate) fn over(front: Color, back: Color) -> Color {
+    let opacity = f64::from(front.a) / 255.0;
+    let blend = |front: u8, back: u8| {
+        (f64::from(front) * opacity + f64::from(back) * (1.0 - opacity)).round() as u8
+    };
+    Color::rgb(
+        blend(front.r, back.r),
+        blend(front.g, back.g),
+        blend(front.b, back.b),
+    )
 }
 
 /// Checks the defaults that `chart.candles`, `chart.line` and `chart.volume` draw after overlays change the roles.
@@ -557,7 +633,7 @@ pub(crate) fn check_clear_signal_cvd(target: &str, theme: &Theme, violations: &m
     }
 }
 
-/// Whether `distance` falls strictly below `least`.
+/// Whether `distance`, or a contrast, falls strictly below `least`.
 pub(crate) fn closer_than(distance: f64, least: f64) -> bool {
     distance < least
 }

@@ -16,7 +16,7 @@ use achart_ui::{Axis, Button, ButtonIcon, ButtonKind, Gap, Icon, Key, Stack, Wid
 use crate::chrome::{
     BASELINE_RATIO, CommandRef, Message, OVERLAY_STEP, app_command, float, text_command,
 };
-use crate::layout::{Metrics, Strip, contains, text_width};
+use crate::layout::{Metrics, Strip, contains, cut, text_width};
 
 /// The prefix of the app's command that makes a tool plugin the active tool, which the plugin's
 /// id follows, as in `tool.use.tool.trendline`.
@@ -95,10 +95,12 @@ pub(crate) fn rail_tree(
     });
     let buttons = tools.iter().map(|tool| {
         Widget::Button(Button {
-            key: Key::named(&format!("tool:{}", tool.plugin)),
+            key: tool_key(tool),
             label: Cow::Owned(match tool.icon {
                 Some(_) => tool.label.clone(),
-                None => cut(&tool.label, metrics, measure),
+                None => cut(&tool.label, |text| {
+                    text_width(text, metrics.text_md, measure) <= metrics.rail_label_w
+                }),
             }),
             icon: tool.icon.map_or(ButtonIcon::None, ButtonIcon::Only),
             kind: kind(tool.active),
@@ -113,20 +115,23 @@ pub(crate) fn rail_tree(
     })
 }
 
-/// `name` as the rail writes it: whole if it fits, or else its start and an ellipsis.
-fn cut(name: &str, metrics: &Metrics, measure: &dyn Measure) -> String {
-    let fits = |text: &str| text_width(text, metrics.text_md, measure) <= metrics.rail_label_w;
-    if fits(name) {
-        return name.to_owned();
-    }
-    let mut start = name.to_owned();
-    while start.pop().is_some() {
-        let written = format!("{}\u{2026}", start.trim_end());
-        if fits(&written) {
-            return written;
-        }
-    }
-    String::new()
+/// The rail's buttons, and the one of them that shows as on.
+pub(crate) struct Rail {
+    pub(crate) tree: Widget<'static, Message>,
+    pub(crate) on: Key,
+}
+
+/// The key of the button that shows as on.
+pub(crate) fn active_key(tools: &[Tool]) -> Key {
+    tools
+        .iter()
+        .find(|tool| tool.active)
+        .map_or(KEY_POINTER, tool_key)
+}
+
+/// The key of `tool`'s button.
+fn tool_key(tool: &Tool) -> Key {
+    Key::named(&format!("tool:{}", tool.plugin))
 }
 
 /// Which of the buttons for `tools` in `strip` shows its tooltip after `input`, given the one

@@ -11,7 +11,7 @@ use crate::rules::{
     COLOURFUL_CHROMA, MIN_CVD_DISTANCE, Violation, below_cvd_distance, check_clear_signal_cvd,
     check_file, check_folder, check_lines_apart, check_lines_on_the_chart, check_red_up_swap,
     check_resolved_theme, closer_than, exceeds_neutral_chroma, hue_distance, list_toml_stems,
-    modes_for, stack_label, within_teal_band,
+    modes_for, over, stack_label, within_teal_band,
 };
 use crate::{parse_args, run};
 
@@ -346,6 +346,67 @@ fn series_checks_reject_detached_colours_and_changed_strokes() {
     ] {
         assert_has(&violations, token, &format!("`{token}` must"));
     }
+}
+
+#[test]
+fn a_chosen_button_must_stand_out_from_the_bar_and_a_hovered_one() {
+    let messages = |name: &str, text: &str| -> String {
+        let mut violations = Vec::new();
+        let theme = theme_from_toml(text, Mode::Dark);
+        check_resolved_theme(name, name, &[], &theme, &mut violations);
+        let messages = violations.into_iter().map(|violation| violation.message);
+        messages.collect::<Vec<_>>().join("\n")
+    };
+    let faint = "sets a button that is on apart by";
+    let alike = "`color.palette-selected-row` looks like `color.hover`";
+    let themed = messages("graphite", "");
+    assert!(
+        !themed.contains(faint) && !themed.contains(alike),
+        "{themed}"
+    );
+    // One colour is too faint in each way to show it, and the others' colours don't matter.
+    for (text, token) in [
+        (
+            r#"color.selected-row-mark = "{color.surface-2}""#,
+            "color.selected-row-mark",
+        ),
+        (
+            r#"width.selected-option-underline = 2
+            color.selected-option-underline = "{color.surface-2}""#,
+            "color.selected-option-underline",
+        ),
+        (
+            r##"width.selected-row-mark = 0
+            color.selected-option-edge = "#00000000""##,
+            "color.selected-option-edge",
+        ),
+    ] {
+        let found = messages("graphite", text);
+        assert!(found.contains(&format!("`{token}` {faint}")), "{found}");
+        assert_eq!(found.matches(faint).count(), 1, "{found}");
+    }
+    // Clear of the bar, but not of a button that hover fills nearly as bright.
+    let bright = r#"color.hover = "alpha({color.text}, 0.7)""#;
+    assert!(messages("graphite", bright).contains(faint));
+
+    let hovered = r#"color.palette-selected-row = "{color.hover}""#;
+    for (name, is_checked) in [("achart", true), ("swiss", true), ("graphite", false)] {
+        assert_eq!(
+            messages(name, hovered).contains(alike),
+            is_checked,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_wash_is_blended_over_what_is_under_it() {
+    let half = Color {
+        a: 51,
+        ..Color::rgb(255, 0, 100)
+    };
+    // A fifth of the front and four fifths of the back.
+    assert_eq!(over(half, Color::rgb(0, 100, 200)), Color::rgb(51, 80, 180));
 }
 
 #[test]

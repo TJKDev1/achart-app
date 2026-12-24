@@ -233,10 +233,19 @@ fn the_rail_marks_the_active_tool_or_else_the_pointer() {
 }
 
 #[test]
-fn the_button_that_is_on_is_filled_also_in_a_theme_that_underlines() {
-    for underline in [0.0, 2.0] {
+fn the_button_that_is_on_looks_as_the_theme_shows_what_is_chosen() {
+    use ColorToken::{
+        PaletteSelectedRow, SelectedOption, SelectedOptionEdge, SelectedOptionUnderline,
+        SelectedRowMark,
+    };
+    for (underline, mark, expected) in [
+        (0.0, 2.0, vec![PaletteSelectedRow, SelectedRowMark]),
+        (2.0, 0.0, vec![PaletteSelectedRow, SelectedOptionUnderline]),
+        (0.0, 0.0, vec![SelectedOption, SelectedOptionEdge]),
+    ] {
         let mut lengths = Lengths::base();
         lengths.set_length(LengthToken::SelectedOptionUnderlineWidth, underline);
+        lengths.set_length(LengthToken::SelectedRowMarkWidth, mark);
         let mut shell: Workstation<Recorder> = Workstation::default();
         let mut installed = with_tools();
         // The pointer is on, since the active tool's button is greyed.
@@ -248,23 +257,28 @@ fn the_button_that_is_on_is_filled_also_in_a_theme_that_underlines() {
         let Some(Item::Drawing { commands, .. }) = viewed.items.first() else {
             panic!("the strips");
         };
-        let mut strips = commands.iter().filter_map(|command| match command {
-            Command::Clip { commands, .. } => Some(paints(commands)),
-            Command::Text { .. }
-            | Command::FillRects { .. }
-            | Command::Shadow { .. }
-            | Command::FillTriangles { .. }
-            | Command::Segments { .. }
-            | Command::Polyline { .. }
-            | Command::StrokeRects { .. } => None,
+        let mut strips = commands.iter().filter_map(|command| {
+            if let Command::Clip { commands, .. } = command {
+                Some(paints(commands))
+            } else {
+                None
+            }
         });
         let rail = strips.nth(1).expect("the rail after the top bar");
-        let fills: Vec<_> = rail.iter().filter(|(what, _)| *what == "fill").collect();
-        assert_eq!(fills, [&("fill", Paint::Token(ColorToken::Track))]);
-        assert!(
-            !rail.contains(&("line", Paint::Token(ColorToken::SelectedOptionEdge))),
-            "no outline"
-        );
+        // The icons draw in the text's colours.
+        let icons = [
+            ColorToken::Text,
+            ColorToken::TextMuted,
+            ColorToken::SelectedOptionText,
+        ]
+        .map(Paint::Token);
+        let button: Vec<Paint> = rail
+            .iter()
+            .filter(|(what, color)| ["fill", "line"].contains(what) && !icons.contains(color))
+            .map(|&(_, color)| color)
+            .collect();
+        let expected: Vec<Paint> = expected.into_iter().map(Paint::Token).collect();
+        assert_eq!(button, expected, "{underline} under and a mark of {mark}");
     }
 }
 

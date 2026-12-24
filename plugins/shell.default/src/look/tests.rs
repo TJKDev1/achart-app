@@ -1,9 +1,9 @@
 //! What each [`Look`] changes in a control's drawing, and that a drawing outside the control stays.
 
-use achart_sdk::draw::theme::{ColorToken, FontToken, LengthToken, WeightToken};
+use achart_sdk::draw::theme::{ColorToken, FontToken, LengthToken, Lengths, WeightToken};
 use achart_sdk::draw::{Command, Dash, Font, Length, Paint, Point, Rect, Stroke, Weight};
 
-use super::{Look, restyle};
+use super::{Edge, Look, Mark, On, restyle};
 
 const CONTROL: Rect = Rect {
     x: 10.0,
@@ -45,47 +45,130 @@ fn text(x: f32, color: ColorToken) -> Command {
     }
 }
 
-#[test]
-fn a_filled_control_that_is_on_loses_its_outline() {
-    let on = vec![
+const MARK: Mark = Mark {
+    edge: Edge::Left,
+    width: 2.0,
+    inset: 5.0,
+};
+
+/// A button that is on as `achart-ui` draws it.
+fn on() -> Vec<Command> {
+    vec![
         fill(10.0, ColorToken::SelectedOption),
         outline(10.0, ColorToken::SelectedOptionEdge),
         text(12.0, ColorToken::Text),
-    ];
-    assert_eq!(
-        restyle(on, &[(CONTROL, Look::Filled)]),
-        [fill(10.0, ColorToken::Track), text(12.0, ColorToken::Text),]
-    );
+    ]
+}
+
+/// `rect` filled with `color`.
+fn bar(color: ColorToken, rect: Rect) -> Command {
+    Command::FillRects {
+        color: color.into(),
+        rects: vec![rect],
+    }
+}
+
+#[test]
+fn a_marked_button_is_filled_with_the_mark_on_its_edge() {
+    let left = Rect {
+        y: 5.0,
+        width: 2.0,
+        height: 10.0,
+        ..CONTROL
+    };
+    let bottom = Rect {
+        x: 15.0,
+        y: 18.0,
+        width: 10.0,
+        height: 2.0,
+    };
+    for (edge, mark) in [(Edge::Left, left), (Edge::Bottom, bottom)] {
+        let look = Look::On(On::Marked(Mark { edge, ..MARK }));
+        assert_eq!(
+            restyle(on(), &[(CONTROL, look)]),
+            [
+                fill(10.0, ColorToken::PaletteSelectedRow),
+                bar(ColorToken::SelectedRowMark, mark),
+                text(12.0, ColorToken::Text),
+            ],
+            "{edge:?}"
+        );
+    }
     let ring = vec![outline(10.0, ColorToken::Focus)];
+    let marked = Look::On(On::Marked(MARK));
     assert_eq!(
-        restyle(ring.clone(), &[(CONTROL, Look::Filled)]),
+        restyle(ring.clone(), &[(CONTROL, marked)]),
         ring,
         "the focus ring stays"
     );
 }
 
 #[test]
-fn a_filled_control_that_a_theme_underlines_is_filled_as_well() {
-    let line = Command::FillRects {
-        color: ColorToken::SelectedOptionUnderline.into(),
-        rects: vec![Rect {
-            y: 18.0,
-            height: 2.0,
-            ..CONTROL
-        }],
+fn a_mark_with_no_room_between_the_corners_has_no_length() {
+    let mark = Mark {
+        inset: 11.0,
+        ..MARK
     };
+    for edge in [Edge::Left, Edge::Bottom] {
+        let Command::FillRects { rects, .. } = (Mark { edge, ..mark }).draw(CONTROL) else {
+            panic!("a filled bar");
+        };
+        let long = rects[0].width.max(rects[0].height);
+        assert!((long - 2.0).abs() < f32::EPSILON, "{rects:?}");
+    }
+}
+
+#[test]
+fn an_underlined_button_keeps_its_line_over_a_fill() {
+    let foot = Rect {
+        y: 18.0,
+        height: 2.0,
+        ..CONTROL
+    };
+    let line = bar(ColorToken::SelectedOptionUnderline, foot);
+    let label = text(12.0, ColorToken::Text);
     assert_eq!(
-        restyle(vec![line], &[(CONTROL, Look::Filled)]),
-        [fill(10.0, ColorToken::Track)]
+        restyle(
+            vec![line.clone(), label.clone()],
+            &[(CONTROL, Look::On(On::Underlined))]
+        ),
+        [fill(10.0, ColorToken::PaletteSelectedRow), line, label]
     );
 }
 
 #[test]
+fn an_outlined_button_stays_as_it_is_drawn() {
+    let look = Look::On(On::Outlined);
+    assert_eq!(restyle(on(), &[(CONTROL, look)]), on());
+}
+
+#[test]
+fn a_theme_marks_underlines_or_else_outlines_what_is_on() {
+    for (underline, mark, expected) in [
+        (0.0, 2.0, On::Marked(MARK)),
+        (2.0, 0.0, On::Underlined),
+        (2.0, 2.0, On::Underlined),
+        (0.0, 0.0, On::Outlined),
+    ] {
+        let mut lengths = Lengths::base();
+        lengths.set_length(LengthToken::SelectedOptionUnderlineWidth, underline);
+        lengths.set_length(LengthToken::SelectedRowMarkWidth, mark);
+        lengths.set_length(LengthToken::MediumSpace, 5.0);
+        assert_eq!(On::of(&lengths, Edge::Left), expected);
+    }
+}
+
+#[test]
 fn a_quiet_control_mutes_its_plain_labels_only() {
+    let mut strong = text(24.0, ColorToken::Text);
+    if let Command::Text { weight, .. } = &mut strong {
+        *weight = Weight::Token(WeightToken::Strong);
+    }
     let drawn = vec![
         fill(10.0, ColorToken::Surface2),
         text(12.0, ColorToken::Text),
         text(20.0, ColorToken::Accent),
+        strong.clone(),
     ];
     assert_eq!(
         restyle(drawn, &[(CONTROL, Look::Quiet)]),
@@ -93,7 +176,9 @@ fn a_quiet_control_mutes_its_plain_labels_only() {
             fill(10.0, ColorToken::Surface2),
             text(12.0, ColorToken::TextMuted),
             text(20.0, ColorToken::Accent),
-        ]
+            strong,
+        ],
+        "a strong label says what is chosen"
     );
 }
 
