@@ -6,7 +6,7 @@ use achart_sdk::panel::AppData;
 use super::made::{LIVE, market};
 use super::screen::{REAL, account};
 use crate::Kind;
-use crate::account::{ACCOUNT, Account, Edge, Gate, Note, Press};
+use crate::account::{ACCOUNT, Account, Edge, Gate, NewOrder, Note, Press};
 use crate::order::Answer;
 
 fn read(lines: &[&str]) -> Result<Option<Account>, String> {
@@ -28,6 +28,7 @@ fn the_apps_data_says_which_account_it_is() {
         "closed|Opens 06:00 UTC",
         "last|Last 0:42 ago",
         "most|250.5",
+        "new-order|5|7|Asked 0:12 ago",
     ];
     let whole = Account {
         name: "kraken".to_owned(),
@@ -37,6 +38,10 @@ fn the_apps_data_says_which_account_it_is() {
         closed: Some("Opens 06:00 UTC".to_owned()),
         last: "Last 0:42 ago".to_owned(),
         most_value: Some(250.5),
+        new_order: Some(NewOrder {
+            beside: (5, 7),
+            asked: "Asked 0:12 ago".to_owned(),
+        }),
     };
     assert_eq!(read(&lines), Ok(Some(whole)));
     let least = Account {
@@ -82,15 +87,22 @@ fn note(edge: Edge, head: &str, more: &str) -> Note {
 /// What an order of `kind` may do where the app says `app` of the account and `lines` of the market.
 fn gate(app: &[&str], lines: &[&str], order: Option<&Answer>, kind: Kind) -> Gate {
     let broker = markets::read(&market(lines)).unwrap().unwrap();
-    Gate::of(&broker, Some(&the_account(app)), order, kind)
+    let account = the_account(app);
+    Gate::of(
+        &broker,
+        Some(&account),
+        order,
+        account.new_order.as_ref(),
+        kind,
+    )
 }
 
 #[test]
 fn without_an_open_account_there_is_no_button() {
     let account = the_account(&REAL);
     let unknown = [
-        Gate::of(&Broker::Missing, None, None, Kind::Limit),
-        Gate::of(&Broker::Unknown, Some(&account), None, Kind::Limit),
+        Gate::of(&Broker::Missing, None, None, None, Kind::Limit),
+        Gate::of(&Broker::Unknown, Some(&account), None, None, Kind::Limit),
     ];
     for gate in unknown {
         assert_eq!((gate.note, gate.press), (None, Press::Gone));
@@ -110,10 +122,16 @@ fn without_an_open_account_there_is_no_button() {
     ];
     let locked = the_account(&["account|k", "live", "broker|Kraken", "locked"]);
     for (broker, note) in brokers {
-        let gate = Gate::of(&broker, Some(&account), Some(&Answer::Sending), Kind::Limit);
+        let gate = Gate::of(
+            &broker,
+            Some(&account),
+            Some(&Answer::Sending),
+            None,
+            Kind::Limit,
+        );
         assert_eq!(gate.note, Some(note));
         assert_eq!((gate.press, gate.is_form_open), (Press::Gone, false));
-        let gate = Gate::of(&broker, Some(&locked), None, Kind::Limit);
+        let gate = Gate::of(&broker, Some(&locked), None, None, Kind::Limit);
         let is_there = broker != Broker::Missing;
         assert_eq!(gate.note.unwrap().head == "Locked", is_there);
     }
@@ -177,6 +195,23 @@ fn what_became_of_the_last_order_comes_first() {
     assert_eq!(of(&REAL, &Answer::Unknown), asks);
     let checks = unknown("Checking \u{b7} nothing sent again");
     assert_eq!(of(paper, &Answer::Unknown), checks);
+    // The app says when another order may start.
+    let next = |app: &[&str], line: &str| {
+        let app: Vec<&str> = app.iter().copied().chain([line]).collect();
+        of(&app, &Answer::Unknown)
+    };
+    let starts = |more: &str| {
+        let note = note(Edge::Warning, "Outcome unknown", more);
+        (Some(note), Press::NewOrder, false)
+    };
+    let quiet = starts("No answer \u{b7} nothing sent again");
+    assert_eq!(next(paper, "new-order|5|7"), quiet);
+    let asked = starts("Asked 0:12 ago \u{b7} no answer");
+    assert_eq!(next(&REAL, "new-order|5|7|Asked 0:12 ago"), asked);
+    for nameless in ["new-order", "new-order|5", "new-order|soon|7"] {
+        let press = next(paper, nameless).1;
+        assert_eq!(press, Press::Gone, "{nameless}");
+    }
     assert_eq!(of(&REAL, &Answer::Sending), (None, Press::Sending, false));
     let old = note(Edge::Warning, "No live price", "");
     assert_eq!(of(&REAL, &Answer::Placed), (Some(old), Press::Open, true));

@@ -15,9 +15,11 @@ use screen::{PAPER, Screen, VIEW};
 
 mod account;
 mod against;
+mod calls;
 mod form;
 #[path = "../../account-view/src/tests/half_em.rs"]
 mod half_em;
+mod holding;
 mod looks;
 #[expect(dead_code, reason = "the positions panel's tests need more of it")]
 #[path = "../../account-view/src/tests/made.rs"]
@@ -73,6 +75,7 @@ fn sums(draft: &Draft, books: &Books) -> Sums {
         books,
         market: &ready(&LIVE),
         most_value: None,
+        own: None,
     };
     Sums::of(draft, on)
 }

@@ -14,13 +14,13 @@ use achart_ui::{
 };
 
 use crate::account::Press;
-use crate::draw::{self, Access, ButtonLook, Choice, FieldLook, Over, Sends};
+use crate::draw::{self, Access, ButtonLook, Choice, Does, FieldLook, Over};
 use crate::order::Order;
 use crate::parts::{Part, Parts};
 use crate::places::{Places, Row, Shape, options};
 use crate::ticket::{
-    EXIT, EXIT_NAMES, HAS_STOP, HAS_TARGET, KIND, KIND_NAMES, Message, Now, SEND, SIDE, SIDE_NAMES,
-    Seen, Ticket, UNIT, key_of, name_of,
+    EXIT, EXIT_NAMES, HAS_STOP, HAS_TARGET, KIND, KIND_NAMES, Message, NEW_ORDER, Now, SEND, SIDE,
+    SIDE_NAMES, Seen, Shown, Ticket, UNIT, key_of, name_of,
 };
 use crate::words::{ButtonWords, Words, nothing_free, units};
 use crate::{Field, Side};
@@ -32,6 +32,9 @@ const SIZE_WIDTH: LengthToken = LengthToken::LargeSpace;
 /// The space beside a field's text, in times of `space.medium`.
 const BESIDE: f32 = 0.75;
 
+/// What a size has room for at least, beside units with long names.
+const LEAST_SIZE: &str = "00000000";
+
 /// What stands in an empty size.
 const EMPTY_SIZE: &str = "0";
 
@@ -40,6 +43,8 @@ struct SizeBox {
     /// Where its text can be.
     text: Rect,
     units: Vec<Rect>,
+    /// Their names, as much of each as there is room for.
+    names: Vec<String>,
 }
 
 impl SizeBox {
@@ -47,6 +52,7 @@ impl SizeBox {
     fn of(place: Rect, names: &[String], pen: Pen<'_>) -> Self {
         let thin = pen.length(LengthToken::ThinLineWidth);
         let height = draw::unit_height(pen);
+        let names = short_names(place, names, pen);
         let mut right = place.x + place.width - 0.75 * pen.length(LengthToken::SmallSpace);
         let mut units = Vec::new();
         for name in names.iter().rev() {
@@ -67,8 +73,31 @@ impl SizeBox {
                 ..place
             },
             units,
+            names,
         }
     }
+}
+
+/// The `names` of the units in the field `place`, the longest cut short where a size wouldn't have its
+/// room beside them. A number never gives way to a name.
+fn short_names(place: Rect, names: &[String], pen: Pen<'_>) -> Vec<String> {
+    let beside = 2.0 * BESIDE * pen.length(LengthToken::MediumSpace);
+    let size = pen.advance(LEAST_SIZE, draw::BODY) + beside;
+    let between = 3.0 * pen.length(LengthToken::ThinLineWidth);
+    let room = place.width - size - between - 0.75 * pen.length(LengthToken::SmallSpace);
+    let mut names = names.to_vec();
+    for _ in 0..names.len() {
+        let widths = names.iter().map(|name| draw::unit_width(name, pen));
+        let widths: Vec<f32> = widths.collect();
+        let excess = widths.iter().sum::<f32>() - room;
+        let widest = widths.iter().copied().fold(0.0, f32::max);
+        let at = widths.iter().position(|&width| width >= widest);
+        let Some(name) = at.and_then(|at| names.get_mut(at)).filter(|_| excess > 0.0) else {
+            break;
+        };
+        *name = draw::short_unit(name, widest - excess, pen);
+    }
+    names
 }
 
 /// What a View is drawn with.
@@ -160,9 +189,15 @@ impl Ticket {
         }
         children.extend(self.said(now).into_iter().map(Widget::text));
         if let Some(words) = self.button_words(now) {
-            let mut button = Widget::button(SEND, words.line(), Message::Send);
+            let key = button_key(now.gate.press);
+            let message = if key == NEW_ORDER {
+                Message::NewOrder
+            } else {
+                Message::Send
+            };
+            let mut button = Widget::button(key, words.line(), message);
             if let Widget::Button(button) = &mut button
-                && now.gate.press != Press::Open
+                && !matches!(now.gate.press, Press::Open | Press::NewOrder)
             {
                 button.on_press = None;
             }
@@ -266,7 +301,8 @@ impl Ticket {
     fn button_words(&self, now: &Now) -> Option<ButtonWords> {
         let is_live = self.account.as_ref().map(|account| account.is_live);
         match (now.gate.press, self.about(now), is_live) {
-            (Press::Sending, ..) => Some(ButtonWords::new("Sending")),
+            (Press::NewOrder, ..) => Some(ButtonWords::new("New order")),
+            (Press::Sending, ..) => Some(ButtonWords::new("Sending…")),
             (Press::Open | Press::Shut, Some(about), Some(is_live)) => Some(about.button(is_live)),
             (Press::Gone | Press::Open | Press::Shut, ..) => None,
         }
@@ -304,7 +340,8 @@ impl Ticket {
             widgets: &widgets,
             pen,
         };
-        let parts = self.parts(&sheet);
+        let mut parts = self.parts(&sheet);
+        self.describe(&mut parts, &now);
         let commands = self.draw_all(&sheet, &parts);
         let text_area = frame.text_area.and_then(|area| {
             let field = parts.all.iter().find(|part| ui.focus() == Some(part.key));
@@ -316,7 +353,11 @@ impl Ticket {
         });
         let order = Order::of(&self.draft, &now.sums).filter(|_| self.market().is_some());
         self.seen = Seen {
-            order: order.map(|order| (self.draft.clone(), order)),
+            form: Some(Shown {
+                draft: self.draft.clone(),
+                sums: now.sums.clone(),
+                order,
+            }),
             parts,
             lengths: Some(widgets),
         };
@@ -327,6 +368,24 @@ impl Ticket {
             title: "Order".into(),
             text_area,
             ..Viewed::default()
+        }
+    }
+
+    /// Says in the tree for a screen reader what the panel shows by its colours: that the button would
+    /// send nothing, and what is wrong with a field.
+    fn describe(&self, parts: &mut Parts, now: &Now) {
+        if now.gate.press == Press::Open && !takes_order(now) {
+            parts.change(SEND, |button| button.states.disabled = true);
+        }
+        let Some(about) = self.about(now).filter(|_| now.gate.is_form_open) else {
+            return;
+        };
+        for field in Field::ALL {
+            let why = about.caption(field).texts.into_iter().next();
+            if let Some(why) = why.filter(|_| about.is_marked(field)) {
+                let name = format!("{}: {why}", name_of(field));
+                parts.change(key_of(field), |field| field.name = name);
+            }
         }
     }
 
@@ -372,13 +431,22 @@ impl Ticket {
         if let Some([_, place]) = places.exit
             && self.has_two_exits()
         {
-            alone.extend(
-                [HAS_STOP, HAS_TARGET]
-                    .into_iter()
-                    .zip(options(place, 2, padding)),
-            );
+            // Each is chosen by itself, so their lines don't make one.
+            let gap = if padding > 0.0 {
+                0.0
+            } else {
+                sheet.pen.length(LengthToken::SmallSpace) / 2.0
+            };
+            let ticks = options(place, 2, padding).into_iter();
+            let ticks = ticks.map(|tick| Rect {
+                x: tick.x + if tick.x > place.x { gap } else { 0.0 },
+                width: tick.width - gap,
+                ..tick
+            });
+            alone.extend([HAS_STOP, HAS_TARGET].into_iter().zip(ticks));
         }
-        alone.extend(places.button.map(|place| (SEND, place)));
+        let key = button_key(sheet.now.gate.press);
+        alone.extend(places.button.map(|place| (key, place)));
         parts.all.extend(alone.into_iter().map(|(key, place)| Part {
             key,
             place,
@@ -421,14 +489,14 @@ impl Ticket {
         for row in &places.rows {
             commands.extend(self.draw_row(row, sheet, parts));
         }
-        if let Some(names) = self.market().map(units) {
-            let names = names.each_ref().map(String::as_str);
+        if self.market().is_some() {
+            let names: Vec<&str> = sheet.size.names.iter().map(String::as_str).collect();
             let units = self.options(UNIT, &names, &[ColorToken::Text; 3], (sheet, parts));
             commands.extend(draw::units(&units, is_open, pen));
         }
         commands.extend(draw::changes(places.changes, &self.changes(now), pen));
         if let Some(about) = about {
-            commands.extend(draw::sums(&places.sums, &about.lines(), is_open, pen));
+            commands.extend(draw::sums(&places.sums, &about.lines(), pen));
         }
         if let Some(note) = &now.gate.note {
             commands.extend(draw::note(places.note, note, pen));
@@ -444,18 +512,20 @@ impl Ticket {
 
     fn button_look(&self, sheet: &Sheet<'_>, parts: &Parts) -> ButtonLook {
         // It takes a press while something is wrong too, and shows where that is.
-        let is_open = sheet.now.gate.press == Press::Open && sheet.now.sums.stops_at().is_none();
+        let is_open = takes_order(sheet.now);
         let is_live = self.account.as_ref().is_some_and(|account| account.is_live);
-        let node = parts.widget(SEND);
+        let key = button_key(sheet.now.gate.press);
+        let node = parts.widget(key);
         ButtonLook {
-            sends: match (is_open, is_live) {
-                (false, _) => Sends::Nothing,
-                (true, false) => Sends::AnOrderOnPaper,
-                (true, true) => Sends::ALiveOrder,
+            does: match (is_open, is_live) {
+                _ if key == NEW_ORDER => Does::StartsOver,
+                (false, _) => Does::Nothing,
+                (true, false) => Does::SendsOnPaper,
+                (true, true) => Does::SendsLive,
             },
-            over: if !self.is_lit(SEND, parts) {
+            over: if !self.is_lit(key, parts) {
                 Over::Elsewhere
-            } else if self.held == Some(SEND) {
+            } else if self.held == Some(key) {
                 Over::Held
             } else {
                 Over::Button
@@ -628,6 +698,20 @@ impl Words {
             texts: vec![nothing_free()],
             ..Self::nothing()
         }
+    }
+}
+
+/// Whether a press on the button sends the order.
+fn takes_order(now: &Now) -> bool {
+    now.gate.press == Press::Open && now.sums.stops_at().is_none()
+}
+
+/// The key of the button that `press` is on.
+fn button_key(press: Press) -> Key {
+    if press == Press::NewOrder {
+        NEW_ORDER
+    } else {
+        SEND
     }
 }
 

@@ -70,6 +70,24 @@ pub(crate) fn or_faint(token: ColorToken, is_open: bool) -> ColorToken {
     }
 }
 
+/// How often the see-through colour of a gain or a loss covers itself in a closed form, where it is a
+/// quarter of the full one in most themes. That comes to a little over half.
+const PALE: usize = 3;
+
+/// What a chosen option is written in, one over the other: `color`, or a pale one in a form that is
+/// closed. The side stays green or red there, so that nobody takes one order for the other.
+fn inks(color: ColorToken, is_open: bool) -> Vec<ColorToken> {
+    if is_open {
+        vec![color]
+    } else if color == ColorToken::UpText {
+        vec![ColorToken::UpFill; PALE]
+    } else if color == ColorToken::DownText {
+        vec![ColorToken::DownFill; PALE]
+    } else {
+        vec![ColorToken::TextFaint]
+    }
+}
+
 /// The first of `texts` that fits in `width`.
 fn first_that_fits<'a>(
     texts: &'a [String],
@@ -172,7 +190,12 @@ pub(crate) fn units(options: &[Choice<'_>], is_open: bool, pen: Pen<'_>) -> Vec<
     for option in options {
         if option.chosen.is_some() && !has_underline(pen) {
             commands.push(fill_round(option.place, ColorToken::Track, pen.lengths));
-            commands.push(outline(option.place, ColorToken::Border, pen.lengths));
+            let edge = if is_open {
+                ColorToken::Border
+            } else {
+                ColorToken::Divider
+            };
+            commands.push(outline(option.place, edge, pen.lengths));
             let lit = Choice {
                 is_lit: false,
                 ..*option
@@ -193,12 +216,34 @@ fn one_option(
 ) -> Vec<Command> {
     let mut commands = Vec::new();
     if option.chosen.is_some() {
-        commands.extend(chosen_ground(option.place, pen.lengths));
+        let ground = if is_open {
+            chosen_ground(option.place, pen.lengths)
+        } else {
+            faint_ground(option.place, pen)
+        };
+        commands.extend(ground);
     } else if option.is_lit {
         commands.push(fill_round(option.place, ColorToken::Hover, pen.lengths));
     }
     commands.extend(option_text(option, styles, is_open, pen));
     commands
+}
+
+/// What is under a chosen option in `place` of a form that is closed.
+fn faint_ground(place: Rect, pen: Pen<'_>) -> Vec<Command> {
+    let line = pen.length(LengthToken::SelectedOptionUnderlineWidth);
+    if line > 0.0 {
+        let foot = Rect {
+            y: place.y + place.height - line,
+            height: line,
+            ..place
+        };
+        return vec![fill(foot, ColorToken::Border)];
+    }
+    vec![
+        fill_round(place, ColorToken::SelectedOption, pen.lengths),
+        outline(place, ColorToken::Divider, pen.lengths),
+    ]
 }
 
 fn option_text(
@@ -213,20 +258,35 @@ fn option_text(
         None => (text, ColorToken::TextMuted),
     };
     let text = pen.fitted(option.text, style, option.place.width);
-    let color = or_faint(color, is_open);
-    let mut commands = vec![pen.write_centred(&text, option.place, (style, color))];
+    let inks = inks(color, is_open).into_iter();
+    let mut commands: Vec<Command> = inks
+        .map(|color| pen.write_centred(&text, option.place, (style, color)))
+        .collect();
     if option.is_ringed {
         commands.push(focus_ring(option.place, pen.lengths));
     }
     commands
 }
 
+/// The space on both sides of a unit's name.
+fn beside_unit(pen: Pen<'_>) -> f32 {
+    2.0 * (1.25 * pen.length(LengthToken::SmallSpace) + pen.length(LengthToken::ThinLineWidth))
+}
+
 /// How wide the option `text` of the units is.
 pub(crate) fn unit_width(text: &str, pen: Pen<'_>) -> f32 {
-    let small = pen.length(LengthToken::SmallSpace);
-    let padding = 1.25 * small + pen.length(LengthToken::ThinLineWidth);
-    let width = pen.advance(text, TINY_STRONG) + 2.0 * padding;
+    let width = pen.advance(text, TINY_STRONG) + beside_unit(pen);
     width.max(unit_height(pen))
+}
+
+/// The unit `name` with as much of it as an option so wide has room for.
+pub(crate) fn short_unit(name: &str, width: f32, pen: Pen<'_>) -> String {
+    let short = pen.fitted(name, TINY_STRONG, width - beside_unit(pen));
+    if short.is_empty() {
+        "…".to_owned()
+    } else {
+        short
+    }
 }
 
 pub(crate) fn unit_height(pen: Pen<'_>) -> f32 {
@@ -376,8 +436,8 @@ pub(crate) fn changes(place: Rect, texts: &[String], pen: Pen<'_>) -> Option<Com
     Some(pen.write(text, place.x, place, (SMALL, ColorToken::TextMuted)))
 }
 
-/// The sums under a rule.
-pub(crate) fn sums(places: &[Rect], lines: &[Line], is_open: bool, pen: Pen<'_>) -> Vec<Command> {
+/// The sums under a rule. They stay as they are in a closed form, since they say what is at stake.
+pub(crate) fn sums(places: &[Rect], lines: &[Line], pen: Pen<'_>) -> Vec<Command> {
     let mut commands = Vec::new();
     if let Some(first) = places.first() {
         let rule = Rect {
@@ -393,8 +453,7 @@ pub(crate) fn sums(places: &[Rect], lines: &[Line], is_open: bool, pen: Pen<'_>)
         } else {
             (SMALL, ColorToken::TextMuted)
         };
-        let label = or_faint(label, is_open);
-        let value = or_faint(color(line.ink), is_open);
+        let value = color(line.ink);
         let used = pen.advance(line.label, style) + pen.length(LengthToken::MediumSpace);
         if pen.fits(&line.value, style, place.width - used) {
             commands.push(pen.write(line.label, place.x, *place, (style, label)));
@@ -415,7 +474,15 @@ pub(crate) fn note(place: Rect, note: &Note, pen: Pen<'_>) -> Vec<Command> {
         width: 0.75 * pen.length(LengthToken::SmallSpace),
         ..place
     };
-    let mut commands = vec![fill(place, ColorToken::Track), fill(edge, color)];
+    let mut commands = vec![
+        fill_round(place, ColorToken::Track, pen.lengths),
+        // The edge has the box's corners.
+        Command::Clip {
+            offset: Point::new(0.0, 0.0),
+            rect: edge,
+            commands: vec![fill_round(place, color, pen.lengths)],
+        },
+    ];
     let left = place.x + edge.width + pen.length(LengthToken::MediumSpace);
     let width = place.x + place.width - pen.length(LengthToken::MediumSpace) - left;
     let mut write = |text: &str, place: Rect, (style, color): (Style, ColorToken)| {
@@ -446,11 +513,13 @@ fn halves(place: Rect) -> [Rect; 2] {
 
 /// What a press on the button does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Sends {
+pub(crate) enum Does {
     Nothing,
-    AnOrderOnPaper,
-    /// One of real money.
-    ALiveOrder,
+    SendsOnPaper,
+    /// It sends an order of real money.
+    SendsLive,
+    /// It empties the form.
+    StartsOver,
 }
 
 /// Where the pointer is.
@@ -467,7 +536,7 @@ pub(crate) enum Over {
 /// How the button is.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ButtonLook {
-    pub(crate) sends: Sends,
+    pub(crate) does: Does,
     pub(crate) over: Over,
     /// Whether it has the focus ring.
     pub(crate) is_ringed: bool,
@@ -500,7 +569,7 @@ fn on_button(place: Rect, words: &ButtonWords, color: ColorToken, pen: Pen<'_>) 
 }
 
 /// The button with `words`. One of real money is filled, and one on paper has a
-/// dashed edge, so that they differ without their colour.
+/// dashed edge, so that they differ without their colour. One that sends nothing has a plain edge.
 pub(crate) fn button(
     place: Rect,
     words: &ButtonWords,
@@ -508,13 +577,22 @@ pub(crate) fn button(
     pen: Pen<'_>,
 ) -> Vec<Command> {
     let mut commands = Vec::new();
-    let text = match look.sends {
-        Sends::Nothing => {
+    let grounds: &[ColorToken] = match look.over {
+        Over::Elsewhere => &[],
+        Over::Button => &[ColorToken::Hover],
+        // These two are nearly alike in AChart, so only both together differ from the first.
+        Over::Held => &[ColorToken::Hover, ColorToken::Track],
+    };
+    let grounds = grounds
+        .iter()
+        .map(|&ground| fill_round(place, ground, pen.lengths));
+    let text = match look.does {
+        Does::Nothing => {
             commands.push(fill_round(place, ColorToken::Track, pen.lengths));
             commands.push(outline(place, ColorToken::Divider, pen.lengths));
             ColorToken::TextFaint
         }
-        Sends::ALiveOrder => {
+        Does::SendsLive => {
             let ground = match look.over {
                 Over::Elsewhere => ColorToken::Accent,
                 Over::Button | Over::Held => ColorToken::AccentHover,
@@ -522,14 +600,18 @@ pub(crate) fn button(
             commands.push(fill_round(place, ground, pen.lengths));
             ColorToken::OnAccent
         }
-        Sends::AnOrderOnPaper => {
-            let (ground, edge) = match look.over {
-                Over::Elsewhere => (None, ColorToken::TextMuted),
-                Over::Button => (Some(ColorToken::Hover), ColorToken::Text),
-                Over::Held => (Some(ColorToken::Track), ColorToken::Text),
+        Does::SendsOnPaper => {
+            let edge = match look.over {
+                Over::Elsewhere => ColorToken::TextMuted,
+                Over::Button | Over::Held => ColorToken::Text,
             };
-            commands.extend(ground.map(|ground| fill_round(place, ground, pen.lengths)));
+            commands.extend(grounds);
             commands.push(dashed(place, edge, pen));
+            ColorToken::Text
+        }
+        Does::StartsOver => {
+            commands.extend(grounds);
+            commands.push(outline(place, ColorToken::Border, pen.lengths));
             ColorToken::Text
         }
     };

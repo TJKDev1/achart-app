@@ -160,21 +160,39 @@ impl Screen {
 
     /// Clicks on the part `key`.
     pub(super) fn press(&mut self, key: Key) {
-        let point = self.middle(key);
+        self.click(self.middle(key));
+    }
+
+    fn click(&mut self, point: Point) {
         self.pointer(PointerAction::Moved, point);
         self.pointer(PointerAction::Pressed(Button::Primary), point);
         self.pointer(PointerAction::Released(Button::Primary), point);
     }
 
     pub(super) fn touch(&mut self, key: Key) {
-        let point = self.middle(key);
+        self.touch_with(1, key);
+    }
+
+    pub(super) fn touch_with(&mut self, finger: u64, key: Key) {
         for phase in [TouchPhase::Started, TouchPhase::Ended] {
-            self.input(InputEvent::Touch(TouchEvent {
-                finger: 1,
-                phase,
-                point,
-            }));
+            self.finger(finger, phase, key);
         }
+    }
+
+    pub(super) fn finger(&mut self, finger: u64, phase: TouchPhase, key: Key) {
+        let point = self.middle(key);
+        self.input(InputEvent::Touch(TouchEvent {
+            finger,
+            phase,
+            point,
+        }));
+    }
+
+    /// The app's data on the account and then on the market, as when the user switches.
+    pub(super) fn switch(&mut self, app: &[&str], lines: &[&str]) {
+        self.ticket.app_data(&account(app)).unwrap();
+        self.ticket.app_data(&market(lines)).unwrap();
+        self.look();
     }
 
     pub(super) fn key(&mut self, name: NamedKey) -> Handled {
@@ -198,7 +216,10 @@ impl Screen {
 
     /// Clicks into `field` and types `text` in the place of what is there.
     pub(super) fn fill(&mut self, field: Field, text: &str) {
-        self.press(key_of(field));
+        // A long name of a unit reaches the middle of the size's field.
+        let place = self.place(key_of(field));
+        let point = Point::new(place.x + 8.0, place.y + place.height / 2.0);
+        self.click(point);
         self.key(NamedKey::End);
         let shift = Modifiers {
             shift: true,
@@ -217,7 +238,7 @@ impl Screen {
     }
 
     pub(super) fn hear(&mut self, news: News) {
-        self.ticket.hear(news);
+        self.ticket.hear(self.ticket.call, news);
         self.look();
     }
 
@@ -242,6 +263,8 @@ impl Screen {
         let rows = rows.map(|row| {
             let mut row: Vec<&Drawn> = row.iter().collect();
             row.sort_by(|one, other| one.at.x.total_cmp(&other.at.x));
+            // A pale text is drawn over itself.
+            row.dedup_by(|one, other| (&one.text, one.at) == (&other.text, other.at));
             let texts = row.iter().map(|drawn| drawn.text.as_str());
             texts.collect::<Vec<_>>().join(" | ")
         });

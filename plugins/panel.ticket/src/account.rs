@@ -10,7 +10,12 @@
 //! - `locked`, while the app is;
 //! - `closed`, while the market is, then when it opens, in words;
 //! - `last`, then how old the last price is, in words, while there is no live one;
-//! - `most`, then the most a buy may be worth, if the user set that.
+//! - `most`, then the most a buy may be worth, if the user set that;
+//! - `new-order`, once the ticket may start another order although nobody knows what became of the last
+//!   one by hand: that one's time in nanoseconds, its id, and when the app last asked the exchange about
+//!   it, in words such as `Asked 0:12 ago`, or nothing. On paper that is after 30 seconds without news,
+//!   and with real money the app has asked again too. A panel has no clock, so the app keeps the time.
+//!   It lists the order as `unknown` in the market's data before that.
 //!
 //! A reader skips lines it doesn't know, and fields after those it does. Data without a name, or that
 //! doesn't say which kind of account it is, is refused, since the ticket must never take one account for
@@ -21,7 +26,7 @@ use achart_plugin_account_view::market::Broker;
 use achart_sdk::panel::AppData;
 
 use crate::Kind;
-use crate::order::Answer;
+use crate::order::{Answer, OrderName};
 
 /// The name of the data, which ends in the version of its layout.
 pub(crate) const ACCOUNT: &str = "ticket.account.1";
@@ -43,6 +48,16 @@ pub(crate) struct Account {
     pub(crate) last: String,
     /// The most a buy may be worth.
     pub(crate) most_value: Option<f64>,
+    /// The order beside which another may start, although nobody knows what became of it.
+    pub(crate) new_order: Option<NewOrder>,
+}
+
+/// An order whose outcome nobody knows, and that keeps the ticket shut no longer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct NewOrder {
+    pub(crate) beside: OrderName,
+    /// When the app last asked about it, or nothing.
+    pub(crate) asked: String,
 }
 
 impl Account {
@@ -71,6 +86,14 @@ impl Account {
                 Some("locked") => account.is_locked = true,
                 Some("closed") => account.closed = Some(next()),
                 Some("last") => account.last = next(),
+                Some("new-order") => {
+                    let mut number = || next().parse::<i64>();
+                    // Without a name it would open the form beside any order.
+                    if let (Ok(time), Ok(id)) = (number(), number()) {
+                        let (beside, asked) = ((time, id), next());
+                        account.new_order = Some(NewOrder { beside, asked });
+                    }
+                }
                 Some("most") => {
                     let most = next().parse().ok();
                     let most = most.filter(|most: &f64| most.is_finite());
@@ -92,17 +115,21 @@ impl Account {
     }
 
     /// What the ticket says of the last order, unless it is on its way or placed.
-    fn note_on(&self, order: &Answer) -> Option<Note> {
+    fn note_on(&self, order: &Answer, new_order: Option<&NewOrder>) -> Option<Note> {
         let (head, why) = match order {
             Answer::Sending | Answer::Placed => return None,
             // There should be a sign that something is going on (TJKDev1/achartengine#1127).
             Answer::Unknown => {
-                let asks = if self.is_live {
-                    format!("Asking {}", self.broker)
-                } else {
-                    "Checking".to_owned()
+                let more = match new_order {
+                    Some(new_order) if new_order.asked.is_empty() => {
+                        "No answer · nothing sent again".to_owned()
+                    }
+                    Some(new_order) => format!("{} · no answer", new_order.asked),
+                    None if self.is_live => {
+                        format!("Asking {} · nothing sent again", self.broker)
+                    }
+                    None => "Checking · nothing sent again".to_owned(),
                 };
-                let more = format!("{asks} · nothing sent again");
                 return Some(Note::new(Edge::Warning, "Outcome unknown", &more));
             }
             Answer::Refused(why) => (format!("{} refused", self.taker()), why),
@@ -152,6 +179,8 @@ pub(crate) enum Press {
     Shut,
     /// It takes no press and says that an order is on its way.
     Sending,
+    /// It sends nothing and empties the form for another order.
+    NewOrder,
     /// It isn't there.
     Gone,
 }
@@ -167,11 +196,12 @@ pub(crate) struct Gate {
 
 impl Gate {
     /// What an order of `kind` may do on `account` at `broker`, where `order` is what became of the one
-    /// before it.
+    /// before it, and with `new_order` this one may start although nobody knows that.
     pub(crate) fn of(
         broker: &Broker,
         account: Option<&Account>,
         order: Option<&Answer>,
+        new_order: Option<&NewOrder>,
         kind: Kind,
     ) -> Self {
         let shut = |note: Option<Note>, press| Self {
@@ -196,9 +226,16 @@ impl Gate {
             Broker::Unreadable => return shut(quiet("Account unreadable"), Press::Gone),
             Broker::Ready(market) => market,
         };
-        let said = order.and_then(|order| account.note_on(order));
+        let said = order.and_then(|order| account.note_on(order, new_order));
         match order {
-            Some(Answer::Unknown) => return shut(said, Press::Gone),
+            Some(Answer::Unknown) => {
+                let press = if new_order.is_some() {
+                    Press::NewOrder
+                } else {
+                    Press::Gone
+                };
+                return shut(said, press);
+            }
             Some(Answer::Sending) => return shut(None, Press::Sending),
             Some(Answer::Refused(_) | Answer::Ended(_) | Answer::NotSent(_) | Answer::Placed)
             | None => {}

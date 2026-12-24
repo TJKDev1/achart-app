@@ -2,7 +2,7 @@
 
 use std::cmp::Ordering;
 
-use achart_plugin_account_view::books::Books;
+use achart_plugin_account_view::books::{Books, Name, Order};
 use achart_plugin_account_view::market::Market;
 use achart_plugin_account_view::numbers::{is_zero, money, number, with_sign};
 use achart_plugin_account_view::typed::Typed;
@@ -23,9 +23,34 @@ pub struct On<'a> {
     pub market: &'a Market,
     /// The most a buy may be worth, if the user set that.
     pub most_value: Option<f64>,
+    /// The time and the id of the draft's own order, while the ticket still shows the one it sent. It
+    /// doesn't count against itself.
+    pub own: Option<(i64, i64)>,
+}
+
+/// The orders whose outcome nobody knows and that no row of the broker's is about.
+pub(crate) fn unlisted<'a>(
+    books: &'a Books,
+    market: &'a Market,
+) -> impl Iterator<Item = Order> + 'a {
+    let unknown = market.unknown.iter().copied();
+    unknown.filter(|order| !books.mentions(order.name))
 }
 
 impl On<'_> {
+    /// The orders that count as if they had gone through, whoever placed them.
+    fn unlisted(&self) -> Vec<Order> {
+        let is_own = |name: Name| self.own.is_some_and(|own| name.is(Name::by_hand(own)));
+        unlisted(self.books, self.market)
+            .filter(|order| !is_own(order.name))
+            .collect()
+    }
+
+    /// The orders that rest, and with `is_unknown` those that the broker doesn't list.
+    fn orders(&self) -> Vec<Order> {
+        self.books.orders_with(&self.unlisted())
+    }
+
     /// The steps of its prices and of its sizes.
     #[must_use]
     pub fn steps(&self) -> (Step, Step) {
@@ -233,12 +258,32 @@ impl Work<'_> {
     fn free(&self, sums: &mut Sums) {
         sums.free = if self.is_buy() {
             let standing = self.on.books.standing;
-            standing.and_then(|standing| standing.free_cash)
+            let cash = standing.and_then(|standing| standing.free_cash);
+            let buys = self.unlisted_cost();
+            cash.zip(buys)
+                .map(|(cash, buys)| (cash - buys).max(cash.min(0.0)))
         } else {
-            let orders = self.on.books.orders_with(&self.on.market.unknown);
-            let free = sellable(self.draft.kind, self.on.books, &orders);
+            let free = sellable(self.draft.kind, self.on.books, &self.on.orders());
             free.map(|free| self.on.steps().1.down(free))
         };
+    }
+
+    /// What the buys cost at the worst whose outcome nobody knows and that the broker doesn't list, or
+    /// `None` if one of them is at a price that isn't known.
+    fn unlisted_cost(&self) -> Option<f64> {
+        let mut cost = 0.0;
+        for order in self.on.unlisted() {
+            let size = order.remaining?;
+            if size <= 0.0 {
+                continue;
+            }
+            let prices = order.prices?;
+            let last = || self.on.books.last.map(|last| self.on.steps().0.down(last));
+            let price = prices.limit.or(prices.stop).or_else(last)?;
+            let till = self.till(price, size)?;
+            cost += till.worst_cost(price, prices.limit.is_some(), size)?;
+        }
+        Some(cost)
     }
 
     /// The fee of an order at `price`: a limit that rests makes a price, and any other takes one.
@@ -267,7 +312,7 @@ impl Work<'_> {
             return MOST;
         }
         let books = self.on.books;
-        let orders = books.orders_with(&self.on.market.unknown);
+        let orders = self.on.orders();
         let coming = orders.iter().filter_map(|order| order.remaining);
         let held = books.standing.map(|standing| standing.position);
         let sizes = coming.chain(held).filter(|&size| size >= 0.0);
@@ -421,13 +466,12 @@ impl Work<'_> {
         let bought = sums.size.zip(average).zip(taker);
         let bought = bought.map(|((size, average), fee)| size * average * (1.0 + fee));
         sums.result = sums.total.zip(bought).map(|(brings, cost)| brings - cost);
-        let orders = self.on.books.orders_with(&self.on.market.unknown);
         if let Some(size) = sums.size {
             sums.cuts = cuts(
                 (self.draft.kind, size),
                 self.least(),
                 self.on.books,
-                &orders,
+                &self.on.orders(),
             );
         }
     }

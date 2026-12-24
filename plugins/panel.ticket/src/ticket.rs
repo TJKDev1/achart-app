@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 
-use achart_plugin_account_view::books::{self, Books};
+use achart_plugin_account_view::books::{self, Books, Name, Order as Row, Prices};
 use achart_plugin_account_view::market::{self, Broker, Market};
 use achart_plugin_account_view::numbers::{amount, exact};
 use achart_plugin_account_view::pen::Measured;
@@ -19,9 +19,10 @@ use achart_sdk::draw::theme::{ColorToken, Lengths};
 use achart_sdk::panel::{self, AppData, Cursor, Handled, View, Viewed};
 use achart_ui::{Key, Response, Roles, Ui};
 
-use crate::account::{Account, Gate, Press};
-use crate::order::{Answer, News, Order, Sending};
+use crate::account::{Account, Gate, NewOrder, Press};
+use crate::order::{Answer, Asked, Host, News, Order, OrderName, Sending};
 use crate::parts::Parts;
+use crate::sums::unlisted;
 use crate::words::About;
 use crate::{
     Draft, Exits, Field, Kind, On, Side, Step, Sums, Texts, Unit, average_range, price_move,
@@ -35,6 +36,8 @@ pub(crate) const EXIT: Key = Key::named("ticket.exit");
 pub(crate) const HAS_STOP: Key = Key::named("ticket.has-stop");
 pub(crate) const HAS_TARGET: Key = Key::named("ticket.has-target");
 pub(crate) const SEND: Key = Key::named("ticket.send");
+/// The button that empties the form, which never sends.
+pub(crate) const NEW_ORDER: Key = Key::named("ticket.new-order");
 
 const SIDES: [Side; 2] = [Side::Buy, Side::Sell];
 const KINDS: [Kind; 3] = [Kind::Market, Kind::Limit, Kind::Stop];
@@ -85,13 +88,24 @@ pub(crate) enum Message {
     SetTarget(bool),
     /// A click on the button, or Enter in a field or on the button.
     Send,
+    /// The same for the button that empties the form.
+    NewOrder,
+}
+
+/// The form as a View showed it.
+#[derive(Clone, Debug)]
+pub(crate) struct Shown {
+    pub(crate) draft: Draft,
+    pub(crate) sums: Sums,
+    /// The order it was, unless something kept it from going.
+    pub(crate) order: Option<Order>,
 }
 
 /// What the last View showed.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Seen {
-    /// The order that was on show and what it was read from, unless something kept it from going.
-    pub(crate) order: Option<(Draft, Order)>,
+    /// `None` once the user has to see the form again before anything goes.
+    pub(crate) form: Option<Shown>,
     pub(crate) parts: Parts,
     /// The lengths the widgets were laid out with.
     pub(crate) lengths: Option<Lengths>,
@@ -102,6 +116,41 @@ pub(crate) struct Seen {
 pub(crate) struct Now {
     pub(crate) sums: Sums,
     pub(crate) gate: Gate,
+}
+
+/// The account and the market that an order is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Home {
+    account: String,
+    is_live: bool,
+    symbol: String,
+}
+
+/// An order that went out and isn't on show: the user is somewhere else, or started another.
+#[derive(Debug)]
+struct Call {
+    id: u64,
+    home: Home,
+    draft: Draft,
+    sending: Sending,
+    /// Whether the user started another order beside it, so that it doesn't come back.
+    is_let_go: bool,
+}
+
+/// What a press is made with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Presser {
+    Button(Button),
+    Finger(u64),
+}
+
+/// A press that isn't let go yet.
+#[derive(Debug)]
+struct Down {
+    by: Presser,
+    /// The form as it was on show when the press went down on the button. That is what goes, whatever
+    /// the price does before the press ends.
+    held: Option<Shown>,
 }
 
 /// The order ticket.
@@ -115,11 +164,23 @@ pub(crate) struct Ticket {
     range: Option<f64>,
     pub(crate) draft: Draft,
     pub(crate) sending: Sending,
+    /// Which of the ticket's calls to the host that is.
+    pub(crate) call: u64,
+    /// The others whose news may still come.
+    calls: Vec<Call>,
+    /// The orders beside which the user started another.
+    let_go: Vec<OrderName>,
+    pub(crate) host: Host,
     /// Whether the user tried to send the draft, so that an empty field is a mistake.
     pub(crate) was_tried: bool,
-    /// The market the draft is for.
+    /// What the draft is for, and the last market the app named.
+    home: Option<Home>,
     symbol: Option<String>,
-    /// Whether the press that is down made the ticket write a number out. It sends nothing.
+    /// The presses that are down, the first one first.
+    down: Vec<Down>,
+    /// What the press was made with that ends with this input.
+    ending: Option<Presser>,
+    /// Whether a press that is down made the ticket write a number out. Nothing goes until all are up.
     is_press_spent: bool,
     pub(crate) seen: Seen,
     /// Where the pointer is, while it's over the panel.
@@ -135,16 +196,8 @@ pub(crate) struct Ticket {
 
 impl Ticket {
     pub(crate) fn new() -> Self {
-        let mut ui = Ui::new();
-        ui.set_semantic_tree(true);
-        ui.set_roles(Roles {
-            // The text on a selection keeps its colour, so it needs a ground that every theme's text
-            // can stand on. That of a chosen row is black in Swiss.
-            selected_row: ColorToken::Track,
-            ..Roles::default()
-        });
         Self {
-            ui,
+            ui: widgets(),
             ..Self::default()
         }
     }
@@ -166,18 +219,74 @@ impl Ticket {
             books: &self.books,
             market,
             most_value: account.and_then(|account| account.most_value),
+            own: self.own_name(),
         })
     }
 
+    /// The orders by hand whose outcome nobody knows, that the broker doesn't list, and beside which
+    /// the user hasn't started another.
+    fn unsettled(&self) -> impl Iterator<Item = Row> + '_ {
+        let all = self.market().into_iter();
+        let all = all.flat_map(|market| unlisted(&self.books, market));
+        all.filter(|order| {
+            let was_let_go = self
+                .let_go
+                .iter()
+                .any(|&name| order.name.is(Name::by_hand(name)));
+            order.name.by_strategy != Some(true) && !was_let_go
+        })
+    }
+
+    /// The name of the order on show, if it went out. Before the broker has answered it is the one the
+    /// app lists with the same numbers.
+    fn own_name(&self) -> Option<OrderName> {
+        let Sending::Waiting(order) = &self.sending else {
+            return self.sending.name();
+        };
+        let prices = Prices {
+            limit: order.limit,
+            stop: order.stop,
+        };
+        let own = self
+            .unsettled()
+            .find(|one| one.remaining == Some(order.size) && one.prices == Some(prices))?;
+        Some((own.name.time, own.name.id?))
+    }
+
+    /// The app's word that another order may start, if it is about one that keeps the form shut.
+    fn new_order(&self) -> Option<&NewOrder> {
+        let new_order = self.account.as_ref()?.new_order.as_ref()?;
+        let beside = new_order.beside;
+        let is_open = self.sending.name() == Some(beside)
+            || self
+                .unsettled()
+                .any(|order| order.name.is(Name::by_hand(beside)));
+        is_open.then_some(new_order)
+    }
+
+    /// What became of the last order here. One the app lists as unknown counts, also if the ticket has
+    /// forgotten it or never sent it.
+    fn answer(&self) -> Option<Answer> {
+        let own = self.sending.answer(&self.books);
+        match own {
+            Some(Answer::Sending) if self.new_order().is_none() => own,
+            Some(Answer::Sending | Answer::Unknown) => Some(Answer::Unknown),
+            _ if self.unsettled().next().is_some() => Some(Answer::Unknown),
+            _ => own,
+        }
+    }
+
     pub(crate) fn now(&self) -> Now {
-        let sums = self.on().map(|on| Sums::of(&self.draft, on));
-        let answer = self.sending.answer(&self.books);
+        let mut held = self.down.iter().filter_map(|down| down.held.as_ref());
+        let sums = held.next().map(|shown| shown.sums.clone());
+        let sums = sums.or_else(|| self.on().map(|on| Sums::of(&self.draft, on)));
         Now {
             sums: sums.unwrap_or_default(),
             gate: Gate::of(
                 &self.broker,
                 self.account.as_ref(),
-                answer.as_ref(),
+                self.answer().as_ref(),
+                self.new_order(),
                 self.draft.kind,
             ),
         }
@@ -261,10 +370,22 @@ impl Ticket {
             self.put_caret_last(field);
         }
         if has_to_be_seen {
-            // Nothing goes before a View has shown it.
-            self.seen.order = None;
+            self.hide();
         }
         has_to_be_seen
+    }
+
+    /// Nothing goes before another View has shown the form.
+    fn hide(&mut self) {
+        self.seen.form = None;
+        self.let_numbers_go();
+    }
+
+    /// The numbers follow the price again while a press is down, and that press sends nothing.
+    fn let_numbers_go(&mut self) {
+        for down in &mut self.down {
+            down.held = None;
+        }
     }
 
     fn put_caret_last(&mut self, field: Field) {
@@ -293,15 +414,31 @@ impl Ticket {
         }
     }
 
-    /// Takes in what became of the order that was sent. Nothing calls it before the engine's call for
-    /// a panel's order is there (TJKDev1/achartengine#1019).
+    /// Takes in what became of the order that the `call` was for, wherever the user is by now. Nothing
+    /// calls it before the engine's call for a panel's order is there (TJKDev1/achartengine#1019).
     #[cfg_attr(
         not(test),
         expect(dead_code, reason = "the ticket can't ask yet (#201)")
     )]
-    pub(crate) fn hear(&mut self, news: News) {
-        self.sending.hear(news);
-        self.follow();
+    pub(crate) fn hear(&mut self, call: u64, news: News) {
+        if call == self.call && self.sending != Sending::Nothing {
+            self.sending.hear(news);
+            self.follow();
+            return;
+        }
+        let Some(at) = self.calls.iter().position(|one| one.id == call) else {
+            return;
+        };
+        let Some(one) = self.calls.get_mut(at) else {
+            return;
+        };
+        one.sending.hear(news);
+        if !one.is_let_go || matches!(one.sending, Sending::Waiting(_)) {
+            return;
+        }
+        // Its name is all that was missing: the app may list it by that.
+        self.let_go.extend(one.sending.name());
+        self.calls.remove(at);
     }
 
     /// Starts a new draft once the last order is placed: on the same side and at the same price, with
@@ -325,13 +462,71 @@ impl Ticket {
         self.was_tried = false;
     }
 
-    /// Starts empty, as for another account or another market: an order for one never goes to the
-    /// next.
+    /// Starts empty, and nothing brings back what was typed before.
     fn start_over(&mut self) {
         self.draft = Draft::default();
         self.sending = Sending::default();
         self.was_tried = false;
-        self.seen.order = None;
+        self.hide();
+        let focus = self.ui.focus().filter(|&key| key != NEW_ORDER);
+        self.ui = widgets();
+        self.ui.set_focus(focus);
+    }
+
+    /// Puts the order on show with the others, if one went out.
+    fn put_away(&mut self, is_let_go: bool) {
+        let sending = std::mem::take(&mut self.sending);
+        let Some(home) = self.home.clone().filter(|_| sending != Sending::Nothing) else {
+            return;
+        };
+        self.calls.push(Call {
+            id: self.call,
+            home,
+            draft: std::mem::take(&mut self.draft),
+            sending,
+            is_let_go,
+        });
+    }
+
+    /// Turns to the account and the market that the app names now. An order for one never goes to the
+    /// next, so the ticket starts empty there. One that went out comes back with its own.
+    fn go_home(&mut self) {
+        let account = self.account.as_ref().zip(self.symbol.as_ref());
+        let home = account.map(|(account, symbol)| Home {
+            account: account.name.clone(),
+            is_live: account.is_live,
+            symbol: symbol.clone(),
+        });
+        if home == self.home {
+            return;
+        }
+        self.put_away(false);
+        self.start_over();
+        let mut calls = self.calls.iter();
+        let own = calls.position(|call| !call.is_let_go && Some(&call.home) == home.as_ref());
+        if let Some(at) = own {
+            let call = self.calls.remove(at);
+            self.call = call.id;
+            self.draft = call.draft;
+            self.sending = call.sending;
+        }
+        self.home = home;
+    }
+
+    /// Starts another order beside the ones nobody knows about. These still count, and the ticket
+    /// never sends one again.
+    fn begin_another(&mut self) {
+        let unsettled: Vec<OrderName> = self
+            .unsettled()
+            .filter_map(|order| Some((order.name.time, order.name.id?)))
+            .collect();
+        self.let_go.extend(unsettled);
+        self.let_go.extend(self.sending.name());
+        // One without a name yet will have it from its news.
+        if matches!(self.sending, Sending::Waiting(_)) {
+            self.put_away(true);
+        }
+        self.start_over();
     }
 
     /// Sends the order that is on show, once, if nothing keeps it from going. The order goes as the
@@ -358,11 +553,27 @@ impl Ticket {
             }
             return;
         }
-        let shown = self.seen.order.take();
-        let Some((_, order)) = shown.filter(|(draft, _)| self.is_same(draft)) else {
+        let shown = match self.ending {
+            // What the button said when this press went down on it.
+            Some(by) => {
+                let down = self.down.iter().find(|down| down.by == by);
+                down.and_then(|down| down.held.as_ref())
+            }
+            None => self.seen.form.as_ref(),
+        };
+        let shown = shown.filter(|shown| self.is_same(&shown.draft));
+        let Some(order) = shown.and_then(|shown| shown.order.clone()) else {
             return;
         };
+        let Host(ask) = self.host;
+        match ask(&order) {
+            // Another press does it. There is nothing to say until then.
+            Asked::NoPress => return,
+            Asked::Taken => {}
+        }
+        self.hide();
         self.was_tried = false;
+        self.call += 1;
         self.sending = Sending::Waiting(order);
     }
 
@@ -381,6 +592,7 @@ impl Ticket {
     fn act(&mut self, message: Message) {
         if message != Message::Send {
             self.touch();
+            self.let_numbers_go();
         }
         match message {
             Message::Edit(field, text) => self.draft.texts.of_mut(field).edit(&text),
@@ -404,6 +616,11 @@ impl Ticket {
             Message::SetStop(is_on) => self.set_exit(Field::Stop, is_on),
             Message::SetTarget(is_on) => self.set_exit(Field::Target, is_on),
             Message::Send => self.send(),
+            Message::NewOrder => {
+                if self.now().gate.press == Press::NewOrder {
+                    self.begin_another();
+                }
+            }
         }
     }
 
@@ -517,6 +734,7 @@ impl Ticket {
             -far
         };
         self.touch();
+        self.let_numbers_go();
         if let Some(text) = self.moved_by(field, way) {
             self.write(field, text);
         }
@@ -553,28 +771,38 @@ impl Ticket {
 
     /// Notes where the pointer is, what a press went down on, and whether the user is on the keyboard.
     fn notice(&mut self, event: &InputEvent) {
-        let down = match event {
+        match event {
             // The release of a key that closed something else isn't the user's move to the keyboard.
-            InputEvent::Key(key) => {
-                self.keyboard |= key.state != KeyState::Released;
-                return;
-            }
+            InputEvent::Key(key) => self.keyboard |= key.state != KeyState::Released,
             InputEvent::Pointer(pointer) => {
                 self.pointer = (pointer.action != PointerAction::Left).then_some(pointer.point);
-                pointer.action == PointerAction::Pressed(Button::Primary)
             }
-            InputEvent::Touch(touch) => touch.phase == TouchPhase::Started,
-            InputEvent::Wheel(_) => return,
+            InputEvent::Touch(_) | InputEvent::Wheel(_) => {}
+        }
+        let Some(press) = press_of(event).filter(|press| press.is_down) else {
+            return;
         };
-        if down {
+        // One whose end got lost starts again.
+        self.down.retain(|down| down.by != press.by);
+        self.is_press_spent &= !self.down.is_empty();
+        let mut held = None;
+        if press.by.is_main() {
             self.keyboard = false;
-            self.is_press_spent = false;
-            let point = match event {
-                InputEvent::Pointer(pointer) => pointer.point,
-                InputEvent::Touch(touch) => touch.point,
-                InputEvent::Key(_) | InputEvent::Wheel(_) => return,
-            };
-            self.held = self.seen.parts.at(point).map(|part| part.key);
+            self.held = self.seen.parts.at(press.point).map(|part| part.key);
+            if self.held == Some(SEND) {
+                let shown = self.seen.form.clone();
+                held = shown.filter(|shown| self.is_same(&shown.draft));
+            }
+        }
+        let by = press.by;
+        self.down.push(Down { by, held });
+    }
+
+    /// Lets the numbers go that a press holds once the button takes none any more, as in an account
+    /// that was locked meanwhile.
+    fn check_presses(&mut self) {
+        if !self.down.is_empty() && self.now().gate.press != Press::Open {
+            self.let_numbers_go();
         }
     }
 
@@ -609,8 +837,8 @@ impl Ticket {
     }
 
     /// Does what an input asked for: first the edits, then the field that the user left is written out,
-    /// and then the rest.
-    fn take_in(&mut self, messages: Vec<Message>, left: Option<Field>, is_press: bool) {
+    /// and then the rest. `is_down` says that a press went down with it.
+    fn take_in(&mut self, messages: Vec<Message>, left: Option<Field>, is_down: bool) {
         let is_edit = |message: &Message| matches!(message, Message::Edit(..));
         let (edits, others): (Vec<_>, Vec<_>) = messages.into_iter().partition(is_edit);
         let was_edited = !edits.is_empty();
@@ -619,43 +847,69 @@ impl Ticket {
         }
         let has_to_be_seen = left.is_some_and(|field| self.settle(field));
         // The press that leaves a field goes down before the button is pressed.
-        self.is_press_spent |= is_press && (has_to_be_seen || was_edited);
+        self.is_press_spent |= is_down && (has_to_be_seen || was_edited);
         for message in others {
             self.act(message);
         }
     }
 }
 
+/// The widgets before the user touched them.
+fn widgets() -> Ui {
+    let mut ui = Ui::new();
+    ui.set_semantic_tree(true);
+    ui.set_roles(Roles {
+        // The text on a selection keeps its colour, so it needs a ground that every theme's text can
+        // stand on. That of a chosen row is black in Swiss.
+        selected_row: ColorToken::Track,
+        ..Roles::default()
+    });
+    ui
+}
+
 fn is_field(key: Key) -> bool {
     Field::ALL.into_iter().any(|field| key_of(field) == key)
 }
 
-/// Whether a press goes down with `event`.
-fn is_down(event: &panel::Event) -> bool {
-    match event {
-        panel::Event::Input(InputEvent::Pointer(pointer)) => {
-            matches!(pointer.action, PointerAction::Pressed(_))
-        }
-        panel::Event::Input(InputEvent::Touch(touch)) => touch.phase == TouchPhase::Started,
-        panel::Event::Input(InputEvent::Key(_) | InputEvent::Wheel(_)) | panel::Event::Text(_) => {
-            false
+impl Presser {
+    /// Whether it presses what is under it. The other buttons of a mouse only move the keyboard.
+    fn is_main(self) -> bool {
+        match self {
+            Self::Button(button) => button == Button::Primary,
+            Self::Finger(_) => true,
         }
     }
 }
 
-/// Whether a press ends with `event`.
-fn is_up(event: &panel::Event) -> bool {
-    match event {
-        panel::Event::Input(InputEvent::Pointer(pointer)) => {
-            pointer.action == PointerAction::Released(Button::Primary)
+/// A press that goes down or up.
+#[derive(Clone, Copy, Debug)]
+struct PressEvent {
+    by: Presser,
+    is_down: bool,
+    point: Point,
+}
+
+fn press_of(event: &InputEvent) -> Option<PressEvent> {
+    let (by, is_down, point) = match event {
+        InputEvent::Pointer(pointer) => {
+            let (button, is_down) = match pointer.action {
+                PointerAction::Pressed(button) => (button, true),
+                PointerAction::Released(button) => (button, false),
+                PointerAction::Moved | PointerAction::Left => return None,
+            };
+            (Presser::Button(button), is_down, pointer.point)
         }
-        panel::Event::Input(InputEvent::Touch(touch)) => {
-            matches!(touch.phase, TouchPhase::Ended | TouchPhase::Cancelled)
+        InputEvent::Touch(touch) => {
+            let is_down = match touch.phase {
+                TouchPhase::Started => true,
+                TouchPhase::Ended | TouchPhase::Cancelled => false,
+                TouchPhase::Moved => return None,
+            };
+            (Presser::Finger(touch.finger), is_down, touch.point)
         }
-        panel::Event::Input(InputEvent::Key(_) | InputEvent::Wheel(_)) | panel::Event::Text(_) => {
-            false
-        }
-    }
+        InputEvent::Key(_) | InputEvent::Wheel(_) => return None,
+    };
+    Some(PressEvent { by, is_down, point })
 }
 
 impl Node for Ticket {
@@ -673,6 +927,7 @@ impl Node for Ticket {
         inputs: &[Input<'_>],
     ) -> Result<Vec<Vec<Change>>, NodeError> {
         self.books.read(inputs, context.starting_over());
+        self.check_presses();
         if let Some(bars) = inputs.last() {
             self.range = average_range(bars.dataset);
         }
@@ -685,20 +940,17 @@ impl Panel for Ticket {
     fn app_data(&mut self, data: &AppData) -> Result<(), String> {
         if let Some(broker) = market::read(data)? {
             self.broker = broker;
+            // While an account loads it has no market, and the last one stays.
             let symbol = self.market().map(|market| market.symbol.clone());
-            if symbol.is_some() && symbol != self.symbol {
-                self.start_over();
-                self.symbol = symbol;
-            }
+            self.symbol = symbol.or(self.symbol.take());
         }
         if let Some(account) = Account::read(data)? {
-            let is_other =
-                |was: &Account| (&was.name, was.is_live) != (&account.name, account.is_live);
-            if self.account.as_ref().is_some_and(is_other) {
-                self.start_over();
-            }
             self.account = Some(account);
         }
+        self.go_home();
+        // The order that is on show again may be placed by now, and its numbers must not stay.
+        self.follow();
+        self.check_presses();
         Ok(())
     }
 
@@ -729,6 +981,17 @@ impl Panel for Ticket {
                 });
             }
         }
+        let press = match event {
+            panel::Event::Input(input) => press_of(input),
+            panel::Event::Text(_) => None,
+        };
+        let is_down = press.is_some_and(|press| press.is_down);
+        self.ending = press.filter(|press| !press.is_down).map(|press| press.by);
+        if press.is_some() && self.ui.is_composing() {
+            // The press ends that, and the user hasn't seen the number that is left.
+            self.hide();
+            self.is_press_spent = true;
+        }
         let field = self.focused_field();
         let response = self.ask_widgets(event, lengths, measure);
         if let Some(text) = &response.copied {
@@ -738,10 +1001,13 @@ impl Panel for Ticket {
         let is_lost = matches!(event, panel::Event::Text(TextEvent::FocusLost));
         let left = field.filter(|_| is_lost || self.focused_field() != field);
         let has_messages = !response.messages.is_empty();
-        self.take_in(response.messages, left, is_down(event));
-        if is_up(event) {
-            self.held = None;
-            self.is_press_spent = false;
+        self.take_in(response.messages, left, is_down);
+        if let Some(by) = self.ending.take() {
+            self.down.retain(|down| down.by != by);
+            if by.is_main() {
+                self.held = None;
+            }
+            self.is_press_spent &= !self.down.is_empty();
         }
         self.cursor = match response.cursor {
             achart_ui::Cursor::Hand => Cursor::Hand,

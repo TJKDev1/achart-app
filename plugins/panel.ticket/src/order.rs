@@ -4,7 +4,7 @@
 //! asks for one order, and [`News`] says what became of that. The ticket makes the call once the engine
 //! has it (#201).
 
-use achart_plugin_account_view::books::{Books, News as Row, Outcome};
+use achart_plugin_account_view::books::{Books, Name, News as Row, Outcome};
 use achart_plugin_account_view::reason::{is_refusal, known, one_line};
 
 use crate::{Draft, Kind, Side, Sums};
@@ -65,6 +65,29 @@ pub(crate) enum News {
     NotSent(String),
 }
 
+/// What the host says at once when it is asked for an order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Asked {
+    /// It takes the order on, and news follow.
+    Taken,
+    /// It saw no press of the user's, as for the click that brings the window to the front.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the ticket can't ask yet (#201)")
+    )]
+    NoPress,
+}
+
+/// The one place where the ticket asks for an order. It takes any until the engine has its call.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Host(pub(crate) fn(&Order) -> Asked);
+
+impl Default for Host {
+    fn default() -> Self {
+        Self(|_| Asked::Taken)
+    }
+}
+
 /// Where the last order is.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) enum Sending {
@@ -113,6 +136,14 @@ impl Sending {
         };
     }
 
+    /// The name of the order that the ticket still shows, once it has one.
+    pub(crate) fn name(&self) -> Option<OrderName> {
+        match self {
+            Self::Answered(name) | Self::Unknown(name) => Some(*name),
+            Self::Nothing | Self::Waiting(_) | Self::NotSent(_) => None,
+        }
+    }
+
     /// What became of the order, as far as the broker's `books` show it. An answer alone doesn't say
     /// that an order was placed.
     pub(crate) fn answer(&self, books: &Books) -> Option<Answer> {
@@ -136,8 +167,8 @@ impl Sending {
 }
 
 /// What the rows of `books` say of the order `name`, if they name it.
-fn found((time, id): OrderName, books: &Books) -> Option<Answer> {
-    let is_it = |row: &&Row| row.by_hand && row.order == Some((time, id));
+fn found(name: OrderName, books: &Books) -> Option<Answer> {
+    let is_it = |row: &&Row| row.by_hand && row.order == Some(name);
     if let Some(row) = books.news.iter().find(is_it) {
         let word = known(row.reason.as_deref()).map_or("", |(_, why)| why);
         let own = row.message.as_deref().map(one_line).unwrap_or_default();
@@ -151,10 +182,8 @@ fn found((time, id): OrderName, books: &Books) -> Option<Answer> {
             Outcome::Filled | Outcome::PartlyFilled | Outcome::Ended => Answer::Placed,
         });
     }
-    let rests = books.orders.iter().any(|order| {
-        let name = order.name;
-        name.by_strategy != Some(true) && name.time == time && name.id == Some(id)
-    });
+    let name = Name::by_hand(name);
+    let rests = books.orders.iter().any(|order| order.name.is(name));
     rests.then_some(Answer::Placed)
 }
 

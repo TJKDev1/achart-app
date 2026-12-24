@@ -65,6 +65,13 @@ impl Parts {
         self.root.as_ref().and_then(|root| find(root, key))
     }
 
+    /// Changes the widget with `key`, as a screen reader gets it.
+    pub(crate) fn change(&mut self, key: Key, change: impl FnOnce(&mut Node)) {
+        if let Some(node) = self.root.as_mut().and_then(|root| find_mut(root, key)) {
+            change(node);
+        }
+    }
+
     /// `event` as the widgets get it.
     pub(crate) fn for_widgets(&self, event: &Input, held: Option<Key>) -> Input {
         let mut event = event.clone();
@@ -89,4 +96,12 @@ fn find(tree: &Node, key: Key) -> Option<&Node> {
         return Some(tree);
     }
     tree.children.iter().find_map(|child| find(child, key))
+}
+
+fn find_mut(tree: &mut Node, key: Key) -> Option<&mut Node> {
+    if tree.id == key.0 {
+        return Some(tree);
+    }
+    let mut children = tree.children.iter_mut();
+    children.find_map(|child| find_mut(child, key))
 }

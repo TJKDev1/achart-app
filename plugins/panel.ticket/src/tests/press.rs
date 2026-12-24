@@ -14,7 +14,7 @@ use crate::ticket::{SEND, key_of};
 use crate::{Field, Kind, Side};
 
 /// What the design's buy asks for.
-fn the_buy() -> Order {
+pub(super) fn the_buy() -> Order {
     Order {
         size: 0.05,
         limit: Some(95_400.0),
@@ -43,7 +43,7 @@ fn a_press_sends_the_order_that_is_on_show() {
         assert_eq!(screen.sent(), None);
         press(&mut screen);
         assert_eq!(screen.sent(), Some(&the_buy()), "{way}");
-        assert!(screen.shows("Sending"));
+        assert!(screen.shows("Sending\u{2026}"));
     }
 }
 
@@ -73,7 +73,7 @@ fn a_double_click_and_a_held_enter_make_one_order() {
     };
     click(&mut screen);
     assert_eq!(screen.sent(), Some(&the_buy()));
-    screen.ticket.hear(News::NotSent("late".to_owned()));
+    screen.ticket.hear(1, News::NotSent("late".to_owned()));
     click(&mut screen);
     assert_eq!(screen.sent(), None);
     screen.look();
@@ -98,7 +98,7 @@ fn a_press_that_writes_a_number_out_sends_nothing() {
             press(&mut screen);
             assert_eq!(screen.sent(), None, "{typed} with {way}");
             assert_eq!(screen.text(Field::Price), written);
-            assert!(screen.shows(written) && !screen.shows("Sending"));
+            assert!(screen.shows(written) && !screen.shows("Sending\u{2026}"));
             press(&mut screen);
             let limit = screen.sent().and_then(|order| order.limit);
             assert_eq!(limit, Some(price), "{typed} with {way} again");
@@ -272,7 +272,7 @@ fn answered(orders: &[&str], fills: &[&str]) -> Screen {
     screen.hear(News::Sent);
     assert!(screen.sent().is_some());
     screen.hear(News::Answered((time("9/13:03").0, 7)));
-    assert!(screen.shows("Sending"), "the rows aren't there yet");
+    assert!(screen.shows("Sending\u{2026}"), "the rows aren't there yet");
     let mut account = paper();
     account.orders = data(ORDERS, orders);
     account.hand_fills = data(FILLS, fills);
@@ -297,14 +297,14 @@ fn an_order_is_placed_once_the_brokers_rows_say_so() {
     }
     // Another order's row says nothing of it.
     let other = answered(&["9/13:03 8 0.05 0 95400 - - -"], &[]);
-    assert!(other.shows("Sending"));
+    assert!(other.shows("Sending\u{2026}"));
 }
 
 #[test]
 fn an_answer_can_be_a_refusal() {
     let refused = "9/13:03 9/13:03 7 0 0 0.05 - 95400 - no-cash -";
     let mut screen = answered(&[], &[refused]);
-    assert!(screen.shows("Paper refused") && !screen.shows("Sending"));
+    assert!(screen.shows("Paper refused") && !screen.shows("Sending\u{2026}"));
     assert_eq!(screen.text(Field::Amount), "0.0500", "the order stays");
     // The note goes with the first change.
     screen.fill(Field::Amount, "0.04");
