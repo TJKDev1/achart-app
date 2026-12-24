@@ -23,8 +23,7 @@ use achart_chart::{ChartError, ChartView};
 use achart_core::{ChartId, NodeId, Setting};
 use achart_desktop::{
     ColourPicker, Cursor, FormContext, FormEdit, FormFrame, Host, LayerTarget, LogicalSize,
-    PickerColours, PickerResponse, Platform, Preferences, SettingsScreen, Subject, TextArea,
-    WindowKey,
+    PickerColours, PickerResponse, Preferences, SettingsScreen, Subject, TextArea, WindowKey,
 };
 use achart_draw::input::{Button, Input, Key, KeyState, NamedKey, PointerAction, TextEvent};
 use achart_draw::theme::{LengthToken, Lengths, Theme};
@@ -931,6 +930,11 @@ impl SettingsUi {
         size: LogicalSize<u32>,
     ) -> Outcome {
         self.layout = Layout::compute(env.theme, env.room(size), self.shape(env));
+        if self.finds(input) {
+            // They take every key while they are open.
+            self.origin = None;
+            self.colour_pick = None;
+        }
         if let Some(outcome) = self.origin_input(env, input) {
             return outcome;
         }
@@ -976,9 +980,10 @@ impl SettingsUi {
 
     fn route_input(&mut self, env: SettingsEnv<'_>, input: &Input) -> Outcome {
         // The form's open list or colour picker hears of everything first: a press beside it only
-        // closes it. Tab may go on past the form's end from there, which `tab` sees to.
-        let is_tab = tab::direction(input).is_some();
-        if self.shows_form() && self.popover.is_some() && !is_tab {
+        // closes it. Tab may go on past the form's end from there, which `tab` sees to, and the
+        // shortcut to the search leaves the form.
+        let leaves = tab::direction(input).is_some() || self.finds(input);
+        if self.shows_form() && self.popover.is_some() && !leaves {
             let outcome = self.drive_form_input(env, input);
             if outcome.used {
                 self.focus = Focus::Form;
@@ -1181,10 +1186,7 @@ impl SettingsUi {
 
     fn key_input(&mut self, env: SettingsEnv<'_>, input: &Input) -> Outcome {
         self.focus = self.focused_part(env);
-        if self.layout.sidebar.is_some()
-            && !self.is_composing()
-            && sidebar::is_find(input, Platform::current())
-        {
+        if self.finds(input) && !self.is_composing() {
             return self.find(env);
         }
         // The form of an object that is gone uses no key, so Escape still closes Settings.
@@ -1196,7 +1198,7 @@ impl SettingsUi {
             if self.query.is_empty() {
                 outcome.actions.push(Action::Close);
             } else {
-                self.query.clear();
+                self.escape_search();
             }
             outcome.redraw = true;
             outcome.used = true;

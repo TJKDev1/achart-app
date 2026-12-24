@@ -31,9 +31,15 @@ pub(super) fn with_average(name: &str) -> (Fixture, NodeId, SeriesId) {
     fx.host.load_plugin(&moving_average_wasm(), &[]).unwrap();
     fx.host.load_series_plugin(&line_wasm()).unwrap();
     fx.host.set_chart_symbol(fx.chart, "BTC".into()).unwrap();
-    let defaults = your_defaults(&fx.host, MOVING_AVERAGE);
+    let (node, line) = add_drawn(&mut fx, MOVING_AVERAGE);
+    (fx, node, line)
+}
+
+/// Adds an average of 50 bars by `plugin` to the fixture's chart, with the line that draws it.
+pub(super) fn add_drawn(fx: &mut Fixture, plugin: &str) -> (NodeId, SeriesId) {
+    let defaults = your_defaults(&fx.host, plugin);
     let add = AddToChart {
-        plugin: MOVING_AVERAGE,
+        plugin,
         inputs: &Settings::new().with("length", 50i64),
         chart: fx.chart,
         pane: PaneChoice::Price,
@@ -41,7 +47,7 @@ pub(super) fn with_average(name: &str) -> (Fixture, NodeId, SeriesId) {
         your_defaults: defaults.as_your_defaults(),
     };
     let added = fx.app.windows.add_to_chart(&mut fx.host, &add).unwrap();
-    (fx, added.node, added.series[0])
+    (added.node, added.series[0])
 }
 
 fn open_subject(subject: Subject) -> ChromeMessage {
@@ -390,7 +396,7 @@ fn the_quick_panel_is_as_tall_as_its_form() {
 }
 
 /// Another series like `series` on the fixture's chart.
-fn copy_of(fx: &mut Fixture, series: SeriesId) -> SeriesId {
+pub(super) fn copy_of(fx: &mut Fixture, series: SeriesId) -> SeriesId {
     let copy = fx.host.graph().series(series).unwrap().clone();
     fx.host.graph_mut().add_series(copy).unwrap()
 }

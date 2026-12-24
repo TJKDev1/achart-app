@@ -9,7 +9,9 @@ use achart_draw::{Command, Font, Rect, Weight};
 use achart_ui::{Roles, Ui, Widget};
 
 use super::layout::{area_of, clipped_frame, local_input, round_line, translate_commands};
-use super::views::{ChromeMessage, NavSection, SEARCH_FIELD, search_keys, sidebar_tree};
+use super::views::{
+    CLEAR_FIELD, ChromeMessage, NavSection, SEARCH_FIELD, search_keys, sidebar_tree,
+};
 use super::{
     Focus, Outcome, SettingsEnv, SettingsUi, changed_entries, pages, search_fields, ui_text_area,
 };
@@ -226,6 +228,20 @@ impl SettingsUi {
         let lengths = nav_lengths(&lengths);
         let response = self.sidebar_ui.text(&tree, event, &lengths, measure);
         self.chrome_outcome(env.host, response)
+    }
+
+    /// Whether `input` is the shortcut to the search, and there is one.
+    pub(super) fn finds(&self, input: &Input) -> bool {
+        self.layout.sidebar.is_some() && is_find(input, Platform::current())
+    }
+
+    /// Ends the search on Escape. The button that ends it goes with it, and leaves the focus in the
+    /// field as a press on it does.
+    pub(super) fn escape_search(&mut self) {
+        self.query.clear();
+        if self.focus == Focus::Sidebar && self.sidebar_ui.focus() == Some(CLEAR_FIELD) {
+            self.focus_search();
+        }
     }
 
     /// Goes to the search field, and sends what was typed where the focus was.

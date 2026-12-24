@@ -26,7 +26,7 @@ use crate::indicators::Indicator;
 // Widget keys for the sidebar, header and custom views.
 const SIDEBAR_SCROLL: Key = Key::named("settings.sidebar.scroll");
 pub(super) const SEARCH_FIELD: Key = Key::named("settings.sidebar.search");
-const CLEAR_FIELD: Key = Key::named("settings.sidebar.clear");
+pub(super) const CLEAR_FIELD: Key = Key::named("settings.sidebar.clear");
 const NAV_SECTION: Key = Key::named("settings.nav");
 const CLOSE_BUTTON: Key = Key::named("settings.close");
 const ALL_SETTINGS_BUTTON: Key = Key::named("settings.all_settings");
@@ -724,7 +724,7 @@ pub(super) fn app_tree(
         // The first group is apart from the others, and a line parts those.
         let part = if index > 0 { &mut others } else { &mut column };
         if !part.is_empty() {
-            part.push(Widget::Divider);
+            part.push(line_between());
         }
         part.push(Widget::Grid(Grid {
             columns: 3,
@@ -741,6 +741,19 @@ pub(super) fn app_tree(
         children: others,
     }));
     scrolled(PANE_SCROLL, height, Gap::Large, column)
+}
+
+/// The line between two groups of the Appearance page. The page's cells start where a focus ring
+/// would, so its ends are a ring's width in, under those of the line below the scopes.
+fn line_between() -> Widget<'static, ChromeMessage> {
+    let ring = Track::Length(LengthToken::FocusWidth);
+    Widget::Grid(Grid {
+        columns: 3,
+        widths: vec![ring, Track::Fill, ring],
+        rows: RowHeight::Fit,
+        gap: Gap::None,
+        children: vec![Widget::Fill, Widget::Divider, Widget::Fill],
+    })
 }
 
 /// The cells of the app's setting `hit`: a dot if it is `changed`, its label, larger for one of the

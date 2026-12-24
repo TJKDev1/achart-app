@@ -999,12 +999,13 @@ fn the_appearance_page_puts_a_dot_label_and_control_in_columns() {
     assert_eq!(rows(grid), main);
     let [
         Widget::Grid(adjustments),
-        Widget::Divider,
+        Widget::Grid(line),
         Widget::Grid(plugins),
     ] = &others.children[..]
     else {
         panic!("expected two groups: {others:?}");
     };
+    assert!(matches!(&line.children[1], Widget::Divider), "{line:?}");
     assert_eq!(label(adjustments, 0), TextStyle::SmallStrong, "a heading");
     assert_eq!(label(adjustments, 1), TextStyle::Body);
     let labels = ["Adjustments", "Clear signal", "Red up", "Projector"];

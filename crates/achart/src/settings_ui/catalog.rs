@@ -589,13 +589,7 @@ fn collect_chart_changed(
             continue;
         };
         let labels = named_stack_labels(host, &stack);
-        // A plugin's own page and its one series or node on the chart share a group.
-        let is_named_apart = subject.name != display_name(host, &subject.plugin);
-        let page = if is_named_apart {
-            Destination::Subject(subject.subject)
-        } else {
-            Destination::Plugin(subject.plugin.clone())
-        };
+        let page = super::pages::page_of(host, Some(chart), subject.subject);
         let given = given_to_line(host, subject.subject, schema, &stack, &resolved);
         for field in schema.fields() {
             let setters = resolved.setters(&field.name);

@@ -589,6 +589,27 @@ pub(crate) fn user_wasm() -> Vec<u8> {
     )
 }
 
+/// The id of [`other_average_wasm`]'s plugin.
+pub(crate) const OTHER_AVERAGE_ID: &str = "test.other";
+
+/// The moving average under another id, so an indicator that goes by its plugin's name, which is
+/// "Other", and not by its length.
+pub(crate) fn other_average_wasm() -> Vec<u8> {
+    const OTHER: StaticManifest = StaticManifest {
+        id: OTHER_AVERAGE_ID,
+        name: None,
+        icon: None,
+        version: "1.0.0",
+        roles: &[Role::Compute],
+        permissions: &[],
+    };
+    const LEN: usize = OTHER.encoded_len();
+    with_sections(
+        &moving_average_wasm(),
+        &[(manifest::SECTION, OTHER.encode::<LEN>().unwrap().to_vec())],
+    )
+}
+
 /// The id of [`one_number_wasm`]'s plugin.
 pub(crate) const ONE_NUMBER_ID: &str = "test.number";
 

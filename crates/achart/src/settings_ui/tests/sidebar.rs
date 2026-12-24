@@ -7,18 +7,18 @@ use achart_draw::theme::{LengthToken, Lengths, Mode, Theme};
 use achart_draw::{Command, Point};
 
 use super::super::pages::mark_changed;
-use super::super::search::Destination;
 use super::super::sidebar::{find_keys, is_find, search_words};
-use super::super::views::{ChromeMessage, SEARCH_FIELD};
-use super::super::{Action, Change, EditTarget, Focus, SettingsUi, changed_entries, pages};
+use super::super::views::{CLEAR_FIELD, SEARCH_FIELD};
+use super::super::{Action, Change, EditTarget, Focus, Page, SettingsUi, changed_entries, pages};
 use super::interactions::{named, rings};
-use super::pages::{candles, own_page, with_average};
-use super::{Fixture, SIZE, click, drawn_text, key_press, near, primary, release};
+use super::pages::{add_drawn, candles, copy_of, own_page, with_average};
+use super::{Fixture, SIZE, click, drawn_text, escape, key_press, near, primary, release};
 use crate::bundled::{CANDLES, MOVING_AVERAGE};
-use crate::test_support::find_text_origin;
+use crate::charts::candles_of;
+use crate::test_support::{OTHER_AVERAGE_ID, find_text_origin, line_wasm, other_average_wasm};
 
 /// A press of F with `modifiers`.
-fn f_with(modifiers: Modifiers) -> Input {
+pub(super) fn f_with(modifiers: Modifiers) -> Input {
     let f = Key::Character("f".into());
     key_press(f.clone(), f, modifiers)
 }
@@ -117,10 +117,10 @@ fn the_shortcut_goes_to_the_search_and_sends_what_was_typed() {
     // The Quick panel has no search, and leaves the key to others.
     let subject = Subject::Node(fx.sample);
     let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), CANDLES);
-    let super::super::Page::Subject { target, .. } = own_page(&fx, subject) else {
+    let Page::Subject { target, .. } = own_page(&fx, subject) else {
         panic!("a subject's page");
     };
-    ui.page = super::super::Page::Subject {
+    ui.page = Page::Subject {
         subject,
         target,
         view: achart_host::View::Primary,
@@ -228,40 +228,129 @@ fn the_shortcut_waits_while_text_is_being_composed() {
     assert!(ui.sidebar_ui.is_composing(), "it isn't thrown away");
 }
 
+/// The pages of the navigation with a dot. Those of an object are indented.
+fn dotted(fx: &Fixture) -> Vec<String> {
+    let chart = Some(fx.chart);
+    let changed = changed_entries(&fx.host, fx.preferences(), chart);
+    let mut sections = pages::nav_sections(&fx.host, chart, &Page::App, 0);
+    mark_changed(&fx.host, chart, &mut sections, &changed);
+    let items = sections.into_iter().flat_map(|section| section.items);
+    let changed = items.filter(|item| item.changed);
+    changed
+        .map(|item| item.label.replace('\u{2003}', "> "))
+        .collect()
+}
+
+/// The names of the groups in Changed.
+fn groups(fx: &Fixture) -> Vec<String> {
+    let changed = changed_entries(&fx.host, fx.preferences(), Some(fx.chart));
+    changed.0.into_iter().map(|group| group.name).collect()
+}
+
+/// Sets `subject`'s own value of `field`, or takes it away.
+fn set_own(fx: &mut Fixture, subject: Subject, field: &str, value: Option<Setting>) {
+    let Page::Subject { target, .. } = own_page(fx, subject) else {
+        panic!("a subject's page");
+    };
+    fx.host.set_layer_value(&target, field, value).unwrap();
+}
+
+fn dashed() -> Setting {
+    Setting::Str("dashed".into())
+}
+
+#[test]
+fn an_object_named_as_its_plugin_has_its_dot_on_its_own_row() {
+    let mut fx = Fixture::new("sidebar-dots-named");
+    fx.host.load_plugin(&other_average_wasm(), &[]).unwrap();
+    fx.host.load_series_plugin(&line_wasm()).unwrap();
+    let (first, line) = add_drawn(&mut fx, OTHER_AVERAGE_ID);
+    set_own(&mut fx, Subject::Node(first), "length", None);
+    assert_eq!(dotted(&fx), Vec::<String>::new());
+
+    // The line's is on the page of what it draws, and none is on Line.
+    set_own(&mut fx, Subject::Series(line), "line_style", Some(dashed()));
+    assert_eq!(dotted(&fx), ["> Other"]);
+    set_own(&mut fx, Subject::Series(line), "line_style", None);
+
+    // One of two, then both, which Changed keeps apart.
+    let (second, _) = add_drawn(&mut fx, OTHER_AVERAGE_ID);
+    assert_eq!(dotted(&fx), ["> Other"], "only the second's length");
+    assert_eq!(groups(&fx), ["Other"]);
+    let longer = Some(Setting::Int(80));
+    set_own(&mut fx, Subject::Node(first), "length", longer);
+    assert_eq!(dotted(&fx), ["> Other", "> Other"]);
+    assert_eq!(groups(&fx), ["Other", "Other"]);
+
+    // Your defaults are on the plugin's own row.
+    set_own(&mut fx, Subject::Node(first), "length", None);
+    set_own(&mut fx, Subject::Node(second), "length", None);
+    let on = [("length", Some(Setting::Int(33)))];
+    fx.host
+        .set_your_defaults(OTHER_AVERAGE_ID, &Variant::All, &on)
+        .unwrap();
+    assert_eq!(dotted(&fx), ["Other"]);
+}
+
+#[test]
+fn the_second_candles_have_a_dot_of_their_own() {
+    let mut fx = Fixture::new("sidebar-dots-candles");
+    let (first, _) = candles_of(fx.host.graph(), fx.chart).unwrap();
+    let hollow = || Some(Setting::Bool(true));
+    set_own(&mut fx, Subject::Series(first), "hollow", hollow());
+    let on = [("up_body", Some(Setting::Str("#123456".into())))];
+    fx.host
+        .set_your_defaults(CANDLES, &Variant::All, &on)
+        .unwrap();
+    // The page of the only candles is also their plugin's.
+    assert_eq!((dotted(&fx), groups(&fx)), one("Candles"));
+
+    let second = copy_of(&mut fx, first);
+    set_own(&mut fx, Subject::Series(first), "hollow", None);
+    set_own(&mut fx, Subject::Series(second), "hollow", hollow());
+    assert_eq!(dotted(&fx), ["Candles", "> Candles"]);
+    assert_eq!(groups(&fx), ["Candles", "Candles"]);
+}
+
+/// One page with a dot and one group in Changed, both called `name`.
+fn one(name: &str) -> (Vec<String>, Vec<String>) {
+    (vec![name.to_owned()], vec![name.to_owned()])
+}
+
+#[test]
+fn escape_on_the_clear_button_goes_back_to_the_field() {
+    let fx = Fixture::new("sidebar-escape-clear");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
+    drop(ui.input(env, &f_with(primary()), SIZE));
+    drop(ui.text(env, &TextEvent::Commit("up".into())));
+    drop(ui.draw(env, SIZE));
+    drop(ui.input(env, &named(NamedKey::Tab), SIZE));
+    assert_eq!(ui.sidebar_ui.focus(), Some(CLEAR_FIELD));
+    assert_eq!(ui.input(env, &escape(), SIZE).actions, []);
+    assert_eq!(ui.query, "");
+    assert_eq!(rings(&theme, &ui.draw(env, SIZE)).len(), 1);
+    assert_eq!(
+        (ui.focus, ui.sidebar_ui.focus()),
+        (Focus::Sidebar, Some(SEARCH_FIELD))
+    );
+    drop(ui.text(env, &TextEvent::Commit("hollow".into())));
+    assert_eq!(ui.query, "hollow");
+}
+
 #[test]
 fn a_page_with_a_change_has_a_dot() {
     let (mut fx, average, line) = with_average("sidebar-dots");
-    let dotted = |fx: &Fixture| -> Vec<String> {
-        let chart = Some(fx.chart);
-        let changed = changed_entries(&fx.host, fx.preferences(), chart);
-        let page = super::super::Page::App;
-        let mut sections = pages::nav_sections(&fx.host, chart, &page, 0);
-        mark_changed(&fx.host, chart, &mut sections, &changed);
-        let items = sections.into_iter().flat_map(|section| section.items);
-        let changed = items.filter(|item| item.changed);
-        changed.map(|item| item.label.trim().to_owned()).collect()
-    };
     // Its length of 50 isn't the default.
-    assert_eq!(dotted(&fx), ["EMA 50"]);
-    let own = |fx: &Fixture, subject: Subject| {
-        let super::super::Page::Subject { target, .. } = own_page(fx, subject) else {
-            panic!("a subject's page");
-        };
-        target
-    };
-    let target = own(&fx, Subject::Node(average));
-    fx.host.set_layer_value(&target, "length", None).unwrap();
+    assert_eq!(dotted(&fx), ["> EMA 50"]);
+    set_own(&mut fx, Subject::Node(average), "length", None);
     assert_eq!(dotted(&fx), Vec::<String>::new());
 
     // A line's is on the page of its average, and the candles' own on their plugin's.
-    let target = own(&fx, Subject::Series(line));
-    let dashed = Some(Setting::Str("dashed".into()));
-    fx.host
-        .set_layer_value(&target, "line_style", dashed)
-        .unwrap();
-    let target = own(&fx, candles(&fx));
-    let hollow = Some(Setting::Bool(true));
-    fx.host.set_layer_value(&target, "hollow", hollow).unwrap();
+    set_own(&mut fx, Subject::Series(line), "line_style", Some(dashed()));
+    let on_candles = candles(&fx);
+    set_own(&mut fx, on_candles, "hollow", Some(Setting::Bool(true)));
     let on = [("length", Some(Setting::Int(33)))];
     fx.host
         .set_your_defaults(MOVING_AVERAGE, &Variant::All, &on)

@@ -15,10 +15,13 @@ use super::super::views::ChromeMessage;
 use super::super::{
     Action, Change, EditTarget, Focus, Move, Page, SettingsEnv, SettingsUi, SubjectOpen,
 };
+use super::colour_pick::{open as open_colour, searched};
 use super::interactions::{draws_ring, named};
 use super::pages::{candles, defaults_of, page_of, with_average};
+use super::sidebar::f_with;
 use super::{
-    Fixture, SIZE, add_average, click, drawn_text, escape, near, plugin_defaults, release, send,
+    Fixture, SIZE, add_average, click, drawn_text, escape, near, plugin_defaults, primary, release,
+    send,
 };
 use crate::bundled::{CANDLES, KRAKEN_SOURCE, LINE, MOVING_AVERAGE, SAMPLE_SOURCE, SHELL_DEFAULT};
 use crate::test_support::{find_text_origin, kraken_wasm, shell_wasm};
@@ -338,6 +341,42 @@ fn a_press_beside_the_colour_picker_closes_only_the_picker() {
     assert_eq!(press(&mut ui, env, outside), [], "Settings stays open");
     drop(ui.draw(env, SIZE));
     assert_eq!(ui.popover, None);
+}
+
+#[test]
+fn the_shortcut_to_the_search_closes_a_card_and_a_picker() {
+    let mut fx = Fixture::new("origin-find");
+    set_for_all(&mut fx.host, CANDLES, "hollow", Setting::Bool(true));
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let open_page = || SettingsUi::open_plugin(fx.window, Some(fx.chart), CANDLES);
+    let goes_to_search = |ui: &mut SettingsUi| {
+        let found = ui.input(env, &f_with(primary()), SIZE);
+        assert!(found.used && found.redraw);
+        assert_eq!(found.actions, []);
+        drop(ui.draw(env, SIZE));
+        assert!(ui.origin.is_none() && ui.colour_pick.is_none());
+        assert_eq!(ui.popover, None);
+        drop(ui.text(env, &TextEvent::Commit("x".into())));
+        assert!(ui.query.contains('x'), "{}", ui.query);
+    };
+
+    let mut ui = open_page();
+    drop(open(&mut ui, env, "Hollow up candles"));
+    assert!(ui.origin.is_some());
+    goes_to_search(&mut ui);
+
+    let mut ui = open_page();
+    let label = dot(&mut ui, env, "Up");
+    let field = Point::new(ui.form_area(env).x + 240.0, label.y);
+    assert_eq!(press(&mut ui, env, field), []);
+    drop(ui.draw(env, SIZE));
+    assert!(ui.popover.is_some());
+    goes_to_search(&mut ui);
+
+    let mut ui = searched(&fx);
+    open_colour(&mut ui, env);
+    goes_to_search(&mut ui);
 }
 
 #[test]

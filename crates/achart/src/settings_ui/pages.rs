@@ -205,29 +205,25 @@ pub(super) fn mark_changed(
     }
 }
 
-/// The page in the navigation of each of `destinations`: a line's is that of what it draws, and an
-/// object's without a page of its own is its plugin's.
+/// The page of the values of `subject`, a series or node of `chart`: its plugin's if `subject` is
+/// the one object of that, and otherwise its own.
+pub(super) fn page_of(host: &Host, chart: Option<ChartId>, subject: Subject) -> Destination {
+    let plugin = subject_plugin(host, subject);
+    let shared = plugin.filter(|plugin| object_on(host, chart, plugin) == Some(subject));
+    shared.map_or(Destination::Subject(subject), Destination::Plugin)
+}
+
+/// The page in the navigation of each of `destinations`. A line's is that of what it draws.
 fn listed_pages<'a>(
     host: &Host,
     chart: Option<ChartId>,
     destinations: impl Iterator<Item = &'a Destination>,
 ) -> Vec<Destination> {
-    let objects = objects(host, chart);
-    let page_of = |destination: &Destination| {
-        let Destination::Subject(subject) = *destination else {
-            return destination.clone();
-        };
-        let subject = object_of(host, subject);
-        let plugin = objects
-            .iter()
-            .find(|object| object.subject == subject)
-            .map(|object| &object.plugin)
-            .filter(|plugin| object_on(host, chart, plugin) == Some(subject));
-        plugin.map_or(Destination::Subject(subject), |plugin| {
-            Destination::Plugin(plugin.clone())
-        })
+    let listed = |destination: &Destination| match destination {
+        Destination::Subject(subject) => page_of(host, chart, object_of(host, *subject)),
+        Destination::App | Destination::Plugin(_) => destination.clone(),
     };
-    destinations.map(page_of).collect()
+    destinations.map(listed).collect()
 }
 
 /// The plugins' part of the navigation.

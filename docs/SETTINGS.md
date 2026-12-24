@@ -185,7 +185,8 @@ an undo the toast offers Redo ("Undone: hollow up candles").
 ## 7. Search, Changed, "Why this value?" and Inspect
 
 **Search** finds fields across every plugin and App. Ctrl+F, or ⌘F on macOS, goes to it from
-anywhere in the dialog, and the empty field shows those keys. Labels and aliases match even when the
+anywhere in the dialog, also from an open list, dot's card or colour picker, which it closes. The
+empty field shows those keys. The Quick panel has no search. Labels and aliases match even when the
 letters appear in order with gaps. These matches rank above keywords, followed by matches in the
 page name, group or help. Results are grouped by page, the page of the best match first, each with
 where its changes apply and a way to the whole page. They can be edited in place. While a search
