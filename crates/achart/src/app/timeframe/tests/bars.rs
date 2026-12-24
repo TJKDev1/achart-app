@@ -12,12 +12,12 @@ use achart_draw::Point;
 use achart_draw::input::{
     Button, Input, Modifiers, NamedKey, PointerAction, PointerEvent, TextEvent,
 };
-use achart_host::Command;
 use achart_host::palette::PlanStep;
 use achart_palette::{KeyEdit, check_plan};
 use achart_view::LinkGroup;
 
-use super::{chart_in, pick, show_catalog, show_kraken, shown, split};
+use super::names::only_name;
+use super::{chart_in, own_layer, pick, show_catalog, show_kraken, shown, split};
 use crate::app::tests::type_in;
 use crate::app::{
     AChart, DARK_MODE, NEW_WORKSPACE, OPEN, PALETTE, PALETTE_ADD, PALETTE_SYMBOLS, REDO, UNDO,
@@ -25,8 +25,8 @@ use crate::app::{
 use crate::bundled::{LINE, MOVING_AVERAGE, VOLUME};
 use crate::settings_ui::{Action, Change, EditTarget};
 use crate::test_support::{
-    FEED_ID, bars_with_volume, catalog_wasm, empty_folder, feed_wasm, find_text_origin, full_app,
-    named_key_press,
+    FEED_ID, add_plugin_node, bars_with_volume, catalog_wasm, empty_folder, feed_wasm,
+    find_text_origin, full_app, named_key_press,
 };
 use crate::{charts, workspace};
 
@@ -250,9 +250,6 @@ fn the_bar_offers_the_timeframes_the_charts_source_has() {
     app.rebuild_keymap(&mut host);
     let kraken = ["1m", "5m", "15m", "30m", "1h", "4h", "1D", "1W", "15D"];
     assert_eq!(offers(&mut app, &mut host, "More", WIDE), kraken);
-    let rows = crate::app::user_commands(&host).commands;
-    let is_listed = |command: &Command| command.id.starts_with("chart.timeframe.");
-    assert!(!rows.iter().any(is_listed), "only the shell reads the list");
 
     show_catalog(&mut app, &mut host, window, chart);
     app.rebuild_keymap(&mut host);
@@ -299,17 +296,17 @@ fn a_changed_shortcut_keeps_the_sources_timeframes() {
 #[test]
 fn a_source_without_a_name_gets_its_timeframes_too() {
     let folder = empty_folder("bars-nameless");
-    let (_app, mut host, _window) = full_app(&folder);
+    let (mut app, mut host, window) = full_app(&folder);
+    let chart = chart_in(&app, window);
     host.load_plugin(&feed_wasm(), &[]).unwrap();
-    let listed = crate::app::shell_commands(&host).commands;
-    let of_feed = |id: &str| {
-        let found = listed.iter().find(|command| command.id == id);
-        found.map(|command| command.title.clone())
-    };
-    let hour = of_feed(&format!("chart.timeframe.{FEED_ID}.1h"));
-    // The View names a chart's source so, by its id without a name of its own.
-    assert_eq!(hour.as_deref(), Some(FEED_ID));
-    assert!(of_feed("chart.timeframe").is_some());
+    let feed = add_plugin_node(&mut host, FEED_ID);
+    let owner = Some(Owner::Chart(chart));
+    host.graph_mut().set_owner(feed, owner).unwrap();
+    let layout = app.windows.window(window).unwrap().layout().unwrap();
+    let layout = layout.chart(chart).unwrap();
+    charts::show_bars(host.graph_mut(), &app.bars, chart, layout, feed).unwrap();
+    click(&mut app, &mut host, window, "4h", WIDE);
+    check(&mut app, &mut host, chart, 240, "4h");
 }
 
 #[test]
@@ -377,7 +374,7 @@ fn a_setting_and_a_plan_name_the_bars_they_load() {
     check(&mut app, &mut host, chart, 240, "4h");
 
     let target = EditTarget::Layer {
-        target: super::super::own_layer(crate::bundled::SAMPLE_SOURCE, node),
+        target: own_layer(crate::bundled::SAMPLE_SOURCE, node),
         field: field(),
     };
     let change = Change::Set(Setting::from("15m"));
@@ -420,7 +417,7 @@ fn a_linked_half_that_shares_the_source_keeps_its_bars() {
             .unwrap();
     }
     // A setting of the shared source goes with the copy.
-    let shared = super::super::own_layer(crate::bundled::SAMPLE_SOURCE, node(&host, chart));
+    let shared = own_layer(crate::bundled::SAMPLE_SOURCE, node(&host, chart));
     host.set_layer_value(&shared, "start", Some(500.0.into()))
         .unwrap();
 
@@ -516,10 +513,8 @@ fn redo_never_makes_a_name_without_its_bars() {
     check(&mut app, &mut host, chart, 60, "1h");
     // A step that earlier versions made: the name alone.
     pick(&mut app, &mut host, window, chart, "15m");
-    let named = app.windows.set_timeframe(&mut host, window, chart, "4h");
-    assert!(named.unwrap().is_some());
-    let renamed = app.windows.set_timeframe(&mut host, window, chart, "15m");
-    assert!(renamed.unwrap().is_some());
+    only_name(&mut host, chart, "4h");
+    only_name(&mut host, chart, "15m");
     assert!(app.run_command(&mut host, window, UNDO));
     check(&mut app, &mut host, chart, 60, "1h");
 }
@@ -528,11 +523,10 @@ fn redo_never_makes_a_name_without_its_bars() {
 fn a_workspace_saved_with_the_wrong_name_opens_with_the_bars_name() {
     let folder = empty_folder("bars-reopen");
     let chart = {
-        let (mut app, mut host, window) = full_app(&folder);
+        let (app, mut host, window) = full_app(&folder);
         let chart = chart_in(&app, window);
         // As earlier versions left it: the name changed, and the bars stayed.
-        let named = app.windows.set_timeframe(&mut host, window, chart, "4h");
-        assert!(named.unwrap().is_some());
+        only_name(&mut host, chart, "4h");
         host.save_workspace(&folder, &app.windows.saved()).unwrap();
         chart
     };
@@ -572,4 +566,110 @@ fn a_chart_that_no_name_fits_says_none() {
     // A timeframe picked is the chart's own, which goes before the rule.
     pick(&mut app, &mut host, window, chart, "4h");
     check(&mut app, &mut host, chart, 240, "4h");
+}
+
+/// Presses 4h on the only chart of a new workspace, and returns the app with a catalog to pick from.
+fn four_hours(name: &str) -> (AChart, Host, WindowKey, ChartId) {
+    let folder = empty_folder(name);
+    let (mut app, mut host, window) = full_app(&folder);
+    let chart = chart_in(&app, window);
+    click(&mut app, &mut host, window, "4h", WIDE);
+    check(&mut app, &mut host, chart, 240, "4h");
+    host.load_plugin(&catalog_wasm(), &[]).unwrap();
+    (app, host, window, chart)
+}
+
+/// Picks SYM003 from the catalog for `chart`, as the picker does.
+fn pick_symbol(app: &mut AChart, host: &mut Host, window: WindowKey, chart: ChartId) {
+    let entry = super::catalog_entry("SYM003");
+    let picked = charts::Picked {
+        plugin: crate::test_support::CATALOG_ID.into(),
+        entry,
+        timeframe: None,
+        window,
+        chart,
+    };
+    app.open_picked(host, &picked);
+    step(app, host);
+}
+
+#[test]
+fn linked_charts_follow_a_symbol_after_a_timeframe_was_picked() {
+    // The timeframe is picked before the split, which shares the sample, and after it, which copies
+    // it.
+    for picks_first in [true, false] {
+        let (mut app, mut host, window, chart) = four_hours("bars-then-linked");
+        let beside = split(&mut app, &mut host, window, chart);
+        if !picks_first {
+            pick(&mut app, &mut host, window, chart, "15m");
+        }
+        for linked in [chart, beside] {
+            app.windows
+                .set_link_group(&mut host, window, linked, Some(LinkGroup(1)))
+                .unwrap();
+        }
+        pick_symbol(&mut app, &mut host, window, beside);
+        for followed in [chart, beside] {
+            let symbol = &host.graph().chart(followed).unwrap().symbol;
+            assert_eq!(symbol, "SYM003", "{followed}, {picks_first}");
+        }
+    }
+}
+
+#[test]
+fn a_new_window_has_the_sample_after_a_timeframe_was_picked() {
+    let (mut app, mut host, window, chart) = four_hours("bars-then-window");
+    pick_symbol(&mut app, &mut host, window, chart);
+    assert_eq!(host.graph().chart(chart).unwrap().symbol, "SYM003");
+
+    assert!(app.windows.shell_command(&mut host, window, "new-window"));
+    app.handle_shell_effects(&mut host);
+    let second = app.windows.keys()[1];
+    let new = chart_in(&app, second);
+    assert_eq!(host.graph().chart(new).unwrap().symbol, "SAMPLE");
+    check(&mut app, &mut host, new, 240, "4h");
+}
+
+#[test]
+fn an_undo_says_that_it_took_back_the_timeframe() {
+    let (mut app, mut host, window, chart) = four_hours("bars-then-undo");
+    let sample = workspace::sample_node(&host).unwrap();
+    assert_eq!(host.graph().owner(sample), None, "every chart may draw it");
+    assert_eq!(host.graph().undo_label(), Some("Timeframe changed"));
+    assert!(!host.graph().can_redo(), "one step, and none left over");
+    assert!(app.run_command(&mut host, window, UNDO));
+    let drawn = app.draw(&mut host, window, WIDE).unwrap();
+    assert!(find_text_origin(&drawn, "Undone: timeframe changed").is_some());
+    check(&mut app, &mut host, chart, 60, "1h");
+    assert!(app.run_command(&mut host, window, REDO));
+    check(&mut app, &mut host, chart, 240, "4h");
+}
+
+#[test]
+fn a_press_on_a_timeframe_the_host_refuses_says_so() {
+    let folder = empty_folder("bars-refused");
+    let (mut app, mut host, window) = full_app(&folder);
+    let chart = chart_in(&app, window);
+    show_kraken(&app, &mut host, window, chart, "BTC/USD");
+    let node = charts::bars_of(host.graph(), chart).unwrap().node;
+    let rule = LayerTarget {
+        variant: Variant::Symbol("BTC/USD".into()),
+        ..own_layer(crate::bundled::KRAKEN_SOURCE, node)
+    };
+    host.set_layer_value(&rule, "interval", Some("1h".into()))
+        .unwrap();
+    let before = host.graph().revision();
+
+    click(&mut app, &mut host, window, "4h", WIDE);
+    let drawn = app.draw(&mut host, window, WIDE).unwrap();
+    assert!(find_text_origin(&drawn, "Couldn't open").is_some());
+    // A shell may still show a timeframe that its chart's source has lost.
+    app.run_for_shell(&mut host, window, "chart.timeframe.not-offered");
+    let drawn = app.draw(&mut host, window, WIDE).unwrap();
+    assert!(find_text_origin(&drawn, "No such timeframe").is_some());
+    let users = crate::app::user_commands(&host).commands;
+    let tells = |command: &achart_host::Command| command.id.starts_with("chart.timeframe.");
+    assert!(!users.iter().any(tells), "only the shell has them");
+    assert_eq!(host.graph().revision(), before, "nothing to undo");
+    assert_eq!(shown(&host, chart), super::both("1h"));
 }

@@ -18,12 +18,13 @@ use super::super::views::ChromeMessage;
 use super::super::{
     Action, Change, EditTarget, Page, Region, SettingsEnv, SettingsUi, SubjectOpen, search_title,
 };
+use super::origin::shadow_of;
 use super::{
     Fixture, SIZE, click, drawn_text, escape, key_press, near, primary, redo_key, release, send,
     undo_key,
 };
 use crate::bundled::{MOVING_AVERAGE, SAMPLE_SOURCE, SHELL_DEFAULT};
-use crate::test_support::moving_average_wasm;
+use crate::test_support::{find_text_origin, moving_average_wasm};
 
 #[test]
 fn quick_mode_expands_to_full_and_renders_subject_and_why_views() {
@@ -332,16 +333,17 @@ fn a_page_title_sits_at_one_height_with_and_without_controls_beside_it() {
     assert!((alone - beside).abs() < 1.0, "{alone} and {beside}");
 }
 
-/// Opens the Theme menu in a window of `size`, and returns where its last row is.
-fn last_theme_row(ui: &mut SettingsUi, env: SettingsEnv<'_>, size: LogicalSize<u32>) -> Point {
+/// Opens the Theme menu in a window of `size`, and returns where the row of Clear signal is.
+fn a_theme_row(ui: &mut SettingsUi, env: SettingsEnv<'_>, size: LogicalSize<u32>) -> Point {
     drop(ui.draw(env, size));
     let fields = Layout::compute(env.theme, size, Shape::Full).fields;
     let theme = Point::new(fields.x + 240.0, fields.y + 60.0);
     drop(ui.input(env, &click(theme), size));
     drop(ui.input(env, &release(theme), size));
-    drop(ui.draw(env, size));
-    let menu = ui.popover.expect("the Theme menu");
-    Point::new(menu.x + 10.0, menu.y + menu.height - 5.0)
+    let drawn = ui.draw(env, size);
+    let shadow = |command: &Command| shadow_of(command).is_some();
+    let list = drawn.iter().rposition(shadow).expect("the Theme menu");
+    find_text_origin(&drawn[list..], "Graphite").expect("its row")
 }
 
 #[test]
@@ -351,21 +353,21 @@ fn a_menu_that_reaches_past_the_dialog_still_takes_the_press() {
     let env = fx.env(&theme);
     let size = LogicalSize::new(640, 420);
     let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
-    let last = last_theme_row(&mut ui, env, size);
+    let row = a_theme_row(&mut ui, env, size);
     let layout = Layout::compute(&theme, size, Shape::Full);
     assert!(
-        !contains(layout.fields, last),
-        "{last:?} in {:?}",
+        !contains(layout.fields, row),
+        "{row:?} in {:?}",
         layout.fields
     );
-    assert_eq!(ui.region_at(env, last), Region::ViewBody(layout.fields));
+    assert_eq!(ui.region_at(env, row), Region::ViewBody(layout.fields));
     let picked = Action::Edit {
         target: EditTarget::App {
             field: THEME_SETTING.into(),
         },
-        change: Change::Set(Setting::Str("terminal".into())),
+        change: Change::Set(Setting::Str("graphite".into())),
     };
-    assert_eq!(ui.input(env, &click(last), size).actions, [picked]);
+    assert_eq!(ui.input(env, &click(row), size).actions, [picked]);
     drop(ui.draw(env, size));
     assert_eq!(ui.popover, None, "closed");
 }

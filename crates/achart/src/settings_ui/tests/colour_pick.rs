@@ -2,14 +2,14 @@
 
 use achart_core::Setting;
 use achart_desktop::{Host, Variant};
+use achart_draw::Point;
 use achart_draw::input::{NamedKey, TextEvent};
 use achart_draw::theme::{ColorToken, Mode, Theme};
-use achart_draw::{Command, Point};
 
 use super::super::views::ChromeMessage;
 use super::super::{Action, Change, EditTarget, SettingsEnv, SettingsUi};
 use super::interactions::{draws_ring, named};
-use super::origin::{card_surface, tinted};
+use super::origin::{card_surface, shadow_of, tinted};
 use super::{Fixture, SIZE, click, drawn_text, escape, release, send};
 use crate::bundled::CANDLES;
 use crate::test_support::find_text_origin;
@@ -70,12 +70,7 @@ fn a_result_opens_the_picker_beside_its_colour_and_sets_what_is_picked() {
     let commands = ui.draw(env, SIZE);
     assert_eq!(drawn_text(&commands[..commands.len() - 1]).len(), page);
     assert!(drawn_text(&commands).len() > page, "the picker is over it");
-    let card = commands.iter().rev().find_map(|command| {
-        let Command::Shadow { rect, .. } = command else {
-            return None;
-        };
-        Some(*rect)
-    });
+    let card = commands.iter().rev().find_map(shadow_of);
     let card = card.expect("the picker's shadow");
     assert!(card.y > at.y && card.y < at.y + 40.0, "below: {card:?}");
     assert!((card.x - at.x).abs() < 60.0, "beside: {card:?}");
@@ -159,7 +154,7 @@ fn the_page_shows_no_focus_under_the_picker() {
         let commands = ui.draw(env, SIZE);
         let end = commands
             .iter()
-            .rposition(|command| matches!(command, Command::Shadow { .. }));
+            .rposition(|command| shadow_of(command).is_some());
         commands[..end.unwrap()].to_vec()
     };
     assert!(!draws_ring(&theme, &page(&mut ui)));

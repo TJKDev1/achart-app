@@ -8,7 +8,6 @@ use super::{
     Drawn, Hit, MAX_ROWS, Surface, cut, cut_start, draw, first_tab, row_height, rows_that_fit,
     text_width, top_for,
 };
-use crate::panel::POPOVER_STEP;
 use crate::picker::{Row, Shown, Tab, View};
 use crate::test_support::{panel_of, token_of};
 
@@ -62,7 +61,7 @@ fn texts(commands: &[Command]) -> Vec<(String, ColorToken, WeightToken)> {
         .flat_map(|command| match command {
             Command::Text {
                 content,
-                color: Paint::Raised(color, POPOVER_STEP),
+                color: Paint::Raised(color, Theme::RAISED_STEP),
                 weight: Weight::Token(weight),
                 ..
             } => vec![(content.clone(), *color, *weight)],
@@ -84,7 +83,7 @@ fn fills(commands: &[Command], color: ColorToken) -> Vec<Rect> {
         .iter()
         .filter_map(|command| {
             let Command::FillRects {
-                color: Paint::Raised(token, POPOVER_STEP),
+                color: Paint::Raised(token, Theme::RAISED_STEP),
                 rects,
             } = command
             else {

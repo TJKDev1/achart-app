@@ -1229,7 +1229,7 @@ const ORIGIN_EMS: f32 = 17.85;
 pub(crate) fn origin_tree(origin: &Origin) -> Widget<'static, ChromeMessage> {
     let nothing = || row(Gap::None, Vec::new());
     let cells = origin.values.iter().flat_map(|value| {
-        let label = Widget::styled(value.label.clone(), TextStyle::Muted);
+        let label = Widget::styled(value.label.clone(), TextStyle::Small);
         // The empty column sets the values further from their labels than the rows are apart.
         [label, nothing(), origin_value(value)]
     });
@@ -1240,7 +1240,16 @@ pub(crate) fn origin_tree(origin: &Origin) -> Widget<'static, ChromeMessage> {
         gap: Gap::Small,
         children: cells.collect(),
     });
-    let set = Widget::styled(origin.set.clone(), TextStyle::Strong);
+    let mut says = vec![
+        Widget::styled(origin.set.clone(), TextStyle::Strong),
+        values,
+    ];
+    let actions = origin_actions(origin);
+    if !actions.is_empty() {
+        // Sets the line under them further from the words than from the buttons, whose labels have
+        // space of their own.
+        says.push(nothing());
+    }
     // Starts where the words of the buttons under it do.
     let mut parts = vec![Widget::Grid(Grid {
         columns: 2,
@@ -1250,14 +1259,12 @@ pub(crate) fn origin_tree(origin: &Origin) -> Widget<'static, ChromeMessage> {
         ],
         rows: RowHeight::Fit,
         gap: Gap::None,
-        children: vec![nothing(), column(Gap::Medium, vec![set, values])],
+        children: vec![nothing(), column(Gap::Medium, says)],
     })];
-    let actions = origin_actions(origin);
     if !actions.is_empty() {
-        parts.push(column(Gap::None, actions));
+        parts.extend([Widget::Divider, column(Gap::None, actions)]);
     }
-    // The screen draws a line from edge to edge in this gap.
-    column(Gap::Large, parts)
+    column(Gap::Small, parts)
 }
 
 /// The first of the card's actions, if it has any.
@@ -1282,7 +1289,7 @@ fn origin_actions(origin: &Origin) -> Vec<Widget<'static, ChromeMessage>> {
 
 /// A value in the card, after a square of it if it's a colour.
 fn origin_value(value: &OriginValue) -> Widget<'static, ChromeMessage> {
-    let text = Widget::text(value.text.clone());
+    let text = Widget::styled(value.text.clone(), TextStyle::SmallBody);
     let Some(paint) = value.paint else {
         return text;
     };

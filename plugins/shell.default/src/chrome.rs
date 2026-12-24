@@ -42,14 +42,6 @@ const ALL_LABEL: &str = "All";
 
 /// The timeframes the top bar shows side by side where a chart's source has them: 15m 1h 4h 1D.
 pub(crate) const TIMEFRAMES: [&str; 4] = ["15m", "1h", "4h", "1d"];
-/// The timeframes the bar offers for an app that never lists those of its sources
-/// ([`LISTS_TIMEFRAMES`]).
-const ANY_TIMEFRAMES: [&str; 8] = ["1m", "5m", "15m", "30m", "1h", "4h", "1d", "1w"];
-/// The prefix of the commands the app lists its sources' timeframes with. The source's plugin and the
-/// timeframe follow it, as in `chart.timeframe.src.kraken.4h`, and the title is the source's name.
-const TIMEFRAME_PREFIX: &str = "chart.timeframe.";
-/// The command with which the app says it lists them, also when no source has any.
-const LISTS_TIMEFRAMES: &str = "chart.timeframe";
 /// The prefix of the app's chart-type commands, which the series kind follows, as in
 /// `chart.type.chart.line` (the engine's `CHART_TYPE_COMMAND`).
 pub(crate) const CHART_TYPE_PREFIX: &str = "chart.type.";
@@ -173,25 +165,10 @@ pub(crate) fn chart_types(installed: &Installed) -> Vec<ChartType> {
         .collect()
 }
 
-/// The timeframes the source of `chart` has, in its order. The app lists them as commands, since the
-/// View doesn't have them (achartengine#1050). All the shell knows of the source is its name, so two
-/// sources of one name share what they have, each timeframe once.
-pub(crate) fn timeframes<'a>(installed: &'a Installed, chart: &WindowChart) -> Vec<&'a str> {
-    if !has_app_command(installed, LISTS_TIMEFRAMES) {
-        return ANY_TIMEFRAMES.to_vec();
-    }
-    let mut timeframes = Vec::new();
-    for command in &installed.commands {
-        if command.plugin.is_none()
-            && source_name(chart) == Some(command_label(command))
-            && let Some(of_source) = command.id.strip_prefix(TIMEFRAME_PREFIX)
-            && let Some((_, timeframe)) = of_source.rsplit_once('.')
-            && !timeframes.contains(&timeframe)
-        {
-            timeframes.push(timeframe);
-        }
-    }
-    timeframes
+/// The timeframes the source of `chart` has, in its order, or none if it doesn't say.
+pub(crate) fn timeframes(chart: &WindowChart) -> Vec<&str> {
+    let of_source = chart.source.iter().flat_map(|source| &source.timeframes);
+    of_source.map(String::as_str).collect()
 }
 
 /// Whether a chart lost its prices with a removed plugin, which the app says by listing
@@ -380,7 +357,7 @@ pub(crate) fn chart_controls(
     let Some(active) = active else {
         return controls;
     };
-    let timeframes = timeframes(bar.installed, active);
+    let timeframes = timeframes(active);
     if !timeframes.is_empty() && compact < Compact::NoTimeframe {
         controls.push(if compact < Compact::TimeframeMenu {
             timeframe_controls(active, &timeframes)

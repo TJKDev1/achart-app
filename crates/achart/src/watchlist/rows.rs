@@ -4,7 +4,7 @@
 //! numbers, so a row shows a price as the charts do.
 
 use achart_core::Licence;
-use achart_desktop::{Host, QuoteState, QuotesStatus};
+use achart_desktop::{ConnectionState, Host, QuoteState, QuotesStatus};
 use achart_draw::theme::{ColorToken, Theme};
 use achart_draw::{Color, Paint};
 use achart_host::panel::AppData;
@@ -15,13 +15,6 @@ use crate::numbers::{self, Trend};
 
 /// The name of the data, which the panel knows its layout by.
 pub(crate) const ROWS: &str = "watchlist.rows.1";
-
-/// What the shell's status bar calls each state of a connection but the first, which holds, by the
-/// state's tag. The engine's crates for apps don't export the type of the states, only its values
-/// (achartengine#1006).
-const LOST_STATES: [&str; 4] = ["Connecting", "Reconnecting", "Offline", FAILED];
-/// What it calls a source that can't connect.
-const FAILED: &str = "Failed";
 
 /// The step of the theme's surfaces that the shell places a docked panel on.
 const PANEL_STEP: u8 = 1;
@@ -105,15 +98,20 @@ pub(crate) fn data(
     (data, licence)
 }
 
-/// What became of the connection of a source with quotes in `status`, or nothing while its prices
-/// are of now. One that never reported a connection may have none to lose.
+/// What became of the connection of a source with quotes in `status`, in the words of the shell's
+/// status bar, or nothing while its prices are of now. One that never reported a connection may have
+/// none to lose.
 fn lost_connection(status: &QuotesStatus) -> &'static str {
     match status {
-        QuotesStatus::Running(state) => state
-            .and_then(|state| usize::try_from(state.tag()).ok()?.checked_sub(1))
-            .map_or("", |lost| LOST_STATES.get(lost).copied().unwrap_or(FAILED)),
-        QuotesStatus::Failed { .. } => FAILED,
-        QuotesStatus::Unsupported | QuotesStatus::Idle => "Offline",
+        QuotesStatus::Running(None | Some(ConnectionState::Connected)) => "",
+        QuotesStatus::Running(Some(ConnectionState::Connecting)) => "Connecting",
+        QuotesStatus::Running(Some(ConnectionState::Reconnecting)) => "Reconnecting",
+        QuotesStatus::Running(Some(ConnectionState::Offline))
+        | QuotesStatus::Unsupported
+        | QuotesStatus::Idle => "Offline",
+        QuotesStatus::Running(Some(ConnectionState::Error)) | QuotesStatus::Failed { .. } => {
+            "Failed"
+        }
     }
 }
 

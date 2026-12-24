@@ -215,9 +215,12 @@ fn a_press_on_a_rule_never_reaches_the_form_under_it() {
     let env = fx.env(&theme);
     let (_, list) = rules_open(&fx, env, SIZE);
     let mut fields = 0;
-    for step in 1..40u8 {
-        let x = list.x + f32::from(step) * list.width / 40.0;
-        let point = Point::new(x, list.y + list.height * 0.93);
+    // The fields under the row have gaps between them, so three lines of points.
+    let steps = (1..14u8).flat_map(|step| [9.0, 16.0, 23.0].map(|up| (step, up)));
+    for (step, up) in steps {
+        // The list's own edge is no part of a row.
+        let x = list.x + 10.0 + f32::from(step) * (list.width - 20.0) / 14.0;
+        let point = Point::new(x, list.y + list.height - up);
         let (mut ui, _) = rules_open(&fx, env, SIZE);
         assert_eq!(press(&mut ui, env, point, SIZE), [], "at {point:?}");
         let shown = matches!(ui.page(), Page::Subject { target, .. }

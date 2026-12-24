@@ -6,7 +6,7 @@ use achart_draw::theme::{ColorToken, LengthToken, Theme};
 use achart_draw::{Command, Dash, Length, Paint, Point, Rect, Stroke, shadow};
 use achart_ui::{Area, Popover};
 
-use crate::panel::{POPOVER_STEP, cast_shadow, inset};
+use crate::panel::{cast_shadow, inset};
 
 /// The dialog's largest size in Full mode.
 pub(crate) const MAX_FULL_WIDTH: f32 = 1160.0;
@@ -376,18 +376,6 @@ fn preview_width(room: f32) -> Option<f32> {
         .find(|width| room - width >= MIN_PAGE_WIDTH)
 }
 
-/// The line across a card that fills `rect` at `y`, from edge to edge, between what the card says
-/// and what it offers.
-pub(super) fn card_rule(theme: &Theme, rect: Rect, y: f32) -> Vec<Command> {
-    let ends = [rect.x, rect.x + rect.width].map(|x| Point::new(x, y));
-    let mut line = vec![Command::Segments {
-        stroke: thin(ColorToken::Divider),
-        segments: vec![ends],
-    }];
-    theme.resolve_tokens(&mut line, POPOVER_STEP);
-    line
-}
-
 /// The track of the switch in `switch` drawn on to the end of `button` right after it, so the two
 /// read as one control. The switch's own track has round corners there, which this fills up.
 pub(super) fn track_end(theme: &Theme, switch: Rect, button: Rect) -> Vec<Command> {
@@ -563,7 +551,7 @@ pub(crate) fn clipped_frame(
     }];
     if let Some(popover) = popover {
         let mut list = popover.commands;
-        theme.resolve_tokens(&mut list, POPOVER_STEP);
+        theme.resolve_tokens(&mut list, Theme::RAISED_STEP);
         out.extend(translate_commands(list, rect.x, rect.y));
     }
     out

@@ -19,11 +19,6 @@ use crate::watchlist::{self, Direction, ListedSymbol, NotEdited};
 /// second on a long list, faster than anyone reads, and each set draws the whole window again.
 const PRICES_EVERY: i64 = 200_000_000;
 
-/// Two steps of the timer less than this apart mean that the computer's clock went back. Until it
-/// catches up, the engine puts every step a nanosecond after the one before it, those the network
-/// wakes too, which come between the timer's and which the app isn't told of.
-const CLOCK_IS_BEHIND: i64 = 1_000;
-
 /// The bundled shell's command that brings the watchlist to the front of a window's dock.
 const SHOW_PANEL: &str = "show-panel.panel.watchlist";
 
@@ -89,17 +84,6 @@ impl WatchlistState {
             has_new_prices: false,
             now: Timestamp(0),
         }
-    }
-
-    /// Notes the time of a step of the timer. While the clock is behind, the steps' time almost
-    /// stands still ([`achart_desktop::step_time`]), so the wait for the next prices would last until
-    /// it caught up. Each step of the timer shows them instead. This can go once the app builds on an
-    /// engine with achartengine#1057, whose steps go on at their own pace.
-    fn step(&mut self, now: Timestamp) {
-        if now.0.saturating_sub(self.now.0) < CLOCK_IS_BEHIND {
-            self.shown_at = Timestamp(i64::MIN);
-        }
-        self.now = now;
     }
 
     /// Whether prices came and the last ones showed long enough.
@@ -183,7 +167,7 @@ impl AChart {
     /// watchlist is on screen, and for none otherwise, which closes their connections. A source hears
     /// of no other symbol.
     pub(super) fn quote_watchlist(&mut self, host: &mut Host, now: Timestamp) {
-        self.watchlist.step(now);
+        self.watchlist.now = now;
         let windows = self.windows.keys();
         if windows
             .into_iter()

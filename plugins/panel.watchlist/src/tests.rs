@@ -303,7 +303,10 @@ fn a_secondary_click_opens_the_menu_of_the_row_under_it() {
 
 #[test]
 fn a_secondary_click_on_the_open_menu_keeps_the_row_it_is_for() {
-    let mut panel = native(&["\tA\t\t", "\tB\t\t", "\tC\t\t", "\tD\t\t"]);
+    // Long enough to have a row under the whole menu.
+    let mut panel = native(&[
+        "\tA\t\t", "\tB\t\t", "\tC\t\t", "\tD\t\t", "\tE\t\t", "\tF\t\t",
+    ]);
     let press = |panel: &mut Watchlist, point| {
         // Without a View between the events, as a quick user gives the host no time for one.
         let event = pointer(PointerAction::Pressed(Button::Secondary), point);

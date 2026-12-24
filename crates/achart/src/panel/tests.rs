@@ -1,7 +1,7 @@
 use achart_draw::theme::{ColorToken, LengthToken, Mode, Theme};
 use achart_draw::{Command, Paint, Point, Rect};
 
-use super::{POPOVER_STEP, SCREEN_STEP, floating};
+use super::floating;
 use crate::test_support::{panel_of, token_of};
 
 const PANEL: Rect = Rect {
@@ -27,7 +27,7 @@ fn bounds(points: &[Point]) -> [f32; 4] {
 #[test]
 fn a_panel_fills_its_place_with_round_corners_and_a_closed_edge() {
     let theme = Theme::new(Mode::Dark);
-    let commands = floating(&theme, POPOVER_STEP, PANEL, Vec::new());
+    let commands = floating(&theme, PANEL, Vec::new());
     assert_eq!(panel_of(&commands), PANEL);
     let [
         _,
@@ -54,15 +54,10 @@ fn a_panel_fills_its_place_with_round_corners_and_a_closed_edge() {
 }
 
 #[test]
-fn a_panel_goes_up_the_ladder_in_dark_mode_and_onto_the_raised_surface_in_light() {
-    for (mode, step, on) in [
-        (Mode::Dark, SCREEN_STEP, 1),
-        (Mode::Dark, POPOVER_STEP, 2),
-        (Mode::Light, SCREEN_STEP, 2),
-        (Mode::Light, POPOVER_STEP, 2),
-    ] {
+fn a_panel_is_on_the_surface_of_everything_that_floats() {
+    for mode in [Mode::Dark, Mode::Light] {
         let theme = Theme::new(mode);
-        let commands = floating(&theme, step, PANEL, Vec::new());
+        let commands = floating(&theme, PANEL, Vec::new());
         let [
             Command::Shadow { color: shadow, .. },
             Command::FillTriangles { color: fill, .. },
@@ -71,8 +66,12 @@ fn a_panel_goes_up_the_ladder_in_dark_mode_and_onto_the_raised_surface_in_light(
         else {
             panic!("a shadow, a surface and an edge: {commands:?}");
         };
-        assert_eq!(*shadow, Paint::Raised(ColorToken::Shadow, on));
-        assert_eq!(*fill, Paint::Surface(on), "{mode:?}, step {step}");
-        assert_eq!(stroke.color, Paint::Raised(ColorToken::Divider, on));
+        assert_eq!(
+            *shadow,
+            Paint::Raised(ColorToken::Shadow, Theme::RAISED_STEP)
+        );
+        assert_eq!(*fill, Paint::Surface(Theme::RAISED_STEP), "{mode:?}");
+        let edge = Paint::Raised(ColorToken::Divider, Theme::RAISED_STEP);
+        assert_eq!(stroke.color, edge);
     }
 }

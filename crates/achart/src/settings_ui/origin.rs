@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use achart_core::{ChartId, Owner, Setting, Settings};
 use achart_desktop::{FormWithoutNode, Host, LayerTarget, Subject, TargetScope, Variant};
 use achart_draw::text::Measure;
-use achart_draw::theme::{LengthToken, Lengths, Theme};
+use achart_draw::theme::{LengthToken, Lengths};
 use achart_draw::{Command, Paint, Rect};
 use achart_host::settings_schema::{Field, FieldKind};
 use achart_host::{FormEntry, LayerValues, Resolved, Source, View};
@@ -17,7 +17,6 @@ use super::catalog::{
     ALL_CHARTS, APP_PLACE, changed_value, defaults_label, format_setting, layer_field_value,
     layer_reset, named_stack_labels, own_place,
 };
-use super::layout::card_rule;
 use super::pages::{rules_on, your_defaults};
 use super::views::{first_action, origin_tree};
 
@@ -43,41 +42,23 @@ impl OriginCard {
         }
     }
 
-    /// Draws the card, which says `origin`, inside `room`, with a line across it before its
-    /// actions if it has any.
+    /// Draws the card, which says `origin`, inside `room`.
     pub(super) fn draw(
         &mut self,
         origin: &Origin,
         room: Rect,
-        theme: &Theme,
         (lengths, measure): (&Lengths, &dyn Measure),
     ) -> Vec<Command> {
-        let first = first_action(origin);
         if std::mem::take(&mut self.by_key) {
-            self.card.ui_mut().set_focus(first);
+            self.card.ui_mut().set_focus(first_action(origin));
         }
         let place = CardPlace {
             anchor: under_row(self.anchor, lengths),
             room,
         };
-        let tree = origin_tree(origin);
-        let frame = self.card.view(&tree, place, lengths, measure);
-        let first = first.and_then(|key| self.card.ui_mut().rect_of(&tree, key, lengths, measure));
-        // The engine's card has no line past its padding, and says where its widgets start only in
-        // the first clip among its commands, which holds them.
-        let widgets = frame.commands.iter().find_map(|command| {
-            let Command::Clip { offset, .. } = command else {
-                return None;
-            };
-            Some(offset.y)
-        });
-        let line = widgets.zip(first).map(|(top, first)| {
-            let above = lengths.length(LengthToken::SmallSpace);
-            card_rule(theme, frame.rect, (top + first.y - above).round())
-        });
-        let mut commands = frame.commands;
-        commands.extend(line.into_iter().flatten());
-        commands
+        self.card
+            .view(&origin_tree(origin), place, lengths, measure)
+            .commands
     }
 }
 

@@ -27,6 +27,7 @@ fn manifest(id: &str, role: Role) -> Manifest {
         permissions: Vec::new(),
         name: None,
         icon: None,
+        ..Manifest::BLANK
     }
 }
 

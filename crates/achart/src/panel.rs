@@ -6,19 +6,8 @@
 use achart_draw::theme::{ColorToken, LengthToken, Theme};
 use achart_draw::{Command, Dash, Length, Paint, Point, Rect, Stroke, raise, shadow};
 
-/// The step of the ladder of surfaces a menu, a picker or a notice is on, in both modes.
-pub(crate) const POPOVER_STEP: u8 = 2;
-/// The step a screen over the window is on in dark mode, as the engine's trust screens are.
-pub(crate) const SCREEN_STEP: u8 = 1;
-
-/// A panel that fills `rect` and holds `contents`, on the surface `theme` gives a panel that is on
-/// `dark_step` in dark mode.
-pub(crate) fn floating(
-    theme: &Theme,
-    dark_step: u8,
-    rect: Rect,
-    contents: Vec<Command>,
-) -> Vec<Command> {
+/// A panel that fills `rect` and holds `contents`, on the surface of everything that floats.
+pub(crate) fn floating(theme: &Theme, rect: Rect, contents: Vec<Command>) -> Vec<Command> {
     let mut commands = filled(theme, rect, Paint::Surface(0));
     let radius = theme.length(LengthToken::LargeRadius);
     let mut edge = shadow::rounded_outline(rect, radius);
@@ -32,7 +21,7 @@ pub(crate) fn floating(
         points: edge,
     });
     commands.extend(contents);
-    raise(&mut commands, theme.raised_step(dark_step));
+    raise(&mut commands, Theme::RAISED_STEP);
     commands
 }
 

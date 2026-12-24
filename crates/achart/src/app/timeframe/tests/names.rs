@@ -4,12 +4,12 @@
 use achart_core::{ChartId, Owner, Settings};
 use achart_desktop::{
     AddToChart, Host, LayerTarget, LogicalSize, ManagerRequest, MultiWindowApp as _, PaneChoice,
-    ShellEffect, TargetScope, Variant, WindowKey,
+    TargetScope, Variant, WindowError, WindowKey,
 };
 use achart_host::SettingsCodec as _;
 use achart_view::LinkGroup;
 
-use super::{both, chart_in, pick, show_catalog, show_kraken, shown, split};
+use super::{both, chart_in, own_layer, pick, show_catalog, show_kraken, shown, split};
 use crate::app::{AChart, REDO, UNDO};
 use crate::bundled::{KRAKEN_SOURCE, LINE, MOVING_AVERAGE, SAMPLE_SOURCE};
 use crate::charts;
@@ -31,11 +31,10 @@ fn symbol(host: &Host, chart: ChartId) -> &str {
     &host.graph().chart(chart).unwrap().symbol
 }
 
-/// Changes only what `chart` says its timeframe is, as the engine does before it asks the app, and
-/// as earlier versions left it.
-fn only_name(app: &mut AChart, host: &mut Host, (window, chart): (WindowKey, ChartId), name: &str) {
-    let old = app.windows.set_timeframe(host, window, chart, name);
-    assert!(old.unwrap().is_some(), "it's another one");
+/// Changes only what `chart` says its timeframe is, as earlier versions left it.
+pub(super) fn only_name(host: &mut Host, chart: ChartId, name: &str) {
+    assert_ne!(says(host, chart), name);
+    host.set_chart_timeframe(chart, name.into()).unwrap();
 }
 
 fn remove(app: &mut AChart, host: &mut Host, window: WindowKey, id: &str) {
@@ -87,8 +86,8 @@ fn linked_charts_keep_their_names_while_one_changes_its_timeframe() {
 }
 
 #[test]
-fn a_name_that_cant_be_taken_back_loads_nothing() {
-    let folder = empty_folder("names-stuck");
+fn a_timeframe_that_a_rule_overrides_changes_no_chart() {
+    let folder = empty_folder("names-overridden");
     let (mut app, mut host, window) = full_app(&folder);
     let btc = chart_in(&app, window);
     let eth = split(&mut app, &mut host, window, btc);
@@ -99,25 +98,20 @@ fn a_name_that_cant_be_taken_back_loads_nothing() {
             .set_link_group(&mut host, window, chart, Some(LinkGroup(1)))
             .unwrap();
     }
-    // The step also changed your defaults, and their file can't be written when it's taken back.
-    host.graph_mut().begin_group();
-    let length = [("length", Some(9_i64.into()))];
-    host.set_your_defaults(MOVING_AVERAGE, &Variant::All, &length)
-        .unwrap();
-    only_name(&mut app, &mut host, (window, btc), "4h");
-    host.graph_mut().end_group();
-    let file = crate::preferences::of(&host).path().to_owned();
-    std::fs::write(file, "this isn't = = TOML").unwrap();
-
-    let old = "1h".to_owned();
-    let effect = ShellEffect::TimeframeChanged {
-        window,
-        chart: btc,
-        old,
+    let rule = LayerTarget {
+        plugin: KRAKEN_SOURCE.into(),
+        scope: TargetScope::Node(charts::bars_of(host.graph(), btc).unwrap().node),
+        variant: Variant::Symbol("BTC/USD".into()),
     };
-    assert!(app.apply_shell_effect(&mut host, effect));
+    host.set_layer_value(&rule, "interval", Some("1h".into()))
+        .unwrap();
+    let before = host.graph().revision();
+
+    let refused = app.windows.set_timeframe(&mut host, window, btc, "4h");
+    assert!(matches!(refused, Err(WindowError::Source(_))));
     assert_eq!(all(&host, btc), ("BTC/USD".into(), both("1h")));
     assert_eq!(all(&host, eth), ("ETH/USD".into(), both("1h")));
+    assert_eq!(host.graph().revision(), before, "nothing to undo");
 }
 
 #[test]
@@ -224,7 +218,7 @@ fn a_restore_puts_a_wrong_name_right() {
     let chart = chart_in(&app, window);
     show_kraken(&app, &mut host, window, chart, "BTC/USD");
     remove(&mut app, &mut host, window, KRAKEN_SOURCE);
-    only_name(&mut app, &mut host, (window, chart), "4h");
+    only_name(&mut host, chart, "4h");
     app.save_leaving(&mut host).unwrap();
     restore(&mut app, &mut host, window, KRAKEN_SOURCE);
     assert_eq!(shown(&host, chart), both("1h"));
@@ -276,13 +270,13 @@ fn after_older_steps(folder: &std::path::Path) -> (AChart, Host, WindowKey, [Cha
     let (mut app, mut host, window) = full_app(folder);
     let chart = chart_in(&app, window);
     let beside = split(&mut app, &mut host, window, chart);
-    only_name(&mut app, &mut host, (window, chart), "4h");
+    only_name(&mut host, chart, "4h");
     for name in ["FIRST", "SECOND"] {
         host.graph_mut().begin_group_with_label(name);
         host.set_chart_symbol(beside, name.into()).unwrap();
         host.graph_mut().end_group();
     }
-    only_name(&mut app, &mut host, (window, chart), "1h");
+    only_name(&mut host, chart, "1h");
     (app, host, window, [chart, beside])
 }
 
@@ -327,9 +321,9 @@ fn undo_of_bars_takes_back_the_name_an_older_step_gave_them() {
     let folder = empty_folder("names-before-bars");
     let (mut app, mut host, window) = full_app(&folder);
     let chart = chart_in(&app, window);
-    only_name(&mut app, &mut host, (window, chart), "4h");
+    only_name(&mut host, chart, "4h");
     let node = workspace::sample_node(&host).unwrap();
-    let sample = super::super::own_layer(SAMPLE_SOURCE, node);
+    let sample = own_layer(SAMPLE_SOURCE, node);
     host.graph_mut().begin_group_with_label("BARS");
     let bars = Some("4h".into());
     host.set_layer_value(&sample, "interval", bars).unwrap();
@@ -349,7 +343,7 @@ fn a_name_for_the_bars_a_chart_has_is_a_step_of_the_users() {
     let folder = empty_folder("names-first");
     let (mut app, mut host, window) = full_app(&folder);
     let chart = chart_in(&app, window);
-    only_name(&mut app, &mut host, (window, chart), "");
+    only_name(&mut host, chart, "");
     pick(&mut app, &mut host, window, chart, "1h");
     assert_eq!(shown(&host, chart), both("1h"));
     for (command, name) in [(UNDO, ""), (REDO, "1h")] {

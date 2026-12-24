@@ -58,6 +58,8 @@ struct Shown {
     label: String,
     /// The walk its button makes, if it has one.
     button: Option<Walk>,
+    /// Whether it says what became of a press in the plugin manager, which covers the others.
+    from_manager: bool,
     /// How long it has shown with the pointer elsewhere, in nanoseconds.
     elapsed: i64,
     /// When the last step came, `None` until the first since it showed.
@@ -132,11 +134,25 @@ impl Toasts {
         self.show(window, format!("Couldn't {}", walk.verb()), None, revision);
     }
 
+    /// Shows in `window`, over the plugin manager, that a copy failed, with the graph at `revision`.
+    pub(crate) fn copy_failed(&mut self, window: WindowKey, revision: u64) {
+        self.show(window, "Copy failed".to_owned(), None, revision);
+        if let Some(shown) = &mut self.shown {
+            shown.from_manager = true;
+        }
+    }
+
+    /// Whether the toast on show goes over the plugin manager.
+    pub(crate) fn is_over_manager(&self) -> bool {
+        self.shown.as_ref().is_some_and(|shown| shown.from_manager)
+    }
+
     fn show(&mut self, window: WindowKey, label: String, button: Option<Walk>, revision: u64) {
         self.shown = Some(Shown {
             window,
             label,
             button,
+            from_manager: false,
             elapsed: 0,
             last_step: None,
             hovered: false,

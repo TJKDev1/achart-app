@@ -322,17 +322,19 @@ key in `preferences.toml`. Every app command's chord holds the engine's primary 
 in `preferences.toml` (engine #474): Command on macOS, as its apps' shortcuts do, and Control
 elsewhere. A `[keys]` line for `primary+o` binds or frees the same keys on every platform; one for
 `control+o` names Control on macOS too. The manager lists the bundled plugins that loaded under
-Built in, with those the user removed (§5), above the plugins the user installed. Click a name to
-see the permissions the bundled table grants. The engine's manager doesn't say where its field
-for a plugin's name is, so the app reports a text area in the window's middle while the manager
-is open, without which no typed text arrives.
+Built in, with those the user removed (§5), above the plugins the user installed. Click a name for
+the plugin's page: its permissions, why it stopped if it did, and its log, which follows the host's
+after every step (`Trust::read_log`), with its times in UTC. The engine's manager doesn't say where
+its field for a plugin's name is, so the app reports a text area in the window's middle while the
+manager is open, without which no typed text arrives.
 Install closes the manager and shows how to run `achart --install plugin.wasm`. The engine's
 native dialogs only pick workspace folders and share files.
 After a removal or a restore the app lists the plugins again in the open manager instead of opening
 a new one, since the manager ignores the rest of a double click by where and when the last press was.
 Its times come from a clock that never goes back (`ManagerClock`).
 From the manager the user reviews an installed plugin's permissions in the prompt or
-removes the plugin. A review that changes what a running plugin may do applies at once:
+removes the plugin. The prompt keeps the manager, which shows again as it was, such as on the
+plugin's page. A review that changes what a running plugin may do applies at once:
 `Host::set_approval` restarts the plugin's nodes in one undo step and its open catalog
 (engine #364). If it had nodes, the window shows the Undo toast "<plugin> restarted" for that
 step, and the notice "<plugin> removed from chart" if some didn't start with the new grants and
@@ -721,24 +723,26 @@ menu that holds the chosen timeframe or link group, as the theme shows a chosen 
 for that fill. It leaves out Search's label too, and draws the field's own content there. All of it
 goes once the engine's controls look this way by themselves (engine #1048).
 
-**Timeframes.** The engine only names a chart's timeframe when the shell sets it, so the app loads
-the bars (`app/timeframe.rs`). The shell isn't told either which timeframes a source has (engine
-#1050), so the app lists them for it as commands nobody runs, `chart.timeframe.<plugin>.<timeframe>`
-titled with the source's name (`shell_commands`). A chart whose source has no such setting gets no
-timeframes in the bar. One command more, `chart.timeframe`, says that the app lists them, and only
-for an app that never does the bar has eight of its own. A chart on a timeframe its source doesn't
-offer any more keeps it, as chosen, in More. To load the bars, the app sets the choice in the
-source's settings that answers to "timeframe", as one undo step with the name. A chart that shares
-its source with another, linked or not, gets its own first, so the other keeps its bars. A timeframe
-the source lacks leaves the chart as it is, with the notice "No such timeframe", and so do the other
-charts of a link group: one never takes a name its bars don't have. A chart's name follows its bars:
-an interval changed in the settings, by search or by a plan names the chart too, and a workspace
-saved with a wrong name opens with the right one. Where no name fits, because a setting for the
-charts of one timeframe gives their source another, the chart says none. A chart whose source's
-plugin is removed keeps its name, which nothing can check, and a restore puts a wrong one right. A
-step of the history that only changed a name isn't the user's: undo and redo pass over it, and if
-they still end at a wrong name, the app corrects it, which drops the redo, and the toast then has no
-Redo button.
+**Timeframes.** The host loads the timeframe a shell sets and names the chart by it, as one undo
+step (engine ADR 0064). That step has no name for the undo, and it makes the chart the owner of a
+source that belonged to none, such as the sample that every new chart draws. So the app takes the
+step back and makes it again in a group of its own, named "Timeframe changed", in which such a
+source goes back to belonging to no chart (`AChart::name_timeframe_step`). The host tells the app
+nothing when it refuses a timeframe, so `shell.default` runs one of two commands listed for the
+shell alone, and the app shows "No such timeframe" or "Couldn't open". The bar offers those the View lists for the chart's source, which are the
+choices of the source's setting that answers to "timeframe". A chart whose source has no such
+setting gets none. A chart on a timeframe its source doesn't offer any more keeps it, as chosen, in
+More. A chart that shares its source with another, linked or not, gets its own first, so the other
+keeps its bars. A timeframe the source lacks leaves the chart as it is, and so do the other charts
+of a link group: one never takes a name its bars don't have. For a chart without a source, or with
+one that marks no such setting, the host asks the app, which shows the notice "No such timeframe". A
+chart's name follows its bars: an interval changed in the settings, by search or by a plan names the
+chart too, and a workspace saved with a wrong name opens with the right one. Where no name fits,
+because a setting for the charts of one timeframe gives their source another, the chart says none. A
+chart whose source's plugin is removed keeps its name, which nothing can check, and a restore puts a
+wrong one right. A step of the history that only changed a name isn't the user's: undo and redo pass
+over it, and if they still end at a wrong name, the app corrects it, which drops the redo, and the
+toast then has no Redo button.
 
 **Trade mode** (`trade.rs`). While `panel.ticket`, the order ticket, or `panel.positions` is
 installed, the bar has a switch between TA and Trade for each window. No bundled plugin has either id
@@ -804,7 +808,9 @@ below it through the Charts item; split views have no readout, since `WindowView
 rectangles. The readout writes the symbol, the source's name and the timeframe, then the price,
 which is the close of candles (engine ADR 0065), and its change and change in percent in
 `color.up-text`, `color.down-text` or `color.text-muted` as it rose, fell or stayed, and muted after
-that what the change is measured from. The bars are sized from `size.control`, the height
+that what the change is measured from. The engine draws the last price's line of that chart from the
+right of the readout: the shell gives it the widest the readout has been, so the line doesn't move
+with every price. The bars are sized from `size.control`, the height
 `achart-ui` draws its controls at, and icons from `size.icon`. Restore on a chart whose bundled
 plugin the user removed brings it back (§5); for any other plugin it opens the plugin manager.
 
@@ -812,16 +818,15 @@ plugin the user removed brings it back (§5); for any other plugin it opens the 
 (`Host::chart_type_commands`, `chart.type.<kind>`) and, for each loaded tool plugin, a
 `tool.use.<plugin>` command titled with the plugin's name. While a tool is loaded it also lists
 `tool.pointer`. `installed_commands` adds these to the app's own commands, and the keymap, the
-palette and the shell's Installed all take that list. The shell's has the sources' timeframes as
-well (above). A chart-type command run from a key, a menu or the palette acts on the focused chart.
-Each step the app tells the host which chart the user works in (`Host::show_chart_type`) when that
-chart changes or its type is no longer the one marked, as after the shell set the type of its active
-chart, so the marks follow the focused chart. A tool command makes its plugin the active tool
-(`Host::set_active_tool`), and the pointer makes none active. Primary+Shift+T picks the trend line
-and Primary+Shift+V the pointer, unless the user changes them. The app's `dark-mode` command
-switches the mode setting to light or dark, opposite to the theme's mode, or back to `system` when
-that is the system's mode, as a live edit with a "Light mode" or "Dark mode" toast and Undo; the app
-reports it on while the theme is dark.
+palette and the shell's Installed all take that list. A chart-type command run from a key, a menu or
+the palette acts on the focused chart. Each step the app tells the host which chart the user works
+in (`Host::show_chart_type`) when that chart changes or its type is no longer the one marked, as
+after the shell set the type of its active chart, so the marks follow the focused chart. A tool
+command makes its plugin the active tool (`Host::set_active_tool`), and the pointer makes none
+active. Primary+Shift+T picks the trend line and Primary+Shift+V the pointer, unless the user
+changes them. The app's `dark-mode` command switches the mode setting to light or dark, opposite to
+the theme's mode, or back to `system` when that is the system's mode, as a live edit with a "Light
+mode" or "Dark mode" toast and Undo; the app reports it on while the theme is dark.
 
 **Drawings.** The user picks a tool, then presses on any chart. The engine draws one drawing there,
 in the pane under the press, and drops the tool. With no tool active it selects, moves, reshapes and
@@ -843,7 +848,8 @@ subscription holds, Reconnecting while it waits to try again and Error once the 
 each time it changes. A report
 is a host call (Connection state, call 38), so it adds no network traffic.
 Secondary-clicking a chart opens a context menu that marks a toggle command that is on with a
-leading ✓, where the palette shows a dot (engine ADR 0078). Input routes through the command
+leading ✓, where the palette shows a dot (engine ADR 0078). It lies on the surface of every menu
+(engine ADR 0103), with the row under the pointer rounded and inset. Input routes through the command
 palette first while it's open (§17), then
 `Windows::input` (so reserved chords, shell menus, panels and charts take keys before app
 keybindings), and a keymap command runs only when
@@ -948,8 +954,8 @@ sends it input; the other windows work as before.
 **Opening an entry.** The picker and the palette send the picked entry to
 `AChart::open_picked`. For a symbol, `charts::followers` finds the other charts of its link
 group in every window. A chart follows with the source it owns, or the one its candles draw
-if it borrows a source after a split. A chart with no source or with only the shared sample
-takes the picked entry, as does a chart using the picked plugin.
+if it borrows a source after a split. A chart with no source or with only the sample, shared or a
+copy of its own, takes the picked entry, as does a chart using the picked plugin.
 
 Before any edit, `picker::linked::Lookup` asks each other plugin once for the symbol, paging
 until it finds the first valid entry whose `EntryKind::Symbol` equals the whole symbol, case

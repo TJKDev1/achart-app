@@ -16,9 +16,6 @@ color.drawing = "{color.text-muted}"
 color.volume-up = "alpha({color.up}, 0.28)"
 color.volume-down = "alpha({color.down}, 0.28)"
 
-# The crosshair is dashed, so it doesn't read as a line of the chart.
-dash.crosshair = "4 4"
-
 # AChart's UI type scale (DESIGN-SYSTEM §3).
 size.text-xs = "11 * {knob.text-scale}"
 size.text-sm = "12 * {knob.text-scale}"

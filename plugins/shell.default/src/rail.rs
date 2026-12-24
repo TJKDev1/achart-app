@@ -9,7 +9,7 @@ use std::borrow::Cow;
 use achart_sdk::draw::input::{Input, PointerAction};
 use achart_sdk::draw::text::Measure;
 use achart_sdk::draw::theme::{ColorToken, LengthToken, WeightToken};
-use achart_sdk::draw::{Command, Length, Point, Rect, Weight, shadow};
+use achart_sdk::draw::{Command, Length, Paint, Point, Rect, Weight, shadow};
 use achart_sdk::shell::{Installed, InstalledCommand, Item};
 use achart_ui::{Area, Axis, Button, ButtonIcon, ButtonKind, Gap, Icon, Key, Stack, Ui, Widget};
 
@@ -206,7 +206,7 @@ pub(crate) fn tip_item(
     let start = Point::new(bounds.x + inset.x, bounds.y + height / 2.0);
     let baseline = start.y + metrics.line_xs * (BASELINE_RATIO - 0.5);
     let mut commands = vec![
-        rounded(bounds, start, metrics.radius),
+        rounded(bounds, start, metrics.radius, ColorToken::Accent.into()),
         text_command(
             &label,
             Point::new(start.x, baseline),
@@ -226,11 +226,11 @@ pub(crate) fn tip_item(
     })
 }
 
-/// `rect` filled with `color.accent`, with corners of `radius`. Its triangles meet at `inside`, any point
-/// of it.
-fn rounded(rect: Rect, inside: Point, radius: f32) -> Command {
+/// `rect` filled with `color`, with corners of `radius`. Its triangles meet at `inside`, any point of
+/// it.
+pub(crate) fn rounded(rect: Rect, inside: Point, radius: f32, color: Paint) -> Command {
     Command::FillTriangles {
-        color: ColorToken::Accent.into(),
+        color,
         triangles: shadow::fan(inside, &shadow::rounded_outline(rect, radius)),
     }
 }

@@ -15,8 +15,9 @@ use achart_sdk::host::{ErrorKind, HostError};
 use achart_sdk::palette::Scope;
 use achart_sdk::panel::{Cursor, Event, Handled};
 use achart_sdk::shell::{
-    Installed, InstalledCommand, Item, KeyboardTarget, PanelPlugin, ShellCall, ShellCallAnswer,
-    ShellCommand, ShellInput, ToolPlugin, WindowChart, WindowPanel, WindowView, ZoneLabel,
+    ChartSource, Installed, InstalledCommand, Item, KeyboardTarget, PanelPlugin, ShellCall,
+    ShellCallAnswer, ShellCommand, ShellInput, ToolPlugin, WindowChart, WindowPanel, WindowView,
+    ZoneLabel,
 };
 use achart_sdk::view::{Direction, LinkGroup, Place, Readout};
 
@@ -97,6 +98,8 @@ struct Recorder {
     calls: Vec<Recorded>,
     next_node: u64,
     fail_move_chart: bool,
+    /// How the host refuses each timeframe, if it does.
+    refuse_timeframe: Option<ErrorKind>,
     /// Every command availability the shell reported, in order.
     availability: Vec<(String, Availability)>,
     /// Refuse availability reports, as a host without command states does.
@@ -172,6 +175,7 @@ impl Recorded {
 impl Actions for Recorder {
     fn act(&mut self, call: ShellCall<'_>) -> Result<ShellCallAnswer, HostError> {
         let is_move = matches!(call, ShellCall::MoveChart { .. });
+        let is_timeframe = matches!(call, ShellCall::SetTimeframe { .. });
         let (recorded, answer) = self.record(call);
         if let Some(entry) = recorded {
             self.calls.push(entry);
@@ -180,6 +184,12 @@ impl Actions for Recorder {
             return Err(HostError {
                 kind: ErrorKind::Malformed,
                 message: "window closed".into(),
+            });
+        }
+        if is_timeframe && let Some(kind) = self.refuse_timeframe {
+            return Err(HostError {
+                kind,
+                message: "no such timeframe".into(),
             });
         }
         Ok(answer)
@@ -211,7 +221,17 @@ fn sample_chart(id: u64, symbol: &str, timeframe: &str, readout: Option<&str>) -
             value: value.to_owned(),
             change: None,
         }),
-        source: None,
+        source: Some(source_named("")),
+    }
+}
+
+/// A source with the timeframes most have, which says nothing about its connection.
+fn source_named(name: &str) -> ChartSource {
+    let timeframes = ["1m", "5m", "15m", "30m", "1h", "4h", "1d", "1w"];
+    ChartSource {
+        name: name.to_owned(),
+        connection: None,
+        timeframes: timeframes.map(str::to_owned).into(),
     }
 }
 
@@ -539,6 +559,7 @@ fn view_places_charts_and_docks_active_panel_on_surface_step_1() {
                 area,
                 chart,
                 legend,
+                ..
             } => Some((area, chart, legend)),
             Item::Drawing { .. } | Item::Panel { .. } => None,
         })
@@ -689,6 +710,29 @@ fn open_source_runs_app_open_or_falls_back_to_symbol_palette() {
         }),
         "with app open command installed, OpenSource runs it"
     );
+}
+
+#[test]
+fn a_refused_timeframe_tells_the_app_why() {
+    for (kind, command) in [
+        (ErrorKind::Malformed, "chart.timeframe.not-offered"),
+        (ErrorKind::Failed, "chart.timeframe.not-loaded"),
+    ] {
+        let mut shell: Workstation<Recorder> = Workstation::default();
+        let view = two_chart_view();
+        shell.view(&view, &Lengths::base(), &FixedMeasure).unwrap();
+        shell.actions.refuse_timeframe = Some(kind);
+        shell.apply_message(WindowId(0), Message::SetTimeframe("4h".into()));
+        assert_eq!(
+            shell.actions.calls.last(),
+            Some(&Recorded::RunCommand {
+                window: WindowId(0),
+                plugin: None,
+                id: command.into(),
+                node: None,
+            })
+        );
+    }
 }
 
 #[test]

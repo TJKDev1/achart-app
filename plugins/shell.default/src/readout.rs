@@ -2,6 +2,7 @@
 //! price and its change, drawn with theme tokens and `plugin/shell.default/readout-size`
 //! (DESIGN-SYSTEM §2, §3).
 
+use achart_sdk::core::ChartId;
 use achart_sdk::draw::text::Measure;
 use achart_sdk::draw::theme::{ColorToken, LengthToken, WeightToken};
 use achart_sdk::draw::{Command, Length, Point, Rect, Weight};
@@ -22,6 +23,53 @@ pub(crate) struct Readout {
     pub(crate) item: Item,
     /// Below the readout and in line with it, from the top-left of the charts' area.
     pub(crate) legend: Point,
+    /// How wide the drawing is, from the legend's left edge.
+    pub(crate) width: f32,
+}
+
+/// How much room the readout of one chart takes, so the last price's line starts right of it.
+///
+/// The price and the change at the crosshair change with the pointer. The line mustn't move with
+/// them, so it keeps to the widest the readout has been.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct HeaderRoom {
+    chart: ChartId,
+    /// What the first line says. Other bars have other prices.
+    heading: (String, Option<String>),
+    metrics: Metrics,
+    width: f32,
+}
+
+impl HeaderRoom {
+    /// The room for the readout of `chart`, now `width` wide, after `before`.
+    pub(crate) fn after(
+        before: Option<Self>,
+        chart: &WindowChart,
+        metrics: &Metrics,
+        width: f32,
+    ) -> Self {
+        let step = metrics.space_lg.max(1.0);
+        let now = Self {
+            chart: chart.id,
+            heading: (chart.symbol.clone(), readout_detail(chart)),
+            metrics: *metrics,
+            // To the next step, so that it seldom grows.
+            width: (width / step).ceil() * step,
+        };
+        let same = before.filter(|before| {
+            (before.chart, &before.heading, &before.metrics)
+                == (now.chart, &now.heading, &now.metrics)
+        });
+        let widest = same.map_or(0.0, |before| before.width);
+        Self {
+            width: now.width.max(widest),
+            ..now
+        }
+    }
+
+    pub(crate) fn width(&self) -> f32 {
+        self.width
+    }
 }
 
 /// The price `chart`'s readout shows, or `None` with no value.
@@ -100,14 +148,13 @@ pub(crate) fn readout_item(
     let left = area.x + metrics.space_lg;
     let mut y = area.y + metrics.space_md;
     let mut commands = Vec::new();
+    let mut right = left;
     if has_symbol {
         let baseline = y + metrics.line_lg * BASELINE_RATIO;
-        commands.extend(header_commands(
-            chart,
-            Point::new(left, baseline),
-            metrics,
-            measure,
-        ));
+        let at = Point::new(left, baseline);
+        let (header, end) = header_commands(chart, at, metrics, measure);
+        commands.extend(header);
+        right = end;
         y += metrics.line_lg;
     }
     if let Some(price) = price {
@@ -122,9 +169,10 @@ pub(crate) fn readout_item(
             ColorToken::Text,
             Weight::Number(READOUT_WEIGHT),
         ));
-        let width = price_width(price, metrics, measure);
-        let after = Point::new(left + width + metrics.space_md, baseline);
-        commands.extend(change_commands(chart, after, metrics, measure));
+        let end = Point::new(left + price_width(price, metrics, measure), baseline);
+        let (change, end) = change_commands(chart, end, metrics, measure);
+        commands.extend(change);
+        right = right.max(end);
         y += metrics.line_readout;
     }
     Some(Readout {
@@ -138,17 +186,19 @@ pub(crate) fn readout_item(
             regions: Vec::new(),
         },
         legend: Point::new(left - area.x, y + metrics.space_sm - area.y),
+        width: right - left,
     })
 }
 
 /// The readout's first line from `at`: the symbol in `size.text-lg` and `weight.strong`, and
-/// the source and timeframe muted after it on the same baseline.
+/// the source and timeframe muted after it on the same baseline. Also gives where it ends.
 fn header_commands(
     chart: &WindowChart,
     at: Point,
     metrics: &Metrics,
     measure: &dyn Measure,
-) -> Vec<Command> {
+) -> (Vec<Command>, f32) {
+    let mut end = at.x + strong_width(&chart.symbol, metrics.text_lg, measure);
     let mut commands = vec![text_command(
         &chart.symbol,
         at,
@@ -157,59 +207,60 @@ fn header_commands(
         Weight::Token(WeightToken::Strong),
     )];
     if let Some(detail) = readout_detail(chart) {
-        let symbol_w = strong_width(&chart.symbol, metrics.text_lg, measure);
+        end += metrics.space_md;
         commands.push(text_command(
             &detail,
-            Point::new(at.x + symbol_w + metrics.space_md, at.y),
+            Point::new(end, at.y),
             Length::Token(LengthToken::TextSm),
             ColorToken::TextMuted,
             Weight::Token(WeightToken::Text),
         ));
+        end += text_width(&detail, metrics.text_sm, measure);
     }
-    commands
+    (commands, end)
 }
 
 /// The change `chart`'s readout gives, in `size.text-md` coloured by its direction, and muted after it
-/// what it is measured from, written from `at` on one baseline with `space.medium` between them.
+/// what it is measured from, written on one baseline after the price, which ends at `after`, with
+/// `space.medium` between them. Also gives where it ends.
 fn change_commands(
     chart: &WindowChart,
-    at: Point,
+    after: Point,
     metrics: &Metrics,
     measure: &dyn Measure,
-) -> Vec<Command> {
+) -> (Vec<Command>, f32) {
     let Some(change) = chart
         .readout
         .as_ref()
         .and_then(|readout| readout.change.as_ref())
     else {
-        return Vec::new();
+        return (Vec::new(), after.x);
     };
     let text = change_text(change);
-    let since_x = at.x + text_width(&text, metrics.text_md, measure) + metrics.space_md;
+    let since = since_text(change.since);
+    let start = after.x + metrics.space_md;
+    let since_x = start + text_width(&text, metrics.text_md, measure) + metrics.space_md;
     let written = |text: &str, x: f32, size, color| {
         let weight = Weight::Token(WeightToken::Text);
         text_command(
             text,
-            Point::new(x, at.y),
+            Point::new(x, after.y),
             Length::Token(size),
             color,
             weight,
         )
     };
-    vec![
+    let commands = vec![
         written(
             &text,
-            at.x,
+            start,
             LengthToken::TextMd,
             change_color(change.direction),
         ),
-        written(
-            since_text(change.since),
-            since_x,
-            LengthToken::TextSm,
-            ColorToken::TextMuted,
-        ),
-    ]
+        written(since, since_x, LengthToken::TextSm, ColorToken::TextMuted),
+    ];
+    let end = since_x + text_width(since, metrics.text_sm, measure);
+    (commands, end)
 }
 
 /// How wide the readout writes `price`.

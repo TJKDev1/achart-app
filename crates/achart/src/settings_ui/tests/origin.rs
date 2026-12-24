@@ -4,7 +4,7 @@ use achart_core::{Setting, Settings};
 use achart_desktop::{Host, LayerTarget, MultiWindowApp, PresetId, Subject, TargetScope, Variant};
 use achart_draw::input::{NamedKey, TextEvent};
 use achart_draw::theme::{ColorToken, LengthToken, Lengths, Mode, Theme, ThemeFile};
-use achart_draw::{Color, Command, Paint, Point, Rect};
+use achart_draw::{Color, Command, Length, Paint, Point, Rect};
 use achart_host::View;
 
 use super::super::layout::contains;
@@ -19,6 +19,7 @@ use super::colour_pick::{open as open_colour, searched};
 use super::interactions::{draws_ring, named};
 use super::pages::{candles, defaults_of, page_of, with_average};
 use super::sidebar::f_with;
+use super::tab::look_of;
 use super::{
     Fixture, SIZE, add_average, click, drawn_text, escape, near, plugin_defaults, primary, release,
     send,
@@ -55,9 +56,24 @@ pub(super) fn tinted(mode: Mode) -> Theme {
     file.theme(mode).unwrap()
 }
 
+/// What casts the shadow that `command` draws, if it draws one. The shadow of a list comes in
+/// pieces, each in a clip, that leave out the control it opened from.
+pub(super) fn shadow_of(command: &Command) -> Option<Rect> {
+    if let Command::Shadow { rect, .. } = command {
+        return Some(*rect);
+    }
+    let Command::Clip { commands, .. } = command else {
+        return None;
+    };
+    let [Command::Shadow { rect, .. }] = &commands[..] else {
+        return None;
+    };
+    Some(*rect)
+}
+
 /// The colour under the card drawn last in `commands`, as a window draws it in `theme`.
 pub(super) fn card_surface(commands: &[Command], theme: &Theme) -> Color {
-    let is_shadow = |command: &Command| matches!(command, Command::Shadow { .. });
+    let is_shadow = |command: &Command| shadow_of(command).is_some();
     let shadow = commands.iter().rposition(is_shadow).expect("a card");
     let (Command::FillTriangles { color, .. } | Command::FillRects { color, .. }) =
         &commands[shadow + 1]
@@ -910,16 +926,18 @@ fn a_move_of_a_setting_the_plugin_lacks_does_nothing() {
 
 /// The rectangle of the card drawn last in `commands`, from its shadow, and the line across it.
 fn card_and_line(commands: &[Command]) -> (Rect, [Point; 2]) {
-    let shadow = commands.iter().rev().find_map(|command| {
-        let Command::Shadow { rect, .. } = command else {
+    let is_shadow = |command: &Command| matches!(command, Command::Shadow { .. });
+    let at = commands.iter().rposition(is_shadow).expect("a card");
+    let Command::Shadow { rect, .. } = commands[at] else {
+        panic!("a shadow");
+    };
+    let line = commands[at..].iter().find_map(|command| {
+        let Command::Segments { segments, .. } = command else {
             return None;
         };
-        Some(*rect)
+        Some(segments[0])
     });
-    let Some(Command::Segments { segments, .. }) = commands.last() else {
-        panic!("the line comes last");
-    };
-    (shadow.expect("a card"), segments[0])
+    (rect, line.expect("a line"))
 }
 
 #[test]
@@ -939,6 +957,17 @@ fn a_card_is_as_wide_as_designed_with_a_line_from_edge_to_edge() {
     let [from, to] = line;
     assert!(near(from.x, card.x) && near(to.x, card.x + card.width));
     assert!(near(from.y, to.y));
+    // The value is small, beside its label in the same size but muted.
+    let small = theme.length(LengthToken::TextSm);
+    assert!(small < text);
+    for (text, token) in [
+        ("20 bars", ColorToken::Text),
+        ("Default", ColorToken::TextMuted),
+    ] {
+        let (color, size) = look_of(&commands, text).expect(text);
+        assert_eq!(color, Paint::Raised(token, Theme::RAISED_STEP), "{text}");
+        assert_eq!(size, Length::Pixels(small), "{text}");
+    }
     // Between the values and the actions, nearer to those.
     let baseline = |text: &str| find_text_origin(&commands, text).unwrap().y;
     let (above, below) = (baseline("20 bars"), baseline("Use on all charts"));
@@ -975,13 +1004,16 @@ fn a_presets_value_has_no_actions_and_no_line() {
             height: 600.0,
         };
         let mut card = OriginCard::new("hollow".into(), room, true);
-        let commands = card.draw(origin, room, &theme, (&lengths, fx.host.measurer()));
+        let commands = card.draw(origin, room, (&lengths, fx.host.measurer()));
         (commands, card.card.ui().focus())
     };
-    let is_line = |command: Option<&Command>| matches!(command, Some(Command::Segments { .. }));
+    let has_line = |commands: &[Command]| {
+        let mut commands = commands.iter();
+        commands.any(|command| matches!(command, Command::Segments { .. }))
+    };
     let (commands, focus) = draw(&preset);
     assert_eq!(drawn_text(&commands), ["Set by preset \"Fast\""]);
-    assert!(!is_line(commands.last()) && focus.is_none());
+    assert!(!has_line(&commands) && focus.is_none());
 
     preset.moves.push(Move {
         from: defaults_of(CANDLES, Variant::All),
@@ -990,5 +1022,5 @@ fn a_presets_value_has_no_actions_and_no_line() {
         value: Setting::Bool(true),
     });
     let (commands, focus) = draw(&preset);
-    assert!(is_line(commands.last()) && focus.is_some());
+    assert!(has_line(&commands) && focus.is_some());
 }

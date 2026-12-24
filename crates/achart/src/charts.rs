@@ -300,8 +300,8 @@ pub(crate) fn on_show(host: &Host) -> BTreeMap<ChartId, OnShow> {
 }
 
 /// Whether the step made since `before` only changed what charts say their timeframe is, from or to
-/// something their bars don't bear out. The engine makes such a step before it asks the app for the
-/// bars, and one stays to redo when the source lacks them. Earlier versions saved them.
+/// something their bars don't bear out. The host makes no such step any more, but workspaces of
+/// earlier versions have them in their history.
 pub(crate) fn only_renamed(host: &Host, before: &BTreeMap<ChartId, OnShow>) -> bool {
     let after = on_show(host);
     let is_unfounded = |chart: ChartId, timeframe: &str| {
@@ -895,16 +895,16 @@ pub(crate) fn followers(
     Ok(targets)
 }
 
-/// The shared sample is a placeholder with no catalog. Only a borrowed sample
-/// can give way to the picked plugin; an owned source must answer for itself. A chart
-/// whose source was removed with its plugin follows as one with no source.
+/// The sample is a placeholder with no catalog, so it gives way to the picked plugin, also a copy
+/// of it that only this chart draws. Any other source must answer for itself. A chart whose source
+/// was removed with its plugin follows as one with no source.
 fn follower_plugin(graph: &Graph, chart: ChartId, picked: &str) -> String {
-    let owned = source_of(graph, chart);
-    let source = owned.or_else(|| Some(candles_of(graph, chart)?.1.inputs.first()?.node));
+    let source =
+        source_of(graph, chart).or_else(|| Some(candles_of(graph, chart)?.1.inputs.first()?.node));
     // A source whose plugin is removed isn't in the graph, so it can't answer.
     let live = source.and_then(|node| graph.description(node));
     match live {
-        Some(node) if owned.is_some() || node.kind != SAMPLE_SOURCE => node.kind.clone(),
+        Some(node) if node.kind != SAMPLE_SOURCE => node.kind.clone(),
         Some(_) | None => picked.to_owned(),
     }
 }
