@@ -1,8 +1,9 @@
 //! Opening the shell's Trade mode: the order ticket, the positions, and the paper account they show.
 //!
-//! A shell can only open one panel at a time, each an undo step of its own. So it runs
-//! [`OPEN_TRADE`], and the app opens both in one step, which undo takes back whole. The step also
-//! gives the chart's market its paper account ([`broker`]).
+//! A shell can only open one panel at a time, each an undo step of its own. So it runs one of the
+//! commands [here](opened_by), and the app opens the panels in one step, which undo takes back whole.
+//! The shell runs one each time the user chooses Trade, whichever panels are missing or have room, and
+//! the same step gives the chart's market its paper account ([`broker`]).
 //!
 //! Nothing else does that by itself: a user who only looks at another symbol gets no account there.
 //! [`ADD_PAPER`] adds one, for a button in the ticket.
@@ -15,13 +16,19 @@ use super::AChart;
 use crate::bundled::PAPER_BROKER;
 use crate::{broker, charts, report};
 
-/// The app's command that opens the panels for trading a window doesn't have. Only the shell runs it.
-pub(crate) const OPEN_TRADE: &str = "trade.open";
 /// The app's command that gives the market of the chart in use a paper account.
 pub(crate) const ADD_PAPER: &str = "trade.add-paper";
-/// The plugins of those panels, whose ids the shell knows too.
-const PANELS: [&str; 2] = [TICKET, "panel.positions"];
+/// The plugins of the panels for trading, whose ids the shell knows too.
+const PANELS: [&str; 2] = [TICKET, POSITIONS];
 const TICKET: &str = "panel.ticket";
+const POSITIONS: &str = "panel.positions";
+/// The app's command that opens both. Only the shell runs this one and the next ones.
+pub(crate) const OPEN_TRADE: &str = "trade.open";
+/// The commands for a window that lacks only one of the panels, or that has no room for the other, and
+/// for one that has all it can show. They differ from what the shell can do itself only by the account.
+const OPEN_TICKET: &str = "trade.open-ticket";
+const OPEN_POSITIONS: &str = "trade.open-positions";
+const OPEN_ACCOUNT: &str = "trade.open-account";
 
 /// The plugins of the panels for trading that are loaded in `host`.
 fn loaded(host: &Host) -> impl Iterator<Item = &'static str> {
@@ -30,10 +37,32 @@ fn loaded(host: &Host) -> impl Iterator<Item = &'static str> {
         .filter(|&plugin| host.manifest(plugin).is_some())
 }
 
-/// The command for the shell, or `None` while there is no panel to open.
-pub(super) fn open_command(host: &Host) -> Option<Command> {
-    let any = loaded(host).next();
-    any.map(|_| Command::new(OPEN_TRADE, "Trade mode"))
+/// The commands for the shell: none while there is no panel to open, and only [`OPEN_TRADE`] without a
+/// broker, when the shell opens a single panel itself.
+pub(super) fn open_commands(host: &Host) -> Vec<Command> {
+    if loaded(host).next().is_none() {
+        return Vec::new();
+    }
+    let mut commands = vec![Command::new(OPEN_TRADE, "Trade mode")];
+    if host.manifest(PAPER_BROKER).is_some() {
+        commands.extend([
+            Command::new(OPEN_TICKET, "Open ticket"),
+            Command::new(OPEN_POSITIONS, "Open positions"),
+            Command::new(OPEN_ACCOUNT, "Open account"),
+        ]);
+    }
+    commands
+}
+
+/// The plugins of the panels that the shell's `command` opens, or `None` for another command.
+pub(super) fn opened_by(command: &str) -> Option<&'static [&'static str]> {
+    match command {
+        OPEN_TRADE => Some(&PANELS),
+        OPEN_TICKET => Some(&[TICKET]),
+        OPEN_POSITIONS => Some(&[POSITIONS]),
+        OPEN_ACCOUNT => Some(&[]),
+        _ => None,
+    }
 }
 
 /// The command that adds a paper account, for a chart that [could get one](could_get_paper).
@@ -80,9 +109,14 @@ impl AChart {
         true
     }
 
-    /// Opens the panels for trading that `window` doesn't have, and gives the market of its chart a
+    /// Opens the panels of `plugins` that `window` doesn't have, and gives the market of its chart a
     /// paper account if it has none, as one undo step. Says whether the windows draw again.
-    pub(super) fn open_trade(&mut self, host: &mut Host, window: WindowKey) -> bool {
+    pub(super) fn open_trade(
+        &mut self,
+        host: &mut Host,
+        window: WindowKey,
+        plugins: &[&str],
+    ) -> bool {
         let Some(open) = self.windows.window(window) else {
             return false;
         };
@@ -93,16 +127,22 @@ impl AChart {
                 description.is_some_and(|description| description.kind == plugin)
             })
         };
-        let missing: Vec<&str> = loaded(host).filter(|plugin| !has(plugin)).collect();
+        let wanted = loaded(host).filter(|plugin| plugins.contains(plugin));
+        let missing: Vec<&str> = wanted.filter(|plugin| !has(plugin)).collect();
+        let label = if missing.is_empty() {
+            "Paper account"
+        } else {
+            "Trade mode"
+        };
         let chart = open.focus();
-        host.graph_mut().begin_group_with_label("Trade mode");
+        host.graph_mut().begin_group_with_label(label);
         if let Some(chart) = chart.filter(|_| host.manifest(PAPER_BROKER).is_some())
             && let Err(error) = broker::set_up(host, chart)
         {
-            // The panels open without it, and say so.
+            // The panels open without it. Why is only in the log.
             report(&format!("couldn't add a paper account: {error}"));
             charts::abandon(host, &mut self.windows);
-            host.graph_mut().begin_group_with_label("Trade mode");
+            host.graph_mut().begin_group_with_label(label);
         }
         for plugin in missing {
             if let Err(error) = self.open_panel(host, window, plugin) {

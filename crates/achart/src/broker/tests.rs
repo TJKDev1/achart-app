@@ -3,7 +3,10 @@
 
 use std::path::Path;
 
-use achart_core::{ColumnValues, NodeDescription, Timestamp};
+use achart_core::{
+    Change, Column, ColumnValues, Context, Dataset, Input, Node, NodeDescription, NodeError,
+    StrValues, Timestamp,
+};
 use achart_desktop::{Dialogs, HandOrder, HandOrderState, NewOrder};
 
 use super::*;
@@ -328,6 +331,67 @@ fn only_an_output_with_the_market_and_its_currency_as_texts_names_a_market() {
         assert_eq!(place(vec![wrong.clone()]), None, "{wrong:?}");
         assert_eq!(place(vec![wrong, right()]), Some(1));
     }
+}
+
+/// A source whose bars say nothing of their market, which it names in its second output.
+#[derive(Debug)]
+struct Named(&'static str);
+
+impl Node for Named {
+    fn inputs(&self) -> Vec<Schema> {
+        Vec::new()
+    }
+
+    fn outputs(&self) -> Vec<Schema> {
+        let text = ColumnType::Str;
+        let time = Some(ColumnType::Timestamp);
+        let prices = ["open", "high", "low", "close"].map(|name| (name, ColumnType::F64));
+        let bars = [&[("time", ColumnType::Timestamp)][..], &prices].concat();
+        let named = [
+            ("time", ColumnType::Timestamp),
+            (MARKET, text),
+            (CURRENCY, text),
+        ];
+        vec![schema(time, &bars), schema(time, &named)]
+    }
+
+    fn update(
+        &mut self,
+        context: &mut Context<'_>,
+        _: &[Input<'_>],
+    ) -> Result<Vec<Vec<Change>>, NodeError> {
+        let text = |name: &str, text: &str| {
+            let text = StrValues::from_strs([text]).unwrap();
+            Column::new(name, ColumnValues::Str(text))
+        };
+        let columns = vec![
+            Column::new("time", ColumnValues::Timestamp(vec![context.now()])),
+            text(MARKET, self.0),
+            text(CURRENCY, "USD"),
+        ];
+        let row = Dataset::new(columns, Some("time")).unwrap();
+        Ok(vec![Vec::new(), vec![Change::Reset(row)]])
+    }
+}
+
+/// The account of a market is found by this name, so what the source says goes before the chart's.
+#[test]
+fn a_market_has_the_name_that_its_source_gives() {
+    let mut setup = Setup::new("broker-named");
+    let description = NodeDescription {
+        kind: FEED_ID.into(),
+        settings: Settings::new().encode().unwrap(),
+        settings_version: 1,
+    };
+    let node = Box::new(Named("exchange:ONE/USD"));
+    let source = setup.host.graph_mut().add_node(node, description);
+    let layout = workspace::new_chart();
+    let graph = setup.host.graph_mut();
+    show_bars(graph, &setup.bars, setup.chart, &layout, source).unwrap();
+    let market = |setup: &Setup| market_of(&setup.host, setup.chart);
+    assert_eq!(market(&setup).as_deref(), Some("test.feed:ONE"));
+    setup.step();
+    assert_eq!(market(&setup).as_deref(), Some("exchange:ONE/USD"));
 }
 
 /// Such a workspace is saved with the wire, though the user changed nothing.

@@ -332,12 +332,12 @@ pub(crate) fn installed_commands(host: &Host) -> Commands {
     app
 }
 
-/// The commands the shell's Installed takes: the [`installed_commands`], the one that opens the
-/// panels of its Trade mode ([`trade::open_command`]), and those that say why a timeframe it set was
+/// The commands the shell's Installed takes: the [`installed_commands`], those that open the
+/// panels of its Trade mode ([`trade::open_commands`]), and those that say why a timeframe it set was
 /// refused ([`timeframe::refusal_commands`]).
 pub(crate) fn shell_commands(host: &Host) -> Commands {
     let mut app = installed_commands(host);
-    app.commands.extend(trade::open_command(host));
+    app.commands.extend(trade::open_commands(host));
     app.commands.extend(timeframe::refusal_commands());
     app
 }
@@ -479,32 +479,16 @@ impl AChart {
     /// saver take the shell's state as the start's ([`Saver::shell_started`]).
     pub(crate) fn start_shell(&mut self, host: &mut Host) {
         self.rebuild_keymap(host);
-        self.run_shell(host);
+        shell::start(host, &self.theme, &self.keymap);
         if let Some(saver) = &mut self.saver {
             saver.shell_started(host, &self.windows);
         }
     }
 
-    /// Starts the configured shell ([`shell::start`]), and tells it of the command that goes with the
-    /// chart in use too.
-    fn run_shell(&mut self, host: &mut Host) {
-        shell::start(host, &self.theme, &self.keymap);
-        if self.told.offers_paper {
-            self.rebuild_keymap(host);
-        }
-    }
-
-    /// The [`shell_commands`], with the one that goes with the chart in use.
-    fn shell_commands(&self, host: &Host) -> Commands {
-        self.with_offered(shell_commands(host))
-    }
-
-    /// The [`user_commands`], with the one that goes with the chart in use.
+    /// The [`user_commands`], with the one that goes with the chart in use. The shell gives Trade mode
+    /// an account by itself, so it isn't told of that one.
     fn user_commands(&self, host: &Host) -> Commands {
-        self.with_offered(user_commands(host))
-    }
-
-    fn with_offered(&self, mut app: Commands) -> Commands {
+        let mut app = user_commands(host);
         let offered = self.told.offers_paper.then(trade::paper_command);
         app.commands.extend(offered);
         app
@@ -519,7 +503,7 @@ impl AChart {
             preferences::of(host).keys(),
         );
         host.shell_installed(
-            &self.shell_commands(host),
+            &shell_commands(host),
             &self.keymap,
             shell::RESERVED_COMMANDS,
         );
@@ -600,8 +584,8 @@ impl AChart {
         if command == crate::indicators::REMOVE {
             return self.removals_from_menu(host, window);
         }
-        if command == trade::OPEN_TRADE {
-            return self.open_trade(host, window);
+        if let Some(panels) = trade::opened_by(command) {
+            return self.open_trade(host, window, panels);
         }
         self.run_command(host, window, command)
     }
@@ -2318,7 +2302,7 @@ impl Saver {
     ///
     /// # Errors
     ///
-    /// As [`save`](Self::save). The next autosave tries again.
+    /// As [`save`](Self::save). The next autosave tries again, or an earlier one for a new account.
     pub(crate) fn autosave(
         &mut self,
         host: &mut Host,

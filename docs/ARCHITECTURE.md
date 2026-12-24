@@ -466,7 +466,8 @@ what it saved and compares them whole; a pan, a zoom or a layout change counts, 
 doesn't. A crash loses at most five minutes of work, or more while a selected Add row shows on the
 chart, since the autosave waits for it (§17). A new workspace has never been saved, so its first
 autosave always writes. A failed autosave is reported, and the next one tries again. A new paper
-account isn't left to the five minutes: the first step after it saves (§20).
+account isn't left to the five minutes: the first step after it saves, and another one every five
+seconds after a save that failed (§20).
 
 **On close.** `MultiWindowApp::close_requested` gets the host, so closing the last window saves
 there and then, and the window closes once the save is written. If that save fails, the window
@@ -762,7 +763,9 @@ panel gets a tab in the dock's upper part, in both modes.
 
 - Choosing Trade opens the panels the window doesn't have. A shell can only open one at a time, so it
   runs the app's `trade.open` (`app/trade.rs`), which opens them in one undo step, with the user's
-  defaults as when a shell opens one. An undo of that goes back to TA. After that the switch, each
+  defaults as when a shell opens one. With the paper broker the app has a command for one panel and
+  for none too, since the same step gives the chart's market its account (§20). An undo of that goes
+  back to TA. After that the switch, each
   part's button in the bar and the × in its heading only show and hide it, so what was typed stays.
 - In a small window the strip goes first, which needs 624 px beside the widest dock and leaves the
   charts 442 px of height. Then the ticket goes, which needs four rows above it and a dock of 288 px in
@@ -1699,12 +1702,13 @@ the workspace, so the app saves that in the first step after an account was adde
 Else a crash in the next five minutes would take the account and leave its answered orders behind. If
 that save fails, the app tries again every five seconds.
 
-`trade.open` (§11) sets an account up for the market of the chart in use, if it has none. Nothing else
-does by itself, so a user who only looks at another symbol gets no account there. The command "Add
-paper" (`trade.add-paper`) adds one in one step. It is there only while the ticket and the broker are
-installed and the chart in use shows a market without an account. That is also the way to one when
-Trade was open already, or its panels came some other way. If an account can't be added, the panels
-open without it. A workspace from before the host's node for orders by hand gets that node when it
+Each time the user chooses Trade (§11), the market of the chart in use gets an account if it has none,
+whichever panels open with it. The shell says so with `trade.open`, `trade.open-ticket`,
+`trade.open-positions` or `trade.open-account`, for the panels that are missing and have room. Nothing
+else does that by itself, so a user who only looks at another symbol gets no account there. The
+command "Add paper" (`trade.add-paper`) adds one in one step. It is there only while the ticket and
+the broker are installed and the chart in use shows a market without an account. If an account can't
+be added, the panels open without it, and the log says why. A workspace from before the host's node for orders by hand gets that node when it
 opens.
 
 ## 21. The positions panel

@@ -223,8 +223,8 @@ pub(crate) struct Workstation<A = HostActions> {
     windows: BTreeMap<WindowId, WindowChrome>,
     /// The node of the panel open for each part of Trade mode in each window, on show or not.
     parts: BTreeMap<(WindowId, Part), u64>,
-    /// The windows the app is opening panels for parts in, until their next View lists them.
-    opening: BTreeSet<WindowId>,
+    /// The parts the app is opening panels for, each until the next View of its window lists it.
+    opening: BTreeSet<(WindowId, Part)>,
     actions: A,
     /// What the shell last told the host about each command that has nothing to show or hide while
     /// its plugins aren't installed.

@@ -538,6 +538,19 @@ pub(crate) fn feed_wasm() -> Vec<u8> {
     )
 }
 
+/// The sample's module under the paper broker's id, which has none of its inputs.
+pub(crate) fn broken_broker_wasm() -> Vec<u8> {
+    const BROKER: StaticManifest = StaticManifest {
+        id: crate::bundled::PAPER_BROKER,
+        ..feed_with_role(&[Role::Compute])
+    };
+    const LEN: usize = BROKER.encoded_len();
+    with_sections(
+        &sample_wasm(),
+        &[(manifest::SECTION, BROKER.encode::<LEN>().unwrap().to_vec())],
+    )
+}
+
 /// The feed with a second type section at its end: its sections read, so the prompt opens and
 /// the install saves it, but its module doesn't compile.
 pub(crate) fn broken_feed_wasm() -> Vec<u8> {

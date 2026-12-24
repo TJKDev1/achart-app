@@ -15,9 +15,9 @@
 //!   those for one symbol or timeframe, don't reach what a node owns (engine ADR 0098).
 //! - Both have each of their settings on themselves ([`hold_settings`]), so a default that changes
 //!   later doesn't reach them either.
-//! - No chart draws the source, since a chart changes in place what it draws. For the same reason a
-//!   series on the broker's outputs has no legend and never comes first on a chart: the engine finds
-//!   the chart's source from the first series with a legend.
+//! - No chart draws the source, since a chart changes in place what it draws. A rule for whoever draws
+//!   the broker's outputs, which nothing here can hold them to: such a series gets no legend and never
+//!   comes first on a chart, since the engine finds the chart's source from the first series with one.
 //!
 //! # Which account
 //!
@@ -52,6 +52,8 @@ mod setting {
     pub(super) const MARKET: &str = "market";
     /// Whether the source says the market's steps, so a new account waits for them.
     pub(super) const MARKET_TERMS: &str = "market_terms";
+    /// How often the account was started over.
+    pub(super) const RESETS: &str = "resets";
 }
 
 /// The output of `source` that names its market, if it has one.
@@ -151,7 +153,9 @@ fn add(host: &mut Host, source: NodeId, market: &str) -> Result<NodeId, String> 
         .plugin(PAPER_BROKER, schema)
         .with(setting::ACCOUNT, format!("paper:{market}"))
         .with(setting::MARKET, market)
-        .with(setting::MARKET_TERMS, terms.is_some());
+        .with(setting::MARKET_TERMS, terms.is_some())
+        // A user's default would start an account over that was undone and is added again.
+        .with(setting::RESETS, 0_i64);
     let broker = add_node(host, PAPER_BROKER, &settings)?;
 
     let bars = charts::bars_port(host.graph(), own);

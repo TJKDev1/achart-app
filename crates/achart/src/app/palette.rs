@@ -36,7 +36,7 @@ use achart_palette::{
 
 use self::intents::AppIntents;
 use super::indicators::NO_INDICATORS;
-use super::{AChart, PALETTE_PIN, WATCHLIST_REMOVE, installed_commands};
+use super::{AChart, PALETTE_PIN, WATCHLIST_REMOVE, installed_commands, shell_commands};
 use crate::bundled::{self, Bundled, LINE, MOVING_AVERAGE, OSCILLATOR, RSI};
 use crate::indicators::{self, Indicator};
 use crate::installed;
@@ -595,7 +595,7 @@ impl AChart {
             Ok(Some(map)) => {
                 self.keymap = map;
                 host.shell_installed(
-                    &self.shell_commands(host),
+                    &shell_commands(host),
                     &self.keymap,
                     shell::RESERVED_COMMANDS,
                 );

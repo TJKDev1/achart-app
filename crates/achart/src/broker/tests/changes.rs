@@ -399,6 +399,28 @@ fn no_default_reaches_an_account_whenever_it_changes() {
     }
 }
 
+/// A default for the resets would start the account over when it is added again.
+#[test]
+fn an_account_that_is_added_again_goes_on_whatever_the_default_for_its_resets() {
+    let mut setup = markets("broker-resets");
+    setup.open("ONE", 100.0);
+    let yours = [("resets", Some(Setting::Int(3)))];
+    let host = &mut setup.host;
+    host.set_your_defaults(PAPER_BROKER, &Variant::All, &yours)
+        .unwrap();
+    let broker = setup.with_orders();
+    assert_eq!(settings(&setup.host, broker).int("resets"), Ok(0));
+    let held = standing(&setup.host, broker, "position");
+    assert!(held.is_some_and(|held| held > 0.0));
+
+    setup.host.graph_mut().remove(broker);
+    setup.quarters(1);
+    let again = setup.set_up();
+    setup.quarters(4);
+    assert_ne!(again, broker);
+    assert_eq!(standing(&setup.host, again, "position"), held);
+}
+
 #[test]
 fn a_stop_fills_once_its_chart_is_closed() {
     let mut setup = markets("broker-closed-chart");
