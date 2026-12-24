@@ -44,6 +44,7 @@ fn the_terms_come_once_and_after_the_bars() {
     assert_eq!(run.closes().len(), 3, "the bars stay as they were");
 
     // Neither time nor a reconnect asks again.
+    run.beat();
     run.settle(100);
     run.break_feed();
     let at = run.wait_for_connection(101_000);
@@ -77,6 +78,7 @@ fn terms_that_fail_are_asked_for_again_and_the_chart_goes_on() {
     ] {
         net.borrow_mut().respond(TERMS_URL, answer);
         let asked = times_asked(&run);
+        run.beat();
         run.settle(second);
         assert_eq!(times_asked(&run), asked + 1, "at {second} s");
         run.step_ms(second * 1_000 + before_next * 700, true)
@@ -89,6 +91,7 @@ fn terms_that_fail_are_asked_for_again_and_the_chart_goes_on() {
     assert_eq!(run.closes().last(), Some(&(NINE_PM, 68_390.2)));
 
     net.borrow_mut().respond(TERMS_URL, ok(ASSET_PAIR));
+    run.beat();
     run.settle(200);
     assert_eq!(terms(&run), Some(BTC));
 }

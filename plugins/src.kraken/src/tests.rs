@@ -41,6 +41,7 @@ const ASSET_PAIR: &str = include_str!("fixtures/asset_pair.json");
 const TERMS_URL: &str = "https://api.kraken.com/0/public/AssetPairs?pair=BTC%2FUSD";
 const ASSET_PAIRS_URL: &str = "https://api.kraken.com/0/public/AssetPairs";
 
+mod silent;
 mod terms;
 
 pub(crate) fn wasm() -> Vec<u8> {
@@ -136,6 +137,11 @@ impl Run {
         self.report(index, |events| {
             events.message(SocketMessage::Text(text)).unwrap();
         });
+    }
+
+    /// Kraken's heartbeat on the newest connection, without which it counts as lost after 30 seconds.
+    fn beat(&self) {
+        self.text(self.socket_count() - 1, HEARTBEAT);
     }
 
     fn socket_count(&self) -> usize {
@@ -915,6 +921,7 @@ fn a_feed_that_drops_after_each_subscription_backs_off() {
         run.step_ms(at, false).unwrap();
         // Each subscription holds for 59 seconds, short of the minute that would count.
         millis = at + 59_000;
+        run.beat();
         run.step_ms(millis, true).unwrap();
     }
     assert!(
@@ -923,6 +930,7 @@ fn a_feed_that_drops_after_each_subscription_backs_off() {
     );
 
     // A subscription that holds for a minute starts the waits over.
+    run.beat();
     run.step_ms(millis + 61_000, true).unwrap();
     run.break_feed();
     let at = run.wait_for_connection(millis + 61_000);
