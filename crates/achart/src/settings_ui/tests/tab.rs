@@ -1281,6 +1281,8 @@ fn the_nearest_search_is_in_the_field() {
     drop(ui.input(env, &click(button), SIZE));
     drop(ui.input(env, &release(button), SIZE));
     assert!(!ui.query.is_empty() && ui.query != "hollwo", "{}", ui.query);
+    // The button is gone with its page, and the focus doesn't go on to look for another one.
+    drop(ui.draw(env, SIZE));
     assert_eq!(
         (ui.focus, ui.sidebar_ui.focus()),
         (Focus::Sidebar, Some(SEARCH_FIELD))

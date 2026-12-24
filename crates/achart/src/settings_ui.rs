@@ -1317,7 +1317,8 @@ impl SettingsUi {
         if response.messages.iter().any(opens) {
             self.follow = Some(Follow::Enter);
         } else if matches!(pane, Pane::Changed | Pane::Why) && !response.messages.is_empty() {
-            // A Reset there can go with its row.
+            // A Reset there can go with its row. Without a message every row stays, and the page isn't
+            // searched each time the pointer moves.
             let stops = self.page_stops(env, &tree);
             let focus = self.pane_ui.focus();
             let place = stops.iter().position(|&key| Some(key) == focus);
