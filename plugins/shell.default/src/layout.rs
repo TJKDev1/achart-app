@@ -65,6 +65,8 @@ pub(crate) struct Metrics {
     /// Resolved `width.focus`: how far a focus ring reaches outside a control, which
     /// `achart-ui` keeps inside a strip's edges.
     pub(crate) ring: f32,
+    /// Resolved `radius.small` in pixels: how round the corners of a tooltip are.
+    pub(crate) radius: f32,
     /// A control's height as `achart-ui` draws it: `size.control`, or a line of `size.text-md`
     /// and `space.small` above and below when that is taller. An icon button is this square.
     pub(crate) control: f32,
@@ -140,6 +142,7 @@ impl Metrics {
         let thin = lengths.length(LengthToken::ThinLineWidth).max(0.0);
         let border = thin.max(1.0);
         let ring = lengths.length(LengthToken::FocusWidth).max(0.0);
+        let radius = lengths.length(LengthToken::SmallRadius).max(0.0);
         let line_md = line_height(text_md, Weight::Token(WeightToken::Text), measure);
         let line_sm = line_height(text_sm, Weight::Token(WeightToken::Text), measure);
         let line_xs = line_height(text_xs, Weight::Token(WeightToken::Text), measure);
@@ -171,6 +174,7 @@ impl Metrics {
             border,
             thin,
             ring,
+            radius,
             control,
             icon,
             line_md,

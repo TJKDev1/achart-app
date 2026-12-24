@@ -210,6 +210,8 @@ pub(crate) const PALETTE_PIN: &str = achart_desktop::PIN_COMMAND;
 
 /// The app's command that switches between the light and the dark mode, on while dark.
 pub(crate) const DARK_MODE: &str = "dark-mode";
+/// The bundled shell's command that gives the keyboard to the chart its window shows alone.
+const CLAIM_KEYBOARD: &str = "claim-keyboard";
 /// The app's command that shows and hides the watchlist, on while the window shows it.
 pub(crate) const SHOW_WATCHLIST: &str = "panel.watchlist";
 /// The app's command that opens the source picker to add a symbol to the watchlist. The shell puts a
@@ -289,6 +291,8 @@ pub(crate) fn commands() -> Commands {
 /// What the shell last heard of the charts, whose commands change with them.
 #[derive(Debug, Default)]
 pub(crate) struct Told {
+    /// The windows whose shell was asked to give the keyboard to the chart it shows alone.
+    pub(crate) keyboard: Vec<WindowKey>,
     /// The chart whose type the chart-type commands mark, as the app last told the host.
     pub(crate) chart_type: Option<ChartId>,
     /// Whether a chart had an indicator to remove.
@@ -670,6 +674,26 @@ impl AChart {
                 None
             }
         }
+    }
+
+    /// Has the shell give the keyboard to the chart it shows alone in `window`, once the window has
+    /// been drawn, and says whether another chart had it. The host gives it to the first chart of a
+    /// window it opens, and a saved tab can show another, which the app's commands, the palette and
+    /// the watchlist would then not act on.
+    fn settle_keyboard(&mut self, host: &mut Host, window: WindowKey) -> bool {
+        // An undo can open a closed window again under the same key.
+        let open = self.windows.keys();
+        self.told.keyboard.retain(|settled| open.contains(settled));
+        if self.told.keyboard.contains(&window) {
+            return false;
+        }
+        self.told.keyboard.push(window);
+        let focus = |windows: &Windows| windows.window(window).and_then(ChartWindow::focus);
+        let before = focus(&self.windows);
+        if watchlist::has_bundled_shell(host) {
+            self.windows.shell_command(host, window, CLAIM_KEYBOARD);
+        }
+        focus(&self.windows) != before
     }
 
     /// Gives a new chart candles: of what `from` draws if it was split from there, even while the
@@ -1798,6 +1822,9 @@ impl MultiWindowApp for AChart {
         size: LogicalSize<u32>,
     ) -> Result<Vec<Command>, DesktopError> {
         let mut commands = self.windows.draw_window(host, window, size, &self.theme)?;
+        if self.settle_keyboard(host, window) {
+            commands = self.windows.draw_window(host, window, size, &self.theme)?;
+        }
         let mut problems = host.series_mut().take_problems();
         problems.retain(|problem| !is_removal(host, problem));
         self.notices.add(host.graph(), window, &problems);

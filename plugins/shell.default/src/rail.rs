@@ -9,14 +9,17 @@ use std::borrow::Cow;
 use achart_sdk::draw::input::{Input, PointerAction};
 use achart_sdk::draw::text::Measure;
 use achart_sdk::draw::theme::{ColorToken, LengthToken, WeightToken};
-use achart_sdk::draw::{Command, Dash, Length, Paint, Point, Rect, Stroke, Weight};
+use achart_sdk::draw::{Command, Length, Point, Rect, Weight, shadow};
 use achart_sdk::shell::{Installed, InstalledCommand, Item};
-use achart_ui::{Axis, Button, ButtonIcon, ButtonKind, Gap, Icon, Key, Stack, Widget};
+use achart_ui::{Area, Axis, Button, ButtonIcon, ButtonKind, Gap, Icon, Key, Stack, Ui, Widget};
 
 use crate::chrome::{
-    BASELINE_RATIO, CommandRef, Message, OVERLAY_STEP, app_command, float, text_command,
+    BASELINE_RATIO, CommandRef, Message, OVERLAY_STEP, app_command, caps_width, float, keys,
+    text_command,
 };
 use crate::layout::{Metrics, Strip, contains, cut, text_width};
+use crate::look::inked;
+use crate::surface::Env;
 
 /// The prefix of the app's command that makes a tool plugin the active tool, which the plugin's
 /// id follows, as in `tool.use.tool.trendline`.
@@ -168,79 +171,92 @@ fn tip_words(index: usize, installed: &Installed) -> Option<(String, Option<Stri
     Some((tool.label, tool.shortcut))
 }
 
-/// Where a tooltip goes: beside its button of the rail in `strip`, or above the readout's `price`
-/// if it would cover that. What it covers there, the top bar says too.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct TipPlace {
-    pub(crate) strip: Strip,
-    pub(crate) price: Option<Rect>,
-}
-
-impl TipPlace {
-    /// The top of a tooltip of `height` beside `button`.
-    fn top(self, button: Rect, height: f32) -> f32 {
-        let beside = button.y + (button.height - height) / 2.0;
-        self.price
-            .filter(|price| beside < price.y + price.height)
-            .map_or(beside, |price| beside.min(price.y - height))
-    }
-}
-
-/// The tooltip of the rail's button `index`, drawn right of the rail at `place`. It takes no
+/// The tooltip of the rail's button `index`, drawn right of the rail in `strip`, level with the
+/// button: a filled box of `color.accent` with its words in `size.text-xs`, and its shortcut's keys in caps. It takes no
 /// pointer events, so they still reach the chart under it.
 pub(crate) fn tip_item(
     index: usize,
     installed: &Installed,
-    place: TipPlace,
+    strip: Strip,
     metrics: &Metrics,
-    measure: &dyn Measure,
+    env: Env<'_>,
 ) -> Option<Item> {
-    let strip = place.strip;
     let (label, shortcut) = tip_words(index, installed)?;
-    let width_of = |text: &str| text_width(text, metrics.text_sm, measure);
+    let keys = shortcut.as_deref().map(keys).unwrap_or_default();
+    // `space.small` and `space.medium` less a thin line, so the box is as large as an outlined one.
+    let inset = Point::new(
+        metrics.space_md - metrics.thin,
+        metrics.space_sm - metrics.thin,
+    );
+    let label_w = text_width(&label, metrics.text_xs, env.measure);
+    let (caps_w, line) = if keys.is_empty() {
+        (0.0, metrics.line_xs)
+    } else {
+        // `space.small` stands before the first cap, and not after the last.
+        (caps_width(&keys, metrics, env.measure), metrics.line_md)
+    };
+    let height = (line + 2.0 * inset.y).ceil();
     let button = button_row(strip, metrics, index);
-    let height = metrics.line_sm + 2.0 * metrics.space_sm;
-    let shortcut_x = metrics.space_md + width_of(&label) + metrics.space_md;
-    let width = shortcut.as_deref().map_or(shortcut_x, |text| {
-        shortcut_x + width_of(text) + metrics.space_md
-    });
     let bounds = Rect {
         x: strip.rect.x + strip.rect.width + metrics.space_sm,
-        y: place.top(button, height),
-        width,
+        y: (button.y + (button.height - height) / 2.0).round(),
+        width: (label_w + caps_w + 2.0 * inset.x).ceil(),
         height,
     };
-    let baseline = bounds.y + metrics.space_sm + metrics.line_sm * BASELINE_RATIO;
-    let text = |content: &str, x: f32, color| {
-        text_command(
-            content,
-            Point::new(bounds.x + x, baseline),
-            Length::Token(LengthToken::TextSm),
-            color,
-            Weight::Token(WeightToken::Text),
-        )
-    };
+    let start = Point::new(bounds.x + inset.x, bounds.y + height / 2.0);
+    let baseline = start.y + metrics.line_xs * (BASELINE_RATIO - 0.5);
     let mut commands = vec![
-        Command::FillRects {
-            color: ColorToken::Surface2.into(),
-            rects: vec![bounds],
-        },
-        Command::StrokeRects {
-            stroke: Stroke {
-                color: Paint::Token(ColorToken::Border),
-                width: Length::Token(LengthToken::ThinLineWidth),
-                dash: Dash::SOLID,
-            },
-            rects: vec![bounds],
-        },
-        text(&label, metrics.space_md, ColorToken::Text),
+        rounded(bounds, start, metrics.radius),
+        text_command(
+            &label,
+            Point::new(start.x, baseline),
+            Length::Token(LengthToken::TextXs),
+            ColorToken::OnAccent,
+            Weight::Token(WeightToken::Text),
+        ),
     ];
-    commands.extend(shortcut.map(|keys| text(&keys, shortcut_x, ColorToken::TextMuted)));
+    if !keys.is_empty() {
+        let at = Point::new(start.x + label_w + metrics.space_sm, start.y);
+        commands.push(key_caps(keys, at, metrics, env));
+    }
     Some(Item::Drawing {
         step: OVERLAY_STEP,
         commands,
         regions: Vec::new(),
     })
+}
+
+/// `rect` filled with `color.accent`, with corners of `radius`. Its triangles meet at `inside`, any point
+/// of it.
+fn rounded(rect: Rect, inside: Point, radius: f32) -> Command {
+    Command::FillTriangles {
+        color: ColorToken::Accent.into(),
+        triangles: shadow::fan(inside, &shadow::rounded_outline(rect, radius)),
+    }
+}
+
+/// `keys` in caps as `achart-ui` draws them, in `color.on-accent`, from `at`, the middle of their left
+/// edge.
+fn key_caps(keys: Vec<String>, at: Point, metrics: &Metrics, env: Env<'_>) -> Command {
+    // `achart-ui` keeps a focus ring's reach free around what it draws.
+    let width = caps_width(&keys, metrics, env.measure) + 2.0 * metrics.ring;
+    let area = Area {
+        width,
+        height: metrics.control,
+        focused: false,
+    };
+    let hint: Widget<'_, Message> = Widget::key_hint(keys, "");
+    let frame = Ui::new().view(&hint, area, env.lengths, env.measure);
+    Command::Clip {
+        offset: Point::new(at.x - metrics.ring, at.y - frame.height / 2.0),
+        rect: Rect {
+            x: 0.0,
+            y: 0.0,
+            width,
+            height: frame.height,
+        },
+        commands: inked(frame.commands, ColorToken::OnAccent),
+    }
 }
 
 /// Where button `index` of the rail in `strip` is, in the window. The rows are as `achart-ui` lays

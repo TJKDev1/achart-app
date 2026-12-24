@@ -11,7 +11,7 @@ use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
 
 use achart_sdk::core::{ChartId, WindowId};
-use achart_sdk::shell::{WindowChart, WindowPanel, WindowView};
+use achart_sdk::shell::{KeyboardTarget, WindowChart, WindowPanel, WindowView};
 
 const MAGIC: &[u8; 4] = b"ACSD";
 const VERSION: u8 = 1;
@@ -57,7 +57,8 @@ impl fmt::Display for StateError {
     }
 }
 
-/// Layout choices persisted in the workspace for `shell.default`.
+/// Layout choices of `shell.default`, persisted in the workspace except for
+/// [`last_chart`](Self::last_chart).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LayoutState {
     /// Whether the left rail is shown when the window is wide enough.
@@ -68,6 +69,9 @@ pub(crate) struct LayoutState {
     pub(crate) isolated: BTreeMap<WindowId, ChartId>,
     /// The selected panel node in each window's right dock when multiple panels are open.
     pub(crate) active_panel: BTreeMap<WindowId, u64>,
+    /// The chart that last had the keyboard in each window: the one the user pressed last. It isn't
+    /// saved, since the host gives the keyboard of a window it opens to the first chart.
+    pub(crate) last_chart: BTreeMap<WindowId, ChartId>,
 }
 
 impl Default for LayoutState {
@@ -77,20 +81,45 @@ impl Default for LayoutState {
             show_panels: true,
             isolated: BTreeMap::new(),
             active_panel: BTreeMap::new(),
+            last_chart: BTreeMap::new(),
         }
     }
 }
 
 impl LayoutState {
+    /// Remembers the chart of `view` that has the keyboard. While the shell or a panel has it, the
+    /// one before stays, unless that chart is gone.
+    pub(crate) fn follow_keyboard(&mut self, view: &WindowView) {
+        if let KeyboardTarget::Chart(chart) = view.keyboard {
+            self.last_chart.insert(view.window, chart);
+        } else if self.last_chart_in(view).is_none() {
+            self.last_chart.remove(&view.window);
+        }
+    }
+
+    /// The chart of `view` that last had the keyboard, if it's still there.
+    fn last_chart_in<'a>(&self, view: &'a WindowView) -> Option<&'a WindowChart> {
+        let id = self.last_chart.get(&view.window).copied()?;
+        view.charts.iter().find(|chart| chart.id == id)
+    }
+
+    /// The chart of `view` whose keyboard it is, now or once a menu or a panel gives it back. The
+    /// app's commands act on it, and the app marks its chart type. It is the first chart until the
+    /// user presses another, as in the host.
+    pub(crate) fn keyboard_chart<'a>(&self, view: &'a WindowView) -> Option<&'a WindowChart> {
+        self.last_chart_in(view).or_else(|| view.charts.first())
+    }
+
     /// The chart isolated in `view`, if one is selected and still present in `view.charts`.
     pub(crate) fn isolated_in<'a>(&self, view: &'a WindowView) -> Option<&'a WindowChart> {
         let id = self.isolated.get(&view.window).copied()?;
         view.charts.iter().find(|chart| chart.id == id)
     }
 
-    /// The active chart of `view`: the isolated chart when valid, else the first chart.
+    /// The active chart of `view`, which the bar and the status bar speak of: the isolated chart when
+    /// valid, else the one the user pressed last.
     pub(crate) fn active_chart<'a>(&self, view: &'a WindowView) -> Option<&'a WindowChart> {
-        self.isolated_in(view).or_else(|| view.charts.first())
+        self.isolated_in(view).or_else(|| self.keyboard_chart(view))
     }
 
     /// The active panel docked in `view`, or `None` if the window has no panels.
@@ -171,6 +200,7 @@ impl LayoutState {
             show_panels: flags & FLAG_PANELS != 0,
             isolated,
             active_panel,
+            last_chart: BTreeMap::new(),
         })
     }
 }

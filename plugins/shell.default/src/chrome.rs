@@ -36,6 +36,8 @@ pub(crate) const BASELINE_RATIO: f32 = 0.8;
 /// Tab index 0 in the chart segmented control shows the full split layout (`All`); index `i + 1`
 /// isolates `view.charts[i]`.
 const ALL_TAB: usize = 0;
+/// What that tab says.
+const ALL_LABEL: &str = "All";
 
 /// The timeframes the top bar shows side by side: 15m 1h 4h 1D.
 pub(crate) const TIMEFRAMES: [&str; 4] = ["15m", "1h", "4h", "1d"];
@@ -68,7 +70,7 @@ pub(crate) const LINK_GROUPS: [(LinkGroup, &str); 4] = [
 ];
 
 const KEY_OPEN: Key = Key::named("top.open");
-const KEY_TABS: Key = Key::named("top.tabs");
+pub(crate) const KEY_TABS: Key = Key::named("top.tabs");
 const KEY_TIMEFRAME: Key = Key::named("top.timeframe");
 const KEY_MORE_TIMEFRAMES: Key = Key::named("top.more-timeframes");
 const KEY_INDICATORS: Key = Key::named("top.indicators");
@@ -225,6 +227,8 @@ pub(crate) struct Fit<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Compact {
     Full,
+    /// The room for the longest name among the window's charts goes.
+    OwnName,
     /// The source's name goes.
     NoSource,
     /// Search becomes an icon.
@@ -240,8 +244,9 @@ pub(crate) enum Compact {
 
 impl Compact {
     /// Every step, roomiest first.
-    pub(crate) const ALL: [Self; 9] = [
+    pub(crate) const ALL: [Self; 10] = [
         Self::Full,
+        Self::OwnName,
         Self::NoSource,
         Self::SearchIcon,
         Self::NoIndicators,
@@ -323,13 +328,13 @@ pub(crate) fn chart_controls(
     compact: Compact,
 ) -> Vec<Widget<'static, Message>> {
     let active = state.active_chart(view);
-    let symbol = symbol_button(active);
-    let source = active
-        .and_then(source_name)
-        .filter(|_| compact < Compact::NoSource);
-    let mut controls = vec![match source {
-        Some(source) => named_symbol(symbol, source),
-        None => symbol,
+    let mut controls = vec![match active {
+        // `space.large` is that room here ([`with_name_room`]).
+        Some(chart) if compact < Compact::OwnName && view.charts.len() > 1 => {
+            row(Gap::Large, vec![name(chart), nothing()])
+        }
+        Some(chart) if compact < Compact::NoSource => name(chart),
+        _ => symbol_button(active),
     }];
     if view.charts.len() > 1 && compact < Compact::NoTabs {
         controls.push(chart_tabs(view, state));
@@ -346,11 +351,11 @@ pub(crate) fn chart_controls(
         controls.push(timeframe_menu(active));
     }
     let types = chart_types(bar.installed);
-    // The app marks the type of the chart the user works in, which is the shell's active chart
-    // only while one chart shows: the window has one, or a tab isolates one.
-    let one_shown = view.charts.len() == 1 || state.isolated_in(view).is_some();
+    // The app marks the type of the chart with the keyboard, which isn't the active one until the
+    // user does something in a window reopened with a tab chosen.
+    let is_its = state.keyboard_chart(view).map(|chart| chart.id) == Some(active.id);
     let marked = types.iter().any(|chart_type| chart_type.on);
-    if compact < Compact::NoChartType && types.len() > 1 && marked && one_shown {
+    if compact < Compact::NoChartType && types.len() > 1 && marked && is_its {
         controls.push(chart_type_control(types));
     }
     if compact < Compact::NoIndicators && has_app_command(bar.installed, ADD_COMMAND) {
@@ -474,7 +479,7 @@ pub(crate) fn search_field(installed: &Installed, fit: Fit<'_>) -> SearchField {
         let room = SEARCH_EM_WIDTH * metrics.text_md - left - right - 2.0 * metrics.ring;
         let name = text_width("Search", metrics.text_md, fit.measure);
         let gaps = float(children.len()) * metrics.space_md;
-        if metrics.icon + name + gaps + caps_width(&keys, fit) <= room {
+        if metrics.icon + name + gaps + caps_width(&keys, metrics, fit.measure) <= room {
             children.push(Widget::key_hint(keys, ""));
         }
     }
@@ -492,10 +497,9 @@ pub(crate) fn search_field(installed: &Installed, fit: Fit<'_>) -> SearchField {
 
 /// How wide `achart-ui` draws `keys`, each in a cap with `space.small` after it. A cap is at least
 /// as wide as a line of `size.text-md` is high.
-fn caps_width(keys: &[String], fit: Fit<'_>) -> f32 {
-    let metrics = fit.metrics;
+pub(crate) fn caps_width(keys: &[String], metrics: &Metrics, measure: &dyn Measure) -> f32 {
     let cap = |key: &String| {
-        let label = text_width(key, metrics.text_xs, fit.measure);
+        let label = text_width(key, metrics.text_xs, measure);
         (label + 2.0 * metrics.space_sm).max(metrics.line_md) + metrics.space_sm
     };
     keys.iter().map(cap).sum()
@@ -530,14 +534,21 @@ pub(crate) fn keys(shortcut: &str) -> Vec<String> {
 pub(crate) struct Finish {
     /// The controls whose look isn't `achart-ui`'s own.
     pub(crate) looks: Vec<(Key, Look)>,
+    /// Where the active chart's tab is while "All" is chosen, whose label is strong and not muted.
+    pub(crate) active_tab: Option<TabSpan>,
     /// What goes in the search field.
     pub(crate) search: SearchField,
 }
 
 impl Finish {
-    /// What the shell adds over `installed`, in a bar with the room of `fit` and the theme of
-    /// `lengths`.
-    pub(crate) fn of(installed: &Installed, fit: Fit<'_>, lengths: &Lengths) -> Self {
+    /// What the shell adds over `installed` with the chart of `active_tab` active, in a bar with the
+    /// room of `fit` and the theme of `lengths`.
+    pub(crate) fn of(
+        installed: &Installed,
+        active_tab: Option<TabSpan>,
+        fit: Fit<'_>,
+        lengths: &Lengths,
+    ) -> Self {
         let on = Look::Toggle(On::of(lengths, Edge::Bottom));
         let named = [
             (KEY_TABS, Look::Quiet),
@@ -552,6 +563,7 @@ impl Finish {
             .map(|chart_type| (chart_type_key(&chart_type.kind), on));
         Self {
             looks: named.into_iter().chain(types).collect(),
+            active_tab,
             search: search_field(installed, fit),
         }
     }
@@ -861,19 +873,59 @@ fn symbol_button(active: Option<&WindowChart>) -> Widget<'static, Message> {
     })
 }
 
-/// `symbol` with the name of its `source`, muted, after it. The button's own padding sets them apart.
-/// Room for three times `space.small` follows, since the name has no padding of its own.
-fn named_symbol(symbol: Widget<'static, Message>, source: &str) -> Widget<'static, Message> {
-    let row = |gap, children| {
-        Widget::Stack(Stack {
-            axis: Axis::Row,
-            gap,
-            padding: Gap::None,
-            children,
-        })
+/// `metrics` and `lengths` for the top bar of `view`, whose `space.large` is how much shorter the
+/// active chart's name is than the longest among the window's charts. The bar keeps that room behind
+/// the name, so pressing another chart moves nothing. A gap is the only space of any width that
+/// `achart-ui` has, and nothing else in the bar uses this one.
+pub(crate) fn with_name_room(
+    view: &WindowView,
+    state: &LayoutState,
+    (metrics, lengths): (&Metrics, &Lengths),
+    measure: &dyn Measure,
+) -> (Metrics, Lengths) {
+    let fit = Fit {
+        width: 0.0,
+        metrics,
+        measure,
+    };
+    let width = |chart: &WindowChart| natural_width(&name(chart), fit);
+    let longest = view.charts.iter().map(width).fold(0.0, f32::max);
+    let room = state
+        .active_chart(view)
+        .map_or(0.0, |chart| longest - width(chart));
+    let mut lengths = lengths.clone();
+    lengths.set_length(LengthToken::LargeSpace, room);
+    let metrics = Metrics {
+        space_lg: room,
+        ..*metrics
+    };
+    (metrics, lengths)
+}
+
+/// `children` side by side, `gap` apart.
+fn row(gap: Gap, children: Vec<Widget<'static, Message>>) -> Widget<'static, Message> {
+    Widget::Stack(Stack {
+        axis: Axis::Row,
+        gap,
+        padding: Gap::None,
+        children,
+    })
+}
+
+/// A widget without a size, behind which a row has its gap.
+fn nothing() -> Widget<'static, Message> {
+    row(Gap::None, Vec::new())
+}
+
+/// The symbol of `chart`, which opens a source, with the source's name, muted, after it. The button's
+/// own padding sets them apart. Room for three times `space.small` follows, since the name has no
+/// padding of its own.
+fn name(chart: &WindowChart) -> Widget<'static, Message> {
+    let symbol = symbol_button(Some(chart));
+    let Some(source) = source_name(chart) else {
+        return symbol;
     };
     let source = Widget::styled(source.to_owned(), TextStyle::Muted);
-    let nothing = || row(Gap::None, Vec::new());
     row(
         Gap::Small,
         vec![
@@ -885,21 +937,79 @@ fn named_symbol(symbol: Widget<'static, Message>, source: &str) -> Widget<'stati
     )
 }
 
-/// `All`, then each chart by its symbol, with its timeframe when another chart has the same symbol.
-fn chart_tabs(view: &WindowView, state: &LayoutState) -> Widget<'static, Message> {
-    let mut options = vec![Cow::Borrowed("All")];
-    for (index, chart) in view.charts.iter().enumerate() {
-        let label = if chart.symbol.is_empty() {
-            format!("Chart {}", index + 1)
-        } else if view.charts.iter().any(|other| {
-            other.id != chart.id && other.symbol == chart.symbol && !chart.timeframe.is_empty()
-        }) {
-            format!("{} {}", chart.symbol, timeframe_label(&chart.timeframe))
-        } else {
-            chart.symbol.clone()
-        };
-        options.push(Cow::Owned(label));
+/// What the tabs of the charts of `view` say: each chart's symbol, with its timeframe when another
+/// chart has the same symbol, and its place among those that would still say the same, as
+/// `BTC/USD 1h · 2`.
+fn tab_labels(view: &WindowView) -> Vec<String> {
+    let names: Vec<String> = view
+        .charts
+        .iter()
+        .enumerate()
+        .map(|(index, chart)| {
+            let mut same = view.charts.iter().filter(|one| one.symbol == chart.symbol);
+            if chart.symbol.is_empty() {
+                format!("Chart {}", index + 1)
+            } else if same.nth(1).is_some() && !chart.timeframe.is_empty() {
+                format!("{} {}", chart.symbol, timeframe_label(&chart.timeframe))
+            } else {
+                chart.symbol.clone()
+            }
+        })
+        .collect();
+    names
+        .iter()
+        .enumerate()
+        .map(|(index, name)| {
+            let same = |one: &&String| *one == name;
+            if names.iter().filter(same).count() > 1 {
+                let place = names.iter().take(index + 1).filter(same).count();
+                format!("{name} · {place}")
+            } else {
+                name.clone()
+            }
+        })
+        .collect()
+}
+
+/// Where a tab is, from the left edge of the tabs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TabSpan {
+    pub(crate) x: f32,
+    pub(crate) width: f32,
+    /// Where its label starts when it is strong, from the tab's left edge.
+    pub(crate) label: f32,
+}
+
+/// Where the active chart's tab is while "All" is chosen, or `None` with a chart's own tab chosen or
+/// without tabs.
+pub(crate) fn active_tab(view: &WindowView, state: &LayoutState, fit: Fit<'_>) -> Option<TabSpan> {
+    if state.isolated_in(view).is_some() {
+        return None;
     }
+    let active = state.active_chart(view)?.id;
+    let index = view.charts.iter().position(|chart| chart.id == active)?;
+    let labels = tab_labels(view);
+    let before: f32 = labels
+        .iter()
+        .take(index)
+        .map(|label| segment_width(label, fit))
+        .sum();
+    let text = labels.get(index)?;
+    let width = segment_width(text, fit);
+    let strong = label_width(text, WeightToken::Strong, fit) - 2.0 * fit.metrics.space_md;
+    Some(TabSpan {
+        x: segment_width(ALL_LABEL, fit) + before,
+        width,
+        label: (width - strong) / 2.0,
+    })
+}
+
+/// `All`, then each chart's tab.
+fn chart_tabs(view: &WindowView, state: &LayoutState) -> Widget<'static, Message> {
+    let labels = tab_labels(view).into_iter().map(Cow::Owned);
+    let options = std::iter::once(Cow::Borrowed(ALL_LABEL))
+        .chain(labels)
+        .collect();
     let selected = state
         .isolated_in(view)
         .and_then(|isolated| view.charts.iter().position(|chart| chart.id == isolated.id))

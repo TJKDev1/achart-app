@@ -22,6 +22,9 @@ pub(crate) enum Look {
     Toggle(On),
     /// Without its label, which only a screen reader gets: the shell draws what shows there.
     Unlabelled,
+    /// A tab whose label is strong and starts at this place, in the pixels of the bar, for the active
+    /// chart's among muted ones.
+    Strong(f32),
 }
 
 /// How a theme shows the button that is on. Each way sets it apart from the others by 3 to 1
@@ -115,6 +118,12 @@ fn apply(look: Look, rect: Rect, mut command: Command) -> Vec<Command> {
     let is = |token: ColorToken| paint == Some(Paint::Token(token));
     match look {
         Look::Unlabelled if matches!(command, Command::Text { .. }) => return Vec::new(),
+        Look::Strong(left) => {
+            if let Command::Text { origin, weight, .. } = &mut command {
+                origin.x = left;
+                *weight = Weight::Token(WeightToken::Strong);
+            }
+        }
         Look::Quiet | Look::Toggle(_) if is(ColorToken::Text) && !is_strong(&command) => {
             repaint(&mut command, ColorToken::TextMuted);
         }
@@ -134,6 +143,14 @@ fn apply(look: Look, rect: Rect, mut command: Command) -> Vec<Command> {
         Look::Unlabelled | Look::Quiet | Look::Toggle(_) => {}
     }
     vec![command]
+}
+
+/// `commands` all in `color`, as on a fill of its opposite.
+pub(crate) fn inked(mut commands: Vec<Command>, color: ColorToken) -> Vec<Command> {
+    for command in &mut commands {
+        repaint(command, color);
+    }
+    commands
 }
 
 /// Whether `command` is a label in `weight.strong`.

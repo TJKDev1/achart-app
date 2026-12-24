@@ -353,6 +353,7 @@ fn state_round_trips_and_filters_closed_windows() {
         show_panels: true,
         isolated: BTreeMap::from([(WindowId(1), ChartId(2)), (WindowId(3), ChartId(4))]),
         active_panel: BTreeMap::from([(WindowId(1), 10), (WindowId(3), 20)]),
+        ..LayoutState::default()
     };
     let full = state.encode(None);
     assert_eq!(
@@ -1540,6 +1541,7 @@ fn the_wasm_shell_reports_toggle_tools_to_the_host_as_tools_come_and_go() {
     assert_eq!(reported(), Availability::Enabled, "a tool brings it back");
 }
 
+mod active_chart;
 mod chrome_parts;
 mod details;
 mod marks;

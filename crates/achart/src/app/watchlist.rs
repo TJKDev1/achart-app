@@ -416,7 +416,7 @@ impl AChart {
 }
 
 /// Whether `shell.default` runs, whose commands the app knows.
-fn has_bundled_shell(host: &Host) -> bool {
+pub(super) fn has_bundled_shell(host: &Host) -> bool {
     host.shell() == Some(SHELL_DEFAULT) && host.shell_failure().is_none()
 }
 

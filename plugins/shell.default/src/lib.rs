@@ -60,13 +60,12 @@ use achart_ui::Ui;
 
 use chrome::{
     CHROME_STEP, CommandRef, Finish, Fit, Message, PALETTE_COMMAND, REMOVED_COMMAND, Tab, TopBar,
-    dock_header_tree, dock_title, has_app_command, price_is_removed, top_bar_tree,
+    active_tab, dock_header_tree, dock_title, has_app_command, price_is_removed, top_bar_tree,
+    with_name_room,
 };
 use context::{ContextAction, ContextMenu, MenuView};
 use layout::{Geometry, Metrics, Wanted, contains, rail_lengths, to_window_rect};
-use rail::{
-    Rail, TipPlace, Tool, active_key, rail_tree, tip_after, tip_item, tools, written_labels,
-};
+use rail::{Rail, Tool, active_key, rail_tree, tip_after, tip_item, tools, written_labels};
 use readout::readout_item;
 use state::LayoutState;
 use status::{Mark, RightEnd, removed_mark, status_commands};
@@ -83,6 +82,9 @@ pub(crate) const TOGGLE_TOOLS_COMMAND: &str = "toggle-toolbar";
 /// The start of the command that shows the dock with the panel of the plugin whose id follows it. The
 /// app sends it for a command of its own, so it isn't declared, and no menu has it.
 const SHOW_PANEL_COMMAND: &str = "show-panel.";
+/// Gives the keyboard to the chart its window shows alone, if another chart has it, which the app sends
+/// after a window's first View. The manifest doesn't declare it, so nothing lists it.
+const CLAIM_KEYBOARD_COMMAND: &str = "claim-keyboard";
 
 /// Commands declared by `shell.default` and exposed in the keymap and command palette.
 const COMMANDS: Commands = Commands {
@@ -291,10 +293,10 @@ impl<A> Workstation<A> {
         geometry: Geometry,
         metrics: &Metrics,
         measure: &dyn Measure,
-    ) -> (Vec<Item>, Option<Rect>) {
+    ) -> Vec<Item> {
         let area = geometry.charts;
         if area.width <= 0.0 || area.height <= 0.0 {
-            return (Vec::new(), None);
+            return Vec::new();
         }
         let isolated = self.state.isolated_in(view);
         let single = isolated.or_else(|| view.charts.first().filter(|_| view.charts.len() == 1));
@@ -308,21 +310,20 @@ impl<A> Workstation<A> {
             chart: isolated.map(|chart| chart.id),
             legend: readout.as_ref().map(|readout| readout.legend),
         }];
-        let price = readout.as_ref().and_then(|readout| readout.price);
         items.extend(readout.map(|readout| readout.item));
-        (items, price)
+        items
     }
 
-    /// The tooltip of the rail button under the pointer in `window`, at `place`.
+    /// The tooltip of the button under the pointer of the rail in `strip` of `window`.
     fn rail_tip(
         &self,
         window: WindowId,
-        place: TipPlace,
+        strip: layout::Strip,
         metrics: &Metrics,
-        measure: &dyn Measure,
+        env: Env<'_>,
     ) -> Option<Item> {
         let index = self.windows.get(&window)?.rail_tip?;
-        tip_item(index, &self.installed, place, metrics, measure)
+        tip_item(index, &self.installed, strip, metrics, env)
     }
 
     /// Returns which chrome surface holds `point` in `window`, giving overlays priority over
@@ -456,9 +457,19 @@ impl<A: Actions> Workstation<A> {
     }
 
     fn remove_chart(&mut self, window: WindowId, chart: ChartId) {
-        drop(self.call(ShellCall::RemoveChart(chart)));
+        if self.call(ShellCall::RemoveChart(chart)).is_ok() {
+            self.forget_chart(window, chart);
+        }
         if self.state.isolated.get(&window) == Some(&chart) {
             self.state.isolated.remove(&window);
+        }
+    }
+
+    /// Takes `chart` out of what `window` was last viewed with, so that a menu that closes after it
+    /// doesn't give the keyboard to a chart that is gone.
+    fn forget_chart(&mut self, window: WindowId, chart: ChartId) {
+        if let Some(chrome) = self.windows.get_mut(&window) {
+            chrome.view.charts.retain(|shown| shown.id != chart);
         }
     }
 
@@ -487,6 +498,9 @@ impl<A: Actions> Workstation<A> {
             self.windows.remove(&target);
             self.state.isolated.remove(&target);
             self.state.active_panel.remove(&target);
+            self.state.last_chart.remove(&target);
+        } else {
+            self.forget_chart(window, chart);
         }
     }
 
@@ -600,11 +614,21 @@ impl<A: Actions> Workstation<A> {
                     .windows
                     .get(&window)
                     .and_then(|chrome| chrome.view.charts.get(index))
+                    .map(|chart| chart.id)
                 {
-                    self.state.isolated.insert(window, chart.id);
+                    self.state.isolated.insert(window, chart);
+                    // The app's commands act on the chart with the keyboard, so it goes along.
+                    self.give_keyboard_to_chart(window, chart);
                 }
             }
         }
+    }
+
+    fn give_keyboard_to_chart(&mut self, window: WindowId, chart: ChartId) {
+        drop(self.call(ShellCall::KeyboardTarget {
+            window,
+            target: KeyboardTarget::Chart(chart),
+        }));
     }
 
     fn give_keyboard_to_shell(&mut self, window: WindowId) {
@@ -622,10 +646,7 @@ impl<A: Actions> Workstation<A> {
             chrome.release_keyboard_on_act = false;
         }
         if let Some(chart) = self.active_chart_id(window) {
-            drop(self.call(ShellCall::KeyboardTarget {
-                window,
-                target: KeyboardTarget::Chart(chart),
-            }));
+            self.give_keyboard_to_chart(window, chart);
         }
     }
 
@@ -682,19 +703,26 @@ impl<A: Actions> Workstation<A> {
     }
 
     fn handle_top_bar_input(&mut self, window: WindowId, input: &Input, env: Env<'_>) -> Handled {
-        let Some((tree, strip, was_open)) = self.windows.get(&window).map(|chrome| {
+        let Some((tree, strip, was_open, lengths)) = self.windows.get(&window).map(|chrome| {
+            let sizes = (&chrome.metrics, env.lengths);
+            let (metrics, lengths) = with_name_room(&chrome.view, &self.state, sizes, env.measure);
             let fit = Fit {
-                width: chrome.geometry.top_bar.inner_width(chrome.metrics.ring),
-                metrics: &chrome.metrics,
+                width: chrome.geometry.top_bar.inner_width(metrics.ring),
+                metrics: &metrics,
                 measure: env.measure,
             };
             (
                 self.top_tree(&chrome.view, fit),
                 chrome.geometry.top_bar,
                 chrome.top_popover.is_some(),
+                lengths,
             )
         }) else {
             return ignored();
+        };
+        let env = Env {
+            lengths: &lengths,
+            ..env
         };
         let Some(chrome) = self.windows.get_mut(&window) else {
             return ignored();
@@ -888,9 +916,28 @@ impl<A: Actions> Workstation<A> {
             chrome.top_ui.set_focus(None);
             chrome.top_popover = None;
             chrome.context_menu = Some(ContextMenu::open(chart, point));
+            // While the shell has the keyboard this would take it away, and with it the menu.
+            if chrome.view.keyboard != KeyboardTarget::Shell {
+                self.give_keyboard_to_chart(window, chart);
+            }
         }
+        // The next View only says that the shell has the keyboard.
+        self.state.last_chart.insert(window, chart);
         self.give_keyboard_to_shell(window);
         redraw_used(achart_sdk::panel::Cursor::Arrow)
+    }
+
+    /// Has the app's [`CLAIM_KEYBOARD_COMMAND`], or else the next acting event, give the keyboard to the
+    /// active chart if another chart of `view` has it. That is so in a reopened window whose tab
+    /// isolates another chart than the first, and a View can't make shell calls.
+    fn claim_keyboard(&mut self, view: &WindowView) {
+        let active = self.state.active_chart(view).map(|chart| chart.id);
+        if let KeyboardTarget::Chart(chart) = view.keyboard
+            && active != Some(chart)
+            && let Some(chrome) = self.windows.get_mut(&view.window)
+        {
+            chrome.release_keyboard_on_act = true;
+        }
     }
 
     /// The status bar of `view`, if `geometry` has room for one: its area and drawing, and its
@@ -932,6 +979,15 @@ impl<A: Actions> Workstation<A> {
         Some((tree, title))
     }
 
+    /// The rail's widgets, and which of them is on.
+    fn rail(&self, metrics: &Metrics, measure: &dyn Measure) -> Rail {
+        let tools = self.tools();
+        Rail {
+            tree: rail_tree(&tools, metrics, measure),
+            on: active_key(&tools),
+        }
+    }
+
     fn build_chrome_surface(
         &mut self,
         view: &WindowView,
@@ -939,18 +995,21 @@ impl<A: Actions> Workstation<A> {
         metrics: Metrics,
         env: Env<'_>,
     ) -> (Item, Option<achart_ui::Popover>, Option<TextArea>) {
+        let sizes = (&metrics, env.lengths);
+        let (bar_metrics, bar_lengths) = with_name_room(view, &self.state, sizes, env.measure);
+        let bar_env = Env {
+            lengths: &bar_lengths,
+            ..env
+        };
         let fit = Fit {
             width: geometry.top_bar.inner_width(metrics.ring),
-            metrics: &metrics,
+            metrics: &bar_metrics,
             measure: env.measure,
         };
         let top_tree = self.top_tree(view, fit);
-        let finish = Finish::of(&self.installed, fit, env.lengths);
-        let tools = self.tools();
-        let rail = Rail {
-            tree: rail_tree(&tools, &metrics, env.measure),
-            on: active_key(&tools),
-        };
+        let tab = active_tab(view, &self.state, fit);
+        let finish = Finish::of(&self.installed, tab, fit, env.lengths);
+        let rail = self.rail(&metrics, env.measure);
         let dock_header = self.dock_header(view, geometry, &metrics, env);
         let focused = view.keyboard == KeyboardTarget::Shell;
         let (status, mark) = self.status_bar(view, geometry, &metrics, env);
@@ -959,8 +1018,8 @@ impl<A: Actions> Workstation<A> {
         let ui = &mut chrome.top_ui;
         // Menus open below the bar, anywhere in the window, not over their own buttons.
         ui.set_popover_bounds(Some(window_bounds(view, geometry.top_bar)));
-        let mut top = view_strip(ui, &top_tree, geometry.top_bar, focused, env);
-        finish_top_bar(&mut top, ui, &top_tree, &finish, env);
+        let mut top = view_strip(ui, &top_tree, geometry.top_bar, focused, bar_env);
+        finish_top_bar(&mut top, ui, &top_tree, &finish, bar_env);
         chrome.top_popover = top
             .popover
             .as_ref()
@@ -1044,6 +1103,7 @@ impl<A: Actions> Shell for Workstation<A> {
         measure: &dyn Measure,
     ) -> Result<ShellViewed, String> {
         self.show_opened_panel(view);
+        self.state.follow_keyboard(view);
         let env = Env { lengths, measure };
         let tools = self.tools();
         let metrics = Metrics::of(lengths, measure, &written_labels(&tools));
@@ -1062,10 +1122,10 @@ impl<A: Actions> Shell for Workstation<A> {
             geometry.top_bar.end_at(end, metrics.ring);
         }
         let (surface, popover, text_area) = self.build_chrome_surface(view, geometry, metrics, env);
+        self.claim_keyboard(view);
 
         let mut items = vec![surface];
-        let (charts, price) = self.charts(view, geometry, &metrics, measure);
-        items.extend(charts);
+        items.extend(self.charts(view, geometry, &metrics, measure));
         if let Some((dock, node)) = geometry.dock.zip(shown) {
             items.push(Item::Panel {
                 node,
@@ -1077,8 +1137,7 @@ impl<A: Actions> Shell for Workstation<A> {
             items.push(popover_item(geometry.top_bar.origin, view, popover));
         }
         if let Some(strip) = geometry.rail {
-            let place = TipPlace { strip, price };
-            items.extend(self.rail_tip(view.window, place, &metrics, measure));
+            items.extend(self.rail_tip(view.window, strip, &metrics, env));
         }
         if let Some(menu) = self
             .windows
@@ -1173,6 +1232,7 @@ impl<A: Actions> Shell for Workstation<A> {
             "split-below" => self.apply_message(command.window, Message::SplitBelow),
             "close-chart" => self.apply_message(command.window, Message::CloseChart),
             TOGGLE_TOOLS_COMMAND => self.apply_message(command.window, Message::ToggleRail),
+            CLAIM_KEYBOARD_COMMAND => self.flush_deferred_keyboard_release(command.window, true),
             "toggle-panels" => self.apply_message(command.window, Message::TogglePanels),
             "show-all-charts" => {
                 self.state.isolated.remove(&command.window);

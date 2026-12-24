@@ -18,7 +18,7 @@ use achart_view::LinkGroup;
 
 use super::{chart_in, pick, shown, split};
 use crate::app::tests::type_in;
-use crate::app::{AChart, OPEN, PALETTE_ADD, PALETTE_SYMBOLS, REDO, UNDO};
+use crate::app::{AChart, NEW_WORKSPACE, OPEN, PALETTE_ADD, PALETTE_SYMBOLS, REDO, UNDO};
 use crate::bundled::{LINE, MOVING_AVERAGE, VOLUME};
 use crate::settings_ui::{Action, Change, EditTarget};
 use crate::test_support::{
@@ -71,6 +71,22 @@ fn click(app: &mut AChart, host: &mut Host, window: WindowKey, text: &str, size:
     let drawn = app.draw(host, window, size).unwrap();
     let at = find_text_origin(&drawn, text).unwrap_or_else(|| panic!("{text} is drawn"));
     let point = Point::new(at.x + 1.0, at.y - 2.0);
+    press_in(app, host, window, point, size);
+}
+
+/// Clicks the chart at `point` in `window`.
+fn press_at(app: &mut AChart, host: &mut Host, window: WindowKey, point: Point) {
+    app.draw(host, window, WIDE).unwrap();
+    press_in(app, host, window, point, WIDE);
+}
+
+fn press_in(
+    app: &mut AChart,
+    host: &mut Host,
+    window: WindowKey,
+    point: Point,
+    size: LogicalSize<u32>,
+) {
     for action in [
         PointerAction::Moved,
         PointerAction::Pressed(Button::Primary),
@@ -106,6 +122,84 @@ fn the_four_buttons_load_their_bars() {
         click(&mut app, &mut host, window, label, WIDE);
         check(&mut app, &mut host, chart, minutes, says);
     }
+}
+
+#[test]
+fn the_bar_changes_the_chart_pressed_last() {
+    let folder = empty_folder("bars-active");
+    let (mut app, mut host, window) = full_app(&folder);
+    let first = chart_in(&app, window);
+    let second = split(&mut app, &mut host, window, first);
+    press_at(&mut app, &mut host, window, Point::new(1_050.0, 400.0));
+    assert_eq!(chart_in(&app, window), second, "in the right half");
+    click(&mut app, &mut host, window, "4h", WIDE);
+    check(&mut app, &mut host, second, 240, "4h");
+    check(&mut app, &mut host, first, 60, "1h");
+
+    // A menu takes the keyboard, and gives it back to the same chart.
+    click(&mut app, &mut host, window, "More", WIDE);
+    click(&mut app, &mut host, window, "5m", WIDE);
+    assert_eq!(chart_in(&app, window), second);
+    check(&mut app, &mut host, second, 5, "5m");
+    check(&mut app, &mut host, first, 60, "1h");
+
+    // A tab gives its chart the keyboard, which the app's own commands go by.
+    click(&mut app, &mut host, window, "SAMPLE 1h", WIDE);
+    assert_eq!(chart_in(&app, window), first);
+    click(&mut app, &mut host, window, "All", WIDE);
+    click(&mut app, &mut host, window, "15m", WIDE);
+    check(&mut app, &mut host, first, 15, "15m");
+    check(&mut app, &mut host, second, 5, "5m");
+
+    // With the chart closed from the menu, the bar means the one that is left.
+    press_at(&mut app, &mut host, window, Point::new(1_050.0, 400.0));
+    click(&mut app, &mut host, window, "Layout", WIDE);
+    click(&mut app, &mut host, window, "Close chart", WIDE);
+    assert_eq!(chart_in(&app, window), first);
+    click(&mut app, &mut host, window, "4h", WIDE);
+    check(&mut app, &mut host, first, 240, "4h");
+}
+
+#[test]
+fn a_reopened_window_gives_the_keyboard_to_the_chart_its_tab_shows() {
+    let folder = empty_folder("bars-reopened");
+    let (mut app, mut host, window) = full_app(&folder);
+    let first = chart_in(&app, window);
+    let second = split(&mut app, &mut host, window, first);
+    app.draw(&mut host, window, WIDE).unwrap();
+    // The two read alike but for their place.
+    click(&mut app, &mut host, window, "SAMPLE 1h · 2", WIDE);
+    assert_eq!(chart_in(&app, window), second);
+    app.save_leaving(&mut host).unwrap();
+    drop((app, host));
+
+    let (mut app, mut host, window) = full_app(&folder);
+    assert_eq!(chart_in(&app, window), first, "as the host opens a window");
+    // The first step marks the type of the chart with the keyboard.
+    app.before_step(&mut host, Timestamp(1)).unwrap();
+    let first_drawn = app.draw(&mut host, window, WIDE).unwrap();
+    assert_eq!(chart_in(&app, window), second, "the one that shows");
+    let drawn = app.draw(&mut host, window, WIDE).unwrap();
+    assert_eq!(first_drawn, drawn, "the chart types show at once");
+    // The keys of another workspace's windows are the same.
+    assert!(app.run_command(&mut host, window, NEW_WORKSPACE));
+    assert_eq!(app.told.keyboard, []);
+    app.draw(&mut host, window, WIDE).unwrap();
+    assert_eq!(app.told.keyboard, [window]);
+}
+
+#[test]
+fn a_chart_pressed_since_the_window_opened_keeps_the_keyboard() {
+    let folder = empty_folder("bars-kept");
+    let (mut app, mut host, window) = full_app(&folder);
+    let first = chart_in(&app, window);
+    let second = split(&mut app, &mut host, window, first);
+    app.draw(&mut host, window, WIDE).unwrap();
+    click(&mut app, &mut host, window, "SAMPLE 1h · 2", WIDE);
+    assert_eq!(chart_in(&app, window), second);
+    click(&mut app, &mut host, window, "SAMPLE 1h · 1", WIDE);
+    app.draw(&mut host, window, WIDE).unwrap();
+    assert_eq!(chart_in(&app, window), first);
 }
 
 #[test]

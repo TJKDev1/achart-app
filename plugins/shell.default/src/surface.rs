@@ -9,7 +9,9 @@ use achart_sdk::panel::{Cursor, Handled};
 use achart_sdk::shell::{Item, WindowView};
 use achart_ui::{Cursor as UiCursor, Frame, Popover, Response, Ui, Widget};
 
-use crate::chrome::{Finish, KEY_SEARCH, Message, OVERLAY_STEP, divider_stroke, draw_strip};
+use crate::chrome::{
+    Finish, KEY_SEARCH, KEY_TABS, Message, OVERLAY_STEP, divider_stroke, draw_strip,
+};
 use crate::layout::{DockGeometry, Metrics, Strip, local_point, rail_lengths, to_window_rect};
 use crate::look::{Edge, Look, On, restyle};
 use crate::rail::Rail;
@@ -48,11 +50,20 @@ pub(crate) fn finish_top_bar(
     env: Env<'_>,
 ) {
     let mut rect_of = |key| ui.rect_of(tree, key, env.lengths, env.measure);
-    let looks: Vec<(Rect, Look)> = finish
+    // The first place a drawing is in decides, so the active tab goes before the tabs.
+    let tab = finish.active_tab.zip(rect_of(KEY_TABS)).map(|(tab, tabs)| {
+        let rect = Rect {
+            x: tabs.x + tab.x,
+            width: tab.width,
+            ..tabs
+        };
+        (rect, Look::Strong(rect.x + tab.label))
+    });
+    let of_keys = finish
         .looks
         .iter()
-        .filter_map(|&(key, look)| Some((rect_of(key)?, look)))
-        .collect();
+        .filter_map(|&(key, look)| Some((rect_of(key)?, look)));
+    let looks: Vec<(Rect, Look)> = tab.into_iter().chain(of_keys).collect();
     top.commands = restyle(std::mem::take(&mut top.commands), &looks);
     let search = &finish.search;
     // In a narrow window Search is a square with an icon of its own.
