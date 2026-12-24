@@ -1,30 +1,46 @@
 //! Taking indicators off a chart (#176), from the search, a chart's menu or their settings page.
 
 use achart_core::{ChartId, NodeId};
-use achart_desktop::{ChartWindow, Host, WindowKey};
+use achart_desktop::{Host, WindowKey};
 use achart_draw::input::TextEvent;
 
 use super::AChart;
-use crate::indicators::{self, ALL, Indicator};
+use crate::indicators::{self, Indicator};
 use crate::report;
 use crate::settings_ui::search::Destination;
 
 impl AChart {
-    /// Opens the search in `window` on the rows that remove an indicator of its focused chart, or
-    /// says that it has none.
-    pub(super) fn search_removals(&mut self, host: &mut Host, window: WindowKey) -> bool {
-        let chart = self.windows.window(window).and_then(ChartWindow::focus);
+    /// Opens the search on the indicators of the chart in `window` whose menu has Remove indicator,
+    /// which may not have the focus. The shell sends that for nothing else: a key goes to
+    /// [`run_command`](Self::run_command).
+    pub(super) fn removals_from_menu(&mut self, host: &mut Host, window: WindowKey) -> bool {
+        let pressed = self.windows.context_press(window).map(|press| press.chart);
+        let pressed = pressed.filter(|&chart| host.graph().chart(chart).is_some());
+        let chart = pressed.or_else(|| self.windows.window(window)?.focus());
+        self.search_removals(host, window, chart)
+    }
+
+    /// Opens the search in `window` on the rows that remove an indicator of `chart`, or says that it
+    /// has none.
+    pub(super) fn search_removals(
+        &mut self,
+        host: &mut Host,
+        window: WindowKey,
+        chart: Option<ChartId>,
+    ) -> bool {
         if chart.is_none_or(|chart| indicators::on(host, chart).is_empty()) {
             self.notices.show_passing(window, "No indicators");
             return true;
         }
         let opened = self.open_palette(host, window, None, None);
-        let typed = self.route_text_to_palette(host, window, &TextEvent::Commit("remove ".into()));
+        self.list_removals(host, chart);
+        let remove = TextEvent::Commit("remove ".into());
+        let typed = self.route_text_to_palette(host, window, &remove);
         opened | typed.unwrap_or_default()
     }
 
-    /// Removes the indicator of the focused chart in `window` that `which` names, a node's number,
-    /// or each for [`ALL`], and returns whether it is there.
+    /// Removes the indicators that `which` names ([`indicators::named`]), with a toast in `window`.
+    /// Returns whether they are there.
     pub(super) fn remove_indicators(
         &mut self,
         host: &mut Host,
@@ -33,12 +49,8 @@ impl AChart {
     ) -> bool {
         // What the search shows on the chart isn't there to remove.
         self.before_outside_edit(host);
-        let chart = self.windows.window(window).and_then(ChartWindow::focus);
-        chart.is_some_and(|chart| {
-            let mut wanted = indicators::on(host, chart);
-            wanted.retain(|one| which == ALL || one.node.index().to_string() == which);
-            self.take_off(host, window, (chart, &wanted))
-        })
+        let named = indicators::named(host, which);
+        named.is_some_and(|(chart, wanted)| self.take_off(host, window, (chart, &wanted)))
     }
 
     /// Removes the indicator `node`, whose settings are open in `window`, and shows its plugin's

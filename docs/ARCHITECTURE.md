@@ -601,10 +601,11 @@ back.
 The app lists a command for each indicator of the focused chart, `indicators.remove.<node>`, and one
 for all of them, so the search finds them by name. `AppIntents::removals` reads the phrases whose
 words the titles lack, such as `delete the ema 20` or `clear chart`. While any chart has an
-indicator, the menu of a chart has Remove indicator, which opens the search on `remove `. The shell
-isn't told of the commands for one indicator, since its menu can't tell charts apart. An indicator's
-settings page has Remove too, and goes on to its plugin's page. Hiding one, and buttons on the
-legend, need the engine.
+indicator, the menu of a chart has Remove indicator, which opens the search on `remove ` with the
+indicators of the chart that was pressed, whichever has the focus. The shell isn't told of the
+commands for one indicator, since its menu can't tell charts apart. An indicator's settings page has
+Remove too, and goes on to its plugin's page. Hiding one, and buttons on the legend, need the
+engine.
 
 **Reconnecting.** The engine drops the wire into a node whose column its source doesn't have, and
 nothing in it wires the node again. `charts::feed_readers` does: it feeds the bars a chart's candles

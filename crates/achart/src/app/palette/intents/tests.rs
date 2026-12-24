@@ -1,4 +1,4 @@
-use achart_core::{NodeId, Settings, Timestamp};
+use achart_core::{ChartId, NodeId, Settings, Timestamp};
 use achart_desktop::{MODE_SETTING, OVERLAYS_SETTING};
 use achart_host::catalog::{TimeUnit, Timeframe};
 use achart_host::manifest::{Manifest, Role};
@@ -192,6 +192,7 @@ impl Fixture {
             sources: &sources,
             overlays: &self.overlays,
             indicators: &self.indicators,
+            removals_of: Some(ChartId(1)),
         };
         intents.parse(IntentContext {
             scope,

@@ -519,6 +519,20 @@ impl AChart {
         redraw
     }
 
+    /// Runs the app's command `command` for the shell in `window`, and says whether the windows
+    /// should draw again.
+    fn run_for_shell(&mut self, host: &mut Host, window: WindowKey, command: &str) -> bool {
+        // Only the user brings back what they removed, and its permissions with it.
+        if command.starts_with(RESTORE_COMMAND) {
+            report("a shell can't restore a plugin");
+            return false;
+        }
+        if command == crate::indicators::REMOVE {
+            return self.removals_from_menu(host, window);
+        }
+        self.run_command(host, window, command)
+    }
+
     fn apply_shell_effect(&mut self, host: &mut Host, effect: ShellEffect) -> bool {
         match effect {
             ShellEffect::WindowOpened { window, chart } => {
@@ -536,14 +550,9 @@ impl AChart {
             // The host already updated the chart in the graph; redraw to reflect it.
             ShellEffect::SymbolChanged(_) => true,
             ShellEffect::TimeframeChanged { window, chart, .. } => self.retime(host, window, chart),
-            // Only the user brings back what they removed, and its permissions with it.
-            ShellEffect::RunCommand { command, .. } if command.starts_with(RESTORE_COMMAND) => {
-                report("a shell can't restore a plugin");
-                false
-            }
             ShellEffect::RunCommand {
                 window, command, ..
-            } => self.run_command(host, window, &command),
+            } => self.run_for_shell(host, window, &command),
             ShellEffect::RestorePlugin { window, plugin }
                 if crate::installed::is_bundled(&plugin, self.trust.bundled()) =>
             {
@@ -773,7 +782,10 @@ impl AChart {
                 self.restore_bundled(host, window, &[plugin.to_owned()]);
                 true
             }
-            crate::indicators::REMOVE => self.search_removals(host, window),
+            crate::indicators::REMOVE => {
+                let chart = self.windows.window(window).and_then(ChartWindow::focus);
+                self.search_removals(host, window, chart)
+            }
             _ if let Some(which) = command.strip_prefix(crate::indicators::REMOVE_ONE) => {
                 self.remove_indicators(host, window, which)
             }

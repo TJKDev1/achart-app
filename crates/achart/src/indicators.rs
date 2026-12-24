@@ -16,11 +16,11 @@ use crate::settings_ui::catalog::indicator_name;
 
 /// The app's command that lists the indicators to remove, in the search and in a chart's menu.
 pub(crate) const REMOVE: &str = "indicators.remove";
-/// What the ids of the commands that remove an indicator of the focused chart start with. The node's
-/// number follows, or [`ALL`].
+/// What the ids of the commands that remove an indicator start with. The node's number follows, or
+/// [`ALL`].
 pub(crate) const REMOVE_ONE: &str = "indicators.remove.";
-/// What follows [`REMOVE_ONE`] to remove every one.
-pub(crate) const ALL: &str = "all";
+/// What follows [`REMOVE_ONE`] to remove every one of a chart, before the chart's number.
+pub(crate) const ALL: &str = "all.";
 
 /// An indicator on a chart.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,15 +68,16 @@ impl Indicator {
     }
 }
 
-/// The commands that remove one of `indicators`, and all of them if there are several.
-pub(crate) fn commands(indicators: &[Indicator]) -> Vec<Command> {
+/// The commands that remove one of `indicators`, those on `chart`, and all of them if there are
+/// several.
+pub(crate) fn commands(chart: ChartId, indicators: &[Indicator]) -> Vec<Command> {
     let mut commands: Vec<Command> = indicators
         .iter()
         .map(|indicator| Command::new(indicator.command(), indicator.remove_label()))
         .collect();
     if indicators.len() > 1 {
         commands.push(Command::new(
-            format!("{REMOVE_ONE}{ALL}"),
+            format!("{REMOVE_ONE}{ALL}{}", chart.0),
             remove_all_label(indicators.len()),
         ));
     }
@@ -112,6 +113,21 @@ pub(crate) fn on(host: &Host, chart: ChartId) -> Vec<Indicator> {
                 .collect(),
         })
         .collect()
+}
+
+/// The chart and the indicators on it that `which` names, what follows [`REMOVE_ONE`] in a command's
+/// id: one, or each on the chart. `None` if they are gone.
+pub(crate) fn named(host: &Host, which: &str) -> Option<(ChartId, Vec<Indicator>)> {
+    let mut charts = host.graph().charts().map(|(chart, _)| chart);
+    if let Some(number) = which.strip_prefix(ALL) {
+        let chart = charts.find(|chart| chart.0.to_string() == number)?;
+        return Some((chart, on(host, chart)));
+    }
+    charts.find_map(|chart| {
+        let mut indicators = on(host, chart).into_iter();
+        let one = indicators.find(|one| one.node.index().to_string() == which)?;
+        Some((chart, vec![one]))
+    })
 }
 
 /// Whether any chart has an indicator.

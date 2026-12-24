@@ -5,12 +5,15 @@ use achart_desktop::{
     Host, LayerTarget, ManagerRequest, MultiWindowApp as _, NewChart, ShellEffect, Subject,
     TargetScope, Variant, WindowKey,
 };
-use achart_draw::input::{NamedKey, TextEvent};
+use achart_draw::Point;
+use achart_draw::input::{
+    Button, Input, Modifiers, NamedKey, PointerAction, PointerEvent, TextEvent,
+};
 use achart_host::MenuContext;
 use achart_view::{Beside, Direction, Place};
 
 use super::rsi::{added, app_with_rsi, panes, rsi_node};
-use super::{add, chart_of, draws_text};
+use super::{SIZE, add, chart_of, draws_text};
 use crate::app::tests::press;
 use crate::app::{AChart, PALETTE, installed_commands};
 use crate::bundled::{MOVING_AVERAGE, RSI};
@@ -317,8 +320,61 @@ fn only_an_indicators_page_can_remove() {
     ] {
         let settings = app.settings.as_mut().unwrap();
         settings.open_destination(&host, Destination::Subject(subject));
-        let commands = app.draw(&mut host, window, super::SIZE).unwrap();
+        let commands = app.draw(&mut host, window, SIZE).unwrap();
         let shows = find_text_origin(&commands, "Remove").is_some();
         assert_eq!(shows, removes, "{subject:?}");
     }
+}
+
+/// Presses `button` at `at` in `window`, and lets go.
+fn press_at(app: &mut AChart, host: &mut Host, window: WindowKey, (at, button): (Point, Button)) {
+    for action in [
+        PointerAction::Moved,
+        PointerAction::Pressed(button),
+        PointerAction::Released(button),
+    ] {
+        let event = PointerEvent {
+            action,
+            point: at,
+            modifiers: Modifiers::default(),
+        };
+        app.input(host, window, &Input::Pointer(event), SIZE)
+            .unwrap();
+        app.draw(host, window, SIZE).unwrap();
+    }
+}
+
+#[test]
+fn a_charts_menu_is_about_the_chart_it_opened_on() {
+    let folder = empty_folder("removals-menu-split");
+    let (mut app, mut host, window) = full_app(&folder);
+    add(&mut app, &mut host, window, "ema 20");
+    let left = chart_of(&app, window);
+    let right = split(&mut app, &mut host, window);
+    app.before_step(&mut host, achart_core::Timestamp(1))
+        .unwrap();
+    app.draw(&mut host, window, SIZE).unwrap();
+    let (at_left, at_right) = (Point::new(250.0, 300.0), Point::new(600.0, 300.0));
+    // Opens the menu of the chart at `menu` while the other, `focused` at `focus`, has the focus.
+    let choose = |app: &mut AChart, host: &mut Host, (focused, focus): (ChartId, Point), menu| {
+        press_at(app, host, window, (focus, Button::Primary));
+        assert_eq!(chart_of(app, window), focused);
+        press_at(app, host, window, (menu, Button::Secondary));
+        let commands = app.draw(host, window, SIZE).unwrap();
+        let entry = find_text_origin(&commands, "Remove indicator").expect("the entry");
+        let entry = Point::new(entry.x + 4.0, entry.y - 4.0);
+        press_at(app, host, window, (entry, Button::Primary));
+    };
+    choose(&mut app, &mut host, (left, at_left), at_right);
+    assert!(!app.palette.layer.is_open());
+    let commands = app.draw(&mut host, window, SIZE).unwrap();
+    assert!(find_text_origin(&commands, "No indicators").is_some());
+
+    choose(&mut app, &mut host, (right, at_right), at_left);
+    let row = app.palette.layer.palette().selected_row().unwrap();
+    assert_eq!(row.title, "Remove EMA 20");
+    let enter = named_key_press(NamedKey::Enter);
+    press(&mut app, &mut host, window, &enter);
+    assert_eq!(indicators::on(&host, left), []);
+    assert_eq!(host.graph().undo_label(), Some("EMA 20 removed"));
 }

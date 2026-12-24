@@ -18,7 +18,7 @@
 //! Alerts at a price, ratios and comparisons, and definitions need app commands that don't
 //! exist yet, so those phrases parse to nothing.
 
-use achart_core::Setting;
+use achart_core::{ChartId, Setting};
 use achart_desktop::OVERLAYS_SETTING;
 use achart_host::Command;
 use achart_host::catalog::{Entry, EntryKind};
@@ -81,6 +81,8 @@ pub(super) struct AppIntents<'a> {
     pub(super) overlays: &'a [String],
     /// The indicators on the chart, which a phrase can take off it.
     pub(super) indicators: &'a [Indicator],
+    /// The chart they are on.
+    pub(super) removals_of: Option<ChartId>,
 }
 
 /// A parser of one kind of phrase.
@@ -165,7 +167,10 @@ impl AppIntents<'_> {
         let name = without_chart_suffix(rest, &OFF_CHART)
             .join(" ")
             .to_lowercase();
-        let commands = indicators::commands(self.indicators);
+        let Some(chart) = self.removals_of else {
+            return Vec::new();
+        };
+        let commands = indicators::commands(chart, self.indicators);
         if EVERY_ONE.contains(&name.as_str()) {
             // The last removes all of them, or the only one.
             return commands.last().map(removal_row).into_iter().collect();

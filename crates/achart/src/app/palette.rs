@@ -149,8 +149,11 @@ pub(crate) struct RowInputs {
     pub(crate) workspaces: Vec<Workspace>,
     /// The overlays a phrase lies on the theme or takes off, by their file names.
     pub(crate) overlays: Vec<String>,
-    /// The indicators a phrase takes off the chart.
+    /// The indicators a phrase takes off the chart [`removals_of`](Self::removals_of).
     pub(crate) indicators: Vec<Indicator>,
+    /// The chart whose indicators the rows remove: the focused one, or the one whose menu opened
+    /// the search.
+    pub(crate) removals_of: Option<ChartId>,
 }
 
 impl RowInputs {
@@ -177,6 +180,7 @@ impl RowInputs {
             sources: &sources,
             overlays: &self.overlays,
             indicators: &self.indicators,
+            removals_of: self.removals_of,
         };
         f(&QueryContext {
             sources: &sources,
@@ -223,6 +227,7 @@ impl AppPalette {
                 workspaces: Vec::new(),
                 overlays: Vec::new(),
                 indicators: Vec::new(),
+                removals_of: None,
             },
             plans: PlanSources::default(),
             taken_at: None,
@@ -493,15 +498,27 @@ impl AChart {
         let mut sources = palette_sources(host, &self.keymap, origins);
         rows::add_settings(&mut sources, host, &self.app_choices, chart);
         rows::choose_add_columns(&mut sources, host, chart);
-        let indicators = chart.map_or_else(Vec::new, |chart| indicators::on(host, chart));
+        self.palette.inputs.commands = sources;
+        self.list_removals(host, chart);
+    }
+
+    /// Lists the commands that take an indicator off `chart`, in place of another chart's.
+    pub(super) fn list_removals(&mut self, host: &Host, chart: Option<ChartId>) {
+        let listed = chart.map(|chart| (chart, indicators::on(host, chart)));
+        let (commands, indicators) = listed.map_or_else(Default::default, |(chart, indicators)| {
+            (indicators::commands(chart, &indicators), indicators)
+        });
         let removals = achart_host::Commands {
-            commands: indicators::commands(&indicators),
+            commands,
             ..achart_host::Commands::default()
         };
         let removals = PaletteSources::commands(host, &removals, &self.keymap, Platform::current());
-        sources.app_commands.extend(removals.app_commands);
-        self.palette.inputs.indicators = indicators;
-        self.palette.inputs.commands = sources;
+        let inputs = &mut self.palette.inputs;
+        let listed = &mut inputs.commands.app_commands;
+        listed.retain(|command| !command.command.id.starts_with(indicators::REMOVE_ONE));
+        listed.extend(removals.app_commands);
+        inputs.indicators = indicators;
+        inputs.removals_of = chart;
     }
 
     /// Keys owns conflict, save and Undo feedback. Publish the new bindings before the next key.
