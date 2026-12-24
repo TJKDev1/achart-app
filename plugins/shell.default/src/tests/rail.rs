@@ -447,6 +447,21 @@ fn a_tool_takes_a_click_down_to_its_buttons_foot() {
 }
 
 #[test]
+fn a_tooltip_comes_from_its_buttons_left_edge_on() {
+    let mut shell = viewed_shell();
+    let middle = rail_button(&shell, 1);
+    let left = middle.x - shell.windows[&WindowId(0)].metrics.rail_control / 2.0;
+    for (x, shows) in [(left - 0.5, false), (left + 0.5, true)] {
+        point_at(&mut shell, PointerAction::Moved, Point::new(x, middle.y));
+        assert_eq!(
+            tip(&mut shell).is_some(),
+            shows,
+            "{x}, the edge is at {left}"
+        );
+    }
+}
+
+#[test]
 fn a_tooltip_names_the_button_under_the_pointer_with_its_shortcut() {
     let mut shell = viewed_shell();
     assert_eq!(tip(&mut shell), None, "none until the pointer is there");
