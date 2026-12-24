@@ -580,16 +580,20 @@ fn row_at<'r>(list: &semantic::Node, rows: &'r [Row], point: Point) -> Option<&'
     Some(&row_with(rows, shown.id)?.symbol)
 }
 
+/// The most rows [`rows_that_fit`] counts: more than fit in any window.
+const MOST_ROWS: usize = 10_000;
+
 /// How many whole rows fit in a panel `height` high, at least one. `lengths` are [`list_lengths`].
 fn rows_that_fit(height: f32, lengths: &Lengths) -> usize {
     let row = lengths.length(LengthToken::ControlHeight);
     let mut bottom = 2.0 * lengths.length(LengthToken::FocusWidth) + row;
-    let mut fit = 1;
-    while bottom + row <= height {
+    for fit in 1..MOST_ROWS {
         bottom += row;
-        fit += 1;
+        if bottom > height {
+            return fit;
+        }
     }
-    fit
+    MOST_ROWS
 }
 
 /// `lengths` for the widgets, with a row's height as a control's, which the list takes its rows'

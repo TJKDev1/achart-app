@@ -128,10 +128,11 @@ pub(crate) fn timeframe_fields(timeframes: &[Timeframe]) -> Fields {
 /// Reads what [`timeframe_fields`] gave, or `None` if a field doesn't make sense.
 pub(crate) fn read_timeframes(fields: &Fields) -> Option<Vec<Timeframe>> {
     let mut timeframes = Vec::new();
-    loop {
-        let at = timeframe_prefix(timeframes.len());
+    // Each timeframe has fields of its own, so there are never more of them than fields.
+    for index in 0..fields.len() {
+        let at = timeframe_prefix(index);
         let Some(count) = fields.get(&format!("{at}count")) else {
-            return Some(timeframes);
+            break;
         };
         let Setting::Int(count) = count else {
             return None;
@@ -142,6 +143,7 @@ pub(crate) fn read_timeframes(fields: &Fields) -> Option<Vec<Timeframe>> {
             settings: take_settings(fields, &format!("{at}{SETTINGS}")),
         });
     }
+    Some(timeframes)
 }
 
 pub(crate) fn text<'f>(fields: &'f Fields, name: &str) -> Option<&'f str> {
