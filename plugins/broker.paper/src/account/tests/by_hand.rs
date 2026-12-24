@@ -524,6 +524,9 @@ fn the_average_is_what_the_coins_held_cost() {
     assert_eq!(trade(0.5, 95.0), Some(100.0));
     assert_eq!(trade(-1.0, 50.0), None);
     assert_eq!(trade(1.0, 60.1), Some(60.1), "it starts over");
+    // Between two price steps.
+    let uneven = trade(2.0, 60.2).unwrap();
+    assert!((uneven - 180.5 / 3.0).abs() < 1e-9, "{uneven}");
 }
 
 #[test]

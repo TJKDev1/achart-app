@@ -485,9 +485,10 @@ fn the_account_is_what_its_fills_make_it_after_every_step() {
                 account = restarted(&account);
                 has_gap = true;
             }
+            // Not in every run, since what takes many steps to come about is rare in those that do.
             // More often before a step without a price, whose orders go by the bar from before.
             let often = if step.prices == Prices::None { 4 } else { 40 };
-            if run.dice.one_in(often) {
+            if seed / 6 % 3 == 0 && run.dice.one_in(often) {
                 start_over(&mut account, step.now, (&mut reckoning, &mut watch));
             }
             let answers = account.step(&step);
