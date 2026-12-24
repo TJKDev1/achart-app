@@ -1,0 +1,29 @@
+[package]
+name = "achart-plugin-panel-watchlist"
+description = "First-party AChart panel plugin: a watchlist of symbols with live prices."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+# Not the app's GPL: plugin authors may copy this crate into plugins of any licence.
+license = "MIT OR Apache-2.0"
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+authors.workspace = true
+# Plugins ship as wasm modules, not as crates.
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+achart-sdk.workspace = true
+achart-ui.workspace = true
+
+[dev-dependencies]
+# Runs the plugin's wasm build.
+achart-host-wasmtime = { workspace = true, features = ["testing"] }

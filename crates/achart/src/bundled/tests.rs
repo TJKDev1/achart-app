@@ -8,14 +8,14 @@ use achart_ui::Icon;
 
 use super::{
     Bundled, CANDLES, KRAKEN_HOSTS, KRAKEN_SOURCE, LINE, MOVING_AVERAGE, OSCILLATOR, SAMPLE_SOURCE,
-    SHELL_DEFAULT, TRENDLINE, VOLUME, folder_beside, granted, icon, is_loaded, load, loaded_tools,
-    modules, series_title, summary, table, themes_beside, tool_command, tool_of_command,
-    tool_problem,
+    SHELL_DEFAULT, TRENDLINE, VOLUME, WATCHLIST, folder_beside, granted, icon, is_loaded, load,
+    loaded_tools, modules, series_title, summary, table, themes_beside, tool_command,
+    tool_of_command, tool_problem,
 };
 use crate::test_support::{
     LONG_TOOL_ID, candles_wasm, empty_folder, empty_host, kraken_wasm, line_wasm,
     long_id_tool_wasm, moving_average_wasm, sample_wasm, shell_wasm, tool_and_node_feed_wasm,
-    tool_feed_wasm, trendline_wasm, volume_wasm,
+    tool_feed_wasm, trendline_wasm, volume_wasm, watchlist_wasm,
 };
 
 #[test]
@@ -204,6 +204,26 @@ fn the_kraken_source_gets_exactly_what_it_asks_for() {
 }
 
 #[test]
+fn the_watchlist_gets_only_the_topics_it_tells_the_app_on() {
+    let watchlist = table()
+        .into_iter()
+        .find(|plugin| plugin.id == WATCHLIST)
+        .unwrap();
+    assert!(!watchlist.required, "the app starts without it");
+    let manifest = read_manifest(&watchlist_wasm()).unwrap();
+    assert_eq!(manifest.id, WATCHLIST);
+    assert_eq!(manifest.permissions, watchlist.grants);
+    assert_eq!(
+        watchlist.grants,
+        [Permission::Bus {
+            publish: vec!["symbol.1".into(), "watchlist.edit.1".into()],
+            subscribe: Vec::new(),
+        }],
+        "no network and no store"
+    );
+}
+
+#[test]
 fn the_series_load_as_series_with_their_settings_and_no_grants() {
     let candles = table()
         .into_iter()
@@ -351,6 +371,7 @@ fn each_bundled_plugin_has_an_icon_and_says_what_it_adds() {
             (named(Icon::LINE), "Relative strength index"),
             (named(Icon::PANE), "Bars, tabs and panels"),
             (named(Icon::TREND_LINE), "Lines between two points"),
+            (named(Icon::EYE), "Symbols with live prices"),
         ]
     );
     assert_eq!((icon("other"), summary("other")), (None, ""));

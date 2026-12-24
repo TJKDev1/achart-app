@@ -24,5 +24,7 @@ workspace = true
 achart-sdk.workspace = true
 
 [dev-dependencies]
+# Opens the plugin's quotes instance, which the test host has no helper for.
+achart-host.workspace = true
 # Runs the plugin's wasm build beside its native node.
 achart-host-wasmtime = { workspace = true, features = ["testing"] }

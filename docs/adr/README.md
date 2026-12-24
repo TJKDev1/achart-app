@@ -18,3 +18,4 @@ line below.
 | [0003](0003-bundled-plugin-grants.md) | Bundled plugins get only the permissions in a compiled-in table |
 | [0004](0004-installed-plugins-apart-from-bundled.md) | Installed plugins live in the data folder, apart from the bundled ones, with the user's grants only |
 | [0005](0005-winresource-for-the-exe-icon.md) | `winresource` embeds the icon and version info in the Windows `.exe` |
+| [0006](0006-watchlist-list-and-prices.md) | The app keeps the watchlist in the workspace, and the sources quote it outside the graph |

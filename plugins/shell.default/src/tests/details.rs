@@ -23,7 +23,9 @@ use super::{
     FixedMeasure, RAIL, Recorded, Recorder, click, near, pointer_event, sample_chart, sample_view,
     send, setup_context_shell, single_chart_view, two_chart_view,
 };
-use crate::chrome::{Message, Tab, dock_header_tree, draw_strip, link_label, panel_title};
+use crate::chrome::{
+    Message, Tab, dock_header_tree, dock_title, draw_strip, link_label, panel_title,
+};
 use crate::context::{self, ContextMenu, MenuView};
 use crate::layout::{
     DockGeometry, Geometry, Metrics, Strip, Wanted, contains, local_point, rail_lengths,
@@ -74,20 +76,26 @@ pub(super) fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
     }
 }
 
-fn text_origins(commands: &[Command]) -> Vec<(&str, Point)> {
+pub(super) fn text_origins(commands: &[Command]) -> Vec<(&str, Point)> {
     commands
         .iter()
-        .filter_map(|cmd| match cmd {
+        .flat_map(|cmd| match cmd {
             Command::Text {
                 content, origin, ..
-            } => Some((content.as_str(), *origin)),
-            Command::FillRects { .. }
+            } if !content.is_empty() => vec![(content.as_str(), *origin)],
+            Command::Clip {
+                offset, commands, ..
+            } => text_origins(commands)
+                .into_iter()
+                .map(|(text, at)| (text, Point::new(at.x + offset.x, at.y + offset.y)))
+                .collect(),
+            Command::Text { .. }
+            | Command::FillRects { .. }
             | Command::Shadow { .. }
             | Command::FillTriangles { .. }
             | Command::Segments { .. }
             | Command::Polyline { .. }
-            | Command::StrokeRects { .. }
-            | Command::Clip { .. } => None,
+            | Command::StrokeRects { .. } => Vec::new(),
         })
         .collect()
 }
@@ -148,7 +156,7 @@ fn metrics_derive_exact_dimensions_from_theme_tokens() {
     assert!(near(metrics.line_readout, 32.0));
     // One `size.control` control and three times `space.small`, the 2 px divider among them.
     assert!(near(metrics.top_bar_h, 26.0 + 12.0));
-    assert!(near(metrics.dock_header_h, 26.0 + 8.0 + 2.0));
+    assert!(near(metrics.dock_header_h, 26.0 + 4.0));
     // The label, `space.medium` on each side, and three times `space.small`.
     assert!(near(metrics.rail_w, widest + 16.0 + 12.0));
     let icons = Metrics::of(&lengths, &FixedMeasure, &[]);
@@ -160,7 +168,7 @@ fn metrics_derive_exact_dimensions_from_theme_tokens() {
     assert!(near(rail.length(LengthToken::ControlHeight), 30.0));
     assert!(near(rail.length(LengthToken::SmallSpace), 2.0));
     assert!(near(rail.length(LengthToken::MediumSpace), 8.0));
-    assert!(near(metrics.dock_w, 234.0));
+    assert!(near(metrics.dock_w, 232.0));
     assert!(near(metrics.min_chart_w, 208.0));
 }
 
@@ -228,10 +236,13 @@ fn geometry_places_dock_and_charts_from_non_zero_origin() {
     ));
     assert!(near_pt(
         dock.header.origin,
-        Point::new(dock_x + 10.0, body_y + 4.0)
+        Point::new(dock_x + 14.0 - metrics.ring, body_y + 4.0 - metrics.ring)
     ));
-    assert!(near(dock.header.width, metrics.dock_w - 18.0));
-    assert!(near(dock.header.height, head_h - 10.0));
+    assert!(near(
+        dock.header.width,
+        metrics.dock_w - 18.0 + 2.0 * metrics.ring
+    ));
+    assert!(near(dock.header.height, metrics.control + metrics.ring));
     assert!(near_rect(
         dock.panel,
         rect(
@@ -270,10 +281,10 @@ fn geometry_enforces_exact_dock_and_rail_collapse_thresholds() {
     let clamped = Geometry::compute(rect(0.0, 0.0, 600.0, 400.0), &metrics, dock_only);
     assert!(near(clamped.dock.unwrap().frame.width, 200.0));
 
-    // Exact dock minimum width (8 * 13 = 104 => area width 312 gives 104 dock, 208 charts).
-    let at_min = Geometry::compute(rect(0.0, 0.0, 312.0, 400.0), &metrics, dock_only);
+    // Exact dock minimum width (12.5 * 13 = 162.5 => area width 487.5 gives 162.5 dock, 325 charts).
+    let at_min = Geometry::compute(rect(0.0, 0.0, 487.5, 400.0), &metrics, dock_only);
     assert!(at_min.dock.is_some());
-    let below_min = Geometry::compute(rect(0.0, 0.0, 311.0, 400.0), &metrics, dock_only);
+    let below_min = Geometry::compute(rect(0.0, 0.0, 487.0, 400.0), &metrics, dock_only);
     assert!(below_min.dock.is_none());
 }
 
@@ -318,7 +329,7 @@ fn surface_collector_emits_exact_dividers_and_regions() {
     collector.append_dock_frame(dock, 2.0, sample_cmd);
     assert_eq!(collector.regions.len(), 3);
     let segments = first_segments(&collector.commands);
-    assert_eq!(segments.len(), 4);
+    assert_eq!(segments.len(), 3, "no line under the dock's header");
     assert!(near_pt(segments[0][0], Point::new(10.0, 59.0)));
     assert!(near_pt(segments[0][1], Point::new(110.0, 59.0)));
     assert!(near_pt(segments[1][0], Point::new(109.0, 20.0)));
@@ -339,7 +350,8 @@ fn draw_strip_omits_clip_when_empty_or_zero_sized() {
         color: ColorToken::Text.into(),
         rects: vec![],
     }];
-    let edge = [Point::new(0.0, 0.0), Point::new(1.0, 0.0)];
+    assert_eq!(draw_strip(strip, None, vec![]).len(), 1, "no line");
+    let edge = Some([Point::new(0.0, 0.0), Point::new(1.0, 0.0)]);
     assert_eq!(draw_strip(strip, edge, vec![]).len(), 2);
     assert_eq!(
         draw_strip(
@@ -479,13 +491,69 @@ fn chrome_helpers_and_empty_view_trees_use_fallback_labels_and_disable_actions()
         plugin: "panel.x".into(),
         title: String::new(),
     };
-    assert_eq!(panel_title(&unnamed), "panel.x");
+    let installed = Installed::default();
+    assert_eq!(panel_title(&unnamed, &installed), "panel.x");
 
     let one_panel_view = sample_view(0, vec![], vec![unnamed.clone()], KeyboardTarget::Shell);
-    let Widget::Stack(dock_one) = dock_header_tree(&one_panel_view, &unnamed) else {
+    let children = |is_pointed_at| {
+        let tree = dock_header_tree(&one_panel_view, &unnamed, &installed, is_pointed_at);
+        let Widget::Stack(stack) = tree else {
+            panic!("expected dock stack");
+        };
+        stack.children.len()
+    };
+    assert_eq!(children(false), 1, "only the space the name is drawn in");
+    assert_eq!(children(true), 2, "and the button that closes it");
+    let two = sample_view(
+        0,
+        vec![],
+        vec![unnamed.clone(), unnamed.clone()],
+        KeyboardTarget::Shell,
+    );
+    let Widget::Stack(stack) = dock_header_tree(&two, &unnamed, &installed, false) else {
         panic!("expected dock stack");
     };
-    assert!(matches!(&dock_one.children[0], Widget::Text(t) if t.content == "panel.x"));
+    assert_eq!(stack.children.len(), 2, "tabs and the space after them");
+}
+
+#[test]
+fn the_docks_title_stands_in_the_middle_of_the_controls_and_ends_before_them() {
+    let metrics = Metrics::of(&custom_lengths(), &FixedMeasure, RAIL);
+    let panel = WindowPanel {
+        node: 1,
+        plugin: "panel.x".into(),
+        title: "Orders".into(),
+    };
+    let strip = |width: f32| Strip {
+        rect: rect(0.0, 0.0, width, 40.0),
+        origin: Point::new(0.0, 0.0),
+        width,
+        height: 29.0,
+    };
+    let title = |panels: Vec<WindowPanel>, width: f32, has_buttons: bool| {
+        let view = sample_view(0, vec![], panels, KeyboardTarget::Shell);
+        let installed = Installed::default();
+        let place = (strip(width), has_buttons);
+        dock_title(&view, &installed, place, &metrics, &FixedMeasure)
+    };
+    // The ring's 3, then half of what a line of 11 leaves of the control's 26, and its ascent.
+    let baseline = 3.0 + (26.0 - 11.0) / 2.0 + 11.0 * 0.8;
+    // A character is 6.05 wide, the ring takes 3 at each end, and two controls of 26 the rest.
+    let whole = 6.0 * 6.05 + 6.0;
+    for (width, has_buttons, reads) in [
+        (whole + 0.1, false, "Orders"),
+        (whole - 0.1, false, "Orde\u{2026}"),
+        (whole + 52.1, true, "Orders"),
+        (whole + 51.9, true, "Orde\u{2026}"),
+        (30.0, true, "\u{2026}"),
+    ] {
+        let drawn = title(vec![panel.clone()], width, has_buttons).unwrap();
+        let origins = text_origins(std::slice::from_ref(&drawn));
+        assert_eq!(origins[0].0, reads, "{width} wide, buttons: {has_buttons}");
+        assert!(near_pt(origins[0].1, Point::new(3.0, baseline)));
+    }
+    let two = vec![panel.clone(), panel];
+    assert_eq!(title(two, 200.0, false), None, "tabs name them");
 }
 
 /// A command of `plugin`, or the app's with `None`, titled as its `id`, in no menu.

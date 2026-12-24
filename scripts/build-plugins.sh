@@ -50,6 +50,9 @@ budget_for() {
     shell.default) echo 198000 ;;
     # About 10% above its 34,262 bytes when the budget was set. A tool has no node or settings.
     tool.trendline) echo 38000 ;;
+    # About 10% above its 155,775 bytes when the budget was set. It carries `achart-ui`'s widget
+    # library, for the list and its menu.
+    panel.watchlist) echo 171000 ;;
     *) echo "$default_budget" ;;
   esac
 }

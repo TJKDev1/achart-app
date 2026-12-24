@@ -233,6 +233,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "achart-plugin-panel-watchlist"
+version = "0.0.0"
+dependencies = [
+ "achart-host-wasmtime",
+ "achart-sdk",
+ "achart-ui",
+]
+
+[[package]]
 name = "achart-plugin-shell-default"
 version = "0.0.0"
 dependencies = [
@@ -246,6 +255,7 @@ dependencies = [
 name = "achart-plugin-src-kraken"
 version = "0.0.0"
 dependencies = [
+ "achart-host",
  "achart-host-wasmtime",
  "achart-sdk",
 ]
@@ -291,6 +301,13 @@ dependencies = [
 
 [[package]]
 name = "achart-test-plugin-catalog"
+version = "0.0.0"
+dependencies = [
+ "achart-sdk",
+]
+
+[[package]]
+name = "achart-test-plugin-panel"
 version = "0.0.0"
 dependencies = [
  "achart-sdk",

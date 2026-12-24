@@ -6,6 +6,7 @@ mod removal;
 mod settings;
 mod timeframe;
 mod tools;
+mod watchlist;
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -55,6 +56,7 @@ use crate::workspace;
 use tools::POINTER;
 
 pub(crate) use palette::AppPalette;
+pub(crate) use watchlist::{PickFor, WatchlistState, open_panel as open_watchlist};
 
 /// The title of every AChart window.
 pub(crate) const TITLE: &str = "AChart";
@@ -100,6 +102,8 @@ pub(crate) struct AChart {
     pub(crate) keymap: Keymap,
     /// The source picker, while it's open.
     pub(crate) picker: Option<Picker>,
+    /// What the open picker's next entry is for.
+    pub(crate) pick_for: PickFor,
     /// An entry waiting for the other sources in its link group.
     pub(crate) linked: Option<Lookup>,
     /// The settings screen, while it's open (`docs/SETTINGS.md`, #16).
@@ -114,6 +118,8 @@ pub(crate) struct AChart {
     pub(crate) told: Told,
     /// The most recent app setting edit, which Undo walks outside the workspace graph.
     pub(crate) pref_undo: Option<PrefUndo>,
+    /// What the app knows of the watchlist panels.
+    pub(crate) watchlist: WatchlistState,
     /// The notice each window shows: a series problem, or one of the app's own.
     pub(crate) notices: Notices,
     /// The toast after an undo or a redo.
@@ -204,10 +210,17 @@ pub(crate) const PALETTE_PIN: &str = achart_desktop::PIN_COMMAND;
 
 /// The app's command that switches between the light and the dark mode, on while dark.
 pub(crate) const DARK_MODE: &str = "dark-mode";
+/// The app's command that shows and hides the watchlist, on while the window shows it.
+pub(crate) const SHOW_WATCHLIST: &str = "panel.watchlist";
+/// The app's command that opens the source picker to add a symbol to the watchlist. The shell puts a
+/// button for `<panel>.add` in the panel's heading.
+pub(crate) const WATCHLIST_ADD: &str = "panel.watchlist.add";
+/// The app's command that takes the active chart's symbol off the watchlist.
+pub(crate) const WATCHLIST_REMOVE: &str = "panel.watchlist.remove";
 
 /// The app's commands that turn something on or off, whose state the app sets with
 /// [`AChart::sync_toggles`] so menus and the palette can mark them (engine ADR 0078).
-const TOGGLES: &[&str] = &[PIN, DARK_MODE];
+const TOGGLES: &[&str] = &[PIN, DARK_MODE, SHOW_WATCHLIST];
 
 /// The app's commands, each with the chord it comes bound to, if any, which the user can change
 /// in `preferences.toml`. Each chord holds the primary modifier: Command on macOS, as its apps'
@@ -244,6 +257,9 @@ pub(crate) fn commands() -> Commands {
         (PALETTE_WORKSPACES, "Find workspace", None),
         (PALETTE_PIN, "Pin palette tab", Some("primary+d")),
         (DARK_MODE, "Dark mode", None),
+        (SHOW_WATCHLIST, "Watchlist", Some("primary+shift+l")),
+        (WATCHLIST_ADD, "Add to watchlist", None),
+        (WATCHLIST_REMOVE, "Remove from watchlist", None),
     ];
     Commands {
         commands: bound
@@ -424,6 +440,8 @@ impl AChart {
             latest_input: None,
             told: Told::default(),
             pref_undo: None,
+            pick_for: PickFor::Chart,
+            watchlist: WatchlistState::new(&host),
             notices,
             toasts: Toasts::default(),
             recent,
@@ -773,6 +791,9 @@ impl AChart {
             NEW_WORKSPACE => self.new_with_free_name(host),
             PREVIOUS_WORKSPACE => self.switch_to_previous(host),
             DARK_MODE => self.toggle_mode(host, window),
+            SHOW_WATCHLIST => self.toggle_watchlist(host, window),
+            WATCHLIST_ADD => self.pick_for_watchlist(host),
+            WATCHLIST_REMOVE => self.unlist_active(host, window),
             _ if command.starts_with(CHART_TYPE_COMMAND) => self.run_chart_type(host, command),
             POINTER => tools::use_tool(host, None),
             _ if let Some(tool) = bundled::tool_of_command(command) => {
@@ -1117,7 +1138,8 @@ impl AChart {
     }
 
     /// Opens the source picker on the chart that has the keyboard, at the tab of the source it
-    /// shows, and says whether it opened. A picker open in another window closes first.
+    /// shows, and says whether it opened. A picker open in another window closes first. In a window
+    /// with no chart a notice says so.
     pub(crate) fn open_picker(&mut self, host: &mut Host) -> bool {
         self.close_picker(host);
         // The palette's symbols run the same catalogs, which the picker starts again.
@@ -1125,7 +1147,7 @@ impl AChart {
         let Some(key) = self.trust_window() else {
             return false;
         };
-        let Some(chart) = self.windows.window(key).and_then(ChartWindow::focus) else {
+        let Some(chart) = self.chart_or_notice(key) else {
             return false;
         };
         let graph = host.graph();
@@ -1137,14 +1159,25 @@ impl AChart {
         true
     }
 
+    /// The chart that has, or last had, the keyboard in `window`. If the window has none, a notice
+    /// there says so.
+    fn chart_or_notice(&mut self, window: WindowKey) -> Option<ChartId> {
+        let chart = self.windows.window(window).and_then(ChartWindow::focus);
+        if chart.is_none() {
+            self.notices.show_passing(window, "No chart open");
+        }
+        chart
+    }
+
     /// Tells the host whether each of the app's [`TOGGLES`] is on. `pin` follows whether the
     /// picker's current tab is pinned, and has no state while the picker is closed;
-    /// `dark-mode` follows the theme's mode. The host resends the commands only when a state
-    /// changes.
+    /// `dark-mode` follows the theme's mode, and `panel.watchlist` whether the window with the
+    /// keyboard shows a watchlist. The host resends the commands only when a state changes.
     pub(crate) fn sync_toggles(&self, host: &mut Host) {
         let pinned = self.picker.as_ref().and_then(Picker::source_pinned);
         let dark = Some(self.theme.mode() == Mode::Dark);
-        for (command, state) in [(PIN, pinned), (DARK_MODE, dark)] {
+        let listing = self.shows_watchlist(host);
+        for (command, state) in [(PIN, pinned), (DARK_MODE, dark), (SHOW_WATCHLIST, listing)] {
             if host.command_state(None, command) != state {
                 host.set_app_command_state(command, state);
             }
@@ -1189,6 +1222,7 @@ impl AChart {
     /// Closes the source picker, if it's open, and stops the catalogs it started.
     pub(crate) fn close_picker(&mut self, host: &mut Host) {
         let lookup = self.linked.take();
+        self.pick_for = PickFor::Chart;
         if self.picker.take().is_some() || lookup.is_some() {
             host.close_catalogs();
             self.sync_toggles(host);
@@ -1379,9 +1413,12 @@ impl AChart {
         match picker.input(host, input, surface) {
             Response::Redraw(redraw) => return redraw,
             Response::Close => self.close_picker(host),
-            Response::Open(entry) => {
-                self.open_picked(host, &entry);
-            }
+            Response::Open(entry) => match self.pick_for {
+                PickFor::Chart => {
+                    self.open_picked(host, &entry);
+                }
+                PickFor::Watchlist => self.add_picked(host, &entry),
+            },
             Response::Review(plugin) => {
                 // A trust screen sits above the palette and closes it. The picker stays open
                 // under the prompt, and shows again when it closes.
@@ -1535,6 +1572,7 @@ impl MultiWindowApp for AChart {
         if !host.graph().can_redo() && !self.palette.layer.is_previewing() {
             sources::settle(host, &[]);
         }
+        self.quote_watchlist(host, now);
         self.sync_toggles(host);
         self.sync_prices(host);
         self.sync_indicators(host);
@@ -1733,13 +1771,24 @@ impl MultiWindowApp for AChart {
     fn delivered(&mut self, host: &mut Host) -> Result<bool, DesktopError> {
         self.failures.delivered();
         self.drop_failed_preview(host);
-        let changed = self.receive(host);
+        let received = self.receive(host);
+        let heard = self.hear_watchlist(host);
+        let quoted = self.show_quotes(host);
         let shell_changed = self.windows.follow_shell(host);
         let picked = self.picker.as_mut().is_some_and(Picker::take_changed);
         let noticed = self.notices.take_changed();
         let toasted = self.toasts.take_changed();
         let paletted = self.palette.take_redraw();
-        Ok(changed || shell_changed || picked || noticed || toasted || paletted)
+        Ok(
+            received
+                || heard
+                || quoted
+                || shell_changed
+                || picked
+                || noticed
+                || toasted
+                || paletted,
+        )
     }
 
     fn draw(

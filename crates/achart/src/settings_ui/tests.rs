@@ -61,8 +61,6 @@ impl Fixture {
     fn new(name: &str) -> Self {
         let folder = empty_folder(name);
         let (mut app, mut host) = AChart::new_for_test(&folder);
-        app.windows
-            .set_reserved_chords(crate::shell::reserved_chords());
         app.rebuild_keymap(&mut host);
         let window = app.windows.keys()[0];
         let chart = app.windows.window(window).unwrap().focus().unwrap();

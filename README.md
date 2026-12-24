@@ -71,7 +71,8 @@ candles and line as series plugins; every chart draws its source's bars with the
 Indicators in the top bar adds to a chart. `plugins/chart.oscillator` draws RSI between its levels.
 `plugins/shell.default` provides the Workstation layout: top bar, drawing-tools rail, right panel
 dock, status bar, corner price readout and chart context menu. `plugins/tool.trendline` builds the
-engine's trend line as a drawing tool.
+engine's trend line as a drawing tool. `plugins/panel.watchlist` lists symbols with their live prices
+in the right panel dock.
 
 To install a plugin of your own, start the app with `cargo run -- --install <plugin.wasm>`. It
 shows what the plugin asks for and installs it into `plugins` in the data folder if you approve.

@@ -756,7 +756,7 @@ fn run_reports_cli_config_and_violation_errors() {
 }
 
 /// The id of each first-party plugin with its wasm build.
-fn built_plugins() -> [(&'static str, Vec<u8>); 10] {
+fn built_plugins() -> [(&'static str, Vec<u8>); 11] {
     [
         (
             "src.sample",
@@ -797,6 +797,10 @@ fn built_plugins() -> [(&'static str, Vec<u8>); 10] {
         (
             "tool.trendline",
             achart_host_wasmtime::build_plugin!("achart-plugin-tool-trendline").unwrap(),
+        ),
+        (
+            "panel.watchlist",
+            achart_host_wasmtime::build_plugin!("achart-plugin-panel-watchlist").unwrap(),
         ),
     ]
 }

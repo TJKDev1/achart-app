@@ -16,7 +16,7 @@ use achart_view::{Beside, Direction, Place};
 use super::rsi::{added, app_with_rsi, panes, rsi_node};
 use super::{SIZE, add, chart_of, draws_text, rest_on_row};
 use crate::app::tests::{press, primary_key};
-use crate::app::{AChart, PALETTE, installed_commands};
+use crate::app::{AChart, PALETTE, SHOW_WATCHLIST, installed_commands};
 use crate::bundled::{MOVING_AVERAGE, RSI};
 use crate::indicators::{self, Indicator, REMOVE};
 use crate::settings_ui::search::Destination;
@@ -384,6 +384,10 @@ fn press_at(app: &mut AChart, host: &mut Host, window: WindowKey, (at, button): 
 fn a_charts_menu_is_about_the_chart_it_opened_on() {
     let folder = empty_folder("removals-menu-split");
     let (mut app, mut host, window) = full_app(&folder);
+    // Without the watchlist at the right, each chart has half of the window.
+    app.draw(&mut host, window, SIZE).unwrap();
+    app.run_command(&mut host, window, SHOW_WATCHLIST);
+    assert!(app.watchlist_in(host.graph(), window).is_none());
     add(&mut app, &mut host, window, "ema 20");
     let left = chart_of(&app, window);
     let right = split(&mut app, &mut host, window);
@@ -514,6 +518,12 @@ fn only_a_removal_word_finds_a_removal() {
         "restore rsi",
         "removed",
         "e",
+        // The titles that remove something start with these.
+        "r",
+        "re",
+        "rem",
+        ">r",
+        ">e",
         ">",
         ">ind",
     ];
@@ -540,9 +550,49 @@ fn only_a_removal_word_finds_a_removal() {
             rows.truncate(5);
             assert_eq!(rows, every, "{query}, removed: {removed}");
         }
+        // The watchlist's own comes after the indicators, or for a text that names it.
+        let unlist = "Remove from watchlist";
+        for (query, place) in [("remove", 5), ("remove ", 5), ("watch", 3), ("remove w", 0)] {
+            let rows = found(&mut app, &mut host, window, query);
+            let found = rows.iter().position(|row| row == unlist);
+            assert_eq!(found, Some(place), "{query}: {rows:?}");
+        }
         let rows = found(&mut app, &mut host, window, "remove e");
         assert_eq!(rows[..3], every[..3], "removed: {removed}");
         assert!(!rows.contains(&every[3].to_owned()));
+    }
+}
+
+#[test]
+fn the_watchlists_removal_comes_and_goes_as_the_text_changes() {
+    let folder = empty_folder("removals-typed");
+    let (mut app, mut host, window) = full_app(&folder);
+    assert!(app.run_command(&mut host, window, PALETTE));
+    let mut listed = |app: &mut AChart, typed: &str| {
+        app.text(&mut host, window, TextEvent::Commit(typed.into()))
+            .unwrap();
+        let rows = app.palette.layer.palette().rows().iter();
+        let listed = rows
+            .filter(|row| row.title == "Remove from watchlist")
+            .count();
+        for _ in typed.chars() {
+            press(
+                app,
+                &mut host,
+                window,
+                &named_key_press(NamedKey::Backspace),
+            );
+        }
+        listed
+    };
+    for (typed, count) in [
+        ("remove", 1),
+        ("re", 0),
+        ("watch", 1),
+        ("remove", 1),
+        ("e", 0),
+    ] {
+        assert_eq!(listed(&mut app, typed), count, "{typed}");
     }
 }
 

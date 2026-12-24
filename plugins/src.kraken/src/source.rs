@@ -33,11 +33,12 @@
 
 use achart_sdk::core::{Change, Context, Input, Node, NodeError, Rng, Schema, Timestamp};
 use achart_sdk::host::net::{self, Connection};
-use achart_sdk::host::source::{self, ConnectionState};
+use achart_sdk::host::source::ConnectionState;
 use achart_sdk::host::{ErrorKind, HostError, HttpResponse, LogLevel, SocketEvent, Token, log};
 
 use crate::backoff::{AFTER_CLOSE, AFTER_THROTTLE, Backoff, HELD};
 use crate::bars::{Bars, bars_schema};
+use crate::connection::ConnectionReport;
 use crate::kraken::{
     self, Bar, Interval, Message, Ohlc, Refusal, WS_URL, ohlc_url, parse_message, parse_ohlc,
     subscribe_message,
@@ -75,8 +76,7 @@ pub(crate) struct KrakenSource {
     /// Whether a connection was ever tried and ended, or refused, so the node is reconnecting
     /// while it waits out the backoff, rather than connecting for the first time.
     tried: bool,
-    /// The connection state the node last told the host, so it reports only a change.
-    reported: Option<ConnectionState>,
+    report: ConnectionReport,
 }
 
 /// The REST history: whether the node wants it, and the request in flight.
@@ -126,7 +126,7 @@ impl KrakenSource {
             fatal: None,
             subscribed: false,
             tried: false,
-            reported: None,
+            report: ConnectionReport::default(),
         }
     }
 
@@ -141,18 +141,6 @@ impl KrakenSource {
             ConnectionState::Reconnecting
         } else {
             ConnectionState::Connecting
-        }
-    }
-
-    /// Tells the host the connection state if it changed since the last report. A report is a
-    /// host call and sends nothing over the network. A refused report isn't tried again until
-    /// the state changes, so a host that refuses it costs one call a change.
-    fn report_connection(&mut self) {
-        let state = self.connection_state();
-        if self.reported != Some(state) {
-            self.reported = Some(state);
-            // Natively there's no host, and a host that refuses it changes nothing shown.
-            let _reported = source::set_connection_state(state);
         }
     }
 
@@ -423,7 +411,7 @@ fn flat_bars(before: Bar, time: Timestamp, step: i64) -> Vec<Bar> {
         .collect()
 }
 
-fn denied(error: &HostError, host: &str) -> String {
+pub(crate) fn denied(error: &HostError, host: &str) -> String {
     format!("the network to {host} isn't granted: {}", error.message)
 }
 
@@ -451,7 +439,7 @@ impl Node for KrakenSource {
             self.connect(now, context.rng());
             self.start_history(now, context.rng());
         }
-        self.report_connection();
+        self.report.tell(self.connection_state());
         if let Some(fatal) = &self.fatal {
             // Nothing more comes, so the connection and request go.
             self.socket = None;

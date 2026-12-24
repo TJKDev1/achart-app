@@ -8,7 +8,7 @@ use achart_sdk::draw::input::{
     TextEvent, TouchEvent, TouchPhase,
 };
 use achart_sdk::draw::text::{Measure, Metrics as TextMetrics, Run};
-use achart_sdk::draw::theme::Lengths;
+use achart_sdk::draw::theme::{LengthToken, Lengths, WeightToken};
 use achart_sdk::draw::{Command, Length, Point, Rect, Weight};
 use achart_sdk::host::command::Availability;
 use achart_sdk::host::{ErrorKind, HostError};
@@ -20,6 +20,7 @@ use achart_sdk::shell::{
 };
 use achart_sdk::view::{Direction, LinkGroup, Place, Readout};
 
+use self::details::installed_command;
 use crate::chrome::{Message, Tab};
 use crate::layout::{Geometry, Metrics, READOUT_SIZE_TOKEN, READOUT_WEIGHT, Wanted};
 use crate::state::{LayoutState, StateError};
@@ -773,12 +774,19 @@ fn panel_messages_open_select_and_close() {
         .view(&two_chart_view(), &lengths, &FixedMeasure)
         .unwrap();
 
-    shell.apply_message(WindowId(0), Message::OpenPanel("panel.watchlist".into()));
+    shell.apply_message(WindowId(0), Message::OpenPanel("panel.news".into()));
     assert_eq!(
         shell.actions.calls.last(),
-        Some(&Recorded::OpenPanel(WindowId(0), "panel.watchlist".into())),
+        Some(&Recorded::OpenPanel(WindowId(0), "panel.news".into())),
         "open panel forwards plugin id"
     );
+
+    let calls = shell.actions.calls.len();
+    shell.state.show_panels = false;
+    shell.apply_message(WindowId(0), Message::OpenPanel("panel.alerts".into()));
+    assert_eq!(shell.actions.calls.len(), calls, "the window has it open");
+    assert!(shell.state.show_panels, "so the dock shows that one");
+    assert_eq!(shell.state.active_panel.get(&WindowId(0)), Some(&12));
 
     shell.apply_message(WindowId(0), Message::SelectPanel(1));
     assert_eq!(
@@ -792,6 +800,333 @@ fn panel_messages_open_select_and_close() {
         shell.actions.calls.last(),
         Some(&Recorded::ClosePanel(12)),
         "closing panel forwards node id"
+    );
+}
+
+/// A view of a chart with the watchlist docked beside it.
+fn watchlist_view() -> WindowView {
+    let mut view = two_chart_view();
+    view.panels.truncate(1);
+    view
+}
+
+/// A shell whose app offers to add to the watchlist, on the [`watchlist_view`].
+fn shell_with_watchlist() -> Workstation<Recorder> {
+    let mut shell: Workstation<Recorder> = Workstation::default();
+    let command = |id: &str| installed_command(None, id, None);
+    shell
+        .installed(Installed {
+            commands: vec![command("panel.watchlist.add"), command("panel.alerts.add")],
+            ..Installed::default()
+        })
+        .unwrap();
+    shell
+        .view(&watchlist_view(), &Lengths::base(), &FixedMeasure)
+        .unwrap();
+    shell
+}
+
+/// The middle of the dock header's button `from_end`, the last being 0.
+fn dock_button(shell: &Workstation<Recorder>, from_end: u8) -> Point {
+    let chrome = shell.windows.get(&WindowId(0)).expect("window 0 viewed");
+    let header = chrome.geometry.dock.expect("the dock shows").header;
+    let control = chrome.metrics.control;
+    let right = header.origin.x + header.width - chrome.metrics.ring;
+    Point::new(
+        right - control * (f32::from(from_end) + 0.5),
+        header.origin.y + chrome.metrics.ring + control / 2.0,
+    )
+}
+
+/// The polylines and segments of the dock's header, whose icons are drawn with them.
+fn header_lines(shell: &mut Workstation<Recorder>) -> usize {
+    fn lines(commands: &[Command]) -> usize {
+        commands
+            .iter()
+            .map(|command| match command {
+                Command::Polyline { .. } => 1,
+                Command::Segments { segments, .. } => segments.len(),
+                Command::Clip { commands, .. } => lines(commands),
+                Command::FillRects { .. }
+                | Command::FillTriangles { .. }
+                | Command::StrokeRects { .. }
+                | Command::Text { .. }
+                | Command::Shadow { .. } => 0,
+            })
+            .sum()
+    }
+    let viewed = shell
+        .view(&watchlist_view(), &Lengths::base(), &FixedMeasure)
+        .unwrap();
+    let Some(Item::Drawing { commands, .. }) = viewed.items.first() else {
+        panic!("the chrome comes first");
+    };
+    let header = shell.windows[&WindowId(0)].geometry.dock.unwrap().header;
+    let in_header = |command: &&Command| matches!(command, Command::Clip { offset, .. } if *offset == header.origin);
+    commands
+        .iter()
+        .filter(in_header)
+        .map(|command| lines(std::slice::from_ref(command)))
+        .sum()
+}
+
+#[test]
+fn the_dock_header_shows_its_buttons_only_under_the_pointer() {
+    let lengths = Lengths::base();
+    let mut shell = shell_with_watchlist();
+    assert_eq!(header_lines(&mut shell), 0, "the name alone");
+    let (add, close) = (dock_button(&shell, 1), dock_button(&shell, 0));
+    let moved = send(
+        &mut shell,
+        pointer_event(PointerAction::Moved, add),
+        &lengths,
+    );
+    assert!(moved.redraw, "the buttons come");
+    let header = shell.windows[&WindowId(0)].geometry.dock.unwrap().header;
+    let bare = |x: f32| {
+        let point = Point::new(header.origin.x + x, header.origin.y + 1.0);
+        pointer_event(PointerAction::Moved, point)
+    };
+    let _off_the_button = send(&mut shell, bare(2.0), &lengths);
+    let along = send(&mut shell, bare(4.0), &lengths);
+    assert!(!along.redraw, "they're there already");
+    assert!(header_lines(&mut shell) > 0);
+    click(&mut shell, add, &lengths);
+    let added = Recorded::RunCommand {
+        window: WindowId(0),
+        plugin: None,
+        id: "panel.watchlist.add".into(),
+        node: None,
+    };
+    let first = shell.actions.calls.first();
+    assert_eq!(first, Some(&added), "this panel's command");
+    click(&mut shell, close, &lengths);
+    assert_eq!(shell.actions.calls, [added, Recorded::ClosePanel(11)]);
+    let left = send(
+        &mut shell,
+        pointer_event(PointerAction::Moved, Point::new(400.0, 400.0)),
+        &lengths,
+    );
+    assert!(left.redraw, "and go");
+    assert_eq!(header_lines(&mut shell), 0);
+}
+
+#[test]
+fn a_touch_on_the_dock_header_shows_its_buttons_and_the_next_presses_one() {
+    let lengths = Lengths::base();
+    let mut shell = shell_with_watchlist();
+    let point = dock_button(&shell, 0);
+    let tap = |shell: &mut Workstation<Recorder>| {
+        for phase in [TouchPhase::Started, TouchPhase::Ended] {
+            let touch = TouchEvent {
+                phase,
+                finger: 1,
+                point,
+            };
+            send(shell, Event::Input(Input::Touch(touch)), &lengths);
+        }
+    };
+    tap(&mut shell);
+    assert_eq!(shell.actions.calls, [], "nothing it couldn't see");
+    assert!(header_lines(&mut shell) > 0);
+    tap(&mut shell);
+    assert_eq!(shell.actions.calls, [Recorded::ClosePanel(11)]);
+}
+
+#[test]
+fn a_touch_elsewhere_in_the_chrome_acts_at_once() {
+    let mut shell = shell_with_watchlist();
+    let chrome = &shell.windows[&WindowId(0)];
+    let bar = chrome.geometry.top_bar.origin;
+    let half = chrome.metrics.control / 2.0;
+    let symbol = Point::new(bar.x + half, bar.y + half);
+    let touch = |shell: &mut Workstation<Recorder>, phase, point| {
+        let touch = TouchEvent {
+            phase,
+            finger: 1,
+            point,
+        };
+        send(shell, Event::Input(Input::Touch(touch)), &Lengths::base());
+    };
+    touch(&mut shell, TouchPhase::Started, symbol);
+    touch(&mut shell, TouchPhase::Ended, symbol);
+    assert!(
+        matches!(
+            shell.actions.calls.as_slice(),
+            [Recorded::OpenPalette { .. }]
+        ),
+        "the first touch: {:?}",
+        shell.actions.calls
+    );
+
+    touch(&mut shell, TouchPhase::Started, Point::new(400.0, 400.0));
+    let in_header = dock_button(&shell, 0);
+    touch(&mut shell, TouchPhase::Ended, in_header);
+    assert_eq!(header_lines(&mut shell), 0, "it only ended there");
+}
+
+#[test]
+fn show_panel_brings_a_panel_to_the_front_of_the_dock() {
+    let lengths = Lengths::base();
+    let mut shell: Workstation<Recorder> = Workstation::default();
+    let view = two_chart_view();
+    let docked = |shell: &mut Workstation<Recorder>, view: &WindowView| {
+        let viewed = shell.view(view, &lengths, &FixedMeasure).unwrap();
+        viewed.items.iter().find_map(|item| match item {
+            Item::Panel { node, .. } => Some(*node),
+            Item::Drawing { .. } | Item::Charts { .. } => None,
+        })
+    };
+    assert_eq!(docked(&mut shell, &view), Some(11));
+    run_cmd(&mut shell, "toggle-panels").unwrap();
+    assert_eq!(docked(&mut shell, &view), None);
+    run_cmd(&mut shell, "show-panel.panel.unknown").unwrap();
+    assert_eq!(docked(&mut shell, &view), None, "the window has none");
+    run_cmd(&mut shell, "show-panel.panel.alerts").unwrap();
+    assert_eq!(docked(&mut shell, &view), Some(12));
+    assert_eq!(shell.actions.calls, [], "it asks the host for nothing");
+
+    let mut narrow = view.clone();
+    narrow.content.width = 240.0;
+    run_cmd(&mut shell, "toggle-panels").unwrap();
+    assert_eq!(docked(&mut shell, &narrow), None);
+    run_cmd(&mut shell, "show-panel.panel.alerts").unwrap_err();
+    assert_eq!(docked(&mut shell, &view), None, "nothing changed");
+}
+
+#[test]
+fn a_panel_from_layout_waits_for_room_and_the_apps_command_says_so() {
+    let lengths = Lengths::base();
+    let mut shell = shell_with_watchlist();
+    let mut narrow = watchlist_view();
+    narrow.content.width = 240.0;
+    let open = |shell: &mut Workstation<Recorder>, plugin: &str| {
+        shell.actions.calls.clear();
+        shell.apply_message(WindowId(0), Message::OpenPanel(plugin.into()));
+        shell.actions.calls.clone()
+    };
+    shell.state.show_panels = false;
+    shell.view(&narrow, &lengths, &FixedMeasure).unwrap();
+    for plugin in ["panel.watchlist", "panel.news"] {
+        assert_eq!(open(&mut shell, plugin), [], "no command to say it with");
+    }
+
+    shell.installed.commands = vec![
+        installed_command(None, "panel.watchlist", None),
+        installed_command(None, "panel.news", None),
+    ];
+    for plugin in ["panel.watchlist", "panel.news"] {
+        let calls = open(&mut shell, plugin);
+        let [
+            Recorded::RunCommand {
+                plugin: None, id, ..
+            },
+        ] = calls.as_slice()
+        else {
+            panic!("the app's command: {calls:?}");
+        };
+        assert_eq!(id, plugin);
+    }
+    assert!(!shell.state.show_panels, "the dock stays as it was");
+
+    shell
+        .view(&watchlist_view(), &lengths, &FixedMeasure)
+        .unwrap();
+    assert_eq!(open(&mut shell, "panel.watchlist"), []);
+    assert!(shell.state.show_panels, "with room it shows the panel");
+}
+
+#[test]
+fn the_dock_names_a_lone_panel_in_the_small_strong_type() {
+    let lengths = Lengths::base();
+    let mut shell = shell_with_watchlist();
+    shell.installed.panels = vec![PanelPlugin {
+        plugin: "panel.watchlist".into(),
+        name: "Watchlist".into(),
+    }];
+    let mut names = |title: &str| {
+        let mut view = watchlist_view();
+        view.panels[0].title = title.into();
+        let viewed = shell.view(&view, &lengths, &FixedMeasure).unwrap();
+        let mut texts = Vec::new();
+        if let Some(Item::Drawing { commands, .. }) = viewed.items.first() {
+            collect_text_commands(commands, &mut texts);
+        }
+        texts
+    };
+    let strong = |name: &str| {
+        (
+            name.to_owned(),
+            Length::Token(LengthToken::TextSm),
+            Weight::Token(WeightToken::Strong),
+        )
+    };
+    assert!(names("My list").contains(&strong("My list")));
+    assert!(
+        names("").contains(&strong("Watchlist")),
+        "its plugin's name until it has drawn"
+    );
+}
+
+#[test]
+fn a_long_title_gives_way_to_the_docks_buttons_only_while_they_show() {
+    let lengths = Lengths::base();
+    let mut shell = shell_with_watchlist();
+    let long = "A panel with quite a long name";
+    let mut view = watchlist_view();
+    view.panels[0].title = long.into();
+    let title = |shell: &mut Workstation<Recorder>| {
+        let viewed = shell.view(&view, &lengths, &FixedMeasure).unwrap();
+        let Some(Item::Drawing { commands, .. }) = viewed.items.first() else {
+            panic!("the chrome");
+        };
+        let texts = details::text_origins(commands);
+        let found = texts.iter().find(|(text, _)| text.starts_with("A panel"));
+        let (text, at) = found.expect("the title");
+        ((*text).to_owned(), *at)
+    };
+    let (whole, at) = title(&mut shell);
+    assert_eq!(whole, long);
+    let button = dock_button(&shell, 0);
+    send(
+        &mut shell,
+        pointer_event(PointerAction::Moved, button),
+        &lengths,
+    );
+    let (cut, still) = title(&mut shell);
+    assert!(cut.ends_with('\u{2026}') && cut.len() < long.len(), "{cut}");
+    assert_eq!(still, at, "it doesn't move");
+    let chart = Point::new(300.0, 400.0);
+    send(
+        &mut shell,
+        pointer_event(PointerAction::Moved, chart),
+        &lengths,
+    );
+    assert_eq!(title(&mut shell), (whole, at));
+}
+
+#[test]
+fn a_panel_that_opens_shows_a_hidden_dock_on_it() {
+    let lengths = Lengths::base();
+    let mut shell: Workstation<Recorder> = Workstation::default();
+    let (both, one) = (two_chart_view(), watchlist_view());
+    let mut shown_after = |view: &WindowView| {
+        shell.view(view, &lengths, &FixedMeasure).unwrap();
+        let shown = shell.state.show_panels;
+        shell.state.show_panels = false;
+        (shown, shell.state.active_panel.get(&WindowId(0)).copied())
+    };
+    let _first = shown_after(&one);
+    assert!(!shown_after(&one).0, "the same panel stays hidden");
+    assert_eq!(shown_after(&both), (true, Some(12)), "the new one");
+    assert!(!shown_after(&one).0, "a panel that closes changes nothing");
+
+    let mut restored: Workstation<Recorder> = Workstation::default();
+    restored.state.show_panels = false;
+    restored.view(&both, &lengths, &FixedMeasure).unwrap();
+    assert!(
+        !restored.state.show_panels,
+        "a window that opens with its panels keeps the saved choice"
     );
 }
 
@@ -1207,5 +1542,6 @@ fn the_wasm_shell_reports_toggle_tools_to_the_host_as_tools_come_and_go() {
 
 mod chrome_parts;
 mod details;
+mod marks;
 mod rail;
 mod top_bar;

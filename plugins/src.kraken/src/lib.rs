@@ -9,6 +9,9 @@
 //! Its catalog lists Kraken's spot pairs for the app's picker (the `catalog` module), and each
 //! entry sets `pair` and offers every interval.
 //!
+//! It quotes the pairs of a watchlist, their last prices and 24-hour changes, over one connection
+//! (the `quotes` module).
+//!
 //! It needs the network to `api.kraken.com` and `ws.kraken.com` and no other host, storage for
 //! the catalog's copy of the pair list, and no key: the data is public. The README says what
 //! Kraken's terms allow.
@@ -19,13 +22,16 @@ use achart_sdk::settings_schema::{Choice, Field, Group, SettingsSchema};
 
 use crate::catalog::KrakenCatalog;
 use crate::kraken::{Interval, pair_name};
+use crate::quotes::kraken_quotes;
 use crate::source::KrakenSource;
 
 mod backoff;
 mod bars;
 mod catalog;
+mod connection;
 mod json;
 mod kraken;
+mod quotes;
 mod source;
 
 /// The service the catalog serves.
@@ -124,10 +130,16 @@ const INTERVAL_CHOICES: &[Choice] = &[
 ];
 
 const SERVICES: Services = Services {
-    provides: &[Provided {
-        name: SERVICE,
-        version: achart_sdk::catalog::VERSION,
-    }],
+    provides: &[
+        Provided {
+            name: SERVICE,
+            version: achart_sdk::catalog::VERSION,
+        },
+        Provided {
+            name: achart_sdk::quotes::SERVICE,
+            version: achart_sdk::quotes::VERSION,
+        },
+    ],
     needs: &[],
 };
 
@@ -138,9 +150,10 @@ achart_sdk::compute_plugin!(
     settings = SETTINGS,
     services = SERVICES,
     catalog = kraken_catalog,
+    quotes = kraken_quotes,
     permissions = [
         achart_sdk::Permission::Net(&[kraken::REST_HOST, kraken::WS_HOST]),
-        // For the catalog's stored list of pairs; the nodes store nothing.
+        // For the catalog's stored list of pairs; the nodes and the quotes store nothing.
         achart_sdk::Permission::Storage,
     ],
 );

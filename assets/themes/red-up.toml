@@ -8,3 +8,6 @@ about.description = "Swaps rising and falling colours for red-up markets."
 # `below(...)` reads the colour from the layer underneath, so any underlying theme swaps cleanly.
 color.up = "below({color.down})"
 color.down = "below({color.up})"
+# Swiss sets these two itself, so they don't follow the swap above.
+color.selected-row-up = "below({color.selected-row-down})"
+color.selected-row-down = "below({color.selected-row-up})"

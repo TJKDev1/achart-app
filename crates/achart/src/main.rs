@@ -40,13 +40,15 @@ use achart_chart::{ChartView, DRAW_BUDGET_NANOS};
 use achart_desktop::{
     Appearance, BundledThemes, DesktopError, Dialogs, FileStorage, Host, Keymap, PLUGINS_FOLDER,
     PluginFolder, Preferences, THEME_FILE, ThemeFiles, ThemeProblem, WORKSPACE_FILE, WindowIcon,
-    WindowOptions, Windows, appearance_fields, monotonic_clock, run_windows,
+    WindowKey, WindowOptions, Windows, appearance_fields, monotonic_clock, run_windows,
 };
 use achart_draw::theme::{Mode, Theme};
 use achart_host::manifest::valid_id;
 use achart_host::settings_schema::{StaticField, StaticGroup, StaticSettingsSchema, ToSchema};
 
-use crate::app::{AChart, AppPalette, Failures, Saver, TITLE, build_theme};
+use crate::app::{
+    AChart, AppPalette, Failures, PickFor, Saver, TITLE, WatchlistState, build_theme,
+};
 use crate::bundled::{Bundled, CANDLES, DEFAULT_THEME, VOLUME};
 use crate::charts::Bars;
 use crate::data_folder::{System, data_folder};
@@ -69,6 +71,7 @@ mod in_use;
 mod indicators;
 mod installed;
 mod notice;
+mod numbers;
 mod panel;
 mod picker;
 mod preferences;
@@ -84,6 +87,7 @@ mod toast;
 mod trust;
 mod trust_mark;
 mod unsaved;
+mod watchlist;
 mod workspace;
 mod workspaces;
 
@@ -145,11 +149,20 @@ struct Launch {
     data: PathBuf,
 }
 
+/// Where this system keeps the app's data ([`data_folder()`]).
+///
+/// # Errors
+///
+/// If the environment lacks the variable that names it.
+fn this_systems_data_folder() -> Result<PathBuf, &'static str> {
+    data_folder(System::current(), |name| env::var_os(name))
+        .ok_or("can't find the data folder: the variable that names it is unset")
+}
+
 // After run_windows starts, the desktop event loop can't be started a second time.
 fn prepare(reports: &mut Vec<String>) -> Result<Launch, Box<dyn Error>> {
     let Args { install, workspace } = args(env::args_os().skip(1))?;
-    let data = data_folder(System::current(), |name| env::var_os(name))
-        .ok_or("can't find the data folder: the variable that names it is unset")?;
+    let data = this_systems_data_folder()?;
     let mut recent = open_recent(data.join(RECENT_FILE));
     let claimed = claim_workspace(&data, workspace, &recent, reports)?;
     let (mut opening, in_use) = claimed.opening(&data.join(workspaces::FOLDER));
@@ -161,7 +174,6 @@ fn prepare(reports: &mut Vec<String>) -> Result<Launch, Box<dyn Error>> {
     let mut dialogs = Dialogs::new();
     let (started, mut windows, as_saved) = start(&mut host, &mut opening, &bars, &mut dialogs)?;
     dialogs::startup_reports(&mut dialogs, reports);
-    windows.set_reserved_chords(shell::reserved_chords());
     let opened_theme = open_theme(
         preferences::of(&host),
         &bundled::themes_beside(&exe),
@@ -194,6 +206,8 @@ fn prepare(reports: &mut Vec<String>) -> Result<Launch, Box<dyn Error>> {
         latest_input: None,
         told: app::Told::default(),
         pref_undo: None,
+        pick_for: PickFor::Chart,
+        watchlist: WatchlistState::new(&host),
         toasts: Toasts::default(),
         recent,
         folder: opening.folder.clone(),
@@ -505,7 +519,8 @@ fn open_windows(
         .map_err(|error| error.to_string())?;
     let tidied = removal::sources::tidy(host, &[]);
     let as_saved = if windows.keys().is_empty() {
-        charts::open_window(host, &mut windows, bars, sample)?;
+        let window = charts::open_window(host, &mut windows, bars, sample)?;
+        open_watchlist(host, &mut windows, window);
         false
     } else {
         let placed = charts::place_missing_bars(host, &mut windows, bars, sample)?;
@@ -523,12 +538,30 @@ fn open_windows(
     for error in [named.err(), renamed.err()].into_iter().flatten() {
         report(&error);
     }
+    if !watchlist::is_readable(host) {
+        report(UNREADABLE_WATCHLIST);
+        dialogs::message(dialogs, UNREADABLE_WATCHLIST);
+    }
     let repaired = workspace::end_repair(host, &started.relaid);
     if let Some(message) = workspace::dropped_message(repaired) {
         report(&message);
         dialogs::message(dialogs, &message);
     }
     Ok((windows, as_saved))
+}
+
+/// What the start says of a list this app can't read, which shows as an empty one.
+const UNREADABLE_WATCHLIST: &str =
+    "The watchlist is damaged or from a newer AChart, so it stays as it is and can't be changed.";
+
+/// Opens the watchlist in a new workspace's first `window`, if its plugin loaded. The app starts
+/// without it otherwise.
+fn open_watchlist(host: &mut Host, windows: &mut Windows, window: WindowKey) {
+    if host.manifest(bundled::WATCHLIST).is_some()
+        && let Err(error) = app::open_watchlist(host, windows, window)
+    {
+        report(&format!("couldn't open the watchlist: {error}"));
+    }
 }
 
 /// The brand mark in white on a teal tile, which `scripts/rasterise-icon.py` draws in each size

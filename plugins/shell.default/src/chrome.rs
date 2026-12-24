@@ -85,6 +85,8 @@ const SEARCH_EM_WIDTH: f32 = 180.0 / 13.0;
 const SEARCH_SPACES: [(&str, u16); 2] = [("\u{a0}", 200), ("\u{200a}", 20)];
 
 const KEY_DOCK_TABS: Key = Key::named("dock.tabs");
+/// Button that adds to the active docked panel, an icon named after the app's command.
+const KEY_DOCK_ADD: Key = Key::named("dock.add");
 /// Close button for the active docked panel, an icon named "Close panel".
 const KEY_DOCK_CLOSE: Key = Key::named("dock.close-panel");
 
@@ -682,65 +684,118 @@ pub(crate) fn float(count: usize) -> f32 {
     u16::try_from(count).map_or(f32::from(u16::MAX), f32::from)
 }
 
-/// Builds the right panel dock header widget tree for `active` inside `view`.
+/// The app's command that adds to a panel of the plugin `plugin`, such as a symbol to a watchlist.
+/// The dock's header has a button for it if the app offers one.
+fn add_command(plugin: &str) -> String {
+    format!("{plugin}.add")
+}
+
+/// Builds the right panel dock header widget tree for `active` inside `view`: a tab for each panel
+/// if there are several, and with the pointer over the header (`is_pointed_at`) the buttons that
+/// add to the panel and close it. The name of a panel that is alone is [`dock_title`]'s.
 pub(crate) fn dock_header_tree(
     view: &WindowView,
     active: &WindowPanel,
+    installed: &Installed,
+    is_pointed_at: bool,
 ) -> Widget<'static, Message> {
     let selected = view
         .panels
         .iter()
         .position(|panel| panel.node == active.node)
         .unwrap_or(0);
-    let leading = if view.panels.len() == 1 {
-        Widget::styled(panel_title(active).to_owned(), TextStyle::Body)
-    } else {
+    let mut children = Vec::new();
+    if view.panels.len() > 1 {
         let options: Vec<Cow<'static, str>> = view
             .panels
             .iter()
-            .map(|panel| Cow::Owned(panel_title(panel).to_owned()))
+            .map(|panel| Cow::Owned(panel_title(panel, installed).to_owned()))
             .collect();
-        Widget::segmented(
+        children.push(Widget::segmented(
             KEY_DOCK_TABS,
             "Panels",
             options,
             selected,
             Message::SelectPanel,
-        )
-    };
+        ));
+    }
+    children.push(Widget::Fill);
+    if is_pointed_at {
+        let add = app_command(installed, &add_command(&active.plugin));
+        children.extend(add.map(|command| {
+            Widget::icon_button(
+                KEY_DOCK_ADD,
+                Icon::PLUS,
+                command_label(command).to_owned(),
+                Message::Run(CommandRef::app(&command.id)),
+            )
+        }));
+        children.push(Widget::icon_button(
+            KEY_DOCK_CLOSE,
+            Icon::CLOSE,
+            "Close panel",
+            Message::ClosePanel(active.node),
+        ));
+    }
     Widget::Stack(Stack {
         axis: Axis::Row,
-        gap: Gap::Small,
+        gap: Gap::None,
         padding: Gap::None,
-        children: vec![
-            leading,
-            Widget::Fill,
-            Widget::icon_button(
-                KEY_DOCK_CLOSE,
-                Icon::CLOSE,
-                "Close panel",
-                Message::ClosePanel(active.node),
-            ),
-        ],
+        children,
     })
 }
 
-/// Draws a surface-1 chrome strip (`top_bar`, `rail`, `dock_header`) with one divider edge.
+/// The name of the panel in the dock when it's the only one, in the pixels of the header's `strip`.
+/// One too long for it, or for what the buttons leave while they show (`has_buttons`), ends in an
+/// ellipsis. A header with several panels has tabs instead.
+pub(crate) fn dock_title(
+    view: &WindowView,
+    installed: &Installed,
+    (strip, has_buttons): (Strip, bool),
+    metrics: &Metrics,
+    measure: &dyn Measure,
+) -> Option<Command> {
+    let [panel] = view.panels.as_slice() else {
+        return None;
+    };
+    let weight = Weight::Token(WeightToken::Strong);
+    let line = |text: &str| measure.measure(&ui_run(text, metrics.text_sm, weight));
+    let buttons = if has_buttons {
+        2.0 * metrics.control
+    } else {
+        0.0
+    };
+    let room = strip.inner_width(metrics.ring) - buttons;
+    let title = cut(panel_title(panel, installed), |text| {
+        line(text).advance <= room
+    });
+    let line = line(&title);
+    // `achart-ui` lays the buttons out a focus ring's reach inside the strip.
+    let top = metrics.ring + (metrics.control - line.height()) / 2.0;
+    Some(text_command(
+        &title,
+        Point::new(metrics.ring, top + line.ascent),
+        Length::Token(LengthToken::TextSm),
+        ColorToken::Text,
+        weight,
+    ))
+}
+
+/// Draws a surface-1 chrome strip (`top_bar`, `rail`, `dock_header`), with a divider along `edge`
+/// if it has one.
 pub(crate) fn draw_strip(
     strip: Strip,
-    edge: [Point; 2],
+    edge: Option<[Point; 2]>,
     ui_commands: Vec<Command>,
 ) -> Vec<Command> {
-    let mut commands = vec![
-        Command::FillRects {
-            color: ColorToken::Surface1.into(),
-            rects: vec![strip.rect],
-        },
-        Command::Segments {
-            stroke: divider_stroke(),
-            segments: vec![edge],
-        },
-    ];
+    let mut commands = vec![Command::FillRects {
+        color: ColorToken::Surface1.into(),
+        rects: vec![strip.rect],
+    }];
+    commands.extend(edge.map(|edge| Command::Segments {
+        stroke: divider_stroke(),
+        segments: vec![edge],
+    }));
     if !ui_commands.is_empty() && strip.width > 0.0 && strip.height > 0.0 {
         commands.push(Command::Clip {
             offset: strip.origin,
@@ -1064,10 +1119,17 @@ pub(crate) fn link_label(group: LinkGroup) -> &'static str {
         .map_or("Link", |&(_, name)| name)
 }
 
-pub(crate) fn panel_title(panel: &WindowPanel) -> &str {
-    if panel.title.is_empty() {
-        &panel.plugin
-    } else {
-        &panel.title
+/// What the dock calls `panel`: the title it gave with its last drawing, or before the first its
+/// plugin's name, or its id without one.
+pub(crate) fn panel_title<'a>(panel: &'a WindowPanel, installed: &'a Installed) -> &'a str {
+    if !panel.title.is_empty() {
+        return &panel.title;
     }
+    installed
+        .panels
+        .iter()
+        .find(|other| other.plugin == panel.plugin)
+        .map(|other| other.name.as_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(&panel.plugin)
 }

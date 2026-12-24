@@ -895,6 +895,13 @@ fn the_readout_writes_the_change_after_the_price_coloured_by_its_direction() {
     assert!(near(change.1.x, 16.0 + 5.0 * 32.0 * 0.55 + 8.0));
     assert!(near(change.1.y, price.1.y), "on the price's baseline");
     assert_eq!(change.2, Paint::Token(ColorToken::UpText));
+    let since = &found[4];
+    assert_eq!(since.0, "1 day", "what the change is measured from");
+    // The change is 11 characters of `size.text-md`.
+    let change_w = 11.0 * metrics().text_md * 0.55;
+    assert!(near(since.1.x, change.1.x + change_w + 8.0));
+    assert!(near(since.1.y, price.1.y));
+    assert_eq!(since.2, Paint::Token(ColorToken::TextMuted));
 
     if let Some(readout) = &mut chart.readout
         && let Some(change) = &mut readout.change
@@ -935,9 +942,24 @@ fn the_readout_names_whichever_of_source_and_timeframe_there_is() {
     let found = readout_texts(&chart);
     assert_eq!(
         found.len(),
-        3,
-        "the symbol, the price and the change: {found:?}"
+        4,
+        "the symbol, the price, the change and its period: {found:?}"
     );
+}
+
+#[test]
+fn the_readout_says_what_its_change_is_measured_from() {
+    for (since, text) in [
+        (ChangeSince::Bar, "1 bar"),
+        (ChangeSince::SessionClose, "Prev. close"),
+        (ChangeSince::Day, "1 day"),
+    ] {
+        let mut chart = kraken_chart("1h");
+        changed(&mut chart, None, ChangeDirection::Up);
+        let change = chart.readout.as_mut().unwrap().change.as_mut();
+        change.unwrap().since = since;
+        assert_eq!(readout_texts(&chart)[4].0, text);
+    }
 }
 
 #[test]

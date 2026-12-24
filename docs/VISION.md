@@ -22,8 +22,9 @@ instruction budget a plugin gets per call; it stops when the budget runs out.
 What v1 covers, as the first-party plugins that provide it. Most rows are still plans: the Milestone
 column says when each is due (§9), and only `src.sample`, `src.kraken`, the first of the
 `src.<exchange>` row, `chart.candles`, `chart.volume`, `chart.line` as a plain line,
-`chart.oscillator`, `ind.rsi`, `ind.ma` without its weighted average and `tool.trendline` without
-rays and horizontal lines exist today. The role is the engine's plugin role (engine DESIGN §6.1).
+`chart.oscillator`, `ind.rsi`, `ind.ma` without its weighted average, `tool.trendline` without rays
+and horizontal lines and `panel.watchlist` without custom columns exist today. The role is the
+engine's plugin role (engine DESIGN §6.1).
 
 The Levels column lists the customization levels of §4 at which a user changes that plugin.
 Every plugin also follows the app's preferences, such as time zone and number format, and can

@@ -1,0 +1,1 @@
+{"method":"subscribe","result":{"channel":"ticker","event_trigger":"trades","snapshot":true,"symbol":"BTC/USD"},"success":true,"time_in":"2026-12-23T21:09:54.715434Z","time_out":"2026-12-23T21:09:54.715465Z"}

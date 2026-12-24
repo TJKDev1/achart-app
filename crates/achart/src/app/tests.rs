@@ -1805,13 +1805,11 @@ fn the_pins_never_reach_the_settings_pages() {
     }
 }
 
-/// The app with `shell.default` loaded, started and wired with reserved chords.
+/// The app with `shell.default` loaded and started.
 pub(super) fn app_with_shell(folder: &Path) -> (AChart, Host) {
     let (mut app, mut host) = app(folder);
     host.load_plugin(&crate::test_support::shell_wasm(), &[])
         .unwrap();
-    app.windows
-        .set_reserved_chords(crate::shell::reserved_chords());
     app.rebuild_keymap(&mut host);
     crate::shell::start(&mut host, &app.theme, &app.keymap);
     (app, host)
@@ -2396,8 +2394,6 @@ fn inspect_and_settings_keep_their_reserved_chords() {
 fn keyboard_inspect_names_the_chart_with_the_keyboard() {
     let folder = empty_folder("inspect-keyboard");
     let (mut app, mut host) = app(&folder);
-    app.windows
-        .set_reserved_chords(crate::shell::reserved_chords());
     let window = app.windows.keys()[0];
     let other = open_other(&mut app, &mut host);
     assert_eq!(

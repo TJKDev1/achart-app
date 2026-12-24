@@ -11,10 +11,12 @@ use achart_sdk::draw::{Font, Point, Rect, Weight};
 use achart_ui::Area as UiArea;
 
 /// Em-multiples of `size.text-md` that keep docked panels and charts readable across text scales.
-/// 18 em: 234 px at 13 px `size.text-md`.
-const DOCK_EM_WIDTH: f32 = 18.0;
+/// The dock is 232 px wide at 13 px `size.text-md`.
+const DOCK_EM_WIDTH: f32 = 232.0 / 13.0;
 const MIN_CHART_EM_WIDTH: f32 = 16.0;
-const MIN_DOCK_EM_WIDTH: f32 = 8.0;
+/// 162 px at 13 px `size.text-md`: a row of the watchlist has room for a symbol and a whole price in
+/// it, and the heading for `Watchlist · Reconnecting`.
+const MIN_DOCK_EM_WIDTH: f32 = 12.5;
 /// The widest name the rail writes, before it cuts it: 5 em, 65 px at 13 px `size.text-md`.
 const RAIL_LABEL_EM_WIDTH: f32 = 5.0;
 
@@ -83,7 +85,7 @@ pub(crate) struct Metrics {
     /// Full height of the top bar, including its bottom divider: a control and three times
     /// `space.small`.
     pub(crate) top_bar_h: f32,
-    /// Full height of the panel dock header, including its bottom divider.
+    /// Full height of the panel dock header: a control with `space.small` above it.
     pub(crate) dock_header_h: f32,
     /// Full height of the status bar: a line of `size.text-sm` with `space.small` above and
     /// below, and its top divider.
@@ -180,7 +182,7 @@ impl Metrics {
             rail_control,
             rail_gap: space_sm / 2.0,
             top_bar_h: control + 3.0 * space_sm,
-            dock_header_h: control + 2.0 * space_sm + border,
+            dock_header_h: control + space_sm,
             status_h: line_sm + 2.0 * space_sm + border,
             rail_label_w,
             rail_w: rail_button + 3.0 * space_sm,
@@ -204,6 +206,12 @@ impl Strip {
     /// reach, on each side.
     pub(crate) fn inner_width(self, ring: f32) -> f32 {
         (self.width - 2.0 * ring).max(0.0)
+    }
+
+    /// Narrows the area so its widgets end at `end`, a window pixel. `achart-ui` keeps `ring` free
+    /// after them.
+    pub(crate) fn end_at(&mut self, end: f32, ring: f32) {
+        self.width = self.width.min(end + ring - self.origin.x).max(0.0);
     }
 
     /// The `achart-ui` layout area for this strip's inner widget region.
@@ -231,6 +239,8 @@ pub(crate) struct Geometry {
     pub(crate) top_bar: Strip,
     pub(crate) rail: Option<Strip>,
     pub(crate) dock: Option<DockGeometry>,
+    /// Whether the window has room for the dock, shown or not.
+    pub(crate) fits_dock: bool,
     /// The status bar along the window's foot, below the rail, the charts and the dock.
     pub(crate) status: Option<Rect>,
     pub(crate) charts: Rect,
@@ -258,7 +268,9 @@ impl Geometry {
             width: (body.width - rail_used).max(0.0),
             height: body.height,
         };
-        let dock = compute_dock(remaining, metrics, wanted.dock);
+        let dock = compute_dock(remaining, metrics);
+        let fits_dock = dock.is_some();
+        let dock = dock.filter(|_| wanted.dock);
         let dock_used = dock.map_or(0.0, |dock| dock.frame.width);
         let charts = Rect {
             x: remaining.x,
@@ -271,6 +283,7 @@ impl Geometry {
             top_bar,
             rail,
             dock,
+            fits_dock,
             status,
             charts,
         }
@@ -330,13 +343,14 @@ fn compute_rail(body: Rect, metrics: &Metrics, enabled: bool) -> Option<Strip> {
     )
 }
 
-fn compute_dock(area: Rect, metrics: &Metrics, enabled: bool) -> Option<DockGeometry> {
-    if !enabled || area.height <= metrics.dock_header_h {
+/// The dock at the right of `area`, if it has room for one beside the charts.
+fn compute_dock(area: Rect, metrics: &Metrics) -> Option<DockGeometry> {
+    if area.height <= metrics.dock_header_h {
         return None;
     }
     let dock_w = metrics.dock_w.min(area.width / 3.0);
-    // Since `dock_w <= area.width / 3.0`, keeping `dock_w >= 8 em` also guarantees charts keep at
-    // least `16 em` (`min_chart_w`).
+    // Since `dock_w <= area.width / 3.0`, keeping `dock_w >= 12.5 em` also guarantees charts keep at
+    // least `25 em`, more than `min_chart_w`.
     if dock_w < MIN_DOCK_EM_WIDTH * metrics.text_md {
         return None;
     }
@@ -348,6 +362,11 @@ fn compute_dock(area: Rect, metrics: &Metrics, enabled: bool) -> Option<DockGeom
     };
     let inner_x = frame.x + metrics.border;
     let inner_w = (dock_w - metrics.border).max(0.0);
+    // A panel's rows start `space.small` in with `space.medium` before their text, so the title
+    // stands over the text and the buttons end where the rows do. `achart-ui` keeps a focus ring's
+    // reach free inside the strip.
+    let title_x = metrics.space_sm + metrics.space_md - metrics.ring;
+    let end = metrics.space_sm - metrics.ring;
     let header = Strip {
         rect: Rect {
             x: inner_x,
@@ -355,9 +374,9 @@ fn compute_dock(area: Rect, metrics: &Metrics, enabled: bool) -> Option<DockGeom
             width: inner_w,
             height: metrics.dock_header_h,
         },
-        origin: Point::new(inner_x + metrics.space_md, frame.y + metrics.space_sm),
-        width: (inner_w - 2.0 * metrics.space_md).max(0.0),
-        height: (metrics.dock_header_h - metrics.border - 2.0 * metrics.space_sm).max(0.0),
+        origin: Point::new(inner_x + title_x, frame.y + end),
+        width: (inner_w - title_x - end).max(0.0),
+        height: metrics.control + metrics.ring,
     };
     let panel = Rect {
         x: inner_x,

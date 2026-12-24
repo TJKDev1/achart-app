@@ -93,9 +93,9 @@ The default is **AChart with the Workstation layout** (decided).
 | Red up | Red up, green down, as markets in China, Japan and Korea read them; it swaps the colours of whatever theme it lies on |
 | Projector | A preset for bright rooms and screen sharing: more contrast, thicker lines, larger text |
 
-Red up writes `color.up = "below({color.down})"` and the reverse, so it works on every theme and
-changes nothing else. A plugin that looks wrong under it uses a colour where it should use a role,
-so Red up runs in the plugin checks (§8).
+Red up writes `color.up = "below({color.down})"` and the reverse, and the same for a selected row's
+two, so it works on every theme and changes nothing else. A plugin that looks wrong under it uses a
+colour where it should use a role, so Red up runs in the plugin checks (§8).
 
 Screenshots for sharing are an export setting, not a theme: the export dialog offers a larger
 price readout, the symbol watermark and hiding the grid, on top of whatever theme is active.
@@ -183,11 +183,12 @@ the same step, corners, shadow and edge as the engine's. Settings is a page in a
 `color.background` in both modes. A toast is filled with `color.accent`, so it stands out from all of
 them.
 
-`color.up-text` and `color.down-text` are what prices and changes are written in. In AChart and Swiss
-they are the candles' own green and red, which reach 4.5:1 up to `color.surface-3`. A theme whose
-candles are too faint for text mixes them toward its ink, as Graphite does. A theme never writes a
-colour of its own for a selected row's up and down: they follow the text's, so Red up and Clear signal
-still change them.
+`color.up-text` and `color.down-text` are what prices and changes are written in. In AChart and
+Swiss they are the candles' own green and red, which reach 4.5:1 up to `color.surface-3`. A theme
+whose candles are too faint for text mixes them toward its ink, as Graphite does. A selected row's
+up and down follow the text's in most themes. Swiss sets its own, as the design does, because its
+solid row needs a lighter or darker pair than the chart. Red up and Clear signal set these two as
+well, so they still change them, and `theme-check` makes sure of it.
 
 AChart and Swiss follow the approved design. Their greys are mixes of the canvas and the ink, or of
 the canvas and a warm grey for Swiss's lines in light mode, so Projector's contrast and a new canvas

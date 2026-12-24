@@ -17,11 +17,13 @@ exclude_re = [
   # `report` only writes to stderr, which a test can't read without a new dependency to capture
   # it. Nothing the app does next depends on it.
   'crates/achart/src/main\.rs:.* replace report with \(\)',
-  # Sources and catalogs have no inputs, and a catalog no outputs, so replacing these with
-  # `vec![]` returns the same empty list and no test can tell. Add a node here only when the
-  # function is `Vec::new()`.
-  "<impl Node for (KrakenSource|KrakenCatalog)>::inputs",
-  "<impl Node for KrakenCatalog>::outputs",
+  # Sources, catalogs, quotes and the watchlist have no inputs, and all but a source no outputs, so
+  # replacing these with `vec![]` returns the same empty list and no test can tell. Add a node here
+  # only when the function is `Vec::new()`.
+  "<impl Node for (KrakenSource|KrakenCatalog|KrakenQuotes|Watchlist)>::inputs",
+  "<impl Node for (KrakenCatalog|KrakenQuotes|Watchlist)>::outputs",
+  # The watchlist's `update` is `Ok(Vec::new())` too, since the app hands the panel its rows.
+  'replace <impl Node for Watchlist>::update -> .* with Ok\(vec!\[\]\)',
 ]
 
 exclude_globs = [

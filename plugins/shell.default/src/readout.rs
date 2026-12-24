@@ -6,10 +6,10 @@ use achart_sdk::draw::text::Measure;
 use achart_sdk::draw::theme::{ColorToken, LengthToken, WeightToken};
 use achart_sdk::draw::{Command, Length, Point, Rect, Weight};
 use achart_sdk::shell::{Item, WindowChart};
-use achart_sdk::view::{ChangeDirection, ReadoutChange};
+use achart_sdk::view::{ChangeDirection, ChangeSince, ReadoutChange};
 
 use crate::chrome::{BASELINE_RATIO, READOUT_STEP, source_name, text_command, timeframe_label};
-use crate::layout::{Metrics, READOUT_WEIGHT, ui_run};
+use crate::layout::{Metrics, READOUT_WEIGHT, text_width, ui_run};
 
 /// Minimum chart area in `space.large` multiples before the corner price readout hides.
 const MIN_READOUT_WIDTH_GAPS: f32 = 4.0;
@@ -44,6 +44,16 @@ fn change_text(change: &ReadoutChange) -> String {
         None => change.amount.clone(),
     };
     written.replace('-', "\u{2212}")
+}
+
+/// What a change is measured from. A chart measures a day from the close of a bar, and a watchlist's
+/// source from the price exactly 24 hours before, so the two differ and each names its own period.
+const fn since_text(since: ChangeSince) -> &'static str {
+    match since {
+        ChangeSince::Bar => "1 bar",
+        ChangeSince::SessionClose => "Prev. close",
+        ChangeSince::Day => "1 day",
+    }
 }
 
 /// The colour a change is written in: `color.up-text` for a rise, `color.down-text` for a fall
@@ -117,7 +127,7 @@ pub(crate) fn readout_item(
         ));
         let width = price_width(price, metrics, measure);
         let after = Point::new(left + width + metrics.space_md, baseline);
-        commands.extend(change_command(chart, after));
+        commands.extend(change_commands(chart, after, metrics, measure));
         price_rect = Some(Rect {
             x: left,
             y,
@@ -169,17 +179,47 @@ fn header_commands(
     commands
 }
 
-/// The change `chart`'s readout gives, in `size.text-md` coloured by its direction, written from
-/// `at`.
-fn change_command(chart: &WindowChart, at: Point) -> Option<Command> {
-    let change = chart.readout.as_ref()?.change.as_ref()?;
-    Some(text_command(
-        &change_text(change),
-        at,
-        Length::Token(LengthToken::TextMd),
-        change_color(change.direction),
-        Weight::Token(WeightToken::Text),
-    ))
+/// The change `chart`'s readout gives, in `size.text-md` coloured by its direction, and muted after it
+/// what it is measured from, written from `at` on one baseline with `space.medium` between them.
+fn change_commands(
+    chart: &WindowChart,
+    at: Point,
+    metrics: &Metrics,
+    measure: &dyn Measure,
+) -> Vec<Command> {
+    let Some(change) = chart
+        .readout
+        .as_ref()
+        .and_then(|readout| readout.change.as_ref())
+    else {
+        return Vec::new();
+    };
+    let text = change_text(change);
+    let since_x = at.x + text_width(&text, metrics.text_md, measure) + metrics.space_md;
+    let written = |text: &str, x: f32, size, color| {
+        let weight = Weight::Token(WeightToken::Text);
+        text_command(
+            text,
+            Point::new(x, at.y),
+            Length::Token(size),
+            color,
+            weight,
+        )
+    };
+    vec![
+        written(
+            &text,
+            at.x,
+            LengthToken::TextMd,
+            change_color(change.direction),
+        ),
+        written(
+            since_text(change.since),
+            since_x,
+            LengthToken::TextSm,
+            ColorToken::TextMuted,
+        ),
+    ]
 }
 
 /// How wide the readout writes `price`.
