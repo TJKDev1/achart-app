@@ -10,7 +10,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime};
 
 use achart_chart::ChartView;
-use achart_core::{NodeId, Settings, Timestamp, Walked};
+use achart_core::{
+    Change, ColumnSpec, ColumnType, Context, Input, Node, NodeError, NodeId, Schema, Settings,
+    Timestamp, Walked,
+};
 use achart_desktop::{
     FileStorage, Host, PLUGINS_FOLDER, PluginLoaded, Preferences, WindowKey, Windows, YourDefaults,
 };
@@ -18,7 +21,7 @@ use achart_draw::text::{Boundary, Measure, Metrics, Run};
 use achart_draw::theme::ColorToken;
 use achart_draw::{Command, Paint, Rect};
 use achart_host::SettingsCodec;
-use achart_host::manifest::{self, Permission, Role, StaticManifest, StaticPermission};
+use achart_host::manifest::{self, Orders, Permission, Role, StaticManifest, StaticPermission};
 use achart_host::read_settings_schema;
 use achart_host::settings_schema::{self, StaticField, StaticGroup, StaticSettingsSchema};
 use achart_host_wasmtime::WasmtimeRuntime;
@@ -220,6 +223,14 @@ const fn panel_named(id: &'static str, name: &'static str) -> StaticManifest {
     }
 }
 
+/// Loads the paper broker, which the app doesn't bundle yet, with what it will be granted: orders on
+/// paper, never any others, and a store.
+pub(crate) fn load_paper(host: &mut Host) {
+    let wasm = achart_host_wasmtime::build_plugin!("achart-plugin-broker-paper").unwrap();
+    let grants = [Permission::Orders(Orders::Paper), Permission::Storage];
+    host.load_plugin(&wasm, &grants).unwrap();
+}
+
 /// The default shell's wasm build.
 pub(crate) fn shell_wasm() -> Vec<u8> {
     achart_host_wasmtime::build_plugin!("achart-plugin-shell-default").unwrap()
@@ -275,6 +286,40 @@ pub(crate) fn slow_presses() -> ManagerClock {
         seconds.set(seconds.get() + 1);
         seconds.get() * 1_000_000_000
     })
+}
+
+/// A node with the outputs it's given and no inputs, which never changes them.
+#[derive(Debug)]
+pub(crate) struct Outputs(pub(crate) Vec<Schema>);
+
+impl Node for Outputs {
+    fn inputs(&self) -> Vec<Schema> {
+        Vec::new()
+    }
+
+    fn outputs(&self) -> Vec<Schema> {
+        self.0.clone()
+    }
+
+    fn update(
+        &mut self,
+        _: &mut Context<'_>,
+        _: &[Input<'_>],
+    ) -> Result<Vec<Vec<Change>>, NodeError> {
+        Ok(vec![Vec::new(); self.0.len()])
+    }
+}
+
+/// A schema keyed by `key` with `columns`, each a name and a type.
+pub(crate) fn schema(key: Option<ColumnType>, columns: &[(&str, ColumnType)]) -> Schema {
+    Schema {
+        columns: columns
+            .iter()
+            .map(|&(name, column_type)| ColumnSpec::new(name, column_type))
+            .collect(),
+        key,
+        tags: Vec::new(),
+    }
 }
 
 /// Adds a node of the loaded plugin `id` with its default settings and no owner.
@@ -490,6 +535,19 @@ pub(crate) fn feed_wasm() -> Vec<u8> {
     with_sections(
         &sample_wasm(),
         &[(manifest::SECTION, FEED.encode::<LEN>().unwrap().to_vec())],
+    )
+}
+
+/// The sample's module under the paper broker's id, which has none of its inputs.
+pub(crate) fn broken_broker_wasm() -> Vec<u8> {
+    const BROKER: StaticManifest = StaticManifest {
+        id: crate::bundled::PAPER_BROKER,
+        ..feed_with_role(&[Role::Compute])
+    };
+    const LEN: usize = BROKER.encoded_len();
+    with_sections(
+        &sample_wasm(),
+        &[(manifest::SECTION, BROKER.encode::<LEN>().unwrap().to_vec())],
     )
 }
 
@@ -726,7 +784,7 @@ pub(crate) fn column_first_wasm() -> Vec<u8> {
         COLUMN_FIRST_ID,
         4,
         [
-            StaticField::column("source", "Source", "close", &[achart_core::ColumnType::F64]),
+            StaticField::column("source", "Source", "close", &[ColumnType::F64]),
             StaticField::int("first", "First", 5, 1..=99, 1),
             StaticField::int("second", "Second", 5, 1..=99, 1),
             StaticField::int("third", "Third", 5, 1..=99, 1),

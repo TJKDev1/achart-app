@@ -1063,6 +1063,55 @@ fn commands_before_the_next_view_open_no_second_panel() {
     assert_eq!(shell.actions.calls.len(), 3, "{:?}", shell.actions.calls);
 }
 
+/// An app with paper accounts does more in the step than open panels, so it hears of each time that
+/// the user chooses Trade.
+#[test]
+fn the_app_hears_of_trade_whatever_is_missing_or_has_room() {
+    let of = |(width, height): (f32, f32), nodes: &[u64]| WindowView {
+        panels: view(nodes).panels,
+        ..sized(width, height)
+    };
+    let wide = (1200.0, 800.0);
+    let narrow = (911.0, 800.0);
+    for (view, id) in [
+        (of(wide, &[LIST]), OPEN_PARTS_COMMAND),
+        (of(wide, &[LIST, ORDER]), "trade.open-positions"),
+        (with_strip(of(wide, &[LIST])), "trade.open-ticket"),
+        (with_strip(of(wide, &[LIST, ORDER])), "trade.open-account"),
+        // The ticket has room, and the strip has none.
+        (of(narrow, &[LIST]), "trade.open-ticket"),
+        (of(narrow, &[LIST, ORDER]), "trade.open-account"),
+        (of((863.0, 800.0), &[LIST]), "trade.open-account"),
+    ] {
+        let mut shell = Workstation::with_actions(LayoutState::default(), Recorder::default());
+        let mut installed = both_installed();
+        installed.commands.extend(
+            [
+                "trade.open",
+                "trade.open-ticket",
+                "trade.open-positions",
+                "trade.open-account",
+            ]
+            .map(|id| installed_command(None, id, None)),
+        );
+        shell.installed(installed).unwrap();
+        show(&mut shell, &view);
+        let ran = |id: &str| Recorded::RunCommand {
+            window: WINDOW,
+            plugin: None,
+            id: id.into(),
+            node: None,
+        };
+        shell.apply_message(WINDOW, Message::SetTrade(true));
+        assert_eq!(shell.actions.calls, [ran(id)]);
+        // What it opens is on its way, so once more before the next View opens no second one.
+        shell.apply_message(WINDOW, Message::SetTrade(false));
+        assert_eq!(shell.actions.calls.len(), 1);
+        shell.apply_message(WINDOW, Message::SetTrade(true));
+        assert_eq!(shell.actions.calls, [ran(id), ran("trade.open-account")]);
+    }
+}
+
 #[test]
 fn trade_opens_only_the_parts_with_room() {
     let narrow = WindowView {

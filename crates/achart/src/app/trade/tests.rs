@@ -5,18 +5,20 @@ use std::path::Path;
 use achart_core::{Setting, Settings, Timestamp};
 use achart_desktop::{
     CommandRef, Host, LayerTarget, LogicalSize, MultiWindowApp as _, QuotesStatus, TargetScope,
-    Variant, WindowKey, chord_from_text,
+    Variant, WORKSPACE_FILE, WindowKey, chord_from_text,
 };
 use achart_draw::input::{Input, Key, KeyEvent, KeyState, Modifiers, TextEvent};
 use achart_host::{Commands, SettingsCodec as _};
 
-use super::{OPEN_TRADE, open_command};
+use super::{ADD_PAPER, OPEN_TRADE, PANELS, open_commands, opened_by};
 use crate::app::tests::{app_with_shell, open_other, press, primary_key};
-use crate::app::{AChart, PALETTE, SHOW_WATCHLIST};
-use crate::bundled::{SHELL_DEFAULT, WATCHLIST};
+use crate::app::{AChart, AUTOSAVE_EVERY, PALETTE, SHOW_WATCHLIST, Saver};
+use crate::bundled::{PAPER_BROKER, SAMPLE_SOURCE, SHELL_DEFAULT, WATCHLIST};
+use crate::charts;
 use crate::test_support::{
-    CATALOG_ID, POSITIONS_ID, TICKET_ID, catalog_wasm, empty_folder, find_text_origin,
-    load_watchlist, positions_wasm, ticket_wasm, ticket_with_a_setting_wasm,
+    CATALOG_ID, FEED_ID, POSITIONS_ID, TICKET_ID, add_plugin_node, broken_broker_wasm,
+    catalog_wasm, empty_folder, feed_wasm, find_text_origin, full_app, load_paper, load_watchlist,
+    positions_wasm, ticket_wasm, ticket_with_a_setting_wasm,
 };
 use crate::watchlist::tests::entry;
 
@@ -214,7 +216,7 @@ fn trade_opens_only_the_panels_a_window_has_not() {
         .unwrap();
     app.draw(&mut host, window, SIZE).unwrap();
     for _ in 0..2 {
-        app.open_trade(&mut host, window);
+        app.open_trade(&mut host, window, &PANELS);
     }
     assert_eq!(
         panels(&app, &host, window),
@@ -226,15 +228,29 @@ fn trade_opens_only_the_panels_a_window_has_not() {
 #[test]
 fn without_the_plugins_the_shell_is_offered_no_command_and_p_does_nothing() {
     let (mut app, mut host) = app_with_shell(&empty_folder("trade-none"));
-    assert!(open_command(&host).is_none());
+    assert_eq!(open_commands(&host), []);
     let window = app.windows.keys()[0];
     app.draw(&mut host, window, SIZE).unwrap();
     let before = host.graph().revision();
-    assert!(!app.open_trade(&mut host, WindowKey(99)), "a closed window");
-    app.open_trade(&mut host, window);
+    assert!(
+        !app.open_trade(&mut host, WindowKey(99), &PANELS),
+        "a closed window"
+    );
+    app.open_trade(&mut host, window, &PANELS);
     assert_eq!(host.graph().revision(), before);
     host.load_plugin(&positions_wasm(), &[]).unwrap();
-    assert!(open_command(&host).is_some());
+    // Without a broker the shell can open one panel as well itself.
+    let ids = |host: &Host| {
+        open_commands(host)
+            .into_iter()
+            .map(|one| one.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&host), [OPEN_TRADE]);
+    load_paper(&mut host);
+    assert_eq!(ids(&host).len(), 4);
+    assert!(ids(&host).iter().all(|id| opened_by(id).is_some()));
+    assert!(opened_by(ADD_PAPER).is_none());
 }
 
 #[test]
@@ -304,4 +320,282 @@ fn only_the_shell_has_the_command_that_opens_the_panels() {
     let rows = app.palette.layer.palette().rows().iter();
     let titled = rows.filter(|row| row.title == "Trade mode").count();
     assert_eq!(titled, 1, "the shell's own");
+}
+
+/// An app whose chart shows made-up prices with a symbol, with the panels and the broker loaded.
+fn with_a_broker(folder: &Path) -> (AChart, Host, WindowKey) {
+    let (mut app, mut host, window) = started(folder);
+    load_paper(&mut host);
+    host.load_plugin(&feed_wasm(), &[]).unwrap();
+    show(&mut app, &mut host, window, (FEED_ID, "ONE"));
+    (app, host, window)
+}
+
+/// Puts the chart in use in `window` on a new source of `plugin`, under the name `symbol`.
+fn show(app: &mut AChart, host: &mut Host, window: WindowKey, (plugin, symbol): (&str, &str)) {
+    let chart = app.windows.window(window).unwrap().focus().unwrap();
+    let source = add_plugin_node(host, plugin);
+    let layout = crate::workspace::new_chart();
+    charts::show_bars(host.graph_mut(), &app.bars, chart, &layout, source).unwrap();
+    host.set_chart_symbol(chart, symbol.into()).unwrap();
+    app.before_step(host, Timestamp(0)).unwrap();
+}
+
+fn brokers(host: &Host) -> usize {
+    let nodes = host.graph().descriptions();
+    nodes
+        .filter(|(_, description)| description.kind == PAPER_BROKER)
+        .count()
+}
+
+/// Whether the user has the command. The shell never has.
+fn offers_paper(app: &AChart, host: &Host) -> bool {
+    let has = |all: &Commands| all.commands.iter().any(|one| one.id == ADD_PAPER);
+    assert!(!has(&crate::app::shell_commands(host)));
+    has(&app.user_commands(host))
+}
+
+#[test]
+fn trade_gives_the_market_its_account_in_the_same_step() {
+    let (mut app, mut host, window) = with_a_broker(&empty_folder("trade-account"));
+    assert_eq!(brokers(&host), 0);
+    run(&mut app, &mut host, window, MODE);
+    assert_eq!(brokers(&host), 1);
+    assert_eq!(
+        panels(&app, &host, window),
+        [WATCHLIST, TICKET_ID, POSITIONS_ID]
+    );
+    press(&mut app, &mut host, window, &primary_key("z", false));
+    assert_eq!(brokers(&host), 0);
+    assert_eq!(panels(&app, &host, window), [WATCHLIST]);
+}
+
+/// In a small window some panels have no room, or none has.
+#[test]
+fn trade_gives_an_account_in_a_window_of_any_size() {
+    for (size, opened) in [
+        ((1000, 700), vec![TICKET_ID, POSITIONS_ID]),
+        ((840, 800), vec![TICKET_ID]),
+        ((700, 420), vec![]),
+    ] {
+        let (mut app, mut host, window) = with_a_broker(&empty_folder("trade-any-size"));
+        app.draw(&mut host, window, LogicalSize::new(size.0, size.1))
+            .unwrap();
+        let before = host.graph().descriptions().count();
+        run(&mut app, &mut host, window, MODE);
+        assert_eq!(brokers(&host), 1, "{size:?}");
+        let mut expected = vec![WATCHLIST];
+        expected.extend(&opened);
+        assert_eq!(panels(&app, &host, window), expected, "{size:?}");
+        press(&mut app, &mut host, window, &primary_key("z", false));
+        assert_eq!(panels(&app, &host, window), [WATCHLIST], "one step");
+        assert_eq!(host.graph().descriptions().count(), before);
+    }
+}
+
+#[test]
+fn choosing_trade_again_gives_the_market_shown_now_an_account() {
+    let (mut app, mut host, window) = with_a_broker(&empty_folder("trade-again"));
+    run(&mut app, &mut host, window, MODE);
+    app.draw(&mut host, window, SIZE).unwrap();
+    show(&mut app, &mut host, window, (FEED_ID, "TWO"));
+    assert_eq!(brokers(&host), 1, "another symbol alone adds none");
+    run(&mut app, &mut host, window, MODE);
+    assert_eq!(brokers(&host), 1, "nor does TA");
+    run(&mut app, &mut host, window, MODE);
+    assert_eq!(brokers(&host), 2);
+    assert_eq!(host.graph().undo_label(), Some("Paper account"));
+    // Both markets have one now, so Trade changes nothing.
+    let revision = host.graph().revision();
+    for _ in 0..2 {
+        run(&mut app, &mut host, window, MODE);
+    }
+    assert_eq!(host.graph().revision(), revision);
+}
+
+/// Another plugin under the broker's id takes no bars, so the account fails once its source is there.
+#[test]
+fn an_account_that_cant_be_added_leaves_nothing_behind() {
+    let (mut app, mut host, window) = started(&empty_folder("trade-broken"));
+    host.load_plugin(&broken_broker_wasm(), &[]).unwrap();
+    host.load_plugin(&feed_wasm(), &[]).unwrap();
+    show(&mut app, &mut host, window, (FEED_ID, "ONE"));
+    let before = host.graph().descriptions().count();
+    run(&mut app, &mut host, window, MODE);
+    let opened = [WATCHLIST, TICKET_ID, POSITIONS_ID];
+    assert_eq!(panels(&app, &host, window), opened, "they open without it");
+    assert_eq!(host.graph().descriptions().count(), before + 2);
+    app.run_command(&mut host, window, ADD_PAPER);
+    assert_eq!(host.graph().descriptions().count(), before + 2);
+    press(&mut app, &mut host, window, &primary_key("z", false));
+    assert_eq!(host.graph().descriptions().count(), before);
+}
+
+/// Nobody could use the account without a ticket.
+#[test]
+fn a_paper_account_is_offered_only_beside_a_ticket() {
+    let (mut app, mut host) = app_with_shell(&empty_folder("trade-no-ticket"));
+    host.load_plugin(&positions_wasm(), &[]).unwrap();
+    load_paper(&mut host);
+    host.load_plugin(&feed_wasm(), &[]).unwrap();
+    let window = app.windows.keys()[0];
+    show(&mut app, &mut host, window, (FEED_ID, "ONE"));
+    assert!(!offers_paper(&app, &host));
+    host.load_plugin(&ticket_wasm(), &[]).unwrap();
+    app.before_step(&mut host, Timestamp(1)).unwrap();
+    assert!(offers_paper(&app, &host));
+}
+
+/// The user can bind a key to it, which works while it is offered.
+#[test]
+fn the_keymap_has_add_paper_while_it_is_offered() {
+    let (mut app, mut host, window) = with_a_broker(&empty_folder("trade-paper-key"));
+    let mut keys = host.preferences().unwrap().keys().clone();
+    let paper = CommandRef {
+        owner: achart_desktop::Owner::App,
+        command: ADD_PAPER.into(),
+    };
+    keys.set(chord_from_text("primary+j").unwrap(), Some(paper.clone()));
+    let preferences = crate::preferences::of_mut(&mut host).unwrap();
+    preferences.set_keys(keys).unwrap();
+    app.rebuild_keymap(&mut host);
+    let Input::Key(key) = primary_key("j", false) else {
+        panic!("a key");
+    };
+    assert_eq!(app.keymap.command_for(&key), Some(&paper));
+    app.run_command(&mut host, window, ADD_PAPER);
+    app.before_step(&mut host, Timestamp(1)).unwrap();
+    assert_eq!(app.keymap.command_for(&key), None);
+}
+
+#[test]
+fn another_market_gets_an_account_only_by_the_command() {
+    let (mut app, mut host, window) = with_a_broker(&empty_folder("trade-add-paper"));
+    assert!(offers_paper(&app, &host));
+    run(&mut app, &mut host, window, MODE);
+    app.before_step(&mut host, Timestamp(1)).unwrap();
+    assert!(!offers_paper(&app, &host), "it has one");
+
+    show(&mut app, &mut host, window, (FEED_ID, "TWO"));
+    assert_eq!(brokers(&host), 1);
+    assert!(offers_paper(&app, &host));
+    assert!(app.run_command(&mut host, window, ADD_PAPER));
+    assert_eq!(brokers(&host), 2);
+    app.before_step(&mut host, Timestamp(2)).unwrap();
+    assert!(!offers_paper(&app, &host));
+
+    press(&mut app, &mut host, window, &primary_key("z", false));
+    assert_eq!(brokers(&host), 1, "one step");
+    app.before_step(&mut host, Timestamp(3)).unwrap();
+    assert!(offers_paper(&app, &host));
+
+    show(&mut app, &mut host, window, (FEED_ID, "ONE"));
+    assert!(!offers_paper(&app, &host), "the first still has its own");
+}
+
+/// An order that a broker has answered must be there after a crash, and so must its account.
+#[test]
+fn a_new_account_is_saved_in_the_next_step_and_nothing_else_is() {
+    let folder = empty_folder("trade-account-saved");
+    let (mut app, mut host, window) = with_a_broker(&folder);
+    let file = folder.join(WORKSPACE_FILE);
+    // Whether a step at `now` saves, and if so, whether the file has a broker.
+    let step = |app: &mut AChart, host: &mut Host, now| {
+        if file.exists() {
+            std::fs::remove_file(&file).unwrap();
+        }
+        app.before_step(host, Timestamp(now)).unwrap();
+        let saved = std::fs::read_to_string(&file).ok();
+        saved.map(|text| text.contains(PAPER_BROKER))
+    };
+    assert_eq!(step(&mut app, &mut host, 1), None);
+    assert!(app.run_command(&mut host, window, ADD_PAPER));
+    assert_eq!(step(&mut app, &mut host, 2), Some(true));
+    assert_eq!(step(&mut app, &mut host, 3), None);
+
+    press(&mut app, &mut host, window, &primary_key("z", false));
+    assert_eq!(step(&mut app, &mut host, 4), None, "an undo can wait");
+    press(&mut app, &mut host, window, &primary_key("z", true));
+    assert_eq!(brokers(&host), 1);
+    assert_eq!(step(&mut app, &mut host, 5), Some(true), "back again");
+
+    // The other saves come when they did before.
+    show(&mut app, &mut host, window, (FEED_ID, "TWO"));
+    assert_eq!(step(&mut app, &mut host, AUTOSAVE_EVERY - 1), None);
+    assert_eq!(step(&mut app, &mut host, AUTOSAVE_EVERY), Some(true));
+
+    // An account that was there at the open is no new one.
+    app.saver = Some(Saver::new(folder.clone(), &host, app.windows.saved()));
+    let chart = app.windows.window(window).unwrap().focus().unwrap();
+    host.set_chart_symbol(chart, "OTHER".into()).unwrap();
+    assert_eq!(step(&mut app, &mut host, AUTOSAVE_EVERY + 1), None);
+}
+
+#[test]
+fn a_new_account_whose_save_failed_is_saved_again_after_a_few_seconds() {
+    let folder = empty_folder("trade-account-again");
+    let (mut app, mut host, window) = with_a_broker(&folder);
+    let file = folder.join(WORKSPACE_FILE);
+    let is_saved = |file: &Path| {
+        let saved = std::fs::read_to_string(file);
+        saved.is_ok_and(|text| text.contains(PAPER_BROKER))
+    };
+    // A folder in the place of the file, which no save can replace.
+    let block = |file: &Path| {
+        let _missing = std::fs::remove_file(file);
+        std::fs::create_dir(file).unwrap();
+    };
+    let at = |seconds: i64| Timestamp(seconds * 1_000_000_000);
+    block(&file);
+    assert!(app.run_command(&mut host, window, ADD_PAPER));
+    app.before_step(&mut host, at(1)).unwrap();
+    app.before_step(&mut host, at(6)).unwrap();
+    // It failed twice, and the next try is 5 seconds after the last one, not in each step.
+    std::fs::remove_dir(&file).unwrap();
+    for second in 7..11 {
+        app.before_step(&mut host, at(second)).unwrap();
+        assert!(!file.exists(), "{second}");
+    }
+    app.before_step(&mut host, at(11)).unwrap();
+    assert!(is_saved(&file));
+    // Now it is no new one.
+    std::fs::remove_file(&file).unwrap();
+    app.before_step(&mut host, at(17)).unwrap();
+    assert!(!file.exists());
+
+    // Another one is saved at once, since the last save worked. If the clock went back since a try
+    // that failed, the account doesn't wait until the clock is there again.
+    show(&mut app, &mut host, window, (FEED_ID, "TWO"));
+    block(&file);
+    assert!(app.run_command(&mut host, window, ADD_PAPER));
+    app.before_step(&mut host, at(20)).unwrap();
+    std::fs::remove_dir(&file).unwrap();
+    app.before_step(&mut host, at(10)).unwrap();
+    assert!(is_saved(&file));
+}
+
+/// The broker comes with the panels, so without them nothing on screen speaks of it.
+#[test]
+fn with_the_bundled_plugins_alone_nothing_offers_to_trade() {
+    let (mut app, mut host, window) = full_app(&empty_folder("trade-bundled"));
+    host.load_plugin(&feed_wasm(), &[]).unwrap();
+    show(&mut app, &mut host, window, (FEED_ID, "ONE"));
+    for commands in [crate::app::shell_commands(&host), app.user_commands(&host)] {
+        let ids = commands.commands.iter().map(|command| &*command.id);
+        assert_eq!(ids.filter(|id| id.starts_with("trade.")).count(), 0);
+    }
+    assert!(host.manifest(PAPER_BROKER).is_none());
+}
+
+#[test]
+fn the_sample_opens_trade_without_an_account_and_offers_none() {
+    let (mut app, mut host, window) = with_a_broker(&empty_folder("trade-sample"));
+    show(&mut app, &mut host, window, (SAMPLE_SOURCE, "SAMPLE"));
+    assert!(!offers_paper(&app, &host));
+    run(&mut app, &mut host, window, MODE);
+    assert_eq!(brokers(&host), 0);
+    assert_eq!(
+        panels(&app, &host, window),
+        [WATCHLIST, TICKET_ID, POSITIONS_ID]
+    );
 }

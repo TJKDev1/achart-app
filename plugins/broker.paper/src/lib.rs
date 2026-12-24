@@ -75,10 +75,10 @@
 //! - A row that moves a stop and has no `until` keeps the lifetime of the old one. A new order in
 //!   any other place lives for one bar without one, as does one at the market.
 //! - A row that replaces an order is refused as late if its `until` has passed, its own or the one
-//!   it takes over from a stop, so the old order stays. A new order like that ends as expired. An `until` names the last bar an order rests in by
-//!   the time that opened. A strategy's row goes by the bar it comes with, and
-//!   one by hand by the bar shown, whatever the clock says. Only after a gap, while it isn't known
-//!   which bar is on, does the time of the row count.
+//!   it takes over from a stop, so the old order stays. A new order like that ends as expired. An
+//!   `until` names the last bar an order rests in by the time that opened. A strategy's row goes by
+//!   the bar it comes with, and one by hand by the bar shown, whatever the clock says. Only after a
+//!   gap, while it isn't known which bar is on, does the time of the row count.
 //! - A sale that ended only because its time was over can still be replaced by a row that was decided
 //!   on before: a strategy's that is dated no later than the last bar the sale could fill in, or one
 //!   by hand from before that bar ended. The new one counts as any other: it lives one bar without an

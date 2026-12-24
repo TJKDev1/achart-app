@@ -62,6 +62,7 @@ use crate::unsaved::Unsaved;
 use crate::workspace::{Location, Started, Unopened};
 
 mod app;
+mod broker;
 mod bundled;
 mod charts;
 mod data_folder;
@@ -518,13 +519,14 @@ fn open_windows(
         .restore(host.graph(), &started.windows, |_, _, _| ChartView::new())
         .map_err(|error| error.to_string())?;
     let tidied = removal::sources::tidy(host, &[]);
+    let rewired = broker::connect_all(host) > 0;
     let as_saved = if windows.keys().is_empty() {
         let window = charts::open_window(host, &mut windows, bars, sample)?;
         open_watchlist(host, &mut windows, window);
         false
     } else {
         let placed = charts::place_missing_bars(host, &mut windows, bars, sample)?;
-        started.as_saved && placed == 0 && !tidied
+        started.as_saved && placed == 0 && !tidied && !rewired
     };
     // A workspace saved before charts took their source's symbol has charts with none. Naming
     // them in the repair drops the saved undo steps that touched them.

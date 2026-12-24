@@ -465,7 +465,9 @@ same however large the graph grows. The windows and shell states are a few kilob
 what it saved and compares them whole; a pan, a zoom or a layout change counts, and the crosshair
 doesn't. A crash loses at most five minutes of work, or more while a selected Add row shows on the
 chart, since the autosave waits for it (§17). A new workspace has never been saved, so its first
-autosave always writes. A failed autosave is reported, and the next one tries again.
+autosave always writes. A failed autosave is reported, and the next one tries again. A new paper
+account isn't left to the five minutes: the first step after it saves, and another one every five
+seconds after a save that failed (§20).
 
 **On close.** `MultiWindowApp::close_requested` gets the host, so closing the last window saves
 there and then, and the window closes once the save is written. If that save fails, the window
@@ -761,7 +763,9 @@ panel gets a tab in the dock's upper part, in both modes.
 
 - Choosing Trade opens the panels the window doesn't have. A shell can only open one at a time, so it
   runs the app's `trade.open` (`app/trade.rs`), which opens them in one undo step, with the user's
-  defaults as when a shell opens one. An undo of that goes back to TA. After that the switch, each
+  defaults as when a shell opens one. With the paper broker the app has a command for one panel and
+  for none too, since the same step gives the chart's market its account (§20). An undo of that goes
+  back to TA. After that the switch, each
   part's button in the bar and the × in its heading only show and hide it, so what was typed stays.
 - In a small window the strip goes first, which needs 624 px beside the widest dock and leaves the
   charts 442 px of height. Then the ticket goes, which needs four rows above it and a dock of 288 px in
@@ -1594,7 +1598,8 @@ picker (§12), whose next entry joins the list.
 ## 20. The paper broker
 
 `broker.paper` holds an account that fills orders at live prices without real money (engine ADR
-0105). The app doesn't bundle it yet, which is the rest of #199.
+0105). The app can give a market such an account, but doesn't bundle the broker before the order ticket
+and the positions panel, since without them nobody could use it (#199).
 
 **The account** calls nothing of the engine's.
 
@@ -1653,9 +1658,9 @@ market's terms, and the outputs of engine ADR 0105: `fills`, `hand_fills`, `open
   account. It reads again when something else wakes it, at most every 5 seconds. A new account
   begins only if the store's keys, listed right before that, have neither the account nor a page of
   it. It is saved before it takes its first row, since a page without its account looks like one that
-  was lost, and it is told once it is saved. The pages that the last save wrote, or at least the newest one, are read with the account. So
-  what filled in that save is told after a restart, however much it was, and so are at least the
-  last 128 orders that ended.
+  was lost, and it is told once it is saved. The pages that the last save wrote, or at least the
+  newest one, are read with the account. So what filled in that save is told after a restart, however
+  much it was, and so are at least the last 128 orders that ended.
 - *Saving.* An answer is told only once it is saved. A save that the store refuses three times drops
   the account and reads it again, and what was saved says which orders arrived. The refusals that the
   node gives itself, without an account or for another market, aren't saved.
@@ -1682,6 +1687,38 @@ currency, the smallest order, the steps and how many exits an order may carry. T
 update, and the numbers follow from one more request after the history, which is tried again until it
 succeeds and never holds up the chart. An account keeps the steps for good, so an answer about
 another pair, or with a step that can't be one, counts as a failed one. Charts don't read that output.
+
+**An account for a market** (`broker.rs`). A market is the plugin of a chart's source and the symbol,
+such as `src.kraken:BTC/USD`, and has one account in a workspace. `broker::set_up` adds it in one undo
+step: the broker, a source of its own with the settings of the chart's, and the host's node for orders
+by hand (`Host::connect_hand_orders`). The source has bars of 15 minutes, or the nearest it offers,
+whatever the chart shows. A stop so goes on working while the chart shows another market, or is
+closed. The sample's market gets no account, as each copy of that source makes up prices of its own.
+
+Changing the chart's timeframe or symbol must never reach an account, so three things hold, each with a
+test:
+
+- The broker has no owner and owns its source (engine ADR 0098). What a node owns gets nothing of a
+  chart's or a window's settings, and goes and comes back with the node.
+- Both have every one of their settings on themselves, also those that are a default when they are
+  added. The host takes a value that equals a default for the default itself, and the next change of
+  that default would reach the account.
+- No chart draws the source. The host changes the source of a chart in place, and finds it from the
+  first series with a legend. So whatever draws an account's outputs has to stand behind the prices.
+
+A broker saves an order before it answers it, in a store of its own. The account itself is a part of
+the workspace, so the app saves that in the first step after an account was added, by a redo too.
+Else a crash in the next five minutes would take the account and leave its answered orders behind. If
+that save fails, the app tries again every five seconds.
+
+Each time the user chooses Trade (§11), the market of the chart in use gets an account if it has none,
+whichever panels open with it. The shell says so with `trade.open`, `trade.open-ticket`,
+`trade.open-positions` or `trade.open-account`, for the panels that are missing and have room. Nothing
+else does that by itself, so a user who only looks at another symbol gets no account there. The
+command "Add paper" (`trade.add-paper`) adds one in one step. It is there only while the ticket and
+the broker are installed and the chart in use shows a market without an account. If an account can't
+be added, the panels open without it, and the log says why. A workspace from before the host's node for orders by hand gets that node when it
+opens.
 
 ## 21. The positions panel
 

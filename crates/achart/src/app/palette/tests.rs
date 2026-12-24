@@ -84,6 +84,29 @@ fn previewing(app: &mut AChart, host: &mut Host, window: WindowKey) -> usize {
     before
 }
 
+/// Asserts that adding a paper account ends the preview first, so its step holds the account alone.
+#[test]
+fn adding_a_paper_account_takes_the_preview_back_first() {
+    let (mut app, mut host, window) = app_with_add(&empty_folder("palette-add-paper"));
+    crate::test_support::load_paper(&mut host);
+    host.load_plugin(&crate::test_support::feed_wasm(), &[])
+        .unwrap();
+    let chart = app.windows.window(window).unwrap().focus().unwrap();
+    let feed = crate::test_support::add_plugin_node(&mut host, crate::test_support::FEED_ID);
+    let layout = workspace::new_chart();
+    charts::show_bars(host.graph_mut(), &app.bars, chart, &layout, feed).unwrap();
+    host.set_chart_symbol(chart, "ONE".into()).unwrap();
+    let before = previewing(&mut app, &mut host, window);
+    assert!(app.run_command(&mut host, window, crate::app::trade::ADD_PAPER));
+    assert!(!app.palette.layer.is_previewing());
+    let kinds = host.graph().descriptions().map(|(_, it)| it.kind.clone());
+    let kinds: Vec<_> = kinds.collect();
+    assert!(!kinds.iter().any(|kind| kind == PROVIDER_ID), "{kinds:?}");
+    assert!(kinds.iter().any(|kind| kind == bundled::PAPER_BROKER));
+    app.run_command(&mut host, window, crate::app::UNDO);
+    assert_eq!(nodes(&host), before, "one step, with the account alone");
+}
+
 /// Asserts the preview was taken back: the node went and left no undo step.
 fn taken_back(app: &AChart, host: &Host, before: usize) {
     assert!(!app.palette.layer.is_previewing(), "no preview");
@@ -1359,7 +1382,12 @@ fn an_adds_column_is_a_choice_only_with_its_default() {
     let (app, host, window) = app_with_average(&folder);
     let chart = Some(chart_of(&app, window));
     for (name, is_choice) in [("high", true), ("vwap", false)] {
-        let mut sources = palette_sources(&host, &app.keymap, &app.origins());
+        let mut sources = palette_sources(
+            &host,
+            &app.user_commands(&host),
+            &app.keymap,
+            &app.origins(),
+        );
         let fields = |sources: &mut achart_desktop::PaletteSources| {
             let average = sources
                 .add_plugins

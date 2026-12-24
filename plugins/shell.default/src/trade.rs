@@ -23,8 +23,19 @@ use crate::{Actions, Workstation, panel_item};
 
 /// The shell's command that switches a window between TA and Trade.
 pub(crate) const MODE_COMMAND: &str = "toggle-trade";
-/// The app's command that opens the panels for trading a window doesn't have, as one undo step.
+/// The app's command that opens the panels of both parts, as one undo step.
 pub(crate) const OPEN_PARTS_COMMAND: &str = "trade.open";
+
+/// The app's command that opens the panels of the parts `missing`, as one undo step. An app offers those
+/// for one part or none if there is more to do with that step, such as a paper account.
+pub(crate) fn open_command(missing: &[Part]) -> &'static str {
+    match missing {
+        [] => "trade.open-account",
+        [Part::Ticket] => "trade.open-ticket",
+        [Part::Positions] => "trade.open-positions",
+        _ => OPEN_PARTS_COMMAND,
+    }
+}
 
 pub(crate) const KEY_TRADE: Key = Key::named("top.trade");
 pub(crate) const KEY_TICKET: Key = Key::named("top.ticket");
@@ -248,7 +259,7 @@ impl<A> Workstation<A> {
 
     /// Whether `window` has a panel for `part`, or is about to.
     fn has_part(&self, window: WindowId, part: Part) -> bool {
-        let is_opening = self.opening.contains(&window) && part.is_in(&self.installed);
+        let is_opening = self.opening.contains(&(window, part)) && part.is_in(&self.installed);
         is_opening || self.open_part(window, part).is_some()
     }
 
@@ -310,7 +321,8 @@ impl<A: Actions> Workstation<A> {
 
     /// Takes `window` to Trade mode, or to TA. The first time it opens a panel for each part, one undo
     /// step. A part without room is left out, and choosing Trade again, its button or its command opens
-    /// it once there is room.
+    /// it once there is room. The app hears of each time that Trade is chosen, if it has a command for
+    /// that.
     pub(crate) fn set_trade(&mut self, window: WindowId, on: bool) {
         self.state.trade.entry(window).or_default().on = on;
         if !on {
@@ -331,10 +343,12 @@ impl<A: Actions> Workstation<A> {
             // The ticket is in the dock, which can be hidden.
             self.state.show_panels |= part == Part::Ticket && !layout.is_closed(part);
         }
-        // Only the app can open several in one undo step.
-        if missing.len() > 1 && has_app_command(&self.installed, OPEN_PARTS_COMMAND) {
-            self.opening.insert(window);
-            self.run_command(window, &CommandRef::app(OPEN_PARTS_COMMAND));
+        // Only the app can open several in one undo step, or do more in the same one.
+        let command = open_command(&missing);
+        if has_app_command(&self.installed, command) {
+            let opening = missing.into_iter().map(|part| (window, part));
+            self.opening.extend(opening);
+            self.run_command(window, &CommandRef::app(command));
             return;
         }
         for part in missing {
@@ -405,7 +419,7 @@ impl<A: Actions> Workstation<A> {
     /// aren't installed, for when they are again.
     pub(crate) fn follow_parts(&mut self, view: &WindowView) {
         let window = view.window;
-        self.opening.remove(&window);
+        self.opening.retain(|&(opening, _)| opening != window);
         let is_new = !self.windows.contains_key(&window);
         let is_open = |shell: &Self| {
             let mut parts = Part::ALL.into_iter();

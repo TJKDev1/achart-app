@@ -1023,6 +1023,28 @@ fn a_save_refused_at_once_is_tried_again_in_the_same_update() {
     assert_eq!(store.keys_now().len(), 1);
 }
 
+/// The first save makes room and is made again with what came meanwhile, and then the store fails.
+#[test]
+fn an_order_sent_during_a_save_is_refused_if_the_save_after_it_fails() {
+    let store = Shared::default();
+    let mut run = Run::opened(&store);
+    run.buy(PAGE);
+    store.wrong(Ask::Set, Fault::Later(ErrorKind::TooLarge), 1);
+    store.wrong(Ask::Set, Fault::Later(ErrorKind::Failed), WRITES);
+    store.be_slow(true);
+    assert!(run.send(&[limit(1.0, 0.5)]).is_silent());
+    assert!(run.send(&[limit(2.0, 0.5)]).is_silent());
+    store.be_slow(false);
+    let mut told = run.settle();
+    assert!(store.0.borrow().faults.is_empty(), "all of it went wrong");
+    run.wait(BETWEEN_READS);
+    told.add(run.price(1.0));
+    told.add(run.settle());
+    assert!(told.news.is_empty());
+    let refused: Vec<_> = told.refused.iter().map(|sent| sent.row.quantity).collect();
+    assert_eq!(refused, [Some(1.0), Some(2.0)]);
+}
+
 #[test]
 fn a_price_alone_saves_nothing() {
     let store = Shared::default();
