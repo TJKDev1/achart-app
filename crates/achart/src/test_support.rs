@@ -145,6 +145,19 @@ pub(crate) fn trendline_wasm() -> Vec<u8> {
     achart_host_wasmtime::build_plugin!("achart-plugin-tool-trendline").unwrap()
 }
 
+/// The watchlist panel's wasm build.
+pub(crate) fn watchlist_wasm() -> Vec<u8> {
+    achart_host_wasmtime::build_plugin!("achart-plugin-panel-watchlist").unwrap()
+}
+
+/// Loads the watchlist panel into `host` with the grants the app gives it.
+pub(crate) fn load_watchlist(host: &mut Host) {
+    let table = crate::bundled::table();
+    let row = table.iter().find(|row| row.id == crate::bundled::WATCHLIST);
+    host.load_plugin(&watchlist_wasm(), &row.unwrap().grants)
+        .unwrap();
+}
+
 /// The default shell's wasm build.
 pub(crate) fn shell_wasm() -> Vec<u8> {
     achart_host_wasmtime::build_plugin!("achart-plugin-shell-default").unwrap()
@@ -165,6 +178,7 @@ pub(crate) fn bundled_folder(folder: &Path) -> PathBuf {
         ("ind.ma", moving_average_wasm()),
         ("ind.rsi", rsi_wasm()),
         ("tool.trendline", trendline_wasm()),
+        ("panel.watchlist", watchlist_wasm()),
         ("shell.default", shell_wasm()),
     ] {
         fs::write(modules.join(format!("{id}.wasm")), wasm).unwrap();

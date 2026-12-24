@@ -80,16 +80,19 @@ fn a_graph_without_charts_quotes_nothing() {
 }
 
 #[test]
-fn a_quote_says_its_price_and_change() {
-    let price = ChartPrice {
-        plugin: "src.test".into(),
-        symbol: "BTC".into(),
-        last: 67_412.5,
-        previous: 66_000.0,
-        decimals: Some(2),
+fn a_quote_says_its_price_and_the_change_from_the_close_before() {
+    let quoted = |last: f64, previous: f64| {
+        let price = ChartPrice {
+            plugin: "src.test".into(),
+            symbol: "BTC".into(),
+            last,
+            previous,
+            decimals: Some(2),
+        };
+        quote(&price, "src.test", "XBT")
     };
     assert_eq!(
-        quote(&price, "src.test", "XBT"),
+        quoted(67_412.5, 66_000.0),
         SymbolQuote {
             plugin_id: "src.test".into(),
             entry_id: "XBT".into(),
@@ -98,37 +101,19 @@ fn a_quote_says_its_price_and_change() {
             trend: QuoteTrend::Up,
         }
     );
-}
-
-#[test]
-fn a_change_is_signed_and_has_its_trend() {
-    assert_eq!(change(101.0, 100.0), ("+1.00%".into(), QuoteTrend::Up));
-    assert_eq!(
-        change(99.0, 100.0),
-        ("\u{2212}1.00%".into(), QuoteTrend::Down)
-    );
-    assert_eq!(change(100.0, 100.0), ("+0.00%".into(), QuoteTrend::Flat));
-    assert_eq!(
-        change(5.0, 0.0),
-        (String::new(), QuoteTrend::Up),
-        "no percentage of 0"
-    );
-    assert_eq!(change(-5.0, 0.0), (String::new(), QuoteTrend::Down));
-    assert_eq!(change(50.0, 200.0).0, "\u{2212}75.00%");
-}
-
-#[test]
-fn a_price_groups_its_thousands() {
-    assert_eq!(grouped(67_412.5, Some(2)), "67,412.50");
-    assert_eq!(grouped(1_234_567.0, Some(0)), "1,234,567");
-    assert_eq!(grouped(123.0, Some(1)), "123.0");
-    assert_eq!(grouped(1_000.0, None), "1,000");
-    assert_eq!(grouped(46_897.6, None), "46,897.6");
-    assert_eq!(grouped(-1_500.25, Some(2)), "\u{2212}1,500.25");
-    assert_eq!(grouped(-0.001, Some(2)), "0.00", "no minus on a zero shown");
-    assert_eq!(grouped(0.5, None), "0.5");
-    assert_eq!(grouped(0.0, Some(2)), "0.00");
-    assert_eq!(grouped(-0.0, None), "0");
+    for (last, previous, change, trend) in [
+        (50.0, 200.0, "\u{2212}75.00%", QuoteTrend::Down),
+        (-1.0, -2.0, "+50.00%", QuoteTrend::Up),
+        (100.0, 100.0, "0.00%", QuoteTrend::Flat),
+        (5.0, 0.0, "", QuoteTrend::Flat),
+    ] {
+        let quote = quoted(last, previous);
+        assert_eq!(
+            (quote.change.as_str(), quote.trend),
+            (change, trend),
+            "{previous} to {last}"
+        );
+    }
 }
 
 #[test]

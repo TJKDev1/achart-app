@@ -1,0 +1,58 @@
+use achart_sdk::panel::AppData;
+
+use super::{ROWS, Row, Trend, read};
+
+fn data(name: &str, text: &str) -> AppData {
+    AppData {
+        name: name.into(),
+        data: text.as_bytes().to_vec(),
+    }
+}
+
+#[test]
+fn each_line_is_a_row() {
+    let text = "auh\tBTC/USD\t96,631.9\t+1.92%\nod\tETH/USD\t3,412.55\t\u{2212}2.10%\n\tAAPL\t\t\n";
+    let rows = read(&data(ROWS, text)).unwrap().unwrap();
+    let row = |symbol: &str, price: &str, change: &str| Row {
+        symbol: symbol.into(),
+        price: price.into(),
+        change: change.into(),
+        trend: Trend::Flat,
+        is_over_a_day: false,
+        is_active: false,
+        is_old: false,
+    };
+    assert_eq!(
+        rows,
+        [
+            Row {
+                trend: Trend::Up,
+                is_over_a_day: true,
+                is_active: true,
+                ..row("BTC/USD", "96,631.9", "+1.92%")
+            },
+            Row {
+                trend: Trend::Down,
+                is_old: true,
+                ..row("ETH/USD", "3,412.55", "\u{2212}2.10%")
+            },
+            row("AAPL", "", ""),
+        ]
+    );
+}
+
+#[test]
+fn what_a_later_app_adds_is_skipped() {
+    let rows = read(&data(ROWS, "zu\tA\t1\t+1.00%\tmore\ntoo\tshort\n"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(rows.len(), 1, "a line without its fields is no row");
+    assert_eq!((rows[0].symbol.as_str(), rows[0].trend), ("A", Trend::Up));
+    assert_eq!(read(&data("news.1", "u\tA\t1\t2")), Ok(None), "other data");
+    assert_eq!(read(&data(ROWS, "")), Ok(Some(Vec::new())), "an empty list");
+    let not_text = AppData {
+        name: ROWS.into(),
+        data: vec![0xff],
+    };
+    assert!(read(&not_text).is_err());
+}

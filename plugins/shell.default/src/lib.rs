@@ -59,7 +59,7 @@ use achart_ui::Ui;
 
 use chrome::{
     CHROME_STEP, CommandRef, Finish, Fit, Message, PALETTE_COMMAND, REMOVED_COMMAND, Tab, TopBar,
-    dock_header_tree, has_app_command, price_is_removed, top_bar_tree,
+    dock_header_tree, dock_title, has_app_command, price_is_removed, top_bar_tree,
 };
 use context::{ContextAction, ContextMenu, MenuView};
 use layout::{Geometry, Metrics, Wanted, contains, rail_lengths, to_window_rect};
@@ -486,12 +486,44 @@ impl<A: Actions> Workstation<A> {
         }
     }
 
+    /// Opens a panel of `plugin` in `window`, or shows the one the window has: a second would show
+    /// the same.
     fn open_panel(&mut self, window: WindowId, plugin: &str) {
+        let open = self.windows.get(&window).and_then(|chrome| {
+            let mut panels = chrome.view.panels.iter();
+            Some(panels.find(|panel| panel.plugin == plugin)?.node)
+        });
+        if let Some(node) = open {
+            self.state.show_panels = true;
+            self.state.active_panel.insert(window, node);
+            return;
+        }
         if let Ok(ShellCallAnswer::Node(node)) = self.call(ShellCall::OpenPanel { window, plugin })
         {
             self.state.show_panels = true;
             self.state.active_panel.insert(window, node);
         }
+    }
+
+    /// Shows the dock, on the new panel, when `view` has one the window hadn't, such as one the app
+    /// opened with a command, so a dock hidden earlier doesn't hide it. A window seen for the first
+    /// time keeps the saved choice.
+    fn show_opened_panel(&mut self, view: &WindowView) {
+        let Some(chrome) = self.windows.get(&view.window) else {
+            return;
+        };
+        let had = |node: u64| chrome.view.panels.iter().any(|panel| panel.node == node);
+        if let Some(opened) = view.panels.iter().find(|panel| !had(panel.node)) {
+            self.state.show_panels = true;
+            self.state.active_panel.insert(view.window, opened.node);
+        }
+    }
+
+    /// Whether the pointer is over the dock's header in `window`, which shows its buttons then.
+    fn is_on_dock_header(&self, window: WindowId) -> bool {
+        self.windows
+            .get(&window)
+            .is_some_and(|chrome| chrome.pointer_zone == Some(Zone::DockHeader))
     }
 
     fn select_panel(&mut self, window: WindowId, index: usize) {
@@ -692,7 +724,9 @@ impl<A: Actions> Workstation<A> {
         let Some((tree, strip)) = self.windows.get(&window).and_then(|chrome| {
             let dock = chrome.geometry.dock?;
             let panel = self.state.active_panel_in(&chrome.view)?;
-            Some((dock_header_tree(&chrome.view, panel), dock.header))
+            let is_pointed_at = self.is_on_dock_header(window);
+            let tree = dock_header_tree(&chrome.view, panel, &self.installed, is_pointed_at);
+            Some((tree, dock.header))
         }) else {
             return ignored();
         };
@@ -745,7 +779,9 @@ impl<A: Actions> Workstation<A> {
             .filter(|&prev| Some(prev) != next_zone)
             .is_some_and(|prev| self.leave_zone(window, prev, env));
         let mut outcome = self.dispatch_zone_input(window, next_zone, event, env);
-        outcome.redraw |= left_redraw;
+        // The header's buttons show while the pointer is over it.
+        let entered_header = next_zone == Some(Zone::DockHeader) && prev_zone != next_zone;
+        outcome.redraw |= left_redraw || entered_header;
         outcome
     }
 
@@ -759,7 +795,11 @@ impl<A: Actions> Workstation<A> {
         match zone {
             Zone::TopBar => self.handle_top_bar_input(window, &leave, env).redraw,
             Zone::Rail => self.handle_rail_input(window, &leave, env).redraw,
-            Zone::DockHeader => self.handle_dock_header_input(window, &leave, env).redraw,
+            Zone::DockHeader => {
+                // Its buttons go, whether or not the pointer was on one.
+                let _left = self.handle_dock_header_input(window, &leave, env);
+                true
+            }
             // The mark looks the same under the pointer.
             Zone::Mark => false,
             Zone::ContextMenu => self
@@ -768,6 +808,24 @@ impl<A: Actions> Workstation<A> {
                 .and_then(|chrome| chrome.context_menu.as_mut())
                 .is_some_and(|menu| menu.hovered.take().is_some()),
         }
+    }
+
+    /// Whether a touch in `zone` only shows the buttons of the dock's header, as the pointer does by
+    /// moving there. The next touch can press one.
+    fn reveals_dock_buttons(
+        &mut self,
+        window: WindowId,
+        zone: Option<Zone>,
+        phase: TouchPhase,
+    ) -> bool {
+        let is_new = phase == TouchPhase::Started && zone == Some(Zone::DockHeader);
+        if !is_new || self.is_on_dock_header(window) {
+            return false;
+        }
+        if let Some(chrome) = self.windows.get_mut(&window) {
+            chrome.pointer_zone = zone;
+        }
+        true
     }
 
     /// Dispatches `event` to the strip identified by `zone`.
@@ -819,6 +877,22 @@ impl<A: Actions> Workstation<A> {
         (Some((rect, commands)), mark)
     }
 
+    /// The widgets of the dock's header and the title drawn beside them, if the dock shows a panel.
+    fn dock_header(
+        &self,
+        view: &WindowView,
+        geometry: Geometry,
+        metrics: &Metrics,
+        env: Env<'_>,
+    ) -> Option<(achart_ui::Widget<'static, Message>, Option<Command>)> {
+        let strip = geometry.dock?.header;
+        let panel = self.state.active_panel_in(view)?;
+        let is_pointed_at = self.is_on_dock_header(view.window);
+        let tree = dock_header_tree(view, panel, &self.installed, is_pointed_at);
+        let title = dock_title(view, &self.installed, strip, metrics, env.measure);
+        Some((tree, title))
+    }
+
     fn build_chrome_surface(
         &mut self,
         view: &WindowView,
@@ -838,10 +912,7 @@ impl<A: Actions> Workstation<A> {
             tree: rail_tree(&tools, &metrics, env.measure),
             on: active_key(&tools),
         };
-        let dock_tree = self
-            .state
-            .active_panel_in(view)
-            .map(|panel| dock_header_tree(view, panel));
+        let dock_header = self.dock_header(view, geometry, &metrics, env);
         let focused = view.keyboard == KeyboardTarget::Shell;
         let (status, mark) = self.status_bar(view, geometry, &metrics, env);
         let chrome = self.refresh_chrome(view, geometry, metrics);
@@ -867,9 +938,10 @@ impl<A: Actions> Workstation<A> {
             let commands = draw_rail(&mut chrome.rail_ui, &rail, strip, &metrics, env);
             surface.append_strip(strip, StripEdge::Right, metrics.border, commands);
         }
-        if let (Some(dock), Some(tree)) = (geometry.dock, dock_tree.as_ref()) {
-            let frame = view_strip(&mut chrome.dock_ui, tree, dock.header, false, env);
-            surface.append_dock_frame(dock, metrics.border, frame.commands);
+        if let (Some(dock), Some((tree, title))) = (geometry.dock, dock_header) {
+            let frame = view_strip(&mut chrome.dock_ui, &tree, dock.header, false, env);
+            let commands = title.into_iter().chain(frame.commands).collect();
+            surface.append_dock_frame(dock, metrics.border, commands);
         }
         if let Some((rect, commands)) = status {
             surface.append_status(rect, commands);
@@ -932,6 +1004,7 @@ impl<A: Actions> Shell for Workstation<A> {
         lengths: &Lengths,
         measure: &dyn Measure,
     ) -> Result<ShellViewed, String> {
+        self.show_opened_panel(view);
         let env = Env { lengths, measure };
         let tools = self.tools();
         let metrics = Metrics::of(lengths, measure, &written_labels(&tools));
@@ -1021,7 +1094,11 @@ impl<A: Actions> Shell for Workstation<A> {
                 } else {
                     self.zone_at(window, touch.point)
                 };
-                self.dispatch_zone_input(window, zone, event, env)
+                if self.reveals_dock_buttons(window, zone, touch.phase) {
+                    redraw_used(achart_sdk::panel::Cursor::Arrow)
+                } else {
+                    self.dispatch_zone_input(window, zone, event, env)
+                }
             }
             Event::Input(event @ Input::Key(_)) if has_popover => {
                 self.handle_top_bar_input(window, event, env)

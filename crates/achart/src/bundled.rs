@@ -23,6 +23,7 @@ use achart_desktop::{Host, Keymap, THEMES_FOLDER};
 use achart_host::manifest::{Manifest, Permission, Role, valid_id};
 use achart_host::settings_schema::SettingsSchema;
 use achart_host::shell::ToolPlugin;
+use achart_host::topics::{SymbolChange, TopicMessage as _};
 use achart_host::{Commands, read_manifest, read_settings_schema};
 use achart_ui::Icon;
 
@@ -57,6 +58,11 @@ pub(crate) const DEFAULT_THEME: &str = "achart";
 /// The id of the bundled shell plugin that provides the Workstation layout.
 pub(crate) const SHELL_DEFAULT: &str = "shell.default";
 
+/// The id of the watchlist panel, which lists symbols with their prices.
+pub(crate) const WATCHLIST: &str = "panel.watchlist";
+/// The topic the watchlist asks the app to edit its list on.
+pub(crate) const WATCHLIST_EDIT_TOPIC: &str = "watchlist.edit.1";
+
 /// What a notice calls a series of kind `kind`: the name of a bundled series, or "Series".
 /// Plugins name themselves once manifests carry a name for people (TJKDev1/achartengine#444).
 pub(crate) fn series_title(kind: &str) -> &'static str {
@@ -84,11 +90,7 @@ pub(crate) struct Bundled {
 /// The plugins the app bundles. Add a plugin here when its crate goes into `plugins/`.
 pub(crate) fn table() -> Vec<Bundled> {
     vec![
-        Bundled {
-            id: SAMPLE_SOURCE,
-            grants: Vec::new(),
-            required: false,
-        },
+        optional(SAMPLE_SOURCE),
         Bundled {
             id: KRAKEN_SOURCE,
             grants: vec![
@@ -103,43 +105,36 @@ pub(crate) fn table() -> Vec<Bundled> {
             grants: Vec::new(),
             required: true,
         },
-        Bundled {
-            id: LINE,
-            grants: Vec::new(),
-            required: false,
-        },
-        Bundled {
-            id: VOLUME,
-            grants: Vec::new(),
-            required: false,
-        },
-        Bundled {
-            id: OSCILLATOR,
-            grants: Vec::new(),
-            required: false,
-        },
-        Bundled {
-            id: MOVING_AVERAGE,
-            grants: Vec::new(),
-            required: false,
-        },
-        Bundled {
-            id: RSI,
-            grants: Vec::new(),
-            required: false,
-        },
+        optional(LINE),
+        optional(VOLUME),
+        optional(OSCILLATOR),
+        optional(MOVING_AVERAGE),
+        optional(RSI),
         // Without its default shell a window has only the host's bar.
         Bundled {
             id: SHELL_DEFAULT,
             grants: Vec::new(),
             required: true,
         },
+        optional(TRENDLINE),
         Bundled {
-            id: TRENDLINE,
-            grants: Vec::new(),
+            id: WATCHLIST,
+            grants: vec![Permission::Bus {
+                publish: vec![SymbolChange::TOPIC.into(), WATCHLIST_EDIT_TOPIC.into()],
+                subscribe: Vec::new(),
+            }],
             required: false,
         },
     ]
+}
+
+/// A bundled plugin with no permissions that the app starts without.
+fn optional(id: &'static str) -> Bundled {
+    Bundled {
+        id,
+        grants: Vec::new(),
+        required: false,
+    }
 }
 
 /// The icon of the bundled plugin `id` in the plugin manager.
@@ -151,6 +146,7 @@ pub(crate) fn icon(id: &str) -> Option<Icon> {
         VOLUME => Some(Icon::LAYERS),
         SHELL_DEFAULT => Some(Icon::PANE),
         TRENDLINE => Some(Icon::TREND_LINE),
+        WATCHLIST => Some(Icon::EYE),
         _ => None,
     }
 }
@@ -168,6 +164,7 @@ pub(crate) fn summary(id: &str) -> &'static str {
         RSI => "Relative strength index",
         SHELL_DEFAULT => "Bars, tabs and panels",
         TRENDLINE => "Lines between two points",
+        WATCHLIST => "Symbols with live prices",
         _ => "",
     }
 }

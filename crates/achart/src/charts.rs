@@ -102,12 +102,14 @@ pub(crate) fn source_of(graph: &Graph, chart: ChartId) -> Option<NodeId> {
         .find(|&node| graph.inputs(node).is_some_and(<[_]>::is_empty))
 }
 
-/// Every source of the graph: each node with no inputs, in order of id.
+/// Every source of the graph: each node with outputs and no inputs, in order of id. A panel, such as
+/// the watchlist, may have neither.
 pub(crate) fn sources(graph: &Graph) -> Vec<NodeId> {
     graph
         .descriptions()
         .map(|(node, _)| node)
         .filter(|&node| graph.inputs(node).is_some_and(<[_]>::is_empty))
+        .filter(|&node| graph.output_schema(node.output(0)).is_some())
         .collect()
 }
 
@@ -926,10 +928,7 @@ pub(crate) fn linked(
                 .ok_or(NotOpened::Unavailable)?
         };
         let state = graph.chart(chart).ok_or(NotOpened::NoChart)?;
-        let timeframe = entry
-            .timeframes
-            .iter()
-            .position(|frame| frame.chart_timeframe() == state.timeframe);
+        let timeframe = timeframe_like(&entry.timeframes, &state.timeframe);
         linked.push(Picked {
             plugin,
             chart,
@@ -939,6 +938,13 @@ pub(crate) fn linked(
         });
     }
     Ok(linked)
+}
+
+/// The place in `timeframes` of the one a chart in `chart_timeframe` shows, if it's there.
+pub(crate) fn timeframe_like(timeframes: &[Timeframe], chart_timeframe: &str) -> Option<usize> {
+    timeframes
+        .iter()
+        .position(|timeframe| timeframe.chart_timeframe() == chart_timeframe)
 }
 
 /// Opens the selection and the picks of the charts linked to it ([`linked`]) in one undo step.

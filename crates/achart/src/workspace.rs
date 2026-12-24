@@ -549,6 +549,7 @@ pub(crate) fn new_windows(host: &Host) -> Windows {
     let mut windows = Windows::new(host.bus());
     windows.set_starting_range(starting_range());
     windows.set_new_chart_panes(new_chart().panes);
+    windows.set_reserved_chords(crate::shell::reserved_chords());
     windows
 }
 

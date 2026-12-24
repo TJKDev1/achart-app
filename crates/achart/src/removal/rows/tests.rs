@@ -213,6 +213,10 @@ fn each_row_says_how_the_workspace_uses_its_plugin() {
             ConfirmLevel::TypeName,
         ),
         ("Trend line, Tool, Not used, Not used", ConfirmLevel::None),
+        (
+            "Watchlist, Panel, 1 window, Watchlist leaves 1 window",
+            ConfirmLevel::Ask,
+        ),
     ];
     assert_eq!(
         brief,
@@ -225,8 +229,7 @@ fn each_row_says_how_the_workspace_uses_its_plugin() {
         .unwrap()
         .set_app_value(&crate::SETTINGS.to_schema(), CONFIRM, "always")
         .unwrap();
-    let always = rows(&host, &folder);
-    assert_eq!(row(&always, LINE).confirm, ConfirmLevel::Ask);
+    assert_eq!(row(&rows(&host, &folder), LINE).confirm, ConfirmLevel::Ask);
 }
 
 #[test]

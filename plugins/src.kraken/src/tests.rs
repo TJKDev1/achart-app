@@ -20,7 +20,8 @@ use crate::catalog::{CACHE_FOR, decode_cache};
 use crate::kraken::{INTERVALS, Interval};
 use crate::{INTERVAL_CHOICES, SETTINGS, kraken_source, market};
 
-const FUEL: u64 = 100_000_000;
+/// Fuel for each request, as the app gives it.
+pub(crate) const FUEL: u64 = 100_000_000;
 const ID: &str = "src.kraken";
 const SECOND: i64 = 1_000_000_000;
 /// When the tests' session starts: just after the fixtures' last bar opened.
@@ -37,7 +38,7 @@ const STATUS: &str = include_str!("fixtures/ws_status.json");
 const ASSET_PAIRS: &str = include_str!("fixtures/asset_pairs.json");
 const ASSET_PAIRS_URL: &str = "https://api.kraken.com/0/public/AssetPairs";
 
-fn wasm() -> Vec<u8> {
+pub(crate) fn wasm() -> Vec<u8> {
     achart_host_wasmtime::build_plugin!().unwrap()
 }
 

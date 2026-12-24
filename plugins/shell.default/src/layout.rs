@@ -11,8 +11,8 @@ use achart_sdk::draw::{Font, Point, Rect, Weight};
 use achart_ui::Area as UiArea;
 
 /// Em-multiples of `size.text-md` that keep docked panels and charts readable across text scales.
-/// 18 em: 234 px at 13 px `size.text-md`.
-const DOCK_EM_WIDTH: f32 = 18.0;
+/// The dock is 232 px wide at 13 px `size.text-md`.
+const DOCK_EM_WIDTH: f32 = 232.0 / 13.0;
 const MIN_CHART_EM_WIDTH: f32 = 16.0;
 const MIN_DOCK_EM_WIDTH: f32 = 8.0;
 /// The widest name the rail writes, before it cuts it: 5 em, 65 px at 13 px `size.text-md`.
@@ -83,7 +83,7 @@ pub(crate) struct Metrics {
     /// Full height of the top bar, including its bottom divider: a control and three times
     /// `space.small`.
     pub(crate) top_bar_h: f32,
-    /// Full height of the panel dock header, including its bottom divider.
+    /// Full height of the panel dock header: a control with `space.small` above it.
     pub(crate) dock_header_h: f32,
     /// Full height of the status bar: a line of `size.text-sm` with `space.small` above and
     /// below, and its top divider.
@@ -180,7 +180,7 @@ impl Metrics {
             rail_control,
             rail_gap: space_sm / 2.0,
             top_bar_h: control + 3.0 * space_sm,
-            dock_header_h: control + 2.0 * space_sm + border,
+            dock_header_h: control + space_sm,
             status_h: line_sm + 2.0 * space_sm + border,
             rail_label_w,
             rail_w: rail_button + 3.0 * space_sm,
@@ -348,6 +348,11 @@ fn compute_dock(area: Rect, metrics: &Metrics, enabled: bool) -> Option<DockGeom
     };
     let inner_x = frame.x + metrics.border;
     let inner_w = (dock_w - metrics.border).max(0.0);
+    // A panel's rows start `space.small` in with `space.medium` before their text, so the title
+    // stands over the text and the buttons end where the rows do. `achart-ui` keeps a focus ring's
+    // reach free inside the strip.
+    let title_x = metrics.space_sm + metrics.space_md - metrics.ring;
+    let end = metrics.space_sm - metrics.ring;
     let header = Strip {
         rect: Rect {
             x: inner_x,
@@ -355,9 +360,9 @@ fn compute_dock(area: Rect, metrics: &Metrics, enabled: bool) -> Option<DockGeom
             width: inner_w,
             height: metrics.dock_header_h,
         },
-        origin: Point::new(inner_x + metrics.space_md, frame.y + metrics.space_sm),
-        width: (inner_w - 2.0 * metrics.space_md).max(0.0),
-        height: (metrics.dock_header_h - metrics.border - 2.0 * metrics.space_sm).max(0.0),
+        origin: Point::new(inner_x + title_x, frame.y + end),
+        width: (inner_w - title_x - end).max(0.0),
+        height: metrics.control + metrics.ring,
     };
     let panel = Rect {
         x: inner_x,

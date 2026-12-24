@@ -8,11 +8,10 @@ use achart_host::catalog::EntryKind;
 use achart_palette::{CatalogEntry, QuoteTrend, SymbolQuote};
 
 use crate::charts::candles_of;
+use crate::numbers::{self, Trend};
 
 /// The bars' column a quote reads: the close.
 const CLOSE: &str = "close";
-/// The decimals of a change in percent: `+2.14%`.
-const PERCENT_DECIMALS: usize = 2;
 
 /// A chart's latest price: the source plugin and symbol it shows, with the last two closes of
 /// its bars and the decimals their column shows, or `None` for as many as each needs.
@@ -87,70 +86,25 @@ fn last_two(close: &Column) -> Option<(f64, f64)> {
     Some((valid.next()?, valid.next()?))
 }
 
-/// The quote of the entry `entry_id` of `plugin` at `price`.
+/// The quote of the entry `entry_id` of `plugin` at `price`, with the change from the close before.
+/// One from 0 has no percentage, so its change is empty.
 fn quote(price: &ChartPrice, plugin: &str, entry_id: &str) -> SymbolQuote {
-    let (change, trend) = change(price.last, price.previous);
+    let (change, trend) = if price.previous == 0.0 {
+        (String::new(), Trend::Flat)
+    } else {
+        numbers::change((price.last - price.previous) / price.previous.abs() * 100.0)
+    };
     SymbolQuote {
         plugin_id: plugin.to_owned(),
         entry_id: entry_id.to_owned(),
-        price: grouped(price.last, price.decimals),
+        price: numbers::price(price.last, price.decimals),
         change,
-        trend,
+        trend: match trend {
+            Trend::Up => QuoteTrend::Up,
+            Trend::Down => QuoteTrend::Down,
+            Trend::Flat => QuoteTrend::Flat,
+        },
     }
-}
-
-/// The change from `previous` to `last` in percent, as `+2.14%` or `−0.31%`, with which way it
-/// went. A previous close of 0 has no percentage, so the change shows empty.
-fn change(last: f64, previous: f64) -> (String, QuoteTrend) {
-    let trend = if last > previous {
-        QuoteTrend::Up
-    } else if last < previous {
-        QuoteTrend::Down
-    } else {
-        QuoteTrend::Flat
-    };
-    if previous == 0.0 {
-        return (String::new(), trend);
-    }
-    let percent = (last / previous - 1.0) * 100.0;
-    let sign = if trend == QuoteTrend::Down {
-        '\u{2212}'
-    } else {
-        '+'
-    };
-    (
-        format!("{sign}{:.PERCENT_DECIMALS$}%", percent.abs()),
-        trend,
-    )
-}
-
-/// `value` with `decimals` decimals, or as many as it needs, and its thousands grouped by
-/// commas: `67,412.50`. A negative value starts with a minus sign.
-fn grouped(value: f64, decimals: Option<u8>) -> String {
-    let text = match decimals {
-        Some(decimals) => format!("{:.*}", usize::from(decimals), value.abs()),
-        None => format!("{}", value.abs()),
-    };
-    let (whole, fraction) = text
-        .split_once('.')
-        .map_or((text.as_str(), None), |(whole, fraction)| {
-            (whole, Some(fraction))
-        });
-    let mut out = String::new();
-    if value.is_sign_negative() && text.bytes().any(|byte| (b'1'..=b'9').contains(&byte)) {
-        out.push('\u{2212}');
-    }
-    for (index, digit) in whole.chars().enumerate() {
-        if index > 0 && (whole.len() - index) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    if let Some(fraction) = fraction {
-        out.push('.');
-        out.push_str(fraction);
-    }
-    out
 }
 
 #[cfg(test)]

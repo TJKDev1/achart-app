@@ -1,0 +1,1 @@
+{"channel":"ticker","type":"update","data":[{"symbol":"ETH/USD","bid":1517.14,"bid_qty":9.47181654,"ask":1517.15,"ask_qty":0.00200000,"last":1517.26,"volume":60062.99815216,"vwap":1527.08,"low":1481.53,"high":1584.77,"change":-10.81,"change_pct":-0.71,"trades":51498,"timestamp":"2026-12-23T21:09:57.052888Z"}]}

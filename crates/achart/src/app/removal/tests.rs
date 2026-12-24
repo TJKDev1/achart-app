@@ -473,7 +473,7 @@ fn a_new_workspace_starts_without_a_source_and_gets_the_sample_back() {
     let folder = empty_folder("start-no-source");
     let (mut app, mut host, window) = app_without(&folder, &[SAMPLE_SOURCE, CANDLES]);
     let chart = app.windows.window(window).unwrap().focus().unwrap();
-    assert_eq!(host.graph().descriptions().count(), 0);
+    assert_eq!(charts::sources(host.graph()), []);
     assert!(charts::candles_of(host.graph(), chart).is_none());
     assert_eq!(host.graph().chart(chart).unwrap().symbol, "");
     app.draw(&mut host, window, SIZE).unwrap();
@@ -1585,8 +1585,7 @@ fn a_chart_opened_without_the_sample_gets_it_once_its_back() {
     let bars = charts::bars_of(host.graph(), chart).unwrap();
     assert_eq!(bars.node, sample);
     assert_eq!(host.graph().chart(chart).unwrap().symbol, "SAMPLE");
-    let nodes = host.graph().descriptions().count();
-    assert_eq!(nodes, 1, "the one it had");
+    assert_eq!(charts::sources(host.graph()), [sample], "the one it had");
 }
 
 #[test]

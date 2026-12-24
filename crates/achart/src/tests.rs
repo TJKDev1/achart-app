@@ -607,14 +607,22 @@ fn each_chord_parses_and_the_workspace_commands_come_unbound() {
             app::PALETTE,
             app::PALETTE_COMMANDS,
             app::PALETTE_PIN,
+            app::SHOW_WATCHLIST,
         ]
     );
     assert_eq!(
         commands.commands.len(),
-        18,
-        "nine without a chord: three workspace commands, five palette scopes and the dark mode \
-         switch"
+        21,
+        "eleven without a chord: three workspace commands, five palette scopes, the dark mode \
+         switch and the watchlist's add and remove"
     );
+}
+
+#[test]
+fn the_data_folder_is_the_one_the_environment_names() {
+    let found = crate::this_systems_data_folder().unwrap();
+    let name = found.file_name().unwrap().to_string_lossy().to_lowercase();
+    assert_eq!(name, "achart");
 }
 
 #[test]

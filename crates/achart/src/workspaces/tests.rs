@@ -627,6 +627,16 @@ fn switching_saves_the_workspace_it_leaves_and_brings_the_others_history() {
 }
 
 #[test]
+fn the_windows_of_another_workspace_save_with_the_same_key() {
+    let root = empty_folder("ws-switch-chords");
+    let (mut app, mut host) = app_in(&root);
+    app.duplicate(&mut host, "b").unwrap();
+    let wanted = crate::shell::reserved_chords();
+    assert!(wanted.save.is_some());
+    assert_eq!(app.windows.reserved_chords(), &wanted);
+}
+
+#[test]
 fn switching_closes_settings() {
     let root = empty_folder("ws-switch-settings");
     let (mut app, mut host) = app_in(&root);
@@ -836,7 +846,8 @@ fn the_workspace_commands_come_unbound() {
     let (mut app, mut host) = app_in(&root);
     app.rebuild_keymap(&mut host);
     let window = app.windows.keys()[0];
-    for (key, shift) in [("s", false), ("s", true), ("r", false), ("o", true)] {
+    // Primary+S is the host's own, and saves (`shell::reserved_chords`).
+    for (key, shift) in [("s", true), ("r", false), ("o", true)] {
         assert!(!press(
             &mut app,
             &mut host,

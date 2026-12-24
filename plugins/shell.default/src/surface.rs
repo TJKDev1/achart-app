@@ -142,7 +142,8 @@ impl SurfaceCollector {
                 [Point::new(x, rect.y), Point::new(x, rect.y + rect.height)]
             }
         };
-        self.commands.extend(draw_strip(strip, line, ui_commands));
+        self.commands
+            .extend(draw_strip(strip, Some(line), ui_commands));
         self.regions.push(rect);
     }
 
@@ -153,8 +154,8 @@ impl SurfaceCollector {
         self.regions.push(rect);
     }
 
-    /// Appends the right panel dock's left divider, its surface-1 header strip and the header's
-    /// hit region.
+    /// Appends the right panel dock's surface-1 header strip, its left divider and the header's
+    /// hit region. No line parts the header from the panel, whose heading it is.
     pub(crate) fn append_dock_frame(
         &mut self,
         dock: DockGeometry,
@@ -169,7 +170,9 @@ impl SurfaceCollector {
                 Point::new(left_x, dock.frame.y + dock.frame.height),
             ]],
         });
-        self.append_strip(dock.header, StripEdge::Bottom, border, ui_commands);
+        self.commands
+            .extend(draw_strip(dock.header, None, ui_commands));
+        self.regions.push(dock.header.rect);
     }
 }
 

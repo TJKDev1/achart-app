@@ -682,8 +682,8 @@ fn the_manager_lists_a_bundled_tool_that_loaded_by_its_name() {
     let Some(Shown::Manager(manager)) = &trust.shown else {
         panic!("the manager is open");
     };
-    let row = manager.bundled().last().unwrap();
-    assert_eq!(row.id, bundled::TRENDLINE);
+    let mut rows = manager.bundled().iter();
+    let row = rows.find(|row| row.id == bundled::TRENDLINE).unwrap();
     assert_eq!(row.name, "Trend line");
     assert_eq!(row.kind, "Tool");
     assert_eq!(row.version, manifest.version);

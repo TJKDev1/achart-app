@@ -20,17 +20,26 @@
 //!   break, `key` and a control character;
 //! - `bad` lists one entry whose values name a setting the schema doesn't have;
 //! - `trap` makes the catalog trap, so the host closes it.
+//!
+//! It quotes its symbols from a table (engine ADR 0102), without a network: `SYM012` is at 112.5, up
+//! 1.5 since the day before, and one with an odd number is down as much. Three symbols do something
+//! else: `SYM007` is unknown, `SYM008` gets no answer, and while `SYM009` is in the set the
+//! connection counts as lost.
 
 use achart_sdk::Settings;
 use achart_sdk::catalog::{
     self, CatalogAnswer, CatalogRequest, Entry, EntryKind, Page, Problem, TimeUnit, Timeframe,
 };
 use achart_sdk::core::{
-    Change, Column, ColumnSpec, ColumnType, ColumnValues, Context, Dataset, Input, Node, NodeError,
-    Schema, Timestamp,
+    Change, Column, ColumnSpec, ColumnType, ColumnValues, Context, Dataset, Input, Licence,
+    LicenceRule, Node, NodeError, Schema, Timestamp,
 };
 use achart_sdk::host::service::{self, Serving};
+use achart_sdk::host::source::{ConnectionState, set_connection_state};
 use achart_sdk::host::{HostError, storage};
+use achart_sdk::quotes::{
+    self, EntryAnswer, Quote, QuoteAnswer, QuoteChange, QuoteSince, QuotedEntries,
+};
 use achart_sdk::services::{Provided, Services};
 use achart_sdk::settings_schema::{Field, Group, SettingsSchema};
 
@@ -47,10 +56,16 @@ const SETTINGS: SettingsSchema = SettingsSchema::new(&[Group::inputs(
 )]);
 
 const SERVICES: Services = Services {
-    provides: &[Provided {
-        name: catalog::SERVICE,
-        version: catalog::VERSION,
-    }],
+    provides: &[
+        Provided {
+            name: catalog::SERVICE,
+            version: catalog::VERSION,
+        },
+        Provided {
+            name: quotes::SERVICE,
+            version: quotes::VERSION,
+        },
+    ],
     needs: &[],
 };
 
@@ -261,11 +276,89 @@ fn symbols(_settings: &Settings) -> Result<Symbols, String> {
     Ok(Symbols { serving })
 }
 
+/// The quotes, which answer each set as it arrives.
+#[derive(Debug)]
+struct Prices {
+    entries: Option<QuotedEntries>,
+}
+
+/// A feed that may be shown and saved, but not passed on.
+const LICENCE: Licence = Licence {
+    export: LicenceRule::Allowed,
+    redistribute: LicenceRule::Forbidden,
+};
+
+impl Node for Prices {
+    fn inputs(&self) -> Vec<Schema> {
+        Vec::new()
+    }
+
+    fn outputs(&self) -> Vec<Schema> {
+        Vec::new()
+    }
+
+    fn update(
+        &mut self,
+        _context: &mut Context<'_>,
+        _inputs: &[Input<'_>],
+    ) -> Result<Vec<Vec<Change>>, NodeError> {
+        let Some(ids) = self.entries.as_mut().and_then(QuotedEntries::newest) else {
+            return Ok(Vec::new());
+        };
+        let ids = ids.map_err(node_error)?;
+        let state = if ids.iter().any(|id| id == "SYM009") {
+            ConnectionState::Reconnecting
+        } else {
+            ConnectionState::Connected
+        };
+        set_connection_state(state).map_err(node_error)?;
+        let answers: Vec<EntryAnswer> = ids
+            .iter()
+            .filter_map(|id| Some(EntryAnswer::new(id, quote(id)?)))
+            .collect();
+        quotes::report(LICENCE, &answers).map_err(node_error)?;
+        Ok(Vec::new())
+    }
+}
+
+/// The table's answer for `id`, or `None` for the one that waits.
+fn quote(id: &str) -> Option<QuoteAnswer> {
+    let number = id.strip_prefix("SYM").and_then(|n| n.parse::<u16>().ok());
+    let Some(number) = number.filter(|&number| number != 7) else {
+        return Some(QuoteAnswer::Unknown);
+    };
+    if number == 8 {
+        return None;
+    }
+    let amount = if number.is_multiple_of(2) { 1.5 } else { -1.5 };
+    Some(QuoteAnswer::Quote(Quote {
+        price: 100.5 + f64::from(number),
+        decimals: 1,
+        change: Some(QuoteChange {
+            amount,
+            since: QuoteSince::DayBefore,
+        }),
+        traded_at: None,
+    }))
+}
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the SDK's macro takes a function that can refuse the settings"
+)]
+fn prices(_settings: &Settings) -> Result<Prices, String> {
+    // Natively there's no host, so the instance runs without entries.
+    Ok(Prices {
+        entries: quotes::entries().ok(),
+    })
+}
+
 achart_sdk::compute_plugin!(
     bars,
     id = "test.catalog",
     settings = SETTINGS,
     services = SERVICES,
     catalog = symbols,
+    quotes = prices,
     permissions = [achart_sdk::Permission::Storage],
 );

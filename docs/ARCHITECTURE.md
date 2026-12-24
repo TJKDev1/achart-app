@@ -18,9 +18,9 @@ workspace, opens a window and saves. Everything a user sees inside the window is
 plugins written against the engine's public plugin API, the same API anyone can use (VISION §3).
 Today that is two sources, `src.sample` and `src.kraken`, four series, `chart.candles`,
 `chart.line`, `chart.oscillator` and `chart.volume`, two indicators, `ind.ma` and `ind.rsi`, a
-drawing tool, `tool.trendline`, and `shell.default`, which lays out every window with the
-Workstation layout. The engine's `ChartView` lays each chart out and draws the series the graph
-places on it.
+drawing tool, `tool.trendline`, a panel, `panel.watchlist` (§19), and `shell.default`, which lays
+out every window with the Workstation layout. The engine's `ChartView` lays each chart out and draws
+the series the graph places on it.
 
 Code goes in the engine when a second app on the engine would otherwise write it again; code
 that decides how AChart looks or which markets it trades on stays here (engine ADR 0023). When
@@ -40,7 +40,7 @@ The app uses only the engine's public API, through these crates:
 | `achart-draw` | Draw commands, theme tokens and input events |
 | `achart-view` | The chart layout a window shows and saves (engine ADR 0058) |
 | `achart-sdk` | Used by plugins only, to export a node, series or shell to the host |
-| `achart-ui` | Used by `shell.default` and host screens (settings and trust-mark setup) for widgets built on theme tokens |
+| `achart-ui` | Used by `shell.default`, `panel.watchlist` and host screens (settings and trust-mark setup) for widgets built on theme tokens |
 | `achart-market-series` | Used by `chart.candles` only, for the engine's candles |
 | `achart-indicator-maths` | Used by `ind.rsi` only, for the maths ChartScript's `rsi` runs too |
 | `achart-indicators` | Used by `ind.ma` only, for the engine's simple and exponential averages |
@@ -188,6 +188,7 @@ app lists the missing plugins and stops. The log points to `scripts/build-plugin
 | `ind.rsi` | none | no |
 | `shell.default` | none | yes |
 | `tool.trendline` | none | no |
+| `panel.watchlist` | `bus`: publishes on `symbol.1` and `watchlist.edit.1` | no |
 
 A series plugin loads with `Host::load_series_plugin`, as a kind of series rather than of node.
 It gets no permissions whatever its row says, since the host refuses every call a series makes
@@ -380,7 +381,8 @@ missing or unreadable on startup, setup opens again, replacing the file when con
   user had is lost or runs unseen.
 - **A new workspace.** With no `workspace.json`, the app adds a node of `src.sample` with the
   settings from `preferences.toml`, which also gives the workspace its copy of your defaults for
-  `src.sample`, and opens one window with a chart of every bar, whose symbol is `SAMPLE`.
+  `src.sample`, and opens one window with a chart of every bar, whose symbol is `SAMPLE`, and an
+  empty watchlist beside it (§19).
 - **A damaged workspace.** If `workspace.json` isn't text, isn't valid workspace JSON, or its graph
   doesn't load, what happens depends on where it is:
   - A named workspace, in the data folder's `workspaces`, holds nothing else, so its whole folder
@@ -486,6 +488,7 @@ Before each step the app:
   and takes their answers (§12);
 - while the command palette is open, runs its Enter that waits for catalogs and ticks its
   providers (§17);
+- gives the host the symbols of a watchlist on screen to quote (§19);
 - takes down a series problem that showed for 5 seconds (§11), and the toast of an undo or a
   redo once it showed for 6 (§14);
 - autosaves, as §8 says.
@@ -524,6 +527,7 @@ one is over its budget:
 | `src.kraken` | 152,000 | Catalog, JSON reader and SDK network calls |
 | `shell.default` | 198,000 | `achart-ui` widget library for the Workstation layout |
 | `tool.trendline` | 38,000 | The engine's trend line; no node or settings |
+| `panel.watchlist` | 171,000 | `achart-ui` widget library for the list and its menu |
 
 Every plugin carries the engine's core, ABI and SDK, so the budget catches size creeping in while
 it's still easy to take out. A change that grows a plugin for a good reason raises its budget in
@@ -710,18 +714,22 @@ and is greyed when there is no such command; the pointer's makes the Set active 
 tool. The rail doesn't scroll, so in a very short window the tools past its foot can be picked only
 from the palette or by a key. The rail hides while no tool plugin is loaded. While no tool plugin is
 installed, the shell hides its "Toggle tools" command with the Command availability call. The right
-dock hides while no panel is open. The status bar along the window's foot, under a window with a
-chart, names the active chart's source, how its connection stands as the source last reported it
-(Connected, Connecting, Reconnecting, Offline or Failed, the last two in `color.warning`), and the
-View's time zone as its city and a short offset, such as `New York UTC−5`. The app keeps its toasts
-and notices above the status bar and the chart's dates. Over a single chart the shell draws a
-top-left price readout and moves the chart's legend below it through the Charts item; split views
-have no readout, since `WindowView` gives no per-pane rectangles. The readout writes the symbol, the
-source's name and the timeframe, then the price, which is the close of candles (engine ADR 0065),
-and its change and change in percent in `color.up-text`, `color.down-text` or `color.text-muted` as
-it rose, fell or stayed. The bars are sized from `size.control`, the height `achart-ui` draws its
-controls at, and icons from `size.icon`. Restore on a chart whose bundled plugin the user removed
-brings it back (§5); for any other plugin it opens the plugin manager.
+dock hides while no panel is open. It shows a panel's buttons only while the pointer is over its
+heading: Close, and Add if the app has a command named after the panel's plugin with `.add` behind
+it. A window has one panel of each plugin, so opening one again in Layout shows the one it has. The
+status bar along the window's foot, under a window with a chart, names the active chart's source,
+how its connection stands as the source last reported it (Connected, Connecting, Reconnecting,
+Offline or Failed, the last two in `color.warning`), and the View's time zone as its city and a
+short offset, such as `New York UTC−5`. The app keeps its toasts and notices above the status bar
+and the chart's dates. Over a single chart the shell draws a top-left price readout and moves the
+chart's legend below it through the Charts item; split views have no readout, since `WindowView`
+gives no per-pane rectangles. The readout writes the symbol, the source's name and the timeframe,
+then the price, which is the close of candles (engine ADR 0065), and its change and change in
+percent in `color.up-text`, `color.down-text` or `color.text-muted` as it rose, fell or stayed, and
+muted after that what the change is measured from. The bars are sized from `size.control`, the
+height `achart-ui` draws its controls at, and icons from `size.icon`. Restore on a chart whose
+bundled plugin the user removed brings it back (§5); for any other plugin it opens the plugin
+manager.
 
 **Chart types, tools and the mode.** The app lists the host's chart-type commands
 (`Host::chart_type_commands`, `chart.type.<kind>`) and, for each loaded tool plugin, a
@@ -1438,3 +1446,34 @@ Linux; and the commit message check on a pull request's commits. The schema lint
 (`scripts/check-schemas.sh`, exceptions in `plugins/schema-lint.toml`) also runs as a test over
 the bundled plugins, so `cargo test` catches a bad schema before CI does. `lefthook install` runs
 the same checks as git hooks. Mutation tests and the slowest checks run locally.
+
+## 19. The watchlist
+
+`panel.watchlist` lists symbols in the shell's right dock, each with its last price and its change over
+a day, or a dash without a price ([ADR 0006](adr/0006-watchlist-list-and-prices.md)). `watchlist.rs`
+edits the list, `watchlist/saved.rs` keeps it in the workspace, `watchlist/rows.rs` makes the panel's
+rows, and `app/watchlist.rs` has the commands and the panel's messages.
+
+**The list** belongs to the workspace, as a state of the app's own (engine ADR 0097) that holds each
+symbol's plugin and catalog entry. It reads whole or not at all, and one that doesn't read is never
+written over. An add, a remove or a move is one undo step. A new workspace
+starts with none. If the panel's plugin is missing, the workspace opens without it and the list stays.
+
+**Prices** come from the sources that provide `source.quotes` (engine ADR 0102), outside the graph.
+Before each step the app gives the host every listed symbol while a window has the panel on screen
+(`Windows::hidden_privileged_panels`), and none otherwise, which closes the connections. After the step it hands each open panel its rows with
+`Host::set_panel_data`: at once if the list or the active chart changed, and at most every 200 ms if a
+price did. `src.kraken` quotes over one WebSocket for all its pairs. A price whose source lost its
+connection is muted, with "Offline" in place of its change.
+
+**In the panel** the symbol of the window's active chart is marked. A click opens a symbol on
+that chart and the charts linked to it, in the chart's own timeframe where the source has it. The arrow
+keys move a ring of their own, Enter opens the row it's on, Delete removes it, and Alt with an arrow
+moves it. A row's menu
+adds, moves and removes. Adding opens the source picker (§12), whose next entry joins the list.
+
+| Command | Chord | Does |
+|---|---|---|
+| `panel.watchlist` | Ctrl+Shift+L (⇧⌘L) | Shows the panel in the window, or hides it if it's on screen |
+| `panel.watchlist.add` | none | Opens the picker to add a symbol |
+| `panel.watchlist.remove` | none | Removes the active chart's symbol |

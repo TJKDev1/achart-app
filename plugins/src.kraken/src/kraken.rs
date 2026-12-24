@@ -13,12 +13,20 @@
 //!   `{"channel":"ohlc","type":"snapshot"|"update","data":[{"symbol":"BTC/USD","open":1.5,...,
 //!   "interval_begin":"2026-12-13T19:59:00.000000000Z","interval":60}]}`, prices as numbers.
 //!
+//! - WebSocket v2, channel `ticker`: an acknowledgement for each symbol, then `{"channel":"ticker",
+//!   "type":"snapshot"|"update","data":[{"symbol":"BTC/USD","last":46969.3,"change":-245.8,...}]}`,
+//!   where `change` is since 24 hours before.
+//!   A pair without a trade in those 24 hours has 0 for both.
+//!
 //! The REST API and WebSocket v2 both name pairs as `BTC/USD`. `AssetPairs`' `wsname` is the
 //! older v1 name, `XBT/USD`, which [`v2_symbol`] turns into the v2 one.
 
 use std::fmt::Write as _;
 
 use achart_sdk::core::Timestamp;
+use achart_sdk::quotes::{
+    MAX_DECIMALS, MAX_MESSAGE_BYTES, Quote, QuoteAnswer, QuoteChange, QuoteSince,
+};
 
 use crate::json::{Json, Reader, quote};
 
@@ -397,6 +405,126 @@ fn acknowledgement(message: &Json, pair: &str) -> Message {
     } else {
         Refusal::Transient(error.into())
     })
+}
+
+/// The WebSocket message that does `method`, `subscribe` or `unsubscribe`, for the tickers of
+/// `pairs`.
+pub(crate) fn ticker_message(method: &str, pairs: &[&String]) -> String {
+    let pairs: Vec<String> = pairs.iter().map(|pair| quote(pair)).collect();
+    format!(
+        r#"{{"method":"{method}","params":{{"channel":"ticker","symbol":[{}]}}}}"#,
+        pairs.join(",")
+    )
+}
+
+/// What a WebSocket message means to the quotes.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum TickerMessage {
+    /// What Kraken says about these pairs: their prices, or why there are none.
+    Answers(Vec<(String, QuoteAnswer)>),
+    /// Kraken took a pair's subscription.
+    Subscribed,
+    /// Kraken refused one pair, with its reason, which may pass.
+    PairRefused { pair: String, message: String },
+    /// Kraken refused a request as a whole, with its reason, such as for too many requests.
+    Refused(String),
+    /// Anything else, such as a heartbeat.
+    Other,
+}
+
+/// Reads one text message from the WebSocket for the quotes.
+///
+/// # Errors
+///
+/// A message that isn't JSON, or a ticker with a field missing.
+pub(crate) fn parse_ticker_message(text: &str) -> Result<TickerMessage, String> {
+    let message = Json::parse(text).map_err(|error| format!("a message isn't JSON: {error}"))?;
+    if message.get("method").is_some() {
+        return Ok(ticker_acknowledgement(&message));
+    }
+    if message.get("channel").and_then(Json::as_str) != Some("ticker") {
+        return Ok(TickerMessage::Other);
+    }
+    message
+        .get("data")
+        .and_then(Json::items)
+        .unwrap_or_default()
+        .iter()
+        .map(|row| ticker(row).ok_or_else(|| "a ticker is malformed".to_owned()))
+        .collect::<Result<_, _>>()
+        .map(TickerMessage::Answers)
+}
+
+/// The answer to a request, which Kraken sends for each pair of it. A refused one names the pair it
+/// is about.
+fn ticker_acknowledgement(message: &Json) -> TickerMessage {
+    if message.get("success").and_then(Json::as_bool) == Some(true) {
+        return TickerMessage::Subscribed;
+    }
+    let mut error = message
+        .get("error")
+        .and_then(Json::as_str)
+        .unwrap_or("no reason given")
+        .to_owned();
+    let Some(symbol) = message.get("symbol").and_then(Json::as_str) else {
+        return TickerMessage::Refused(error);
+    };
+    let pair = symbol.to_owned();
+    if error.contains("not supported") {
+        TickerMessage::Answers(vec![(pair, QuoteAnswer::Unknown)])
+    } else if ["Already subscribed", "Subscription Not Found"].contains(&error.as_str()) {
+        // The pair is as the request to subscribe or unsubscribe wants it.
+        TickerMessage::Other
+    } else {
+        error.truncate(error.floor_char_boundary(MAX_MESSAGE_BYTES));
+        TickerMessage::PairRefused {
+            pair,
+            message: error,
+        }
+    }
+}
+
+/// The pair of a ticker and its quote.
+fn ticker(row: &Json) -> Option<(String, QuoteAnswer)> {
+    let symbol = row.get("symbol")?.as_str()?.to_owned();
+    let last = row.get("last")?;
+    let price = last.as_decimal()?;
+    if price == 0.0 {
+        let message = "no trade in 24 hours".to_owned();
+        return Some((symbol, QuoteAnswer::Refused { message }));
+    }
+    let quote = Quote {
+        price,
+        decimals: number_decimals(last)?,
+        change: row
+            .get("change")
+            .and_then(Json::as_decimal)
+            .map(|amount| QuoteChange {
+                amount,
+                since: QuoteSince::DayBefore,
+            }),
+        // The ticker's `timestamp` is when it was sent, also without a trade.
+        traded_at: None,
+    };
+    Some((symbol, QuoteAnswer::Quote(quote)))
+}
+
+/// How many decimals a number is written with, trailing zeros included: 1 for `49500.0`. Kraken's
+/// ticker writes prices with all of a pair's decimals (the app's ADR 0006).
+fn number_decimals(number: &Json) -> Option<u8> {
+    let Json::Number(text) = number else {
+        return None;
+    };
+    let plain;
+    let text = if text.contains(['e', 'E']) {
+        // Rust writes an `f64` without an exponent.
+        plain = number.as_decimal()?.to_string();
+        &plain
+    } else {
+        text
+    };
+    let decimals = text.split_once('.').map_or(0, |(_, after)| after.len());
+    Some(u8::try_from(decimals).map_or(MAX_DECIMALS, |decimals| decimals.min(MAX_DECIMALS)))
 }
 
 fn ws_bar(row: &Json) -> Option<Bar> {

@@ -62,6 +62,19 @@ hundreds of BTC. The typical volume is the median of the first history's bars th
 with far less volume than that can show as 0. Until the history comes, the feed's bars show as
 many decimals as each value needs.
 
+## Quotes
+
+For a watchlist the plugin quotes many pairs at once (engine ADR 0102): each pair's last price and its
+change since 24 hours before, from the WebSocket's
+[`ticker`](https://docs.kraken.com/api/docs/websocket-v2/ticker) channel. One connection carries every
+pair, and the plugin tells Kraken only of those that join or leave the list. It opens the connection
+while the app shows a list, and closes it after.
+
+Kraken writes a ticker's prices with all of the pair's decimals too, `49500.0`, so the quote's decimals
+are counted there. A pair that didn't trade in 24 hours has a last price of 0, which counts as none. If
+the connection ends, or brings nothing for 30 seconds though Kraken sends a heartbeat every second, the
+plugin connects again after the same waits as a chart's node and asks for the whole list.
+
 ## The catalog
 
 The catalog lists Kraken's pairs from the [AssetPairs](https://docs.kraken.com/api/docs/rest-api/get-tradable-asset-pairs)
@@ -90,14 +103,16 @@ than one a second. The catalog makes one request a day at most, unless its store
 Kraken's [WebSocket guide](https://docs.kraken.com/api/docs/guides/spot-ws-intro) allows about
 150 connection attempts per IP address in 10 minutes and bans an address that goes over for
 10 minutes. The backoff above makes at most 20 attempts in the first 10 minutes of an outage.
-Each chart's node holds its own connection, so many charts open at once multiply both counts.
+Each chart's node holds its own connection, so many charts open at once multiply both counts. The quotes
+hold one more, whatever the length of the list.
 
 ## Terms of use
 
 The plugin uses Kraken's public market data API. Using it is subject to
 [Kraken's terms of service](https://www.kraken.com/legal) for your region. The bars are for your
 own display in AChart: don't redistribute them, publish them or build a product on them through
-this plugin.
+this plugin. The plugin marks its quotes as not for redistribution, so the engine stops a plugin that
+receives them from sending them out.
 
 ## Licence
 
