@@ -1,5 +1,7 @@
 //! Prices, sizes and cash as whole numbers of steps.
 
+use crate::ledger::{Reader, Unreadable, Writer};
+
 /// The most steps a price or a size may have. An `f64` holds every whole number up to there.
 pub(crate) const MAX_STEPS: i64 = 9_000_000_000_000_000;
 /// The most decimals a price or a size may have.
@@ -61,6 +63,20 @@ impl Market {
         })
     }
 
+    pub(crate) fn write(self, to: &mut Writer) {
+        to.put([self.price_decimals, self.size_decimals]);
+        to.int(self.smallest);
+    }
+
+    pub(crate) fn read(from: &mut Reader<'_>) -> Result<Self, Unreadable> {
+        let [price_decimals, size_decimals] = from.take()?;
+        Ok(Self {
+            price_decimals,
+            size_decimals,
+            smallest: from.int()?,
+        })
+    }
+
     /// The smallest order, in steps.
     pub(crate) fn smallest(self) -> i64 {
         self.smallest
@@ -87,6 +103,14 @@ impl Market {
 
     pub(crate) fn cash(self, cash: i128) -> f64 {
         float(cash) / power(self.price_decimals + self.size_decimals)
+    }
+
+    /// The price of each of the coins that cost `paid` together.
+    pub(crate) fn average(self, (paid, coins): (i128, i64)) -> f64 {
+        // In two parts, so coins bought at one price give that price exactly.
+        let coins = i128::from(coins);
+        let steps = float(paid / coins) + float(paid % coins) / float(coins);
+        steps / power(self.price_decimals)
     }
 
     /// The cash of a starting `balance`, or `None` if it is below 0, over 10^12 or not a number.
@@ -117,6 +141,18 @@ impl Costs {
         (is_part(fee) && is_part(slippage)).then_some(Self { fee, slippage })
     }
 
+    pub(crate) fn write(self, to: &mut Writer) {
+        to.put(self.fee.to_le_bytes());
+        to.put(self.slippage.to_le_bytes());
+    }
+
+    pub(crate) fn read(from: &mut Reader<'_>) -> Result<Self, Unreadable> {
+        Ok(Self {
+            fee: from.take().map(u32::from_le_bytes)?,
+            slippage: from.take().map(u32::from_le_bytes)?,
+        })
+    }
+
     /// The fee on a trade worth `value`, rounded up.
     pub(crate) fn fee_on(self, value: i128) -> i128 {
         // Under 10^38, as both factors of a value are at most `MAX_STEPS`.
@@ -137,6 +173,16 @@ impl Costs {
 /// What `size` steps at `price` steps are worth.
 pub(crate) fn value(price: i64, size: i64) -> i128 {
     i128::from(price) * i128::from(size)
+}
+
+/// What is left of what `coins` cost once only `held` of them are, to the nearest step of cash.
+pub(crate) fn part_of((paid, coins): (i128, i64), held: i64) -> i128 {
+    if coins == held {
+        return paid;
+    }
+    let (coins, held) = (i128::from(coins), i128::from(held));
+    // In two parts, since the whole product may be too large.
+    paid / coins * held + (paid % coins * held + coins / 2) / coins
 }
 
 /// A millionth of `amount`, rounded up.

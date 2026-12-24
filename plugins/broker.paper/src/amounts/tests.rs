@@ -1,7 +1,7 @@
 //! Tests of the steps, the fee and the slippage.
 #![expect(clippy::float_cmp, reason = "amounts on a step are exact")]
 
-use super::{Costs, MAX_STEPS, Market, Round, Side, value};
+use super::{Costs, MAX_STEPS, Market, Round, Side, part_of, value};
 
 #[test]
 fn a_decimal_number_is_its_own_step_however_it_rounds() {
@@ -117,4 +117,19 @@ fn slippage_is_against_the_user_and_leaves_a_price() {
 fn a_signed_nothing_is_plain_zero() {
     assert!(Side::Sell.signed(0.0).is_sign_positive());
     assert_eq!((Side::Buy.signed(2.0), Side::Sell.signed(2.0)), (2.0, -2.0));
+}
+
+#[test]
+fn what_a_part_cost_rounds_to_the_nearest_step() {
+    assert_eq!(part_of((100, 3), 3), 100);
+    assert_eq!(part_of((100, 3), 2), 67);
+    assert_eq!(part_of((100, 3), 1), 33);
+    assert_eq!(part_of((100, 3), 0), 0);
+    // As large as an account can be.
+    let paid = value(MAX_STEPS, MAX_STEPS);
+    assert_eq!(part_of((paid, MAX_STEPS), 7), value(MAX_STEPS, 7));
+    assert_eq!(
+        part_of((paid - 1, MAX_STEPS), MAX_STEPS - 1),
+        paid - value(MAX_STEPS, 1) - 1
+    );
 }

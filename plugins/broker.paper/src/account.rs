@@ -49,11 +49,26 @@ pub struct Answer {
     pub remaining: f64,
     /// The fee paid on this fill.
     pub fee: f64,
+    /// The order's limit.
+    pub limit: Option<f64>,
+    /// The price the order waits for, or waited for.
+    pub stop: Option<f64>,
+    /// Whether the order can only make the position smaller.
+    pub closes: bool,
     /// Why the order was refused, ended without a fill or is smaller than it was asked for.
     pub reason: Option<Reason>,
 }
 
+impl Answer {
+    /// Whether the order has ended or was refused. Of any other it is known that it rests.
+    pub(crate) fn is_last(&self) -> bool {
+        self.remaining == 0.0
+    }
+}
+
 /// Why an order was refused, ended without a fill or is smaller than it was asked for.
+///
+/// It is saved by its place here, so a new one goes last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {
     /// Its row is dated before the last one of its input.
@@ -82,12 +97,33 @@ pub enum Reason {
     Replaced,
     /// A row cancelled it.
     Cancelled,
-    /// Its strategy started over.
+    /// Its strategy or the account started over.
     Reset,
     /// Its time is over.
     Expired,
     /// The position it would make smaller is gone.
     Closed,
+}
+
+impl Reason {
+    pub(crate) const ALL: [Self; 16] = [
+        Self::Late,
+        Self::Invalid,
+        Self::TooSmall,
+        Self::TooLarge,
+        Self::NoCash,
+        Self::CutToCash,
+        Self::NothingFree,
+        Self::CutToFree,
+        Self::NoPrice,
+        Self::TooMany,
+        Self::Gone,
+        Self::Replaced,
+        Self::Cancelled,
+        Self::Reset,
+        Self::Expired,
+        Self::Closed,
+    ];
 }
 
 /// An order that rests, as a row of `open_orders`.
@@ -118,6 +154,9 @@ pub struct Standing {
     pub position: f64,
     /// The coins no resting order claims.
     pub free_position: f64,
+    /// What each coin held cost on average, before fees, or `None` if none is held. A sale of a
+    /// part leaves it as it is.
+    pub average: Option<f64>,
     /// The cash.
     pub cash: f64,
     /// The cash no resting order claims.
@@ -134,9 +173,21 @@ struct Seen {
     last_row: Time,
     /// The time of its last answer.
     last_answer: Time,
-    /// The names of the orders that rest, those dated at `last_row`, and those that the stop of an
-    /// order that rests might get. Any other name is of an earlier row, which is refused.
+    /// The names of the orders that rest and those dated at `last_row`. Any other name is of an
+    /// earlier row, which is refused.
     names: BTreeSet<Name>,
+}
+
+impl Seen {
+    /// The id for the stop of the order called `entry`: its own and the first free odd multiple of
+    /// 2^32. The even ones are for a target (engine ADR 0105).
+    fn stop_id(&self, entry: Name) -> Option<i64> {
+        // As many tries as there are names, and one more, find a free one.
+        let turns = (1..).step_by(2).take(self.names.len() + 1);
+        turns
+            .map(|turn: i64| turn * OWN_IDS + entry.id)
+            .find(|&id| !self.names.contains(&Name { id, ..entry }))
+    }
 }
 
 impl Default for Seen {
@@ -159,6 +210,9 @@ pub struct Account {
     cash: i128,
     /// The coins held, in steps.
     held: i64,
+    /// What the coins cost, before fees, and how many that were: those held and those sold since
+    /// the last buy.
+    paid: (i128, i64),
     /// The orders that rest, in the order they were placed.
     resting: Vec<Order>,
     by_hand: Seen,
@@ -193,6 +247,7 @@ impl Account {
             start,
             cash: start,
             held: 0,
+            paid: (0, 0),
             resting: Vec::new(),
             by_hand: Seen::default(),
             by_strategy: Seen::default(),
@@ -241,6 +296,21 @@ impl Account {
         answers
     }
 
+    /// Ends every order, as another account takes the place of this one at the time `now`.
+    pub(crate) fn close(mut self, now: Time) -> Vec<Answer> {
+        let mut doing = Doing {
+            account: &mut self,
+            now,
+            answers: Vec::new(),
+        };
+        doing.end_all(Reason::Reset, |_| true);
+        doing.answers
+    }
+
+    pub(crate) fn resting(&self) -> &[Order] {
+        &self.resting
+    }
+
     /// The orders that rest, in the order they were placed.
     #[must_use]
     pub fn open_orders(&self) -> Vec<OpenOrder> {
@@ -273,6 +343,7 @@ impl Account {
         Standing {
             position: self.market.size(self.held),
             free_position: self.market.size(self.free_coins()),
+            average: (self.held > 0).then(|| self.market.average(self.paid)),
             cash: self.market.cash(self.cash),
             free_cash: self.market.cash(self.free_cash()),
             pnl: worth.map(|worth| self.market.cash(self.cash + worth - self.start)),
@@ -309,26 +380,31 @@ impl Account {
         }
     }
 
-    /// Drops the names that no row and no order can take again.
+    /// Drops the names that no row can take again.
     fn forget_names(&mut self) {
-        // A stop has its order's time, and its id and a multiple of 2^32.
-        let kind = |name: &Name| (name.strategy, name.time, name.id.rem_euclid(OWN_IDS));
-        let with_stop = self
-            .resting
-            .iter()
-            .filter(|order| order.stop_loss.is_some());
-        let making: BTreeSet<_> = with_stop.map(|order| kind(&order.name)).collect();
+        for order in &mut self.resting {
+            let seen = if order.name.strategy {
+                &self.by_strategy
+            } else {
+                &self.by_hand
+            };
+            // Its stop has its time, and no row of that time comes any more.
+            let is_past = order.name.time < seen.last_row;
+            if is_past && order.stop_loss.is_some() && order.stop_id.is_none() {
+                order.stop_id = seen.stop_id(order.name);
+            }
+        }
         let resting: BTreeSet<_> = self.resting.iter().map(|order| order.name).collect();
         for seen in [&mut self.by_hand, &mut self.by_strategy] {
             let last = seen.last_row;
-            seen.names.retain(|name| {
-                name.time == last || resting.contains(name) || making.contains(&kind(name))
-            });
+            seen.names
+                .retain(|name| name.time == last || resting.contains(name));
         }
     }
 }
 
 mod placing;
+mod stored;
 mod trading;
 
 #[cfg(test)]

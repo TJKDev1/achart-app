@@ -15,8 +15,9 @@
 //! A price is a whole number of the market's price steps, a size a whole number of its size steps,
 //! and cash a whole number of price step times size step. So a price times a size is exact, and no
 //! sum drifts however long the account runs. Only a fee and slippage round, always against the
-//! user. A price between two steps, as from a source with more decimals than its market, rounds up
-//! for a buy and down for a sale. A size rounds down.
+//! user. What a coin cost on average rounds to the nearest step of cash, and only at a buy that
+//! follows a sale of a part. A price between two steps, as from a source with more decimals than
+//! its market, rounds up for a buy and down for a sale. A size rounds down.
 //!
 //! What a resting buy may cost and what a resting sale may sell is claimed, and no other order can
 //! use it. The cash and the coins are therefore never below 0. What is held under the market's
@@ -35,7 +36,9 @@
 //!
 //! An order for one bar lives by the bars that are shown, also after a jump back to an older one:
 //! it ends when the second new bar after its own arrives. Its own is the one shown at its placing,
-//! or the one a strategy decided on if that is later.
+//! or the one a strategy decided on if that is later. A new bar that a jump goes on at counts too,
+//! though the order can use only its closing price, so a source that jumps at every bar doesn't
+//! keep it resting. A bar without a price the order needs never counts.
 //!
 //! The stop-limit order is where this differs from ADR 0049 itself. There, one whose stop is
 //! reached inside a bar and whose limit doesn't allow that price rests from the next bar. Here it
@@ -56,6 +59,17 @@
 //! they sell at the market, so the user can always get out. An input can place 250 orders at one
 //! time. With that a saved account stays under the 64 KiB the store takes in one call.
 //!
+//! # Saving
+//!
+//! A [`Ledger`] is the account with the history of its orders: every fill, end and refusal. It gives
+//! an answer out only once it is stored. The store has the account and the newest part of the
+//! history in one value, and the older parts in pages of 128 orders that are never changed, so a
+//! history of any length is read page by page. Each value begins with a version and a checksum. One
+//! that is damaged, or from a newer version, gives an error and no account, so nothing writes over
+//! it. In a full store the oldest page gives way to the account.
+//!
+//! What was saved goes on as after a gap: the price from before counts as seen.
+//!
 //! # What differs from the engine's `BacktestBroker`
 //!
 //! | | `BacktestBroker` | This account |
@@ -72,11 +86,13 @@
 
 mod account;
 mod amounts;
+mod ledger;
 mod orders;
 mod prices;
 
 pub use account::{Account, Answer, OpenOrder, Reason, Standing, Step};
 pub use amounts::{Costs, Market};
+pub use ledger::{Ledger, News, Save, Unreadable, read_page};
 pub use orders::{Name, Row};
 pub use prices::{Bar, Prices};
 

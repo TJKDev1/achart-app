@@ -85,7 +85,11 @@ fn the_stop_of_an_order_comes_with_its_fill() {
 #[test]
 fn a_stop_the_price_is_past_already_closes_at_the_market() {
     let mut paper = Paper::new();
-    let (name, _) = paper.hand(protected(limit(1.0, 95.0), 90.0));
+    let (name, _) = paper.hand(Row {
+        id: Some(7),
+        ..protected(limit(1.0, 95.0), 90.0)
+    });
+    let name = Name { id: 7, ..name };
     paper.see(bar(10, [100.0, 100.0, 85.0, 89.0]));
     assert_eq!(paper.position(), 1.0);
     // Even if the price came back.
@@ -280,7 +284,7 @@ fn a_stop_takes_the_next_free_name() {
     paper.see(tick(0, 100.0));
     let names = paper.resting().into_iter().map(|(name, _)| name);
     let ids: Vec<_> = names.map(|name| (name.time, name.id)).collect();
-    assert_eq!(ids, [(60, 0), (50, 2 << 32)]);
+    assert_eq!(ids, [(60, 0), (50, 3 << 32)]);
 }
 
 #[test]
@@ -457,6 +461,53 @@ fn the_one_bar_of_an_order_passes_while_it_is_set_aside() {
     assert_eq!(paper.resting(), [(one_bar, -3.0)]);
     let ended = paper.see(tick(20, 100.0));
     assert_eq!(reasons(&ended), [(one_bar, Reason::Expired)]);
+}
+
+#[test]
+fn a_bar_without_the_prices_an_order_needs_is_not_its_one_bar() {
+    let close_only = |time| crate::Bar {
+        open: None,
+        high: None,
+        low: None,
+        ..tick(time, 100.0)
+    };
+    // Set aside or not, it is counted by the same rule.
+    for sells in [true, false] {
+        let mut paper = Paper::new();
+        paper.hold(5.0, 100.0);
+        let (one_bar, _) = paper.hand(Row {
+            until: None,
+            ..stop(-5.0, 50.0)
+        });
+        if sells {
+            paper.hand(order(-2.0));
+        }
+        paper.see(close_only(10));
+        paper.see(crate::Bar {
+            open: None,
+            ..tick(10, 100.0)
+        });
+        let answers = paper.see(close_only(20));
+        assert_eq!(reasons(&answers), [], "{sells}");
+        let aside: Vec<_> = paper
+            .account
+            .open_orders()
+            .iter()
+            .map(|order| order.aside)
+            .collect();
+        assert_eq!(
+            aside,
+            if sells {
+                vec![true, false]
+            } else {
+                vec![false]
+            }
+        );
+        // It has them in the next one, so that is its bar.
+        paper.see(tick(30, 100.0));
+        let ended = paper.see(tick(40, 100.0));
+        assert_eq!(reasons(&ended), [(one_bar, Reason::Expired)], "{sells}");
+    }
 }
 
 #[test]

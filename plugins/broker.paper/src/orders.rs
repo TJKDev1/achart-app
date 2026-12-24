@@ -81,6 +81,8 @@ pub(crate) struct Order {
     pub(crate) life: Life,
     /// The price of the stop it gets once it fills, in steps.
     pub(crate) stop_loss: Option<i64>,
+    /// The id of that stop, once no row can take it any more.
+    pub(crate) stop_id: Option<i64>,
     /// The price its claim counts with.
     pub(crate) worst: i64,
     pub(crate) costs: Costs,

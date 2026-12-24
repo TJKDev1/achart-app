@@ -31,11 +31,11 @@ impl Doing<'_> {
             return;
         }
         if row.time < seen.last_row {
-            return self.refuse(name, Reason::Late);
+            return self.refuse(name, row, Reason::Late);
         }
         let at_that_time = seen.names.iter().filter(|other| other.time == row.time);
         if at_that_time.count() >= MAX_AT_ONE_TIME {
-            return self.refuse(name, Reason::TooMany);
+            return self.refuse(name, row, Reason::TooMany);
         }
         seen.last_row = row.time;
         seen.names.insert(name);
@@ -45,7 +45,7 @@ impl Doing<'_> {
             None => Err(Reason::Invalid),
         };
         if let Err(reason) = placed {
-            self.refuse(name, reason);
+            self.refuse(name, row, reason);
         }
         self.settle();
     }
@@ -99,6 +99,7 @@ impl Doing<'_> {
             reached: false,
             life: row.until.map_or(one_bar, Life::Until),
             stop_loss: asked.stop_loss,
+            stop_id: None,
             worst: self.worst_price(&asked)?,
             costs: account.costs,
             after: name.placed_in(account.newest_time()),

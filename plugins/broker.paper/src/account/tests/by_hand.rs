@@ -508,6 +508,56 @@ fn the_profit_counts_the_coins_at_the_last_closing_price() {
 }
 
 #[test]
+fn the_average_is_what_the_coins_held_cost() {
+    let mut paper = Paper::with(10_000, 0);
+    let average = |paper: &Paper| paper.account.standing().average;
+    assert_eq!(average(&paper), None);
+    let mut trade = |size, price| {
+        paper.hand(order(size));
+        paper.see(tick(0, price));
+        average(&paper)
+    };
+    assert_eq!(trade(1.0, 100.0), Some(100.0), "before the fee");
+    assert_eq!(trade(1.0, 110.0), Some(105.0));
+    // A sale leaves it as it is, at any price.
+    assert_eq!(trade(-1.5, 200.0), Some(105.0));
+    assert_eq!(trade(0.5, 95.0), Some(100.0));
+    assert_eq!(trade(-1.0, 50.0), None);
+    assert_eq!(trade(1.0, 60.1), Some(60.1), "it starts over");
+}
+
+#[test]
+fn an_answer_has_what_its_order_asked_for() {
+    let mut paper = Paper::new();
+    let asked = |answers: &[crate::Answer]| {
+        let asked = answers
+            .iter()
+            .map(|answer| (answer.limit, answer.stop, answer.closes));
+        asked.collect::<Vec<_>>()
+    };
+    let both = |size| Row {
+        stop: Some(100.0),
+        ..limit(size, 101.0)
+    };
+    let buy = (Some(101.0), Some(100.0), false);
+    assert_eq!(asked(&paper.hand(both(1.0)).1), [buy]);
+    assert_eq!(asked(&paper.see(tick(0, 100.5))), [buy]);
+    let sale = (Some(101.0), Some(100.0), true);
+    let (name, _) = paper.hand(both(-1.0));
+    let cancel = Row {
+        cancels: Some(name.time),
+        ..Row::default()
+    };
+    assert_eq!(asked(&paper.hand(cancel).1), [sale]);
+    // And one that is refused what its row had, if that is a number.
+    assert_eq!(asked(&paper.hand(both(-0.001)).1), [sale]);
+    assert_eq!(asked(&paper.hand(both(0.001)).1), [buy]);
+    let (_, refused) = paper.hand(stop(-1.0, f64::NAN));
+    assert_eq!(why(&refused), [Reason::Invalid]);
+    assert_eq!(asked(&refused), [(None, None, true)]);
+}
+
+#[test]
 fn only_the_names_that_can_come_again_are_kept() {
     let mut paper = Paper::new();
     // Two at one time, of which one ended at once. The stop of the other can't get its name.
