@@ -200,10 +200,11 @@ fn resolved_checks_catch_low_contrast_purple_teal_accent_and_live_hue() {
 
 /// The violations of eight lines in `colours`.
 fn line_violations(colours: [&str; 8]) -> Vec<String> {
-    let text: String = (1..)
+    let text = (1..)
         .zip(colours)
-        .map(|(number, colour)| format!("color.series-{number} = \"{colour}\"\n"))
-        .collect();
+        .map(|(number, colour)| format!("color.series-{number} = \"{colour}\""))
+        .collect::<Vec<_>>()
+        .join("\n");
     let mut violations = Vec::new();
     check_lines_apart(
         "lines",
