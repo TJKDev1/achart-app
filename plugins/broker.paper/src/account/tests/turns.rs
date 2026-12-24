@@ -221,7 +221,7 @@ fn a_claim_whose_stop_was_reached_still_has_one() {
     assert_eq!(aside, [older], "and not {target:?}");
 }
 
-/// Nor does a purchase for one bar go before the others, which only a sale does.
+/// A purchase for one bar has its turn as it came too. Only such a sale goes first.
 #[test]
 fn an_order_that_a_refused_row_names_keeps_its_place() {
     let mut paper = holding(2.0);
