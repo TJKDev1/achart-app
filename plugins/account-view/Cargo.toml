@@ -25,3 +25,5 @@ workspace = true
 
 [dependencies]
 achart-sdk.workspace = true
+# For its words of a reason. A test reads outputs with its columns.
+achart-trading.workspace = true

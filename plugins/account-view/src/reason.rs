@@ -1,5 +1,7 @@
 //! What a broker says of an order that was refused, cut down or ended: our words for the engine's.
 
+use achart_trading::reason as word;
+
 use crate::books::{News, Outcome};
 
 /// What a word of the engine's says about an order.
@@ -13,30 +15,30 @@ pub enum What {
     Ended,
 }
 
-/// The engine's word for a reason (TJKDev1/achartengine#1116), what it says and how we put it.
+/// The engine's word for a reason, what it says and how we put it.
 const WORDS: [(&str, What, &str); 21] = [
-    ("late", What::Stopped, "Too late"),
-    ("invalid", What::Stopped, "Not valid"),
-    ("too-small", What::Stopped, "Too small"),
-    ("too-large", What::Stopped, "Too large"),
-    ("no-cash", What::Stopped, "Too little cash"),
-    ("nothing-free", What::Stopped, "Nothing free"),
-    ("no-price", What::Stopped, "No price"),
-    ("too-many", What::Stopped, "Too many orders"),
-    ("gone", What::Stopped, "Order gone"),
-    ("already-filled", What::Stopped, "Already filled"),
-    ("no-account", What::Stopped, "No account"),
-    ("in-use", What::Stopped, "Account in use"),
+    (word::LATE, What::Stopped, "Too late"),
+    (word::INVALID, What::Stopped, "Not valid"),
+    (word::TOO_SMALL, What::Stopped, "Too small"),
+    (word::TOO_LARGE, What::Stopped, "Too large"),
+    (word::NO_CASH, What::Stopped, "Too little cash"),
+    (word::NOTHING_FREE, What::Stopped, "Nothing free"),
+    (word::NO_PRICE, What::Stopped, "No price"),
+    (word::TOO_MANY, What::Stopped, "Too many orders"),
+    (word::GONE, What::Stopped, "Order gone"),
+    (word::ALREADY_FILLED, What::Stopped, "Already filled"),
+    (word::NO_ACCOUNT, What::Stopped, "No account"),
+    (word::IN_USE, What::Stopped, "Account in use"),
     // The exchange's own words follow.
-    ("exchange", What::Stopped, ""),
-    ("cut-to-cash", What::CutDown, "Cut to cash"),
-    ("cut-to-free", What::CutDown, "Cut to holdings"),
-    ("cancelled", What::Ended, "Cancelled"),
-    ("replaced", What::Ended, "Replaced"),
-    ("expired", What::Ended, "Expired"),
-    ("flat", What::Ended, "Position closed"),
-    ("partner-filled", What::Ended, "Other exit filled"),
-    ("reset", What::Ended, "Reset"),
+    (word::EXCHANGE, What::Stopped, ""),
+    (word::CUT_TO_CASH, What::CutDown, "Cut to cash"),
+    (word::CUT_TO_FREE, What::CutDown, "Cut to holdings"),
+    (word::CANCELLED, What::Ended, "Cancelled"),
+    (word::REPLACED, What::Ended, "Replaced"),
+    (word::EXPIRED, What::Ended, "Expired"),
+    (word::FLAT, What::Ended, "Position closed"),
+    (word::PARTNER_FILLED, What::Ended, "Other exit filled"),
+    (word::RESET, What::Ended, "Reset"),
 ];
 
 /// What `word` says and how we put it, if we know it.
@@ -66,7 +68,7 @@ pub fn is_refusal(news: &News) -> bool {
 /// one it was placed with. Any other end without a row before it lacks what the order had left.
 #[must_use]
 pub fn is_new_order(news: &News) -> bool {
-    let was_over = news.reason.as_deref() == Some("expired");
+    let was_over = news.reason.as_deref() == Some(word::EXPIRED);
     let is_new = was_over || news.by_broker;
     is_refusal(news) || is_new && news.outcome == Outcome::EndedAtOnce
 }
