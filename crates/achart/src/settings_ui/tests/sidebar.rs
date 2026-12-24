@@ -130,6 +130,25 @@ fn the_shortcut_goes_to_the_search_and_sends_what_was_typed() {
 }
 
 #[test]
+fn the_shortcut_selects_what_is_already_searched_for() {
+    let fx = Fixture::new("sidebar-find-again");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
+    for query in ["up", "body"] {
+        assert_eq!(ui.input(env, &f_with(primary()), SIZE).actions, []);
+        drop(ui.text(env, &TextEvent::Commit(query.into())));
+        assert_eq!(ui.query, query);
+        drop(ui.draw(env, SIZE));
+    }
+    // Also from a result.
+    ui.focus = Focus::Pane;
+    drop(ui.input(env, &f_with(primary()), SIZE));
+    drop(ui.text(env, &TextEvent::Commit("wick".into())));
+    assert_eq!(ui.query, "wick");
+}
+
+#[test]
 fn the_search_field_has_an_outline_its_ring_and_its_keys() {
     let fx = Fixture::new("sidebar-field");
     let theme = Theme::new(Mode::Dark);

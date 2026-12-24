@@ -2,7 +2,7 @@
 //! (`docs/SETTINGS.md` §7).
 
 use achart_desktop::{Platform, TextArea};
-use achart_draw::input::{Input, Key, KeyState, TextEvent};
+use achart_draw::input::{Input, Key, KeyEvent, KeyState, TextEvent};
 use achart_draw::text::{Measure, Run};
 use achart_draw::theme::{ColorToken, FontToken, LengthToken, Lengths, WeightToken};
 use achart_draw::{Command, Font, Rect, Weight};
@@ -244,10 +244,20 @@ impl SettingsUi {
         }
     }
 
-    /// Goes to the search field, and sends what was typed where the focus was.
-    pub(super) fn find(&mut self, env: SettingsEnv<'_>) -> Outcome {
+    /// Goes to the search field on `shortcut`, and sends what was typed where the focus was. What
+    /// the field has is selected, so typing starts a new search.
+    pub(super) fn find(&mut self, env: SettingsEnv<'_>, shortcut: &Input) -> Outcome {
         let actions = self.leave(env, self.focus);
         self.focus_search();
+        if let Input::Key(event) = shortcut {
+            let a = Key::Character("a".into());
+            let select_all = Input::Key(KeyEvent {
+                key: a.clone(),
+                unmodified: a,
+                ..event.clone()
+            });
+            let _selected = self.drive_part(env, &select_all, Focus::Sidebar);
+        }
         Outcome {
             actions,
             redraw: true,

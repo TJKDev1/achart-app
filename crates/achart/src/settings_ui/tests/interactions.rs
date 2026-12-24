@@ -570,6 +570,14 @@ fn a_search_dims_the_pages_without_a_result_and_changes_nothing_else() {
     assert_eq!(search("hollow"), ["Changed", "Candles"]);
     assert_eq!(search("zzzz"), ["Changed"]);
     assert_eq!(search(""), all);
+
+    // Without a chart one page has the only result.
+    let query = "hollow";
+    let found = search_fields(fx.env(&theme), None, query).hits;
+    assert_eq!(found.len(), 1);
+    let mut ui = SettingsUi::open_full(fx.window, None);
+    send(&mut ui, &fx.host, vec![ChromeMessage::Search(query.into())]);
+    assert_eq!(bright(&ui), ["Changed", "Candles"]);
 }
 
 #[test]

@@ -124,9 +124,10 @@ row says so under the field, with a link to that scope:
 
 ### The dot
 
-One quiet 6 px dot marks a value that isn't the plugin's default, whichever layer set it. One
-style for every layer. It appears on field rows, legend names, nav items and Changed rows.
-Typing the default value keeps the dot, since the value is now pinned; Reset removes it.
+One quiet 6 px dot, in one style for every layer. On a field row it means that some layer sets the
+value, also to the plugin's default: typing the default keeps the dot, since the value is now
+pinned, and Reset removes it. The navigation and Changed show only values that differ, so a page
+gets its dot for those alone. Legend names have the dot too.
 
 Hovering or focusing the dot opens its card: where the value is set, "Default 14 bars", then one
 vertical list of actions: Reset, "Use on all charts", "Only BTC-PERP charts", "Only BTC-PERP 1h
@@ -186,12 +187,13 @@ an undo the toast offers Redo ("Undone: hollow up candles").
 
 **Search** finds fields across every plugin and App. Ctrl+F, or ⌘F on macOS, goes to it from
 anywhere in the dialog, also from an open list, dot's card or colour picker, which it closes. The
-empty field shows those keys. The Quick panel has no search. Labels and aliases match even when the
-letters appear in order with gaps. These matches rank above keywords, followed by matches in the
-page name, group or help. Results are grouped by page, the page of the best match first, each with
-where its changes apply and a way to the whole page. They can be edited in place. While a search
-shows, the navigation dims the pages without a result, and changes nothing else. With no results,
-search suggests the nearest term, or a common one if none is near.
+empty field shows those keys. A search already there is selected, so typing replaces it. The Quick
+panel has no search. Labels and aliases match even when the letters appear in order with gaps. These
+matches rank above keywords, followed by matches in the page name, group or help. Results are
+grouped by page, the page of the best match first, each with where its changes apply and a way to
+the whole page. They can be edited in place. While a search shows, the navigation dims the pages
+without a result, and changes nothing else. With no results, search suggests the nearest term, or a
+common one if none is near.
 
 **Changed** lists every value that isn't a default, grouped by page (Appearance, Candles, EMA 50),
 each with the default, where it is set and Reset. A filter shows all of them, This chart or All

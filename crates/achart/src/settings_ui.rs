@@ -1187,7 +1187,7 @@ impl SettingsUi {
     fn key_input(&mut self, env: SettingsEnv<'_>, input: &Input) -> Outcome {
         self.focus = self.focused_part(env);
         if self.finds(input) && !self.is_composing() {
-            return self.find(env);
+            return self.find(env, input);
         }
         // The form of an object that is gone uses no key, so Escape still closes Settings.
         let mut outcome = match tab::direction(input) {
