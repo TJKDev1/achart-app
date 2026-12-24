@@ -142,6 +142,7 @@ impl Doing<'_> {
             name,
             side: Side::Sell,
             size,
+            asked: size,
             limit: None,
             stop: Some(price),
             reached: bar.close.is_some_and(|close| close <= stop),
@@ -220,11 +221,15 @@ impl Doing<'_> {
 
     /// Refuses the `row` that asks for an order called `name`.
     pub(super) fn refuse(&mut self, name: Name, row: &Row, reason: Reason) {
-        let known = |price: Option<f64>| price.filter(|price| price.is_finite());
-        let closes = row.quantity.is_some_and(f64::is_sign_negative);
+        let known = |number: Option<f64>| number.filter(|number| number.is_finite());
+        let asked = known(row.quantity);
         let answer = Answer {
+            asked,
+            limit: known(row.limit),
+            stop: known(row.stop),
+            closes: asked.is_some_and(f64::is_sign_negative),
             reason: Some(reason),
-            ..self.about(name, (known(row.limit), known(row.stop), closes))
+            ..self.about(name)
         };
         self.answers.push(answer);
     }
@@ -251,21 +256,18 @@ impl Doing<'_> {
     fn about_order(&mut self, order: &Order) -> Answer {
         let market = self.account.market;
         let price = |steps: Option<i64>| steps.map(|steps| market.price(steps));
-        let asked = (
-            price(order.limit),
-            price(order.stop),
-            order.side == Side::Sell,
-        );
-        self.about(order.name, asked)
+        Answer {
+            asked: Some(order.side.signed(market.size(order.asked))),
+            limit: price(order.limit),
+            stop: price(order.stop),
+            closes: order.side == Side::Sell,
+            ..self.about(order.name)
+        }
     }
 
     /// An answer about `name` that nothing filled and nothing rests, dated no earlier than the last
-    /// one for its input. The order asked for the `limit` and the `stop`.
-    fn about(
-        &mut self,
-        name: Name,
-        (limit, stop, closes): (Option<f64>, Option<f64>, bool),
-    ) -> Answer {
+    /// one for its input.
+    fn about(&mut self, name: Name) -> Answer {
         let bar = self.account.bar;
         let date = if name.strategy { bar } else { Some(self.now) };
         let seen = self.account.seen(name.strategy);
@@ -277,9 +279,10 @@ impl Doing<'_> {
             price: None,
             remaining: 0.0,
             fee: 0.0,
-            limit,
-            stop,
-            closes,
+            asked: None,
+            limit: None,
+            stop: None,
+            closes: false,
             reason: None,
         }
     }

@@ -48,6 +48,7 @@ fn order(id: i64) -> Order {
         },
         side: if id % 3 == 0 { Side::Sell } else { Side::Buy },
         size: 11,
+        asked: 24,
         limit: Some(12),
         stop: Some(13),
         reached: id % 5 == 0,
@@ -121,18 +122,22 @@ fn the_fullest_account_fits_one_call_to_the_store() {
         price: Some(1.0),
         remaining: 0.0,
         fee: 1.0,
+        asked: Some(1.0),
         limit: Some(1.0),
         stop: Some(1.0),
         closes: false,
         reason: Some(Reason::Late),
     };
+    let (name, market) = ("n".repeat(200), "m".repeat(200));
     let mut to = Writer::new();
+    to.text(&name);
+    to.text(&market);
     account.write(&mut to);
     to.put([0; 24]);
     Answer::write_all(&vec![last; PAGE - 1], &mut to);
     let value = to.finish();
-    let ledger = Ledger::open("", Some(&value), account).unwrap();
-    assert_eq!(ledger.save().values, [(Ledger::key(""), value.clone())]);
+    let ledger = Ledger::open(&name, &market, Some(&value), account).unwrap();
+    assert_eq!(ledger.save().values, [(Ledger::key(&name), value.clone())]);
     let size = value.len();
 
     assert!(size < MOST, "{size}");
@@ -151,6 +156,7 @@ fn every_reason_is_read_as_it_was_written() {
         price,
         remaining: 0.0,
         fee: 4.0,
+        asked: Some(-7.0),
         limit: Some(5.0),
         stop: None,
         closes: true,
@@ -171,9 +177,32 @@ fn every_reason_is_read_as_it_was_written() {
     (0..2).for_each(|_| to.int(0));
     to.flag(false);
     to.int(0);
-    (0..3).for_each(|_| to.flag(false));
+    (0..4).for_each(|_| to.flag(false));
     to.maybe(Some([16]), Writer::put);
     let bytes = to.finish();
     let read = Answer::read(&mut Reader::new(&bytes).unwrap());
     assert_eq!(read, Err(Unreadable::Damaged));
+}
+
+#[test]
+fn every_reason_has_the_word_that_all_brokers_write() {
+    let words = [
+        "late",
+        "invalid",
+        "too-small",
+        "too-large",
+        "no-cash",
+        "cut-to-cash",
+        "nothing-free",
+        "cut-to-free",
+        "no-price",
+        "too-many",
+        "gone",
+        "replaced",
+        "cancelled",
+        "reset",
+        "expired",
+        "flat",
+    ];
+    assert_eq!(Reason::ALL.map(Reason::word), words);
 }

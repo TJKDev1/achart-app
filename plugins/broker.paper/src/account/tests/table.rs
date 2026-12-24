@@ -394,6 +394,32 @@ fn a_new_bar_that_a_jump_goes_on_at_is_the_one_bar_of_an_order() {
     assert_eq!(why(&paper.see(tick(22, 100.0))), [Reason::Expired]);
 }
 
+#[test]
+fn an_order_placed_in_a_gap_has_the_first_bar_after_it_as_its_own() {
+    let one_bar = Row {
+        until: None,
+        ..limit(1.0, 95.0)
+    };
+    for strategy in [true, false] {
+        let mut paper = Paper::new();
+        paper.see(tick(10, 100.0));
+        // As the app starts again.
+        paper.account.jumps = true;
+        if strategy {
+            paper.step(Step {
+                strategy_rows: vec![decided(10, 0, one_bar)],
+                ..Step::default()
+            });
+        } else {
+            paper.hand(one_bar);
+        }
+        assert_eq!(paper.see(tick(20, 100.0)), []);
+        assert_eq!(paper.see(tick(20, 99.0)), []);
+        let filled = paper.see(bar(21, [100.0, 100.0, 94.0, 100.0]));
+        assert_eq!(fills(&filled)[0].2, 95.0, "bar 21 is its one bar");
+    }
+}
+
 /// What fills in bars 11 and 12 of `asked`, an order for one bar that a strategy decided on at 11.
 /// Its row comes one step before its bar, with it, or one step after.
 fn decided_at_eleven(asked: Row) -> [Vec<f64>; 3] {

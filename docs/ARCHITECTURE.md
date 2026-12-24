@@ -1591,9 +1591,10 @@ opens the account again, as after a restart. One value has the account and the n
 history, and pages of 128 orders have the older parts and never change. A save gives the new pages
 first and the account last, so a crash between two writes leaves the account as it was before. A full
 store can make room by giving up the oldest page. Each value begins with a version and a checksum.
-One that is damaged, or from a newer version, is an error without an account, so nothing writes over
-it. An account that starts over has pages of its own, and the old ones can be deleted once it is
-saved. A test keeps the largest account under the 64 KiB of one host call.
+The account's also has its name and its market. One that is damaged, from a newer version or of
+another market is an error without an account, so nothing writes over it. An account that starts over
+has pages of its own, and the old ones can be deleted once it is saved. It still knows the rows it
+took in, so none counts twice. A test keeps the largest account under the 64 KiB of one host call.
 
 A test runs random orders and prices, sometimes with a restart in between, and works out the cash,
 the coins and their average cost a second time from the fills alone after every step.

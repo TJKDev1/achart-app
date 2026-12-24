@@ -125,6 +125,8 @@ fn what_a_part_cost_rounds_to_the_nearest_step() {
     assert_eq!(part_of((100, 3), 2), 67);
     assert_eq!(part_of((100, 3), 1), 33);
     assert_eq!(part_of((100, 3), 0), 0);
+    // 1.6 and 0.8 round up, 2.4 rounds down.
+    assert_eq!([2, 1, 3].map(|held| part_of((4, 5), held)), [2, 1, 2]);
     // As large as an account can be.
     let paid = value(MAX_STEPS, MAX_STEPS);
     assert_eq!(part_of((paid, MAX_STEPS), 7), value(MAX_STEPS, 7));

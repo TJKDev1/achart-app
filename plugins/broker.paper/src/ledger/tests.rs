@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 use super::{Ledger, PAGE, Save, Unreadable, read_page};
 use crate::{Account, Answer, Bar, Costs, Market, Prices, Reason, Row, Step, UNTIL_CANCELLED};
 
+const MARKET: &str = "src.test:BTC/USD";
+
 /// What the host keeps for the plugin.
 #[derive(Clone, Default)]
 struct Store(BTreeMap<String, Vec<u8>>);
@@ -32,7 +34,7 @@ impl Store {
 
     fn open(&self) -> Result<Ledger, Unreadable> {
         let stored = self.0.get(&Ledger::key("main"));
-        Ledger::open("main", stored.map(Vec::as_slice), fresh())
+        Ledger::open("main", MARKET, stored.map(Vec::as_slice), fresh())
     }
 
     /// Every fill of `ledger`, read from its pages.
@@ -57,7 +59,7 @@ fn fresh() -> Account {
 
 /// A ledger after a first price of 100.
 fn opened() -> Ledger {
-    let mut ledger = Ledger::open("main", None, fresh()).unwrap();
+    let mut ledger = Ledger::open("main", MARKET, None, fresh()).unwrap();
     see(&mut ledger, 1, 100.0);
     ledger
 }
@@ -276,7 +278,7 @@ fn a_history_of_any_length_is_read_from_its_pages() {
 fn ledger_after_a_gap(ledger: &Ledger) -> Ledger {
     let save = ledger.save();
     let (_, account) = save.values.last().unwrap();
-    Ledger::open("main", Some(account), fresh()).unwrap()
+    Ledger::open("main", MARKET, Some(account), fresh()).unwrap()
 }
 
 #[test]
@@ -430,7 +432,8 @@ fn an_account_that_starts_over_leaves_the_old_one_whole_until_it_is_saved() {
     let before = store.open().unwrap();
 
     ledger.start_over(4, fresh());
-    assert_eq!(ledger.account(), &fresh());
+    assert_eq!(ledger.account().standing(), fresh().standing());
+    assert_eq!(ledger.account().open_orders(), []);
     // What rested has ended, which the new history begins with.
     let ended: Vec<_> = ledger
         .recent()
@@ -467,7 +470,7 @@ fn an_account_that_starts_over_leaves_the_old_one_whole_until_it_is_saved() {
 #[test]
 fn only_old_pages_of_the_same_account_are_left_over() {
     let named = |name| {
-        let mut ledger = Ledger::open(name, None, fresh()).unwrap();
+        let mut ledger = Ledger::open(name, MARKET, None, fresh()).unwrap();
         for _ in 0..3 {
             ledger.start_over(4, fresh());
         }
@@ -522,7 +525,7 @@ fn what_is_stored_ends_where_it_should() {
     let (_, account) = &save.values[0];
     assert_eq!(read_page(Some(account)), Err(Unreadable::Damaged));
     let page = super::write_page(&[]);
-    let read = Ledger::open("main", Some(&page), fresh());
+    let read = Ledger::open("main", MARKET, Some(&page), fresh());
     assert_eq!(read, Err(Unreadable::Damaged));
 }
 
@@ -551,4 +554,114 @@ fn an_account_that_starts_over_with_nothing_resting_is_saved_and_has_all_its_pag
     // The page that was given up was one of the old account.
     assert_eq!(ledger.page_keys().count(), 1);
     assert_eq!(names(&store.history(&ledger)).len(), 200);
+}
+
+#[test]
+fn an_accounts_key_has_its_name() {
+    // The stored accounts are found by it, so another form would lose them all.
+    assert_eq!(Ledger::key("main"), "account:main");
+    assert_eq!(Ledger::key("0:a"), "account:0:a");
+}
+
+#[test]
+fn an_account_of_another_market_or_name_is_an_error() {
+    let (mut ledger, mut store) = (opened(), Store::default());
+    buy(&mut ledger, 2, 1);
+    save(&mut ledger, &mut store);
+    let value = store.0.get("account:main").map(Vec::as_slice);
+    let open = |name, market| Ledger::open(name, market, value, fresh()).err();
+    assert_eq!(open("main", MARKET), None);
+    assert_eq!(open("main", "src.test:ETH/USD"), Some(Unreadable::Another));
+    assert_eq!(open("other", MARKET), Some(Unreadable::Another));
+}
+
+#[test]
+fn a_page_given_up_after_a_restart_is_saved() {
+    let (mut ledger, mut store) = (opened(), Store::default());
+    buy(&mut ledger, 2, 200);
+    buy(&mut ledger, 3, 200);
+    save(&mut ledger, &mut store);
+    let mut read = store.open().unwrap();
+    let key = read.give_up_page().unwrap();
+    store.0.remove(&key);
+    assert!(read.needs_save(), "or the store's account lists the page");
+    save(&mut read, &mut store);
+    let read = store.open().unwrap();
+    assert!(!read.page_keys().any(|left| left == key));
+    assert_eq!(store.history(&read).len(), 400 - PAGE);
+}
+
+#[test]
+fn a_resting_order_is_saved_once() {
+    let (mut ledger, mut store) = (opened(), Store::default());
+    ledger.step(&Step {
+        now: 2,
+        hand_rows: vec![Row {
+            time: 2,
+            id: Some(0),
+            quantity: Some(1.0),
+            limit: Some(50.0),
+            until: Some(UNTIL_CANCELLED),
+            ..Row::default()
+        }],
+        ..Step::default()
+    });
+    assert!(ledger.needs_save());
+    save(&mut ledger, &mut store);
+    for (now, price) in [(3, 100.0), (4, 101.0)] {
+        see(&mut ledger, now, price);
+        assert!(!ledger.needs_save(), "a price alone at {now}");
+    }
+}
+
+#[test]
+fn an_account_that_starts_over_takes_no_row_a_second_time() {
+    let row = |time, id| Row {
+        time,
+        id: Some(id),
+        quantity: Some(1.0),
+        limit: Some(50.0),
+        until: Some(UNTIL_CANCELLED),
+        ..Row::default()
+    };
+    let rows = [row(2, 0), row(3, 0), row(3, 1)];
+    for strategy in [true, false] {
+        let mut ledger = opened();
+        let send = |ledger: &mut Ledger, rows: &[Row]| {
+            let before = ledger.untold.len();
+            let (by_strategy, by_hand) = if strategy {
+                (rows, &[][..])
+            } else {
+                (&[][..], rows)
+            };
+            ledger.step(&Step {
+                now: 5,
+                strategy_rows: by_strategy.to_vec(),
+                hand_rows: by_hand.to_vec(),
+                ..Step::default()
+            });
+            let new = ledger.untold[before..].iter();
+            new.map(|answer| (answer.name.time, answer.name.id, answer.reason))
+                .collect::<Vec<_>>()
+        };
+        send(&mut ledger, &rows);
+        ledger.start_over(4, fresh());
+        assert_eq!(ledger.recent().len(), 3, "each ended");
+        // Also once it is saved and read.
+        let mut read = ledger_after_a_gap(&ledger);
+        for ledger in [&mut ledger, &mut read] {
+            // Those of the last time are known, and one from before that is late.
+            assert_eq!(send(ledger, &rows), [(2, 0, Some(Reason::Late))]);
+            assert_eq!(send(ledger, &[row(3, 2)]), [(3, 2, None)]);
+        }
+    }
+}
+
+#[test]
+fn an_account_that_starts_over_knows_the_prices() {
+    let mut ledger = opened();
+    ledger.start_over(2, fresh());
+    // An order at the market can come at once, and waits for the next price.
+    buy(&mut ledger, 3, 1);
+    assert_eq!(ledger.recent()[0].price, Some(100.0));
 }

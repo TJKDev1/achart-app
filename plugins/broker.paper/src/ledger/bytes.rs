@@ -30,6 +30,12 @@ impl Writer {
         self.put(value.to_le_bytes());
     }
 
+    /// A text behind its length.
+    pub(crate) fn text(&mut self, value: &str) {
+        self.put(u64::try_from(value.len()).unwrap_or(u64::MAX).to_le_bytes());
+        self.0.extend(value.as_bytes());
+    }
+
     pub(crate) fn flag(&mut self, value: bool) {
         self.put([u8::from(value)]);
     }
@@ -91,6 +97,14 @@ impl<'a> Reader<'a> {
 
     pub(crate) fn float(&mut self) -> Result<f64, Unreadable> {
         self.take().map(f64::from_le_bytes)
+    }
+
+    pub(crate) fn text(&mut self) -> Result<&'a str, Unreadable> {
+        let length = usize::try_from(u64::from_le_bytes(self.take()?)).ok();
+        let split = length.and_then(|length| self.0.split_at_checked(length));
+        let (text, rest) = split.ok_or(Unreadable::Damaged)?;
+        self.0 = rest;
+        std::str::from_utf8(text).ok().ok_or(Unreadable::Damaged)
     }
 
     pub(crate) fn flag(&mut self) -> Result<bool, Unreadable> {

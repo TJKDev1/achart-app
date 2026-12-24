@@ -92,6 +92,7 @@ impl Order {
         self.name.write(to);
         to.flag(self.side == Side::Buy);
         to.int(self.size);
+        to.int(self.asked);
         to.maybe(self.limit, Writer::int);
         to.maybe(self.stop, Writer::int);
         to.flag(self.reached);
@@ -119,6 +120,7 @@ impl Order {
             name: Name::read(from)?,
             side: if from.flag()? { Side::Buy } else { Side::Sell },
             size: from.int()?,
+            asked: from.int()?,
             limit: from.maybe(Reader::int)?,
             stop: from.maybe(Reader::int)?,
             reached: from.flag()?,
@@ -150,6 +152,7 @@ impl Answer {
         to.float(self.quantity);
         to.maybe(self.price, Writer::float);
         to.float(self.fee);
+        to.maybe(self.asked, Writer::float);
         to.maybe(self.limit, Writer::float);
         to.maybe(self.stop, Writer::float);
         to.flag(self.closes);
@@ -164,6 +167,7 @@ impl Answer {
             price: from.maybe(Reader::float)?,
             remaining: 0.0,
             fee: from.float()?,
+            asked: from.maybe(Reader::float)?,
             limit: from.maybe(Reader::float)?,
             stop: from.maybe(Reader::float)?,
             closes: from.flag()?,

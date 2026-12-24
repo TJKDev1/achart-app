@@ -20,6 +20,8 @@ pub enum Unreadable {
     Newer,
     /// It isn't what was written, or a page that should be there is missing.
     Damaged,
+    /// It is the account of another market, or of another name.
+    Another,
 }
 
 /// What to put in the store, from [`Ledger::save`].
@@ -55,7 +57,8 @@ pub struct News {
 ///
 /// # What a broker does with it
 ///
-/// 1. It reads the value under [`key`](Self::key) and [opens](Self::open) the account with it.
+/// 1. It reads the value under [`key`](Self::key) and [opens](Self::open) the account with it. If
+///    that gives an error, it writes nothing and refuses every order.
 /// 2. It passes on each [step](Self::step). While [`needs_save`](Self::needs_save), it makes a
 ///    [save](Self::save) and stores its values one after another.
 /// 3. Once the last one is stored, [`stored`](Self::stored) gives what it may tell. So no answer
@@ -74,8 +77,9 @@ pub struct News {
 /// last one to save would win, over pages from both.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ledger {
-    /// The name the user gave the account.
+    /// The name the user gave the account, and the market it trades.
     name: String,
+    market: String,
     account: Account,
     /// How often it started over. Each time has pages of its own.
     run: u64,
@@ -105,14 +109,23 @@ impl Ledger {
     /// The account called `name` from the value `stored` under its [`key`](Self::key), or `fresh`
     /// if there is none yet.
     ///
+    /// `market` tells its market from every other, such as the source and the symbol. It takes at
+    /// most 200 bytes. A saved account keeps the steps of prices and sizes it began with.
+    ///
     /// The first price after that counts as one after a gap.
     ///
     /// # Errors
     ///
     /// Why the value can't be read. There is no account then, so nothing to write over it.
-    pub fn open(name: &str, stored: Option<&[u8]>, fresh: Account) -> Result<Self, Unreadable> {
+    pub fn open(
+        name: &str,
+        market: &str,
+        stored: Option<&[u8]>,
+        fresh: Account,
+    ) -> Result<Self, Unreadable> {
         let mut ledger = Self {
             name: name.to_owned(),
+            market: market.to_owned(),
             account: fresh,
             run: 0,
             stored_run: 0,
@@ -126,6 +139,9 @@ impl Ledger {
         };
         if let Some(stored) = stored {
             let mut from = Reader::new(stored)?;
+            if (from.text()?, from.text()?) != (name, market) {
+                return Err(Unreadable::Another);
+            }
             ledger.account = Account::read(&mut from)?;
             ledger.run = from.take().map(u64::from_le_bytes)?;
             ledger.stored_run = ledger.run;
@@ -150,25 +166,25 @@ impl Ledger {
 
     /// See [`Account::step`]. The answers come with [`stored`](Self::stored).
     pub fn step(&mut self, step: &Step) {
-        let before = self.account.resting().to_vec();
+        let before = self.account.saved_orders();
         let answers = self.account.step(step);
         // An order can change without an answer, as when its stop is reached.
-        if !answers.is_empty() || before != self.account.resting() {
+        if !answers.is_empty() || before != self.account.saved_orders() {
             self.changes += 1;
         }
         self.take_down(answers);
     }
 
-    /// Goes on with the account `fresh` at the time `now`, and ends the orders of the old one. The
-    /// history begins with those.
+    /// Goes on with what the account `fresh` holds at the time `now`, and ends the orders of the old
+    /// one. The history begins with those. A row that was taken in before stays taken in.
     pub fn start_over(&mut self, now: Time, fresh: Account) {
-        let old = std::mem::replace(&mut self.account, fresh);
+        let ended = self.account.start_over(now, fresh);
         self.run += 1;
         self.pages = 0;
         self.given_up = 0;
         self.recent.clear();
         self.changes += 1;
-        self.take_down(old.close(now));
+        self.take_down(ended);
     }
 
     fn take_down(&mut self, answers: Vec<Answer>) {
@@ -196,6 +212,8 @@ impl Ledger {
             .collect();
         let pages = self.pages + count(values.len());
         let mut to = Writer::new();
+        to.text(&self.name);
+        to.text(&self.market);
         self.account.write(&mut to);
         to.put(self.run.to_le_bytes());
         to.put(pages.to_le_bytes());
@@ -236,14 +254,18 @@ impl Ledger {
     }
 
     /// Gives up the oldest page of the history, so the account can be saved in a full store.
-    /// Returns its key, to delete it, or `None` if there is no page.
+    /// Returns its key, to delete it, or `None` if there is no page. The account then needs a save.
     pub fn give_up_page(&mut self) -> Option<String> {
         let page = Some(self.given_up).filter(|&page| page < self.pages)?;
         self.given_up += 1;
+        self.changes += 1;
         Some(self.page_key(page))
     }
 
     /// The newest part of the history, oldest first. What is before it is on the pages.
+    ///
+    /// It has answers that aren't stored yet too. A broker tells only of those that
+    /// [`stored`](Self::stored) gave, and of these right after [`open`](Self::open).
     #[must_use]
     pub fn recent(&self) -> &[Answer] {
         &self.recent

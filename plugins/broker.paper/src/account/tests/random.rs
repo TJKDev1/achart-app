@@ -269,6 +269,8 @@ struct Watch {
     ended: BTreeSet<Name>,
     /// The bar shown last.
     shown: Time,
+    /// Whether the account was in a gap before this step, as at its start.
+    in_gap: bool,
     /// The bar each order for one bar counts from, and how many new ones after that it has seen.
     bars: BTreeMap<Name, (Time, usize)>,
 }
@@ -280,6 +282,7 @@ impl Watch {
             placed: BTreeMap::new(),
             ended: BTreeSet::new(),
             shown: Time::MIN,
+            in_gap: true,
             bars: BTreeMap::new(),
         }
     }
@@ -368,13 +371,20 @@ impl Watch {
             }
             // A strategy's was placed before the prices of the step came.
             let was_before = step.prices != Prices::None && order.name.strategy;
-            let shown = if was_before {
+            let shown = if self.in_gap {
+                // Its own bar is the first after the gap.
+                if step.prices == Prices::None {
+                    Time::MAX
+                } else {
+                    self.shown
+                }
+            } else if was_before {
                 was_shown.min(self.shown)
             } else {
                 self.shown
             };
             let from = counts_from(order.name, shown);
-            let bars = usize::from(was_before && is_new && self.shown > from);
+            let bars = usize::from(!self.in_gap && was_before && is_new && self.shown > from);
             self.bars.insert(order.name, (from, bars));
         }
     }
@@ -434,7 +444,7 @@ fn the_account_is_what_its_fills_make_it_after_every_step() {
         };
         let mut run = Run::new(seed);
         let mut watch = Watch::new();
-        let mut has_gap = false;
+        let mut has_gap = true;
         for _ in 0..STEPS {
             let mut step = run.step();
             // Sometimes the app starts again before the step. What it goes on at is then a bar
@@ -447,6 +457,7 @@ fn the_account_is_what_its_fills_make_it_after_every_step() {
             if has_gap && let Prices::Live(bars) = &step.prices {
                 step.prices = Prices::Jump(bars[0]);
             }
+            watch.in_gap = has_gap;
             has_gap &= step.prices == Prices::None;
             watch.check(&step, &answers, &account, slippage == 0);
             for answer in answers {

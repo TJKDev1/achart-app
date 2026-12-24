@@ -620,3 +620,75 @@ fn an_account_can_hold_only_what_it_can_count() {
     let refused = [(by_hand_at(3), Reason::TooLarge)];
     assert_eq!(reasons(&account.step(&up_to_the_most)), refused);
 }
+
+#[test]
+fn an_answer_keeps_the_size_its_order_was_placed_with() {
+    let asked = |answers: &[crate::Answer]| {
+        let asked = answers
+            .iter()
+            .map(|answer| (answer.asked, answer.quantity, answer.reason));
+        asked.collect::<Vec<_>>()
+    };
+    let mut paper = Paper::new();
+    // It counts with 100, and the cash pays for five at 200. A part of a step isn't placed.
+    paper.hand(Row {
+        stop_loss: Some(50.0),
+        ..order(9.0001)
+    });
+    assert_eq!(
+        asked(&paper.see(tick(0, 200.0))),
+        [
+            (Some(9.0), 5.0, Some(Reason::CutToCash)),
+            (Some(-5.0), 0.0, None)
+        ],
+        "its stop has the size that filled"
+    );
+    // Cut down to what is held, replaced, and cancelled.
+    let (sale, answers) = paper.hand(limit(-20.0, 300.0));
+    let cut = (Some(-20.0), 0.0, Some(Reason::NothingFree));
+    assert_eq!(asked(&answers), [cut], "the stop has them all");
+    let stop = paper.resting()[0].0;
+    paper.hand(cancel_of(stop));
+    assert_ne!(sale, stop);
+    let (sale, answers) = paper.hand(limit(-20.0, 300.0));
+    assert_eq!(
+        asked(&answers),
+        [(Some(-20.0), 0.0, Some(Reason::CutToFree))]
+    );
+    let (sale, answers) = paper.hand(Row {
+        replaces: Some(sale.time),
+        ..limit(-3.0, 300.0)
+    });
+    assert_eq!(
+        asked(&answers),
+        [
+            (Some(-20.0), 0.0, Some(Reason::Replaced)),
+            (Some(-3.0), 0.0, None)
+        ]
+    );
+    let (_, answers) = paper.hand(cancel_of(sale));
+    assert_eq!(
+        asked(&answers),
+        [(Some(-3.0), 0.0, Some(Reason::Cancelled))]
+    );
+    // One that is refused has what its row asked for, if that is a number.
+    for (size, kept, reason) in [
+        (0.0004, Some(0.0004), Reason::TooSmall),
+        (-0.0004, Some(-0.0004), Reason::TooSmall),
+        (f64::NAN, None, Reason::Invalid),
+        (f64::NEG_INFINITY, None, Reason::Invalid),
+    ] {
+        let (_, answers) = paper.hand(order(size));
+        assert_eq!(asked(&answers), [(kept, 0.0, Some(reason))]);
+        assert_eq!(answers[0].closes, kept.is_some_and(|size| size < 0.0));
+    }
+}
+
+/// A row that cancels the order by hand called `name`.
+fn cancel_of(name: Name) -> Row {
+    Row {
+        id: Some(name.id),
+        cancels: Some(name.time),
+        ..Row::default()
+    }
+}

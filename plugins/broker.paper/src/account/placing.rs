@@ -85,8 +85,10 @@ impl Doing<'_> {
         if asked.size < account.market.smallest() {
             return Err(Reason::TooSmall);
         }
+        // After a gap it isn't known which bar is on, so its own is the first one that arrives.
+        let shown = account.bar.filter(|_| !account.jumps);
         let one_bar = Life::OneBar {
-            placed: name.placed_in(account.bar.unwrap_or(Time::MIN)),
+            placed: name.placed_in(shown.unwrap_or(Time::MAX)),
             bar: None,
         };
         let at_market = asked.limit.is_none() && asked.stop.is_none();
@@ -94,6 +96,7 @@ impl Doing<'_> {
             name,
             side: asked.side,
             size: asked.size,
+            asked: asked.size,
             limit: asked.limit,
             stop: asked.stop,
             reached: false,

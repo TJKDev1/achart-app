@@ -36,7 +36,8 @@
 //!
 //! An order for one bar lives by the bars that are shown, also after a jump back to an older one:
 //! it ends when the second new bar after its own arrives. Its own is the one shown at its placing,
-//! or the one a strategy decided on if that is later. A new bar that a jump goes on at counts too,
+//! or the one a strategy decided on if that is later. For one placed after a gap, before a price
+//! arrives, the first bar after the gap is the one shown. A new bar that a jump goes on at counts too,
 //! though the order can use only its closing price, so a source that jumps at every bar doesn't
 //! keep it resting. A bar without a price the order needs never counts.
 //!
@@ -65,8 +66,8 @@
 //! an answer out only once it is stored. The store has the account and the newest part of the
 //! history in one value, and the older parts in pages of 128 orders that are never changed, so a
 //! history of any length is read page by page. Each value begins with a version and a checksum. One
-//! that is damaged, or from a newer version, gives an error and no account, so nothing writes over
-//! it. In a full store the oldest page gives way to the account.
+//! that is damaged, from a newer version or of another market gives an error and no account, so
+//! nothing writes over it. In a full store the oldest page gives way to the account.
 //!
 //! What was saved goes on as after a gap: the price from before counts as seen.
 //!

@@ -49,6 +49,10 @@ pub struct Answer {
     pub remaining: f64,
     /// The fee paid on this fill.
     pub fee: f64,
+    /// The size the order was placed with, below 0 for a sale, also if it was cut down or ended since.
+    /// It is what a refused row asked for, or `None` if that was no number. Nothing may show it as
+    /// bought or sold, which only `quantity` was.
+    pub asked: Option<f64>,
     /// The order's limit.
     pub limit: Option<f64>,
     /// The price the order waits for, or waited for.
@@ -106,6 +110,29 @@ pub enum Reason {
 }
 
 impl Reason {
+    /// The word for it in a broker's `reason` column (achartengine#1116).
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Late => "late",
+            Self::Invalid => "invalid",
+            Self::TooSmall => "too-small",
+            Self::TooLarge => "too-large",
+            Self::NoCash => "no-cash",
+            Self::CutToCash => "cut-to-cash",
+            Self::NothingFree => "nothing-free",
+            Self::CutToFree => "cut-to-free",
+            Self::NoPrice => "no-price",
+            Self::TooMany => "too-many",
+            Self::Gone => "gone",
+            Self::Replaced => "replaced",
+            Self::Cancelled => "cancelled",
+            Self::Reset => "reset",
+            Self::Expired => "expired",
+            Self::Closed => "flat",
+        }
+    }
+
     pub(crate) const ALL: [Self; 16] = [
         Self::Late,
         Self::Invalid,
@@ -182,8 +209,8 @@ impl Seen {
     /// The id for the stop of the order called `entry`: its own and the first free odd multiple of
     /// 2^32. The even ones are for a target (engine ADR 0105).
     fn stop_id(&self, entry: Name) -> Option<i64> {
-        // As many tries as there are names, and one more, find a free one.
-        let turns = (1..).step_by(2).take(self.names.len() + 1);
+        // The entry's own name is none of these, so as many tries as there are names find a free one.
+        let turns = (1..).step_by(2).take(self.names.len());
         turns
             .map(|turn: i64| turn * OWN_IDS + entry.id)
             .find(|&id| !self.names.contains(&Name { id, ..entry }))
@@ -237,7 +264,7 @@ struct Doing<'a> {
 
 impl Account {
     /// An account that holds `balance` in cash, or `None` if that is below 0, over 10^12 or not a
-    /// number. To start over, make a new one.
+    /// number.
     #[must_use]
     pub fn new(market: Market, costs: Costs, balance: f64) -> Option<Self> {
         let start = market.balance(balance)?;
@@ -296,19 +323,37 @@ impl Account {
         answers
     }
 
-    /// Ends every order, as another account takes the place of this one at the time `now`.
-    pub(crate) fn close(mut self, now: Time) -> Vec<Answer> {
+    /// Ends every order at the time `now` and goes on with what `fresh` holds. It still knows the
+    /// rows it took in and the prices it saw, so none of them counts a second time.
+    pub(crate) fn start_over(&mut self, now: Time, fresh: Self) -> Vec<Answer> {
         let mut doing = Doing {
-            account: &mut self,
+            account: self,
             now,
             answers: Vec::new(),
         };
         doing.end_all(Reason::Reset, |_| true);
-        doing.answers
+        let answers = doing.answers;
+        self.forget_names();
+        *self = Self {
+            by_hand: std::mem::take(&mut self.by_hand),
+            by_strategy: std::mem::take(&mut self.by_strategy),
+            bar: self.bar,
+            close: self.close,
+            newest: self.newest,
+            jumps: self.jumps,
+            ..fresh
+        };
+        answers
     }
 
-    pub(crate) fn resting(&self) -> &[Order] {
-        &self.resting
+    /// The orders that rest, as they are saved.
+    pub(crate) fn saved_orders(&self) -> Vec<Order> {
+        let resting = self.resting.iter().cloned();
+        let saved = resting.map(|order| Order {
+            fresh: false,
+            ..order
+        });
+        saved.collect()
     }
 
     /// The orders that rest, in the order they were placed.
