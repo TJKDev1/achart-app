@@ -64,7 +64,7 @@ fn the_row_of_scopes_takes_presses_then_arrow_keys() {
     let last = drawn_text(&commands).pop();
     assert_eq!(
         last.as_deref(),
-        Some("BTC charts"),
+        Some("BTC 1h charts"),
         "after the form under it"
     );
     let rule = find_text_origin(&commands, "BTC charts").expect("the rule");
@@ -75,6 +75,46 @@ fn the_row_of_scopes_takes_presses_then_arrow_keys() {
     assert_eq!(ui.page(), &page_of(candles, btc));
     drop(ui.draw(env, SIZE));
     assert_eq!(ui.scopes_list, None, "closed");
+}
+
+#[test]
+fn arrow_keys_go_through_every_scope_in_order() {
+    let (fx, ..) = with_average("pages-scopes-keys");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let candles = candles(&fx);
+    let rule = |variant| page_of(candles, defaults_of(CANDLES, variant));
+    let both = Variant::Both {
+        symbol: "BTC".into(),
+        timeframe: "1h".into(),
+    };
+    let rules = [
+        (rule(Variant::Timeframe("1h".into())), "1h charts"),
+        (rule(Variant::Symbol("BTC".into())), "BTC charts"),
+        (rule(both), "BTC 1h charts"),
+    ];
+    let press = |ui: &mut SettingsUi, key| {
+        drop(ui.draw(env, SIZE));
+        drop(ui.input(env, &named(key), SIZE));
+    };
+    for (down, (chosen, label)) in rules.iter().enumerate() {
+        let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), CANDLES);
+        press_text(&mut ui, env, "All charts", SIZE);
+        press(&mut ui, NamedKey::Tab);
+        press(&mut ui, NamedKey::Enter);
+        for _ in 0..down {
+            press(&mut ui, NamedKey::ArrowDown);
+        }
+        press(&mut ui, NamedKey::Enter);
+        assert_eq!(ui.page(), chosen);
+        // The row then has it as its last place.
+        drop(ui.draw(env, SIZE));
+        press_text(&mut ui, env, label, SIZE);
+        for page in [&Page::Plugin(CANDLES.into()), &own_page(&fx, candles)] {
+            press(&mut ui, NamedKey::ArrowLeft);
+            assert_eq!(ui.page(), page, "from {label}");
+        }
+    }
 }
 
 /// The moving averages' page with a number being typed as their length.

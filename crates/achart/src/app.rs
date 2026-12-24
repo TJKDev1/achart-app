@@ -3,6 +3,7 @@
 pub(crate) mod palette;
 mod removal;
 mod settings;
+mod timeframe;
 mod tools;
 
 use std::borrow::Cow;
@@ -513,7 +514,8 @@ impl AChart {
                 true
             }
             // The host already updated the chart in the graph; redraw to reflect it.
-            ShellEffect::SymbolChanged(_) | ShellEffect::TimeframeChanged { .. } => true,
+            ShellEffect::SymbolChanged(_) => true,
+            ShellEffect::TimeframeChanged { window, chart, .. } => self.retime(host, window, chart),
             // Only the user brings back what they removed, and its permissions with it.
             ShellEffect::RunCommand { command, .. } if command.starts_with(RESTORE_COMMAND) => {
                 report("a shell can't restore a plugin");
@@ -777,9 +779,9 @@ impl AChart {
             return true;
         }
         let before = self.windows.keys();
-        let steps = match self.walk_with_tidying(host, walk) {
-            Ok(0) => return false,
-            Ok(steps) => steps,
+        let (steps, label) = match self.walk_users_step(host, walk) {
+            Ok((0, _)) => return false,
+            Ok(walked) => walked,
             Err(error) => {
                 report(&format!("couldn't {}: {error}", walk.verb()));
                 self.toasts
@@ -792,6 +794,9 @@ impl AChart {
             self.forget_gone(host, &before);
             return true;
         }
+        // The step that would put the name right may be behind another of the user's, or too old for
+        // the history to hold. This drops the steps left to redo, but the name stays true.
+        charts::tidy_names(host);
         self.forget_gone(host, &before);
         let shown_in = if self.windows.window(window).is_some() {
             Some(window)
@@ -801,14 +806,64 @@ impl AChart {
         if let Some(shown_in) = shown_in {
             let revision = self.content_revision(host);
             self.toasts
-                .walked(shown_in, walk, walked_step(host.graph(), walk), revision);
+                .walked(shown_in, walk, label.as_deref(), revision);
+            let can_walk_back = match walk {
+                Walk::Undo => host.graph().can_redo(),
+                Walk::Redo => host.graph().can_undo(),
+            };
+            if !can_walk_back {
+                self.toasts.drop_button();
+            }
         }
         true
     }
 
+    /// Walks a step of the user's ([`walk_with_tidying`](Self::walk_with_tidying)) and returns how many
+    /// steps that took, or 0 if there is none, and the step's name.
+    ///
+    /// A step that only names a timeframe without its bars ([`charts::only_renamed`]) isn't the user's.
+    /// It goes with the next one, or with the one before it if that leaves a chart with a name its bars
+    /// don't have.
+    ///
+    /// # Errors
+    ///
+    /// If a step can't be walked. The graph is then as it was.
+    fn walk_users_step(
+        &mut self,
+        host: &mut Host,
+        walk: Walk,
+    ) -> Result<(usize, Option<String>), String> {
+        let mut steps = 0;
+        loop {
+            let walked = match self.walk_with_tidying(host, walk) {
+                Ok(walked) if walked.steps > 0 => walked,
+                none => {
+                    self.walk_back(host, walk, steps);
+                    return none.map(|_| (0, None));
+                }
+            };
+            steps += walked.steps;
+            if !walked.only_names {
+                break;
+            }
+        }
+        let label = walked_step(host.graph(), walk).map(str::to_owned);
+        let mut names = 0;
+        while !charts::misnamed(host).is_empty() {
+            let walked = self.walk_with_tidying(host, walk).unwrap_or_default();
+            names += walked.steps;
+            // No step is left, or the next is the user's.
+            if walked.steps == 0 || !walked.only_names {
+                self.walk_back(host, walk, names);
+                names = 0;
+                break;
+            }
+        }
+        Ok((steps + names, label))
+    }
+
     /// Walks a step of the user's, and with it each step in which the app tidied up after a restore
-    /// ([`sources::TIDY`]), which goes with the step before it. Returns how many it walked, or 0
-    /// with none to walk.
+    /// ([`sources::TIDY`]), which goes with the step before it. It walks no step if there is none.
     ///
     /// A tidying may have removed a source whose chart closed steps earlier, so an undo of one
     /// goes on while it leaves a source running that nothing reads, until that chart is back. A
@@ -818,7 +873,7 @@ impl AChart {
     ///
     /// If a step can't be walked, or an undo finds no step that settles such a source. The graph is
     /// then as it was.
-    fn walk_with_tidying(&mut self, host: &mut Host, walk: Walk) -> Result<usize, String> {
+    fn walk_with_tidying(&mut self, host: &mut Host, walk: Walk) -> Result<UsersStep, String> {
         let unread = sources::unread(host);
         let is_tidying = |host: &Host| {
             let graph = host.graph();
@@ -830,8 +885,11 @@ impl AChart {
         };
         let mut steps = 0;
         let mut tidied = false;
+        let mut is_settled = true;
+        let mut only_names = true;
         loop {
             let tidying = is_tidying(host);
+            let before = charts::on_show(host);
             match walk_once(host, walk) {
                 Ok(Walked::Step { app_edits, .. }) => self.lay_out(host, &app_edits),
                 Ok(_) => break,
@@ -842,22 +900,30 @@ impl AChart {
             }
             steps += 1;
             tidied |= tidying;
-            let is_settled = sources::unread(host).is_subset(&unread);
+            only_names &= tidying || charts::only_renamed(host, &before);
+            is_settled = sources::unread(host).is_subset(&unread);
             let is_done = match walk {
                 Walk::Undo => !tidying && (is_settled || !tidied),
                 Walk::Redo => is_settled && !is_tidying(host),
             };
             if is_done {
-                return Ok(steps);
+                return Ok(UsersStep { steps, only_names });
             }
         }
         if walk == Walk::Undo && steps > 0 {
             self.walk_back(host, walk, steps);
+            if is_settled {
+                return Ok(UsersStep::default());
+            }
             return Err("no earlier step closed the chart of a restored source".to_owned());
         }
-        // No tidying follows, so the redo is the user's one step.
+        // No tidying follows, so the redo is the user's one step. It left a source that nothing reads,
+        // which a name can't.
         self.walk_back(host, walk, steps.saturating_sub(1));
-        Ok(steps.min(1))
+        Ok(UsersStep {
+            steps: steps.min(1),
+            only_names: false,
+        })
     }
 
     /// Takes back the last `steps` steps of `walk`.
@@ -1399,6 +1465,15 @@ impl AChart {
         }
         true
     }
+}
+
+/// What [`AChart::walk_with_tidying`] walked.
+#[derive(Debug, Default)]
+struct UsersStep {
+    /// The steps of the graph's history, with those in which the app tidied up.
+    steps: usize,
+    /// Whether they only changed what charts say their timeframe is ([`charts::only_renamed`]).
+    only_names: bool,
 }
 
 /// The name of the step that `walk` just went through, unless the app made it to tidy up.

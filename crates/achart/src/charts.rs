@@ -15,17 +15,19 @@ use std::collections::BTreeMap;
 use achart_chart::ChartView;
 use achart_core::{
     AbandonError, AxisId, ChartId, ColumnType, Graph, InputPort, NodeDescription, NodeId,
-    OutputPort, Owner, PaneId, Placement, Schema, Series, SeriesId, Unbuilt, Walked,
+    OutputPort, Owner, PaneId, Placement, Schema, Series, SeriesId, Settings, Unbuilt, Walked,
 };
 use achart_desktop::{
     EntryError, Host, NewChart, OpenEntry, Preferences, SavedDefaults, WindowKey, Windows,
 };
 use achart_host::SettingsCodec as _;
-use achart_host::catalog::{Entry, EntryKind};
-use achart_host::settings_schema::SettingsSchema;
+use achart_host::catalog::{Entry, EntryKind, TimeUnit, Timeframe};
+use achart_host::settings_schema::{Field, FieldKind, SettingsSchema};
 use achart_view::{AxisMargins, AxisSide, Chart, YAxis};
 
 use crate::bundled::{CANDLES, LINE, SAMPLE_SOURCE, SAMPLE_SYMBOL, VOLUME};
+use crate::removal::sources::TIDY;
+use crate::settings_ui::catalog::plugin_schema;
 use crate::{preferences, workspace};
 
 /// How the charts draw their source's bars: every chart with a series of [`CANDLES`], and a new
@@ -146,14 +148,15 @@ pub(crate) fn volume_of(graph: &Graph, chart: ChartId) -> Option<(SeriesId, &Ser
 /// top bar, the chart's tab and its readout say what it shows, and returns how many it named.
 /// The sample source's symbol is [`SAMPLE_SYMBOL`]; another source's is that of a chart of the
 /// graph whose candles draw the same source, such as the chart a new one was split from. A
-/// chart with no candles, or whose source no named chart draws, stays as it is.
+/// chart with no candles, or whose source no named chart draws, stays as it is. Each it names gets
+/// its source's timeframe too, if it has none ([`name_timeframes`]).
 ///
 /// A chart's symbol picks the settings its nodes and series resolve with (engine ADR 0062), so
 /// each goes through [`Host::set_chart_symbol`], in the undo group the caller has open.
 ///
 /// # Errors
 ///
-/// If the host refuses a symbol. The charts named before it keep theirs.
+/// The first name the host refuses. The other charts get theirs.
 pub(crate) fn name_charts(host: &mut Host, charts: &[ChartId]) -> Result<usize, String> {
     let graph = host.graph();
     let drawn: Vec<(ChartId, NodeId, String)> = graph
@@ -163,7 +166,8 @@ pub(crate) fn name_charts(host: &mut Host, charts: &[ChartId]) -> Result<usize, 
             Some((chart, candles.inputs.first()?.node, state.symbol.clone()))
         })
         .collect();
-    let mut named = 0;
+    let mut named = Vec::new();
+    let mut result = Ok(());
     for &(chart, source, ref symbol) in &drawn {
         if !symbol.is_empty() || !charts.contains(&chart) {
             continue;
@@ -183,11 +187,195 @@ pub(crate) fn name_charts(host: &mut Host, charts: &[ChartId]) -> Result<usize, 
         let Some(symbol) = symbol else {
             continue;
         };
-        host.set_chart_symbol(chart, symbol)
-            .map_err(|error| format!("couldn't name {chart}: {error}"))?;
-        named += 1;
+        match host.set_chart_symbol(chart, symbol) {
+            Ok(()) => named.push(chart),
+            Err(error) => result = result.and(Err(format!("couldn't name {chart}: {error}"))),
+        }
     }
-    Ok(named)
+    let has_none = |chart: &ChartId| {
+        let state = host.graph().chart(*chart);
+        state.is_some_and(|state| state.timeframe.is_empty())
+    };
+    let without: Vec<ChartId> = named.iter().copied().filter(has_none).collect();
+    let timed = name_timeframes(host, &without);
+    result.and(timed).map(|()| named.len())
+}
+
+/// Whether `field` picks how long a source's bars are: the choice that answers to "timeframe". Its
+/// options are the names charts have for a timeframe, such as `4h`.
+pub(crate) fn is_timeframe(field: &Field) -> bool {
+    matches!(field.kind, FieldKind::Choice { .. })
+        && field.aliases.iter().any(|alias| alias == "timeframe")
+}
+
+/// The plugin of the source `source` and its [timeframe field](is_timeframe), if it has one.
+pub(crate) fn timeframe_field(host: &Host, source: NodeId) -> Option<(&str, &Field)> {
+    let plugin = host.graph().description(source)?.kind.as_str();
+    let field = plugin_schema(host, plugin)?
+        .fields()
+        .find(|field| is_timeframe(field))?;
+    Some((plugin, field))
+}
+
+/// The timeframe of the bars that `source` loads, as its settings give it, if that reads as one.
+fn loaded_timeframe(host: &Host, source: NodeId) -> Option<String> {
+    let (_, field) = timeframe_field(host, source)?;
+    let settings = &host.graph().description(source)?.settings;
+    let settings = Settings::decode(settings).ok()?;
+    let timeframe = settings.str(&field.name).ok()?;
+    count_and_unit(timeframe)?;
+    Some(timeframe.to_owned())
+}
+
+/// The timeframe of the bars that `chart` draws ([`loaded_timeframe`]).
+pub(crate) fn source_timeframe(host: &Host, chart: ChartId) -> Option<String> {
+    loaded_timeframe(host, bars_of(host.graph(), chart)?.node)
+}
+
+/// The charts that say another timeframe than their bars have. One that says none isn't among them.
+pub(crate) fn misnamed(host: &Host) -> Vec<ChartId> {
+    let named = host.graph().charts();
+    let named = named.filter(|(_, state)| !state.timeframe.is_empty());
+    named
+        .filter(|(chart, state)| {
+            let loaded = source_timeframe(host, *chart);
+            loaded.is_some_and(|loaded| !is_same_timeframe(&loaded, &state.timeframe))
+        })
+        .map(|(chart, _)| chart)
+        .collect()
+}
+
+/// Names the timeframe of each of `charts` as its source gives it ([`source_timeframe`]).
+///
+/// A setting for the charts of one timeframe can give their source another, so that no name fits,
+/// or keep one of the chart's nodes from starting, so that the host refuses the name. Such a chart
+/// says none.
+///
+/// # Errors
+///
+/// The first name the host refuses. The other charts get theirs.
+pub(crate) fn name_timeframes(host: &mut Host, charts: &[ChartId]) -> Result<(), String> {
+    let name = |host: &mut Host, chart, timeframe| {
+        host.set_chart_timeframe(chart, timeframe)
+            .map_err(|error| format!("couldn't name the timeframe of {chart}: {error}"))
+    };
+    let mut result = Ok(());
+    for &chart in charts {
+        let shown = host.graph().chart(chart).map(|state| &state.timeframe);
+        let differs = |loaded: &String| shown.is_some_and(|it| !is_same_timeframe(loaded, it));
+        let Some(timeframe) = source_timeframe(host, chart).filter(differs) else {
+            continue;
+        };
+        let mut named = name(host, chart, timeframe);
+        if misnamed(host).contains(&chart) {
+            named = named.and(name(host, chart, String::new()));
+        }
+        result = result.and(named);
+    }
+    result
+}
+
+/// Names the charts that say another timeframe than their bars have ([`misnamed`]), in an undo step
+/// that goes with the one before it ([`TIDY`]). A name the host refuses is reported.
+pub(crate) fn tidy_names(host: &mut Host) {
+    let misnamed = misnamed(host);
+    if misnamed.is_empty() {
+        return;
+    }
+    host.graph_mut().begin_group_with_label(TIDY);
+    if let Err(error) = name_timeframes(host, &misnamed) {
+        crate::report(&error);
+    }
+    host.graph_mut().end_group();
+}
+
+/// What each chart shows, from before a step for [`only_renamed`] after it.
+pub(crate) fn on_show(host: &Host) -> BTreeMap<ChartId, OnShow> {
+    let charts = host.graph().charts();
+    charts
+        .map(|(chart, _)| (chart, OnShow::of(host, chart)))
+        .collect()
+}
+
+/// Whether the step made since `before` only changed what charts say their timeframe is, from or to
+/// something their bars don't bear out. The engine makes such a step before it asks the app for the
+/// bars, and one stays to redo when the source lacks them. Earlier versions saved them.
+pub(crate) fn only_renamed(host: &Host, before: &BTreeMap<ChartId, OnShow>) -> bool {
+    let after = on_show(host);
+    let is_unfounded = |chart: ChartId, timeframe: &str| {
+        let loaded = || source_timeframe(host, chart);
+        !timeframe.is_empty() && !loaded().is_some_and(|it| is_same_timeframe(&it, timeframe))
+    };
+    let mut renamed = before
+        .iter()
+        .filter_map(|(&chart, old)| Some((chart, old, after.get(&chart)?)))
+        .filter(|(_, old, new)| old.timeframe != new.timeframe)
+        .peekable();
+    renamed.peek().is_some()
+        && renamed.all(|(chart, old, new)| {
+            old.is_same_but_timeframe(new)
+                && (is_unfounded(chart, &old.timeframe) || is_unfounded(chart, &new.timeframe))
+        })
+}
+
+/// The timeframe of the bars each chart draws, from before an edit for [`name_changed`] after it.
+pub(crate) fn timeframes(host: &Host) -> BTreeMap<ChartId, Option<String>> {
+    let charts = host.graph().charts();
+    charts
+        .map(|(chart, _)| (chart, source_timeframe(host, chart)))
+        .collect()
+}
+
+/// Names each chart whose bars have another timeframe than in `before`, the [`timeframes`] from
+/// before an edit, in the undo group the caller has open.
+///
+/// # Errors
+///
+/// As for [`name_timeframes`].
+pub(crate) fn name_changed(
+    host: &mut Host,
+    before: &BTreeMap<ChartId, Option<String>>,
+) -> Result<(), String> {
+    let after = timeframes(host).into_iter();
+    let changed: Vec<ChartId> = after
+        .filter(|(chart, timeframe)| before.get(chart) != Some(timeframe))
+        .map(|(chart, _)| chart)
+        .chain(misnamed(host))
+        .collect();
+    name_timeframes(host, &changed)
+}
+
+/// What `timeframe` says as a chart names it ([`Timeframe::chart_timeframe`]).
+pub(crate) fn count_and_unit(timeframe: &str) -> Option<(u32, TimeUnit)> {
+    let (at, unit) = timeframe.char_indices().last()?;
+    let unit = match unit {
+        't' => TimeUnit::Ticks,
+        's' => TimeUnit::Seconds,
+        'm' => TimeUnit::Minutes,
+        'h' => TimeUnit::Hours,
+        'd' => TimeUnit::Days,
+        'w' => TimeUnit::Weeks,
+        'M' => TimeUnit::Months,
+        _ => return None,
+    };
+    let count = timeframe.get(..at)?.parse().ok()?;
+    (count > 0).then_some((count, unit))
+}
+
+/// Whether both name bars of the same length, as `60m` and `1h` do.
+pub(crate) fn is_same_timeframe(one: &str, other: &str) -> bool {
+    let length = |timeframe| {
+        let (count, unit) = count_and_unit(timeframe)?;
+        let (seconds, unit) = match unit {
+            TimeUnit::Ticks | TimeUnit::Seconds | TimeUnit::Months => (1, unit),
+            TimeUnit::Minutes => (60, TimeUnit::Seconds),
+            TimeUnit::Hours => (3_600, TimeUnit::Seconds),
+            TimeUnit::Days => (86_400, TimeUnit::Seconds),
+            TimeUnit::Weeks => (604_800, TimeUnit::Seconds),
+        };
+        Some((u64::from(count) * seconds, unit))
+    };
+    one == other || length(one).is_some_and(|one| length(other) == Some(one))
 }
 
 /// Where a chart laid out as `chart` puts its main series: its first pane's first axis.
@@ -410,10 +598,10 @@ fn add_volume_axis(chart: &mut Chart) -> Result<(PaneId, AxisId), String> {
     Ok((pane, id))
 }
 
-/// Opens a window of a new chart of `sample`'s bars, showing [`SAMPLE_SYMBOL`], as one undo
-/// step, and returns its key. Without a sample the chart is empty, with no symbol, until the
-/// user opens something on it. The
-/// first window of a new workspace opens in the start's repair, so no undo closes it.
+/// Opens a window of a new chart of `sample`'s bars, showing [`SAMPLE_SYMBOL`] and their timeframe,
+/// as one undo step, and returns its key. Without a sample the chart is empty, with no symbol, until
+/// the user opens something on it. The first window of a new workspace opens in the start's repair,
+/// so no undo closes it.
 ///
 /// # Errors
 ///
@@ -437,7 +625,9 @@ pub(crate) fn open_window(
         view: ChartView::new(),
         chart,
         symbol: sample.map_or_else(String::new, |_| SAMPLE_SYMBOL.into()),
-        timeframe: String::new(),
+        timeframe: sample
+            .and_then(|sample| loaded_timeframe(host, sample))
+            .unwrap_or_default(),
     };
     let layout = new.chart.clone();
     host.graph_mut().begin_group();
@@ -526,7 +716,7 @@ pub(crate) fn abandon(host: &mut Host, windows: &mut Windows) {
 }
 
 /// [`abandon`], for a caller that says itself what a failure means.
-fn try_abandon(host: &mut Host, windows: &mut Windows) -> Result<(), AbandonError> {
+pub(crate) fn try_abandon(host: &mut Host, windows: &mut Windows) -> Result<(), AbandonError> {
     let walked = host.with_factory(|graph, factory| graph.abandon_group(factory))?;
     let app_edits = if let Walked::Step { app_edits, .. } = walked {
         app_edits
@@ -561,6 +751,8 @@ pub(crate) enum NotOpened {
     TimedOut,
     /// The window or its chart closed while the picker was open.
     NoChart,
+    /// The chart's source has no bars of the timeframe.
+    NoTimeframe,
     /// The graph refused the chart's candles or its symbol.
     Graph(String),
     /// The host refused the entry.
@@ -575,6 +767,7 @@ impl NotOpened {
             Self::Stale => "Selection cancelled",
             Self::TimedOut => "Search timed out",
             Self::NoChart => "Chart closed",
+            Self::NoTimeframe => "No such timeframe",
             Self::Graph(_) => "Couldn't open",
             Self::Entry(error) => match error {
                 EntryError::Invalid(_) => "Invalid entry",
@@ -595,6 +788,7 @@ impl std::fmt::Display for NotOpened {
             Self::Stale => f.write_str("the workspace changed during the symbol search"),
             Self::TimedOut => f.write_str("the linked symbol search timed out"),
             Self::NoChart => f.write_str("the chart closed"),
+            Self::NoTimeframe => f.write_str("the chart's source has no bars of that timeframe"),
             Self::Graph(error) => f.write_str(error),
             Self::Entry(error) => write!(f, "{error}"),
         }
@@ -711,19 +905,29 @@ pub(crate) fn open(
     picked: &Picked,
     linked: &[Picked],
 ) -> Result<bool, NotOpened> {
-    let label = match picked.entry.kind {
-        EntryKind::Symbol(_) => "Symbol changed",
-        EntryKind::File | EntryKind::Metric => "Source changed",
-    };
     let charts = || std::iter::once(picked).chain(linked).map(|pick| pick.chart);
-    let on_show = |graph: &Graph| charts().map(|chart| OnShow::of(graph, chart)).collect();
-    let before: Vec<OnShow> = on_show(host.graph());
+    let on_show = |host: &Host| charts().map(|chart| OnShow::of(host, chart)).collect();
+    let before: Vec<OnShow> = on_show(host);
+    let chosen = picked.entry.timeframes.get(picked.timeframe.unwrap_or(0));
+    let chosen = chosen.map(Timeframe::chart_timeframe);
+    let keeps_symbol = |symbol: &String| before.iter().all(|chart| chart.symbol == *symbol);
+    let (label, new_symbol) = match &picked.entry.kind {
+        EntryKind::Symbol(symbol)
+            if keeps_symbol(symbol)
+                && chosen.is_some_and(|chosen| before.iter().any(|it| it.timeframe != chosen)) =>
+        {
+            ("Timeframe changed", None)
+        }
+        EntryKind::Symbol(symbol) => ("Symbol changed", Some(symbol)),
+        EntryKind::File | EntryKind::Metric => ("Source changed", None),
+    };
     host.graph_mut().begin_group_with_label(label);
     let opened = (|| {
         for selection in std::iter::once(picked).chain(linked) {
             load(host, windows, bars, selection)?;
         }
-        if let EntryKind::Symbol(symbol) = &picked.entry.kind {
+        // This names every chart in the group, though a picked timeframe loads no bars for the others.
+        if let Some(symbol) = new_symbol {
             windows
                 .set_symbol(host, picked.window, picked.chart, symbol)
                 .map_err(|error| NotOpened::Graph(error.to_string()))?;
@@ -735,7 +939,7 @@ pub(crate) fn open(
             .map_err(|undo| NotOpened::Graph(format!("{error}, and its edits stay: {undo}")))?;
         return Err(error);
     }
-    let after = on_show(host.graph());
+    let after = on_show(host);
     let shows_the_same = before.iter().zip(&after).all(|(old, new)| old.is_same(new));
     let is_copied = before
         .iter()
@@ -751,21 +955,30 @@ pub(crate) fn open(
 
 /// What a chart shows of an entry.
 #[derive(Debug)]
-struct OnShow {
+pub(crate) struct OnShow {
     /// The source whose bars it draws.
     node: Option<NodeId>,
+    /// That of the source, also while its plugin is removed.
     description: Option<NodeDescription>,
     symbol: String,
     timeframe: String,
 }
 
 impl OnShow {
-    fn of(graph: &Graph, chart: ChartId) -> Self {
+    fn of(host: &Host, chart: ChartId) -> Self {
+        let graph = host.graph();
         let node = bars_of(graph, chart).map(|bars| bars.node);
         let state = graph.chart(chart);
+        let kept = |node| {
+            let mut kept = host.unbuilt_nodes().iter().map(|entry| &entry.node);
+            kept.find(|kept| kept.id == node)
+                .map(|kept| &kept.description)
+        };
         Self {
             node,
-            description: node.and_then(|node| graph.description(node)).cloned(),
+            description: node
+                .and_then(|node| graph.description(node).or_else(|| kept(node)))
+                .cloned(),
             symbol: state.map(|chart| chart.symbol.clone()).unwrap_or_default(),
             timeframe: state
                 .map(|chart| chart.timeframe.clone())
@@ -778,6 +991,13 @@ impl OnShow {
         self.description == other.description
             && self.symbol == other.symbol
             && self.timeframe == other.timeframe
+    }
+
+    /// Whether `other` differs at most in its timeframe's name.
+    fn is_same_but_timeframe(&self, other: &Self) -> bool {
+        self.node == other.node
+            && self.description == other.description
+            && self.symbol == other.symbol
     }
 }
 

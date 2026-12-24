@@ -1,0 +1,391 @@
+//! Every way to change a chart's timeframe, checked by the times of the bars it draws after it.
+//! What a chart or a setting says its timeframe is decides nothing here.
+
+use std::cell::Cell;
+
+use achart_core::{ChartId, ColumnValues, NodeId, Owner, Setting, Timestamp};
+use achart_desktop::{
+    Host, LayerTarget, LogicalSize, MultiWindowApp as _, PaletteAction, PaletteEffect, Subject,
+    TargetScope, Variant, WindowKey,
+};
+use achart_draw::Point;
+use achart_draw::input::{
+    Button, Input, Modifiers, NamedKey, PointerAction, PointerEvent, TextEvent,
+};
+use achart_host::palette::PlanStep;
+use achart_palette::check_plan;
+use achart_view::LinkGroup;
+
+use super::{chart_in, pick, shown, split};
+use crate::app::tests::type_in;
+use crate::app::{AChart, OPEN, PALETTE_ADD, PALETTE_SYMBOLS, REDO, UNDO};
+use crate::bundled::{LINE, MOVING_AVERAGE, VOLUME};
+use crate::settings_ui::{Action, Change, EditTarget};
+use crate::test_support::{
+    bars_with_volume, catalog_wasm, empty_folder, find_text_origin, full_app, named_key_press,
+};
+use crate::{charts, workspace};
+
+const WIDE: LogicalSize<u32> = LogicalSize::new(1400, 800);
+/// Too narrow for the timeframes side by side, so one menu holds them all.
+const NARROW: LogicalSize<u32> = LogicalSize::new(480, 800);
+
+/// Steps the app as its event loop does, a quarter of a second apart: enough for bars to load and
+/// a catalog to answer.
+fn step(app: &mut AChart, host: &mut Host) {
+    thread_local! {
+        static NOW: Cell<i64> = const { Cell::new(1_800_000_000_000_000_000) };
+    }
+    for _ in 0..8 {
+        let now = Timestamp(NOW.get() + 250_000_000);
+        NOW.set(now.0);
+        app.before_step(host, now).unwrap();
+        host.step(now).unwrap();
+    }
+}
+
+/// The minutes from the last bar but one of `node` to its last.
+fn spacing(app: &mut AChart, host: &mut Host, node: NodeId) -> i64 {
+    step(app, host);
+    let bars = host.graph().output(node.output(0)).unwrap();
+    let ColumnValues::Timestamp(times) = &bars.column("time").unwrap().values else {
+        panic!("a bar's time is a time");
+    };
+    let [.., before, last] = times.as_slice() else {
+        panic!("two bars at least");
+    };
+    (last.0 - before.0) / 60_000_000_000
+}
+
+/// Checks that the bars `chart` draws are `minutes` apart and that it says so.
+#[track_caller]
+fn check(app: &mut AChart, host: &mut Host, chart: ChartId, minutes: i64, says: &str) {
+    let node = charts::bars_of(host.graph(), chart).unwrap().node;
+    assert_eq!(spacing(app, host, node), minutes, "the bars of {says}");
+    assert_eq!(host.graph().chart(chart).unwrap().timeframe, says);
+}
+
+/// Clicks `text` in `window`, drawn at `size`.
+#[track_caller]
+fn click(app: &mut AChart, host: &mut Host, window: WindowKey, text: &str, size: LogicalSize<u32>) {
+    let drawn = app.draw(host, window, size).unwrap();
+    let at = find_text_origin(&drawn, text).unwrap_or_else(|| panic!("{text} is drawn"));
+    let point = Point::new(at.x + 1.0, at.y - 2.0);
+    for action in [
+        PointerAction::Moved,
+        PointerAction::Pressed(Button::Primary),
+        PointerAction::Released(Button::Primary),
+    ] {
+        let pointer = PointerEvent {
+            action,
+            point,
+            modifiers: Modifiers::NONE,
+        };
+        app.input(host, window, &Input::Pointer(pointer), size)
+            .unwrap();
+    }
+}
+
+fn press(app: &mut AChart, host: &mut Host, window: WindowKey, key: NamedKey) {
+    app.input(host, window, &named_key_press(key), WIDE)
+        .unwrap();
+}
+
+#[test]
+fn the_four_buttons_load_their_bars() {
+    let folder = empty_folder("bars-buttons");
+    let (mut app, mut host, window) = full_app(&folder);
+    let chart = chart_in(&app, window);
+    // The first click comes before the first bars.
+    for (label, minutes, says) in [
+        ("4h", 240, "4h"),
+        ("15m", 15, "15m"),
+        ("1D", 1_440, "1d"),
+        ("1h", 60, "1h"),
+    ] {
+        click(&mut app, &mut host, window, label, WIDE);
+        check(&mut app, &mut host, chart, minutes, says);
+    }
+}
+
+#[test]
+fn the_menus_load_their_bars() {
+    let folder = empty_folder("bars-menus");
+    let (mut app, mut host, window) = full_app(&folder);
+    let chart = chart_in(&app, window);
+    check(&mut app, &mut host, chart, 60, "1h");
+    click(&mut app, &mut host, window, "More", WIDE);
+    click(&mut app, &mut host, window, "5m", WIDE);
+    check(&mut app, &mut host, chart, 5, "5m");
+    // The menu now reads as the chart's timeframe. The sample has no weeks.
+    click(&mut app, &mut host, window, "5m", WIDE);
+    click(&mut app, &mut host, window, "1W", WIDE);
+    check(&mut app, &mut host, chart, 5, "5m");
+    let drawn = app.draw(&mut host, window, NARROW).unwrap();
+    assert!(find_text_origin(&drawn, "4h").is_none(), "only the menu");
+    click(&mut app, &mut host, window, "5m", NARROW);
+    click(&mut app, &mut host, window, "4h", NARROW);
+    check(&mut app, &mut host, chart, 240, "4h");
+}
+
+#[test]
+fn a_key_loads_its_bars() {
+    let folder = empty_folder("bars-key");
+    let (mut app, mut host, window) = full_app(&folder);
+    let chart = chart_in(&app, window);
+    // The keys are the menu's while it's open.
+    for (menu, downs, minutes, says) in [("More", 1, 5, "5m"), ("5m", 0, 1, "1m")] {
+        click(&mut app, &mut host, window, menu, WIDE);
+        for _ in 0..downs {
+            press(&mut app, &mut host, window, NamedKey::ArrowDown);
+        }
+        press(&mut app, &mut host, window, NamedKey::Enter);
+        check(&mut app, &mut host, chart, minutes, says);
+    }
+}
+
+#[test]
+fn search_and_the_picker_load_the_bars_they_name() {
+    let folder = empty_folder("bars-search");
+    // Without Kraken, whose catalog would ask the network.
+    let (mut app, mut host) = crate::app::tests::app(&folder);
+    let window = app.windows.keys()[0];
+    host.load_plugin(&catalog_wasm(), &[]).unwrap();
+    app.rebuild_keymap(&mut host);
+    let chart = chart_in(&app, window);
+
+    assert!(app.run_command(&mut host, window, PALETTE_SYMBOLS));
+    let query = TextEvent::Commit("sym003 5m".into());
+    app.text(&mut host, window, query).unwrap();
+    step(&mut app, &mut host);
+    press(&mut app, &mut host, window, NamedKey::Enter);
+    assert_eq!(host.graph().chart(chart).unwrap().symbol, "SYM003");
+    check(&mut app, &mut host, chart, 5, "5m");
+
+    for (steps, minutes, says) in [(0, 1, "1m"), (1, 5, "5m")] {
+        assert!(app.run_command(&mut host, window, OPEN));
+        type_in(&mut app, &mut host, window, "sym004");
+        step(&mut app, &mut host);
+        for _ in 0..steps {
+            press(&mut app, &mut host, window, NamedKey::ArrowRight);
+        }
+        press(&mut app, &mut host, window, NamedKey::Enter);
+        assert_eq!(host.graph().chart(chart).unwrap().symbol, "SYM004");
+        check(&mut app, &mut host, chart, minutes, says);
+    }
+}
+
+#[test]
+fn a_setting_and_a_plan_name_the_bars_they_load() {
+    let folder = empty_folder("bars-setting");
+    let (mut app, mut host, window) = full_app(&folder);
+    let chart = chart_in(&app, window);
+    let node = workspace::sample_node(&host).unwrap();
+    let field = || "interval".to_owned();
+
+    let found = PaletteAction::SetNodeSetting {
+        node,
+        field: field(),
+        value: Setting::from("4h"),
+    };
+    let found = vec![PaletteEffect::Activate(found)];
+    assert!(app.apply_palette_effects(&mut host, window, found));
+    check(&mut app, &mut host, chart, 240, "4h");
+
+    let target = EditTarget::Layer {
+        target: super::super::own_layer(crate::bundled::SAMPLE_SOURCE, node),
+        field: field(),
+    };
+    let change = Change::Set(Setting::from("15m"));
+    app.apply_settings_actions(&mut host, window, vec![Action::Edit { target, change }]);
+    check(&mut app, &mut host, chart, 15, "15m");
+
+    // A plan reaches only what the chart owns, as it does a source that an entry opened.
+    host.set_owner(Subject::Node(node), Some(Owner::Chart(chart)))
+        .unwrap();
+    assert!(app.run_command(&mut host, window, PALETTE_ADD));
+    let daily = PlanStep::Set {
+        node: u64::try_from(node.index()).unwrap(),
+        field: field(),
+        value: Setting::from("1d"),
+    };
+    let checked = check_plan(&[daily], &app.palette.plans.environment());
+    assert_eq!(checked.steps.len(), 1, "{checked:?}");
+    let plan = PaletteEffect::RunPlan {
+        steps: checked.steps,
+        undo_title: "Daily bars".into(),
+    };
+    assert!(app.apply_palette_effects(&mut host, window, vec![plan]));
+    check(&mut app, &mut host, chart, 1_440, "1d");
+    assert!(app.run_command(&mut host, window, UNDO));
+    check(&mut app, &mut host, chart, 15, "15m");
+}
+
+#[test]
+fn a_linked_half_that_shares_the_source_keeps_its_bars() {
+    let folder = empty_folder("bars-split");
+    let (mut app, mut host, window) = full_app(&folder);
+    let chart = chart_in(&app, window);
+    let beside = split(&mut app, &mut host, window, chart);
+    let node = |host: &Host, chart| charts::bars_of(host.graph(), chart).unwrap().node;
+    assert_eq!(node(&host, chart), node(&host, beside));
+    for linked in [chart, beside] {
+        let group = Some(LinkGroup(1));
+        app.windows
+            .set_link_group(&mut host, window, linked, group)
+            .unwrap();
+    }
+    // A setting of the shared source goes with the copy.
+    let shared = super::super::own_layer(crate::bundled::SAMPLE_SOURCE, node(&host, chart));
+    host.set_layer_value(&shared, "start", Some(500.0.into()))
+        .unwrap();
+
+    pick(&mut app, &mut host, window, chart, "4h");
+    check(&mut app, &mut host, chart, 240, "4h");
+    check(&mut app, &mut host, beside, 60, "1h");
+    let start = |host: &Host, chart| {
+        let subject = Subject::Node(node(host, chart));
+        let resolved = host.resolve_settings(subject).unwrap();
+        resolved.settings.f64("start").unwrap()
+    };
+    assert!((start(&host, chart) - 500.0).abs() < f64::EPSILON);
+
+    // The other half's source is its own by now, so nothing is copied.
+    let sources = |host: &Host| host.graph().descriptions().count();
+    let before = sources(&host);
+    pick(&mut app, &mut host, window, beside, "15m");
+    check(&mut app, &mut host, chart, 240, "4h");
+    check(&mut app, &mut host, beside, 15, "15m");
+    assert_eq!(sources(&host), before);
+
+    for (command, chart_minutes, says) in [(UNDO, 60, "1h"), (REDO, 240, "4h")] {
+        for _ in 0..2 {
+            assert!(app.run_command(&mut host, window, command));
+        }
+        check(&mut app, &mut host, chart, chart_minutes, says);
+    }
+    check(&mut app, &mut host, beside, 15, "15m");
+}
+
+#[test]
+fn averages_and_volume_follow_the_bars() {
+    let folder = empty_folder("bars-average");
+    let (mut app, mut host, _) = full_app(&folder);
+    app.bars = bars_with_volume();
+    let sample = workspace::sample_node(&host);
+    let AChart { windows, bars, .. } = &mut app;
+    charts::open_window(&mut host, windows, bars, sample).unwrap();
+    let window = *app.windows.keys().last().unwrap();
+    let chart = chart_in(&app, window);
+    // The node that the one series of the plugin `kind` reads.
+    let read_by = |host: &Host, kind: &str| {
+        let mut series = host.graph().series_in_order();
+        let (_, series) = series.find(|(_, series)| series.kind == kind).unwrap();
+        series.inputs[0].node
+    };
+    assert!(app.run_command(&mut host, window, PALETTE_ADD));
+    app.text(&mut host, window, TextEvent::Commit("ema 20".into()))
+        .unwrap();
+    press(&mut app, &mut host, window, NamedKey::Enter);
+    let average = read_by(&host, LINE);
+    let kind = &host.graph().description(average).unwrap().kind;
+    assert_eq!(kind, MOVING_AVERAGE);
+    for (timeframe, minutes) in [("4h", 240), ("1d", 1_440), ("1h", 60)] {
+        pick(&mut app, &mut host, window, chart, timeframe);
+        check(&mut app, &mut host, chart, minutes, timeframe);
+        for node in [read_by(&host, VOLUME), read_by(&host, LINE)] {
+            assert_eq!(spacing(&mut app, &mut host, node), minutes, "{timeframe}");
+        }
+    }
+}
+
+#[test]
+fn undo_and_redo_take_the_bars_with_the_name() {
+    let folder = empty_folder("bars-undo");
+    let (mut app, mut host, window) = full_app(&folder);
+    let chart = chart_in(&app, window);
+    check(&mut app, &mut host, chart, 60, "1h");
+    click(&mut app, &mut host, window, "4h", WIDE);
+    click(&mut app, &mut host, window, "1D", WIDE);
+    for (command, minutes, says) in [
+        (UNDO, 240, "4h"),
+        (UNDO, 60, "1h"),
+        (REDO, 240, "4h"),
+        (REDO, 1_440, "1d"),
+    ] {
+        assert!(app.run_command(&mut host, window, command));
+        check(&mut app, &mut host, chart, minutes, says);
+    }
+}
+
+#[test]
+fn redo_never_makes_a_name_without_its_bars() {
+    let folder = empty_folder("bars-redo");
+    let (mut app, mut host, window) = full_app(&folder);
+    let chart = chart_in(&app, window);
+    pick(&mut app, &mut host, window, chart, "1w");
+    check(&mut app, &mut host, chart, 60, "1h");
+    assert!(
+        !app.run_command(&mut host, window, REDO),
+        "the engine's step is no step of the user's"
+    );
+    check(&mut app, &mut host, chart, 60, "1h");
+    // A step that earlier versions made: the name alone.
+    pick(&mut app, &mut host, window, chart, "15m");
+    let named = app.windows.set_timeframe(&mut host, window, chart, "4h");
+    assert!(named.unwrap().is_some());
+    let renamed = app.windows.set_timeframe(&mut host, window, chart, "15m");
+    assert!(renamed.unwrap().is_some());
+    assert!(app.run_command(&mut host, window, UNDO));
+    check(&mut app, &mut host, chart, 60, "1h");
+}
+
+#[test]
+fn a_workspace_saved_with_the_wrong_name_opens_with_the_bars_name() {
+    let folder = empty_folder("bars-reopen");
+    let chart = {
+        let (mut app, mut host, window) = full_app(&folder);
+        let chart = chart_in(&app, window);
+        // As earlier versions left it: the name changed, and the bars stayed.
+        let named = app.windows.set_timeframe(&mut host, window, chart, "4h");
+        assert!(named.unwrap().is_some());
+        host.save_workspace(&folder, &app.windows.saved()).unwrap();
+        chart
+    };
+    let (mut app, mut host, _) = full_app(&folder);
+    assert_eq!(shown(&host, chart).0, "1h", "at once, before the bars come");
+    check(&mut app, &mut host, chart, 60, "1h");
+}
+
+#[test]
+fn a_chart_that_no_name_fits_says_none() {
+    let folder = empty_folder("bars-rule");
+    let (mut app, mut host, window) = full_app(&folder);
+    let chart = chart_in(&app, window);
+    // Every chart loads 4h but 4h charts, which load 15m. By either name the chart would be wrong.
+    let node = workspace::sample_node(&host).unwrap();
+    host.set_owner(Subject::Node(node), Some(Owner::Chart(chart)))
+        .unwrap();
+    let every = LayerTarget {
+        plugin: crate::bundled::SAMPLE_SOURCE.into(),
+        scope: TargetScope::Workspace,
+        variant: Variant::All,
+    };
+    let rule = LayerTarget {
+        variant: Variant::Timeframe("4h".into()),
+        ..every.clone()
+    };
+    host.set_layer_value(&rule, "interval", Some("15m".into()))
+        .unwrap();
+    check(&mut app, &mut host, chart, 60, "1h");
+    let target = EditTarget::Layer {
+        target: every,
+        field: "interval".into(),
+    };
+    let change = Change::Set("4h".into());
+    app.apply_settings_actions(&mut host, window, vec![Action::Edit { target, change }]);
+    check(&mut app, &mut host, chart, 240, "");
+    // A timeframe picked is the chart's own, which goes before the rule.
+    pick(&mut app, &mut host, window, chart, "4h");
+    check(&mut app, &mut host, chart, 240, "4h");
+}

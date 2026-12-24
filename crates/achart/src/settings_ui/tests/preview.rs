@@ -225,7 +225,7 @@ fn the_preview_draws_the_newest_bars_and_leaves_the_windows_chart_alone() {
     let gap = gap.expect("candles");
     assert!((10.0..=14.0).contains(&gap), "{gap}");
     let title = drawn_text(&first);
-    assert!(title.contains(&"Preview".to_owned()) && title.contains(&"BTC".to_owned()));
+    assert!(title.contains(&"Preview".to_owned()) && title.contains(&"BTC 1h".to_owned()));
 
     // The window's chart goes back to its oldest bars, and the preview stays on the newest.
     let old = Viewport::new(Timestamp(0), Timestamp(3_600_000_000_000)).unwrap();

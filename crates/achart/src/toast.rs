@@ -114,6 +114,13 @@ impl Toasts {
         self.show(window, label, Some(walk.back()), revision);
     }
 
+    /// Takes the button off the toast on show, for a walk that left no step to walk back.
+    pub(crate) fn drop_button(&mut self) {
+        if let Some(shown) = &mut self.shown {
+            shown.button = None;
+        }
+    }
+
     /// Shows in `window` that a live edit succeeded at `revision`, with an Undo button
     /// (`docs/SETTINGS.md` §1, §6).
     pub(crate) fn edited(&mut self, window: WindowKey, label: impl Into<String>, revision: u64) {

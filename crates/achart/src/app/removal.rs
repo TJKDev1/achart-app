@@ -138,6 +138,8 @@ impl AChart {
             if id == SAMPLE_SOURCE {
                 self.give_charts_sample(host)?;
             }
+            // While its plugin was away, nothing could tell the timeframe of a source.
+            charts::tidy_names(host);
         }
         preferences::of_mut(host)
             .and_then(|preferences| removal::drop_removed(preferences, id))

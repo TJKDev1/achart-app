@@ -39,9 +39,9 @@ const ALL_TAB: usize = 0;
 /// The timeframes the top bar shows side by side: 15m 1h 4h 1D.
 pub(crate) const TIMEFRAMES: [&str; 4] = ["15m", "1h", "4h", "1d"];
 /// The other timeframes, in the More menu after them.
-pub(crate) const MORE_TIMEFRAMES: [&str; 2] = ["1m", "5m"];
+pub(crate) const MORE_TIMEFRAMES: [&str; 4] = ["1m", "5m", "30m", "1w"];
 /// Every timeframe, shortest first, for the single menu a narrow top bar shows instead.
-const ALL_TIMEFRAMES: [&str; 6] = ["1m", "5m", "15m", "1h", "4h", "1d"];
+const ALL_TIMEFRAMES: [&str; 8] = ["1m", "5m", "15m", "30m", "1h", "4h", "1d", "1w"];
 /// The prefix of the app's chart-type commands, which the series kind follows, as in
 /// `chart.type.chart.line` (the engine's `CHART_TYPE_COMMAND`).
 pub(crate) const CHART_TYPE_PREFIX: &str = "chart.type.";
@@ -671,7 +671,10 @@ fn more_timeframes_menu(active: &WindowChart) -> Widget<'static, Message> {
     };
     let items = MORE_TIMEFRAMES
         .iter()
-        .map(|&timeframe| MenuItem::action(timeframe, Message::SetTimeframe(timeframe)))
+        .map(|&timeframe| {
+            let label = timeframe_label(timeframe).into_owned();
+            MenuItem::action(label, Message::SetTimeframe(timeframe))
+        })
         .collect();
     quiet_menu(KEY_MORE_TIMEFRAMES, label, items)
 }

@@ -910,6 +910,7 @@ impl AChart {
         self.before_outside_edit(host);
         let chart = self.windows.window(window).and_then(ChartWindow::focus);
         let before = chart.map(|chart| series_style::series_on(host, chart));
+        let timeframes = charts::timeframes(host);
         host.graph_mut().begin_group_with_label(undo_title.as_str());
         let ran = self
             .palette
@@ -921,6 +922,11 @@ impl AChart {
             series_style::style(host, chart, &added);
             // A Set step can name a column that the node's source lacks.
             charts::feed_readers(host, chart, None);
+        }
+        if let Some(Ok(_)) = &ran
+            && let Err(error) = charts::name_changed(host, &timeframes)
+        {
+            report(&error);
         }
         host.graph_mut().end_group();
         // A failed plan's take-back gives back the app edits that aren't the windows'; the app

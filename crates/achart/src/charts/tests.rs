@@ -592,6 +592,8 @@ fn a_chart_with_no_symbol_takes_its_sources() {
         Ok(1),
         "only the chart given"
     );
+    let named = setup.host.graph().chart(sampled).unwrap();
+    assert_eq!(named.timeframe, "1h", "the sample's");
     assert_eq!(
         symbol(&setup, sampled),
         SAMPLE_SYMBOL,
@@ -781,7 +783,7 @@ fn a_pick_of_what_a_chart_shows_already_leaves_its_split_and_the_history_alone()
 #[test]
 fn a_chart_shows_the_same_only_if_bars_symbol_and_timeframe_all_match() {
     let (setup, _, source) = setup_with_split("charts-on-show");
-    let on_show = || OnShow::of(setup.host.graph(), setup.chart);
+    let on_show = || OnShow::of(&setup.host, setup.chart);
     let shown = on_show();
     assert_eq!(shown.node, Some(source));
     let elsewhere = OnShow {

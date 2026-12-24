@@ -513,8 +513,15 @@ fn open_windows(
     // A workspace saved before charts took their source's symbol has charts with none. Naming
     // them in the repair drops the saved undo steps that touched them.
     let all: Vec<_> = host.graph().charts().map(|(chart, _)| chart).collect();
-    let named = charts::name_charts(host, &all)?;
-    let as_saved = as_saved && named == 0;
+    let named = charts::name_charts(host, &all);
+    // Earlier versions let a chart say another timeframe than its bars have.
+    let misnamed = charts::misnamed(host);
+    let renamed = charts::name_timeframes(host, &misnamed);
+    let as_saved = as_saved && named == Ok(0) && misnamed.is_empty();
+    // A chart without its name is no reason to keep the workspace shut.
+    for error in [named.err(), renamed.err()].into_iter().flatten() {
+        report(&error);
+    }
     let repaired = workspace::end_repair(host, &started.relaid);
     if let Some(message) = workspace::dropped_message(repaired) {
         report(&message);

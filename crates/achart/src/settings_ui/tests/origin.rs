@@ -91,7 +91,8 @@ fn a_dot_says_where_its_value_was_set_and_resets_it() {
             "20 bars",
             "Reset",
             "Use on all charts",
-            "Only BTC charts"
+            "Only BTC charts",
+            "Only BTC 1h charts"
         ]
     );
     let reset = find_text_origin(&ui.draw(env, SIZE), "Reset").unwrap();
@@ -192,7 +193,8 @@ fn a_value_another_covers_has_a_card_of_its_own() {
             "Default",
             "20 bars",
             "Reset",
-            "Only BTC charts"
+            "Only BTC charts",
+            "Only BTC 1h charts"
         ],
         "not the average's own 50"
     );
@@ -613,7 +615,7 @@ fn a_rule_reaches_only_what_belongs_to_a_chart() {
     let (mut fx, _, line) = with_average("origin-rules");
     let on = |fx: &Fixture, plugin: &str| rules_on(&fx.host, Some(fx.chart), plugin);
     for plugin in [CANDLES, LINE, MOVING_AVERAGE] {
-        assert_eq!(on(&fx, plugin), [btc()], "{plugin}");
+        assert_eq!(on(&fx, plugin), [btc(), btc_1h()], "{plugin}");
     }
     assert_eq!(on(&fx, SAMPLE_SOURCE), [], "every chart may read it");
     // Two that aren't on the chart: a source, and a plugin that isn't drawn on charts.
@@ -639,7 +641,7 @@ fn a_rule_reaches_only_what_belongs_to_a_chart() {
         [],
         "its average's"
     );
-    assert_eq!(moves(&mut ui, fx.env(&theme), "color").len(), 2);
+    assert_eq!(moves(&mut ui, fx.env(&theme), "color").len(), 3);
 
     fx.host.set_chart_symbol(fx.chart, String::new()).unwrap();
     assert_eq!(on(&fx, CANDLES), []);
