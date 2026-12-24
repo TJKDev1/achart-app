@@ -1,7 +1,7 @@
 use achart_chart::{ChartView, Problem, SeriesProblem};
 use achart_core::{
-    AxisId, Change, ChartId, Column, ColumnSpec, ColumnType, ColumnValues, Context, Dataset, Graph,
-    Input, Node, NodeDescription, NodeError, NodeId, OutputPort, Owner, PaneId, Placement, Schema,
+    AxisId, Change, ChartId, Column, ColumnType, ColumnValues, Context, Dataset, Graph, Input,
+    Node, NodeDescription, NodeError, NodeId, OutputPort, Owner, PaneId, Placement, Schema,
     SchemaMismatch, Series, Settings, Timestamp,
 };
 use achart_desktop::{
@@ -27,8 +27,9 @@ use crate::bundled::{
     SAMPLE_SYMBOL, VOLUME,
 };
 use crate::test_support::{
-    CATALOG_ID, bars, bars_with_volume, empty_folder, hand_empty_preferences, host_with_catalog,
-    kraken_wasm, line_wasm, moving_average_wasm, oscillator_wasm, rsi_wasm, undo, volume_wasm,
+    CATALOG_ID, Outputs, bars, bars_with_volume, empty_folder, hand_empty_preferences,
+    host_with_catalog, kraken_wasm, line_wasm, moving_average_wasm, oscillator_wasm, rsi_wasm,
+    schema, undo, volume_wasm,
 };
 use crate::workspace;
 
@@ -1411,40 +1412,6 @@ fn a_refused_series_takes_back_every_candle_the_step_placed() {
         setup.windows.keys().contains(&setup.key),
         "its window stays"
     );
-}
-
-/// A node with the outputs it's given and no inputs, which never changes them.
-#[derive(Debug)]
-struct Outputs(Vec<Schema>);
-
-impl Node for Outputs {
-    fn inputs(&self) -> Vec<Schema> {
-        Vec::new()
-    }
-
-    fn outputs(&self) -> Vec<Schema> {
-        self.0.clone()
-    }
-
-    fn update(
-        &mut self,
-        _: &mut Context<'_>,
-        _: &[Input<'_>],
-    ) -> Result<Vec<Vec<Change>>, NodeError> {
-        Ok(vec![Vec::new(); self.0.len()])
-    }
-}
-
-/// A schema keyed by `key` with `columns`, each a name and a type.
-fn schema(key: Option<ColumnType>, columns: &[(&str, ColumnType)]) -> Schema {
-    Schema {
-        columns: columns
-            .iter()
-            .map(|&(name, column_type)| ColumnSpec::new(name, column_type))
-            .collect(),
-        key,
-        tags: Vec::new(),
-    }
 }
 
 #[test]

@@ -364,19 +364,22 @@ pub(crate) fn count_and_unit(timeframe: &str) -> Option<(u32, TimeUnit)> {
     (count > 0).then_some((count, unit))
 }
 
+/// How long the bars of `timeframe` are, in seconds, or in ticks or months, whose length in seconds
+/// isn't fixed.
+pub(crate) fn length(timeframe: &str) -> Option<(u64, TimeUnit)> {
+    let (count, unit) = count_and_unit(timeframe)?;
+    let (seconds, unit) = match unit {
+        TimeUnit::Ticks | TimeUnit::Seconds | TimeUnit::Months => (1, unit),
+        TimeUnit::Minutes => (60, TimeUnit::Seconds),
+        TimeUnit::Hours => (3_600, TimeUnit::Seconds),
+        TimeUnit::Days => (86_400, TimeUnit::Seconds),
+        TimeUnit::Weeks => (604_800, TimeUnit::Seconds),
+    };
+    Some((u64::from(count) * seconds, unit))
+}
+
 /// Whether both name bars of the same length, as `60m` and `1h` do.
 pub(crate) fn is_same_timeframe(one: &str, other: &str) -> bool {
-    let length = |timeframe| {
-        let (count, unit) = count_and_unit(timeframe)?;
-        let (seconds, unit) = match unit {
-            TimeUnit::Ticks | TimeUnit::Seconds | TimeUnit::Months => (1, unit),
-            TimeUnit::Minutes => (60, TimeUnit::Seconds),
-            TimeUnit::Hours => (3_600, TimeUnit::Seconds),
-            TimeUnit::Days => (86_400, TimeUnit::Seconds),
-            TimeUnit::Weeks => (604_800, TimeUnit::Seconds),
-        };
-        Some((u64::from(count) * seconds, unit))
-    };
     one == other || length(one).is_some_and(|one| length(other) == Some(one))
 }
 

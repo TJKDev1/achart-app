@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use achart_chart::ChartView;
-use achart_core::{ChartId, Graph, Timestamp, Walked};
+use achart_core::{ChartId, Graph, NodeId, Timestamp, Walked};
 use achart_desktop::{
     Appearance, CHART_TYPE_COMMAND, ChartWindow, CommandRun, Cursor, DesktopError, Dialogs, Host,
     Keymap, LogicalSize, ModeSetting, MultiWindowApp, Owner, PluginLoaded, PreferencesUndoError,
@@ -32,6 +32,7 @@ use achart_host::catalog::Entry;
 use achart_host::settings_schema::ToSchema;
 use achart_host::{CommandFlags, Commands, InvokeError, Keybinding, MenuContext, MenuEntry};
 
+use crate::broker;
 use crate::bundled;
 use crate::charts::{self, Bars, Picked};
 use crate::foot::{self, Foot};
@@ -65,6 +66,8 @@ pub(crate) const TITLE: &str = "AChart";
 /// How long from one autosave to the next, in nanoseconds: five minutes. A crash loses at most
 /// this much work.
 pub(crate) const AUTOSAVE_EVERY: i64 = 5 * 60 * 1_000_000_000;
+/// How long after a save that failed a new paper account is saved again: 5 seconds.
+pub(crate) const ACCOUNT_AGAIN: u64 = 5 * 1_000_000_000;
 
 /// The app while it runs: its windows, how they draw, and the workspace it saves to.
 #[derive(Debug)]
@@ -301,6 +304,8 @@ pub(crate) struct Told {
     pub(crate) chart_type: Option<ChartId>,
     /// Whether a chart had an indicator to remove.
     pub(crate) has_indicators: bool,
+    /// Whether the chart in use could get a paper account.
+    pub(crate) offers_paper: bool,
 }
 
 /// Every command the app offers with the plugins loaded in `host`: its own [`commands`], one for
@@ -327,12 +332,12 @@ pub(crate) fn installed_commands(host: &Host) -> Commands {
     app
 }
 
-/// The commands the shell's Installed takes: the [`installed_commands`], the one that opens the
-/// panels of its Trade mode ([`trade::open_command`]), and those that say why a timeframe it set was
+/// The commands the shell's Installed takes: the [`installed_commands`], those that open the
+/// panels of its Trade mode ([`trade::open_commands`]), and those that say why a timeframe it set was
 /// refused ([`timeframe::refusal_commands`]).
 pub(crate) fn shell_commands(host: &Host) -> Commands {
     let mut app = installed_commands(host);
-    app.commands.extend(trade::open_command(host));
+    app.commands.extend(trade::open_commands(host));
     app.commands.extend(timeframe::refusal_commands());
     app
 }
@@ -480,11 +485,20 @@ impl AChart {
         }
     }
 
+    /// The [`user_commands`], with the one that goes with the chart in use. The shell gives Trade mode
+    /// an account by itself, so it isn't told of that one.
+    fn user_commands(&self, host: &Host) -> Commands {
+        let mut app = user_commands(host);
+        let offered = self.told.offers_paper.then(trade::paper_command);
+        app.commands.extend(offered);
+        app
+    }
+
     /// Builds the keymap again from the app's commands, those of the plugins loaded on `host`,
     /// and the user's changes, and updates any running shell's `Installed` snapshot.
     pub(crate) fn rebuild_keymap(&mut self, host: &mut Host) {
         self.keymap = Keymap::new(
-            &user_commands(host),
+            &self.user_commands(host),
             &host.bus().commands(),
             preferences::of(host).keys(),
         );
@@ -570,8 +584,8 @@ impl AChart {
         if command == crate::indicators::REMOVE {
             return self.removals_from_menu(host, window);
         }
-        if command == trade::OPEN_TRADE {
-            return self.open_trade(host, window);
+        if let Some(panels) = trade::opened_by(command) {
+            return self.open_trade(host, window, panels);
         }
         self.run_command(host, window, command)
     }
@@ -881,6 +895,7 @@ impl AChart {
             SHOW_WATCHLIST => self.toggle_watchlist(host, window),
             WATCHLIST_ADD => self.pick_for_watchlist(host),
             WATCHLIST_REMOVE => self.unlist_active(host, window),
+            trade::ADD_PAPER => self.add_paper(host, window),
             _ if command.starts_with(CHART_TYPE_COMMAND) => self.run_chart_type(host, command),
             POINTER => tools::use_tool(host, None),
             _ if let Some(tool) = bundled::tool_of_command(command) => {
@@ -1697,6 +1712,7 @@ impl MultiWindowApp for AChart {
         self.sync_prices(host);
         self.sync_indicators(host);
         self.sync_chart_type(host);
+        self.sync_paper(host);
         self.notices.step(now, host.graph(), host.series());
         let revision = self.content_revision(host);
         self.toasts.step(now, revision);
@@ -2119,6 +2135,10 @@ pub(crate) struct Saver {
     kept: bool,
     /// The graph's revision less the palette's previews, once the app has said it.
     content: Option<u64>,
+    /// The paper accounts that the last save or the open held and that haven't gone since.
+    accounts: Vec<NodeId>,
+    /// When an [`autosave`](Self::autosave) last tried to save a new one, until a save works.
+    tried_account: Option<Timestamp>,
 }
 
 /// What `host` runs now with `windows`, as a save would hold it, at the revision `content` if the app
@@ -2180,6 +2200,8 @@ impl Saver {
             untouched: None,
             kept: false,
             content: None,
+            accounts: broker::brokers(host).collect(),
+            tried_account: None,
         }
     }
 
@@ -2192,6 +2214,8 @@ impl Saver {
             untouched: None,
             kept: false,
             content: None,
+            accounts: Vec::new(),
+            tried_account: None,
         }
     }
 
@@ -2261,6 +2285,8 @@ impl Saver {
         }
         host.save_workspace(&self.folder, &saved.windows)?;
         self.saved = Some(saved);
+        self.accounts = broker::brokers(host).collect();
+        self.tried_account = None;
         if self.untouched.take().is_some() {
             self.kept = true;
         }
@@ -2270,23 +2296,37 @@ impl Saver {
     /// Saves if an autosave is due at `now` and the graph, `windows` or shell state changed since
     /// the last save. The first call only starts the clock. Returns whether it saved.
     ///
+    /// A new paper account is saved at once: its broker saves each order before it answers, and an
+    /// account that a crash took would leave those behind. If that fails, it is tried again
+    /// [every few seconds](ACCOUNT_AGAIN).
+    ///
     /// # Errors
     ///
-    /// As [`save`](Self::save). The next autosave tries again.
+    /// As [`save`](Self::save). The next autosave tries again, or an earlier one for a new account.
     pub(crate) fn autosave(
         &mut self,
         host: &mut Host,
         windows: &Windows,
         now: Timestamp,
     ) -> Result<bool, WorkspaceError> {
-        let Some(last) = self.last_due else {
+        let accounts: Vec<_> = broker::brokers(host).collect();
+        // One that an undo took and a redo brings back is new again.
+        self.accounts.retain(|it| accounts.contains(it));
+        let is_new = accounts.iter().any(|it| !self.accounts.contains(it));
+        let tried = self.tried_account;
+        let new_account =
+            is_new && tried.is_none_or(|last| now.0.abs_diff(last.0) >= ACCOUNT_AGAIN);
+        let since = self.last_due.map(|last| now.0.saturating_sub(last.0));
+        let is_due = since.is_some_and(|since| since >= AUTOSAVE_EVERY);
+        if since.is_none() || is_due {
             self.last_due = Some(now);
-            return Ok(false);
-        };
-        if now.0.saturating_sub(last.0) < AUTOSAVE_EVERY {
+        }
+        if !is_due && !new_account {
             return Ok(false);
         }
-        self.last_due = Some(now);
+        if is_new {
+            self.tried_account = Some(now);
+        }
         let current = snapshot(host, windows, self.content);
         if self.saved.as_ref() == Some(&current) || self.is_untouched(&current) {
             return Ok(false);

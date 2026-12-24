@@ -58,6 +58,9 @@ pub(crate) const DEFAULT_THEME: &str = "achart";
 /// The id of the bundled shell plugin that provides the Workstation layout.
 pub(crate) const SHELL_DEFAULT: &str = "shell.default";
 
+/// The id of the broker that keeps a paper account for one market. The app doesn't bundle it until it
+/// has the panels to trade with.
+pub(crate) const PAPER_BROKER: &str = "broker.paper";
 /// The id of the watchlist panel, which lists symbols with their prices.
 pub(crate) const WATCHLIST: &str = "panel.watchlist";
 /// The topic the watchlist asks the app to edit its list on.
