@@ -1,8 +1,9 @@
 use achart_sdk::core::Timestamp;
 
 use super::{
-    Bar, Decimals, INTERVALS, Interval, MAX_PAIR_BYTES, Message, Pair, Refusal, ohlc_url,
-    pair_name, parse_asset_pairs, parse_message, parse_ohlc, rfc3339, subscribe_message, v2_symbol,
+    Bar, Decimals, INTERVALS, Interval, MAX_PAIR_BYTES, Message, Pair, Refusal, Terms,
+    decimal_step, ohlc_url, pair_name, parse_asset_pairs, parse_message, parse_ohlc, parse_terms,
+    rfc3339, subscribe_message, terms_url, v2_symbol,
 };
 
 const OHLC: &str = include_str!("../fixtures/ohlc.json");
@@ -358,4 +359,82 @@ fn a_typed_v1_name_becomes_the_v2_name() {
     assert_eq!(pair_name("XBT/USD").as_deref(), Some("BTC/USD"));
     assert_eq!(pair_name("xdg/eur").as_deref(), Some("DOGE/EUR"));
     assert_eq!(pair_name("AIXBT/USD").as_deref(), Some("AIXBT/USD"));
+}
+
+/// An answer about one pair whose fields are `fields`.
+fn pair_with(fields: &str) -> String {
+    format!(r#"{{"error":[],"result":{{"BTC/USD":{{{fields}}}}}}}"#)
+}
+
+#[test]
+fn the_terms_of_a_pair_are_read_from_its_own_answer() {
+    assert_eq!(
+        terms_url("BTC/USD"),
+        "https://api.kraken.com/0/public/AssetPairs?pair=BTC%2FUSD"
+    );
+    let btc = Terms {
+        min_size: 0.00006,
+        min_value: Some(0.5),
+        size_step: 0.000_000_01,
+        price_step: 0.1,
+    };
+    let answer = include_bytes!("../fixtures/asset_pair.json");
+    assert_eq!(parse_terms(200, answer), Ok(btc));
+
+    // A tick of its own can be coarser than the decimals, and a pair may have none.
+    let read = |fields: &str| parse_terms(200, pair_with(fields).as_bytes()).ok();
+    let rest = r#""ordermin":"0.00006","lot_decimals":8,"pair_decimals":2"#;
+    let without = Terms {
+        min_value: None,
+        price_step: 0.01,
+        ..btc
+    };
+    assert_eq!(read(rest), Some(without));
+    assert_eq!(
+        read(&format!(r#"{rest},"tick_size":"0.25""#)),
+        Some(Terms {
+            price_step: 0.25,
+            ..without
+        })
+    );
+    assert_eq!(
+        read(&format!(r#"{rest},"tick_size":"0""#)),
+        Some(without),
+        "0 is no step"
+    );
+}
+
+#[test]
+fn terms_that_miss_a_part_are_refused_and_can_be_asked_again() {
+    for fields in [
+        r#""lot_decimals":8,"tick_size":"0.1""#,
+        r#""ordermin":"0","lot_decimals":8,"tick_size":"0.1""#,
+        r#""ordermin":"1","tick_size":"0.1""#,
+        r#""ordermin":"1","lot_decimals":19,"tick_size":"0.1""#,
+        r#""ordermin":"1","lot_decimals":-1,"tick_size":"0.1""#,
+        r#""ordermin":"1","lot_decimals":8"#,
+    ] {
+        let read = parse_terms(200, pair_with(fields).as_bytes());
+        assert!(
+            matches!(read, Err(Refusal::Transient(_))),
+            "{fields}: {read:?}"
+        );
+    }
+    for (body, status) in [(r#"{"error":[],"result":{}}"#, 200), ("down", 520)] {
+        let read = parse_terms(status, body.as_bytes());
+        assert!(matches!(read, Err(Refusal::Transient(_))), "{body}");
+    }
+    let limited = include_bytes!("../fixtures/ohlc_rate_limited.json");
+    assert!(matches!(
+        parse_terms(200, limited),
+        Err(Refusal::Throttled(_))
+    ));
+}
+
+#[test]
+fn a_step_is_the_nearest_number_to_its_decimals() {
+    assert_eq!(decimal_step(0), Some(1.0));
+    assert_eq!(decimal_step(5), Some(0.000_01));
+    assert_eq!(decimal_step(8), Some(0.000_000_01));
+    assert_eq!(decimal_step(18), Some(1e-18));
 }

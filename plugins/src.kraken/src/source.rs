@@ -24,6 +24,9 @@
 //! backoff starts over only once a subscription has held for a minute, so a feed that Kraken
 //! takes and drops at once doesn't make the node reconnect every second.
 //!
+//! A second output has the smallest order and the steps of the pair's prices and sizes, for a broker.
+//! One request after the history asks for them (the `terms` module).
+//!
 //! A pair Kraken doesn't list, or a host refusing the network, can't be fixed by trying again,
 //! so the node then fails every update with the reason until its settings change.
 //!
@@ -43,6 +46,7 @@ use crate::kraken::{
     self, Bar, Interval, Message, Ohlc, Refusal, WS_URL, ohlc_url, parse_message, parse_ohlc,
     subscribe_message,
 };
+use crate::terms::{MarketTerms, terms_schema};
 
 /// The least time between two REST requests of one node.
 const REST_GAP: i64 = 1_000_000_000;
@@ -60,6 +64,9 @@ pub(crate) struct KrakenSource {
     interval: Interval,
     bars: Bars,
     history: History,
+    terms: MarketTerms,
+    /// When the last REST request started, whatever it was for.
+    asked_at: Option<Timestamp>,
     socket: Option<Socket>,
     socket_backoff: Backoff,
     /// When the current subscription was taken, until it has held for [`HELD`].
@@ -88,7 +95,6 @@ struct History {
     loaded: bool,
     request: Option<Token<HttpResponse>>,
     backoff: Backoff,
-    last_started: Option<Timestamp>,
 }
 
 #[derive(Debug)]
@@ -118,6 +124,8 @@ impl KrakenSource {
                 wanted: true,
                 ..History::default()
             },
+            terms: MarketTerms::default(),
+            asked_at: None,
             socket: None,
             socket_backoff: Backoff::default(),
             subscribed_at: None,
@@ -152,7 +160,7 @@ impl KrakenSource {
         self.history.request = None;
         let ohlc = match answer {
             Ok(response) => parse_ohlc(response.status, &response.body),
-            Err(error) => Err(Self::host_refusal(&error, kraken::REST_HOST)),
+            Err(error) => Err(host_refusal(&error, kraken::REST_HOST)),
         };
         match ohlc {
             Ok(ohlc) => {
@@ -204,26 +212,40 @@ impl KrakenSource {
     /// before the one it resumes from, so that bar's last trades come too.
     fn start_history(&mut self, now: Timestamp, rng: &mut Rng) {
         let history = &self.history;
-        let spaced = history
-            .last_started
-            .is_none_or(|last| now.0 >= last.0.saturating_add(REST_GAP));
-        if !history.wanted || history.request.is_some() || !spaced || !history.backoff.ready(now) {
+        let is_due = history.wanted && history.request.is_none() && history.backoff.ready(now);
+        if !is_due || !self.may_ask(now) {
             return;
         }
         let since = self
             .resume_from
             .filter(|_| history.loaded)
             .map(|last| Timestamp(last.0.saturating_sub(self.interval.nanos())));
-        self.history.last_started = Some(now);
+        self.asked_at = Some(now);
         match net::get(&ohlc_url(&self.pair, self.interval, since)) {
             Ok(token) => self.history.request = Some(token),
-            Err(error) => match Self::host_refusal(&error, kraken::REST_HOST) {
+            Err(error) => match host_refusal(&error, kraken::REST_HOST) {
                 Refusal::Permanent(message) => self.fatal = Some(message),
                 refusal @ (Refusal::Transient(_) | Refusal::Throttled(_)) => {
                     self.history.backoff.failed(now, rng, least_wait(&refusal));
                 }
             },
         }
+    }
+
+    /// Starts the request for the pair's terms if they aren't known, once the bars are there and
+    /// Kraken takes requests for them.
+    fn start_terms(&mut self, now: Timestamp, rng: &mut Rng) {
+        let after_history = self.history.loaded && self.history.backoff.ready(now);
+        if after_history && self.terms.is_due(now) && self.may_ask(now) {
+            self.asked_at = Some(now);
+            self.terms.ask(&self.pair, now, rng);
+        }
+    }
+
+    /// Whether the last REST request started long enough before `now` for another.
+    fn may_ask(&self, now: Timestamp) -> bool {
+        self.asked_at
+            .is_none_or(|last| now.0 >= last.0.saturating_add(REST_GAP))
     }
 
     /// Reads every event the socket has, as the SDK asks. Events after the feed ended, such as
@@ -343,7 +365,7 @@ impl KrakenSource {
         }
         match net::connect(WS_URL, &[]) {
             Ok(connection) => self.socket = Some(Socket { connection }),
-            Err(error) => match Self::host_refusal(&error, kraken::WS_HOST) {
+            Err(error) => match host_refusal(&error, kraken::WS_HOST) {
                 Refusal::Permanent(message) => self.fatal = Some(message),
                 refusal @ (Refusal::Transient(_) | Refusal::Throttled(_)) => {
                     self.tried = true;
@@ -352,15 +374,15 @@ impl KrakenSource {
             },
         }
     }
+}
 
-    /// What a host call's failure means: a refusal of the grant is for good, and anything else,
-    /// such as no network, passes.
-    fn host_refusal(error: &HostError, host: &str) -> Refusal {
-        if error.kind == ErrorKind::Denied {
-            Refusal::Permanent(denied(error, host))
-        } else {
-            Refusal::Transient(error.message.clone())
-        }
+/// What a host call's failure means: a refusal of the grant is for good, and anything else, such as
+/// no network, passes.
+pub(crate) fn host_refusal(error: &HostError, host: &str) -> Refusal {
+    if error.kind == ErrorKind::Denied {
+        Refusal::Permanent(denied(error, host))
+    } else {
+        Refusal::Transient(error.message.clone())
     }
 }
 
@@ -384,7 +406,7 @@ fn read_message(text: &str, pair: &str, interval: Interval, from: &mut FromSocke
 }
 
 /// The least wait before trying again after `refusal`.
-fn least_wait(refusal: &Refusal) -> i64 {
+pub(crate) fn least_wait(refusal: &Refusal) -> i64 {
     match refusal {
         Refusal::Throttled(_) => AFTER_THROTTLE,
         Refusal::Permanent(_) | Refusal::Transient(_) => 0,
@@ -421,7 +443,7 @@ impl Node for KrakenSource {
     }
 
     fn outputs(&self) -> Vec<Schema> {
-        vec![bars_schema()]
+        vec![bars_schema(), terms_schema()]
     }
 
     fn update(
@@ -432,25 +454,32 @@ impl Node for KrakenSource {
         let now = context.now();
         if self.fatal.is_none() {
             self.read_history(now, context.rng());
+            self.terms.read(now, context.rng());
             let from = self.read_socket();
             self.take_socket(from, now, context.rng());
         }
         if self.fatal.is_none() {
             self.connect(now, context.rng());
             self.start_history(now, context.rng());
+            self.start_terms(now, context.rng());
         }
         self.report.tell(self.connection_state());
         if let Some(fatal) = &self.fatal {
             // Nothing more comes, so the connection and request go.
             self.socket = None;
             self.history.request = None;
+            self.terms.stop();
             return Err(NodeError {
                 message: fatal.clone(),
             });
         }
         // Kraken's OHLC answer holds its newest 720 bars, whatever `since` asks, so there are
         // no older rows to load: a request for them from `context.load_older()` is left alone.
-        Ok(vec![self.bars.take_changes(context.starting_over())?])
+        let starting_over = context.starting_over();
+        Ok(vec![
+            self.bars.take_changes(starting_over)?,
+            self.terms.take_changes(starting_over)?,
+        ])
     }
 
     /// The bars depend on Kraken, so a replay reads them from the journal.

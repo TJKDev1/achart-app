@@ -8,7 +8,10 @@
 //!   bars of the interval at most, the last of them still forming; `since` only drops the
 //!   older ones. Every price is written with all of the pair's decimals (`"47942.0"`), and
 //!   so is every volume (`"167.44154039"`), so the answer also says how many each has.
-//! - REST `AssetPairs`: `{"error":[],"result":{"XXBTZUSD":{"wsname":"XBT/USD",...},...}}`.
+//! - REST `AssetPairs`: `{"error":[],"result":{"XXBTZUSD":{"wsname":"XBT/USD",...},...}}`. With
+//!   `?pair=BTC%2FUSD` it has that pair alone, under the name it was asked by, with what Kraken
+//!   takes in an order: `{"lot_decimals":8,"ordermin":"0.00006","costmin":"0.5","tick_size":"0.1",
+//!   "pair_decimals":1,...}`.
 //! - WebSocket v2, `wss://ws.kraken.com/v2`, channel `ohlc`: a subscribe acknowledgement, then
 //!   `{"channel":"ohlc","type":"snapshot"|"update","data":[{"symbol":"BTC/USD","open":1.5,...,
 //!   "interval_begin":"2026-12-13T19:59:00.000000000Z","interval":60}]}`, prices as numbers.
@@ -140,6 +143,12 @@ pub(crate) fn ohlc_url(pair: &str, interval: Interval, since: Option<Timestamp>)
         let _written = write!(url, "&since={}", since.0.div_euclid(NANOS_PER_SECOND));
     }
     url
+}
+
+/// The `AssetPairs` request for `pair`, a [`pair_name`], alone.
+pub(crate) fn terms_url(pair: &str) -> String {
+    let pair = pair.replace('/', "%2F");
+    format!("https://{REST_HOST}/0/public/AssetPairs?pair={pair}")
 }
 
 /// One bar, dated when its interval begins.
@@ -599,6 +608,53 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
         (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + i64::from(day) - 1;
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     era * 146_097 + day_of_era - 719_468
+}
+
+/// What Kraken takes in an order for a pair.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Terms {
+    /// The smallest order, in the base currency: `ordermin`.
+    pub(crate) min_size: f64,
+    /// The smallest order's value, in the quote currency: `costmin`. A pair may have none.
+    pub(crate) min_value: Option<f64>,
+    /// The step of a size, from `lot_decimals`.
+    pub(crate) size_step: f64,
+    /// The step of a price: `tick_size`, or from `pair_decimals` for a pair without one.
+    pub(crate) price_step: f64,
+}
+
+/// The terms in an `AssetPairs` answer about one pair.
+///
+/// # Errors
+///
+/// What [`Refusal`] Kraken's errors or a malformed answer give.
+pub(crate) fn parse_terms(status: u16, body: &[u8]) -> Result<Terms, Refusal> {
+    let result = rest_result(status, body)?;
+    // The result holds the pair under its name.
+    let pair = result.members().and_then(<[_]>::first);
+    pair.and_then(|(_name, pair)| terms(pair))
+        .ok_or_else(|| Refusal::Transient("Kraken's answer about the pair is malformed".into()))
+}
+
+fn terms(pair: &Json) -> Option<Terms> {
+    let number = |name| {
+        let number = pair.get(name)?.as_decimal()?;
+        (number > 0.0).then_some(number)
+    };
+    let step = |decimals| decimal_step(pair.get(decimals)?.as_i64()?);
+    Some(Terms {
+        min_size: number("ordermin")?,
+        min_value: number("costmin"),
+        size_step: step("lot_decimals")?,
+        price_step: number("tick_size").or_else(|| step("pair_decimals"))?,
+    })
+}
+
+/// The `f64` nearest to the last of `decimals` decimals, 0.01 for 2. `None` past 18, which no pair has.
+fn decimal_step(decimals: i64) -> Option<f64> {
+    // Powers of ten are exact up to 22, and a division rounds to the nearest.
+    let powers = (0..decimals).fold(1.0, |power, _| power * 10.0);
+    (0..=18).contains(&decimals).then(|| 1.0 / powers)
 }
 
 /// A spot pair the catalog lists.
