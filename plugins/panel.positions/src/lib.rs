@@ -12,6 +12,7 @@ use std::cell::RefCell;
 
 use achart_plugin_account_view::books::{self, Books, Changed};
 use achart_plugin_account_view::market::{self, Broker};
+use achart_plugin_account_view::pen::{Measured, Pen};
 use achart_sdk::core::{Change, Context, Input, Node, NodeError, Schema};
 use achart_sdk::draw::input::{
     Input as InputEvent, KeyState, Modifiers, PointerAction, WheelDelta, WheelEvent,
@@ -24,7 +25,7 @@ use achart_sdk::panel::{self, AppData, Cursor, Handled, View, Viewed};
 use achart_sdk::{Panel, Settings};
 use achart_ui::{Area, Axis, Column, Gap, Handler, Key, Roles, Stack, TableRows, Ui, Widget};
 
-use crate::draw::{Around, Measured, Pen, Place, TabLabel, find};
+use crate::draw::{Around, Place, TabLabel, find};
 use crate::table::{Sorted, Tab, Table};
 
 mod draw;
@@ -267,7 +268,7 @@ impl Positions {
             focused: view.focused && self.keyboard,
         };
         let tree = self.tree(&spoken, view, lengths);
-        let widgets = widget_lengths(lengths, pen.line());
+        let widgets = widget_lengths(lengths, draw::line(pen));
         let lay_out = |ui: &mut Ui| {
             let mut root = ui.view(&tree, area, &widgets, measure).semantic?;
             draw::shift(&mut root, -ring);
@@ -608,7 +609,7 @@ impl Panel for Positions {
             places: &places,
         };
         let tree = self.tree(&spoken, &view, lengths);
-        let widgets = widget_lengths(lengths, pen.line());
+        let widgets = widget_lengths(lengths, draw::line(pen));
         let input = moved(input, lengths.length(LengthToken::FocusWidth));
         let response = ui.input(&tree, &input, &widgets, measure);
         drop(tree);

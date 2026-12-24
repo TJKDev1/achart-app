@@ -7,7 +7,6 @@ use achart_sdk::draw::input::{
     PointerEvent, TextEvent, TouchEvent, TouchPhase, WheelDelta, WheelEvent,
 };
 use achart_sdk::draw::semantic::{Node, Role, Sort};
-use achart_sdk::draw::text::{Boundary, Measure, Metrics, Run};
 use achart_sdk::draw::theme::{ColorToken, LengthToken, Lengths};
 use achart_sdk::draw::{Command, Paint, Point, Rect, Weight};
 use achart_sdk::panel::{AppData, Cursor, Event as PanelEvent, Handled, View, Viewed};
@@ -15,38 +14,16 @@ use achart_sdk::{Panel as _, Settings, SettingsCodec as _};
 use achart_ui::TableRows as _;
 
 use super::{MOST_ROWS, Positions, Spoken, Tab, positions, rows_that_fit};
+use half_em::HalfEm;
 use made::{Account, FILLS, LIVE, ORDERS, STANDING, data, market, time};
 
+#[path = "../../account-view/src/tests/half_em.rs"]
+mod half_em;
 mod looks;
 #[path = "../../account-view/src/tests/made.rs"]
 mod made;
 mod numbers;
 mod rows;
-
-/// Measures every character as half the size wide, as a fixed-width font would.
-struct HalfEm;
-
-impl Measure for HalfEm {
-    fn measure(&self, run: &Run<'_>) -> Metrics {
-        let width = run.size / 2.0;
-        let mut x = 0.0;
-        let mut boundaries = Vec::new();
-        for (offset, _) in run.content.char_indices() {
-            boundaries.push(Boundary { offset, x });
-            x += width;
-        }
-        boundaries.push(Boundary {
-            offset: run.content.len(),
-            x,
-        });
-        Metrics {
-            advance: x,
-            ascent: run.size * 0.75,
-            descent: run.size * 0.25,
-            boundaries,
-        }
-    }
-}
 
 /// The strip in a window as wide as the design's, with room for three rows and half of a fourth.
 const VIEW: View = View {

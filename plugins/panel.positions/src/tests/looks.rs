@@ -1,5 +1,6 @@
 //! Where the texts and the marks stand, and what goes where there is too little room.
 
+use achart_sdk::draw::text::{Measure, Metrics, Run};
 use achart_sdk::draw::theme::{LengthToken, WeightToken};
 
 use super::made::LIVE;
@@ -432,12 +433,12 @@ fn a_view_measures_only_what_the_last_one_didnt() {
     assert_eq!(count(&mut panel, 2, &base), all, "other fonts");
     assert_eq!(count(&mut panel, 2, &large), all, "another size");
 
-    let sizes = panel.measured.borrow().len();
+    let sizes = panel.measured.borrow().count();
     panel.tab = Tab::Balances;
     panel.table = None;
     count(&mut panel, 2, &large);
     assert!(
-        panel.measured.borrow().len() < sizes,
+        panel.measured.borrow().count() < sizes,
         "the old ones are gone"
     );
 }
