@@ -1,23 +1,29 @@
 //! The node: the broker's ports around the account.
 
 use achart_sdk::core::{Change, ColumnSpec, ColumnType, Context, Input, Node, NodeError, Schema};
+use achart_sdk::host::{LogLevel, log};
 use achart_trading::{
-    fills_schema, hand_orders_schema, open_orders_schema, orders_schema, positions_schema,
+    fills_schema, hand_orders_schema, open_orders_schema, orders_schema, positions_schema, reason,
     terms_schema,
 };
 
-use crate::keeper::{Keeper, Opened, Told, Update, Wanted};
+use crate::keeper::{Keeper, Opened, Sent, Told, Update, Wanted};
 use crate::store::Store;
 use crate::tables::{self, Bars, Fill, Log};
-use crate::{Costs, Market, OpenOrder, Standing, Time};
+use crate::{Costs, Market, OpenOrder, Row, Standing, Time};
 
 /// A paper broker in the graph.
 #[derive(Debug)]
 pub(crate) struct Paper<S> {
     keeper: Keeper<S>,
     costs: Costs,
-    /// Whether the app connected the source's `terms`, so the steps come from there.
+    /// The account's market.
+    market: String,
+    /// Whether the app connected the source's row about its market, so its name and its steps come
+    /// from there.
     has_terms: bool,
+    /// The other market whose prices come, once the log says so.
+    strange: Option<String>,
     bars: Bars,
     /// What was said about the strategy's orders and about those by hand.
     logs: [Log; 2],
@@ -37,6 +43,16 @@ struct Saved {
     since: Time,
 }
 
+/// Whose prices the source has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Whose {
+    /// The account's market's, as far as anybody can tell.
+    Ours,
+    /// The source hasn't said it yet.
+    Unknown,
+    Anothers,
+}
+
 /// What an update has to write anew.
 #[derive(Clone, Copy, Debug)]
 struct Anew {
@@ -53,6 +69,8 @@ impl<S: Store> Paper<S> {
     pub(crate) fn new((wanted, has_terms): (Wanted, bool), store: S) -> Self {
         Self {
             costs: wanted.costs,
+            market: wanted.market.clone(),
+            strange: None,
             keeper: Keeper::new(wanted, store),
             has_terms,
             bars: Bars::default(),
@@ -62,17 +80,56 @@ impl<S: Store> Paper<S> {
         }
     }
 
+    /// Whose prices the source has, which it calls `named`. The log hears of another market once.
+    fn whose(&mut self, named: Option<&str>) -> Whose {
+        let Some(named) = named else {
+            return if self.has_terms {
+                Whose::Unknown
+            } else {
+                Whose::Ours
+            };
+        };
+        if named == self.market {
+            self.strange = None;
+            return Whose::Ours;
+        }
+        if self.strange.as_deref() != Some(named) {
+            log(
+                LogLevel::Error,
+                &format!(
+                    "The account is for {:?}, but the prices are of {named:?}. It takes none of them, \
+                     and no order.",
+                    self.market
+                ),
+            );
+            self.strange = Some(named.to_owned());
+        }
+        Whose::Anothers
+    }
+
+    /// Refuses the orders in `rows` and leaves the cancels.
+    fn refuse_orders(&mut self, rows: &mut Vec<Row>, (strategy, now): (bool, Time)) {
+        for row in rows.extract_if(.., |row| row.cancels.is_none()) {
+            self.refuse(&Sent::new((row, strategy), now), now, reason::NO_PRICE);
+        }
+    }
+
+    fn refuse(&mut self, sent: &Sent, now: Time, reason: &'static str) {
+        // As the account dates its answers.
+        let bar = self.bars.newest.filter(|_| sent.strategy);
+        let time = bar.map_or(now, |bar| bar.time);
+        if let Some(fill) = Fill::refusal(sent, time, reason) {
+            self.log(fill);
+        }
+    }
+
     /// Notes what may be told.
     fn note(&mut self, told: Told, now: Time) {
         if let Some(opened) = told.opened {
             self.open(opened, now);
         }
         for sent in &told.refused {
-            // As the account dates its answers.
-            let bar = self.bars.newest.filter(|_| sent.strategy);
-            if let Some(fill) = Fill::refusal(sent, bar.map_or(now, |bar| bar.time)) {
-                self.log(fill);
-            }
+            self.refuse(sent, now, reason::NO_ACCOUNT);
         }
         for news in told.news {
             for answer in &news.answers {
@@ -159,20 +216,24 @@ impl<S: Store> Paper<S> {
 
 impl<S: Store> Node for Paper<S> {
     fn inputs(&self) -> Vec<Schema> {
-        let numbers = |names: &[&str]| Schema {
-            columns: [ColumnSpec::new("time", ColumnType::Timestamp)]
-                .into_iter()
-                .chain(
-                    names
-                        .iter()
-                        .map(|&name| ColumnSpec::new(name, ColumnType::F64)),
-                )
-                .collect(),
-            key: Some(ColumnType::Timestamp),
-            tags: Vec::new(),
+        let schema = |texts: &[&str], numbers: &[&str]| {
+            let all = |names: &[&str], of: ColumnType| {
+                let columns = names.iter().map(|&name| ColumnSpec::new(name, of));
+                columns.collect::<Vec<_>>()
+            };
+            let columns = [
+                all(&["time"], ColumnType::Timestamp),
+                all(texts, ColumnType::Str),
+                all(numbers, ColumnType::F64),
+            ];
+            Schema {
+                columns: columns.concat(),
+                key: Some(ColumnType::Timestamp),
+                tags: Vec::new(),
+            }
         };
         vec![
-            numbers(&["open", "high", "low", "close"]),
+            schema(&[], &["open", "high", "low", "close"]),
             // A strategy may know nothing of the further columns (engine ADR 0105).
             Schema {
                 columns: orders_schema().columns.into_iter().take(7).collect(),
@@ -180,7 +241,10 @@ impl<S: Store> Node for Paper<S> {
             },
             hand_orders_schema(),
             // A source knows only a part of its market's terms.
-            numbers(&["min_size", "size_step", "price_step"]),
+            schema(
+                &["market", "currency"],
+                &["min_size", "size_step", "price_step"],
+            ),
         ]
     }
 
@@ -209,14 +273,22 @@ impl<S: Store> Node for Paper<S> {
             });
         };
         let now = context.now().0;
-        let prices = self.bars.read(bars);
+        let named = tables::named(terms.dataset);
+        let whose = self.whose(named.map(|(market, _)| market));
+        let prices = self.bars.read(bars, whose == Whose::Ours);
         let has_price = !matches!(prices, crate::Prices::None);
-        let (strategy_reset, strategy_rows) = tables::sent(orders.changes);
-        let (_, hand_rows) = tables::sent(hand_orders.changes);
+        let (strategy_reset, mut strategy_rows) = tables::sent(orders.changes);
+        let (_, mut hand_rows) = tables::sent(hand_orders.changes);
+        if whose == Whose::Anothers {
+            self.refuse_orders(&mut strategy_rows, (true, now));
+            self.refuse_orders(&mut hand_rows, (false, now));
+        }
         let told = self.keeper.update(Update {
             now,
             has_cause: inputs.iter().any(|input| !input.changes.is_empty()),
-            market: tables::market(bars.dataset, terms.dataset, self.has_terms),
+            market: tables::market(bars.dataset, terms.dataset, self.has_terms)
+                .filter(|_| whose == Whose::Ours),
+            currency: named.map(|(_, currency)| currency.to_owned()),
             strategy_reset,
             strategy_rows,
             prices,

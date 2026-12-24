@@ -3,7 +3,6 @@
 use achart_sdk::core::{
     Change, Column, ColumnValues, Dataset, Input, NodeError, StrValues, Timestamp, Validity,
 };
-use achart_trading::reason::NO_ACCOUNT;
 
 use crate::amounts::power;
 use crate::keeper::Sent;
@@ -51,13 +50,18 @@ fn order(rows: &Dataset, row: usize) -> Row {
 #[derive(Debug, Default)]
 pub(crate) struct Bars {
     count: usize,
+    /// None while the bars aren't known to be of the account's market.
     pub(crate) newest: Option<Bar>,
+    /// Whether some went by that weren't.
+    skipped: bool,
 }
 
 impl Bars {
-    /// What `input` says of the prices since the last time.
-    pub(crate) fn read(&mut self, input: &Input<'_>) -> Prices {
-        let (mut live, mut jumps) = (Vec::new(), false);
+    /// What `input` says of the prices since the last time. It is nothing unless they are `ours`, of the
+    /// account's market. The first ones that are again come as after a gap.
+    pub(crate) fn read(&mut self, input: &Input<'_>, ours: bool) -> Prices {
+        let (mut live, mut jumps) = (Vec::new(), self.skipped);
+        self.skipped = !ours;
         for change in input.changes {
             match change {
                 Change::Reset(bars) => {
@@ -77,7 +81,7 @@ impl Bars {
             }
         }
         let bars = input.dataset;
-        let last = bars.row_count().checked_sub(1);
+        let last = bars.row_count().checked_sub(1).filter(|_| ours);
         self.newest = last.map(|row| bar(bars, row));
         match self.newest {
             Some(newest) if jumps => Prices::Jump(newest),
@@ -113,6 +117,19 @@ pub(crate) fn market(bars: &Dataset, terms: &Dataset, has_terms: bool) -> Option
     let step = |name| number_at(terms, name, row).and_then(decimals_of);
     let price = step("price_step").or_else(of_bars)?;
     Market::new(price, step("size_step")?, number_at(terms, "min_size", row))
+}
+
+/// What the source calls its market, and the currency of its prices, if it says so.
+pub(crate) fn named(terms: &Dataset) -> Option<(&str, &str)> {
+    let row = terms.row_count().checked_sub(1)?;
+    let text = |name| match &terms.column(name)?.values {
+        ColumnValues::Str(texts) => texts.get(row),
+        ColumnValues::Timestamp(_)
+        | ColumnValues::F64(_)
+        | ColumnValues::I64(_)
+        | ColumnValues::Bool(_) => None,
+    };
+    Some((text("market")?, text("currency")?))
 }
 
 /// The fewest decimals that write `step`, or `None` if it isn't a step or takes too many.
@@ -166,9 +183,8 @@ impl From<&Answer> for Fill {
 }
 
 impl Fill {
-    /// The refusal at `time` of an order for which there is no account, or `None` if the row is no
-    /// order.
-    pub(crate) fn refusal(sent: &Sent, time: Time) -> Option<Self> {
+    /// The refusal at `time` of an order that no account saw, or `None` if the row is no order.
+    pub(crate) fn refusal(sent: &Sent, time: Time, reason: &'static str) -> Option<Self> {
         let row = &sent.row;
         let known = |number: Option<f64>| number.filter(|number| number.is_finite());
         row.quantity.filter(|&quantity| quantity != 0.0)?;
@@ -189,7 +205,7 @@ impl Fill {
             stop: known(row.stop),
             closes: row.closes || asked.is_some_and(f64::is_sign_negative),
             of: None,
-            reason: Some(NO_ACCOUNT),
+            reason: Some(reason),
         })
     }
 }

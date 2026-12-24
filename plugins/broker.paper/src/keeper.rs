@@ -28,6 +28,7 @@ use crate::ledger::{News, Save};
 use crate::store::{Answered, Pending, Store};
 use crate::{
     Account, Answer, Bar, Costs, Ledger, Market, OpenOrder, Prices, Row, Standing, Step, Time,
+    Title,
 };
 
 /// How long an order waits for the account at most, in nanoseconds. The price it was meant for may be
@@ -41,8 +42,8 @@ const WRITES: u32 = 3;
 /// The account the settings ask for.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Wanted {
-    /// The name the user gave it, and what tells its market from every other.
-    pub(crate) name: String,
+    /// See [`Title`].
+    pub(crate) id: String,
     pub(crate) market: String,
     pub(crate) costs: Costs,
     /// The cash a new one starts with.
@@ -69,6 +70,8 @@ pub(crate) struct Update {
     pub(crate) has_cause: bool,
     /// The market, once its steps are known.
     pub(crate) market: Option<Market>,
+    /// The currency of its prices, if the source says it.
+    pub(crate) currency: Option<String>,
     /// See [`Step`].
     pub(crate) strategy_reset: bool,
     pub(crate) strategy_rows: Vec<Row>,
@@ -242,7 +245,7 @@ impl<S: Store> Keeper<S> {
         {
             // The account is claimed here, before it is read, once the engine can (its #1118). If
             // another node has it, nothing is read or written and orders are refused as `in-use`.
-            let key = Ledger::key(&self.wanted.name);
+            let key = Ledger::key(&self.wanted.id);
             self.state = match self.store.get(&key) {
                 Ok(answer) => State::Reading(answer),
                 Err(error) => failed(error.kind, update.now),
@@ -264,13 +267,14 @@ impl<S: Store> Keeper<S> {
         if let State::New(keys) = &self.state
             && let Some(market) = update.market
         {
-            let Wanted {
-                name, market: of, ..
-            } = &self.wanted;
             let fresh = self.wanted.fresh(market);
             let begun = fresh.map(|fresh| {
-                let run = self.wanted.resets;
-                Ledger::begin(name, of, Ok::<_, ErrorKind>(keys), (run, fresh))
+                let title = Title {
+                    id: self.wanted.id.clone(),
+                    market: self.wanted.market.clone(),
+                    currency: update.currency.clone().unwrap_or_default(),
+                };
+                Ledger::begin(title, Ok::<_, ErrorKind>(keys), (self.wanted.resets, fresh))
             });
             match begun {
                 Some(Ok(ledger)) => self.open(ledger, update.now, told),
@@ -287,10 +291,10 @@ impl<S: Store> Keeper<S> {
         told: &mut Told,
     ) {
         let kind = answer.as_ref().err().map(|error| error.kind);
-        let Wanted { name, market, .. } = &self.wanted;
+        let Wanted { id, market, .. } = &self.wanted;
         let opened = match &answer {
-            Ok(value) => Ledger::open(name, market, Ok::<_, ErrorKind>(value.as_deref())),
-            Err(error) => Ledger::open(name, market, Err(error.kind)),
+            Ok(value) => Ledger::open(id, market, Ok::<_, ErrorKind>(value.as_deref())),
+            Err(error) => Ledger::open(id, market, Err(error.kind)),
         };
         match opened {
             Ok(Some(ledger)) => {

@@ -26,7 +26,7 @@ pub enum Unreadable {
     /// It isn't what was written, or something that should be there is missing: a page, or the
     /// account that pages belong to.
     Damaged,
-    /// It is the account of another market, or of another name.
+    /// It is the account of another market, or has another id.
     Another,
 }
 
@@ -59,6 +59,20 @@ pub struct News {
     pub left_over: Vec<String>,
 }
 
+/// What an account is, whatever happens in it. All of it is saved, so accounts can be told apart and
+/// moved by what the store has, without its keys.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Title {
+    /// The account's own id, which never changes. It isn't a name for the user. It takes at most 200
+    /// bytes.
+    pub id: String,
+    /// What tells its market from every other: the source and the symbol, such as
+    /// `src.kraken:BTC/USD`. It takes at most 200 bytes.
+    pub market: String,
+    /// The currency of its cash, such as `USD`. It is empty if the source doesn't say it.
+    pub currency: String,
+}
+
 /// An account with the history of its orders.
 ///
 /// The history has the last answer to every order: its fill, its end or why it was refused. So the
@@ -87,9 +101,7 @@ pub struct News {
 /// last one to save would win, over pages from both.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ledger {
-    /// The name the user gave the account, and the market it trades.
-    name: String,
-    market: String,
+    title: Title,
     account: Account,
     /// How often it started over. Each time has pages of its own.
     run: u64,
@@ -112,17 +124,15 @@ pub struct Ledger {
 }
 
 impl Ledger {
-    /// The key of the account called `name` in the store. The name takes at most 200 bytes.
+    /// The key of the account with this [id](Title::id) in the store.
     #[must_use]
-    pub fn key(name: &str) -> String {
-        format!("account:{name}")
+    pub fn key(id: &str) -> String {
+        format!("account:{id}")
     }
 
-    /// The account called `name` from what the store answered for its [`key`](Self::key), or `None`
-    /// if it said that nothing is there.
-    ///
-    /// `market` tells its market from every other, such as the source and the symbol. It takes at
-    /// most 200 bytes. A saved account keeps the steps of prices and sizes it began with.
+    /// The account with this id in this [market](Title::market) from what the store answered for its
+    /// [`key`](Self::key), or `None` if it said that nothing is there. It keeps the currency and the
+    /// steps of prices and sizes it began with.
     ///
     /// The first price after that counts as one after a gap.
     ///
@@ -131,7 +141,7 @@ impl Ledger {
     /// Why there is no account to go on with, so nothing may be written over it. An error of the
     /// store's is one of them: it doesn't say whether there is an account.
     pub fn open<E>(
-        name: &str,
+        id: &str,
         market: &str,
         answer: Result<Option<&[u8]>, E>,
     ) -> Result<Option<Self>, Unreadable> {
@@ -139,7 +149,8 @@ impl Ledger {
             return Ok(None);
         };
         let mut from = Reader::new(stored)?;
-        if (from.text()?, from.text()?) != (name, market) {
+        let title = Title::read(&mut from)?;
+        if (&*title.id, &*title.market) != (id, market) {
             return Err(Unreadable::Another);
         }
         let account = Account::read(&mut from)?;
@@ -153,36 +164,34 @@ impl Ledger {
             given_up,
             stored_given_up: given_up,
             recent,
-            ..Self::with(name, market, (run, account))
+            ..Self::with(title, (run, account))
         }))
     }
 
-    /// A new account called `name` that holds what `fresh` does, once [`open`](Self::open) said that
+    /// A new account that holds what `fresh` does, once [`open`](Self::open) said that
     /// there is none. `keys` is what the store answered when it was asked for all its keys, and `run`
-    /// how often the user had an account of this name start over.
+    /// how often the user had an account with this id start over.
     ///
     /// # Errors
     ///
-    /// If the store couldn't say, or has pages of an account with this name. Then that account is
+    /// If the store couldn't say, or has pages of an account with this id. Then that account is
     /// lost and this isn't a new one.
     pub fn begin<E>(
-        name: &str,
-        market: &str,
+        title: Title,
         keys: Result<&[String], E>,
         (run, fresh): (u64, Account),
     ) -> Result<Self, Unreadable> {
         let keys = keys.or(Err(Unreadable::Failed))?;
-        if keys.iter().any(|key| page_of(key, name).is_some()) {
+        if keys.iter().any(|key| page_of(key, &title.id).is_some()) {
             return Err(Unreadable::Damaged);
         }
-        Ok(Self::with(name, market, (run, fresh)))
+        Ok(Self::with(title, (run, fresh)))
     }
 
     /// An account without a history.
-    fn with(name: &str, market: &str, (run, account): (u64, Account)) -> Self {
+    fn with(title: Title, (run, account): (u64, Account)) -> Self {
         Self {
-            name: name.to_owned(),
-            market: market.to_owned(),
+            title,
             account,
             run,
             stored_run: run,
@@ -265,14 +274,13 @@ impl Ledger {
         let pages = self.pages + count(values.len());
         let given_up = self.given_up.max(pages.saturating_sub(MAX_PAGES));
         let mut to = Writer::new();
-        to.text(&self.name);
-        to.text(&self.market);
+        self.title.write(&mut to);
         self.account.write(&mut to);
         to.put(self.run.to_le_bytes());
         to.put(pages.to_le_bytes());
         to.put(given_up.to_le_bytes());
         Answer::write_all(rest, &mut to);
-        values.push((Self::key(&self.name), to.finish()));
+        values.push((Self::key(&self.title.id), to.finish()));
         Save {
             values,
             run: self.run,
@@ -342,24 +350,40 @@ impl Ledger {
     /// over or one it gave up. Such a page can be deleted.
     #[must_use]
     pub fn is_left_over(&self, key: &str) -> bool {
-        page_of(key, &self.name).is_some_and(|(run, page)| {
+        page_of(key, &self.title.id).is_some_and(|(run, page)| {
             run < self.stored_run
                 || run == self.stored_run && run == self.run && page < self.stored_given_up
         })
     }
 
-    /// The name comes last, since it may hold anything.
+    /// The id comes last, since it may hold anything.
     fn page_key(&self, page: u64) -> String {
-        format!("orders:{}:{page}:{}", self.run, self.name)
+        format!("orders:{}:{page}:{}", self.run, self.title.id)
     }
 }
 
-/// The run and the number of the page that `key` is, if it is one of the account called `name`.
-fn page_of(key: &str, name: &str) -> Option<(u64, u64)> {
+impl Title {
+    fn write(&self, to: &mut Writer) {
+        for text in [&self.id, &self.market, &self.currency] {
+            to.text(text);
+        }
+    }
+
+    fn read(from: &mut Reader<'_>) -> Result<Self, Unreadable> {
+        Ok(Self {
+            id: from.text()?.to_owned(),
+            market: from.text()?.to_owned(),
+            currency: from.text()?.to_owned(),
+        })
+    }
+}
+
+/// The run and the number of the page that `key` is, if it is one of the account with this `id`.
+fn page_of(key: &str, id: &str) -> Option<(u64, u64)> {
     let mut parts = key.strip_prefix("orders:")?.splitn(3, ':');
     let run = parts.next()?.parse().ok()?;
     let page = parts.next()?.parse().ok()?;
-    (parts.next() == Some(name)).then_some((run, page))
+    (parts.next() == Some(id)).then_some((run, page))
 }
 
 /// A page of the history, oldest first, from what the store has under its key.

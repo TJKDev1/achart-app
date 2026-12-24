@@ -8,7 +8,7 @@ use super::{bar, limit, order, stop};
 use crate::account::{Account, Answer, OWN_IDS, Reason, Step};
 use crate::amounts::Side;
 use crate::orders::Order;
-use crate::{Bar, Costs, Ledger, Market, Name, Prices, Row, Time};
+use crate::{Bar, Costs, Ledger, Market, Name, Prices, Row, Time, Title};
 
 /// How many runs there are, each with its own seed, and how many steps each has.
 const RUNS: u64 = 150;
@@ -537,7 +537,7 @@ struct Book {
 impl Book {
     fn new(fresh: Account) -> Self {
         Self {
-            ledger: Ledger::begin("", "", Ok::<_, ()>(&[]), (0, fresh.clone())).unwrap(),
+            ledger: Ledger::begin(Title::default(), Ok::<_, ()>(&[]), (0, fresh.clone())).unwrap(),
             stored: None,
             fresh,
         }
@@ -570,7 +570,7 @@ impl Book {
     /// Goes on with what is in the store, as after a restart. Only prices may be missing there.
     fn restart(&mut self) {
         let read = Ledger::open("", "", Ok::<_, ()>(self.stored.as_deref())).unwrap();
-        let begun = || Ledger::begin("", "", Ok::<_, ()>(&[]), (0, self.fresh.clone()));
+        let begun = || Ledger::begin(Title::default(), Ok::<_, ()>(&[]), (0, self.fresh.clone()));
         let read = read.unwrap_or_else(|| begun().unwrap());
         assert_eq!(
             read.account().without_prices(),

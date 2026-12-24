@@ -31,17 +31,17 @@ pub(crate) const SETTINGS: SettingsSchema = SettingsSchema::new(&[
     Group::inputs(
         "Saved as",
         &[
-            Field::text("account", "Name", "Paper")
+            Field::text("account", "Account", "paper")
                 .advanced()
                 .not_local()
-                .with_help("Another name is another account"),
+                .with_help("Another one is another account"),
             Field::text("market", "Market", "")
                 .advanced()
                 .not_local()
                 .with_help("An account trades one market"),
             Field::bool("market_terms", "Wait for the steps", false)
                 .advanced()
-                .with_help("The source says the market's steps and smallest order"),
+                .with_help("The source says its market and the smallest order"),
             Field::int("resets", "Resets", 0, 0..=MANY, 1)
                 .advanced()
                 .with_help("Each one starts the account over"),
@@ -59,13 +59,13 @@ pub(crate) fn wanted(settings: &Settings) -> Result<(Wanted, bool), String> {
         millionths(settings.f64("fee")?),
         millionths(settings.f64("slippage")?),
     );
-    let name = settings.str("account")?.trim();
-    if name.is_empty() {
-        return Err("the account needs a name".into());
+    let id = settings.str("account")?.trim();
+    if id.is_empty() {
+        return Err("the account needs an id".into());
     }
     let resets = settings.int("resets")?;
     let wanted = Wanted {
-        name: name.to_owned(),
+        id: id.to_owned(),
         market: settings.str("market")?.to_owned(),
         costs: costs.ok_or("the fee and the slippage must be under 100 %")?,
         balance: settings.f64("balance")?,

@@ -29,6 +29,14 @@
 //! one keeps those it began with, also when the exchange changes them later. An order can then be
 //! finer than the market allows, which does no harm on paper.
 //!
+//! # Its market
+//!
+//! An account trades one market, and bars don't say which one they are of. A source that says it, as
+//! `src.kraken` does in its second output, is checked before each price. If it is another one than
+//! the account's, as after a wrong connection, the account takes no price and no new order, and the
+//! log says so. What rests stays as it is, and a cancel still works. A price counts again once the
+//! source has the right market, as after a gap. With a source that doesn't say it, nobody can tell.
+//!
 //! An order fills whole. Only a buy that got a worse price than it counted with can lack cash. It
 //! is then cut down to what the cash pays for, and the rest ends. So there is no order here that
 //! filled in part and rests, as there is at a real exchange, and an order's stop never grows.
@@ -130,10 +138,15 @@
 //! an answer out only once it is stored. The store has the account and the newest part of the
 //! history in one value, and the older parts in pages of 128 orders that are never changed, so a
 //! history of any length is read page by page. Each value begins with a version and a checksum. One
-//! that is damaged, from a newer version or of another market gives an error and no account, so
-//! nothing writes over it. In a full store the oldest page gives way to the account.
+//! that is damaged, from a newer version, of another market or with another id gives an error and no
+//! account, so nothing writes over it. In a full store the oldest page gives way to the account.
 //!
 //! What was saved goes on as after a gap: the price from before counts as seen.
+//!
+//! The value of an account also says what it is ([`Title`]): its id, its market and the currency of its
+//! cash, and what it started with. So accounts can be found and put together by what is saved, without
+//! their keys. The id isn't a name, so nothing here changes when the user calls the account something
+//! else.
 //!
 //! # What differs from the engine's `BacktestBroker`
 //!
@@ -167,7 +180,7 @@ use crate::store::HostStore;
 
 pub use account::{Account, Answer, OpenOrder, Reason, Standing, Step};
 pub use amounts::{Costs, Market};
-pub use ledger::{Ledger, News, Save, Unreadable, read_page};
+pub use ledger::{Ledger, News, Save, Title, Unreadable, read_page};
 pub use orders::{Name, Row};
 pub use prices::{Bar, Prices};
 

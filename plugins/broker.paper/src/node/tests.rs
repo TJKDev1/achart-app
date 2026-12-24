@@ -9,12 +9,13 @@ use std::rc::Rc;
 use achart_host_wasmtime::testing::{TestHost, plugin_node_in};
 use achart_sdk::core::{
     Change, Column, ColumnMeta, ColumnSpec, ColumnType, ColumnValues, Context, Dataset, Graph,
-    Input, Node, NodeDescription, NodeError, NodeId, Precision, Schema, Timestamp, Validity,
+    Input, Node, NodeDescription, NodeError, NodeId, Precision, Schema, StrValues, Timestamp,
+    Validity,
 };
 use achart_sdk::host::ErrorKind;
 use achart_sdk::settings_schema::ToSchema as _;
 use achart_sdk::{Settings, SettingsCodec as _};
-use achart_trading::{hand_orders_schema, orders_schema, reason, terms_schema};
+use achart_trading::{hand_orders_schema, orders_schema, reason};
 
 use super::Paper;
 use crate::settings::{SETTINGS, wanted};
@@ -25,6 +26,13 @@ const SECOND: Time = 1_000_000_000;
 const MINUTE: Time = 60 * SECOND;
 /// The time of the first bar.
 const START: Time = 1_766_592_000 * SECOND;
+
+/// The account's market, and another.
+const MARKET: &str = "src.test:BTC/USD";
+const OTHER: &str = "src.test:ETH/USD";
+
+/// The numbers a source says of its market.
+const SOURCES_TERMS: [&str; 3] = ["min_size", "size_step", "price_step"];
 
 /// The ports of the broker's inputs and outputs.
 const BARS: usize = 0;
@@ -92,7 +100,8 @@ fn defaults() -> Settings {
 
 /// The defaults without a fee and slippage.
 fn free() -> Settings {
-    defaults().with("fee", 0.0).with("slippage", 0.0)
+    let costs = defaults().with("fee", 0.0).with("slippage", 0.0);
+    costs.with("market", MARKET)
 }
 
 fn bars_schema() -> Schema {
@@ -106,6 +115,24 @@ fn bars_schema() -> Schema {
             price("close"),
             price("volume"),
         ],
+        key: Some(ColumnType::Timestamp),
+        tags: Vec::new(),
+    }
+}
+
+/// What a source says of its market.
+fn source_schema() -> Schema {
+    let of = |names: &[&str], of: ColumnType| {
+        let columns = names.iter().map(|&name| ColumnSpec::new(name, of));
+        columns.collect::<Vec<_>>()
+    };
+    let columns = [
+        of(&["time"], ColumnType::Timestamp),
+        of(&["market", "currency"], ColumnType::Str),
+        of(&SOURCES_TERMS, ColumnType::F64),
+    ];
+    Schema {
+        columns: columns.concat(),
         key: Some(ColumnType::Timestamp),
         tags: Vec::new(),
     }
@@ -125,7 +152,7 @@ impl Run {
             bars_schema(),
             orders_schema(),
             hand_orders_schema(),
-            terms_schema(),
+            source_schema(),
         ];
         let sources = schemas.map(|schema| {
             let queue = Queue::default();
@@ -350,24 +377,22 @@ fn limit(quantity: f64, limit: f64) -> Row {
     }
 }
 
-fn market_terms(min_size: f64, size_step: f64, price_step: f64) -> Dataset {
-    let one = |name: &str, value| number(name, vec![value]);
-    let missing = |name: &str| {
-        let none = Validity::from_bools([false]);
-        Column::with_validity(name, ColumnValues::F64(vec![0.0]), none)
+/// A source's row about `market`, whose terms are missing until it knows them.
+fn told_of(market: &str, terms: Option<[f64; 3]>) -> Dataset {
+    let text = |name: &str, text: &str| {
+        Column::new(
+            name,
+            ColumnValues::Str(StrValues::from_strs([text]).unwrap()),
+        )
     };
-    let exits = ColumnValues::I64(vec![0]);
-    let columns = vec![
+    let mut columns = vec![
         time("time", [START].into_iter()),
-        missing("taker_fee"),
-        missing("maker_fee"),
-        missing("slippage"),
-        one("min_size", min_size),
-        missing("min_value"),
-        one("size_step", size_step),
-        one("price_step", price_step),
-        Column::with_validity("exits", exits, Validity::from_bools([false])),
+        text("market", market),
+        text("currency", "USD"),
     ];
+    let terms = terms.unwrap_or([f64::NAN; 3]);
+    let numbers = SOURCES_TERMS.into_iter().zip(terms);
+    columns.extend(numbers.map(|(name, value)| number(name, vec![value])));
     Dataset::new(columns, Some("time")).unwrap()
 }
 
@@ -579,6 +604,7 @@ fn a_new_account_waits_for_the_markets_terms_and_a_saved_one_doesnt() {
     let settings = free().with("market_terms", true);
     let mut run = Run::new(&store, &settings);
     run.connect(TERMS);
+    run.send(TERMS, Change::Append(told_of(MARKET, None)));
     run.bar(0, 100.0);
     for _ in 0..3 {
         run.settle();
@@ -586,7 +612,8 @@ fn a_new_account_waits_for_the_markets_terms_and_a_saved_one_doesnt() {
     }
     assert!(run.output(OPEN_ORDERS).is_none());
     assert!(store.keys_now().is_empty());
-    run.send(TERMS, Change::Reset(market_terms(0.002, 0.0001, 0.1)));
+    let terms = told_of(MARKET, Some([0.002, 0.000_1, 0.1]));
+    run.send(TERMS, Change::UpdateLast(terms));
     run.settle();
     let check = |run: &Run| {
         assert_eq!(run.numbers(OWN_TERMS, "min_size"), [Some(0.002)]);
@@ -601,6 +628,133 @@ fn a_new_account_waits_for_the_markets_terms_and_a_saved_one_doesnt() {
     run.settle();
     check(&run);
     assert_eq!(run.output(OPEN_ORDERS).unwrap().row_count(), 1);
+}
+
+/// A saved account that holds 1 with a stop at 90, and whose source says its market.
+fn with_a_stop(store: &Shared, settings: &Settings) -> Run {
+    let mut run = Run::new(store, settings);
+    run.connect(TERMS);
+    let terms = told_of(MARKET, Some([0.001, 0.001, 0.01]));
+    run.send(TERMS, Change::Append(terms));
+    run.bar(0, 100.0);
+    run.settle();
+    let bought = Row {
+        stop_loss: Some(90.0),
+        ..order(1.0)
+    };
+    run.order(HAND_ORDERS, bought);
+    run.tick(0, 100.0);
+    run.settle();
+    assert_eq!(run.position(), 1.0);
+    run
+}
+
+/// Another market's price would sell the position at once, for a price nobody ever paid.
+#[test]
+fn a_broker_connected_to_another_market_takes_no_price_and_no_order() {
+    let store = Shared::default();
+    let settings = free().with("market_terms", true);
+    drop(with_a_stop(&store, &settings));
+
+    let mut run = Run::new(&store, &settings);
+    run.connect(TERMS);
+    run.connect(ORDERS);
+    run.send(TERMS, Change::Append(told_of(OTHER, Some([1.0; 3]))));
+    run.bar(5, 3.0);
+    run.settle();
+    run.tick(5, 2.0);
+    let stop = run.times(OPEN_ORDERS, "time")[0];
+    run.order(HAND_ORDERS, order(1.0));
+    run.order(HAND_ORDERS, limit(1.0, 50.0));
+    let moved = Row {
+        replaces: Some(stop),
+        stop: Some(1.0),
+        ..order(-1.0)
+    };
+    run.order(HAND_ORDERS, moved);
+    run.order(ORDERS, order(1.0));
+    run.bar(6, 4.0);
+    run.settle();
+    assert_eq!(run.numbers(OPEN_ORDERS, "stop"), [Some(90.0)]);
+    assert!(run.output(POSITIONS).is_none(), "at which price?");
+    assert_eq!(run.reasons(HAND_FILLS)[1..], [reason::NO_PRICE; 3]);
+    assert_eq!(
+        run.numbers(HAND_FILLS, "asked")[1..],
+        [1.0, 1.0, -1.0].map(Some)
+    );
+    assert_eq!(run.told(FILLS), [(0.0, reason::NO_PRICE.to_owned())]);
+
+    // With its own market again it goes on, and the stop is as it was.
+    let own = told_of(MARKET, Some([0.001, 0.001, 0.01]));
+    run.send(TERMS, Change::Reset(own));
+    run.send(BARS, Change::Reset(bars(&[(7, 100.0)])));
+    run.step();
+    run.settle();
+    assert_eq!(run.position(), 1.0);
+    run.bar(8, 89.0);
+    run.settle();
+    assert_eq!(run.position(), 0.0);
+}
+
+#[test]
+fn a_cancel_works_whatever_the_market() {
+    let store = Shared::default();
+    let settings = free().with("market_terms", true);
+    drop(with_a_stop(&store, &settings));
+    let mut run = Run::new(&store, &settings);
+    run.connect(TERMS);
+    run.send(TERMS, Change::Append(told_of(OTHER, None)));
+    run.bar(5, 3.0);
+    run.settle();
+    let cancel = Row {
+        id: Some(1),
+        cancels: Some(run.times(OPEN_ORDERS, "time")[0]),
+        ..Row::default()
+    };
+    // The stop has an id of the broker's own.
+    let ids = run.output(OPEN_ORDERS).unwrap().column("id").unwrap();
+    let ColumnValues::I64(ids) = &ids.values else {
+        panic!("the ids are numbers");
+    };
+    let cancel = Row {
+        id: Some(ids[0]),
+        ..cancel
+    };
+    run.order(HAND_ORDERS, cancel);
+    run.settle();
+    assert_eq!(run.output(OPEN_ORDERS).unwrap().row_count(), 0);
+}
+
+#[test]
+fn a_new_account_never_begins_in_another_market() {
+    let store = Shared::default();
+    let mut run = Run::new(&store, &free());
+    run.connect(TERMS);
+    run.send(TERMS, Change::Append(told_of(OTHER, Some([0.001; 3]))));
+    run.bar(0, 100.0);
+    run.settle();
+    assert!(run.output(OPEN_ORDERS).is_none());
+    assert!(store.keys_now().is_empty());
+}
+
+/// A price counts only once the source said whose it is.
+#[test]
+fn a_saved_account_waits_for_the_markets_name_and_not_for_its_terms() {
+    let store = Shared::default();
+    let settings = free().with("market_terms", true);
+    drop(with_a_stop(&store, &settings));
+    let mut run = Run::new(&store, &settings);
+    run.connect(TERMS);
+    run.bar(5, 80.0);
+    run.settle();
+    assert_eq!(run.output(OPEN_ORDERS).unwrap().row_count(), 1);
+    run.send(TERMS, Change::Append(told_of(MARKET, None)));
+    run.settle();
+    assert_eq!(
+        run.position(),
+        0.0,
+        "the price after the gap is at the stop"
+    );
 }
 
 #[test]
@@ -676,4 +830,25 @@ fn the_module_keeps_its_account_in_the_hosts_store() {
     run.bar(2, 80.0);
     run.settle();
     assert_eq!(run.position(), 0.0);
+}
+
+#[test]
+fn the_log_says_once_that_the_market_is_another() {
+    const FUEL: u64 = 100_000_000;
+    let wasm = achart_host_wasmtime::build_plugin!().unwrap();
+    let (host, clock) = (TestHost::default(), Shared::default());
+    let settings = free().encode().unwrap();
+    let (node, _link) = plugin_node_in(&host, &wasm, &settings, FUEL).unwrap();
+    let mut run = Run::of(node, &clock);
+    run.connect(TERMS);
+    run.send(TERMS, Change::Append(told_of(OTHER, None)));
+    run.bar(0, 100.0);
+    run.tick(0, 101.0);
+    run.settle();
+    let lines = host.logs.take();
+    let [line] = &lines[..] else {
+        panic!("one line: {lines:?}");
+    };
+    let line = format!("{line:?}");
+    assert!(line.contains(MARKET) && line.contains(OTHER), "{line}");
 }

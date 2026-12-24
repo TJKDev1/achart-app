@@ -3,6 +3,7 @@
 use achart_sdk::core::{
     Change, Column, ColumnMeta, ColumnValues, Dataset, Input, Precision, Timestamp, Validity,
 };
+use achart_trading::reason;
 
 use super::{Bars, Fill, Log, decimals_of, market, open_orders, position, sent};
 use crate::keeper::Sent;
@@ -131,10 +132,11 @@ fn the_bars_say_which_prices_are_news() {
     let mut seen = Bars::default();
     let mut read = |changes: &[Change], now: &[i32]| {
         let dataset = bars(now, Precision::Auto);
-        let read = seen.read(&Input {
+        let input = Input {
             dataset: &dataset,
             changes,
-        });
+        };
+        let read = seen.read(&input, true);
         (read, seen.newest)
     };
     let of = |times: &[i32]| bars(times, Precision::Auto);
@@ -179,6 +181,40 @@ fn the_bars_say_which_prices_are_news() {
         read(&[Change::Reset(of(&[4]))], &[4]),
         (Prices::Jump(flat(4)), Some(flat(4)))
     );
+}
+
+#[test]
+fn bars_of_another_market_are_never_a_price() {
+    let mut seen = Bars::default();
+    let mut read = |changes: &[Change], now: &[i32], ours| {
+        let dataset = bars(now, Precision::Auto);
+        let input = Input {
+            dataset: &dataset,
+            changes,
+        };
+        (seen.read(&input, ours), seen.newest)
+    };
+    let of = |times: &[i32]| bars(times, Precision::Auto);
+    let nothing = (Prices::None, None);
+    let reset = [Change::Reset(of(&[1, 2]))];
+    assert_eq!(read(&reset, &[1, 2], false), nothing);
+    let live = [Change::Append(of(&[3]))];
+    assert_eq!(read(&live, &[1, 2, 3], false), nothing);
+    // Once they are its own, it goes on as after a gap.
+    let own = |time| (Prices::Jump(flat(time)), Some(flat(time)));
+    let next = [Change::Append(of(&[4]))];
+    assert_eq!(read(&next, &[1, 2, 3, 4], true), own(4));
+    let last = [Change::UpdateLast(of(&[4]))];
+    let price = (Prices::Live(vec![flat(4)]), Some(flat(4)));
+    assert_eq!(read(&last, &[1, 2, 3, 4], true), price);
+    assert_eq!(read(&last, &[1, 2, 3, 4], false), nothing);
+    assert_eq!(read(&[], &[1, 2, 3, 4], true), own(4));
+    // The older bars that went by are counted, so a change to the last one is still known.
+    let anew = [Change::Revise {
+        rows: 3..4,
+        with: of(&[4]),
+    }];
+    assert_eq!(read(&anew, &[1, 2, 3, 4], true), own(4));
 }
 
 #[test]
@@ -251,7 +287,7 @@ fn refusal(time: Time, id: i64) -> Fill {
         quantity: Some(1.0),
         ..Row::default()
     };
-    Fill::refusal(&Sent::new((row, false), time), time).unwrap()
+    Fill::refusal(&Sent::new((row, false), time), time, reason::NO_ACCOUNT).unwrap()
 }
 
 /// The names of what `changes` say, and whether it begins anew.
@@ -293,8 +329,8 @@ fn a_log_says_everything_once_and_again_when_asked() {
 }
 
 #[test]
-fn an_order_without_an_account_is_refused_with_all_it_asked_for() {
-    let of = |row: Row| Fill::refusal(&Sent::new((row, true), 7), 7);
+fn an_order_that_no_account_sees_is_refused_with_all_it_asked_for() {
+    let of = |row: Row| Fill::refusal(&Sent::new((row, true), 7), 7, reason::NO_PRICE);
     let row = Row {
         time: 3,
         id: Some(4),
@@ -307,6 +343,7 @@ fn an_order_without_an_account_is_refused_with_all_it_asked_for() {
     assert_eq!((fill.time, fill.name), (7, name(true, 3, 4)));
     assert_eq!((fill.asked, fill.limit), (Some(-2.0), Some(10.0)));
     assert_eq!((fill.stop, fill.closes), (None, true));
+    assert_eq!(fill.reason, Some(reason::NO_PRICE));
     let buys = Row {
         quantity: Some(2.0),
         ..row

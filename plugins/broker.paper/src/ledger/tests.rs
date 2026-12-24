@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{Ledger, MAX_PAGES, PAGE, Save, Unreadable, read_page};
+use super::{Ledger, MAX_PAGES, PAGE, Reader, Save, Title, Unreadable, read_page};
 use crate::{Account, Answer, Bar, Costs, Market, Prices, Reason, Row, Step, UNTIL_CANCELLED};
 
 const MARKET: &str = "src.test:BTC/USD";
@@ -36,7 +36,7 @@ impl Store {
         let stored = self.0.get(&Ledger::key("main"));
         match Ledger::open("main", MARKET, Ok::<_, ()>(stored.map(Vec::as_slice)))? {
             Some(ledger) => Ok(ledger),
-            None => Ledger::begin("main", MARKET, Ok::<_, ()>(&self.keys()), (0, fresh())),
+            None => Ledger::begin(title("main"), Ok::<_, ()>(&self.keys()), (0, fresh())),
         }
     }
 
@@ -52,9 +52,17 @@ impl Store {
     }
 }
 
-/// A new account called `name`.
-fn begun(name: &str) -> Ledger {
-    Ledger::begin(name, MARKET, Ok::<_, ()>(&[]), (0, fresh())).unwrap()
+fn title(id: &str) -> Title {
+    Title {
+        id: id.into(),
+        market: MARKET.into(),
+        currency: "USD".into(),
+    }
+}
+
+/// A new account with this id.
+fn begun(id: &str) -> Ledger {
+    Ledger::begin(title(id), Ok::<_, ()>(&[]), (0, fresh())).unwrap()
 }
 
 /// Saves all of `ledger` in `store`.
@@ -756,19 +764,41 @@ fn an_account_that_starts_over_with_nothing_resting_is_saved_and_has_all_its_pag
 }
 
 #[test]
-fn an_accounts_key_has_its_name() {
+fn an_accounts_key_has_its_id() {
     // The stored accounts are found by it, so another form would lose them all.
     assert_eq!(Ledger::key("main"), "account:main");
     assert_eq!(Ledger::key("0:a"), "account:0:a");
 }
 
+/// Accounts are to be put together later, so what one is stands in its value and not only in its key.
 #[test]
-fn an_account_of_another_market_or_name_is_an_error() {
+fn what_is_saved_says_which_account_it_is_and_what_it_began_with() {
+    let mut ledger = opened();
+    buy(&mut ledger, 2, 1);
+    let save = ledger.save();
+    let (_, value) = save.values.last().unwrap();
+    assert_eq!(value[..4], 1_u32.to_le_bytes(), "the version");
+    let mut from = Reader::new(value).unwrap();
+    let texts = [(); 3].map(|()| from.text().unwrap());
+    assert_eq!(texts, ["main", MARKET, "USD"]);
+    let (market, costs) = (Market::read(&mut from), Costs::read(&mut from));
+    assert_eq!(market, Ok(Market::new(2, 3, Some(0.01)).unwrap()));
+    assert_eq!(costs, Ok(Costs::default()));
+    // In steps of 0.01 times 0.001, before the coin was bought.
+    let start = from.take().map(i128::from_le_bytes);
+    assert_eq!(start, Ok(1_000_000_000));
+    // The currency stays the one it began with, and is there after a restart.
+    let read = Ledger::open("main", MARKET, Ok::<_, ()>(Some(value))).unwrap();
+    assert_eq!(read.unwrap().title, title("main"));
+}
+
+#[test]
+fn an_account_of_another_market_or_id_is_an_error() {
     let (mut ledger, mut store) = (opened(), Store::default());
     buy(&mut ledger, 2, 1);
     save(&mut ledger, &mut store);
     let value = store.0.get("account:main").map(Vec::as_slice);
-    let open = |name, market| Ledger::open(name, market, Ok::<_, ()>(value)).err();
+    let open = |id, market| Ledger::open(id, market, Ok::<_, ()>(value)).err();
     assert_eq!(open("main", MARKET), None);
     assert_eq!(open("main", "src.test:ETH/USD"), Some(Unreadable::Another));
     assert_eq!(open("other", MARKET), Some(Unreadable::Another));
@@ -950,7 +980,7 @@ fn an_account_that_starts_over_fills_at_no_price_from_before() {
 fn an_error_of_the_store_is_never_a_new_account() {
     let opened = Ledger::open("main", MARKET, Err(()));
     assert_eq!(opened, Err(Unreadable::Failed));
-    let begun = Ledger::begin("main", MARKET, Err(()), (0, fresh()));
+    let begun = Ledger::begin(title("main"), Err(()), (0, fresh()));
     assert_eq!(begun, Err(Unreadable::Failed));
     // Only the store's word that nothing is there makes one.
     assert_eq!(Ledger::open("main", MARKET, Ok::<_, ()>(None)), Ok(None));
@@ -965,7 +995,7 @@ fn pages_without_their_account_are_a_damaged_one() {
     assert_eq!(store.open(), Err(Unreadable::Damaged));
     // What other accounts and other parts of the plugin keep is none of its pages.
     let keys = ["account:other", "orders:0:0:other", "orders:0:0:0:main"].map(str::to_owned);
-    let begun = Ledger::begin("main", MARKET, Ok::<_, ()>(&keys), (0, fresh()));
+    let begun = Ledger::begin(title("main"), Ok::<_, ()>(&keys), (0, fresh()));
     assert!(begun.is_ok());
 }
 
@@ -1016,7 +1046,7 @@ fn a_page_whose_deletion_was_cut_off_is_left_over_after_a_restart() {
 
 #[test]
 fn a_reset_goes_on_with_the_count_it_is_given() {
-    let mut ledger = Ledger::begin("main", MARKET, Ok::<_, ()>(&[]), (3, fresh())).unwrap();
+    let mut ledger = Ledger::begin(title("main"), Ok::<_, ()>(&[]), (3, fresh())).unwrap();
     assert_eq!(ledger.run(), 3);
     ledger.start_over(2, (5, fresh()));
     assert_eq!(ledger.run(), 5);

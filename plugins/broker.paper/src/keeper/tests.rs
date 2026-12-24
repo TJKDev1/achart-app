@@ -26,7 +26,7 @@ fn market() -> Market {
 
 fn wanted() -> Wanted {
     Wanted {
-        name: "main".into(),
+        id: "main".into(),
         market: "src.test:BTC/USD".into(),
         costs: Costs::default(),
         balance: 1_000.0,
@@ -115,7 +115,7 @@ impl Run {
         let stored = self.store.0.borrow();
         let value = stored.values.get(&Ledger::key("main"))?;
         let wanted = wanted();
-        Ledger::open(&wanted.name, &wanted.market, Ok::<_, ()>(Some(value))).unwrap()
+        Ledger::open(&wanted.id, &wanted.market, Ok::<_, ()>(Some(value))).unwrap()
     }
 
     /// The coins in the store.

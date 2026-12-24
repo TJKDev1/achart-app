@@ -138,18 +138,19 @@ fn the_fullest_account_fits_one_call_to_the_store() {
         of: Some(0),
         reason: Some(Reason::Late),
     };
-    let (name, market) = ("n".repeat(200), "m".repeat(200));
+    let (id, market) = ("n".repeat(200), "m".repeat(200));
     let mut to = Writer::new();
-    to.text(&name);
-    to.text(&market);
+    for text in [&id, &market, &"c".repeat(20)] {
+        to.text(text);
+    }
     account.write(&mut to);
     to.put([0; 24]);
     Answer::write_all(&vec![last; PAGE - 1], &mut to);
     let value = to.finish();
-    let ledger = Ledger::open(&name, &market, Ok::<_, ()>(Some(value.as_slice())))
+    let ledger = Ledger::open(&id, &market, Ok::<_, ()>(Some(value.as_slice())))
         .unwrap()
         .unwrap();
-    assert_eq!(ledger.save().values, [(Ledger::key(&name), value.clone())]);
+    assert_eq!(ledger.save().values, [(Ledger::key(&id), value.clone())]);
     let size = value.len();
 
     assert!(size < MOST, "{size}");

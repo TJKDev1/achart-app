@@ -14,7 +14,7 @@ fn defaults() -> Settings {
 #[test]
 fn the_defaults_are_an_account_of_ten_thousand() {
     let expected = Wanted {
-        name: "Paper".into(),
+        id: "paper".into(),
         market: String::new(),
         costs: Costs::new(4_000, 500).unwrap(),
         balance: 10_000.0,
@@ -34,7 +34,7 @@ fn every_setting_counts() {
         .with("resets", 3_i64)
         .with("market_terms", true);
     let expected = Wanted {
-        name: "Second".into(),
+        id: "Second".into(),
         market: "src.kraken:BTC/USD".into(),
         costs: Costs::new(2_600, 0).unwrap(),
         balance: 5.5,
