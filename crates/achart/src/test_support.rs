@@ -10,7 +10,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime};
 
 use achart_chart::ChartView;
-use achart_core::{NodeId, Settings, Timestamp, Walked};
+use achart_core::{
+    Change, ColumnSpec, ColumnType, Context, Input, Node, NodeError, NodeId, Schema, Settings,
+    Timestamp, Walked,
+};
 use achart_desktop::{
     FileStorage, Host, PLUGINS_FOLDER, PluginLoaded, Preferences, WindowKey, Windows, YourDefaults,
 };
@@ -283,6 +286,40 @@ pub(crate) fn slow_presses() -> ManagerClock {
         seconds.set(seconds.get() + 1);
         seconds.get() * 1_000_000_000
     })
+}
+
+/// A node with the outputs it's given and no inputs, which never changes them.
+#[derive(Debug)]
+pub(crate) struct Outputs(pub(crate) Vec<Schema>);
+
+impl Node for Outputs {
+    fn inputs(&self) -> Vec<Schema> {
+        Vec::new()
+    }
+
+    fn outputs(&self) -> Vec<Schema> {
+        self.0.clone()
+    }
+
+    fn update(
+        &mut self,
+        _: &mut Context<'_>,
+        _: &[Input<'_>],
+    ) -> Result<Vec<Vec<Change>>, NodeError> {
+        Ok(vec![Vec::new(); self.0.len()])
+    }
+}
+
+/// A schema keyed by `key` with `columns`, each a name and a type.
+pub(crate) fn schema(key: Option<ColumnType>, columns: &[(&str, ColumnType)]) -> Schema {
+    Schema {
+        columns: columns
+            .iter()
+            .map(|&(name, column_type)| ColumnSpec::new(name, column_type))
+            .collect(),
+        key,
+        tags: Vec::new(),
+    }
 }
 
 /// Adds a node of the loaded plugin `id` with its default settings and no owner.
@@ -734,7 +771,7 @@ pub(crate) fn column_first_wasm() -> Vec<u8> {
         COLUMN_FIRST_ID,
         4,
         [
-            StaticField::column("source", "Source", "close", &[achart_core::ColumnType::F64]),
+            StaticField::column("source", "Source", "close", &[ColumnType::F64]),
             StaticField::int("first", "First", 5, 1..=99, 1),
             StaticField::int("second", "Second", 5, 1..=99, 1),
             StaticField::int("third", "Third", 5, 1..=99, 1),

@@ -3,17 +3,18 @@
 
 use std::path::Path;
 
-use achart_core::{ColumnValues, Timestamp};
-use achart_desktop::{HandOrder, HandOrderState, NewOrder};
+use achart_core::{ColumnValues, NodeDescription, Timestamp};
+use achart_desktop::{Dialogs, HandOrder, HandOrderState, NewOrder};
 
 use super::*;
 use crate::bundled::KRAKEN_SOURCE;
 use crate::charts::{Bars, open_window, show_bars, sources};
+use crate::in_use::Access;
 use crate::test_support::{
-    FEED_ID, add_kraken, add_plugin_node, bars, empty_folder, feed_wasm, hand_empty_preferences,
-    host_with_sample, kraken_wasm, load_paper,
+    FEED_ID, Outputs, add_kraken, add_plugin_node, bars, empty_folder, feed_wasm,
+    hand_empty_preferences, host_with_sample, kraken_wasm, load_paper, schema,
 };
-use crate::workspace;
+use crate::workspace::{self, Location};
 
 mod changes;
 
@@ -293,6 +294,70 @@ fn a_broker_of_an_older_workspace_gets_orders_by_hand_once() {
     assert_eq!(connect_all(&mut setup.host), 1);
     assert!(feeding(&setup.host, broker, hand_orders).is_some());
     assert_eq!(connect_all(&mut setup.host), 0);
+}
+
+/// An account belongs to the market that this output names, so nothing like it may count.
+#[test]
+fn only_an_output_with_the_market_and_its_currency_as_texts_names_a_market() {
+    let named = |columns: &[(&str, ColumnType)]| schema(None, columns);
+    let place = |outputs: Vec<Schema>| {
+        let mut graph = Graph::with_seed(1);
+        let description = NodeDescription {
+            kind: "test".into(),
+            settings: Vec::new(),
+            settings_version: 1,
+        };
+        let source = graph.add_node(Box::new(Outputs(outputs)), description);
+        market_port(&graph, source).map(|port| {
+            assert_eq!(port.node, source);
+            port.port
+        })
+    };
+    let (text, number) = (ColumnType::Str, ColumnType::F64);
+    let right = || named(&[("price", number), (MARKET, text), (CURRENCY, text)]);
+    assert_eq!(place(vec![right()]), Some(0));
+    for wrong in [
+        named(&[(MARKET, number), (CURRENCY, text)]),
+        named(&[(MARKET, text), (CURRENCY, number)]),
+        named(&[(MARKET, text)]),
+        named(&[(CURRENCY, text)]),
+        named(&[("name", text), (CURRENCY, text)]),
+        named(&[(MARKET, text), ("name", text)]),
+        named(&[("close", number)]),
+    ] {
+        assert_eq!(place(vec![wrong.clone()]), None, "{wrong:?}");
+        assert_eq!(place(vec![wrong, right()]), Some(1));
+    }
+}
+
+/// Such a workspace is saved with the wire, though the user changed nothing.
+#[test]
+fn an_older_workspace_counts_as_changed_once_its_broker_takes_orders_by_hand() {
+    for had_the_wire in [true, false] {
+        let folder = empty_folder("broker-older-saved");
+        let mut setup = Setup::new("broker-older-first");
+        let broker = setup.set_up();
+        let hand_orders = 2;
+        if !had_the_wire {
+            let from = feeding(&setup.host, broker, hand_orders).unwrap().node;
+            assert!(setup.host.graph_mut().remove(from));
+        }
+        assert_eq!(
+            feeding(&setup.host, broker, hand_orders).is_some(),
+            had_the_wire
+        );
+        let saved = setup.windows.saved();
+        setup.host.save_workspace(&folder, &saved).unwrap();
+        drop(setup);
+
+        let mut host = host(&folder);
+        let started = workspace::open(&mut host, &folder, Access::Free, Location::Named).unwrap();
+        assert!(started.as_saved);
+        let opened = crate::open_windows(&mut host, &started, &bars(), &mut Dialogs::new());
+        assert_eq!(opened.unwrap().1, had_the_wire);
+        let broker = brokers(&host).next().unwrap();
+        assert!(feeding(&host, broker, hand_orders).is_some());
+    }
 }
 
 /// Kraken's node names its market as the app does while the node hasn't run.

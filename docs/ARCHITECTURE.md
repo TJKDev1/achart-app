@@ -1693,7 +1693,8 @@ test:
 
 A broker saves an order before it answers it, in a store of its own. The account itself is a part of
 the workspace, so the app saves that in the first step after an account was added, by a redo too.
-Else a crash in the next five minutes would take the account and leave its answered orders behind.
+Else a crash in the next five minutes would take the account and leave its answered orders behind. If
+that save fails, the app tries again every five seconds.
 
 `trade.open` (§11) sets an account up for the market of the chart in use, if it has none. Nothing else
 does by itself, so a user who only looks at another symbol gets no account there. The command "Add

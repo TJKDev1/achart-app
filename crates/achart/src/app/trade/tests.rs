@@ -418,6 +418,49 @@ fn a_new_account_is_saved_in_the_next_step_and_nothing_else_is() {
     assert_eq!(step(&mut app, &mut host, AUTOSAVE_EVERY + 1), None);
 }
 
+#[test]
+fn a_new_account_whose_save_failed_is_saved_again_after_a_few_seconds() {
+    let folder = empty_folder("trade-account-again");
+    let (mut app, mut host, window) = with_a_broker(&folder);
+    let file = folder.join(WORKSPACE_FILE);
+    let is_saved = |file: &Path| {
+        let saved = std::fs::read_to_string(file);
+        saved.is_ok_and(|text| text.contains(PAPER_BROKER))
+    };
+    // A folder in the place of the file, which no save can replace.
+    let block = |file: &Path| {
+        let _missing = std::fs::remove_file(file);
+        std::fs::create_dir(file).unwrap();
+    };
+    let at = |seconds: i64| Timestamp(seconds * 1_000_000_000);
+    block(&file);
+    assert!(app.run_command(&mut host, window, ADD_PAPER));
+    app.before_step(&mut host, at(1)).unwrap();
+    app.before_step(&mut host, at(6)).unwrap();
+    // It failed twice, and the next try is 5 seconds after the last one, not in each step.
+    std::fs::remove_dir(&file).unwrap();
+    for second in 7..11 {
+        app.before_step(&mut host, at(second)).unwrap();
+        assert!(!file.exists(), "{second}");
+    }
+    app.before_step(&mut host, at(11)).unwrap();
+    assert!(is_saved(&file));
+    // Now it is no new one.
+    std::fs::remove_file(&file).unwrap();
+    app.before_step(&mut host, at(17)).unwrap();
+    assert!(!file.exists());
+
+    // Another one is saved at once, since the last save worked. If the clock went back since a try
+    // that failed, the account doesn't wait until the clock is there again.
+    show(&mut app, &mut host, window, (FEED_ID, "TWO"));
+    block(&file);
+    assert!(app.run_command(&mut host, window, ADD_PAPER));
+    app.before_step(&mut host, at(20)).unwrap();
+    std::fs::remove_dir(&file).unwrap();
+    app.before_step(&mut host, at(10)).unwrap();
+    assert!(is_saved(&file));
+}
+
 /// The broker comes with the panels, so without them nothing on screen speaks of it.
 #[test]
 fn with_the_bundled_plugins_alone_nothing_offers_to_trade() {

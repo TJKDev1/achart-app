@@ -2,14 +2,12 @@
 //! nothing at all. Its orders, its broker and the source of its prices stay as they are.
 
 use achart_core::{SeriesId, Setting, WindowId};
-use achart_desktop::{Dialogs, OrderName, TimeframeOutcome, WindowKey};
+use achart_desktop::{OrderName, TimeframeOutcome, WindowKey};
 use achart_host::catalog::{Entry, EntryKind};
 
 use super::*;
 use crate::charts::Picked;
-use crate::in_use::Access;
 use crate::test_support::{BROKEN_CATALOG_ID, broken_catalog_wasm, redo, undo};
-use crate::workspace::Location;
 
 const QUARTER: i64 = 15 * MINUTE;
 

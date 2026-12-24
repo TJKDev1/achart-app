@@ -66,6 +66,8 @@ pub(crate) const TITLE: &str = "AChart";
 /// How long from one autosave to the next, in nanoseconds: five minutes. A crash loses at most
 /// this much work.
 pub(crate) const AUTOSAVE_EVERY: i64 = 5 * 60 * 1_000_000_000;
+/// How long after a save that failed a new paper account is saved again: 5 seconds.
+pub(crate) const ACCOUNT_AGAIN: u64 = 5 * 1_000_000_000;
 
 /// The app while it runs: its windows, how they draw, and the workspace it saves to.
 #[derive(Debug)]
@@ -2149,8 +2151,10 @@ pub(crate) struct Saver {
     kept: bool,
     /// The graph's revision less the palette's previews, once the app has said it.
     content: Option<u64>,
-    /// The paper accounts there were at the last [`autosave`](Self::autosave), or at the open.
+    /// The paper accounts that the last save or the open held and that haven't gone since.
     accounts: Vec<NodeId>,
+    /// When an [`autosave`](Self::autosave) last tried to save a new one, until a save works.
+    tried_account: Option<Timestamp>,
 }
 
 /// What `host` runs now with `windows`, as a save would hold it, at the revision `content` if the app
@@ -2213,6 +2217,7 @@ impl Saver {
             kept: false,
             content: None,
             accounts: broker::brokers(host).collect(),
+            tried_account: None,
         }
     }
 
@@ -2226,6 +2231,7 @@ impl Saver {
             kept: false,
             content: None,
             accounts: Vec::new(),
+            tried_account: None,
         }
     }
 
@@ -2295,6 +2301,8 @@ impl Saver {
         }
         host.save_workspace(&self.folder, &saved.windows)?;
         self.saved = Some(saved);
+        self.accounts = broker::brokers(host).collect();
+        self.tried_account = None;
         if self.untouched.take().is_some() {
             self.kept = true;
         }
@@ -2305,7 +2313,8 @@ impl Saver {
     /// the last save. The first call only starts the clock. Returns whether it saved.
     ///
     /// A new paper account is saved at once: its broker saves each order before it answers, and an
-    /// account that a crash took would leave those behind.
+    /// account that a crash took would leave those behind. If that fails, it is tried again
+    /// [every few seconds](ACCOUNT_AGAIN).
     ///
     /// # Errors
     ///
@@ -2316,9 +2325,13 @@ impl Saver {
         windows: &Windows,
         now: Timestamp,
     ) -> Result<bool, WorkspaceError> {
-        let accounts = broker::brokers(host).collect();
-        let before = std::mem::replace(&mut self.accounts, accounts);
-        let new_account = self.accounts.iter().any(|it| !before.contains(it));
+        let accounts: Vec<_> = broker::brokers(host).collect();
+        // One that an undo took and a redo brings back is new again.
+        self.accounts.retain(|it| accounts.contains(it));
+        let is_new = accounts.iter().any(|it| !self.accounts.contains(it));
+        let tried = self.tried_account;
+        let new_account =
+            is_new && tried.is_none_or(|last| now.0.abs_diff(last.0) >= ACCOUNT_AGAIN);
         let since = self.last_due.map(|last| now.0.saturating_sub(last.0));
         let is_due = since.is_some_and(|since| since >= AUTOSAVE_EVERY);
         if since.is_none() || is_due {
@@ -2326,6 +2339,9 @@ impl Saver {
         }
         if !is_due && !new_account {
             return Ok(false);
+        }
+        if is_new {
+            self.tried_account = Some(now);
         }
         let current = snapshot(host, windows, self.content);
         if self.saved.as_ref() == Some(&current) || self.is_untouched(&current) {
