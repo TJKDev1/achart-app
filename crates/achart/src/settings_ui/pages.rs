@@ -352,6 +352,11 @@ pub(super) struct Scopes {
 }
 
 impl Scopes {
+    /// Whether nothing in the row takes a press or the focus.
+    pub(super) fn is_only_words(&self) -> bool {
+        self.places.is_empty() && self.rules.is_empty() && self.reset.is_none()
+    }
+
     /// The scopes of a page that only ever changes `place`, with nothing to reset.
     fn only(place: &'static str) -> Self {
         Self {
@@ -438,17 +443,22 @@ pub(super) fn rules_on(host: &Host, chart: Option<ChartId>, plugin: &str) -> Vec
 }
 
 /// The page that changes your defaults for `rule` of `plugin`, which is on one of its objects on
-/// `chart`, or `None` if the chart has none.
+/// `chart`, or `None` if the chart has none: on the one that This chart leads to from the page
+/// opened from the page of `from`, or else the first.
 pub(super) fn rule_page(
     host: &Host,
     chart: Option<ChartId>,
-    plugin: &str,
+    (plugin, from): (&str, Option<Subject>),
     rule: Variant,
 ) -> Option<Page> {
-    let objects = chart_subjects(host, chart?);
-    let object = objects.into_iter().find(|object| object.plugin == plugin)?;
+    let first = || {
+        let mut objects = chart_subjects(host, chart?).into_iter();
+        let object = objects.find(|object| object.plugin == plugin)?;
+        Some(object.subject)
+    };
+    let subject = object_beside(host, chart, plugin, from).or_else(first)?;
     Some(Page::Subject {
-        subject: object.subject,
+        subject,
         target: LayerTarget {
             variant: rule,
             ..your_defaults(plugin)

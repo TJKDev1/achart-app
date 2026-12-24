@@ -43,12 +43,16 @@ impl SettingsUi {
     /// The parts the dialog shows now, in the order Tab goes through them.
     pub(super) fn parts(&self, env: SettingsEnv<'_>) -> Vec<Focus> {
         let has_form = self.shows_form();
+        // Words alone have nothing to focus.
+        let has_scopes = self
+            .scopes(env)
+            .is_some_and(|scopes| !scopes.is_only_words());
         let has_more = has_form && pages::advanced_fields(env.host, &self.page) > 0;
         let parts = [
             (true, Focus::Bar),
             (self.layout.sidebar.is_some(), Focus::Sidebar),
             (true, Focus::Header),
-            (self.scopes(env).is_some(), Focus::Scopes),
+            (has_scopes, Focus::Scopes),
             (has_form, Focus::Form),
             (!has_form, Focus::Pane),
             (has_more, Focus::More),
@@ -93,6 +97,27 @@ impl SettingsUi {
         outcome.used = true;
         outcome.redraw = true;
         outcome
+    }
+
+    /// Leaves the row of scopes, which has nothing to focus any more: a key goes on to the first
+    /// widget under it as Tab does, and a press takes the focus to the page without a ring on it.
+    pub(super) fn leave_scopes(&mut self, env: SettingsEnv<'_>) {
+        self.scopes_ui.set_focus(None);
+        self.focus = if self.shows_form() {
+            Focus::Form
+        } else {
+            Focus::Pane
+        };
+        if self.by_key {
+            let tab = Key::Named(NamedKey::Tab);
+            let step = Input::Key(KeyEvent {
+                key: tab.clone(),
+                unmodified: tab,
+                modifiers: Modifiers::default(),
+                state: KeyState::Pressed,
+            });
+            let _entered = self.drive_part(env, &step, self.focus);
+        }
     }
 
     /// Gives the Tab `input` to the part with the focus. Says what it did, and whether it went past

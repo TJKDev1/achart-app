@@ -10,7 +10,7 @@ use achart_draw::theme::{ColorToken, LengthToken, Mode, Theme};
 use achart_draw::{Command, Length, Paint, Point, Rect};
 use achart_host::View;
 
-use super::super::catalog::default_target;
+use super::super::catalog::{default_target, plugin_schema};
 use super::super::layout::contains;
 use super::super::search::Destination;
 use super::super::tab::direction;
@@ -20,7 +20,9 @@ use super::super::views::{
 use super::super::{Action, Change, Focus, Page, SettingsEnv, SettingsUi, SubjectOpen};
 use super::interactions::{draws_ring, named, rings};
 use super::pages::{candles, with_average};
-use super::{Fixture, SIZE, click, drawn_text, key_press, release, send};
+use super::{
+    Fixture, SIZE, add_average, click, drawn_text, key_press, plugin_defaults, release, send,
+};
 use crate::bundled::{CANDLES, LINE, MOVING_AVERAGE, SAMPLE_SOURCE};
 use crate::test_support::{
     CATALOG_ID, ONE_NUMBER_ID, catalog_wasm, find_text_origin, one_number_wasm,
@@ -147,6 +149,7 @@ fn tab_skips_a_part_with_nothing_to_focus() {
     };
     // Only one place to change on a source's page, so its row has no control, and no More settings.
     let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), SAMPLE_SOURCE);
+    assert!(!ui.parts(env).contains(&Focus::Scopes));
     let order = parts(&mut ui, 24);
     assert_eq!(
         order,
@@ -644,6 +647,63 @@ fn only_the_head_of_a_page_with_views_has_small_buttons() {
     let size = |commands: &[Command], text: &str| look_of(commands, text).unwrap().1;
     assert_ne!(size(&of_average, "Remove"), size(&of_average, "Form"));
     assert_eq!(size(&changed, "Reset chart"), size(&changed, "All charts"));
+}
+
+#[test]
+fn a_reset_by_key_goes_on_to_the_page_when_its_row_is_only_words() {
+    let (mut fx, ..) = with_average("tab-reset-words");
+    let inputs = plugin_defaults(&fx);
+    add_average(&mut fx, &inputs);
+    let on = [("length", Some(Setting::Int(33)))];
+    let input = |fx: &mut Fixture, input: &Input| {
+        drop(fx.app.input(&mut fx.host, fx.window, input, SIZE));
+        drop(fx.app.draw(&mut fx.host, fx.window, SIZE).unwrap());
+    };
+    let page = |fx: &mut Fixture| {
+        fx.host
+            .set_your_defaults(MOVING_AVERAGE, &Variant::All, &on)
+            .unwrap();
+        fx.app
+            .open_settings_plugin(&mut fx.host, fx.window, MOVING_AVERAGE);
+        let ui = fx.app.settings.as_mut().unwrap();
+        ui.focus = Focus::Header;
+    };
+    // With two averages the row has no places, so Reset comes right after the views.
+    page(&mut fx);
+    for _ in 0..2 {
+        input(&mut fx, &named(NamedKey::Tab));
+    }
+    let ui = fx.app.settings.as_ref().unwrap();
+    assert_eq!(
+        (ui.focus, ui.scopes_ui.focus()),
+        (Focus::Scopes, Some(RESET_PAGE))
+    );
+    input(&mut fx, &named(NamedKey::Enter));
+    assert!(
+        !drawn_text(&fx.app.draw(&mut fx.host, fx.window, SIZE).unwrap())
+            .iter()
+            .any(|text| text.starts_with("Reset"))
+    );
+    // The type, the first field, has the focus and its ring, and takes the next key.
+    let ui = fx.app.settings.as_ref().unwrap();
+    assert_eq!(ui.focus, Focus::Form);
+    let drawn = fx.app.draw(&mut fx.host, fx.window, SIZE).unwrap();
+    assert_eq!(rings(&fx.app.theme, &drawn).len(), 1);
+    input(&mut fx, &named(NamedKey::ArrowLeft));
+    let schema = plugin_schema(&fx.host, MOVING_AVERAGE).unwrap();
+    let values = fx.preferences().plugin(MOVING_AVERAGE, schema);
+    assert_eq!(values.str("type").unwrap(), "sma");
+
+    // After a press on it, no ring comes up that nobody asked for.
+    page(&mut fx);
+    let drawn = fx.app.draw(&mut fx.host, fx.window, SIZE).unwrap();
+    let at = find_text_origin(&drawn, "Reset Moving average").unwrap();
+    let at = Point::new(at.x + 4.0, at.y - 4.0);
+    input(&mut fx, &click(at));
+    input(&mut fx, &release(at));
+    assert_eq!(fx.app.settings.as_ref().unwrap().focus, Focus::Form);
+    let drawn = fx.app.draw(&mut fx.host, fx.window, SIZE).unwrap();
+    assert_eq!(rings(&fx.app.theme, &drawn), []);
 }
 
 #[test]

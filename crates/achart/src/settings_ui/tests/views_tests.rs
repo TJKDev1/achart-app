@@ -21,8 +21,9 @@ use super::super::views::{
     search_tree, sidebar_tree, why_tree,
 };
 use super::super::{Action, EditTarget};
-use super::{Fixture, drawn_text, field};
+use super::{Fixture, drawn_text, field, near};
 use crate::indicators::Indicator;
+use crate::test_support::find_text_origin;
 
 fn unwrap_column<'a>(widget: &'a Widget<'a, ChromeMessage>) -> &'a [Widget<'a, ChromeMessage>] {
     let Widget::Scroll(scroll) = widget else {
@@ -964,7 +965,10 @@ fn the_appearance_page_puts_a_dot_label_and_control_in_columns() {
         rows.map(|row| (words(&row[0]), words(&row[1]))).collect()
     };
     let row = |dot: &str, label: &str| (dot.to_owned(), label.to_owned());
-    let main = [row("\u{2022}", "Light or dark"), row("", "Theme")];
+    let main = [
+        row("(Light or dark, changed)", "Light or dark"),
+        row("", "Theme"),
+    ];
     assert_eq!(rows(grid), main);
     let [
         Widget::Grid(adjustments),
@@ -990,6 +994,8 @@ fn words(widget: &Widget<'_, ChromeMessage>) -> String {
         text.content.to_string()
     } else if let Widget::Button(button) = widget {
         format!("[{}]", button.label)
+    } else if let Widget::Dot(dot) = widget {
+        format!("({})", dot.label)
     } else if let Widget::Stack(stack) = widget {
         stack.children.iter().map(words).collect()
     } else {
@@ -1121,6 +1127,49 @@ fn why_length_and_type() -> [WhyEntry; 2] {
             covered: Vec::new(),
         },
     ]
+}
+
+#[test]
+fn every_row_of_why_is_as_tall_with_and_without_its_chevron() {
+    let fx = Fixture::new("settings-why-rows");
+    let theme = Theme::new(Mode::Dark);
+    let (lengths, measure) = (Lengths::from_theme(&theme), fx.host.measurer());
+    let mut entries = why_length_and_type().to_vec();
+    entries.push(WhyEntry {
+        label: "Source".into(),
+        ..entries[1].clone()
+    });
+    let area = Area {
+        width: 560.0,
+        height: 500.0,
+        focused: false,
+    };
+    // Open, Length has rows of what it covers, one with a Reset and one without.
+    for open in [None, Some("length")] {
+        let tree = why_tree(&entries, open, 500.0);
+        let commands = Ui::new().view(&tree, area, &lengths, measure).commands;
+        let y = |text: &str| find_text_origin(&commands, text).expect(text).y;
+        let mut rows = vec![y("Length")];
+        if open.is_some() {
+            rows.extend([y("30 bars"), y("20 bars")]);
+        }
+        rows.extend([y("Type"), y("Source")]);
+        let mut steps = rows.windows(2).map(|pair| pair[1] - pair[0]);
+        assert!(steps.all(|step| near(step, 40.0)), "{rows:?}");
+    }
+
+    // Nor do the columns move when no row opens.
+    let columns = |entries: &[WhyEntry]| {
+        let tree = why_tree(entries, None, 500.0);
+        let commands = Ui::new().view(&tree, area, &lengths, measure).commands;
+        ["Value", "Set by"].map(|text| find_text_origin(&commands, text).unwrap().x)
+    };
+    entries[0].winner.place = "Default".into();
+    let with = columns(&entries);
+    entries[0].covered.clear();
+    let without = columns(&entries);
+    let moved = with.iter().zip(without).map(|(a, b)| (a - b).abs());
+    assert!(moved.fold(0.0, f32::max) < 3.0, "{with:?}, {without:?}");
 }
 
 #[test]

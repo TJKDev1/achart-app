@@ -200,7 +200,8 @@ here. A value the same as the one it covers changes nothing and isn't listed: an
 
 **Why this value?** is the page's advanced view: a table of each field's value and where it is set.
 A row opens to the values that one covers, the next to apply first, each with Reset (ADR 0062's
-`Resolved::setters`).
+`Resolved::setters`). On a page for all charts it lists your defaults as the preferences file has
+them, as the form there does; a workspace that keeps its own copy of them may use another value.
 
 **Inspect.** Right-click any pixel, or press Shift+F10 or Menu on a focused object. The card names the
 object, the setting and the token that drew it. Actions, in order: "Change for this chart", "Edit

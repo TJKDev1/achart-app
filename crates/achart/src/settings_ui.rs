@@ -48,8 +48,8 @@ use self::preview::Preview;
 use self::search::{Destination, SearchHit, search_fields};
 use self::views::{
     ChromeMessage, HeaderMode, NavSection, REMOVE_BUTTON, RESET_PAGE, SCOPE_MENU, SCOPE_SWITCH,
-    SEARCH_FIELD, bar_tree, changed_tree, header_tree, more_tree, origin_tree, preview_title,
-    scopes_tree, search_control_key, search_tree, sidebar_tree, why_tree,
+    SEARCH_FIELD, app_dot, bar_tree, changed_tree, header_tree, more_tree, origin_tree,
+    preview_title, scopes_tree, search_control_key, search_tree, sidebar_tree, why_tree,
 };
 
 /// The name of the app's own page.
@@ -524,6 +524,10 @@ impl SettingsUi {
                 Page::App | Page::Changed => None,
             }
         };
+        if self.page == Page::App {
+            let (schema, values) = app_fields(env.preferences, env.choices);
+            return origin::of_app(schema.field(&field)?, &values);
+        }
         self.with_form_context(env.host, env.preferences, of)
             .flatten()
     }
@@ -846,16 +850,21 @@ impl SettingsUi {
         lengths: &Lengths,
         commands: &mut Vec<Command>,
     ) -> Vec<Command> {
+        let Some(scopes) = self.scopes(env) else {
+            return Vec::new();
+        };
+        // A Reset goes with the last value it took back, and leaves the focus to what is beside it,
+        // or with nothing there to what is under it.
+        if self.scopes_ui.focus() == Some(RESET_PAGE) && scopes.reset.is_none() {
+            if scopes.is_only_words() {
+                self.leave_scopes(env);
+            } else {
+                self.scopes_ui.set_focus(Some(SCOPE_SWITCH));
+            }
+        }
         let Some(tree) = self.build_scopes(env, lengths) else {
             return Vec::new();
         };
-        // A Reset goes with the last value it took back, and leaves the focus to what is beside it.
-        let has_reset = self
-            .scopes(env)
-            .is_some_and(|scopes| scopes.reset.is_some());
-        if self.scopes_ui.focus() == Some(RESET_PAGE) && !has_reset {
-            self.scopes_ui.set_focus(Some(SCOPE_SWITCH));
-        }
         let at = self.layout.scopes;
         self.scopes_ui
             .set_popover_bounds(Some(self.layout.window_from(at)));
@@ -866,7 +875,7 @@ impl SettingsUi {
             .scopes_ui
             .view(&tree, area_of(at, focused), lengths, env.host.measurer());
         self.scopes_list = frame.popover.as_ref().map(|list| in_window(list.rect, at));
-        commands.push(self.layout.scopes_rule());
+        commands.push(self.layout.scopes_rule(env.theme));
         let mut place = |key| {
             self.scopes_ui
                 .rect_of(&tree, key, lengths, env.host.measurer())
@@ -1275,7 +1284,22 @@ impl SettingsUi {
         let response = self
             .pane_ui
             .input(&tree, &local, &lengths, env.host.measurer());
-        self.chrome_outcome(env.host, response)
+        let pressed = response.messages.iter().find_map(|message| {
+            if let ChromeMessage::OpenOrigin(field) = message {
+                Some(field.clone())
+            } else {
+                None
+            }
+        });
+        let outcome = self.chrome_outcome(env.host, response);
+        if let Some(field) = pressed {
+            let key = app_dot(&field);
+            let dot = self
+                .pane_ui
+                .rect_of(&tree, key, &lengths, env.host.measurer());
+            self.origin = dot.map(|dot| OriginCard::new(field, in_window(dot, rect), self.by_key));
+        }
+        outcome
     }
 
     fn chrome_outcome(&mut self, host: &Host, response: Response<ChromeMessage>) -> Outcome {
@@ -1432,6 +1456,8 @@ impl SettingsUi {
                     self.colour_pick = None;
                 }
                 ChromeMessage::ClearSearch => self.query.clear(),
+                // `drive_pane` knows where the dot is.
+                ChromeMessage::OpenOrigin(_) => {}
                 ChromeMessage::UseNearest(term) => self.query = term,
                 ChromeMessage::SelectChanged => self.switch_page(Page::Changed),
                 ChromeMessage::Open(destination) => self.open_destination(host, destination),
@@ -1482,7 +1508,7 @@ impl SettingsUi {
     pub(crate) fn follow_move(&mut self, host: &Host, moved: &Move) {
         let rule = match &self.page {
             Page::Plugin(plugin) if *plugin == moved.from.plugin => {
-                pages::rule_page(host, self.chart, plugin, moved.to.clone())
+                pages::rule_page(host, self.chart, (plugin, self.from), moved.to.clone())
             }
             Page::Subject {
                 subject,

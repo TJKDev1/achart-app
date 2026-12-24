@@ -69,7 +69,7 @@ impl Room {
         }
     }
 
-    /// Where the dialog of `shape` goes: a small space from each bar, so it covers none of their
+    /// Where the dialog of `shape` goes: `space.medium` from each bar, so it covers none of their
     /// labels, or with the margin it has at its sides where there is no bar.
     fn dialog(self, theme: &Theme, shape: Shape) -> Rect {
         let margin = theme.length(LengthToken::LargeSpace);
@@ -83,7 +83,13 @@ impl Room {
             }
         };
         let top = beside(self.bars.top).min(window.height);
-        let free = (window.height - top - beside(self.bars.foot)).max(0.0);
+        // The line along its foot is drawn under its edge, and the one along its top inside it.
+        let line = if self.bars.foot > 0.0 {
+            theme.length(LengthToken::ThinLineWidth)
+        } else {
+            0.0
+        };
+        let free = (window.height - top - beside(self.bars.foot) - line).max(0.0);
         let (max_width, max_height) = match shape {
             Shape::Full | Shape::FullWithPreview => (MAX_FULL_WIDTH, MAX_FULL_HEIGHT),
             Shape::Quick { height } => (MAX_QUICK_WIDTH, height.unwrap_or(f32::INFINITY)),
@@ -96,7 +102,7 @@ impl Room {
                 // The whole dialog hangs from the top bar.
                 Shape::Full | Shape::FullWithPreview => top,
                 // A panel as tall as its form is in the middle.
-                Shape::Quick { .. } => top + (free - height) / 2.0,
+                Shape::Quick { .. } => (top + (free - height) / 2.0).floor(),
             },
             width,
             height,
@@ -304,10 +310,16 @@ impl Layout {
         }
     }
 
-    /// The line between a page's scopes and what is under them.
-    pub(crate) fn scopes_rule(self) -> Command {
+    /// The line between a page's scopes and what is under them, as wide as the title and the views
+    /// over it.
+    pub(crate) fn scopes_rule(self, theme: &Theme) -> Command {
         let y = self.rule;
-        let (left, right) = (self.form.x, self.form.x + self.form.width);
+        // `achart-ui` insets what it draws by a focus ring's reach.
+        let ring = theme.length(LengthToken::FocusWidth);
+        let (left, right) = (
+            self.header.x + ring,
+            self.header.x + self.header.width - ring,
+        );
         Command::Segments {
             stroke: Stroke {
                 color: Paint::Token(ColorToken::Divider),

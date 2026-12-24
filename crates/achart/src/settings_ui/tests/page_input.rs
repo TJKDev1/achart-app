@@ -344,7 +344,10 @@ fn every_page_of_settings_has_the_same_head_and_its_first_field_at_one_height() 
         let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
         ui.open_destination(&fx.host, page.clone());
         let commands = ui.draw(env, SIZE);
-        assert!(commands.contains(&ui.layout.scopes_rule()), "{page:?}");
+        assert!(
+            commands.contains(&ui.layout.scopes_rule(&theme)),
+            "{page:?}"
+        );
         // The navigation may say the same, and comes before the page.
         let at = |text: &str| {
             let mut parts = commands.chunks(1).rev();

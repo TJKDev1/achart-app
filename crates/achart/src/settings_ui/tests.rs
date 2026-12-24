@@ -1017,19 +1017,20 @@ struct LayoutCase {
     page: Option<(f32, f32)>,
 }
 
-/// The line between the scopes and the form is as wide as the page, at `rule`.
-fn assert_rule(layout: &Layout, rule: f32) {
-    let Command::Segments { segments, .. } = layout.scopes_rule() else {
+/// The line between the scopes and the form is at `rule`, from where the title starts to where the
+/// views end.
+fn assert_rule(theme: &Theme, layout: &Layout, rule: f32) {
+    let Command::Segments { segments, .. } = layout.scopes_rule(theme) else {
         panic!("a line");
     };
     let [[from, to]] = segments[..] else {
         panic!("one line: {segments:?}");
     };
-    let form = layout.form;
+    let (header, ring) = (layout.header, theme.length(LengthToken::FocusWidth));
     let ends = [
-        (from.x, form.x),
+        (from.x, header.x + ring),
         (from.y, rule),
-        (to.x, form.x + form.width),
+        (to.x, header.x + header.width - ring),
         (to.y, rule),
     ];
     assert!(ends.iter().all(|&(found, wanted)| near(found, wanted)));
@@ -1112,7 +1113,7 @@ fn assert_rows(theme: &Theme, layout: &Layout, page: Rect) {
     let scopes_y = below + slack;
     same(layout.scopes, [page.x, scopes_y - ring, page.width, row]);
     let rule = scopes_y + control + f32::midpoint(between, pad);
-    assert_rule(layout, rule);
+    assert_rule(theme, layout, rule);
     let form_y = rule + between + 1.5 * slack;
     same(layout.form, down_from(form_y));
     let reach = 2.0 * ring;
@@ -1124,13 +1125,14 @@ fn assert_rows(theme: &Theme, layout: &Layout, page: Rect) {
 /// The heights in `ui-mocks/settings/04-prototype.html`, from the foot of the dialog's bar.
 #[test]
 fn a_page_has_the_designs_heights() {
-    let layout = Layout::compute(&Theme::new(Mode::Dark), SIZE, Shape::Full);
+    let theme = Theme::new(Mode::Dark);
+    let layout = Layout::compute(&theme, SIZE, Shape::Full);
     let bar = layout.bar.y + layout.bar.height;
     let middle = |rect: Rect| rect.y + rect.height / 2.0 - bar;
     assert!(near(layout.bar.height, 36.0));
     assert!(near(middle(layout.header), 40.0));
     assert!(near(middle(layout.scopes), 86.0));
-    assert_rule(&layout, bar + 112.0);
+    assert_rule(&theme, &layout, bar + 112.0);
     // The first field's middle, half a row of 36 under the form's top.
     assert!(near(layout.form.y + 18.0 - bar, 149.0));
 }
@@ -1144,7 +1146,7 @@ fn the_dialog_goes_between_the_shells_bars() {
         Layout::compute(&theme, Room { size, bars }, shape).dialog
     };
     let full = dialog(868, 40.0, 24.5, Shape::Full);
-    same(full, [140.0, 48.0, 1160.0, 787.0]);
+    same(full, [140.0, 48.0, 1160.0, 786.0]);
     let with_preview = dialog(868, 40.0, 24.5, Shape::FullWithPreview);
     assert_eq!(with_preview, full);
     // Taller than it gets, the room under it stays free, and the margin is where there's no bar.
@@ -1156,15 +1158,16 @@ fn the_dialog_goes_between_the_shells_bars() {
         dialog(600, 40.0, 0.0, Shape::Full),
         [140.0, 48.0, 1160.0, 536.0],
     );
+    // And a pixel for the line along the foot's bar.
     same(
         dialog(600, 0.0, 40.0, Shape::Full),
-        [140.0, 16.0, 1160.0, 536.0],
+        [140.0, 16.0, 1160.0, 535.0],
     );
     // The panel is in the middle of what the bars leave.
     let quick = Shape::Quick {
         height: Some(200.0),
     };
-    same(dialog(600, 40.0, 40.0, quick), [400.0, 200.0, 640.0, 200.0]);
+    same(dialog(600, 40.0, 40.0, quick), [400.0, 199.0, 640.0, 200.0]);
     same(
         dialog(30, 40.0, 40.0, Shape::Full),
         [140.0, 30.0, 1160.0, 0.0],
