@@ -16,10 +16,12 @@ const MAX_RESTING: usize = 200;
 const ROOM_TO_SELL: usize = 50;
 /// The most expired sales that a row can still replace, for the same reason. The newest are kept.
 const MAX_EXPIRED: usize = 30;
-/// The most sales beside a stop or a target that an account remembers, for the same reason. More take
-/// as many rows by strategies or users who saw none of them.
+/// The most sales beside a stop or a target that an account remembers, for the same reason. One bar can
+/// bring more. A row that moves an order and could be from before one that is forgotten is refused,
+/// since nothing says how large the order may be.
 const MAX_SOLD: usize = 20;
-/// The most orders of one input at one time, for the same reason.
+/// The most names of one input at one time, for the same reason. The stops and targets that its orders
+/// leave count too, so it can be fewer orders once some have filled.
 const MAX_AT_ONE_TIME: usize = 200;
 
 /// What one update of the node brought.
@@ -234,6 +236,9 @@ struct Seen {
     last_row: Time,
     /// The time of its last answer.
     last_answer: Time,
+    /// The time of the newest sale on a claim of its orders that is no longer in [`Account::sold`]
+    /// though a row from before it could still come.
+    forgotten: Time,
     /// The names of the orders that rest and those dated at `last_row`. Any other name is of an
     /// earlier row, which is refused.
     names: BTreeSet<Name>,
@@ -278,6 +283,7 @@ impl Default for Seen {
         Self {
             last_row: Time::MIN,
             last_answer: Time::MIN,
+            forgotten: Time::MIN,
             names: BTreeSet::new(),
         }
     }
@@ -296,7 +302,8 @@ pub struct Account {
     /// What the coins cost, before fees, and how many that were: those held and those sold since
     /// the last buy.
     paid: (i128, i64),
-    /// The orders that rest, by their age, so moving a stop doesn't make it the first to be cut.
+    /// The orders that rest, as they came. One in the place of another came last, though it is as old
+    /// as that one when the sales are cut.
     resting: Vec<Order>,
     /// The sales that expired and that a row can still replace, the newest last.
     expired: Vec<Expired>,
@@ -434,11 +441,13 @@ impl Account {
     }
 
     /// The orders that rest, in the order they were placed. One that replaced another has the place
-    /// of that one.
+    /// of that one, though it trades after those that came in between.
     #[must_use]
     pub fn open_orders(&self) -> Vec<OpenOrder> {
         let price = |steps: Option<i64>| steps.map(|steps| self.market.price(steps));
-        let open = self.resting.iter().map(|order| OpenOrder {
+        let mut by_age: Vec<_> = self.resting.iter().collect();
+        by_age.sort_by_key(|order| order.age);
+        let open = by_age.into_iter().map(|order| OpenOrder {
             name: order.name,
             remaining: order.side.signed(self.market.size(order.size)),
             limit: price(order.limit),
@@ -519,16 +528,6 @@ impl Account {
         known.map(|order| order.age).max().map_or(0, |age| age + 1)
     }
 
-    /// Lets `order` rest, at the place its age gives it.
-    fn rest(&mut self, order: Order) {
-        // No other order that rests is as old, so there is only one place.
-        let place = self
-            .resting
-            .binary_search_by_key(&order.age, |other| other.age);
-        self.resting
-            .insert(place.unwrap_or_else(|place| place), order);
-    }
-
     fn order_mut(&mut self, name: Name) -> Option<&mut Order> {
         self.resting.iter_mut().find(|order| order.name == name)
     }
@@ -537,7 +536,15 @@ impl Account {
         self.resting.iter().position(|order| order.name == name)
     }
 
-    fn seen(&mut self, strategy: bool) -> &mut Seen {
+    fn seen(&self, strategy: bool) -> &Seen {
+        if strategy {
+            &self.by_strategy
+        } else {
+            &self.by_hand
+        }
+    }
+
+    fn seen_mut(&mut self, strategy: bool) -> &mut Seen {
         if strategy {
             &mut self.by_strategy
         } else {
@@ -581,7 +588,14 @@ impl Account {
         let excess = self.expired.len().saturating_sub(MAX_EXPIRED);
         self.expired.drain(..excess);
         let excess = self.sold.len().saturating_sub(MAX_SOLD);
-        self.sold.drain(..excess);
+        for sold in self.sold.drain(..excess) {
+            let seen = if sold.of.strategy {
+                &mut self.by_strategy
+            } else {
+                &mut self.by_hand
+            };
+            seen.forgotten = seen.forgotten.max(sold.time);
+        }
     }
 }
 

@@ -11,7 +11,7 @@ use crate::orders::Order;
 use crate::{Bar, Costs, Ledger, Market, Name, Prices, Row, Time, Title, UNTIL_CANCELLED};
 
 /// How many runs there are, each with its own seed, and how many steps each has.
-const RUNS: u64 = 150;
+const RUNS: u64 = 240;
 const STEPS: usize = 200;
 /// The price step and the size step of the runs' market, as parts of 1.
 const PRICE_STEPS: f64 = 100.0;
@@ -316,11 +316,8 @@ impl Reckoning {
 /// Checks `account` against `reckoning`, and its claims against its open orders.
 fn check(account: &Account, reckoning: &Reckoning) {
     let standing = account.standing();
-    let ages = account.resting.iter().map(|order| order.age);
-    assert!(
-        ages.is_sorted_by(|one, next| one < next),
-        "each its own age"
-    );
+    let ages: BTreeSet<_> = account.resting.iter().map(|order| order.age).collect();
+    assert_eq!(ages.len(), account.resting.len(), "each its own age");
     assert_eq!(account.cash, reckoning.cash);
     assert_eq!(i128::from(account.held), reckoning.coins);
     assert_eq!(whole(standing.position * SIZE_STEPS), reckoning.coins);

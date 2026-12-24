@@ -40,14 +40,14 @@ fn a_change_to_any_byte_is_noticed() {
 #[test]
 fn a_newer_version_is_told_from_a_damaged_one() {
     let mut bytes = written();
-    bytes[0] = 2;
+    bytes[0] = 3;
     let newer = [&bytes[..], &bytes[..4]];
     assert!(
         newer
             .iter()
             .all(|bytes| Reader::new(bytes).err() == Some(Unreadable::Newer))
     );
-    bytes[0] = 0;
+    bytes[0] = 1;
     let damaged = [&bytes[..], &[]];
     assert!(
         damaged

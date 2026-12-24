@@ -15,6 +15,7 @@ mod random;
 mod saying;
 mod table;
 mod targets;
+mod turns;
 
 /// An account with 1,000 in cash and what it answered, in a market of cents and thousandths whose
 /// smallest order is 0.01.

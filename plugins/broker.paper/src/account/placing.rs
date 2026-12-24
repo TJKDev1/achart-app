@@ -26,7 +26,7 @@ impl Doing<'_> {
             time: row.time,
             id,
         };
-        let seen = self.account.seen(strategy);
+        let seen = self.account.seen_mut(strategy);
         if seen.names.contains(&name) {
             return;
         }
@@ -83,7 +83,7 @@ impl Doing<'_> {
             self.place_instead(new, &old, true)
         };
         if placed.is_err() {
-            self.account.rest(old);
+            self.account.resting.insert(at, old);
         } else {
             let ended = self.ended(&old, Reason::Replaced);
             self.answers.insert(answered, ended);
@@ -187,7 +187,7 @@ impl Doing<'_> {
             Side::Sell => self.cut_sale(&mut order, old.map(|(_, old)| old.size))?,
         };
         self.say_resting(&order, cut);
-        self.account.rest(order.clone());
+        self.account.resting.push(order.clone());
         if let Some(price) = target {
             self.put_target(price, &order);
         }
@@ -197,8 +197,13 @@ impl Doing<'_> {
     /// The size of the order that a row dated `time` `asked` for, in the place of the `old` sale if
     /// it takes the place of one.
     ///
-    /// An order fills whole, so only what the sale beside the old one sold since then comes off.
+    /// An order fills whole, so only what the sale beside the old one sold since then comes off. Where
+    /// that isn't known any more, the row is late and the old one stays, whose size is right.
     fn size_of(&self, asked: &Asked, time: Time, old: Option<&Order>) -> Result<i64, Reason> {
+        let forgotten = |old: &Order| self.account.seen(old.name.strategy).forgotten;
+        if old.is_some_and(|old| time <= forgotten(old)) {
+            return Err(Reason::Late);
+        }
         let sold = self.account.sold.iter();
         let since =
             sold.filter(|sold| sold.time >= time && old.is_some_and(|old| old.is_on(sold.of)));

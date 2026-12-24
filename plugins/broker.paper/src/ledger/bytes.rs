@@ -2,8 +2,9 @@
 
 use super::Unreadable;
 
-/// The form this version writes. A change to what follows the checksum makes it one more.
-const VERSION: u32 = 1;
+/// The form this version writes, and the only one it reads. A change to what follows the checksum makes
+/// it one more. No release wrote an older one.
+const VERSION: u32 = 2;
 /// The bytes of the version and of the checksum behind it.
 const VERSION_BYTES: usize = 4;
 const HEAD_BYTES: usize = VERSION_BYTES + 8;
@@ -76,10 +77,11 @@ impl<'a> Reader<'a> {
     pub(crate) fn new(bytes: &'a [u8]) -> Result<Self, Unreadable> {
         let mut reader = Self(bytes);
         // First, since a newer version may keep its checksum elsewhere.
-        if u32::from_le_bytes(reader.take()?) > VERSION {
+        let version = u32::from_le_bytes(reader.take()?);
+        if version > VERSION {
             return Err(Unreadable::Newer);
         }
-        if u64::from_le_bytes(reader.take()?) != checksum(bytes) {
+        if version < VERSION || u64::from_le_bytes(reader.take()?) != checksum(bytes) {
             return Err(Unreadable::Damaged);
         }
         Ok(reader)

@@ -234,6 +234,7 @@ fn a_price_between_two_steps_is_against_the_user() {
     paper.hold(HELD, 50.0);
     let protected = Row {
         stop_loss: Some(89.999),
+        take_profit: Some(120.001),
         ..limit(1.0, 94.999)
     };
     for row in [
@@ -251,6 +252,7 @@ fn a_price_between_two_steps_is_against_the_user() {
         .collect();
     assert_eq!(prices, [94.99, 105.01, 105.01, 94.99].map(Some));
     assert_eq!(open[0].stop_loss, Some(89.99));
+    assert_eq!(open[0].take_profit, Some(120.01));
 }
 
 #[test]

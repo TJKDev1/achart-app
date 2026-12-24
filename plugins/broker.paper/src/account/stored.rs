@@ -30,6 +30,7 @@ impl Account {
         for seen in [&self.by_hand, &self.by_strategy] {
             to.int(seen.last_row);
             to.int(seen.last_answer);
+            to.int(seen.forgotten);
             // The others are those of the resting orders. All of these have the time of the last row.
             let ended = seen
                 .names
@@ -95,6 +96,7 @@ impl Seen {
     fn read(from: &mut Reader<'_>, strategy: bool, resting: &[Order]) -> Result<Self, Unreadable> {
         let last_row = from.int()?;
         let last_answer = from.int()?;
+        let forgotten = from.int()?;
         let ended = from.list(Reader::int)?.into_iter().map(|id| Name {
             strategy,
             time: last_row,
@@ -108,6 +110,7 @@ impl Seen {
         Ok(Self {
             last_row,
             last_answer,
+            forgotten,
             names,
         })
     }

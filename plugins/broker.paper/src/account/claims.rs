@@ -17,6 +17,7 @@ pub(super) struct Claim {
     /// That of the largest one beside it that doesn't, since it waits for the same price.
     pub(super) kept: i64,
     has_stop: bool,
+    /// That of the oldest sale on it.
     age: i64,
 }
 
@@ -50,6 +51,7 @@ impl Doing<'_> {
                 age: order.age,
             });
             claim.has_stop |= order.is_stop();
+            claim.age = order.age.min(claim.age);
             if order.gives_way(strategy) {
                 claim.size = order.size.max(claim.size);
             } else if order.is_before_a_sale(strategy) {

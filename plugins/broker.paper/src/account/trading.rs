@@ -85,16 +85,13 @@ impl Doing<'_> {
     }
 
     /// Lets the orders trade at `bar` if it `counts`, those by hand before those of a strategy
-    /// (engine ADR 0105).
+    /// (engine ADR 0105) and each input's by their [`Turn`].
     fn trade_all(&mut self, bar: &Bar, counts: bool) {
-        // The older ones go first. So if the bar reaches both, a stop goes before the target beside
-        // it, which was made after it or after what it replaced. A sale at the market in the place of
-        // one of the two goes before the other, whichever that is.
-        let is_later = |order: &Order| !(order.sells_at_market() && order.of.is_some());
         // An order placed meanwhile, such as a stop, waits for the next price.
         let resting = self.account.resting.iter();
-        let mut turns: Vec<_> = resting.map(|order| (is_later(order), order.name)).collect();
-        turns.sort_by_key(|&(is_later, name)| (name.strategy, is_later));
+        let mut turns: Vec<_> = resting.map(|order| (order.turn(), order.name)).collect();
+        // Those with one turn stay in the order they came.
+        turns.sort_by_key(|&(turn, name)| (name.strategy, turn));
         let mut kept_back = Vec::new();
         for (_, name) in turns {
             let Some(at) = self.account.position_of(name) else {
@@ -274,7 +271,7 @@ impl Doing<'_> {
     /// that is known.
     fn place_stop(&mut self, mut stop: Order, id: Option<i64>) {
         let entry = stop.name;
-        let seen = self.account.seen(entry.strategy);
+        let seen = self.account.seen_mut(entry.strategy);
         if let Some(id) = id.or_else(|| seen.stop_id(entry)) {
             stop.name = Name { id, ..entry };
             seen.names.insert(stop.name);
@@ -285,7 +282,7 @@ impl Doing<'_> {
     /// Places a target at `price` on the claim of `like`, and as that one otherwise.
     pub(super) fn place_target(&mut self, price: i64, like: &Order) {
         let entry = like.claim();
-        let seen = self.account.seen(entry.strategy);
+        let seen = self.account.seen_mut(entry.strategy);
         let Some(id) = seen.target_id(entry, like.target_id) else {
             return;
         };
@@ -293,6 +290,8 @@ impl Doing<'_> {
         seen.names.insert(name);
         self.place_exit(Order {
             name,
+            // What it was made for, which can be less than the stop was placed with.
+            asked: like.size,
             limit: Some(price),
             stop: None,
             kind: Kind::Target,
@@ -310,7 +309,7 @@ impl Doing<'_> {
     fn place_exit(&mut self, mut order: Order) {
         order.age = self.account.next_age();
         self.say_resting(&order, None);
-        self.account.rest(order);
+        self.account.resting.push(order);
     }
 
     /// Ends the order called `name`, if it rests. If its time is over, that is why (engine ADR 0105).
@@ -432,7 +431,7 @@ impl Doing<'_> {
     fn about(&mut self, name: Name) -> Answer {
         let bar = self.account.bar;
         let date = if name.strategy { bar } else { Some(self.now) };
-        let seen = self.account.seen(name.strategy);
+        let seen = self.account.seen_mut(name.strategy);
         seen.last_answer = seen.last_answer.max(date.unwrap_or(name.time));
         Answer {
             name,

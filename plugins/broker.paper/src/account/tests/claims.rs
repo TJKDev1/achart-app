@@ -15,6 +15,11 @@ use crate::{Name, Prices, Row, Time, UNTIL_CANCELLED};
 /// The smallest order of the runs' market, in size steps.
 const SMALLEST: i128 = 10;
 
+/// The place of an order among those that one bar reaches: those by hand first, and of each input the
+/// sales that end at once, then the others and the targets last. Those of one kind go as they came.
+type Turn = (bool, u8, usize);
+const AS_IT_CAME: u8 = 1;
+
 /// See [`claim_of`].
 type Claim = (bool, Time, i64);
 
@@ -24,6 +29,8 @@ struct Sale {
     name: Name,
     /// Higher than that of any older one. One in the place of another has the age of that one.
     age: usize,
+    /// Higher than that of any that came before it, whatever it replaced.
+    came: usize,
     size: i128,
     /// What it has in common with the sales beside it, which would sell the same coins.
     claim: Claim,
@@ -42,10 +49,27 @@ impl Sale {
         shown(step).is_some_and(|bar| self.until.is_some_and(|until| bar > until))
     }
 
+    /// Whether a row of `step` cancels it. A strategy's can't once its time is over.
+    fn is_cancelled_by(&self, step: &Step) -> bool {
+        let row = row_of(step, |row| row.cancels, self.name);
+        row.is_some_and(|row| step.hand_rows.contains(&row) || !self.is_over(step))
+    }
+
     /// Whether it is a strategy's that lives for one bar. It leaves what an order by hand claims, and
     /// none of those is cut for it.
     fn goes_last(&self) -> bool {
         self.name.strategy && self.until.is_none()
+    }
+
+    /// When it trades among those that one bar reaches.
+    fn turn(&self) -> Turn {
+        let ends_at_once = self.until.is_none() || (self.is_market && !self.has_stop);
+        let kind = match (ends_at_once, self.is_target) {
+            (true, _) => 0,
+            (false, false) => AS_IT_CAME,
+            (false, true) => 2,
+        };
+        (self.name.strategy, kind, self.came)
     }
 
     /// Whether it ended for lack of coins since it was its turn to trade, and not since the last
@@ -99,13 +123,16 @@ impl Claims {
         let mut replaced = None;
         // What is left of the sales beside one that filled, which the next answers have to say.
         let mut beside = VecDeque::new();
-        hand_goes_first(answers);
+        let mut last = Turn::default();
         for answer in answers {
             if let Some((name, left)) = beside.pop_front() {
                 self.is_cut_beside(answer, name, left);
                 continue;
             }
             let place = self.sales.iter().position(|sale| sale.name == answer.name);
+            if answer.price.is_some() {
+                last = self.follows(last, place, answer.name);
+            }
             let Some(place) = place else {
                 self.is_new(answer, (step, account), &mut replaced);
                 seller = None;
@@ -122,11 +149,7 @@ impl Claims {
                 continue;
             }
             match answer.reason {
-                Some(Reason::Cancelled) => {
-                    let row = row_of(step, |row| row.cancels, sale.name);
-                    let is_by_hand = row.is_some_and(|row| step.hand_rows.contains(&row));
-                    assert!(row.is_some() && (is_by_hand || !sale.is_over(step)));
-                }
+                Some(Reason::Cancelled) => assert!(sale.is_cancelled_by(step), "{sale:?}"),
                 Some(Reason::Replaced) => {
                     assert!(row_of(step, |row| row.replaces, sale.name).is_some());
                     replaced = Some(sale);
@@ -151,6 +174,20 @@ impl Claims {
         }
         assert!(beside.is_empty(), "nothing said of {beside:?}");
         self.is_what_rests(account);
+    }
+
+    /// Checks that the order called `name`, the sale at `place` or a buy, filled after the one whose turn
+    /// was `last`. Returns its own turn.
+    fn follows(&self, last: Turn, place: Option<usize>, name: Name) -> Turn {
+        let turn = match place {
+            Some(place) => self.sales[place].turn(),
+            // When a buy came isn't known here, so any place among those is right.
+            None => (name.strategy, AS_IT_CAME, 0).max(last),
+        };
+        let kind = |turn: Turn| (turn.0, turn.1);
+        assert!(place.is_some() || kind(last) <= (name.strategy, AS_IT_CAME));
+        assert!(last <= turn, "{name:?} at {turn:?} after {last:?}");
+        turn
     }
 
     /// Goes through an answer about none of the sales that rest.
@@ -322,6 +359,7 @@ impl Claims {
         let sale = Sale {
             name: answer.name,
             age,
+            came: self.next_age,
             size: -whole(answer.remaining * SIZE_STEPS),
             claim,
             has_stop: answer.stop.is_some(),
@@ -496,13 +534,6 @@ fn total<'a>(sales: impl Iterator<Item = &'a Sale>) -> i128 {
         count_in(&mut sizes, sale.claim, sale.size);
     }
     sizes.into_values().sum()
-}
-
-/// Checks that at the one price of a step no order of a strategy filled before one by hand.
-fn hand_goes_first(answers: &[Answer]) {
-    let fills = answers.iter().filter(|answer| answer.price.is_some());
-    let is_first = fills.is_sorted_by_key(|fill| fill.name.strategy);
-    assert!(is_first, "{answers:?}");
 }
 
 /// The time of the bar that `step` shows.

@@ -214,14 +214,14 @@ fn an_order_by_hand_is_taken_back_while_a_strategys_sale_waits() {
 fn a_strategys_stop_is_live_again_beside_its_own_sale_that_waits() {
     let mut paper = holding(10.0);
     let (stop, _) = strategy(&mut paper, (0, 0), stop(-6.0, 95.0));
-    strategy(&mut paper, (5, 1), order(-4.0));
+    let (waits, _) = strategy(&mut paper, (5, 1), order(-4.0));
     assert_eq!(aside(&paper), [], "both have their coins");
     let (sale, _) = hand(&mut paper, order(-6.0));
     assert_eq!(aside(&paper), [stop]);
     hand(&mut paper, cancel(sale));
     assert_eq!(aside(&paper), []);
     let answers = paper.see(tick(1, 90.0));
-    assert_eq!(fills(&answers)[0], (stop, -6.0, 90.0));
+    assert_eq!(fills(&answers), [(waits, -4.0, 90.0), (stop, -6.0, 90.0)]);
 }
 
 #[test]

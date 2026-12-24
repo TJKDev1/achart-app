@@ -6,7 +6,7 @@ use super::keeping::{holding, moved, strategy};
 use super::{
     Paper, bar, decided, fills, limit, live, order, reasons, stop, stop_of, target_of, tick, why,
 };
-use crate::account::{Account, MAX_RESTING, ROOM_TO_SELL, Reason, Seen, Step};
+use crate::account::{Account, MAX_AT_ONE_TIME, MAX_RESTING, ROOM_TO_SELL, Reason, Seen, Step};
 use crate::amounts::Side;
 use crate::orders::{Kind, Life, Order};
 use crate::{Costs, Market, Name, Row, UNTIL_CANCELLED};
@@ -627,4 +627,30 @@ fn the_first_names_of_exits_are_free() {
         seen.target_id(entry, Some(17_179_869_191)),
         Some(17_179_869_191)
     );
+}
+
+/// The stops and targets have names of the orders' time, and an input has only so many of one time.
+#[test]
+fn many_orders_with_both_exits_leave_no_name_for_another_row_of_their_time() {
+    let buys = i64::try_from(MAX_AT_ONE_TIME.div_ceil(3)).unwrap();
+    let send = |paper: &mut Paper, rows| {
+        paper.step(Step {
+            strategy_rows: rows,
+            ..Step::default()
+        })
+    };
+    for (buys, reasons) in [(buys - 1, vec![]), (buys, vec![Reason::TooMany])] {
+        let mut paper = Paper::new();
+        let buy = with_exits(order(0.01), Some(90.0), Some(120.0));
+        let rows = (0..buys).map(|id| decided(0, id, buy)).collect();
+        assert_eq!(send(&mut paper, rows).len(), paper.resting().len());
+        paper.see(tick(1, 100.0));
+        assert!(paper.position() > 0.6);
+        let everything = order(-paper.position());
+        let answers = send(&mut paper, vec![decided(0, buys, everything)]);
+        assert_eq!(why(&answers), reasons);
+        // The bar after it has room again.
+        let answers = send(&mut paper, vec![decided(1, 0, everything)]);
+        assert!(!why(&answers).contains(&Reason::TooMany));
+    }
 }

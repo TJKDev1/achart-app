@@ -217,9 +217,9 @@ fn a_stop_that_becomes_a_sale_at_the_market_sells_at_the_next_price() {
     let open = paper.account.open_orders();
     assert!(open.iter().all(|order| !order.aside));
     let filled = paper.see(tick(0, 100.0));
-    // It has the place of the stop, which was there first.
-    assert_eq!(fills(&filled)[0].1, -3.0);
-    assert_eq!(fills(&filled)[1], (first, -2.0, 100.0));
+    // It came after the other, whatever it replaced.
+    assert_eq!(fills(&filled)[0], (first, -2.0, 100.0));
+    assert_eq!(fills(&filled)[1].1, -3.0);
 }
 
 #[test]
@@ -353,7 +353,7 @@ fn a_stop_gets_its_name_once_no_row_of_its_time_can_come() {
             time: 50,
             id: OWN_IDS + 7,
         };
-        paper.account.seen(strategy).names.insert(first);
+        paper.account.seen_mut(strategy).names.insert(first);
         // Another row of the same time could still take one, and one of the other input never does.
         assert_eq!(send(&mut paper, strategy, 50, &[8], None), [None; 2]);
         assert_eq!(send(&mut paper, !strategy, 60, &[9], None), [None; 3]);
