@@ -16,6 +16,7 @@
 //! - `chrome`: `achart-ui` widget trees for the top bar and the dock header
 //! - `look`: how the bar's and the rail's controls look where the design differs from `achart-ui`
 //! - `rail`: the drawing-tools rail and its tooltips
+//! - `trade`: Trade mode, with the order ticket's place and the controls that show it
 //! - `readout`: the corner price readout
 //! - `status`: the status bar
 //! - `context`: chart context menu state, layout, drawing and input
@@ -33,6 +34,7 @@ mod status;
 mod surface;
 #[cfg(test)]
 mod tests;
+mod trade;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -60,11 +62,11 @@ use achart_ui::Ui;
 
 use chrome::{
     CHROME_STEP, CommandRef, Finish, Fit, Message, PALETTE_COMMAND, REMOVED_COMMAND, Tab, TopBar,
-    active_tab, dock_header_tree, dock_title, has_app_command, price_is_removed, top_bar_tree,
-    with_name_room,
+    active_tab, dock_header_tree, dock_title, draw_strip, has_app_command, price_is_removed,
+    top_bar_tree, with_name_room,
 };
 use context::{ContextAction, ContextMenu, MenuView};
-use layout::{Geometry, Metrics, Wanted, contains, rail_lengths, to_window_rect};
+use layout::{Docked, Geometry, Metrics, Wanted, contains, rail_lengths, to_window_rect};
 use rail::{Rail, Tool, active_key, rail_tree, tip_after, tip_item, tools, written_labels};
 use readout::readout_item;
 use state::LayoutState;
@@ -73,6 +75,7 @@ use surface::{
     Env, StripEdge, SurfaceCollector, draw_rail, drive, finish_top_bar, from_ui, ignored,
     map_cursor, popover_item, redraw_used, view_strip, with_redraw,
 };
+use trade::{MODE_COMMAND, TICKET, TICKET_COMMAND, Ticket, TradeBar};
 
 /// The app command id that opens the source picker when present in `Installed`.
 const OPEN_COMMAND: &str = "open";
@@ -86,6 +89,11 @@ const SHOW_PANEL_COMMAND: &str = "show-panel.";
 /// after a window's first View. The manifest doesn't declare it, so nothing lists it.
 const CLAIM_KEYBOARD_COMMAND: &str = "claim-keyboard";
 
+/// Says that the command's window has closed, which the app sends since a shell isn't told. What the
+/// window showed is no longer saved, and comes back if an undo opens the window again. The manifest
+/// doesn't declare it, so nothing lists it.
+const FORGET_WINDOW_COMMAND: &str = "forget-window";
+
 /// Commands declared by `shell.default` and exposed in the keymap and command palette.
 const COMMANDS: Commands = Commands {
     commands: &[
@@ -96,6 +104,8 @@ const COMMANDS: Commands = Commands {
         DeclaredCommand::new("toggle-toolbar", "Toggle tools"),
         DeclaredCommand::new("toggle-panels", "Toggle panels"),
         DeclaredCommand::new("show-all-charts", "Show all charts"),
+        DeclaredCommand::new(MODE_COMMAND, "Trade mode"),
+        DeclaredCommand::new(TICKET_COMMAND, "Order ticket"),
     ],
     keybindings: &[Keybinding {
         chord: Chord {
@@ -141,7 +151,7 @@ impl Actions for HostActions {
 /// Per-window UI state kept between `View` and `Input` requests.
 #[derive(Debug)]
 struct WindowChrome {
-    /// Snapshot from the last `View` request for this window.
+    /// Snapshot from the last `View` request for this window, less the panel in the ticket's place.
     view: WindowView,
     /// Layout rectangles computed during the last `View`.
     geometry: Geometry,
@@ -153,6 +163,8 @@ struct WindowChrome {
     rail_ui: Ui,
     /// Widget state for the right panel dock header.
     dock_ui: Ui,
+    /// Widget state for the button that closes the order ticket.
+    ticket_ui: Ui,
     /// Bounds of an open top-bar menu popover in window pixels, if any.
     top_popover: Option<Rect>,
     /// The status bar's mark while a plugin the app needs is removed.
@@ -174,6 +186,8 @@ enum Zone {
     TopBar,
     Rail,
     DockHeader,
+    /// The button that closes the order ticket, which has the rest of its area.
+    CloseTicket,
     Mark,
     ContextMenu,
 }
@@ -184,10 +198,12 @@ pub(crate) struct Workstation<A = HostActions> {
     state: LayoutState,
     installed: Installed,
     windows: BTreeMap<WindowId, WindowChrome>,
+    /// The node of the order ticket open in each window, on show or not.
+    tickets: BTreeMap<WindowId, u64>,
     actions: A,
-    /// What the shell last told the host about "Toggle tools", which has nothing to show or
-    /// hide while no tool plugin is installed.
-    tools_availability: Option<Availability>,
+    /// What the shell last told the host about each command that has nothing to show or hide while
+    /// its plugins aren't installed.
+    told: BTreeMap<&'static str, Availability>,
 }
 
 impl<A: Default> Default for Workstation<A> {
@@ -203,8 +219,9 @@ impl<A> Workstation<A> {
             state,
             installed: Installed::default(),
             windows: BTreeMap::new(),
+            tickets: BTreeMap::new(),
             actions,
-            tools_availability: None,
+            told: BTreeMap::new(),
         }
     }
 
@@ -232,8 +249,45 @@ impl<A> Workstation<A> {
             .any(|(&id, chrome)| id != current && !chrome.view.charts.is_empty())
     }
 
-    /// The top bar's widget tree for `view`, fitted to `fit`.
-    fn top_tree(&self, view: &WindowView, fit: Fit<'_>) -> achart_ui::Widget<'static, Message> {
+    /// What the top bar's controls for trading show in `window` with `geometry`, or `None` while Trade
+    /// isn't offered.
+    fn trade_bar(&self, window: WindowId, geometry: &Geometry) -> Option<TradeBar> {
+        let ticket = if geometry.dock.is_some_and(|dock| dock.ticket.is_some()) {
+            Ticket::Shown
+        } else if geometry.fits_ticket {
+            Ticket::Closed
+        } else {
+            Ticket::NoRoom
+        };
+        let bar = if self.is_trading(window) {
+            TradeBar::On(ticket)
+        } else {
+            TradeBar::Off
+        };
+        trade::is_offered(&self.installed).then_some(bar)
+    }
+
+    /// Whether `window` is in Trade mode, which it is only while Trade is offered.
+    fn is_trading(&self, window: WindowId) -> bool {
+        let layout = self.state.trade.get(&window);
+        layout.is_some_and(|layout| layout.on) && trade::is_offered(&self.installed)
+    }
+
+    /// Whether `window` shows its order ticket if it has the room and its dock isn't hidden.
+    fn wants_ticket(&self, window: WindowId) -> bool {
+        let layout = self.state.trade.get(&window);
+        layout.is_some_and(|layout| !layout.ticket_closed)
+            && self.is_trading(window)
+            && self.tickets.contains_key(&window)
+    }
+
+    /// The top bar's widget tree for `view`, fitted to `fit`, with the controls `trade` for trading.
+    fn top_tree(
+        &self,
+        view: &WindowView,
+        trade: Option<TradeBar>,
+        fit: Fit<'_>,
+    ) -> achart_ui::Widget<'static, Message> {
         let other = self.other_windows(view.window);
         top_bar_tree(
             view,
@@ -243,6 +297,7 @@ impl<A> Workstation<A> {
                 other_windows: &other,
                 other_charts: self.other_charts(view.window),
                 has_tools: !self.tools().is_empty(),
+                trade,
                 fit,
             },
         )
@@ -270,6 +325,7 @@ impl<A> Workstation<A> {
                 top_ui: Ui::new(),
                 rail_ui: Ui::new(),
                 dock_ui: Ui::new(),
+                ticket_ui: Ui::new(),
                 top_popover: None,
                 mark: None,
                 context_menu: None,
@@ -352,6 +408,10 @@ impl<A> Workstation<A> {
         {
             return Some(Zone::DockHeader);
         }
+        let ticket = chrome.geometry.dock.and_then(|dock| dock.ticket);
+        if ticket.is_some_and(|ticket| contains(ticket.close.rect, point)) {
+            return Some(Zone::CloseTicket);
+        }
         if chrome
             .mark
             .as_ref()
@@ -419,6 +479,10 @@ impl<A: Actions> Workstation<A> {
             Message::SelectPanel(index) => self.select_panel(window, index),
             Message::ClosePanel(node) => {
                 drop(self.call(ShellCall::ClosePanel { node }));
+            }
+            Message::SetTrade(on) => self.set_trade(window, on),
+            Message::ToggleTicket => {
+                let _shown = self.toggle_ticket(window);
             }
         }
     }
@@ -497,8 +561,10 @@ impl<A: Actions> Workstation<A> {
         {
             // Target window closed since it was last viewed; prune its cached chrome.
             self.windows.remove(&target);
+            self.tickets.remove(&target);
             self.state.isolated.remove(&target);
             self.state.active_panel.remove(&target);
+            self.state.trade.remove(&target);
             self.state.last_chart.remove(&target);
         } else {
             self.forget_chart(window, chart);
@@ -507,12 +573,17 @@ impl<A: Actions> Workstation<A> {
 
     /// Opens a panel of `plugin` in `window`, or shows the one the window has: a second would show
     /// the same. In a window with no room for the dock it does neither. The app's command for the
-    /// panel, if it has one named after the plugin, then says so.
+    /// panel, if it has one named after the plugin, then says so. The order ticket opens in its own
+    /// place, which takes the window to Trade mode.
     fn open_panel(&mut self, window: WindowId, plugin: &str) {
-        if !self.fits_dock(window) {
+        if !self.fits_panel(window, plugin) {
             if has_app_command(&self.installed, plugin) {
                 self.run_command(window, &CommandRef::app(plugin));
             }
+            return;
+        }
+        if self.has_ticket_place(plugin) {
+            let _node = self.show_ticket(window);
             return;
         }
         if self.show_open_panel(window, plugin) {
@@ -525,10 +596,91 @@ impl<A: Actions> Workstation<A> {
         }
     }
 
-    /// Whether `window` last had room for the dock, shown or not.
-    fn fits_dock(&self, window: WindowId) -> bool {
-        let chrome = self.windows.get(&window);
-        chrome.is_none_or(|chrome| chrome.geometry.fits_dock)
+    /// Whether the panel of `plugin` goes in the order ticket's place.
+    fn has_ticket_place(&self, plugin: &str) -> bool {
+        plugin == TICKET && trade::is_offered(&self.installed)
+    }
+
+    /// Whether `window` last had room for the panel of `plugin` in the dock, shown or not.
+    fn fits_panel(&self, window: WindowId, plugin: &str) -> bool {
+        let is_ticket = self.has_ticket_place(plugin);
+        self.windows.get(&window).is_none_or(|chrome| {
+            if is_ticket {
+                chrome.geometry.fits_ticket
+            } else {
+                chrome.geometry.fits_dock
+            }
+        })
+    }
+
+    /// Takes `window` to Trade mode, or to TA. The first time it opens the ticket, one undo step. In a
+    /// window too small for the ticket only the mode changes, and choosing Trade again, the ticket's
+    /// button or its command opens it once there is room.
+    fn set_trade(&mut self, window: WindowId, on: bool) {
+        let layout = self.state.trade.entry(window).or_default();
+        layout.on = on;
+        let is_closed = layout.ticket_closed && self.tickets.contains_key(&window);
+        if on && !is_closed && self.fits_panel(window, TICKET) {
+            let _node = self.show_ticket(window);
+        }
+    }
+
+    /// Shows the ticket of `window` in the dock, opening one if there is none, and returns its node.
+    fn show_ticket(&mut self, window: WindowId) -> Option<u64> {
+        let layout = self.state.trade.entry(window).or_default();
+        layout.on = true;
+        layout.ticket_closed = false;
+        self.state.show_panels = true;
+        if let Some(&node) = self.tickets.get(&window) {
+            return Some(node);
+        }
+        let plugin = TICKET;
+        let Ok(ShellCallAnswer::Node(node)) = self.call(ShellCall::OpenPanel { window, plugin })
+        else {
+            return None;
+        };
+        // Known before the next View lists it, so that a second command doesn't open another.
+        self.tickets.insert(window, node);
+        Some(node)
+    }
+
+    /// Closes the ticket of `window` if it's on show, and shows it otherwise, which returns its node.
+    /// TA mode has no ticket.
+    fn toggle_ticket(&mut self, window: WindowId) -> Option<u64> {
+        if !self.is_trading(window) || !self.fits_panel(window, TICKET) {
+            return None;
+        }
+        if self.state.show_panels && self.wants_ticket(window) {
+            let layout = self.state.trade.entry(window).or_default();
+            layout.ticket_closed = true;
+            return None;
+        }
+        self.show_ticket(window)
+    }
+
+    /// Follows a ticket that opened or closed without the shell: one that is new, as after a redo, shows
+    /// in Trade mode, and with the last one gone, as after an undo, the window is back in TA. A window
+    /// seen for the first time keeps the saved choice, and so does one whose ticket's plugin isn't
+    /// installed, for when it is again.
+    fn follow_ticket(&mut self, view: &WindowView) {
+        let window = view.window;
+        let is_offered = trade::is_offered(&self.installed);
+        let ticket = view.panels.iter().find(|panel| panel.plugin == TICKET);
+        let ticket = ticket.map(|panel| panel.node);
+        let before = match ticket {
+            Some(node) => self.tickets.insert(window, node),
+            None if is_offered => self.tickets.remove(&window),
+            None => None,
+        };
+        if !is_offered || !self.windows.contains_key(&window) {
+            return;
+        }
+        if ticket.is_some() && ticket != before {
+            self.state.trade.entry(window).or_default().ticket_closed = false;
+            self.set_trade(window, true);
+        } else if ticket.is_none() && before.is_some() {
+            self.state.trade.entry(window).or_default().on = false;
+        }
     }
 
     /// Shows the dock on the panel of `plugin` that `window` has, and says whether it has one.
@@ -551,8 +703,14 @@ impl<A: Actions> Workstation<A> {
     ///
     /// If the window has no room for the dock.
     fn show_panel(&mut self, window: WindowId, plugin: &str) -> Result<(), String> {
-        if !self.fits_dock(window) {
+        if !self.fits_panel(window, plugin) {
             return Err("the window has no room for its panels".into());
+        }
+        if self.has_ticket_place(plugin) {
+            if self.tickets.contains_key(&window) {
+                let _node = self.show_ticket(window);
+            }
+            return Ok(());
         }
         let _is_open = self.show_open_panel(window, plugin);
         Ok(())
@@ -712,8 +870,9 @@ impl<A: Actions> Workstation<A> {
                 metrics: &metrics,
                 measure: env.measure,
             };
+            let trade = self.trade_bar(window, &chrome.geometry);
             (
-                self.top_tree(&chrome.view, fit),
+                self.top_tree(&chrome.view, trade, fit),
                 chrome.geometry.top_bar,
                 chrome.top_popover.is_some(),
                 lengths,
@@ -807,6 +966,26 @@ impl<A: Actions> Workstation<A> {
         from_ui(response.used, response.redraw, map_cursor(response.cursor))
     }
 
+    fn handle_close_ticket_input(
+        &mut self,
+        window: WindowId,
+        input: &Input,
+        env: Env<'_>,
+    ) -> Handled {
+        let Some(chrome) = self.windows.get_mut(&window) else {
+            return ignored();
+        };
+        let Some(ticket) = chrome.geometry.dock.and_then(|dock| dock.ticket) else {
+            return ignored();
+        };
+        let tree = trade::close_button();
+        let response = drive(&mut chrome.ticket_ui, &tree, ticket.close, input, env);
+        for message in response.messages {
+            self.apply_message(window, message);
+        }
+        from_ui(response.used, response.redraw, map_cursor(response.cursor))
+    }
+
     /// Opens the plugin manager when `input` presses the status bar's mark.
     fn handle_mark_input(&mut self, window: WindowId, input: &Input) -> Handled {
         let pressed = match input {
@@ -867,6 +1046,7 @@ impl<A: Actions> Workstation<A> {
                 let _left = self.handle_dock_header_input(window, &leave, env);
                 true
             }
+            Zone::CloseTicket => self.handle_close_ticket_input(window, &leave, env).redraw,
             // The mark looks the same under the pointer.
             Zone::Mark => false,
             Zone::ContextMenu => self
@@ -907,6 +1087,7 @@ impl<A: Actions> Workstation<A> {
             Some(Zone::TopBar) => self.handle_top_bar_input(window, event, env),
             Some(Zone::Rail) => self.handle_rail_input(window, event, env),
             Some(Zone::DockHeader) => self.handle_dock_header_input(window, event, env),
+            Some(Zone::CloseTicket) => self.handle_close_ticket_input(window, event, env),
             Some(Zone::Mark) => self.handle_mark_input(window, event),
             Some(Zone::ContextMenu) | None => ignored(),
         }
@@ -1007,7 +1188,8 @@ impl<A: Actions> Workstation<A> {
             metrics: &bar_metrics,
             measure: env.measure,
         };
-        let top_tree = self.top_tree(view, fit);
+        let trade = self.trade_bar(view.window, &geometry);
+        let top_tree = self.top_tree(view, trade, fit);
         let tab = active_tab(view, &self.state, fit);
         let finish = Finish::of(&self.installed, tab, fit, env.lengths);
         let rail = self.rail(&metrics, env.measure);
@@ -1037,10 +1219,12 @@ impl<A: Actions> Workstation<A> {
             let commands = draw_rail(&mut chrome.rail_ui, &rail, strip, &metrics, env);
             surface.append_strip(strip, StripEdge::Right, metrics.border, commands);
         }
-        if let (Some(dock), Some((tree, title))) = (geometry.dock, dock_header) {
-            let frame = view_strip(&mut chrome.dock_ui, &tree, dock.header, false, env);
-            let commands = title.into_iter().chain(frame.commands).collect();
-            surface.append_dock_frame(dock, metrics.border, commands);
+        if let Some(dock) = geometry.dock {
+            let header = dock_header.map(|(tree, title)| {
+                let frame = view_strip(&mut chrome.dock_ui, &tree, dock.header, false, env);
+                title.into_iter().chain(frame.commands).collect()
+            });
+            surface.append_dock_frame(dock, metrics.border, header.unwrap_or_default());
         }
         if let Some((rect, commands)) = status {
             surface.append_status(rect, commands);
@@ -1057,22 +1241,63 @@ impl<A: Actions> Workstation<A> {
         (item, top.popover, text_area)
     }
 
-    /// Hides "Toggle tools" while no tool plugin is installed, and shows it again once one
-    /// is, telling the host only when that changes. A refused report is tried again with the
-    /// next Installed.
-    fn sync_tools_availability(&mut self) {
-        let wanted = if self.installed.tools.is_empty() {
-            Availability::Hidden
-        } else {
-            Availability::Enabled
+    /// The panels of `view` and its order ticket where `geometry` has them, and the button that
+    /// closes the ticket above it.
+    fn panels(
+        &mut self,
+        geometry: Geometry,
+        shown: Option<u64>,
+        window: WindowId,
+        env: Env<'_>,
+    ) -> Vec<Item> {
+        let item = |node, area| Item::Panel {
+            node,
+            area,
+            step: CHROME_STEP,
         };
-        if self.tools_availability != Some(wanted)
-            && self
-                .actions
-                .set_availability(TOGGLE_TOOLS_COMMAND, wanted)
-                .is_ok()
-        {
-            self.tools_availability = Some(wanted);
+        let tab = geometry.dock.zip(shown);
+        let tab = tab.map(|(dock, node)| item(node, dock.panel));
+        let mut items: Vec<Item> = tab.into_iter().collect();
+        let Some(chrome) = self.windows.get_mut(&window) else {
+            return items;
+        };
+        let place = geometry.dock.and_then(|dock| dock.ticket);
+        if let Some((place, &node)) = place.zip(self.tickets.get(&window)) {
+            items.push(item(node, place.area));
+            let tree = trade::close_button();
+            let button = view_strip(&mut chrome.ticket_ui, &tree, place.close, false, env);
+            items.push(Item::Drawing {
+                step: CHROME_STEP,
+                commands: draw_strip(place.close, None, button.commands),
+                regions: vec![place.close.rect],
+            });
+        } else {
+            // The pointer that pressed the button leaves without the button hearing of it.
+            chrome.ticket_ui = Ui::new();
+        }
+        items
+    }
+
+    /// Hides "Toggle tools" while no tool plugin is installed and the commands of Trade mode while
+    /// no ticket is, and shows them again once one is, telling the host only when that changes. A
+    /// refused report is tried again with the next Installed.
+    fn sync_availability(&mut self) {
+        let offers_trade = trade::is_offered(&self.installed);
+        for (command, has_use) in [
+            (TOGGLE_TOOLS_COMMAND, !self.installed.tools.is_empty()),
+            (MODE_COMMAND, offers_trade),
+            (TICKET_COMMAND, offers_trade),
+        ] {
+            let wanted = if has_use {
+                Availability::Enabled
+            } else {
+                Availability::Hidden
+            };
+            if self.told.get(command) != Some(&wanted)
+                && self.actions.set_availability(command, wanted).is_ok()
+            {
+                self.told.insert(command, wanted);
+            }
         }
     }
 
@@ -1093,7 +1318,7 @@ impl<A: Actions> Workstation<A> {
 impl<A: Actions> Shell for Workstation<A> {
     fn installed(&mut self, installed: Installed) -> Result<(), String> {
         self.installed = installed;
-        self.sync_tools_availability();
+        self.sync_availability();
         Ok(())
     }
 
@@ -1103,8 +1328,12 @@ impl<A: Actions> Shell for Workstation<A> {
         lengths: &Lengths,
         measure: &dyn Measure,
     ) -> Result<ShellViewed, String> {
+        self.follow_ticket(view);
+        let view = &without_ticket(view);
         self.show_opened_panel(view);
         self.state.follow_keyboard(view);
+        let has_ticket = self.wants_ticket(view.window);
+        let docked = Docked::of(!view.panels.is_empty(), has_ticket);
         let env = Env { lengths, measure };
         let tools = self.tools();
         let metrics = Metrics::of(lengths, measure, &written_labels(&tools));
@@ -1113,12 +1342,13 @@ impl<A: Actions> Shell for Workstation<A> {
             &metrics,
             Wanted {
                 rail: self.state.show_rail && !tools.is_empty(),
-                dock: self.state.show_panels && !view.panels.is_empty(),
+                dock: docked.filter(|_| self.state.show_panels),
                 status: self.state.active_chart(view).is_some(),
             },
         );
         let docked = geometry.dock.zip(self.state.active_panel_in(view));
         let shown = docked.map(|(_, panel)| panel.node);
+        // A hidden ticket has no room kept for a mark: the bar would move whenever it opens or closes.
         if let Some(end) = marks::controls_end(view, shown, &metrics, measure) {
             geometry.top_bar.end_at(end, metrics.ring);
         }
@@ -1127,13 +1357,7 @@ impl<A: Actions> Shell for Workstation<A> {
 
         let mut items = vec![surface];
         items.extend(self.charts(view, geometry, &metrics, measure));
-        if let Some((dock, node)) = geometry.dock.zip(shown) {
-            items.push(Item::Panel {
-                node,
-                area: dock.panel,
-                step: CHROME_STEP,
-            });
-        }
+        items.extend(self.panels(geometry, shown, view.window, env));
         if let Some(popover) = popover {
             items.push(popover_item(geometry.top_bar.origin, view, popover));
         }
@@ -1233,7 +1457,27 @@ impl<A: Actions> Shell for Workstation<A> {
             "split-below" => self.apply_message(command.window, Message::SplitBelow),
             "close-chart" => self.apply_message(command.window, Message::CloseChart),
             TOGGLE_TOOLS_COMMAND => self.apply_message(command.window, Message::ToggleRail),
+            FORGET_WINDOW_COMMAND => {
+                self.windows.remove(&command.window);
+                self.tickets.remove(&command.window);
+            }
             CLAIM_KEYBOARD_COMMAND => self.flush_deferred_keyboard_release(command.window, true),
+            MODE_COMMAND | TICKET_COMMAND if !trade::is_offered(&self.installed) => {
+                return Err("no order ticket is installed".into());
+            }
+            MODE_COMMAND => {
+                let on = !self.is_trading(command.window);
+                self.set_trade(command.window, on);
+            }
+            TICKET_COMMAND => {
+                // The keyboard goes along, as there is no press on the ticket to take it there.
+                if let Some(node) = self.toggle_ticket(command.window) {
+                    drop(self.call(ShellCall::KeyboardTarget {
+                        window: command.window,
+                        target: KeyboardTarget::Panel(node),
+                    }));
+                }
+            }
             "toggle-panels" => self.apply_message(command.window, Message::TogglePanels),
             "show-all-charts" => {
                 self.state.isolated.remove(&command.window);
@@ -1248,6 +1492,14 @@ impl<A: Actions> Shell for Workstation<A> {
         let filter = (!live.is_empty()).then_some(&live);
         Ok(self.state.encode(filter))
     }
+}
+
+/// `view` with only the panels that have tabs in the dock, and not the order ticket, which has a place
+/// of its own. Without its plugin a ticket shows nowhere, and is there again once the plugin is.
+fn without_ticket(view: &WindowView) -> WindowView {
+    let mut rest = view.clone();
+    rest.panels.retain(|panel| panel.plugin != TICKET);
+    rest
 }
 
 /// The whole window in the pixels of the `achart-ui` area of `strip`, where its popovers may

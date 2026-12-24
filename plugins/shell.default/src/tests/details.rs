@@ -28,7 +28,7 @@ use crate::chrome::{
 };
 use crate::context::{self, ContextMenu, MenuView};
 use crate::layout::{
-    DockGeometry, Geometry, Metrics, Strip, Wanted, contains, local_point, rail_lengths,
+    DockGeometry, Docked, Geometry, Metrics, Strip, Wanted, contains, local_point, rail_lengths,
     text_width, to_window_rect,
 };
 use crate::readout::{Readout, readout_item};
@@ -182,7 +182,7 @@ fn geometry_places_top_bar_and_rail_from_non_zero_origin() {
         &metrics,
         Wanted {
             rail: true,
-            dock: true,
+            dock: Some(Docked::Panels),
             status: false,
         },
     );
@@ -216,7 +216,7 @@ fn geometry_places_dock_and_charts_from_non_zero_origin() {
         &metrics,
         Wanted {
             rail: true,
-            dock: true,
+            dock: Some(Docked::Panels),
             status: false,
         },
     );
@@ -268,7 +268,7 @@ fn geometry_enforces_exact_dock_and_rail_collapse_thresholds() {
         &metrics,
         Wanted {
             rail: true,
-            dock: true,
+            dock: Some(Docked::Panels),
             status: false,
         },
     );
@@ -276,7 +276,7 @@ fn geometry_enforces_exact_dock_and_rail_collapse_thresholds() {
 
     let dock_only = Wanted {
         rail: false,
-        dock: true,
+        dock: Some(Docked::Panels),
         status: false,
     };
     // 600 px width clamps dock to 600 / 3 = 200 (< dock_w 260).
@@ -327,6 +327,7 @@ fn surface_collector_emits_exact_dividers_and_regions() {
         frame: rect(200.0, 50.0, 150.0, 300.0),
         header: strip,
         panel: rect(202.0, 90.0, 148.0, 260.0),
+        ticket: None,
     };
     collector.append_dock_frame(dock, 2.0, sample_cmd);
     assert_eq!(collector.regions.len(), 3);

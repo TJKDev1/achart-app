@@ -37,7 +37,7 @@ static METRICS: LazyLock<Metrics> =
     LazyLock::new(|| Metrics::of(&Lengths::base(), &FixedMeasure, RAIL));
 
 /// Room for the whole top bar.
-fn roomy() -> Fit<'static> {
+pub(super) fn roomy() -> Fit<'static> {
     Fit {
         width: 10_000.0,
         metrics: &METRICS,
@@ -53,13 +53,14 @@ fn bar<'a>(installed: &'a Installed, other_windows: &'a [WindowId], has_tools: b
         other_windows,
         other_charts: !other_windows.is_empty(),
         has_tools,
+        trade: None,
         fit: roomy(),
     }
 }
 
 /// `widget`'s controls in order, nested rows flattened: a button's label, `menu <label>`,
 /// `seg <options>@<selected>`, `text <content>`, `|` for a divider and `Fill`.
-fn flat(widget: &Widget<'_, Message>) -> Vec<String> {
+pub(super) fn flat(widget: &Widget<'_, Message>) -> Vec<String> {
     let mut out = Vec::new();
     flatten(widget, &mut out);
     out
@@ -112,7 +113,10 @@ fn walk<'w>(widget: &'w Widget<'static, Message>) -> Vec<&'w Widget<'static, Mes
 }
 
 /// The top bar's menu labelled `label`.
-fn menu<'w>(widget: &'w Widget<'static, Message>, label: &str) -> &'w Menu<'static, Message> {
+pub(super) fn menu<'w>(
+    widget: &'w Widget<'static, Message>,
+    label: &str,
+) -> &'w Menu<'static, Message> {
     walk(widget)
         .into_iter()
         .find_map(|found| {
@@ -144,7 +148,7 @@ fn pressed(widget: &Widget<'static, Message>, label: &str) -> Message {
 }
 
 /// The labels of `menu`'s items, `-` for a separator and `(label)` for a disabled one.
-fn items(menu: &Menu<'static, Message>) -> Vec<String> {
+pub(super) fn items(menu: &Menu<'static, Message>) -> Vec<String> {
     menu.items
         .iter()
         .map(|item| match item {
@@ -303,7 +307,7 @@ fn the_shell_passes_its_tools_to_the_top_bar() {
             metrics: &chrome.metrics,
             measure: &FixedMeasure,
         };
-        items(menu(&shell.top_tree(&view, fit), "Layout"))
+        items(menu(&shell.top_tree(&view, None, fit), "Layout"))
     };
     let mut shell: Workstation<Recorder> = Workstation::default();
     assert!(!layout_items(&mut shell).contains(&"Hide tools".to_owned()));
@@ -1108,7 +1112,7 @@ fn a_narrow_window_keeps_search_layout_and_settings_inside_the_bar() {
         metrics: &metrics,
         measure: &FixedMeasure,
     };
-    let tree = shell.top_tree(&view, fit);
+    let tree = shell.top_tree(&view, None, fit);
     let chrome = shell.windows.get_mut(&WindowId(0)).unwrap();
     chrome.top_ui.set_semantic_tree(true);
     let env = Env {
@@ -1189,7 +1193,7 @@ fn the_link_menu_counts_charts_in_other_windows_only() {
     let mine = single_chart_view(None);
     let has_link = |shell: &mut Workstation<Recorder>| {
         shell.view(&mine, &lengths, &FixedMeasure).unwrap();
-        flat(&shell.top_tree(&mine, roomy())).contains(&"menu Link".to_owned())
+        flat(&shell.top_tree(&mine, None, roomy())).contains(&"menu Link".to_owned())
     };
     assert!(
         !has_link(&mut shell),

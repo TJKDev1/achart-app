@@ -38,6 +38,7 @@ use crate::status::{
     zone_label,
 };
 use crate::surface::{Env, finish_top_bar, view_strip};
+use crate::trade::{MODE_COMMAND, TICKET_COMMAND};
 use crate::{TOGGLE_TOOLS_COMMAND, Workstation, window_bounds};
 
 /// [`custom_lengths`] with a 15 px icon, so the icon's side differs from every other length.
@@ -58,6 +59,7 @@ fn bar<'a>(installed: &'a Installed, metrics: &'a Metrics) -> TopBar<'a> {
         other_windows: &[],
         other_charts: false,
         has_tools: false,
+        trade: None,
         fit: Fit {
             width: 10_000.0,
             metrics,
@@ -67,7 +69,9 @@ fn bar<'a>(installed: &'a Installed, metrics: &'a Metrics) -> TopBar<'a> {
 }
 
 /// Every button in `widget`'s tree, depth first.
-fn buttons<'w>(widget: &'w Widget<'static, Message>) -> Vec<&'w Button<'static, Message>> {
+pub(super) fn buttons<'w>(
+    widget: &'w Widget<'static, Message>,
+) -> Vec<&'w Button<'static, Message>> {
     match widget {
         Widget::Button(button) => vec![button],
         Widget::Stack(stack) => stack.children.iter().flat_map(buttons).collect(),
@@ -219,7 +223,7 @@ fn the_status_bar_takes_the_windows_foot_when_there_is_room() {
     let metrics = metrics();
     let wanted = Wanted {
         rail: false,
-        dock: false,
+        dock: None,
         status: true,
     };
     let geo = Geometry::compute(rect(10.0, 20.0, 1000.0, 600.0), &metrics, wanted);
@@ -1192,7 +1196,8 @@ fn toggle_tools_hides_without_a_tool_plugin_and_shows_with_one() {
     shell.installed(Installed::default()).unwrap();
     assert_eq!(
         shell.actions.availability,
-        [(TOGGLE_TOOLS_COMMAND.to_owned(), Availability::Hidden)],
+        [TOGGLE_TOOLS_COMMAND, MODE_COMMAND, TICKET_COMMAND]
+            .map(|command| (command.to_owned(), Availability::Hidden)),
         "reported once, not again while it holds"
     );
     let tools = Installed {
@@ -1215,7 +1220,7 @@ fn toggle_tools_hides_without_a_tool_plugin_and_shows_with_one() {
     refused.installed(Installed::default()).unwrap();
     assert_eq!(
         refused.actions.availability.len(),
-        2,
+        6,
         "a refused report is tried again with the next Installed"
     );
 }

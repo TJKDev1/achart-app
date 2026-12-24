@@ -705,7 +705,8 @@ another panel is in front, the host draws a mark at the window's top right if th
 holds a permission (engine ADR 0064). It lies over the shell's drawing and takes the clicks, so the
 bar's controls end `space.small` before it (`marks.rs`). The View doesn't say where the marks are
 (engine #1078), so the shell works out their widths as the engine does, and leaves the room for every
-such panel, since it doesn't know which hold a permission.
+such panel, since it doesn't know which hold a permission. It leaves none for the order ticket, or the
+bar would move whenever the ticket opens or closes.
 
 Where the design differs from `achart-ui`'s own controls, the shell works on the commands
 `achart-ui` returned and leaves its layout alone (`look.rs`). It swaps theme tokens, so that labels
@@ -734,6 +735,34 @@ step of the history that only changed a name isn't the user's: undo and redo pas
 they still end at a wrong name, the app corrects it, which drops the redo, and the toast then has no
 Redo button.
 
+**Trade mode** (`trade.rs`). While `panel.ticket`, the order ticket, is installed, the bar has a
+switch between TA and Trade for each window. No bundled plugin has that id yet, so the switch isn't
+there. TA has the dock as it is without a ticket. Trade also has the ticket below the dock's other
+panels, 457 px high at 13 px text, or 443 px in a low window, and makes the dock 288 px wide. That is
+the design's ticket at its highest, since a shell isn't told how high a panel wants to be. The shell
+knows the ticket by its id, since a View and Installed say only a panel's plugin; every other
+panel gets a tab in the dock's upper part, in both modes.
+
+- Choosing Trade opens a ticket in a window without one, which is one undo step, and an undo of it
+  goes back to TA. After that the switch, the ticket's button in the bar and the × in its heading
+  only show and hide it, so what was typed stays.
+- A window too small for the ticket and four rows above it, or for a dock of 288 px in a third of the
+  space beside the rail, leaves the ticket out, and its button is greyed. What else is open makes no
+  difference to that. Choosing Trade there changes only the mode. The ticket opens once there is room
+  and the user asks for it.
+- "Trade mode" and "Order ticket" are commands too. The second does nothing in TA, and a ticket it
+  shows gets the keyboard.
+- Without its plugin a ticket shows nowhere, and the window is in TA. Both are as they were once the
+  plugin is back.
+- Each window's mode, and whether its ticket is closed, is in version 2 of the shell's saved state.
+  Version 1 reads as TA, and the shell still writes it while every open window is as it starts. A
+  shell isn't told that a window closed, so the app says so (`AChart::tell_closed`, `forget-window`).
+
+*A panel in a place of its own draws its own heading*, as its first row: `space.small`, then as high
+as a control. The shell puts only the × there, a control at the row's end, `space.small` in from the
+panel's top right corner, and takes the pointer there. So the panel leaves that corner free, a control
+and twice `space.small` wide.
+
 The left rail holds a pointer button, then a button for each tool plugin in Installed. A button
 shows its icon. A tool whose icon `Icon::from_name` doesn't have shows its name instead, cut to 5
 em. One button shows as on: the active tool's, or the pointer's while no tool is active. A tooltip
@@ -743,7 +772,8 @@ legend. A tool's button runs the app's `tool.use.<plugin>` command, and is greye
 such command; the pointer's makes the Set active tool call with no tool. The rail doesn't scroll, so
 in a very short window the tools past its foot can be picked only from the palette or by a key. The
 rail hides while no tool plugin is loaded. While no tool plugin is installed, the shell hides its
-"Toggle tools" command with the Command availability call. The right dock hides while no panel is
+"Toggle tools" command with the Command availability call, and those of Trade mode without an order
+ticket. The right dock hides while no panel is
 open, and in a window that can't give it 12.5 em in a third of the space beside the rail, where a
 row of the watchlist still has its whole price. A lone panel's title stands in its heading and ends
 in an ellipsis where it doesn't fit. The heading shows its buttons only while the pointer is over

@@ -13,8 +13,9 @@ use crate::chrome::{
     Finish, KEY_SEARCH, KEY_TABS, Message, OVERLAY_STEP, divider_stroke, draw_strip,
 };
 use crate::layout::{DockGeometry, Metrics, Strip, local_point, rail_lengths, to_window_rect};
-use crate::look::{Edge, Look, On, restyle};
+use crate::look::{Edge, Look, On, restyle, upright};
 use crate::rail::Rail;
+use crate::trade::KEY_TICKET;
 
 /// Theme lengths and text measurer passed together through view and input paths.
 #[derive(Clone, Copy)]
@@ -64,7 +65,11 @@ pub(crate) fn finish_top_bar(
         .iter()
         .filter_map(|&(key, look)| Some((rect_of(key)?, look)));
     let looks: Vec<(Rect, Look)> = tab.into_iter().chain(of_keys).collect();
-    top.commands = restyle(std::mem::take(&mut top.commands), &looks);
+    let mut commands = std::mem::take(&mut top.commands);
+    if let Some(button) = rect_of(KEY_TICKET) {
+        upright(&mut commands, button);
+    }
+    top.commands = restyle(commands, &looks);
     let search = &finish.search;
     // In a narrow window Search is a square with an icon of its own.
     if let Some(field) = rect_of(KEY_SEARCH).filter(|field| field.width > 2.0 * field.height) {
@@ -165,8 +170,9 @@ impl SurfaceCollector {
         self.regions.push(rect);
     }
 
-    /// Appends the right panel dock's surface-1 header strip, its left divider and the header's
-    /// hit region. No line parts the header from the panel, whose heading it is.
+    /// Appends the right panel dock's surface-1 header strip, its dividers, at the left and above a
+    /// ticket below the panels, and the header's hit region. No line parts the header from the panel,
+    /// whose heading it is.
     pub(crate) fn append_dock_frame(
         &mut self,
         dock: DockGeometry,
@@ -174,12 +180,18 @@ impl SurfaceCollector {
         ui_commands: Vec<Command>,
     ) {
         let left_x = dock.frame.x + border / 2.0;
+        let left = [
+            Point::new(left_x, dock.frame.y),
+            Point::new(left_x, dock.frame.y + dock.frame.height),
+        ];
+        let above = dock.ticket.filter(|ticket| ticket.is_below).map(|ticket| {
+            let y = ticket.area.y - border / 2.0;
+            let end = ticket.area.x + ticket.area.width;
+            [Point::new(ticket.area.x, y), Point::new(end, y)]
+        });
         self.commands.push(Command::Segments {
             stroke: divider_stroke(),
-            segments: vec![[
-                Point::new(left_x, dock.frame.y),
-                Point::new(left_x, dock.frame.y + dock.frame.height),
-            ]],
+            segments: [left].into_iter().chain(above).collect(),
         });
         self.commands
             .extend(draw_strip(dock.header, None, ui_commands));

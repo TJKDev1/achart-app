@@ -38,7 +38,7 @@ fn control(
         metrics: &metrics,
         measure: &FixedMeasure,
     };
-    let tree = shell.top_tree(view, fit);
+    let tree = shell.top_tree(view, None, fit);
     let ui = &mut shell.windows.get_mut(&WindowId(0)).unwrap().top_ui;
     ui.set_semantic_tree(true);
     let env = Env {

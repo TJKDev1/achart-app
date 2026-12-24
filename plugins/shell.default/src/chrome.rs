@@ -24,6 +24,7 @@ use achart_ui::{
 use crate::layout::{Metrics, Strip, cut, text_width, ui_run};
 use crate::look::{Edge, Look, On};
 use crate::state::LayoutState;
+use crate::trade::{self, KEY_TICKET, KEY_TRADE, TradeBar};
 
 /// Surface ladder steps (DESIGN-SYSTEM §3): chart canvas, chrome strips, floating overlays.
 pub(crate) const READOUT_STEP: u8 = 0;
@@ -225,6 +226,10 @@ pub(crate) enum Message {
     OpenPanel(String),
     SelectPanel(usize),
     ClosePanel(u64),
+    /// Go to Trade mode, or back to TA.
+    SetTrade(bool),
+    /// Show the order ticket, or close it.
+    ToggleTicket,
 }
 
 /// What the top bar draws from besides the window: the installed commands and panels, the other
@@ -236,6 +241,8 @@ pub(crate) struct TopBar<'a> {
     /// Another window has a chart, so this window's chart has something to link to.
     pub(crate) other_charts: bool,
     pub(crate) has_tools: bool,
+    /// The controls for trading, while Trade is offered.
+    pub(crate) trade: Option<TradeBar>,
     pub(crate) fit: Fit<'a>,
 }
 
@@ -258,6 +265,10 @@ pub(crate) enum Compact {
     NoSource,
     /// Search becomes an icon.
     SearchIcon,
+    /// The button of the order ticket goes.
+    NoTicket,
+    /// The switch between TA and Trade goes. The Layout menu has it too.
+    NoTrade,
     NoIndicators,
     NoChartType,
     /// The timeframe segments and More become one menu.
@@ -269,11 +280,13 @@ pub(crate) enum Compact {
 
 impl Compact {
     /// Every step, roomiest first.
-    pub(crate) const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 12] = [
         Self::Full,
         Self::OwnName,
         Self::NoSource,
         Self::SearchIcon,
+        Self::NoTicket,
+        Self::NoTrade,
         Self::NoIndicators,
         Self::NoChartType,
         Self::TimeframeMenu,
@@ -399,8 +412,8 @@ pub(crate) fn chart_controls(
     controls
 }
 
-/// The app's controls, one group: Search with the palette's shortcut and Layout, then after a
-/// divider the light or dark switch and Settings, each with the app's command.
+/// The app's controls: while Trade is offered a group for it, then a group with Search and Layout and,
+/// after a divider, the light or dark switch and Settings, each with the app's command.
 pub(crate) fn app_controls(
     view: &WindowView,
     state: &LayoutState,
@@ -438,7 +451,15 @@ pub(crate) fn app_controls(
         app.push(Widget::Divider);
         app.extend(icons);
     }
-    group(app)
+    let app = group(app);
+    match bar.trade.filter(|_| compact < Compact::NoTrade) {
+        Some(trade) => {
+            let mut groups = trade::controls(trade, compact < Compact::NoTicket);
+            groups.push(app);
+            row(Gap::Medium, with_dividers(groups))
+        }
+        None => app,
+    }
 }
 
 /// Search: an outlined button as wide as a field, in which [`search_field`] goes, or in a narrow
@@ -580,6 +601,8 @@ impl Finish {
             (KEY_TIMEFRAME, Look::Quiet),
             (KEY_MORE_TIMEFRAMES, on),
             (KEY_LINK, on),
+            (KEY_TRADE, Look::Quiet),
+            (KEY_TICKET, on),
             (KEY_LAYOUT, Look::Quiet),
             (KEY_SEARCH, Look::Unlabelled),
         ];
@@ -1168,6 +1191,7 @@ fn layout_menu(
     for section in [
         panel_items(bar.installed),
         toggle_items(view, state, bar.has_tools),
+        trade::menu_items(bar.trade),
     ] {
         if !section.is_empty() {
             items.push(MenuItem::separator());
