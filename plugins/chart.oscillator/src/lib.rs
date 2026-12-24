@@ -26,7 +26,8 @@ impl Oscillator {
     const SETTINGS: SettingsSchema = SettingsSchema::new(&[
         Group::inputs(
             "Inputs",
-            &[Field::column("column", "Source", "rsi", &[ColumnType::F64])],
+            // An indicator with a line between levels has one column to draw.
+            &[Field::column("column", "Source", "rsi", &[ColumnType::F64]).advanced()],
         ),
         Group::style(
             "Style",
@@ -44,7 +45,7 @@ impl Oscillator {
                 Field::int("oversold", "Oversold", 30, 0..=100, 1)
                     .advanced()
                     .with_keywords(&["level", "lower"]),
-                Field::colour("level_color", "Level colour", "{color.axis-text}").advanced(),
+                Field::colour("level_color", "Level colour", "{color.border}").advanced(),
                 Field::colour("band_color", "Band colour", "{color.hover}").advanced(),
             ],
         ),

@@ -73,7 +73,7 @@ fn the_levels_and_the_band_between_them_lie_behind_the_line() {
         },
         Command::Segments {
             stroke: Stroke {
-                color: Paint::Token(ColorToken::AxisText),
+                color: Paint::Token(ColorToken::Border),
                 width: LengthToken::ThinLineWidth.into(),
                 dash: Dash::DASHED,
             },
