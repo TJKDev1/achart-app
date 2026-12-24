@@ -18,7 +18,7 @@ use achart_sdk::{Settings, SettingsCodec};
 use crate::bars::bars_schema;
 use crate::catalog::{CACHE_FOR, decode_cache};
 use crate::kraken::{INTERVALS, Interval};
-use crate::terms::terms_schema;
+use crate::terms::market_schema;
 use crate::{INTERVAL_CHOICES, SETTINGS, kraken_source, market};
 
 /// Fuel for each request, as the app gives it.
@@ -786,7 +786,7 @@ fn the_node_is_a_journaled_source_of_bars() {
     let node = kraken_source(&defaults()).unwrap();
     assert!(node.inputs().is_empty());
     let outputs = node.outputs();
-    assert_eq!(outputs, [bars_schema(), terms_schema()]);
+    assert_eq!(outputs, [bars_schema(), market_schema()]);
     let names: Vec<&str> = outputs[0]
         .columns
         .iter()

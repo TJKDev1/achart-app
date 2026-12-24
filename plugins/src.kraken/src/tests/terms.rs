@@ -1,25 +1,26 @@
-//! The source's second output, what Kraken takes in an order for the pair.
+//! The source's second output: the market, and what Kraken takes in an order for it.
 
 use super::*;
 
-/// The rows of the terms: the time in milliseconds after the start, and the numbers.
-fn terms(run: &Run) -> Vec<(i64, [f64; 4])> {
+/// The numbers in the output's only row, or `None` until Kraken gave them. The row always names the
+/// market.
+fn terms(run: &Run) -> Option<[f64; 4]> {
     let output = run.graph.output(run.node.output(1)).expect("an output");
-    let ColumnValues::Timestamp(times) = &output.column("time").unwrap().values else {
-        panic!("time is a timestamp column");
+    assert_eq!(output.row_count(), 1);
+    let ColumnValues::Str(names) = &output.column("market").unwrap().values else {
+        panic!("the market is a text");
     };
-    let number = |name: &str, row: usize| {
+    assert_eq!(names.get(0), Some("src.kraken:BTC/USD"));
+    let numbers = ["min_size", "min_value", "size_step", "price_step"].map(|name| {
         let ColumnValues::F64(values) = &output.column(name).unwrap().values else {
             panic!("{name} is an f64 column");
         };
-        values[row]
-    };
-    let rows = times.iter().enumerate().map(|(row, time)| {
-        let names = ["min_size", "min_value", "size_step", "price_step"];
-        let numbers = names.map(|name| number(name, row));
-        ((time.0 - START) / 1_000_000, numbers)
+        values[0]
     });
-    rows.collect()
+    numbers
+        .iter()
+        .all(|number| !number.is_nan())
+        .then_some(numbers)
 }
 
 const BTC: [f64; 4] = [0.00006, 0.5, 0.000_000_01, 0.1];
@@ -36,10 +37,10 @@ fn the_terms_come_once_and_after_the_bars() {
     net.borrow_mut().respond(TERMS_URL, ok(ASSET_PAIR));
     run.step_ms(999, true).unwrap();
     assert_eq!(run.all_requests(), [HISTORY_URL], "one request a second");
-    assert!(terms(&run).is_empty(), "nothing is known of the market yet");
+    assert_eq!(terms(&run), None, "only the market's name is known yet");
     run.settle(1);
     assert_eq!(run.all_requests(), [HISTORY_URL, TERMS_URL]);
-    assert_eq!(terms(&run), [(1_000, BTC)]);
+    assert_eq!(terms(&run), Some(BTC));
     assert_eq!(run.closes().len(), 3, "the bars stay as they were");
 
     // Neither time nor a reconnect asks again.
@@ -50,7 +51,7 @@ fn the_terms_come_once_and_after_the_bars() {
     run.settle(at / 1_000 + 2);
     assert!(run.requests().len() > 1, "the reconnect fills its gap");
     assert_eq!(times_asked(&run), 1);
-    assert_eq!(terms(&run), [(1_000, BTC)]);
+    assert_eq!(terms(&run), Some(BTC));
 }
 
 /// Without the bars there is nothing to trade at, and the bars go first.
@@ -81,7 +82,7 @@ fn terms_that_fail_are_asked_for_again_and_the_chart_goes_on() {
         run.step_ms(second * 1_000 + before_next * 700, true)
             .unwrap();
         assert_eq!(times_asked(&run), asked + 1, "not again at once");
-        assert!(terms(&run).is_empty());
+        assert_eq!(terms(&run), None);
     }
     run.text(0, UPDATE);
     run.settle(101);
@@ -89,5 +90,5 @@ fn terms_that_fail_are_asked_for_again_and_the_chart_goes_on() {
 
     net.borrow_mut().respond(TERMS_URL, ok(ASSET_PAIR));
     run.settle(200);
-    assert_eq!(terms(&run), [(200_000, BTC)]);
+    assert_eq!(terms(&run), Some(BTC));
 }

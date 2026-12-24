@@ -6,8 +6,8 @@
 //! opens. Kraken writes prices as decimals; each becomes the nearest `f64`, which keeps 15
 //! significant digits exactly (`json::decimal`).
 //!
-//! A second output has the smallest order and the steps of the pair's prices and sizes (the `terms`
-//! module), which a broker needs and a chart doesn't read.
+//! A second output names the market and has its smallest order and the steps of its prices and sizes
+//! (the `terms` module), which a broker needs and a chart doesn't read.
 //!
 //! Its catalog lists Kraken's spot pairs for the app's picker (the `catalog` module), and each
 //! entry sets `pair` and offers every interval.

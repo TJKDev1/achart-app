@@ -7,52 +7,77 @@ const TERMS: Terms = Terms {
     price_step: 0.5,
 };
 
-/// The rows in `change` and whether it is a reset.
-fn rows(change: &Change) -> (bool, usize) {
-    match change {
-        Change::Reset(rows) => (true, rows.row_count()),
-        Change::Append(rows) => (false, rows.row_count()),
-        Change::UpdateLast(_) | Change::Revise { .. } => panic!("the terms never change"),
+fn kraken(pair: &str) -> MarketTerms {
+    MarketTerms::new(pair.to_owned())
+}
+
+/// The only row of the only change in `changes`, and whether it is a reset.
+fn only(changes: &[Change]) -> (bool, &Dataset) {
+    match changes {
+        [Change::Reset(row)] => (true, row),
+        [Change::UpdateLast(row)] => (false, row),
+        _ => panic!("a reset or a new last row, not {changes:?}"),
     }
+}
+
+fn text<'a>(row: &'a Dataset, name: &str) -> &'a str {
+    let ColumnValues::Str(texts) = &row.column(name).unwrap().values else {
+        panic!("{name} is no text");
+    };
+    texts.get(0).unwrap()
+}
+
+fn number(row: &Dataset, name: &str) -> Option<f64> {
+    let ColumnValues::F64(numbers) = &row.column(name).unwrap().values else {
+        panic!("{name} is no number");
+    };
+    Some(numbers[0]).filter(|number| !number.is_nan())
+}
+
+#[test]
+fn the_market_is_named_at_once_and_its_terms_follow() {
+    let mut terms = kraken("ETH/BTC");
+    let start = Timestamp(7);
+    let changes = terms.take_changes(true, start).unwrap();
+    let (is_reset, row) = only(&changes);
+    assert!(is_reset);
+    assert_eq!(row.row_count(), 1);
+    assert_eq!(text(row, "market"), "src.kraken:ETH/BTC");
+    assert_eq!(text(row, "currency"), "BTC");
+    assert_eq!(NUMBERS.map(|name| number(row, name)), [None; 4]);
+    let columns = row.columns().iter().map(|column| column.name.as_str());
+    let schema = market_schema();
+    assert!(columns.eq(schema.columns.iter().map(|column| column.name.as_str())));
+
+    assert_eq!(terms.take_changes(false, Timestamp(8)).unwrap(), []);
+    terms.known = Some(TERMS);
+    let changes = terms.take_changes(false, Timestamp(9)).unwrap();
+    let (is_reset, row) = only(&changes);
+    assert!(!is_reset);
+    assert_eq!(text(row, "market"), "src.kraken:ETH/BTC");
+    // Kraken said nothing of a smallest value.
+    let numbers = [Some(50.0), None, Some(0.01), Some(0.5)];
+    assert_eq!(NUMBERS.map(|name| number(row, name)), numbers);
+    let time = ColumnValues::Timestamp(vec![start]);
+    assert_eq!(row.column("time").unwrap().values, time);
 }
 
 #[test]
 fn the_terms_are_told_once_and_again_by_a_node_that_starts_over() {
-    let mut terms = MarketTerms::default();
-    let told = |terms: &mut MarketTerms, reset| -> Vec<(bool, usize)> {
-        let changes = terms.take_changes(reset).unwrap();
-        changes.iter().map(rows).collect()
-    };
-    assert_eq!(told(&mut terms, true), [(true, 0)], "none are known");
-    assert_eq!(told(&mut terms, false), []);
-    terms.known = Some((Timestamp(7), TERMS));
-    assert_eq!(told(&mut terms, false), [(false, 1)]);
-    assert_eq!(told(&mut terms, false), []);
-    assert_eq!(told(&mut terms, true), [(true, 1)]);
-    assert_eq!(told(&mut terms, false), [], "the reset had them");
+    let mut terms = kraken("BTC/USD");
+    terms.known = Some(TERMS);
+    for _ in 0..2 {
+        let changes = terms.take_changes(true, Timestamp(7)).unwrap();
+        let (is_reset, row) = only(&changes);
+        assert!(is_reset);
+        assert_eq!(number(row, "min_size"), Some(50.0));
+        let after = terms.take_changes(false, Timestamp(8)).unwrap();
+        assert_eq!(after, [], "the reset had them");
+    }
 }
 
 #[test]
-fn what_kraken_doesnt_say_is_missing() {
-    let mut terms = MarketTerms {
-        known: Some((Timestamp(7), TERMS)),
-        ..MarketTerms::default()
-    };
-    let changes = terms.take_changes(false).unwrap();
-    let [Change::Append(rows)] = &changes[..] else {
-        panic!("one row");
-    };
-    let ColumnValues::F64(values) = &rows.column("min_value").unwrap().values else {
-        panic!("a number");
-    };
-    assert!(values[0].is_nan());
-    assert!(
-        rows.columns()
-            .iter()
-            .map(|column| column.name.as_str())
-            .eq(terms_schema()
-                .columns
-                .iter()
-                .map(|column| column.name.as_str()))
-    );
+fn the_market_belongs_to_this_plugin() {
+    let wasm = achart_host_wasmtime::build_plugin!().unwrap();
+    assert_eq!(achart_host::read_manifest(&wasm).unwrap().id, SOURCE);
 }

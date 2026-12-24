@@ -24,8 +24,8 @@
 //! backoff starts over only once a subscription has held for a minute, so a feed that Kraken
 //! takes and drops at once doesn't make the node reconnect every second.
 //!
-//! A second output has the smallest order and the steps of the pair's prices and sizes, for a broker.
-//! One request after the history asks for them (the `terms` module).
+//! A second output, for a broker, names the market from the start and has its smallest order and the
+//! steps of its prices and sizes, which one request after the history asks for (the `terms` module).
 //!
 //! A pair Kraken doesn't list, or a host refusing the network, can't be fixed by trying again,
 //! so the node then fails every update with the reason until its settings change.
@@ -46,7 +46,7 @@ use crate::kraken::{
     self, Bar, Interval, Message, Ohlc, Refusal, WS_URL, ohlc_url, parse_message, parse_ohlc,
     subscribe_message,
 };
-use crate::terms::{MarketTerms, terms_schema};
+use crate::terms::{MarketTerms, market_schema};
 
 /// The least time between two REST requests of one node.
 const REST_GAP: i64 = 1_000_000_000;
@@ -117,6 +117,7 @@ impl KrakenSource {
     /// first update.
     pub(crate) fn new(pair: String, interval: Interval) -> Self {
         Self {
+            terms: MarketTerms::new(pair.clone()),
             pair,
             interval,
             bars: Bars::default(),
@@ -124,7 +125,6 @@ impl KrakenSource {
                 wanted: true,
                 ..History::default()
             },
-            terms: MarketTerms::default(),
             asked_at: None,
             socket: None,
             socket_backoff: Backoff::default(),
@@ -238,7 +238,7 @@ impl KrakenSource {
         let after_history = self.history.loaded && self.history.backoff.ready(now);
         if after_history && self.terms.is_due(now) && self.may_ask(now) {
             self.asked_at = Some(now);
-            self.terms.ask(&self.pair, now, rng);
+            self.terms.ask(now, rng);
         }
     }
 
@@ -443,7 +443,7 @@ impl Node for KrakenSource {
     }
 
     fn outputs(&self) -> Vec<Schema> {
-        vec![bars_schema(), terms_schema()]
+        vec![bars_schema(), market_schema()]
     }
 
     fn update(
@@ -478,7 +478,7 @@ impl Node for KrakenSource {
         let starting_over = context.starting_over();
         Ok(vec![
             self.bars.take_changes(starting_over)?,
-            self.terms.take_changes(starting_over)?,
+            self.terms.take_changes(starting_over, now)?,
         ])
     }
 

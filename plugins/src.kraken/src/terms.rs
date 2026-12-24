@@ -1,14 +1,17 @@
-//! What Kraken takes in an order for the pair: the source's second output.
+//! Which market this is and what Kraken takes in an order for it: the source's second output.
 //!
-//! A broker needs the steps of the market's prices and sizes and its smallest order, which bars
-//! don't say. The node asks for them once, after the history, so a chart's bars never wait for them.
+//! Bars don't say whose they are, so a broker that is connected to the wrong source would fill its
+//! orders at another market's prices. The output names the market with the first bars, or before.
+//!
+//! A broker also needs the steps of the market's prices and sizes and its smallest order. The node
+//! asks for them once, after the history, so a chart's bars never wait for them.
 //! A request that fails is tried again after its own backoff for as long as the node runs, whatever
 //! the reason, and never fails the node: a chart needs no terms. A pair that Kraken doesn't list
 //! fails the history first.
 
 use achart_sdk::core::{
     Change, Column, ColumnSpec, ColumnType, ColumnValues, Dataset, NodeError, Rng, Schema,
-    Timestamp,
+    StrValues, Timestamp,
 };
 use achart_sdk::host::{HttpResponse, LogLevel, Token, log, net};
 
@@ -16,16 +19,22 @@ use crate::backoff::Backoff;
 use crate::kraken::{Terms, parse_terms, terms_url};
 use crate::source::{host_refusal, least_wait};
 
-/// The columns after `time`, each missing where Kraken says nothing: the smallest order, in the base
-/// currency and in the quote currency, and the steps of sizes and prices.
-const COLUMNS: [&str; 4] = ["min_size", "min_value", "size_step", "price_step"];
+/// What tells this source's markets from those of another, in front of the pair.
+const SOURCE: &str = "src.kraken";
+/// The texts after `time`: the market, and the currency its prices are in.
+const TEXTS: [&str; 2] = ["market", "currency"];
+/// The numbers after those, each missing where Kraken says nothing or hasn't yet: the smallest order,
+/// in the base currency and in the quote currency, and the steps of sizes and prices.
+const NUMBERS: [&str; 4] = ["min_size", "min_value", "size_step", "price_step"];
 
-/// One row, dated when the node learned it, or none until then.
-pub(crate) fn terms_schema() -> Schema {
-    let numbers = COLUMNS.map(|name| ColumnSpec::new(name, ColumnType::F64));
+/// One row, dated when the node started.
+pub(crate) fn market_schema() -> Schema {
+    let texts = TEXTS.map(|name| ColumnSpec::new(name, ColumnType::Str));
+    let numbers = NUMBERS.map(|name| ColumnSpec::new(name, ColumnType::F64));
     Schema {
         columns: [ColumnSpec::new("time", ColumnType::Timestamp)]
             .into_iter()
+            .chain(texts)
             .chain(numbers)
             .collect(),
         key: Some(ColumnType::Timestamp),
@@ -34,23 +43,39 @@ pub(crate) fn terms_schema() -> Schema {
 }
 
 /// The terms of one pair, or the way to them.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct MarketTerms {
+    pair: String,
+    /// When the row was first sent.
+    since: Option<Timestamp>,
     request: Option<Token<HttpResponse>>,
     backoff: Backoff,
-    known: Option<(Timestamp, Terms)>,
+    known: Option<Terms>,
+    /// Whether the output has them.
     is_sent: bool,
 }
 
 impl MarketTerms {
+    /// Those of `pair`, a [`pair_name`](crate::kraken::pair_name).
+    pub(crate) fn new(pair: String) -> Self {
+        Self {
+            pair,
+            since: None,
+            request: None,
+            backoff: Backoff::default(),
+            known: None,
+            is_sent: false,
+        }
+    }
+
     /// Whether to [`ask`](Self::ask) at `now`.
     pub(crate) fn is_due(&self, now: Timestamp) -> bool {
         self.known.is_none() && self.request.is_none() && self.backoff.ready(now)
     }
 
-    /// Asks for the terms of `pair`.
-    pub(crate) fn ask(&mut self, pair: &str, now: Timestamp, rng: &mut Rng) {
-        match net::get(&terms_url(pair)) {
+    /// Asks for the terms.
+    pub(crate) fn ask(&mut self, now: Timestamp, rng: &mut Rng) {
+        match net::get(&terms_url(&self.pair)) {
             Ok(token) => self.request = Some(token),
             Err(error) => {
                 let wait = least_wait(&host_refusal(&error, crate::kraken::REST_HOST));
@@ -70,7 +95,7 @@ impl MarketTerms {
             Err(error) => Err(host_refusal(&error, crate::kraken::REST_HOST)),
         };
         match terms {
-            Ok(terms) => self.known = Some((now, terms)),
+            Ok(terms) => self.known = Some(terms),
             Err(refusal) => {
                 log(
                     LogLevel::Warn,
@@ -86,46 +111,52 @@ impl MarketTerms {
         self.request = None;
     }
 
-    /// The change that tells the terms once. `reset` asks for all there is, as from a node that
-    /// starts over.
+    /// The change at `now` that brings the output up to date. `reset` asks for all there is, as from a
+    /// node that starts over, which the first one does.
     ///
     /// # Errors
     ///
     /// If the row can't make a dataset, which its fixed columns rule out.
-    pub(crate) fn take_changes(&mut self, reset: bool) -> Result<Vec<Change>, NodeError> {
-        if reset {
-            self.is_sent = self.known.is_some();
-            return Ok(vec![Change::Reset(self.rows()?)]);
-        }
-        if self.is_sent || self.known.is_none() {
-            return Ok(Vec::new());
-        }
-        self.is_sent = true;
-        Ok(vec![Change::Append(self.rows()?)])
+    pub(crate) fn take_changes(
+        &mut self,
+        reset: bool,
+        now: Timestamp,
+    ) -> Result<Vec<Change>, NodeError> {
+        let since = *self.since.get_or_insert(now);
+        let is_new = self.known.is_some() && !self.is_sent;
+        self.is_sent = self.known.is_some();
+        Ok(if reset {
+            vec![Change::Reset(self.row(since)?)]
+        } else if is_new {
+            vec![Change::UpdateLast(self.row(since)?)]
+        } else {
+            Vec::new()
+        })
     }
 
-    fn rows(&self) -> Result<Dataset, NodeError> {
-        let known = self.known.iter();
-        let values: Vec<[f64; 4]> = known
-            .clone()
-            .map(|(_, terms)| {
-                [
-                    terms.min_size,
-                    terms.min_value.unwrap_or(f64::NAN),
-                    terms.size_step,
-                    terms.price_step,
-                ]
-            })
-            .collect();
-        let times = known.map(|&(time, _)| time).collect();
-        let mut columns = vec![Column::new("time", ColumnValues::Timestamp(times))];
-        columns.extend(COLUMNS.iter().enumerate().map(|(at, &name)| {
-            let column = values.iter().filter_map(|row| row.get(at).copied());
-            Column::new(name, ColumnValues::F64(column.collect()))
+    fn row(&self, since: Timestamp) -> Result<Dataset, NodeError> {
+        let currency = self.pair.split_once('/').map_or("", |(_, quote)| quote);
+        let texts = [&*format!("{SOURCE}:{}", self.pair), currency];
+        let known = self.known;
+        let numbers = [
+            known.map(|terms| terms.min_size),
+            known.and_then(|terms| terms.min_value),
+            known.map(|terms| terms.size_step),
+            known.map(|terms| terms.price_step),
+        ];
+        let failed = |problem: &dyn std::fmt::Display| NodeError {
+            message: format!("the market isn't a dataset: {problem}"),
+        };
+        let mut columns = vec![Column::new("time", ColumnValues::Timestamp(vec![since]))];
+        for (name, text) in TEXTS.into_iter().zip(texts) {
+            let text = StrValues::from_strs([text]).ok_or_else(|| failed(&"it is too long"))?;
+            columns.push(Column::new(name, ColumnValues::Str(text)));
+        }
+        columns.extend(NUMBERS.into_iter().zip(numbers).map(|(name, number)| {
+            let number = number.unwrap_or(f64::NAN);
+            Column::new(name, ColumnValues::F64(vec![number]))
         }));
-        Dataset::new(columns, Some("time")).map_err(|problem| NodeError {
-            message: format!("the terms aren't a dataset: {problem}"),
-        })
+        Dataset::new(columns, Some("time")).map_err(|problem| failed(&problem))
     }
 }
 
