@@ -212,6 +212,8 @@ pub(crate) const PALETTE_PIN: &str = achart_desktop::PIN_COMMAND;
 pub(crate) const DARK_MODE: &str = "dark-mode";
 /// The bundled shell's command that gives the keyboard to the chart its window shows alone.
 const CLAIM_KEYBOARD: &str = "claim-keyboard";
+/// The bundled shell's command that says its window has closed.
+const FORGET_WINDOW: &str = "forget-window";
 /// The app's command that shows and hides the watchlist, on while the window shows it.
 pub(crate) const SHOW_WATCHLIST: &str = "panel.watchlist";
 /// The app's command that opens the source picker to add a symbol to the watchlist. The shell puts a
@@ -291,7 +293,8 @@ pub(crate) fn commands() -> Commands {
 /// What the shell last heard of the charts, whose commands change with them.
 #[derive(Debug, Default)]
 pub(crate) struct Told {
-    /// The windows whose shell was asked to give the keyboard to the chart it shows alone.
+    /// The windows the shell has drawn, which it was then asked to give the keyboard to the chart it
+    /// shows alone.
     pub(crate) keyboard: Vec<WindowKey>,
     /// The chart whose type the chart-type commands mark, as the app last told the host.
     pub(crate) chart_type: Option<ChartId>,
@@ -689,9 +692,7 @@ impl AChart {
     /// window it opens, and a saved tab can show another, which the app's commands, the palette and
     /// the watchlist would then not act on.
     fn settle_keyboard(&mut self, host: &mut Host, window: WindowKey) -> bool {
-        // An undo can open a closed window again under the same key.
-        let open = self.windows.keys();
-        self.told.keyboard.retain(|settled| open.contains(settled));
+        self.tell_closed(host);
         if self.told.keyboard.contains(&window) {
             return false;
         }
@@ -702,6 +703,21 @@ impl AChart {
             self.windows.shell_command(host, window, CLAIM_KEYBOARD);
         }
         focus(&self.windows) != before
+    }
+
+    /// Tells the shell which of the windows it drew have closed, which the engine doesn't, so that it
+    /// saves nothing of them. An undo can open one again under the same key.
+    fn tell_closed(&mut self, host: &mut Host) {
+        let open = self.windows.keys();
+        let drawn = std::mem::take(&mut self.told.keyboard);
+        let (open, closed): (Vec<_>, Vec<_>) =
+            drawn.into_iter().partition(|key| open.contains(key));
+        self.told.keyboard = open;
+        if watchlist::has_bundled_shell(host) {
+            for window in closed {
+                self.windows.shell_command(host, window, FORGET_WINDOW);
+            }
+        }
     }
 
     /// Gives a new chart candles: of what `from` draws if it was split from there, even while the
@@ -1617,6 +1633,7 @@ impl MultiWindowApp for AChart {
     fn before_step(&mut self, host: &mut Host, now: Timestamp) -> Result<(), DesktopError> {
         // The app keeps no journal yet, so it drops each step's to keep memory flat.
         drop(host.take_journal());
+        self.tell_closed(host);
         // Every source, the sample and those entries opened, decides at each step whether it
         // has something to do, such as a bar to add or a reconnect whose wait is over.
         for source in charts::sources(host.graph()) {
@@ -2278,3 +2295,5 @@ impl Failures {
 mod install_tests;
 #[cfg(test)]
 pub(crate) mod tests;
+#[cfg(test)]
+mod trade_tests;

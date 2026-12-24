@@ -22,7 +22,7 @@ use achart_sdk::view::{Direction, LinkGroup, Place, Readout};
 
 use self::details::installed_command;
 use crate::chrome::{Message, Tab};
-use crate::layout::{Geometry, Metrics, READOUT_SIZE_TOKEN, READOUT_WEIGHT, Wanted};
+use crate::layout::{Docked, Geometry, Metrics, READOUT_SIZE_TOKEN, READOUT_WEIGHT, Wanted};
 use crate::state::{LayoutState, StateError};
 use crate::{Actions, Workstation};
 
@@ -449,7 +449,7 @@ fn geometry_hides_dock_without_panels_and_caps_dock_at_one_third() {
         &metrics,
         Wanted {
             rail: true,
-            dock: false,
+            dock: None,
             status: false,
         },
     );
@@ -468,7 +468,7 @@ fn geometry_hides_dock_without_panels_and_caps_dock_at_one_third() {
         &metrics,
         Wanted {
             rail: true,
-            dock: true,
+            dock: Some(Docked::Panels),
             status: false,
         },
     );
@@ -500,7 +500,7 @@ fn geometry_collapses_rail_and_dock_on_narrow_windows() {
         &metrics,
         Wanted {
             rail: true,
-            dock: true,
+            dock: Some(Docked::Panels),
             status: false,
         },
     );
@@ -1547,3 +1547,4 @@ mod details;
 mod marks;
 mod rail;
 mod top_bar;
+mod trade;

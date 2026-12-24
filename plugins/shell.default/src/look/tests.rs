@@ -3,7 +3,7 @@
 use achart_sdk::draw::theme::{ColorToken, FontToken, LengthToken, Lengths, WeightToken};
 use achart_sdk::draw::{Command, Dash, Font, Length, Paint, Point, Rect, Stroke, Weight};
 
-use super::{Edge, Look, Mark, On, restyle};
+use super::{Edge, Look, Mark, On, restyle, upright};
 
 const CONTROL: Rect = Rect {
     x: 10.0,
@@ -227,4 +227,27 @@ fn each_control_gets_its_own_look_and_the_rest_none() {
             drawn[3].clone(),
         ]
     );
+}
+
+#[test]
+fn only_the_icon_in_the_button_gets_an_upright_line() {
+    let icon = |x: f32, line: [(f32, f32); 2]| {
+        let at = |(dx, y): (f32, f32)| Point::new(x + dx, y);
+        let frame = [
+            (0.0, 4.0),
+            (12.0, 4.0),
+            (12.0, 14.0),
+            (0.0, 14.0),
+            (0.0, 4.0),
+        ];
+        [frame.map(at).to_vec(), line.map(at).to_vec()].map(|points| Command::Polyline {
+            stroke: stroke(ColorToken::Text),
+            points,
+        })
+    };
+    let level = [(0.0, 10.0), (12.0, 10.0)];
+    let mut commands = [icon(14.0, level), icon(44.0, level)].concat();
+    upright(&mut commands, CONTROL);
+    let turned = icon(14.0, [(8.0, 4.0), (8.0, 14.0)]);
+    assert_eq!(commands, [turned, icon(44.0, level)].concat());
 }

@@ -166,6 +166,26 @@ pub(crate) fn panel_wasm() -> Vec<u8> {
     achart_host_wasmtime::build_plugin!("achart-test-plugin-panel").unwrap()
 }
 
+/// The id by which the shell knows the order ticket.
+pub(crate) const TICKET_ID: &str = "panel.ticket";
+
+/// [`panel_wasm`]'s panel as the order ticket.
+pub(crate) fn ticket_wasm() -> Vec<u8> {
+    const TICKET: StaticManifest = StaticManifest {
+        id: TICKET_ID,
+        name: Some("Order"),
+        icon: None,
+        version: "1.0.0",
+        roles: &[Role::Panel],
+        permissions: &[],
+    };
+    const LEN: usize = TICKET.encoded_len();
+    with_sections(
+        &panel_wasm(),
+        &[(manifest::SECTION, TICKET.encode::<LEN>().unwrap().to_vec())],
+    )
+}
+
 /// The default shell's wasm build.
 pub(crate) fn shell_wasm() -> Vec<u8> {
     achart_host_wasmtime::build_plugin!("achart-plugin-shell-default").unwrap()

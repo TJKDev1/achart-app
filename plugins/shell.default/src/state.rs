@@ -1,11 +1,16 @@
 //! Persisted layout state for `shell.default`, saved inside the workspace (`Save` / `Start`).
 //!
-//! Format version 1 (little-endian):
+//! Format version 2 (little-endian):
 //! - 4 bytes magic `b"ACSD"`
-//! - 1 byte version (`1`)
+//! - 1 byte version (`2`)
 //! - 1 byte flags (`bit 0`: show the left rail; `bit 1`: show panel dock)
 //! - 4 bytes `u32` count of per-window isolated-chart tabs, followed by `(window_id: u64, chart_id: u64)`
 //! - 4 bytes `u32` count of per-window active panel tabs, followed by `(window_id: u64, node: u64)`
+//! - 4 bytes `u32` count of windows with a [`TradeLayout`] other than the first, followed by
+//!   `(window_id: u64, flags: u64)` (`bit 0`: in Trade mode; `bit 1`: the ticket is closed)
+//!
+//! Version 1 ends before that last table, and every window is as it starts. The shell still writes
+//! it while that is so.
 
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,13 +19,16 @@ use achart_sdk::core::{ChartId, WindowId};
 use achart_sdk::shell::{KeyboardTarget, WindowChart, WindowPanel, WindowView};
 
 const MAGIC: &[u8; 4] = b"ACSD";
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
+/// The version without a table of [`TradeLayout`]s.
+const VERSION_WITHOUT_TRADE: u8 = 1;
 const FLAG_RAIL: u8 = 0b01;
 const FLAG_PANELS: u8 = 0b10;
 const VALID_FLAGS: u8 = 0b11;
+const FLAG_TRADE: u8 = 0b01;
+const FLAG_TICKET_CLOSED: u8 = 0b10;
+const VALID_TRADE_FLAGS: u8 = 0b11;
 
-/// Fixed header size: 4-byte magic, 1-byte version, 1-byte flags and two `u32` table counts.
-const HEADER_BYTES: usize = 14;
 /// Encoded size of one `(u64, u64)` table entry.
 const PAIR_BYTES: usize = 16;
 
@@ -57,6 +65,38 @@ impl fmt::Display for StateError {
     }
 }
 
+/// What a window shows for trading, as it starts: TA mode, and with Trade chosen the ticket too.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TradeLayout {
+    /// The user chose Trade.
+    pub(crate) on: bool,
+    /// The user closed the ticket.
+    pub(crate) ticket_closed: bool,
+}
+
+impl TradeLayout {
+    /// The flags that are set, added up, since each has a bit of its own.
+    fn flags(self) -> u8 {
+        let flags = [
+            (self.on, FLAG_TRADE),
+            (self.ticket_closed, FLAG_TICKET_CLOSED),
+        ];
+        let set = flags.into_iter().filter(|&(is_set, _)| is_set);
+        set.map(|(_, flag)| flag).sum()
+    }
+
+    fn of_flags(flags: u64) -> Result<Self, StateError> {
+        let known = u8::try_from(flags).unwrap_or(u8::MAX);
+        if known & !VALID_TRADE_FLAGS != 0 {
+            return Err(StateError::UnknownFlags(known));
+        }
+        Ok(Self {
+            on: known & FLAG_TRADE != 0,
+            ticket_closed: known & FLAG_TICKET_CLOSED != 0,
+        })
+    }
+}
+
 /// Layout choices of `shell.default`, persisted in the workspace except for
 /// [`last_chart`](Self::last_chart).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,6 +109,8 @@ pub(crate) struct LayoutState {
     pub(crate) isolated: BTreeMap<WindowId, ChartId>,
     /// The selected panel node in each window's right dock when multiple panels are open.
     pub(crate) active_panel: BTreeMap<WindowId, u64>,
+    /// What each window shows for trading, if it isn't what a window starts with.
+    pub(crate) trade: BTreeMap<WindowId, TradeLayout>,
     /// The chart that last had the keyboard in each window: the one the user pressed last. It isn't
     /// saved, since the host gives the keyboard of a window it opens to the first chart.
     pub(crate) last_chart: BTreeMap<WindowId, ChartId>,
@@ -81,6 +123,7 @@ impl Default for LayoutState {
             show_panels: true,
             isolated: BTreeMap::new(),
             active_panel: BTreeMap::new(),
+            trade: BTreeMap::new(),
             last_chart: BTreeMap::new(),
         }
     }
@@ -148,19 +191,31 @@ impl LayoutState {
             .filter(|(window, _)| keep(window))
             .map(|(window, &node)| (window.0, node))
             .collect();
+        let trade: Vec<(u64, u64)> = self
+            .trade
+            .iter()
+            .filter(|&(window, &layout)| keep(window) && layout != TradeLayout::default())
+            .map(|(window, layout)| (window.0, layout.flags().into()))
+            .collect();
         let flags = match (self.show_rail, self.show_panels) {
             (false, false) => 0,
             (true, false) => FLAG_RAIL,
             (false, true) => FLAG_PANELS,
             (true, true) => VALID_FLAGS,
         };
-        let mut out =
-            Vec::with_capacity(HEADER_BYTES + PAIR_BYTES * (isolated.len() + active_panel.len()));
+        let mut out = Vec::new();
         out.extend_from_slice(MAGIC);
-        out.push(VERSION);
+        out.push(if trade.is_empty() {
+            VERSION_WITHOUT_TRADE
+        } else {
+            VERSION
+        });
         out.push(flags);
         write_pairs(&mut out, &isolated);
         write_pairs(&mut out, &active_panel);
+        if !trade.is_empty() {
+            write_pairs(&mut out, &trade);
+        }
         out
     }
 
@@ -168,14 +223,14 @@ impl LayoutState {
     ///
     /// # Errors
     ///
-    /// Returns the [`StateError`] describing why `bytes` aren't a valid version 1 layout state.
+    /// Returns the [`StateError`] describing why `bytes` aren't a valid layout state.
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, StateError> {
         let mut reader = ByteReader::new(bytes);
         if &reader.array::<4>()? != MAGIC {
             return Err(StateError::UnknownHeader);
         }
         let [version] = reader.array::<1>()?;
-        if version != VERSION {
+        if version != VERSION && version != VERSION_WITHOUT_TRADE {
             return Err(StateError::UnsupportedVersion(version));
         }
         let [flags] = reader.array::<1>()?;
@@ -184,6 +239,11 @@ impl LayoutState {
         }
         let isolated_pairs = read_pairs(&mut reader)?;
         let panel_pairs = read_pairs(&mut reader)?;
+        let trade_pairs = if version == VERSION {
+            read_pairs(&mut reader)?
+        } else {
+            Vec::new()
+        };
         if !reader.is_empty() {
             return Err(StateError::TrailingBytes(reader.remaining()));
         }
@@ -195,11 +255,16 @@ impl LayoutState {
             .into_iter()
             .map(|(window, node)| (WindowId(window), node))
             .collect();
+        let trade = trade_pairs
+            .into_iter()
+            .map(|(window, flags)| Ok((WindowId(window), TradeLayout::of_flags(flags)?)))
+            .collect::<Result<_, StateError>>()?;
         Ok(Self {
             show_rail: flags & FLAG_RAIL != 0,
             show_panels: flags & FLAG_PANELS != 0,
             isolated,
             active_panel,
+            trade,
             last_chart: BTreeMap::new(),
         })
     }

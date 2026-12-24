@@ -145,6 +145,28 @@ fn apply(look: Look, rect: Rect, mut command: Command) -> Vec<Command> {
     vec![command]
 }
 
+/// Turns the icon of a pane, in the button `rect` of `commands`, into one of a panel at the right: the
+/// line across it becomes one down it, right of the middle. `achart-ui` has no such icon.
+pub(crate) fn upright(commands: &mut [Command], rect: Rect) {
+    let mut frame: Option<(Point, Point)> = None;
+    for command in commands {
+        let Command::Polyline { points, .. } = command else {
+            continue;
+        };
+        match points.as_mut_slice() {
+            [from, to] => {
+                if let Some((top, bottom)) = frame.take() {
+                    let x = top.x + (bottom.x - top.x) * 2.0 / 3.0;
+                    (*from, *to) = (Point::new(x, top.y), Point::new(x, bottom.y));
+                }
+            }
+            // The outline starts at the top left, and its third corner is the opposite one.
+            [top, _, bottom, ..] if contains(rect, *top) => frame = Some((*top, *bottom)),
+            _ => frame = None,
+        }
+    }
+}
+
 /// `commands` all in `color`, as on a fill of its opposite.
 pub(crate) fn inked(mut commands: Vec<Command>, color: ColorToken) -> Vec<Command> {
     for command in &mut commands {
