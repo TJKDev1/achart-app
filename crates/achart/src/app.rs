@@ -852,7 +852,8 @@ impl AChart {
         while !charts::misnamed(host).is_empty() {
             let walked = self.walk_with_tidying(host, walk).unwrap_or_default();
             names += walked.steps;
-            if !walked.only_names {
+            // No step is left, or the next is the user's.
+            if walked.steps == 0 || !walked.only_names {
                 self.walk_back(host, walk, names);
                 names = 0;
                 break;
