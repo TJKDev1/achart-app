@@ -20,16 +20,26 @@ thread_local! {
     /// The orders the host was asked for, and whether it saw the press.
     static ASKED: RefCell<Vec<Order>> = const { RefCell::new(Vec::new()) };
     static SEES: Cell<bool> = const { Cell::new(true) };
+    /// Whether the ticket has a broker.
+    static CONNECTS: Cell<bool> = const { Cell::new(true) };
 }
 
 /// The host's side of the call for an order.
 pub(super) fn host(order: &Order) -> Asked {
     ASKED.with_borrow_mut(|asked| asked.push(order.clone()));
     if SEES.get() {
-        Asked::Taken
+        Asked::Taken(None)
     } else {
-        Asked::NoPress
+        Asked::Denied
     }
+}
+
+pub(super) fn connects() -> bool {
+    CONNECTS.get()
+}
+
+pub(super) fn set_connects(connects: bool) {
+    CONNECTS.set(connects);
 }
 
 pub(super) fn set_sees(sees: bool) {

@@ -96,7 +96,7 @@ thread_local! {
 /// A host that takes every order.
 pub(super) fn take(order: &Order) -> Asked {
     LAST.set(Some(order.clone()));
-    Asked::Taken
+    Asked::Taken(None)
 }
 
 /// A ticket and its last View.
@@ -116,7 +116,10 @@ impl Screen {
     /// The ticket on `books`, with what the app says of the market and of the account.
     pub(super) fn of(books: &Account, lines: &[&str], app: &[&str]) -> Self {
         let mut ticket = crate::order_ticket(&Settings::new()).unwrap();
-        ticket.host = Host(take);
+        ticket.host = Host {
+            ask: take,
+            can_order: || true,
+        };
         books.give(&mut ticket);
         let mut screen = Self {
             ticket,

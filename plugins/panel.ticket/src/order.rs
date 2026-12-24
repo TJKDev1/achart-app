@@ -1,13 +1,17 @@
 //! The order the ticket asks for, and what became of it.
 //!
-//! Both have the shape of the engine's call for a panel's order (TJKDev1/achartengine#1019): a press
-//! asks for one order, and [`News`] says what became of that. The ticket makes the call once the engine
-//! has it (#201).
+//! A press asks the host for one order, and [`News`] says what became of that, as the engine tells a
+//! panel (engine ADR 0105). [`Host`] is the only place where the ticket asks.
 
 use achart_plugin_account_view::books::{
     Books, Name, News as Row, Order as Listed, Outcome, Prices,
 };
 use achart_plugin_account_view::reason::{is_refusal, known, one_line};
+use achart_sdk::host::order::{
+    NewOrder, OrderCall, OrderName as HostName, OrderNews, OrderRequest, can_order, not_sent,
+    request_order,
+};
+use achart_sdk::host::{ErrorKind, HostError};
 
 use crate::{Draft, Kind, Side, Sums};
 
@@ -48,9 +52,21 @@ impl Order {
             target: sums.target.and_then(|exit| exit.price),
         })
     }
-}
 
-impl Order {
+    /// What the host is asked for. An order with a price rests until it fills or is cancelled; without
+    /// that it would be gone after one bar.
+    pub(crate) fn request(&self) -> NewOrder {
+        let rests = self.limit.is_some() || self.stop.is_some();
+        NewOrder {
+            limit: self.limit,
+            stop: self.stop,
+            until: rests.then_some(NewOrder::UNTIL_CANCELLED),
+            stop_loss: self.stop_loss,
+            take_profit: self.target,
+            ..NewOrder::market(self.size)
+        }
+    }
+
     /// The order as the app would list it while nobody knows what became of it.
     pub(crate) fn unknown(&self, name: OrderName) -> Listed {
         Listed {
@@ -66,10 +82,6 @@ impl Order {
 }
 
 /// What the host says of the order it was asked for.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the ticket can't ask yet (#201)")
-)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum News {
     /// It went out under this name.
@@ -80,28 +92,72 @@ pub(crate) enum News {
     Unknown(OrderName),
     /// It never went out, for this reason: a word of the engine's.
     NotSent(String),
+    /// No more news come. The order may have gone out.
+    Lost,
+}
+
+impl News {
+    /// What the ticket makes of the engine's `news` of an order it placed, or `None` for what says
+    /// nothing of where that is. Only a cancel is ever asked about, or finds its order ended.
+    pub(crate) fn of(news: Result<OrderNews, HostError>) -> Option<Self> {
+        let name = |name: HostName| (name.time.0, name.id);
+        Some(match news {
+            Ok(OrderNews::Asking) => return None,
+            Ok(OrderNews::Sent(order)) => Self::Sent(name(order)),
+            Ok(OrderNews::Answered(order)) => Self::Answered(name(order)),
+            Ok(OrderNews::Unknown(order)) => Self::Unknown(name(order)),
+            Ok(OrderNews::NotSent(word)) => Self::NotSent(word),
+            Ok(OrderNews::AlreadyEnded) | Err(_) => Self::Lost,
+        })
+    }
 }
 
 /// What the host says at once when it is asked for an order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) enum Asked {
-    /// It takes the order on, and news follow.
-    Taken,
-    /// It saw no press of the user's, as for the click that brings the window to the front.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the ticket can't ask yet (#201)")
-    )]
-    NoPress,
+    /// It takes the order on, and the news come through this. A test brings them itself.
+    Taken(Option<OrderCall>),
+    /// It takes no order from this press, as from the click that brings the window to the front, or
+    /// from this panel. It doesn't say which.
+    Denied,
+    /// It takes none at all, so nothing went out.
+    Refused,
 }
 
-/// The one place where the ticket asks for an order. It takes any until the engine has its call.
+/// The one place where the ticket asks the host.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Host(pub(crate) fn(&Order) -> Asked);
+pub(crate) struct Host {
+    /// Asks for an order, which the press that the ticket is handling allows once.
+    pub(crate) ask: fn(&Order) -> Asked,
+    /// Whether an order could reach a broker. The host says so only for a View and an input.
+    pub(crate) can_order: fn() -> bool,
+}
 
 impl Default for Host {
     fn default() -> Self {
-        Self(|_| Asked::Taken)
+        Self {
+            ask: |order| {
+                // The app asks nothing about a new order, so it needs no place for that.
+                match request_order(OrderRequest::Place(order.request()), None) {
+                    Ok(call) => Asked::Taken(Some(call)),
+                    Err(error) => Asked::of(error.kind),
+                }
+            },
+            can_order: || can_order().unwrap_or(false),
+        }
+    }
+}
+
+impl Asked {
+    /// What a refusal of this `kind` means.
+    pub(crate) const fn of(kind: ErrorKind) -> Self {
+        match kind {
+            ErrorKind::Denied => Self::Denied,
+            ErrorKind::UnknownCall
+            | ErrorKind::TooLarge
+            | ErrorKind::Malformed
+            | ErrorKind::Failed => Self::Refused,
+        }
     }
 }
 
@@ -117,6 +173,8 @@ pub(crate) enum Sending {
     Answered(OrderName),
     /// No answer came.
     Unknown(OrderName),
+    /// Nothing came at all, not even its name, and nothing will.
+    Lost,
     /// It never went out, for this reason.
     NotSent(String),
 }
@@ -141,15 +199,22 @@ pub(crate) enum Answer {
 impl Sending {
     /// Takes in the news of the order that waits.
     pub(crate) fn hear(&mut self, news: News) {
+        let name = self.name();
         *self = match news {
             News::Sent(name) => Self::Waiting(Some(name)),
             News::Answered(name) => Self::Answered(name),
             News::Unknown(name) => Self::Unknown(name),
             // The user took it back, or a question about it went unanswered: they know.
-            News::NotSent(word) if matches!(word.as_str(), "kept" | "not-answered") => {
+            News::NotSent(word)
+                if matches!(
+                    word.as_str(),
+                    not_sent::WITHDRAWN | not_sent::KEPT | not_sent::NOT_ANSWERED
+                ) =>
+            {
                 Self::Nothing
             }
             News::NotSent(word) => Self::NotSent(word),
+            News::Lost => name.map_or(Self::Lost, Self::Unknown),
         };
     }
 
@@ -158,7 +223,7 @@ impl Sending {
         match self {
             Self::Answered(name) | Self::Unknown(name) => Some(*name),
             Self::Waiting(name) => *name,
-            Self::Nothing | Self::NotSent(_) => None,
+            Self::Nothing | Self::Lost | Self::NotSent(_) => None,
         }
     }
 
@@ -168,6 +233,7 @@ impl Sending {
         match self {
             Self::Nothing => None,
             Self::Waiting(_) => Some(Answer::Sending),
+            Self::Lost => Some(Answer::Unknown),
             Self::NotSent(word) => Some(Answer::NotSent(why_not_sent(word).to_owned())),
             Self::Answered(name) => {
                 let tells = books.knows_news || books.knows_orders;
@@ -208,16 +274,16 @@ fn found(name: OrderName, books: &Books) -> Option<Answer> {
 /// Our words for the engine's reason why an order never went out. A new one has none.
 fn why_not_sent(word: &str) -> &'static str {
     match word {
-        "not-connected" => "No connection",
-        "not-ready" => "Broker not ready",
-        "invalid" => "Not valid",
-        "no-such-order" => "Order gone",
-        "strategy" => "A strategy's order",
-        "nothing-held" => "Nothing to sell",
-        "unsure" => "Outcome unknown",
-        "too-many" => "Too many orders",
-        "late" => "Too late",
-        "broker-changed" => "Broker changed",
+        not_sent::NOT_CONNECTED => "No connection",
+        not_sent::NOT_READY => "Broker not ready",
+        not_sent::INVALID => "Not valid",
+        not_sent::NO_SUCH_ORDER => "Order gone",
+        not_sent::STRATEGY => "A strategy's order",
+        not_sent::NOTHING_HELD => "Nothing to sell",
+        not_sent::UNSURE => "Outcome unknown",
+        not_sent::TOO_MANY => "Too many orders",
+        not_sent::LATE => "Too late",
+        not_sent::BROKER_CHANGED => "Broker changed",
         _ => "",
     }
 }

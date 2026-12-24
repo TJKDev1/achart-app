@@ -16,6 +16,7 @@ use achart_sdk::draw::input::{
 };
 use achart_sdk::draw::text::Measure;
 use achart_sdk::draw::theme::Lengths;
+use achart_sdk::host::order::OrderCall;
 use achart_sdk::panel::{self, AppData, Cursor, Handled, View, Viewed};
 use achart_ui::{Key, Response, Ui};
 
@@ -165,6 +166,15 @@ struct Down {
     held: Option<Shown>,
 }
 
+/// Whether an order could reach a broker.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Way {
+    /// The ticket may not order, or no broker is connected to it.
+    #[default]
+    Closed,
+    Open,
+}
+
 /// How the ticket looks, but for what the widgets and the app say.
 #[derive(Debug, PartialEq)]
 struct Looks {
@@ -204,6 +214,10 @@ pub(crate) struct Ticket {
     /// The orders beside which the user started another.
     let_go: Vec<LetGo>,
     pub(crate) host: Host,
+    /// Where the news of each call come from, until the last of them.
+    lines: Vec<(u64, OrderCall)>,
+    /// As the host said for the last View or input. In between it says nothing.
+    way: Way,
     /// Whether the user tried to send the draft, so that an empty field is a mistake.
     pub(crate) was_tried: bool,
     /// What the draft is for, and the last market the app named.
@@ -351,11 +365,11 @@ impl Ticket {
         };
         let account = self.account.as_ref();
         let broker = self.broker.with(&self.rows);
-        Now {
-            sums,
-            last,
-            gate: Gate::of(broker, account, &before, self.draft.kind),
+        let mut gate = Gate::of(broker, account, &before, self.draft.kind);
+        if gate.press == Press::Open && self.way == Way::Closed {
+            gate.press = Press::Shut;
         }
+        Now { sums, last, gate }
     }
 
     /// What the words of `now` are about, if there is a market.
@@ -480,12 +494,33 @@ impl Ticket {
         }
     }
 
-    /// Takes in what became of the order that the `call` was for, wherever the user is by now. Nothing
-    /// calls it before the engine's call for a panel's order is there (TJKDev1/achartengine#1019).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the ticket can't ask yet (#201)")
-    )]
+    /// Asks the host whether an order could reach a broker, which it only says for a View and an input.
+    /// A press that is down while none could sends nothing, also if one could again before it ends.
+    fn look_for_a_broker(&mut self) {
+        self.way = if (self.host.can_order)() {
+            Way::Open
+        } else {
+            Way::Closed
+        };
+        self.check_presses();
+    }
+
+    /// Takes in what the host has said since the last time about the orders that went out.
+    fn hear_host(&mut self) {
+        let mut lines = std::mem::take(&mut self.lines);
+        for (call, line) in &mut lines {
+            while let Some(news) = line.next_news() {
+                if let Some(news) = News::of(news) {
+                    self.hear(*call, news);
+                }
+            }
+        }
+        // An order whose outcome is unknown may still be answered.
+        lines.retain(|(_, line)| !line.has_ended());
+        self.lines = lines;
+    }
+
+    /// Takes in what became of the order that the `call` was for, wherever the user is by now.
     pub(crate) fn hear(&mut self, call: u64, news: News) {
         if call == self.call && self.sending != Sending::Nothing {
             self.sending.hear(news);
@@ -605,7 +640,9 @@ impl Ticket {
         let Some(beside) = self.new_order().map(|new_order| new_order.beside) else {
             return;
         };
-        let is_own = self.sending.name() == Some(beside);
+        // The form was shut to all others while the last one was on its way. So one without a name is
+        // the one that the app names.
+        let is_own = self.sending.name() == Some(beside) || self.sending == Sending::Lost;
         let is_of_other = self.is_open() && !is_own;
         let order = self.order.take_if(|_| is_own);
         let order = order.filter(|_| !self.lists(beside));
@@ -650,17 +687,19 @@ impl Ticket {
             self.say_why();
             return;
         };
-        let Host(ask) = self.host;
-        match ask(&order) {
-            // Another press does it. There is nothing to say until then.
-            Asked::NoPress => return,
-            Asked::Taken => {}
-        }
+        let (sending, line) = match (self.host.ask)(&order) {
+            // Another press may do it, and the button is shut while none can. So there is nothing to
+            // say.
+            Asked::Denied => return,
+            Asked::Refused => (Sending::NotSent(String::new()), None),
+            Asked::Taken(line) => (Sending::Waiting(None), line),
+        };
         self.hide();
         self.was_tried = false;
         self.call_count += 1;
         self.call = self.call_count;
-        self.sending = Sending::Waiting(None);
+        self.lines.extend(line.map(|line| (self.call, line)));
+        self.sending = sending;
         self.order = Some(order);
     }
 
@@ -1064,6 +1103,7 @@ impl Node for Ticket {
         if let Some(bars) = inputs.last() {
             self.range = average_range(bars.dataset);
         }
+        self.hear_host();
         self.check_presses();
         Ok(Vec::new())
     }
@@ -1098,6 +1138,7 @@ impl Panel for Ticket {
         lengths: &Lengths,
         measure: &dyn Measure,
     ) -> Result<Viewed, String> {
+        self.look_for_a_broker();
         self.follow();
         Ok(self.draw(view, lengths, measure))
     }
@@ -1108,6 +1149,7 @@ impl Panel for Ticket {
         lengths: &Lengths,
         measure: &dyn Measure,
     ) -> Result<Handled, String> {
+        self.look_for_a_broker();
         self.follow();
         let before = self.looks();
         if let panel::Event::Input(input) = event {

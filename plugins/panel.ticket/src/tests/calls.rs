@@ -11,7 +11,8 @@ use super::made::{FILLS, LIVE, ORDERS, data, time};
 use super::paper;
 use super::press::the_buy;
 use super::screen::{PAPER, REAL, Screen, account, key, pointer, take};
-use crate::order::{Asked, Host, News, OrderName, Sending};
+use crate::account::Press;
+use crate::order::{Asked, News, OrderName, Sending};
 use crate::ticket::{NEW_ORDER, SEND};
 use crate::{Field, Kind, Side};
 
@@ -253,7 +254,7 @@ fn a_late_press_on_new_order_changes_nothing() {
 fn a_press_the_host_didnt_see_leaves_the_form_as_it_was() {
     let mut screen = Screen::with_buy();
     let before = screen.shown();
-    screen.ticket.host = Host(|_| Asked::NoPress);
+    screen.ticket.host.ask = |_| Asked::Denied;
     for _ in 0..2 {
         screen.press(SEND);
         assert_eq!(screen.sent(), None);
@@ -263,10 +264,10 @@ fn a_press_the_host_didnt_see_leaves_the_form_as_it_was() {
     let after = screen.shown();
     assert_eq!(after.last(), before.last());
     assert_eq!(after.len(), before.len(), "no note: {after:?}");
-    screen.ticket.host = Host(|order| {
+    screen.ticket.host.ask = |order| {
         assert_eq!(order, &the_buy());
         take(order)
-    });
+    };
     screen.press(SEND);
     assert_eq!(screen.sent(), Some(the_buy()));
 }
@@ -594,4 +595,76 @@ fn a_sale_that_is_let_go_keeps_its_coins() {
     screen.press(NEW_ORDER);
     screen.choose(Side::Sell, Kind::Market);
     assert!(screen.shows("Max 0.2000 BTC"), "{:?}", screen.shown());
+}
+
+#[test]
+fn a_host_that_takes_no_orders_says_not_sent() {
+    let mut screen = Screen::with_buy();
+    screen.ticket.host.ask = |_| Asked::Refused;
+    screen.press(SEND);
+    assert_eq!(screen.sent(), None);
+    assert!(screen.shows("Not sent"));
+    // Nothing is on its way, so the next press may try again.
+    screen.ticket.host.ask = take;
+    screen.press(SEND);
+    assert_eq!(screen.sent(), Some(the_buy()));
+}
+
+/// Whether the button takes a press.
+fn is_live(screen: &Screen) -> bool {
+    screen.ticket.now().gate.press == Press::Open
+}
+
+#[test]
+fn without_a_broker_the_button_is_shut_and_the_form_stays() {
+    let mut screen = Screen::with_buy();
+    screen.fill(Field::Amount, "0.0500");
+    assert!(is_live(&screen));
+    screen.ticket.host.can_order = || false;
+    screen.look();
+    assert!(!is_live(&screen));
+    let before = screen.shown();
+    screen.press(SEND);
+    screen.key(NamedKey::Enter);
+    assert_eq!(screen.sent(), None);
+    assert_eq!(screen.shown(), before, "it says nothing");
+    screen.fill(Field::Amount, "0.06");
+    assert_eq!(screen.text(Field::Amount), "0.06");
+    screen.ticket.host.can_order = || true;
+    screen.look();
+    screen.press(SEND);
+    assert_eq!(screen.sent().map(|order| order.size), Some(0.06));
+}
+
+#[test]
+fn a_press_that_was_down_without_a_broker_sends_nothing() {
+    let mut screen = Screen::with_buy();
+    let point = screen.middle(SEND);
+    screen.pointer(PointerAction::Pressed(Button::Primary), point);
+    screen.ticket.host.can_order = || false;
+    screen.look();
+    screen.ticket.host.can_order = || true;
+    screen.look();
+    screen.pointer(PointerAction::Released(Button::Primary), point);
+    assert_eq!(screen.sent(), None, "the user may have had another in view");
+    screen.press(SEND);
+    assert_eq!(screen.sent(), Some(the_buy()));
+}
+
+#[test]
+fn an_order_without_a_name_keeps_the_form_shut_until_the_app_names_it() {
+    let mut screen = Screen::with_buy();
+    screen.press(SEND);
+    screen.hear(News::Lost);
+    assert!(screen.shows(NOTE) && !screen.shows("Not sent"));
+    screen.key(NamedKey::Enter);
+    assert_eq!(screen.ticket.sending, Sending::Lost, "nothing goes again");
+    let lines = listing("7|0.05|95400|");
+    switch(&mut screen, &may_start(), &lines);
+    assert!(screen.shows("New order"));
+    screen.press(NEW_ORDER);
+    assert_eq!(screen.ticket.sending, Sending::Nothing);
+    assert_eq!(screen.text(Field::Amount), "");
+    // It counts once, as the app has it.
+    assert!(screen.shows("Free $26,751.13"));
 }

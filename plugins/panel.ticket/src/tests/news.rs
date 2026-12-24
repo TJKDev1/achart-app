@@ -2,7 +2,10 @@
 
 use super::made::{Account, FILLS, ORDERS, data, time};
 use super::{paper, read};
-use crate::order::{Answer, News, Sending};
+use crate::order::{Answer, Asked, News, Order, Sending};
+use achart_sdk::core::Timestamp;
+use achart_sdk::host::order::{NewOrder, OrderName, OrderNews};
+use achart_sdk::host::{ErrorKind, HostError};
 
 fn on_its_way() -> Sending {
     Sending::Waiting(None)
@@ -30,6 +33,7 @@ fn the_hosts_news_say_where_the_order_is() {
     let not_sent = |word: &str| heard(News::NotSent(word.to_owned()));
     assert_eq!(not_sent("late"), Sending::NotSent("late".to_owned()));
     // The user took it back themselves, or let the question go.
+    assert_eq!(not_sent("withdrawn"), Sending::Nothing);
     assert_eq!(not_sent("kept"), Sending::Nothing);
     assert_eq!(not_sent("not-answered"), Sending::Nothing);
 }
@@ -121,4 +125,103 @@ fn an_answer_of_a_broker_without_rows_leaves_it_unknown() {
     account.orders = data(ORDERS, &[]);
     let answer = Sending::Answered(name).answer(&read(&account));
     assert_eq!(answer, Some(Answer::Sending));
+}
+
+fn error(kind: ErrorKind) -> HostError {
+    HostError {
+        kind,
+        message: "why".to_owned(),
+    }
+}
+
+#[test]
+fn the_engines_news_become_the_tickets() {
+    let order = OrderName {
+        strategy: false,
+        time: Timestamp(5),
+        id: 7,
+    };
+    let of = |news| News::of(Ok(news));
+    assert_eq!(of(OrderNews::Sent(order)), Some(News::Sent((5, 7))));
+    assert_eq!(of(OrderNews::Answered(order)), Some(News::Answered((5, 7))));
+    assert_eq!(of(OrderNews::Unknown(order)), Some(News::Unknown((5, 7))));
+    let late = OrderNews::NotSent("late".to_owned());
+    assert_eq!(of(late), Some(News::NotSent("late".to_owned())));
+    // A new order is never asked about.
+    assert_eq!(of(OrderNews::Asking), None);
+    // What says nothing of where the order is isn't taken for a word that it never went out.
+    assert_eq!(of(OrderNews::AlreadyEnded), Some(News::Lost));
+    for kind in [ErrorKind::TooLarge, ErrorKind::Malformed, ErrorKind::Failed] {
+        assert_eq!(News::of(Err(error(kind))), Some(News::Lost), "{kind:?}");
+    }
+}
+
+#[test]
+fn an_order_without_news_is_unknown_and_never_not_sent() {
+    let name = (time("9/13:03").0, 7);
+    let books = read(&paper());
+    for (before, after) in [
+        (Sending::Waiting(None), Sending::Lost),
+        (Sending::Waiting(Some(name)), Sending::Unknown(name)),
+        (Sending::Unknown(name), Sending::Unknown(name)),
+    ] {
+        let mut sending = before;
+        sending.hear(News::Lost);
+        assert_eq!(sending, after);
+        assert_eq!(sending.answer(&books), Some(Answer::Unknown));
+    }
+    assert_eq!(Sending::Lost.name(), None);
+}
+
+#[test]
+fn a_refusal_for_want_of_a_press_isnt_one_of_the_order() {
+    assert!(matches!(Asked::of(ErrorKind::Denied), Asked::Denied));
+    for kind in [
+        ErrorKind::UnknownCall,
+        ErrorKind::TooLarge,
+        ErrorKind::Malformed,
+        ErrorKind::Failed,
+    ] {
+        assert!(matches!(Asked::of(kind), Asked::Refused), "{kind:?}");
+    }
+}
+
+#[test]
+fn an_order_with_a_price_rests_until_it_is_cancelled() {
+    let market = Order {
+        size: -0.05,
+        limit: None,
+        stop: None,
+        stop_loss: Some(94_000.0),
+        target: Some(97_000.0),
+    };
+    let request = NewOrder {
+        stop_loss: Some(94_000.0),
+        take_profit: Some(97_000.0),
+        ..NewOrder::market(-0.05)
+    };
+    assert_eq!(market.request(), request);
+    assert_eq!(request.until, None, "one at the market has the next bar");
+    let limit = Order {
+        limit: Some(95_400.0),
+        ..market.clone()
+    };
+    let rests = NewOrder {
+        until: Some(NewOrder::UNTIL_CANCELLED),
+        ..request
+    };
+    let expected = NewOrder {
+        limit: Some(95_400.0),
+        ..rests
+    };
+    assert_eq!(limit.request(), expected);
+    let stop = Order {
+        stop: Some(95_400.0),
+        ..market
+    };
+    let expected = NewOrder {
+        stop: Some(95_400.0),
+        ..rests
+    };
+    assert_eq!(stop.request(), expected);
 }
