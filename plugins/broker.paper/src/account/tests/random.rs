@@ -61,9 +61,14 @@ impl Run {
 
     fn step(&mut self) -> Step {
         self.now += 1;
-        // A strategy decides on the bar before the one that arrives.
-        let decided = self.shown.time;
+        // A strategy decides on the bar before the one that arrives, or on that one.
+        let before = self.shown.time;
         let prices = self.prices();
+        let decided = if self.dice.one_in(2) {
+            before
+        } else {
+            self.shown.time
+        };
         let strategy = 0..self.dice.below(2);
         let by_hand = 0..self.dice.below(3);
         Step {
@@ -231,6 +236,15 @@ fn check(account: &Account, reckoning: &Reckoning) {
     }
 }
 
+/// The bar an order for one bar counts from: the one shown, or a strategy's own if that is later.
+fn counts_from(name: Name, shown: Time) -> Time {
+    if name.strategy && name.time > shown {
+        name.time
+    } else {
+        shown
+    }
+}
+
 /// What each order may have seen, kept apart from the account.
 struct Watch {
     /// The newest bar so far and its closing price.
@@ -240,8 +254,8 @@ struct Watch {
     ended: BTreeSet<Name>,
     /// The bar shown last.
     shown: Time,
-    /// How many new bars each order for one bar has seen.
-    bars: BTreeMap<Name, usize>,
+    /// The bar each order for one bar counts from, and how many new ones after that it has seen.
+    bars: BTreeMap<Name, (Time, usize)>,
 }
 
 impl Watch {
@@ -269,13 +283,19 @@ impl Watch {
             let had = before.1.filter(|_| bar.time == before.0);
             self.newest = (bar.time, close.or(had));
         }
-        self.count_bars(account, bar, jumps);
+        let was_shown = self.shown;
+        self.count_bars(bar, jumps);
         if let Some(bar) = bar.filter(|_| jumps) {
             for placed in self.placed.values_mut() {
                 *placed = bar.time.max(*placed);
             }
         }
         for answer in answers {
+            let expired = answer.reason == Some(Reason::Expired);
+            if let Some((_, bars)) = self.bars.get(&answer.name).filter(|_| expired) {
+                let least = if jumps { 1 } else { 2 };
+                assert!(*bars >= least, "its bar never came: {answer:?}");
+            }
             if let Some(price) = answer.price.filter(|_| exact) {
                 let bar = bar.expect("a price");
                 let is_later = !jumps && bar.time > self.placed[&answer.name];
@@ -290,20 +310,40 @@ impl Watch {
             }
             self.follow(answer, step, account, before.0);
         }
+        self.start_counting(step, account, was_shown);
     }
 
-    /// Checks that an order for one bar is gone when the second new bar after its own is shown.
-    fn count_bars(&mut self, account: &Account, bar: Option<Bar>, jumps: bool) {
-        let open = account.open_orders();
-        let is_new = !jumps && bar.is_some_and(|bar| bar.time > self.shown);
-        self.shown = bar.map_or(self.shown, |bar| bar.time);
-        for order in open.iter().filter(|order| order.until.is_none()) {
-            if let Some(bars) = self.bars.get_mut(&order.name) {
-                *bars += usize::from(is_new);
-                assert!(*bars < 2, "it outlived its bar: {order:?}");
-            } else {
-                self.bars.insert(order.name, 0);
+    /// Counts the bar of a step for each order for one bar.
+    fn count_bars(&mut self, bar: Option<Bar>, jumps: bool) {
+        let Some(bar) = bar else {
+            return;
+        };
+        let is_new = !jumps && bar.time > self.shown;
+        self.shown = bar.time;
+        for (name, (from, bars)) in &mut self.bars {
+            if jumps && *bars == 0 {
+                *from = counts_from(*name, bar.time);
+            } else if is_new && (bar.time > *from || *bars > 0) {
+                *bars += 1;
             }
+        }
+    }
+
+    /// Checks that no order for one bar rests past the second new bar after its own, and starts to
+    /// count for the ones that came with `step`.
+    fn start_counting(&mut self, step: &Step, account: &Account, was_shown: Time) {
+        let open = account.open_orders().into_iter();
+        for order in open.filter(|order| order.until.is_none()) {
+            if let Some((_, bars)) = self.bars.get(&order.name) {
+                assert!(*bars < 2, "it outlived its bar: {order:?}");
+                continue;
+            }
+            // A strategy's was placed before the prices of the step came.
+            let live = matches!(step.prices, Prices::Live(_)) && order.name.strategy;
+            let shown = if live { was_shown } else { self.shown };
+            let from = counts_from(order.name, shown);
+            let bars = usize::from(live && self.shown > was_shown && self.shown > from);
+            self.bars.insert(order.name, (from, bars));
         }
     }
 

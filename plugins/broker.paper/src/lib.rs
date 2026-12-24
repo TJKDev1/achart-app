@@ -22,9 +22,9 @@
 //! use it. The cash and the coins are therefore never below 0. What is held under the market's
 //! smallest order can't be sold until more is bought.
 //!
-//! An order fills whole. Only a buy that got a worse price than it counted with can lack cash. It is
-//! then cut down to what the cash pays for, and the rest ends. So there is no order here that filled
-//! in part and rests, as there is at a real exchange, and an order's stop never grows.
+//! An order fills whole. Only a buy that got a worse price than it counted with can lack cash. It
+//! is then cut down to what the cash pays for, and the rest ends. So there is no order here that
+//! filled in part and rests, as there is at a real exchange, and an order's stop never grows.
 //!
 //! # Prices
 //!
@@ -33,27 +33,28 @@
 //! closing price that arrives in a later step, since that bar's high and low may be older. A bar
 //! older than one seen before is never one after an order.
 //!
-//! An order for one bar lives by the bars that are shown, also after a jump back to an older one: it
-//! ends when the second new bar after the one shown at its placing arrives.
+//! An order for one bar lives by the bars that are shown, also after a jump back to an older one:
+//! it ends when the second new bar after its own arrives. Its own is the one shown at its placing,
+//! or the one a strategy decided on if that is later.
 //!
-//! The stop-limit order is where this differs from ADR 0049 itself. There, one whose stop is reached
-//! inside a bar and whose limit doesn't allow that price rests from the next bar. Here it also fills
-//! at that bar's later closing prices, which are known to come after the stop.
+//! The stop-limit order is where this differs from ADR 0049 itself. There, one whose stop is
+//! reached inside a bar and whose limit doesn't allow that price rests from the next bar. Here it
+//! also fills at that bar's later closing prices, which are known to come after the stop.
 //!
 //! # Names
 //!
 //! A row with a name that was used is skipped without an answer (engine ADR 0049), since an answer
-//! would be read as one about the first order. A replacement has the id of the order it replaces and
-//! the time of its own row, so a strategy can replace an order once a bar.
+//! would be read as one about the first order. A replacement has the id of the order it replaces
+//! and the time of its own row, so a strategy can replace an order once a bar.
 //!
 //! A row dated before the last one of its input is refused, unless an order of that name rests. The
 //! names of ended orders from before that aren't kept, so such an answer can be about one of them.
 //!
 //! # Limits
 //!
-//! At most 200 orders rest besides replacements of them, 50 more if they sell, and 50 more again if they sell at the market, so
-//! the user can always get out. An input can place 250 orders at one time. With that a saved account
-//! stays under the 64 KiB the store takes in one call.
+//! At most 200 orders rest besides replacements of them, 50 more if they sell, and 50 more again if
+//! they sell at the market, so the user can always get out. An input can place 250 orders at one
+//! time. With that a saved account stays under the 64 KiB the store takes in one call.
 //!
 //! # What differs from the engine's `BacktestBroker`
 //!

@@ -38,7 +38,7 @@ impl Doing<'_> {
             order.after = order.after.max(bar.time);
             if let Life::OneBar { placed, bar: its } = &mut order.life {
                 // Its bar may be gone, or the ones up to it. It counts from the bar shown now.
-                *placed = bar.time;
+                *placed = order.name.placed_in(bar.time);
                 *its = its.map(|its| its.min(bar.time));
             }
         }
@@ -153,7 +153,8 @@ impl Doing<'_> {
     /// multiple of 2^32 added.
     fn name_stop(&mut self, entry: Name) -> Option<Name> {
         let names = &mut self.account.seen(entry.strategy).names;
-        // The entry's own name is none of these, so as many tries as there are names find a free one.
+        // The entry's own name is none of these, so as many tries as there are names find a free
+        // one.
         let free = (1_i64..).take(names.len()).find_map(|turn| {
             let id = turn.checked_mul(OWN_IDS)?.checked_add(entry.id)?;
             let name = Name { id, ..entry };
@@ -285,8 +286,8 @@ fn price_for(order: &mut Order, bar: &Bar, market: Market) -> Option<i64> {
     } else {
         Shown::closing(bar)
     };
-    // One that is set aside doesn't trade, nor does one placed in this step at its closing price. The
-    // bar is one of theirs all the same.
+    // One that is set aside doesn't trade, nor does one placed in this step at its closing price.
+    // The bar is one of theirs all the same.
     let done = if order.aside || (order.fresh && !rested_before) {
         bar.close.map_or(Trade::Missing, |_| Trade::No)
     } else {

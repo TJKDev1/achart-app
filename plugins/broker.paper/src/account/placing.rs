@@ -86,7 +86,7 @@ impl Doing<'_> {
             return Err(Reason::TooSmall);
         }
         let one_bar = Life::OneBar {
-            placed: account.bar.unwrap_or(Time::MIN),
+            placed: name.placed_in(account.bar.unwrap_or(Time::MIN)),
             bar: None,
         };
         let at_market = asked.limit.is_none() && asked.stop.is_none();
@@ -101,7 +101,7 @@ impl Doing<'_> {
             stop_loss: asked.stop_loss,
             worst: self.worst_price(&asked)?,
             costs: account.costs,
-            after: self.placed_in(name),
+            after: name.placed_in(account.newest_time()),
             fresh: true,
             aside: !at_market && old.is_some_and(|old| old.aside),
         };
@@ -120,17 +120,6 @@ impl Doing<'_> {
         };
         self.rest(order, cut);
         Ok(())
-    }
-
-    /// The bar an order called `name` is placed in. A strategy that decided on the newest bar can
-    /// send its row only later, and the bar it is dated by may not have arrived here.
-    fn placed_in(&self, name: Name) -> Time {
-        let newest = self.account.newest_time();
-        if name.strategy {
-            newest.max(name.time)
-        } else {
-            newest
-        }
     }
 
     /// The price a buy counts with: the limit, or else the stop or the last closing price with the

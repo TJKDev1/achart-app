@@ -364,6 +364,63 @@ fn an_order_for_one_bar_goes_by_the_bars_that_are_shown() {
     }
 }
 
+/// What fills in bars 11 and 12 of `asked`, an order for one bar that a strategy decided on at 11.
+/// Its row comes one step before its bar, with it, or one step after.
+fn decided_at_eleven(asked: Row) -> [Vec<f64>; 3] {
+    [0, 1, 2].map(|when| {
+        let row = Row {
+            until: None,
+            ..decided(11, 0, asked)
+        };
+        let mut paper = Paper::new();
+        paper.see(tick(10, 100.0));
+        let mut filled = Vec::new();
+        for step in 0..3 {
+            let rows = if step == when { vec![row] } else { Vec::new() };
+            let bars = if step == 1 {
+                vec![tick(11, 100.0)]
+            } else {
+                Vec::new()
+            };
+            filled.extend(paper.step(Step {
+                strategy_rows: rows,
+                prices: Prices::Live(bars),
+                ..Step::default()
+            }));
+        }
+        filled.extend(paper.see(bar(12, [101.0, 101.0, 94.0, 101.0])));
+        fills(&filled).iter().map(|fill| fill.2).collect()
+    })
+}
+
+#[test]
+fn an_order_for_one_bar_counts_from_the_bar_its_strategy_decided_on() {
+    // Only bar 12 reaches the limit.
+    assert_eq!(decided_at_eleven(limit(1.0, 95.0)), [[95.0]; 3]);
+    // Sent before its bar, the closing price of that comes in a later step.
+    let at_market = decided_at_eleven(order(1.0));
+    assert_eq!(at_market, [[100.0], [101.0], [101.0]]);
+}
+
+#[test]
+fn a_jump_back_leaves_a_strategys_order_the_bar_after_its_own() {
+    let one_bar = Row {
+        until: None,
+        ..limit(1.0, 95.0)
+    };
+    let mut paper = Paper::new();
+    paper.see(tick(11, 100.0));
+    paper.step(Step {
+        strategy_rows: vec![decided(11, 0, one_bar)],
+        ..Step::default()
+    });
+    paper.jump(tick(10, 100.0));
+    paper.see(tick(11, 100.0));
+    assert_eq!(paper.resting().len(), 1, "its own bar came again");
+    let filled = paper.see(bar(12, [100.0, 100.0, 94.0, 100.0]));
+    assert_eq!(fills(&filled)[0].2, 95.0);
+}
+
 #[test]
 fn the_older_bar_shown_now_still_brings_closing_prices() {
     let mut paper = Paper::new();

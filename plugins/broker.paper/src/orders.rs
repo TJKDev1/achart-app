@@ -15,6 +15,18 @@ pub struct Name {
     pub id: i64,
 }
 
+impl Name {
+    /// The later of `bar` and the bar a strategy decided on, by which it dates its order. That one
+    /// may not have been shown yet. An order by hand is dated by the clock.
+    pub(crate) fn placed_in(self, bar: Time) -> Time {
+        if self.strategy {
+            bar.max(self.time)
+        } else {
+            bar
+        }
+    }
+}
+
 /// A row of `orders` or `hand_orders`: an order, a replacement or a cancel (engine ADR 0049 and
 /// 0105). A column the row has no value in is `None`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -46,7 +58,7 @@ pub struct Row {
 /// How long an order lives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Life {
-    /// The first bar after the one shown at `placed` that has the prices it needs. It has that
+    /// The first bar after the one it was `placed` in that has the prices it needs. It has that
     /// bar's time once it came.
     OneBar {
         placed: Time,
