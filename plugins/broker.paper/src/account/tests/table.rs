@@ -1,8 +1,8 @@
 //! Tests of where and when an order fills.
 
 use super::{Paper, bar, fills, limit, live, order, stop, tick, why};
-use crate::account::{Reason, Step};
-use crate::{Bar, Name, Prices, Row, UNTIL_CANCELLED};
+use crate::account::{Account, Reason, Step};
+use crate::{Bar, Costs, Market, Name, Prices, Row, UNTIL_CANCELLED};
 
 /// The size a sale can sell in the tests of the table.
 const HELD: f64 = 5.0;
@@ -190,6 +190,29 @@ fn a_revised_bar_fills_nothing_at_a_price_seen_before() {
         assert_eq!(paper.jump(old), [], "{old:?}");
     }
     assert_eq!(paper.jump(tick(10, 94.0)).len(), 2, "newer than the last");
+}
+
+#[test]
+fn the_first_bar_an_account_sees_counts_only_with_its_closing_price() {
+    let market = Market::new(2, 3, None).unwrap();
+    let mut account = Account::new(market, Costs::default(), 1_000.0).unwrap();
+    let step = |now, prices, hand_rows| Step {
+        now,
+        prices: Prices::Live(prices),
+        hand_rows,
+        ..Step::default()
+    };
+    let row = Row {
+        time: 1,
+        id: Some(0),
+        ..limit(1.0, 95.0)
+    };
+    account.step(&step(1, Vec::new(), vec![row]));
+    let first = bar(10, [100.0, 100.0, 90.0, 97.0]);
+    assert_eq!(account.step(&step(2, vec![first], Vec::new())), []);
+    let next = bar(20, [97.0, 97.0, 95.0, 96.0]);
+    let filled = account.step(&step(3, vec![next], Vec::new()));
+    assert_eq!(fills(&filled)[0].2, 95.0);
 }
 
 #[test]

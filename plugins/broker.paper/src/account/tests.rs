@@ -1,4 +1,5 @@
 //! Tests of the account, one for each rule.
+#![expect(clippy::float_cmp, reason = "amounts on a step are exact")]
 
 use super::{Account, Answer, MAX_AT_ONE_TIME, MAX_RESTING, OWN_IDS, Reason, Step};
 use crate::{Bar, Costs, Market, Name, Prices, Row, Time, UNTIL_CANCELLED};
@@ -137,8 +138,8 @@ fn by_hand_at(time: Time) -> Name {
     }
 }
 
-/// The name of the order that sells what `name` bought.
-fn exit_of(name: Name) -> Name {
+/// The name of the stop of `name`.
+fn stop_of(name: Name) -> Name {
     Name {
         id: name.id + OWN_IDS,
         ..name

@@ -1,6 +1,6 @@
-//! Tests of sales: what they may sell, the stop or target of an order, and what is set aside.
+//! Tests of sales: what they may sell, the stop of an order, and what is set aside.
 
-use super::{Paper, bar, exit_of, fills, limit, order, reasons, stop, tick, why};
+use super::{Paper, bar, fills, limit, order, reasons, stop, stop_of, tick, why};
 use crate::account::{Reason, Step};
 use crate::{Name, Prices, Row, UNTIL_CANCELLED};
 
@@ -24,8 +24,8 @@ fn with_stop(size: f64) -> (Paper, Name) {
     let mut paper = Paper::new();
     let (name, _) = paper.hand(protected(order(size), 90.0));
     paper.see(tick(0, 100.0));
-    assert_eq!(paper.resting(), [(exit_of(name), -size)]);
-    (paper, exit_of(name))
+    assert_eq!(paper.resting(), [(stop_of(name), -size)]);
+    (paper, stop_of(name))
 }
 
 #[test]
@@ -71,7 +71,7 @@ fn the_stop_of_an_order_comes_with_its_fill() {
     let [open] = paper.account.open_orders()[..] else {
         panic!("the stop");
     };
-    assert_eq!((open.name, open.remaining), (exit_of(name), -2.0));
+    assert_eq!((open.name, open.remaining), (stop_of(name), -2.0));
     assert_eq!((open.stop, open.limit), (Some(90.0), None));
     assert_eq!((open.until, open.closes), (Some(UNTIL_CANCELLED), true));
     assert_eq!(answers[1].name, open.name, "said in the same step");
@@ -89,24 +89,7 @@ fn a_stop_the_price_is_past_already_closes_at_the_market() {
     paper.see(bar(10, [100.0, 100.0, 85.0, 89.0]));
     // Even if the price came back.
     let sold = paper.see(bar(10, [100.0, 100.0, 85.0, 93.0]));
-    assert_eq!(fills(&sold), [(exit_of(name), -1.0, 93.0)]);
-}
-
-#[test]
-fn a_target_sells_what_was_bought_with_a_profit() {
-    let mut paper = Paper::new();
-    let (name, _) = paper.hand(Row {
-        target: Some(110.0),
-        ..order(1.0)
-    });
-    assert_eq!(paper.account.open_orders()[0].target, Some(110.0));
-    paper.see(tick(0, 100.0));
-    let [open] = paper.account.open_orders()[..] else {
-        panic!("the target");
-    };
-    assert_eq!((open.limit, open.stop), (Some(110.0), None));
-    let sold = paper.see(bar(10, [100.0, 111.0, 80.0, 100.0]));
-    assert_eq!(fills(&sold), [(exit_of(name), -1.0, 110.0)]);
+    assert_eq!(fills(&sold), [(stop_of(name), -1.0, 93.0)]);
 }
 
 #[test]

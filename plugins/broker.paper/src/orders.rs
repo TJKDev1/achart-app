@@ -39,8 +39,6 @@ pub struct Row {
     pub closes: bool,
     /// The price at which what it buys is sold again.
     pub stop_loss: Option<f64>,
-    /// The price at which what it buys is sold with a profit. An order has this or a stop-loss.
-    pub target: Option<f64>,
     /// Whether the order that a row by hand cancels came from `orders`.
     pub strategy: bool,
 }
@@ -51,15 +49,6 @@ pub(crate) enum Life {
     /// One bar, whose time it has once that bar arrived.
     OneBar(Option<Time>),
     Until(Time),
-}
-
-/// The order that sells what a buy bought, once it fills.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Exit {
-    /// A stop at this price, in steps.
-    Stop(i64),
-    /// A limit at this price, in steps.
-    Target(i64),
 }
 
 /// An order that rests.
@@ -74,7 +63,8 @@ pub(crate) struct Order {
     /// Whether the price reached the stop. The order is then a limit or a market order.
     pub(crate) reached: bool,
     pub(crate) life: Life,
-    pub(crate) exit: Option<Exit>,
+    /// The price of the stop it gets once it fills, in steps.
+    pub(crate) stop_loss: Option<i64>,
     /// The price its claim counts with.
     pub(crate) worst: i64,
     pub(crate) costs: Costs,
@@ -127,15 +117,15 @@ pub(crate) struct Asked {
     pub(crate) size: i64,
     pub(crate) limit: Option<i64>,
     pub(crate) stop: Option<i64>,
-    pub(crate) exit: Option<Exit>,
+    pub(crate) stop_loss: Option<i64>,
 }
 
 impl Asked {
     /// What `row` asks for, or `None` if a number of it can't be.
     ///
     /// A price between two steps goes to the one that is no worse than asked: a limit to the better
-    /// price for the user, and a stop to the later one. Only a buy has a stop-loss or a target, not
-    /// both, and it is on the right side of the order's own price.
+    /// price for the user, and a stop to the later one. Only a buy has a stop-loss, and that is
+    /// below the order's own price.
     pub(crate) fn read(row: &Row, quantity: f64, market: Market) -> Option<Self> {
         let side = if quantity > 0.0 {
             Side::Buy
@@ -155,18 +145,9 @@ impl Asked {
             None => Some(None),
         };
         let (limit, stop) = (steps(row.limit, better)?, steps(row.stop, later)?);
-        let entry = limit.or(stop);
         let stop_loss = steps(row.stop_loss, Round::Down)?;
-        let target = steps(row.target, Round::Up)?;
-        let exit = match (stop_loss, target) {
-            (None, None) => None,
-            (Some(loss), None) if entry.is_none_or(|entry| loss < entry) => Some(Exit::Stop(loss)),
-            (None, Some(gain)) if entry.is_none_or(|entry| gain > entry) => {
-                Some(Exit::Target(gain))
-            }
-            (Some(_), _) | (_, Some(_)) => return None,
-        };
-        if side == Side::Sell && exit.is_some() {
+        let is_below = |price: Option<i64>| price.is_none_or(|price| stop_loss < Some(price));
+        if stop_loss.is_some() && !(side == Side::Buy && is_below(limit.or(stop))) {
             return None;
         }
         Some(Self {
@@ -174,7 +155,7 @@ impl Asked {
             size: market.size_steps(quantity.abs())?,
             limit,
             stop,
-            exit,
+            stop_loss,
         })
     }
 }

@@ -187,3 +187,6 @@ fn float(steps: i128) -> f64 {
 fn whole(amount: f64) -> i128 {
     amount as i128
 }
+
+#[cfg(test)]
+mod tests;

@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use crate::Time;
 use crate::amounts::{Costs, Market, Round, Side, value};
-use crate::orders::{Exit, Life, Name, Order, Row};
+use crate::orders::{Life, Name, Order, Row};
 use crate::prices::Prices;
 
 /// The most orders that rest at once, so that a saved account stays under what the store takes in
@@ -105,8 +105,6 @@ pub struct OpenOrder {
     pub closes: bool,
     /// The price at which what it buys is sold again.
     pub stop_loss: Option<f64>,
-    /// The price at which what it buys is sold with a profit.
-    pub target: Option<f64>,
     /// Whether it is set aside until an order that closes at the market has ended.
     pub aside: bool,
 }
@@ -241,26 +239,18 @@ impl Account {
     #[must_use]
     pub fn open_orders(&self) -> Vec<OpenOrder> {
         let price = |steps: Option<i64>| steps.map(|steps| self.market.price(steps));
-        let open = self.resting.iter().map(|order| {
-            let (stop_loss, target) = match order.exit {
-                Some(Exit::Stop(loss)) => (Some(loss), None),
-                Some(Exit::Target(gain)) => (None, Some(gain)),
-                None => (None, None),
-            };
-            OpenOrder {
-                name: order.name,
-                remaining: order.side.signed(self.market.size(order.size)),
-                limit: price(order.limit),
-                stop: price(order.stop),
-                until: match order.life {
-                    Life::OneBar(_) => None,
-                    Life::Until(until) => Some(until),
-                },
-                closes: order.side == Side::Sell,
-                stop_loss: price(stop_loss),
-                target: price(target),
-                aside: order.aside,
-            }
+        let open = self.resting.iter().map(|order| OpenOrder {
+            name: order.name,
+            remaining: order.side.signed(self.market.size(order.size)),
+            limit: price(order.limit),
+            stop: price(order.stop),
+            until: match order.life {
+                Life::OneBar(_) => None,
+                Life::Until(until) => Some(until),
+            },
+            closes: order.side == Side::Sell,
+            stop_loss: price(order.stop_loss),
+            aside: order.aside,
         });
         open.collect()
     }
@@ -310,8 +300,11 @@ impl Account {
     /// Drops the names that no row and no order can take again.
     fn forget_names(&mut self) {
         let making: BTreeSet<_> = {
-            let with_exit = self.resting.iter().filter(|order| order.exit.is_some());
-            with_exit
+            let with_stop = self
+                .resting
+                .iter()
+                .filter(|order| order.stop_loss.is_some());
+            with_stop
                 .map(|order| (order.name.strategy, order.name.time))
                 .collect()
         };

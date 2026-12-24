@@ -2,7 +2,7 @@
 
 use super::{Answer, Doing, OWN_IDS, Reason};
 use crate::amounts::{Market, Side, value};
-use crate::orders::{Exit, Life, Name, Order};
+use crate::orders::{Life, Name, Order};
 use crate::prices::{Bar, Prices, Shown, Trade, trade};
 use crate::{Time, UNTIL_CANCELLED};
 
@@ -109,34 +109,29 @@ impl Doing<'_> {
             ..self.about(order.name)
         };
         self.answers.push(answer);
-        if let Some(exit) = order.exit {
-            self.place_exit(&order, size, (exit, bar));
+        if let Some(price) = order.stop_loss {
+            self.place_stop(order.name, size, (price, bar));
         }
     }
 
-    /// Places the stop or the target for the `size` that `entry` bought in `bar`. It counts as
-    /// placed then, so it waits for the next closing price.
+    /// Places the stop at `price` for the `size` that the order called `entry` bought in `bar`. It
+    /// counts as placed then, so it waits for the next closing price.
     ///
     /// If the price is past the stop already, it closes at the market.
-    fn place_exit(&mut self, entry: &Order, size: i64, (exit, bar): (Exit, &Bar)) {
-        let Some(name) = self.name_exit(entry.name) else {
+    fn place_stop(&mut self, entry: Name, size: i64, (price, bar): (i64, &Bar)) {
+        let Some(name) = self.name_stop(entry) else {
             return;
         };
-        let (limit, stop) = match exit {
-            Exit::Stop(price) => (None, Some(price)),
-            Exit::Target(price) => (Some(price), None),
-        };
-        let market = self.account.market;
-        let is_past = |stop: i64| bar.close.is_some_and(|close| close <= market.price(stop));
+        let stop = self.account.market.price(price);
         let order = Order {
             name,
             side: Side::Sell,
             size,
-            limit,
-            stop,
-            reached: stop.is_some_and(is_past),
+            limit: None,
+            stop: Some(price),
+            reached: bar.close.is_some_and(|close| close <= stop),
             life: Life::Until(UNTIL_CANCELLED),
-            exit: None,
+            stop_loss: None,
             worst: 1,
             costs: self.account.costs,
             after: bar.time,
@@ -146,9 +141,9 @@ impl Doing<'_> {
         self.rest(order, None);
     }
 
-    /// The name of the order that sells what the one called `entry` bought: its time, and its id
+    /// The name of the stop of the order called `entry`: its time, and its id
     /// with the first free multiple of 2^32. Its id is under 2^32, or that of what it replaced.
-    fn name_exit(&mut self, entry: Name) -> Option<Name> {
+    fn name_stop(&mut self, entry: Name) -> Option<Name> {
         let names = &mut self.account.seen(entry.strategy).names;
         // One more try than there are names, so one of them is free.
         let free = (1_i64..).take(names.len() + 1).find_map(|turn| {

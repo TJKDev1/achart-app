@@ -105,7 +105,6 @@ impl Run {
         };
         if quantity > 0.0 {
             row.stop_loss = self.dice.one_in(3).then(|| self.dice.price(75, 30));
-            row.target = self.dice.one_in(6).then(|| self.dice.price(95, 30));
         }
         if self.dice.one_in(4) {
             row.until = None;

@@ -1,7 +1,7 @@
 //! Tests of placing, replacing and cancelling, and of the cash.
 
 use super::{
-    MAX_AT_ONE_TIME, MAX_RESTING, Paper, by_hand_at, exit_of, fills, limit, order, reasons, stop,
+    MAX_AT_ONE_TIME, MAX_RESTING, Paper, by_hand_at, fills, limit, order, reasons, stop, stop_of,
     tick, why,
 };
 use crate::account::{Account, Reason, Step};
@@ -93,69 +93,24 @@ fn a_row_that_cannot_be_an_order_is_refused_with_the_reason() {
 }
 
 #[test]
-fn an_exit_is_for_a_buy_on_the_right_side_of_its_price() {
-    let with = |stop_loss, target, row| Row {
-        stop_loss,
-        target,
-        ..row
-    };
+fn a_stop_loss_is_for_a_buy_and_below_its_price() {
     let cases = [
-        (
-            "stop-loss below",
-            with(Some(89.99), None, limit(1.0, 90.0)),
-            true,
-        ),
-        (
-            "stop-loss at the limit",
-            with(Some(90.0), None, limit(1.0, 90.0)),
-            false,
-        ),
-        (
-            "stop-loss below a stop",
-            with(Some(109.0), None, stop(1.0, 110.0)),
-            true,
-        ),
-        (
-            "stop-loss over a stop",
-            with(Some(111.0), None, stop(1.0, 110.0)),
-            false,
-        ),
-        (
-            "target above",
-            with(None, Some(90.01), limit(1.0, 90.0)),
-            true,
-        ),
-        (
-            "target at the limit",
-            with(None, Some(90.0), limit(1.0, 90.0)),
-            false,
-        ),
-        (
-            "both",
-            with(Some(80.0), Some(120.0), limit(1.0, 90.0)),
-            false,
-        ),
-        (
-            "stop-loss of a sale",
-            with(Some(80.0), None, order(-1.0)),
-            false,
-        ),
-        (
-            "target of a sale",
-            with(None, Some(120.0), order(-1.0)),
-            false,
-        ),
+        ("below the limit", limit(1.0, 90.0), 89.99, true),
+        ("at the limit", limit(1.0, 90.0), 90.0, false),
+        ("below the stop", stop(1.0, 110.0), 109.0, true),
+        ("over the stop", stop(1.0, 110.0), 111.0, false),
+        ("of a market order", order(1.0), 120.0, true),
+        ("of a sale", order(-1.0), 80.0, false),
     ];
-    for (case, row, is_taken) in cases {
+    for (case, row, stop_loss, is_taken) in cases {
         let mut paper = Paper::new();
         paper.hold(1.0, 100.0);
-        let (_, answers) = paper.hand(row);
-        let expected = if is_taken {
-            vec![]
-        } else {
-            vec![Reason::Invalid]
+        let row = Row {
+            stop_loss: Some(stop_loss),
+            ..row
         };
-        assert_eq!(why(&answers), expected, "{case}");
+        let refused = why(&paper.hand(row).1) == [Reason::Invalid];
+        assert_eq!(refused, !is_taken, "{case}");
     }
 }
 
@@ -382,7 +337,7 @@ fn a_buy_that_got_too_dear_shows_the_size_it_really_has() {
         (name, 8.0, 0.0)
     );
     assert_eq!(bought.reason, Some(Reason::CutToCash));
-    assert_eq!(paper.resting(), [(exit_of(name), -8.0)], "the stop too");
+    assert_eq!(paper.resting(), [(stop_of(name), -8.0)], "the stop too");
     let standing = paper.account.standing();
     assert_eq!((standing.position, standing.cash), (8.0, 0.0));
 

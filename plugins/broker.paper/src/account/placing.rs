@@ -90,7 +90,7 @@ impl Doing<'_> {
             stop: asked.stop,
             reached: false,
             life: row.until.map_or(Life::OneBar(None), Life::Until),
-            exit: asked.exit,
+            stop_loss: asked.stop_loss,
             worst: self.worst_price(&asked)?,
             costs: account.costs,
             after: self.placed_in(name),
