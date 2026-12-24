@@ -2,8 +2,8 @@ use std::path::Path;
 
 use achart_core::{Licence, LicenceRule, NodeError, Timestamp};
 use achart_desktop::{
-    Appearance, BundledThemes, Host, ModeSetting, QuotesStatus, ThemeFiles, ThemeOptions,
-    ThemeStack,
+    Appearance, BundledThemes, ConnectionState, Host, ModeSetting, QuotesStatus, ThemeFiles,
+    ThemeOptions, ThemeStack,
 };
 use achart_draw::theme::{ColorToken, Mode, Theme, ThemeFile};
 use achart_draw::{Color, Paint};
@@ -160,15 +160,21 @@ fn a_colour_blends_over_another_by_its_opacity() {
 }
 
 #[test]
-fn a_source_without_a_connection_to_report_has_prices_of_now() {
-    assert_eq!(lost_connection(&QuotesStatus::Running(None)), "");
+fn a_lost_connection_has_the_status_bars_word_for_it() {
     let failed = QuotesStatus::Failed {
         error: NodeError {
             message: "it trapped".into(),
         },
         retry_at: Timestamp(0),
     };
+    let running = |state| QuotesStatus::Running(Some(state));
     for (status, word) in [
+        (QuotesStatus::Running(None), ""),
+        (running(ConnectionState::Connected), ""),
+        (running(ConnectionState::Connecting), "Connecting"),
+        (running(ConnectionState::Reconnecting), "Reconnecting"),
+        (running(ConnectionState::Offline), "Offline"),
+        (running(ConnectionState::Error), "Failed"),
         (QuotesStatus::Unsupported, "Offline"),
         (QuotesStatus::Idle, "Offline"),
         (failed, "Failed"),

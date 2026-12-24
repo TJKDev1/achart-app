@@ -50,8 +50,8 @@ use achart_sdk::draw::input::{
 use achart_sdk::draw::text::Measure;
 use achart_sdk::draw::theme::Lengths;
 use achart_sdk::draw::{Command, Point, Rect};
-use achart_sdk::host::HostError;
 use achart_sdk::host::command::Availability;
+use achart_sdk::host::{ErrorKind, HostError};
 use achart_sdk::palette::Scope;
 use achart_sdk::panel::{Event, Handled, TextArea};
 use achart_sdk::shell::{
@@ -71,7 +71,7 @@ use layout::{
     Docked, Geometry, Metrics, Wanted, close_strip, contains, rail_lengths, to_window_rect,
 };
 use rail::{Rail, Tool, active_key, rail_tree, tip_after, tip_item, tools, written_labels};
-use readout::readout_item;
+use readout::{HeaderRoom, readout_item};
 use state::LayoutState;
 use status::{Mark, RightEnd, removed_mark, status_commands};
 use surface::{
@@ -82,6 +82,12 @@ use trade::{MODE_COMMAND, Part, TradeBar, without_parts};
 
 /// The app command id that opens the source picker when present in `Installed`.
 const OPEN_COMMAND: &str = "open";
+
+/// The app's commands that say in the window why the host refused a timeframe: the chart's source
+/// doesn't offer it, or couldn't load it.
+const TIMEFRAME_NOT_OFFERED: &str = "chart.timeframe.not-offered";
+const TIMEFRAME_NOT_LOADED: &str = "chart.timeframe.not-loaded";
+
 /// The shell's command that shows or hides the drawing tools' rail, titled "Toggle tools".
 /// The id is still `toggle-toolbar`, so keymaps saved with it keep working.
 pub(crate) const TOGGLE_TOOLS_COMMAND: &str = "toggle-toolbar";
@@ -188,6 +194,8 @@ struct WindowChrome {
     context_menu: Option<ContextMenu>,
     /// The rail button whose tooltip shows, as `rail` numbers them.
     rail_tip: Option<usize>,
+    /// The room the corner readout takes, while there is one.
+    header_room: Option<HeaderRoom>,
     /// Which chrome strip last held the pointer, so moving out clears its hover state.
     pointer_zone: Option<Zone>,
     /// Set when a non-acting `FocusLost` closed an open menu/popover; the next acting event hands
@@ -316,6 +324,7 @@ impl<A> Workstation<A> {
                 mark: None,
                 context_menu: None,
                 rail_tip: None,
+                header_room: None,
                 pointer_zone: None,
                 release_keyboard_on_act: false,
             });
@@ -330,7 +339,7 @@ impl<A> Workstation<A> {
     /// (`chart: None`) don't expose per-pane rectangles in `WindowView`, so omitting the readout
     /// avoids drawing one chart's price across another pane.
     fn charts(
-        &self,
+        &mut self,
         view: &WindowView,
         geometry: Geometry,
         metrics: &Metrics,
@@ -346,11 +355,22 @@ impl<A> Workstation<A> {
             readout: chart.readout.filter(|_| !price_is_removed(&self.installed)),
             ..chart
         });
-        let readout = single.and_then(|chart| readout_item(&chart, area, metrics, measure));
+        let readout = single.and_then(|chart| {
+            let readout = readout_item(&chart, area, metrics, measure)?;
+            Some((chart, readout))
+        });
+        let header_width = self.windows.get_mut(&view.window).and_then(|chrome| {
+            let (chart, readout) = readout.as_ref()?;
+            let before = chrome.header_room.take();
+            let room = HeaderRoom::after(before, chart, metrics, readout.width);
+            Some(chrome.header_room.insert(room).width())
+        });
+        let readout = readout.map(|(_, readout)| readout);
         let mut items = vec![Item::Charts {
             area,
             chart: isolated.map(|chart| chart.id),
             legend: readout.as_ref().map(|readout| readout.legend),
+            header_width,
         }];
         items.extend(readout.map(|readout| readout.item));
         items
@@ -431,12 +451,7 @@ impl<A: Actions> Workstation<A> {
                 drop(self.call(ShellCall::SetActiveTool(None)));
             }
             Message::SelectTab(tab) => self.select_tab(window, tab),
-            Message::SetTimeframe(timeframe) => {
-                if let Some(chart) = self.active_chart_id(window) {
-                    let timeframe = &timeframe;
-                    drop(self.call(ShellCall::SetTimeframe { chart, timeframe }));
-                }
-            }
+            Message::SetTimeframe(timeframe) => self.set_timeframe(window, &timeframe),
             Message::SetChartType(kind) => {
                 if let Some(chart) = self.active_chart_id(window) {
                     drop(self.call(ShellCall::SetChartType { chart, kind: &kind }));
@@ -473,6 +488,22 @@ impl<A: Actions> Workstation<A> {
             Message::TogglePart(part) => {
                 let _shown = self.toggle_part(window, part);
             }
+        }
+    }
+
+    /// Sets the timeframe of the chart in use. The host tells the app nothing of a call it refuses,
+    /// so the app hears from here why the press did nothing, and shows it.
+    fn set_timeframe(&mut self, window: WindowId, timeframe: &str) {
+        let Some(chart) = self.active_chart_id(window) else {
+            return;
+        };
+        if let Err(error) = self.call(ShellCall::SetTimeframe { chart, timeframe }) {
+            let command = if error.kind == ErrorKind::Malformed {
+                TIMEFRAME_NOT_OFFERED
+            } else {
+                TIMEFRAME_NOT_LOADED
+            };
+            self.run_command(window, &CommandRef::app(command));
         }
     }
 

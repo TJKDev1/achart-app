@@ -23,7 +23,7 @@ use achart_ui::{Button, ButtonIcon, ButtonKind, Icon, Ui, Widget};
 use super::details::{custom_lengths, installed_command, rect};
 use super::{
     FixedMeasure, RAIL, Recorded, Recorder, click, near, pointer_event, sample_chart, sample_view,
-    send, single_chart_view,
+    send, single_chart_view, source_named,
 };
 use crate::chrome::{
     ADD_COMMAND, ChartType, CommandRef, Compact, DARK_MODE_COMMAND, Finish, Fit, KEY_SEARCH,
@@ -784,10 +784,7 @@ fn the_source_goes_at_the_first_step() {
     let metrics = metrics();
     let installed = Installed::default();
     let mut view = single_chart_view(None);
-    view.charts[0].source = Some(ChartSource {
-        name: "Kraken".into(),
-        connection: None,
-    });
+    view.charts[0].source = Some(source_named("Kraken"));
     let has_source = |compact| {
         chart_controls(
             &view,
@@ -811,15 +808,12 @@ fn the_symbol_names_its_source_muted_while_there_is_room() {
     let installed = Installed::default();
     let mut view = single_chart_view(None);
     view.charts[0].source = Some(ChartSource {
-        name: "Kraken".into(),
         connection: Some(ConnectionState::Connected),
+        ..source_named("Kraken")
     });
     let top = top_bar_tree(&view, &LayoutState::default(), &bar(&installed, &metrics));
     assert!(has_text(&top, "Kraken"));
-    view.charts[0].source = Some(ChartSource {
-        name: String::new(),
-        connection: None,
-    });
+    view.charts[0].source = Some(source_named(""));
     let top = top_bar_tree(&view, &LayoutState::default(), &bar(&installed, &metrics));
     assert_eq!(dividers(&top), 1, "an unnamed source shows nothing");
     assert!(!has_text(&top, ""));
@@ -881,12 +875,51 @@ fn readout_texts(chart: &WindowChart) -> Vec<(String, Point, Paint)> {
 /// A Kraken chart of `timeframe`.
 fn kraken_chart(timeframe: &str) -> WindowChart {
     WindowChart {
-        source: Some(ChartSource {
-            name: "Kraken".into(),
-            connection: None,
-        }),
+        source: Some(source_named("Kraken")),
         ..sample_chart(1, "BTCUSDT", timeframe, None)
     }
+}
+
+#[test]
+fn the_last_prices_line_keeps_right_of_the_widest_readout_so_far() {
+    let mut shell: Workstation<Recorder> = Workstation::default();
+    let mut room = |charts: Vec<WindowChart>| {
+        let view = sample_view(0, charts, Vec::new(), KeyboardTarget::Shell);
+        let viewed = shell.view(&view, &Lengths::base(), &FixedMeasure).unwrap();
+        let mut widths = viewed.items.iter().filter_map(|item| match item {
+            Item::Charts { header_width, .. } => Some(*header_width),
+            Item::Drawing { .. } | Item::Panel { .. } => None,
+        });
+        widths.next().expect("the charts")
+    };
+    let at = |timeframe: &str, price: &str| {
+        let mut chart = kraken_chart(timeframe);
+        chart.readout = sample_chart(1, "", "", Some(price)).readout;
+        chart
+    };
+    let first = room(vec![at("1h", "94,200.00")]).unwrap();
+    let step = Metrics::of(&Lengths::base(), &FixedMeasure, RAIL).space_lg;
+    assert!(first >= 9.0 && near(first % step, 0.0), "{first}");
+    assert_eq!(
+        room(vec![at("1h", "9.00")]),
+        Some(first),
+        "it doesn't move back"
+    );
+    let long = "94,200,000,000,000.00";
+    let wider = room(vec![at("1h", long)]).unwrap();
+    assert!(wider > first);
+    assert_eq!(room(vec![at("1h", "9.00")]), Some(wider));
+    // Other bars start anew, and so does another chart.
+    let anew = room(vec![at("4h", "9.00")]).unwrap();
+    assert!(anew < wider);
+    room(vec![at("4h", long)]);
+    let other = WindowChart {
+        id: ChartId(2),
+        ..at("4h", "9.00")
+    };
+    assert_eq!(room(vec![other.clone()]), Some(anew));
+    // With two charts there is no readout.
+    assert_eq!(room(vec![at("1h", "9.00"), other]), None);
 }
 
 #[test]
@@ -1041,8 +1074,8 @@ fn the_status_bar_writes_the_source_its_state_and_the_zone() {
     let bar = rect(0.0, 500.0, 400.0, 21.0);
     let mut chart = sample_chart(1, "BTCUSDT", "1h", None);
     chart.source = Some(ChartSource {
-        name: "Kraken".into(),
         connection: Some(ConnectionState::Error),
+        ..source_named("Kraken")
     });
     let commands = status_commands(
         bar,
@@ -1089,10 +1122,7 @@ fn the_status_bar_leaves_out_what_it_doesnt_know() {
     let metrics = metrics();
     let bar = rect(0.0, 500.0, 400.0, 21.0);
     let mut chart = sample_chart(1, "BTCUSDT", "1h", None);
-    chart.source = Some(ChartSource {
-        name: "Sample".into(),
-        connection: None,
-    });
+    chart.source = Some(source_named("Sample"));
     let found = texts(&status_commands(
         bar,
         Some(&chart),

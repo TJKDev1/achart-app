@@ -612,7 +612,7 @@ fn a_reset_by_key_leaves_the_focus_beside_it() {
 }
 
 /// The colour and the size of the text `text` in `commands`, the one drawn over the others.
-fn look_of(commands: &[Command], text: &str) -> Option<(Paint, Length)> {
+pub(super) fn look_of(commands: &[Command], text: &str) -> Option<(Paint, Length)> {
     commands.iter().rev().find_map(|command| {
         if let Command::Clip { commands, .. } = command {
             look_of(commands, text)

@@ -36,6 +36,7 @@ impl AChart {
             | ManagerRequest::Remove(_)
             | ManagerRequest::RemoveAnyway(_)
             | ManagerRequest::Install
+            | ManagerRequest::Copy(_)
             | ManagerRequest::Close => {}
         }
     }

@@ -1,14 +1,16 @@
 //! Tests of the preview: which pages have one, where it goes and what it draws.
 
+use achart_chart::ChartView;
 use achart_core::{ChartId, Timestamp};
 use achart_desktop::{LogicalSize, MultiWindowApp as _};
-use achart_draw::theme::{LengthToken, Mode, Theme};
-use achart_draw::{Command, Rect};
+use achart_draw::theme::{ColorToken, LengthToken, Mode, Theme};
+use achart_draw::{Command, Paint, Point, Rect};
 use achart_host::View;
 use achart_view::{ChartRange, Viewport};
 
 use super::super::layout::{Layout, Shape, frame_commands};
 use super::super::pages::draws_on;
+use super::super::preview::Preview;
 use super::super::search::Destination;
 use super::super::views::ChromeMessage;
 use super::super::{Page, SettingsEnv, SettingsUi, SubjectOpen};
@@ -242,4 +244,51 @@ fn the_preview_draws_the_newest_bars_and_leaves_the_windows_chart_alone() {
     let (moved, rect) = drawn(&mut fx);
     assert!(!moved.starts_with(&alone));
     assert_eq!(preview_of(&moved, rect.unwrap()), preview);
+}
+
+#[test]
+fn the_previews_last_price_line_runs_across_it_whatever_the_window_draws_above_its_legend() {
+    let (mut fx, _, _) = with_average("preview-price-line");
+    for at in [1, 2] {
+        fx.host.graph_mut().wake(fx.sample);
+        fx.host.step(Timestamp(at)).unwrap();
+    }
+    // The first draw makes the chart's series.
+    let _window = drawn(&mut fx);
+    let window = fx.app.windows.window(fx.window).unwrap();
+    let mut view = window.view(fx.chart).unwrap().clone();
+    let layout = window.layout().unwrap();
+    let chart = layout.chart(fx.chart).unwrap().clone();
+    let rect = Rect {
+        x: 1000.0,
+        y: 160.0,
+        width: 270.0,
+        height: 300.0,
+    };
+    let mut preview_line = |view: &ChartView| {
+        let mut preview = Preview::new(view);
+        let of = (fx.chart, &chart);
+        preview.draw(&mut fx.host, of, rect, &fx.app.theme).unwrap();
+        let commands = preview.take();
+        let colours = [
+            ColorToken::LastPrice,
+            ColorToken::LastPriceUp,
+            ColorToken::LastPriceDown,
+        ];
+        let colours = colours.map(|token| Paint::Color(fx.app.theme.color(token)));
+        let line = commands.iter().find_map(|command| {
+            let Command::Segments { stroke, segments } = command else {
+                return None;
+            };
+            let is_line = colours.contains(&stroke.color);
+            segments.first().copied().filter(|_| is_line)
+        });
+        line.expect("the last price's line")
+    };
+    let [from, to] = preview_line(&view);
+    assert!(to.x - from.x > 0.6 * rect.width, "{from:?} to {to:?}");
+    // The window's readout is wider than the preview, and the preview doesn't show it.
+    view.set_legend_origin(Some(Point::new(8.0, 200.0)));
+    view.set_header_width(Some(400.0));
+    assert_eq!(preview_line(&view), [from, to]);
 }

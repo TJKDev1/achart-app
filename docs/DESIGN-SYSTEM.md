@@ -157,7 +157,7 @@ them next to `color.up`, `color.down` and `color.accent`.
 
 | Group | Tokens |
 |---|---|
-| Surfaces | `color.background` (behind the chart) and `color.surface-1` for docked panels; `color.surface-2` for menus and popovers, and in light mode for every floating panel; `color.surface-3` for dialogs in dark mode; `color.surface-4`, which only exists so a control on a dialog has a step above it; `color.chrome` (the title bar), `color.divider`, `color.scrim` |
+| Surfaces | `color.background` (behind the chart) and `color.surface-1` for docked panels; `color.surface-2` for everything that floats, in both modes: menus, popovers, dialogs and search (engine ADR 0103); `color.surface-3` and `color.surface-4` for what stands out on a floating panel, such as a hovered control; `color.chrome` (the title bar), `color.divider`, `color.scrim` |
 | Text | `color.text`, `color.text-muted`, `color.text-faint` (disabled controls, and the scales in AChart) |
 | Interaction | `color.accent`, `color.accent-hover`, `color.on-accent`, `color.focus`, `color.hover`, `color.track` (behind segmented controls), `color.border` (the outline of inputs and buttons) |
 | Market | `color.up`, `color.down`, `color.neutral` for marks such as candles; `color.up-text`, `color.down-text` for prices and changes written in them |

@@ -9,7 +9,7 @@ use achart_sdk::core::{ChartId, WindowId};
 use achart_sdk::draw::theme::{ColorToken, LengthToken, Lengths, WeightToken};
 use achart_sdk::draw::{Command, Length, Paint, Point, Weight};
 use achart_sdk::shell::{
-    ChartSource, Installed, InstalledCommand, Item, KeyboardTarget, PanelPlugin, WindowView,
+    Installed, InstalledCommand, Item, KeyboardTarget, PanelPlugin, WindowView,
 };
 use achart_sdk::view::LinkGroup;
 use achart_ui::{Axis, ButtonKind, Gap, Menu, MenuItem, Widget};
@@ -18,7 +18,7 @@ use super::details::{custom_lengths, installed_command, rect};
 use super::rail::with_tools;
 use super::{
     FixedMeasure, RAIL, Recorded, Recorder, near, sample_chart, sample_view, single_chart_view,
-    two_chart_view,
+    source_named, two_chart_view,
 };
 use crate::Workstation;
 use crate::chrome::{
@@ -605,7 +605,7 @@ fn readout_runs(item: &Item) -> Vec<(String, Length, Weight, Paint)> {
 #[test]
 fn readout_symbol_is_large_and_strong_with_the_timeframe_muted() {
     let metrics = Metrics::of(&custom_lengths(), &FixedMeasure, RAIL);
-    let Readout { item, legend } = readout_item(
+    let Readout { item, legend, .. } = readout_item(
         &sample_chart(1, "BTCUSDT", "1h", Some("94,200")),
         rect(0.0, 0.0, 800.0, 600.0),
         &metrics,
@@ -682,10 +682,7 @@ fn a_timeframe_outside_both_lists_names_the_more_menu() {
 pub(super) fn crowded() -> (WindowView, Installed) {
     let mut view = two_chart_view();
     view.charts[0].link = Some(LinkGroup(0));
-    view.charts[0].source = Some(ChartSource {
-        name: "Kraken".into(),
-        connection: None,
-    });
+    view.charts[0].source = Some(source_named("Kraken"));
     let installed = Installed {
         panels: Vec::new(),
         commands: vec![
@@ -929,14 +926,6 @@ fn a_narrow_top_bar_drops_chart_controls_in_order() {
     );
 }
 
-/// The app's command that says that the source named `name` has `timeframe`.
-fn timeframe_of(name: &str, timeframe: &str) -> InstalledCommand {
-    InstalledCommand {
-        title: name.into(),
-        ..installed_command(None, &format!("chart.timeframe.src.one.{timeframe}"), None)
-    }
-}
-
 /// The timeframes the bar of `view` offers: those side by side, then the menu's label and its items.
 fn offered(view: &WindowView, installed: &Installed, compact: Compact) -> Vec<String> {
     let state = LayoutState::default();
@@ -962,56 +951,44 @@ fn offered(view: &WindowView, installed: &Installed, compact: Compact) -> Vec<St
 }
 
 #[test]
-fn the_bar_offers_the_timeframes_the_app_lists_for_the_charts_source() {
-    let (mut view, mut installed) = crowded();
+fn the_bar_offers_the_timeframes_of_the_charts_source() {
+    let (mut view, installed) = crowded();
     let wide = Compact::Full;
-    // Until the app says that it lists them, the bar has some of its own.
-    let any = ["15m", "1h", "4h", "1D", "More:", "1m", "5m", "30m", "1W"];
-    assert_eq!(offered(&view, &installed, wide), any);
-    installed.commands.push(InstalledCommand {
-        title: "Timeframes".into(),
-        ..installed_command(None, "chart.timeframe", None)
-    });
-    let none: [&str; 0] = [];
-    assert_eq!(offered(&view, &installed, wide), none, "it lists none");
-    // Another source of the same name has some of them too.
-    let again = InstalledCommand {
-        title: "Kraken".into(),
-        ..installed_command(None, "chart.timeframe.src.two.1h", None)
+    let set = |view: &mut WindowView, timeframe: &str, listed: &[&str]| {
+        let listed = listed.iter().map(ToString::to_string);
+        view.charts[0].source.as_mut().unwrap().timeframes = listed.collect();
+        view.charts[0].timeframe = timeframe.into();
     };
-    for timeframe in ["5m", "1h", "1d", "15d"] {
-        installed.commands.push(timeframe_of("Kraken", timeframe));
-    }
-    installed.commands.push(again);
-    installed.commands.push(timeframe_of("Sample", "4h"));
-    let of_plugin = InstalledCommand {
-        plugin: Some("other".into()),
-        ..timeframe_of("Kraken", "30m")
-    };
-    installed.commands.push(of_plugin);
+    let all = ["15m", "1h", "4h", "1D", "More:", "1m", "5m", "30m", "1W"];
+    assert_eq!(offered(&view, &installed, wide), all);
+    // In the source's order, and those of another chart's source are none of its own.
+    let some = ["5m", "1h", "1d", "15d"];
+    set(&mut view, "1h", &some);
     let more = ["1h", "1D", "More:", "5m", "15D"];
     assert_eq!(offered(&view, &installed, wide), more);
     let menu = ["1h:", "5m", "1h", "1D", "15D"];
     assert_eq!(offered(&view, &installed, Compact::TimeframeMenu), menu);
-    view.charts[0].timeframe = "15d".into();
+    set(&mut view, "15d", &some);
     let chosen = ["1h", "1D", "15D:", "5m", "15D"];
     assert_eq!(offered(&view, &installed, wide), chosen);
 
-    let named = |view: &mut WindowView, name: &str| {
-        view.charts[0].source.as_mut().unwrap().name = name.into();
-    };
-    named(&mut view, "Sample");
+    set(&mut view, "15d", &["4h"]);
     let gone = ["4h", "15D:", "15D"];
     assert_eq!(offered(&view, &installed, wide), gone, "still chosen");
-    view.charts[0].timeframe = "4h".into();
+    set(&mut view, "4h", &["4h"]);
     assert_eq!(offered(&view, &installed, wide), ["4h"], "no empty menu");
-    view.charts[0].timeframe = "15d".into();
-    installed.commands.push(timeframe_of("Daily", "2d"));
-    named(&mut view, "Daily");
+    set(&mut view, "15d", &["2d"]);
     assert_eq!(offered(&view, &installed, wide), ["15D:", "2D"]);
-    named(&mut view, "File");
+
+    // A chart that loads none, as from a file, offers none.
+    let none: [&str; 0] = [];
+    set(&mut view, "15d", &none);
     for compact in [wide, Compact::TimeframeMenu] {
         assert_eq!(offered(&view, &installed, compact), none, "{compact:?}");
+        view.charts[0].source = None;
+        assert_eq!(offered(&view, &installed, compact), none, "{compact:?}");
+        view.charts[0].source = Some(source_named("File"));
+        set(&mut view, "15d", &none);
     }
 }
 

@@ -1,7 +1,7 @@
 //! Chart context menu for `shell.default`, opened on secondary click over a chart.
 //!
-//! Draws directly on surface step 2 with theme tokens (`Surface2`, `Hover`, `Border`, `Text`) and
-//! clamps inside the window content area so rows never clip off-screen.
+//! Looks as `achart-ui`'s own menus do (engine ADR 0103), and clamps inside the window content area so
+//! rows never clip off-screen.
 
 use achart_sdk::commands::MenuContext;
 use achart_sdk::core::ChartId;
@@ -10,12 +10,13 @@ use achart_sdk::draw::input::{
 };
 use achart_sdk::draw::text::Measure;
 use achart_sdk::draw::theme::{ColorToken, LengthToken, WeightToken};
-use achart_sdk::draw::{Command, Dash, Length, Paint, Point, Rect, Stroke, Weight};
+use achart_sdk::draw::{Command, Dash, Length, Paint, Point, Rect, Stroke, Weight, shadow};
 use achart_sdk::panel::{Cursor, Event, Handled};
 use achart_sdk::shell::{Installed, InstalledCommand, Item, WindowView};
 
 use crate::chrome::{BASELINE_RATIO, OVERLAY_STEP, text_command};
 use crate::layout::{Metrics, contains, text_width};
+use crate::rail::rounded;
 use crate::surface::{self, Env};
 
 /// What a toggle command's row starts with while it is on.
@@ -128,8 +129,9 @@ pub(crate) fn layout(
         .iter()
         .map(|entry| text_width(&entry.label, metrics.text_md, measure))
         .fold(MIN_MENU_EM_WIDTH * metrics.text_md, f32::max);
-    let width = (widest + 2.0 * metrics.space_md).min(bounds.width.max(0.0));
-    let height = rows_f32(rows.len()) * row_h + 2.0 * metrics.space_sm;
+    let around = metrics.space_sm;
+    let width = (widest + 2.0 * (metrics.space_md + around)).min(bounds.width.max(0.0));
+    let height = rows_f32(rows.len()) * row_h + 2.0 * around;
     let max_x = (bounds.x + bounds.width - width).max(bounds.x);
     let max_y = (bounds.y + bounds.height - height).max(bounds.y);
     // `max` then `min` rather than `f32::clamp`: `max_x` and `max_y` are never below the lower
@@ -139,9 +141,9 @@ pub(crate) fn layout(
     let y = menu.at.y.max(bounds.y).min(max_y);
     let rects = (0..rows.len())
         .map(|index| Rect {
-            x,
-            y: y + metrics.space_sm + rows_f32(index) * row_h,
-            width,
+            x: x + around,
+            y: y + around + rows_f32(index) * row_h,
+            width: (width - 2.0 * around).max(0.0),
             height: row_h,
         })
         .collect();
@@ -156,31 +158,66 @@ pub(crate) fn layout(
     }
 }
 
-/// Builds the surface-2 draw item for an open `menu`.
+/// What lies under a menu in `rect`: its shadow, its surface and its edge, as under every other.
+fn ground(rect: Rect, metrics: &Metrics, env: Env<'_>) -> [Command; 3] {
+    let radius = env.lengths.length(LengthToken::LargeRadius).max(0.0);
+    let half = metrics.thin / 2.0;
+    let line = Rect {
+        x: rect.x + half,
+        y: rect.y + half,
+        width: rect.width - metrics.thin,
+        height: rect.height - metrics.thin,
+    };
+    let mut edge = shadow::rounded_outline(line, (radius - half).max(0.0));
+    edge.extend(edge.first().copied());
+    [
+        Command::Shadow {
+            rect,
+            radius: Length::Token(LengthToken::LargeRadius),
+            color: ColorToken::Shadow.into(),
+            offset: Length::Token(LengthToken::ShadowOffset),
+            blur: Length::Token(LengthToken::ShadowBlur),
+        },
+        rounded(rect, middle(rect), radius, Paint::Surface(0)),
+        Command::Polyline {
+            stroke: Stroke {
+                color: ColorToken::Divider.into(),
+                width: Length::Token(LengthToken::ThinLineWidth),
+                dash: Dash::SOLID,
+            },
+            points: edge,
+        },
+    ]
+}
+
+fn middle(rect: Rect) -> Point {
+    Point::new(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0)
+}
+
+/// `rect` moved onto whole pixels, as no frontend moves the triangles of a round shape there.
+fn on_pixels(rect: Rect) -> Rect {
+    let (x, y) = (rect.x.round(), rect.y.round());
+    Rect {
+        x,
+        y,
+        width: (rect.x + rect.width).round() - x,
+        height: (rect.y + rect.height).round() - y,
+    }
+}
+
+/// Builds the draw item for an open `menu`, on the surface of everything that floats.
 pub(crate) fn item(menu: &ContextMenu, ctx: &MenuView<'_>) -> Item {
     let rows = entries(ctx.installed, ctx.view, menu.chart);
     let placed = layout(menu, &rows, ctx.bounds, ctx.metrics, ctx.env.measure);
-    let mut commands = vec![Command::FillRects {
-        color: ColorToken::Surface2.into(),
-        rects: vec![placed.bounds],
-    }];
+    let mut commands = ground(on_pixels(placed.bounds), ctx.metrics, ctx.env).to_vec();
     if let Some(row) = menu
         .hovered
         .and_then(|index| placed.rows.get(index).copied())
     {
-        commands.push(Command::FillRects {
-            color: ColorToken::Hover.into(),
-            rects: vec![row],
-        });
+        let row = on_pixels(row);
+        let color = ColorToken::Hover.into();
+        commands.push(rounded(row, middle(row), ctx.metrics.radius, color));
     }
-    commands.push(Command::StrokeRects {
-        stroke: Stroke {
-            color: Paint::Token(ColorToken::Border),
-            width: Length::Token(LengthToken::ThinLineWidth),
-            dash: Dash::SOLID,
-        },
-        rects: vec![placed.bounds],
-    });
     for (row, entry) in placed.rows.iter().zip(&rows) {
         let baseline = row.y + ctx.metrics.space_sm + ctx.metrics.line_md * BASELINE_RATIO;
         commands.push(text_command(

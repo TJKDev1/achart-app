@@ -10,7 +10,7 @@ use achart_sdk::draw::input::{
     Button, Input, Key, KeyEvent, KeyState, Modifiers, NamedKey, PointerAction, TextEvent,
 };
 use achart_sdk::draw::theme::{ColorToken, LengthToken, Lengths};
-use achart_sdk::draw::{Command, Point, Rect};
+use achart_sdk::draw::{Command, Length, Paint, Point, Rect};
 use achart_sdk::host::command::Availability;
 use achart_sdk::panel::{Cursor, Event};
 use achart_sdk::shell::{
@@ -445,6 +445,7 @@ fn readout_item_places_symbol_timeframe_and_price_at_exact_baselines() {
     let Some(Readout {
         item: Item::Drawing { commands, .. },
         legend,
+        ..
     }) = readout_item(&chart, area, &metrics, &FixedMeasure)
     else {
         panic!("expected readout drawing");
@@ -615,7 +616,8 @@ fn context_menu_layout_and_item_place_rows_at_exact_coordinates() {
         .iter()
         .map(|e| text_width(&e.label, metrics.text_md, &FixedMeasure))
         .fold(8.0 * metrics.text_md, f32::max);
-    let expected_w = widest + 16.0;
+    // The rows lie inside the edge, as in the bar's menus.
+    let expected_w = widest + 16.0 + 8.0;
     let expected_h = 3.0 * row_h + 8.0;
     assert!(near_rect(
         placed.bounds,
@@ -626,7 +628,13 @@ fn context_menu_layout_and_item_place_rows_at_exact_coordinates() {
             expected_h
         )
     ));
-    assert!(near(placed.rows[0].y, placed.bounds.y + 4.0));
+    let first = Rect {
+        x: placed.bounds.x + 4.0,
+        y: placed.bounds.y + 4.0,
+        width: expected_w - 8.0,
+        height: row_h,
+    };
+    assert!(near_rect(placed.rows[0], first));
     assert!(near(placed.rows[1].y, placed.bounds.y + 4.0 + row_h));
 
     let ctx = MenuView {
@@ -650,6 +658,91 @@ fn context_menu_layout_and_item_place_rows_at_exact_coordinates() {
             placed.rows[0].y + 4.0 + metrics.line_md * 0.8
         )
     ));
+}
+
+/// The smallest rectangle around `points`.
+fn around(points: &[Point]) -> Rect {
+    let start = (points[0], points[0]);
+    let (from, to) = points.iter().fold(start, |(from, to), at| {
+        let from = Point::new(from.x.min(at.x), from.y.min(at.y));
+        (from, Point::new(to.x.max(at.x), to.y.max(at.y)))
+    });
+    rect(from.x, from.y, to.x - from.x, to.y - from.y)
+}
+
+/// The colour of a filled round shape, and where it lies.
+fn filled(command: &Command) -> (Paint, Rect) {
+    let Command::FillTriangles { color, triangles } = command else {
+        panic!("a round shape: {command:?}");
+    };
+    let points: Vec<_> = triangles.iter().flatten().copied().collect();
+    (*color, around(&points))
+}
+
+#[test]
+fn context_menu_lies_on_the_surface_of_every_menu() {
+    let lengths = custom_lengths();
+    let metrics = Metrics::of(&lengths, &FixedMeasure, RAIL);
+    let ctx = MenuView {
+        installed: &Installed::default(),
+        view: &two_chart_view(),
+        // Off the pixels, as after a scale of 1.25.
+        bounds: rect(10.4, 20.6, 500.0, 400.0),
+        metrics: &metrics,
+        env: Env {
+            lengths: &lengths,
+            measure: &FixedMeasure,
+        },
+    };
+    let mut menu = ContextMenu::open(ChartId(1), Point::new(40.0, 30.0));
+    let drawn = |menu: &ContextMenu| {
+        let Item::Drawing { commands, .. } = context::item(menu, &ctx) else {
+            panic!("expected drawing");
+        };
+        commands
+    };
+    let commands = drawn(&menu);
+    let Command::Shadow {
+        rect: under,
+        radius,
+        ..
+    } = &commands[0]
+    else {
+        panic!("a shadow first: {:?}", commands[0]);
+    };
+    assert_eq!(*radius, Length::Token(LengthToken::LargeRadius));
+    for side in [under.x, under.y, under.width, under.height] {
+        assert!(near(side, side.round()), "on whole pixels: {side}");
+    }
+    let (color, ground) = filled(&commands[1]);
+    assert_eq!(color, Paint::Surface(0), "of everything that floats");
+    assert!(near_rect(ground, *under));
+    let Command::Polyline { stroke, points } = &commands[2] else {
+        panic!("its edge: {:?}", commands[2]);
+    };
+    assert_eq!(stroke.color, ColorToken::Divider.into());
+    assert_eq!(points.first(), points.last(), "all around");
+    let half = metrics.thin / 2.0;
+    let edge = rect(
+        under.x + half,
+        under.y + half,
+        under.width - metrics.thin,
+        under.height - metrics.thin,
+    );
+    assert!(near_rect(around(points), edge), "inside the ground");
+
+    let rows = context::entries(ctx.installed, ctx.view, ChartId(1));
+    let placed = context::layout(&menu, &rows, ctx.bounds, &metrics, &FixedMeasure);
+    menu.hovered = Some(1);
+    let hovered = drawn(&menu);
+    assert_eq!(hovered.len(), commands.len() + 1);
+    let (color, row) = filled(&hovered[3]);
+    assert_eq!(color, ColorToken::Hover.into());
+    assert_eq!(
+        (row.x, row.y),
+        (placed.rows[1].x.round(), placed.rows[1].y.round())
+    );
+    assert!((row.width - placed.rows[1].width).abs() <= 1.0);
 }
 
 #[test]

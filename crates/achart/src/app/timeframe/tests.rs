@@ -2,16 +2,18 @@ mod bars;
 mod names;
 
 use achart_chart::ChartView;
-use achart_core::{ChartId, Setting, Settings};
-use achart_desktop::{Host, LayerTarget, NewChart, ShellEffect, TargetScope, Variant, WindowKey};
+use achart_core::{ChartId, NodeId, Setting, Settings};
+use achart_desktop::{
+    Host, LayerTarget, NewChart, ShellEffect, TargetScope, TimeframeOutcome, Variant, WindowKey,
+};
 use achart_host::SettingsCodec as _;
 use achart_host::catalog::{Entry, EntryKind, TimeUnit, Timeframe};
 use achart_host::settings_schema::{Field, FieldKind};
 use achart_view::{Beside, Direction, Place};
 
-use super::count_and_unit;
 use crate::app::tests::app;
 use crate::app::{AChart, settings};
+use crate::charts::count_and_unit;
 use crate::test_support::{
     CATALOG_ID, add_kraken, catalog_wasm, empty_folder, kraken_wasm, redo, undo,
 };
@@ -19,13 +21,33 @@ use crate::{charts, workspace};
 
 /// Sets the timeframe of `chart` as a shell does.
 fn pick(app: &mut AChart, host: &mut Host, window: WindowKey, chart: ChartId, timeframe: &str) {
-    let old = app
-        .windows
-        .set_timeframe(host, window, chart, timeframe)
-        .unwrap()
-        .expect("it's another one");
-    let effect = ShellEffect::TimeframeChanged { window, chart, old };
+    let set = app.windows.set_timeframe(host, window, chart, timeframe);
+    let effect = match set.unwrap() {
+        TimeframeOutcome::Loaded { old, opened } => ShellEffect::TimeframeChanged {
+            window,
+            chart,
+            old,
+            opened,
+        },
+        TimeframeOutcome::LeftToApp => ShellEffect::SetTimeframe {
+            window,
+            chart,
+            timeframe: timeframe.into(),
+        },
+        // The host refuses the shell's call, and the app hears nothing of it.
+        TimeframeOutcome::NotOffered => return,
+        TimeframeOutcome::Unchanged => panic!("{chart} shows {timeframe} already"),
+    };
     assert!(app.apply_shell_effect(host, effect), "the window draws");
+}
+
+/// The settings that only `node` has, a node of `plugin`.
+fn own_layer(plugin: &str, node: NodeId) -> LayerTarget {
+    LayerTarget {
+        plugin: plugin.into(),
+        scope: TargetScope::Node(node),
+        variant: Variant::All,
+    }
 }
 
 /// What `chart` says its timeframe is, and the one its source loads.
@@ -76,11 +98,7 @@ fn show_kraken(app: &AChart, host: &mut Host, window: WindowKey, chart: ChartId,
         host.load_plugin(&kraken_wasm(), &[]).unwrap();
     }
     let node = add_kraken(host);
-    let own = LayerTarget {
-        plugin: crate::bundled::KRAKEN_SOURCE.into(),
-        scope: TargetScope::Node(node),
-        variant: Variant::All,
-    };
+    let own = own_layer(crate::bundled::KRAKEN_SOURCE, node);
     host.set_layer_value(&own, "pair", Some(pair.into()))
         .unwrap();
     let owner = Some(achart_core::Owner::Chart(chart));
@@ -92,25 +110,30 @@ fn show_kraken(app: &AChart, host: &mut Host, window: WindowKey, chart: ChartId,
     charts::name_timeframes(host, &[chart]).unwrap();
 }
 
-/// Opens an entry of the catalog test plugin on `chart`, whose bars are a minute long. No setting of
-/// that source answers to "timeframe".
-fn show_catalog(app: &mut AChart, host: &mut Host, window: WindowKey, chart: ChartId) {
-    host.load_plugin(&catalog_wasm(), &[]).unwrap();
+/// The entry of the catalog test plugin for `symbol`, whose bars are a minute long.
+fn catalog_entry(symbol: &str) -> Entry {
     let one_minute = Timeframe {
         count: 1,
         unit: TimeUnit::Minutes,
         settings: Settings::new().with("minutes", 1_i64),
     };
+    Entry {
+        id: symbol.into(),
+        title: symbol.into(),
+        detail: String::new(),
+        kind: EntryKind::Symbol(symbol.into()),
+        settings: Settings::new().with("symbol", symbol),
+        timeframes: vec![one_minute],
+    }
+}
+
+/// Opens an entry of the catalog test plugin on `chart`. No setting of that source answers to
+/// "timeframe".
+fn show_catalog(app: &mut AChart, host: &mut Host, window: WindowKey, chart: ChartId) {
+    host.load_plugin(&catalog_wasm(), &[]).unwrap();
     let picked = charts::Picked {
         plugin: CATALOG_ID.into(),
-        entry: Entry {
-            id: "SYM001".into(),
-            title: "SYM001".into(),
-            detail: String::new(),
-            kind: EntryKind::Symbol("SYM001".into()),
-            settings: Settings::new().with("symbol", "SYM001"),
-            timeframes: vec![one_minute],
-        },
+        entry: catalog_entry("SYM001"),
         timeframe: None,
         window,
         chart,
@@ -177,23 +200,21 @@ fn a_timeframe_the_source_lacks_leaves_the_chart_as_it_is() {
     let (mut app, mut host) = app(&folder);
     let window = app.windows.keys()[0];
     let chart = chart_in(&app, window);
-    let label = host.graph().undo_label().map(str::to_owned);
+    let before = host.graph().revision();
     pick(&mut app, &mut host, window, chart, "1w");
     assert_eq!(shown(&host, chart), both("1h"));
-    assert_eq!(
-        host.graph().undo_label(),
-        label.as_deref(),
-        "nothing to undo"
-    );
+    assert_eq!(host.graph().revision(), before, "nothing to undo");
+
+    // The host can't tell what timeframe this source loads, so it asks the app, which says so.
+    show_catalog(&mut app, &mut host, window, chart);
+    let before = host.graph().revision();
+    pick(&mut app, &mut host, window, chart, "4h");
+    assert_eq!(host.graph().chart(chart).unwrap().timeframe, "1m");
+    assert_eq!(host.graph().revision(), before, "nothing to undo");
     let size = achart_desktop::LogicalSize::new(800, 600);
     let drawn = crate::app::MultiWindowApp::draw(&mut app, &mut host, window, size).unwrap();
     let says = |command: &achart_draw::Command| matches!(command, achart_draw::Command::Text { content, .. } if content == "No such timeframe");
     assert!(drawn.iter().any(says));
-
-    // A source without the setting has no timeframe to pick either.
-    show_catalog(&mut app, &mut host, window, chart);
-    pick(&mut app, &mut host, window, chart, "4h");
-    assert_eq!(host.graph().chart(chart).unwrap().timeframe, "1m");
 }
 
 #[test]
@@ -201,11 +222,8 @@ fn a_chart_takes_the_name_of_the_interval_set_in_the_settings() {
     let folder = empty_folder("timeframe-settings");
     let (app, mut host) = app(&folder);
     let chart = chart_in(&app, app.windows.keys()[0]);
-    let target = LayerTarget {
-        plugin: crate::bundled::SAMPLE_SOURCE.into(),
-        scope: TargetScope::Node(workspace::sample_node(&host).unwrap()),
-        variant: Variant::All,
-    };
+    let sample = workspace::sample_node(&host).unwrap();
+    let target = own_layer(crate::bundled::SAMPLE_SOURCE, sample);
     let set = |host: &mut Host, field: &str, value: Setting| {
         settings::edit_and_feed(host, |host| {
             host.set_layer_value(&target, field, Some(value))

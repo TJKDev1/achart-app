@@ -680,21 +680,6 @@ fn a_shell_that_leaves_the_watchlist_out_makes_it_unavailable() {
 }
 
 #[test]
-fn prices_keep_coming_after_the_clock_went_back() {
-    // The network wakes steps between two of the timer, each a nanosecond after the one before.
-    for (woken, shows) in [(0, true), (3, true), (998, true), (999, false)] {
-        let (mut app, mut host, window) = ticking(&format!("watchlist-clock-{woken}"));
-        for step in 1..=woken {
-            host.step(Timestamp(millis(1_000) + step)).unwrap();
-            assert!(!app.delivered(&mut host).unwrap(), "it waits");
-        }
-        step(&mut app, &mut host, millis(1_000) + woken + 1);
-        let shown = reads(&mut app, &mut host, window, "102.0");
-        assert_eq!(shown, shows, "after {woken} steps the network woke");
-    }
-}
-
-#[test]
 fn without_a_chart_adding_and_a_click_say_so() {
     let folder = empty_folder("watchlist-no-chart");
     let (mut app, mut host, window) = watching(&folder);

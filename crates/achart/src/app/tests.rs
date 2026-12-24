@@ -3,7 +3,7 @@ use std::path::Path;
 
 use achart_chart::ChartView;
 use achart_chart::{Problem, SeriesProblem};
-use achart_core::{HostEdit, NodeId, SeriesId, Timestamp};
+use achart_core::{ColumnValues, HostEdit, NodeId, SeriesId, Timestamp};
 use achart_desktop::{
     Appearance, CommandRef, Cursor, Host, Keymap, LogicalSize, ModeSetting, MultiWindowApp,
     NewChart, Owner, Platform, Preferences, ShellChoice, ShellEffect, WORKSPACE_FILE, WindowFrame,
@@ -13,8 +13,8 @@ use achart_draw::input::{
     Button, Input, Key, KeyEvent, KeyState, Modifiers, NamedKey, PointerAction, PointerEvent,
     TextEvent, TouchEvent, TouchPhase,
 };
-use achart_draw::theme::{LengthToken, Mode, Theme};
-use achart_draw::{Command, Point, Rect};
+use achart_draw::theme::{ColorToken, LengthToken, Mode, Theme};
+use achart_draw::{Command, Paint, Point, Rect};
 
 use super::{
     AChart, AUTOSAVE_EVERY, DARK_MODE, Failures, OPEN, PIN, PLUGINS, POINTER, REDO, Saver, UNDO,
@@ -2765,4 +2765,81 @@ fn the_shell_hides_toggle_tools_until_a_tool_plugin_loads() {
         0,
         "a tool plugin brings it back"
     );
+}
+
+#[test]
+fn the_last_prices_line_keeps_right_of_the_readout_on_a_log_scale_too() {
+    use achart_view::{AxisScale, YRange};
+
+    for scale in [AxisScale::Linear, AxisScale::Log] {
+        let folder = empty_folder(&format!("price-line-{scale:?}"));
+        let (mut app, mut host, _) = crate::test_support::full_app(&folder);
+        host.step(minutes(1)).unwrap();
+        let last = {
+            let bars = host.graph().output(sample(&host).output(0)).unwrap();
+            let ColumnValues::F64(closes) = &bars.column("close").unwrap().values else {
+                panic!("prices are numbers");
+            };
+            *closes.last().unwrap()
+        };
+        // The last price is in the middle of the axis, and then beside the readout at its top.
+        let mut starts = Vec::new();
+        for (low, high) in [(0.9, 1.1), (0.5, 1.05)] {
+            let mut chart = workspace::new_chart();
+            let axis = chart.panes.panes()[0].axes[0];
+            chart
+                .panes
+                .set_axis(achart_view::YAxis {
+                    y: YRange::Fixed(achart_view::Span::new(last * low, last * high)),
+                    scale,
+                    // Without them, the price reaches the readout.
+                    margins: achart_view::AxisMargins::default(),
+                    ..axis
+                })
+                .unwrap();
+            let new = NewChart {
+                view: ChartView::new(),
+                chart,
+                symbol: String::new(),
+                timeframe: String::new(),
+            };
+            let (window, chart) = app.windows.open(&mut host, new).unwrap();
+            app.attach_candles(&mut host, window, chart, None);
+            let size = LogicalSize::new(1200, 800);
+            app.draw(&mut host, window, size).unwrap();
+            let drawn = app.draw(&mut host, window, size).unwrap();
+            starts.push(price_line_start(&drawn).unwrap());
+        }
+        let [free, beside] = starts[..] else {
+            panic!("two charts");
+        };
+        assert!(beside > free + 100.0, "{scale:?}: {free}, {beside}");
+    }
+}
+
+/// Where the dashed line of the last price starts.
+fn price_line_start(commands: &[Command]) -> Option<f32> {
+    commands.iter().find_map(|command| match command {
+        Command::Clip {
+            commands, offset, ..
+        } => price_line_start(commands).map(|x| x + offset.x),
+        Command::Segments { stroke, segments } => {
+            let is_price = matches!(
+                stroke.color,
+                Paint::Token(
+                    ColorToken::LastPrice | ColorToken::LastPriceUp | ColorToken::LastPriceDown
+                )
+            );
+            let [[from, _]] = segments.as_slice() else {
+                return None;
+            };
+            is_price.then_some(from.x)
+        }
+        Command::Text { .. }
+        | Command::FillRects { .. }
+        | Command::FillTriangles { .. }
+        | Command::Polyline { .. }
+        | Command::StrokeRects { .. }
+        | Command::Shadow { .. } => None,
+    })
 }

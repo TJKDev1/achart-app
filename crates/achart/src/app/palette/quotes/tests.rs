@@ -20,6 +20,7 @@ fn listed(plugin: &str, id: &str, kind: EntryKind) -> CatalogEntry {
             permissions: Vec::new(),
             name: None,
             icon: None,
+            ..Manifest::BLANK
         },
         bundled: true,
         installed_at: Timestamp(0),

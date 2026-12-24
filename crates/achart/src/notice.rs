@@ -19,7 +19,7 @@ use achart_series::Unfit;
 
 use crate::bundled::{VOLUME, series_title};
 use crate::foot::Foot;
-use crate::panel::{POPOVER_STEP, floating};
+use crate::panel::floating;
 use crate::picker::NOTICE_FOR;
 use crate::report;
 
@@ -211,7 +211,7 @@ impl Notices {
         let line = foot.line(label, WeightToken::Text, foot.widest() - 2.0 * padding);
         let panel = foot.place(line.width + 2.0 * padding);
         let text = line.draw(panel.x + padding, panel, ColorToken::Text);
-        floating(theme, POPOVER_STEP, panel, vec![text])
+        floating(theme, panel, vec![text])
     }
 }
 

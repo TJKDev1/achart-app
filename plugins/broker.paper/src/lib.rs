@@ -126,9 +126,9 @@
 //! | An order for one bar | Ends with the next bar | Ends when the bar after that arrives |
 //! | A stop-limit order whose stop is reached inside a bar | Rests from the next bar | Fills at that bar's later closing prices too |
 //! | Cash | No limit | A buy needs it |
-//! | Sales | Can go below 0 | Cut down to what is held |
+//! | Sales | Can go below 0, unless `closes` is set | Cut down to what is held |
 //! | Fee and slippage | None | Both |
-//! | Orders by hand, replacing, the stop of an order | None | As in engine ADR 0105 |
+//! | The stop of an order | Refuses the order | As in engine ADR 0105 |
 //! | A row dated before the last one | Taken in, as history | Refused |
 
 mod account;

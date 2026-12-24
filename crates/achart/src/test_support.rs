@@ -216,6 +216,7 @@ const fn panel_named(id: &'static str, name: &'static str) -> StaticManifest {
         version: "1.0.0",
         roles: &[Role::Panel],
         permissions: &[],
+        ..StaticManifest::BLANK
     }
 }
 
@@ -364,6 +365,7 @@ pub(crate) fn second_catalog_wasm() -> Vec<u8> {
         version: "1.0.0",
         roles: &[Role::Compute],
         permissions: &[],
+        ..StaticManifest::BLANK
     };
     const LEN: usize = SECOND.encoded_len();
     with_sections(
@@ -403,6 +405,7 @@ pub(crate) fn net_catalog_wasm() -> Vec<u8> {
         version: "1.0.0",
         roles: &[Role::Compute],
         permissions: &[StaticPermission::Net(&["api.example.com"])],
+        ..StaticManifest::BLANK
     };
     const LEN: usize = NET.encoded_len();
     with_sections(
@@ -424,6 +427,7 @@ pub(crate) fn broken_catalog_wasm() -> Vec<u8> {
         version: "1.0.0",
         roles: &[Role::Compute],
         permissions: &[],
+        ..StaticManifest::BLANK
     };
     const LEN: usize = BROKEN.encoded_len();
     with_sections(
@@ -480,6 +484,7 @@ pub(crate) fn feed_wasm() -> Vec<u8> {
             StaticPermission::Secrets(&["feed-key"]),
             StaticPermission::Storage,
         ],
+        ..StaticManifest::BLANK
     };
     const LEN: usize = FEED.encoded_len();
     with_sections(
@@ -566,6 +571,7 @@ const fn feed_with_role(roles: &'static [Role]) -> StaticManifest {
         version: "1.0.0",
         roles,
         permissions: &[],
+        ..StaticManifest::BLANK
     }
 }
 
@@ -583,6 +589,7 @@ pub(crate) fn feed_v2_wasm() -> Vec<u8> {
             StaticPermission::Storage,
             StaticPermission::Notify,
         ],
+        ..StaticManifest::BLANK
     };
     const LEN: usize = FEED.encoded_len();
     with_sections(
@@ -605,6 +612,7 @@ pub(crate) fn provider_wasm() -> Vec<u8> {
         version: "1.0.0",
         roles: &[Role::Compute],
         permissions: &[],
+        ..StaticManifest::BLANK
     };
     const LEN: usize = PROVIDER.encoded_len();
     with_sections(
@@ -631,6 +639,7 @@ pub(crate) fn user_wasm() -> Vec<u8> {
         version: "1.0.0",
         roles: &[Role::Compute],
         permissions: &[],
+        ..StaticManifest::BLANK
     };
     const LEN: usize = USER.encoded_len();
     with_sections(
@@ -655,6 +664,7 @@ pub(crate) fn other_average_wasm() -> Vec<u8> {
         version: "1.0.0",
         roles: &[Role::Compute],
         permissions: &[],
+        ..StaticManifest::BLANK
     };
     const LEN: usize = OTHER.encoded_len();
     with_sections(
@@ -673,6 +683,7 @@ macro_rules! settings_wasm {
             version: "1.0.0",
             roles: &[Role::Compute],
             permissions: &[],
+            ..StaticManifest::BLANK
         };
         const LEN: usize = MANIFEST.encoded_len();
         const FIELDS: [StaticField; $count] = $fields;

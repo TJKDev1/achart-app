@@ -511,7 +511,7 @@ impl SettingsUi {
             return;
         };
         let measure = env.host.measurer();
-        commands.extend(open.draw(&origin, self.layout.window, env.theme, (lengths, measure)));
+        commands.extend(open.draw(&origin, self.layout.window, (lengths, measure)));
     }
 
     /// What the open card says, or `None` if no card is open or its value is the default now.

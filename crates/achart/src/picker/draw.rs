@@ -10,7 +10,7 @@ use achart_draw::theme::{ColorToken, FontToken, LengthToken, Theme, WeightToken}
 use achart_draw::{Command, Dash, Length, Paint, Point, Rect, Stroke};
 
 use super::{Row, Shown, Tab, View};
-use crate::panel::{POPOVER_STEP, floating};
+use crate::panel::floating;
 
 /// The widest the picker gets, in pixels.
 const MAX_WIDTH: f32 = 560.0;
@@ -127,7 +127,7 @@ pub(crate) fn draw(view: &View<'_>, surface: Surface<'_>) -> Drawn {
     }
     let Drawn { commands, hits } = painter.drawn;
     Drawn {
-        commands: floating(theme, POPOVER_STEP, panel, commands),
+        commands: floating(theme, panel, commands),
         hits,
     }
 }

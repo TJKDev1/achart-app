@@ -21,6 +21,7 @@ use achart_draw::text::Measure;
 use achart_draw::theme::Theme;
 use achart_draw::{Command, Rect};
 use achart_host::manifest::Permission;
+use achart_view::ZoneOffsets;
 
 use crate::bundled::{Bundled, is_loaded, is_tool, tool_problem};
 use crate::installed::is_bundled;
@@ -62,6 +63,9 @@ pub(crate) struct Trust {
     /// [`take_tool_loaded`](Self::take_tool_loaded) asks. `None` if none ended since.
     tool_loaded: Option<bool>,
     manager_message: Option<&'static str>,
+    /// Whether a copy of a plugin's log failed, until
+    /// [`take_copy_failed`](Self::take_copy_failed) asks.
+    copy_failed: bool,
     /// The time presses in the manager come at, by which it ignores the rest of a double click.
     pub(crate) clock: ManagerClock,
 }
@@ -123,7 +127,7 @@ pub(crate) enum Shown {
         prompt: PermissionPrompt,
     },
     /// The permission prompt for reviewing the installed `file`. Once the user decides, the
-    /// manager opens again if the review came `from` it.
+    /// manager shows again if the review came `from` it.
     Review {
         file: PluginFile,
         prompt: PermissionPrompt,
@@ -142,9 +146,10 @@ pub(crate) struct Ended {
 }
 
 /// Where a review was opened.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) enum Origin {
-    Manager,
+    /// The manager, which shows again as it was, such as on the plugin's page.
+    Manager(Box<PluginManager>),
     /// The source picker, which shows again when the prompt closes.
     Picker,
 }
@@ -166,6 +171,7 @@ impl Trust {
             removed: None,
             tool_loaded: None,
             manager_message: None,
+            copy_failed: false,
             clock: ManagerClock(monotonic_clock()),
         }
     }
@@ -463,7 +469,8 @@ impl Trust {
             Some(Shown::Install { file, .. }) => self.install(host, &file, &decision),
             Some(Shown::Review { file, from, .. }) => {
                 self.regranted = self.save_and_apply_review(host, &file, &decision);
-                if from == Origin::Manager {
+                if let Origin::Manager(manager) = from {
+                    self.shown = Some(Shown::Manager(manager));
                     self.reopen_manager(host);
                 }
             }
@@ -631,9 +638,26 @@ impl Trust {
         Some((id.clone(), apply_grants(host, id, approval)))
     }
 
+    /// Gives the open manager what the host's log says: which plugins stopped and why, and the lines
+    /// of the plugin whose page is open. Returns whether that changed what it shows.
+    pub(crate) fn read_log(&mut self, host: &Host) -> bool {
+        match &mut self.shown {
+            // The status bar shows times in UTC too.
+            Some(Shown::Manager(manager)) => manager.read_log(host.logs(), &ZoneOffsets::UTC),
+            Some(Shown::Setup { .. } | Shown::Install { .. } | Shown::Review { .. }) | None => {
+                false
+            }
+        }
+    }
+
     /// The manager closes first because trust screens cover message dialogs.
     pub(crate) fn take_manager_message(&mut self) -> Option<&'static str> {
         self.manager_message.take()
+    }
+
+    /// Whether a copy of a plugin's log failed since the last call.
+    pub(crate) fn take_copy_failed(&mut self) -> bool {
+        std::mem::take(&mut self.copy_failed)
     }
 
     /// Carries out what the user asked the manager for.
@@ -651,8 +675,13 @@ impl Trust {
                      Replace plugin.wasm with your plugin’s path.",
                 );
             }
+            ManagerRequest::Copy(text) => self.copy_log(host, &text),
             ManagerRequest::Review(id) => match self.installs.plugin(&id) {
-                Ok(Some(plugin)) => self.open_review(host, plugin, Origin::Manager),
+                Ok(Some(plugin)) => {
+                    if let Some(Shown::Manager(manager)) = self.shown.take() {
+                        self.open_review(host, plugin, Origin::Manager(manager));
+                    }
+                }
                 Ok(None) => self.reopen_manager(host),
                 Err(error) => report(&format!("can't review {id}: {error}")),
             },
@@ -679,6 +708,21 @@ impl Trust {
                 Ok(()) => self.removed(host, &id),
                 Err(error) => report(&format!("couldn't remove {id}: {error}")),
             },
+        }
+    }
+
+    /// Puts `text`, the log on the open page, on the clipboard.
+    fn copy_log(&mut self, host: &Host, text: &str) {
+        match host.copy_text(text) {
+            Ok(()) => {
+                if let Some(Shown::Manager(manager)) = &mut self.shown {
+                    manager.log_copied();
+                }
+            }
+            Err(error) => {
+                report(&format!("couldn't copy a plugin's log: {error}"));
+                self.copy_failed = true;
+            }
         }
     }
 

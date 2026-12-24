@@ -327,13 +327,13 @@ pub(crate) fn installed_commands(host: &Host) -> Commands {
     app
 }
 
-/// The commands the shell's Installed takes: the [`installed_commands`] and those that tell it the
-/// sources' timeframes ([`timeframe::timeframe_commands`]), and the one that opens the panels of its
-/// Trade mode ([`trade::open_command`]).
+/// The commands the shell's Installed takes: the [`installed_commands`], the one that opens the
+/// panels of its Trade mode ([`trade::open_command`]), and those that say why a timeframe it set was
+/// refused ([`timeframe::refusal_commands`]).
 pub(crate) fn shell_commands(host: &Host) -> Commands {
     let mut app = installed_commands(host);
-    app.commands.extend(timeframe::timeframe_commands(host));
     app.commands.extend(trade::open_command(host));
+    app.commands.extend(timeframe::refusal_commands());
     app
 }
 
@@ -564,6 +564,9 @@ impl AChart {
             report("a shell can't restore a plugin");
             return false;
         }
+        if self.timeframe_refused(window, command) {
+            return true;
+        }
         if command == crate::indicators::REMOVE {
             return self.removals_from_menu(host, window);
         }
@@ -589,7 +592,9 @@ impl AChart {
             }
             // The host already updated the chart in the graph; redraw to reflect it.
             ShellEffect::SymbolChanged(_) => true,
-            ShellEffect::TimeframeChanged { window, chart, .. } => self.retime(host, window, chart),
+            effect @ (ShellEffect::TimeframeChanged { .. } | ShellEffect::SetTimeframe { .. }) => {
+                self.timeframe_set(host, &effect)
+            }
             ShellEffect::RunCommand {
                 window, command, ..
             } => self.run_for_shell(host, window, &command),
@@ -816,6 +821,33 @@ impl AChart {
         self.windows
             .focused()
             .or_else(|| self.windows.keys().first().copied())
+    }
+
+    /// The plugin manager if it is open in `window`, with the toast `above` the window's foot over it
+    /// if that says what became of a press there.
+    fn draw_manager(
+        &mut self,
+        host: &Host,
+        (window, size): (WindowKey, LogicalSize<u32>),
+        above: f32,
+    ) -> Vec<Command> {
+        if self.trust_window() != Some(window) {
+            return Vec::new();
+        }
+        let mut commands = self.trust.draw(&self.theme, size, host.measurer());
+        if self.toasts.is_over_manager() {
+            let surface = Surface {
+                theme: &self.theme,
+                size,
+            };
+            let foot = Foot {
+                surface,
+                above,
+                measure: host.measurer(),
+            };
+            commands.extend(self.toasts.draw(window, foot));
+        }
+        commands
     }
 
     /// Opens the plugin manager over the palette, which it closes, and says whether it opened.
@@ -1337,6 +1369,9 @@ impl AChart {
         let redraw = self.trust.input(host, input, &self.theme, size);
         if let Some(message) = self.trust.take_manager_message() {
             crate::dialogs::message(&mut self.dialogs, message);
+        }
+        if self.trust.take_copy_failed() {
+            self.toasts.copy_failed(window, self.content_revision(host));
         }
         if let Some(shown) = self.trust.take_began(window) {
             self.notices.show_until_taken_down(shown, "Installing");
@@ -1864,16 +1899,16 @@ impl MultiWindowApp for AChart {
         let noticed = self.notices.take_changed();
         let toasted = self.toasts.take_changed();
         let paletted = self.palette.take_redraw();
-        Ok(
-            received
-                || heard
-                || quoted
-                || shell_changed
-                || picked
-                || noticed
-                || toasted
-                || paletted,
-        )
+        let logged = self.trust.read_log(host);
+        Ok(received
+            || heard
+            || quoted
+            || shell_changed
+            || picked
+            || noticed
+            || toasted
+            || paletted
+            || logged)
     }
 
     fn draw(
@@ -1938,9 +1973,7 @@ impl MultiWindowApp for AChart {
                 .draw(&self.theme, size, host.measurer())
                 .commands,
         );
-        if self.trust_window() == Some(window) {
-            commands.extend(self.trust.draw(&self.theme, size, host.measurer()));
-        }
+        commands.extend(self.draw_manager(host, (window, size), above));
         Ok(commands)
     }
 

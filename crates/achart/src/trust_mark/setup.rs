@@ -16,7 +16,7 @@ use achart_ui::{
 };
 
 use super::{format_hex_color, parse_hex_color};
-use crate::panel::{SCREEN_STEP, floating, rounded};
+use crate::panel::{floating, rounded};
 
 /// Heading drawn beside the live trust mark badge preview.
 const HEADING: &str = "Choose trust mark";
@@ -204,7 +204,7 @@ impl TrustMarkSetup {
             .text_area
             .map(|area| translate_text_area(area, self.layout.body.x, self.layout.body.y));
         let mut drawn = vec![fill(self.layout.window, ColorToken::Scrim)];
-        drawn.extend(floating(theme, SCREEN_STEP, self.layout.panel, commands));
+        drawn.extend(floating(theme, self.layout.panel, commands));
         drawn
     }
 

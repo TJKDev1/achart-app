@@ -6,13 +6,13 @@ use achart_sdk::draw::input::{Button, PointerAction};
 use achart_sdk::draw::text::{Measure, Metrics, Run};
 use achart_sdk::draw::theme::{ColorToken, LengthToken, Lengths, WeightToken};
 use achart_sdk::draw::{Command, Paint, Point, Weight};
-use achart_sdk::shell::{ChartSource, Installed, Item, KeyboardTarget, ShellInput, WindowView};
+use achart_sdk::shell::{Installed, Item, KeyboardTarget, ShellInput, WindowView};
 
 use super::details::text_origins;
 use super::top_bar::{bar_paints, colors};
 use super::{
     FixedMeasure, Recorded, Recorder, click, pointer_event, run_cmd, sample_chart, sample_view,
-    send, two_chart_view,
+    send, source_named, two_chart_view,
 };
 use crate::Workstation;
 use crate::chrome::{Message, Tab};
@@ -66,14 +66,8 @@ fn the_bar_acts_on_the_chart_pressed_last() {
 #[test]
 fn everything_in_the_bar_and_the_status_bar_is_the_active_charts() {
     let mut view = two(SECOND);
-    view.charts[0].source = Some(ChartSource {
-        name: "Sample".into(),
-        connection: None,
-    });
-    view.charts[1].source = Some(ChartSource {
-        name: "Kraken".into(),
-        connection: None,
-    });
+    view.charts[0].source = Some(source_named("Sample"));
+    view.charts[1].source = Some(source_named("Kraken"));
     let mut shell: Workstation<Recorder> = Workstation::default();
     show(&mut shell, &view);
     let chart = shell.state.active_chart(&view).unwrap();
@@ -352,10 +346,7 @@ fn unlike(keyboard: KeyboardTarget) -> WindowView {
     view.charts[0].symbol = "BTC/USD".into();
     view.charts[1].symbol = "LONGNAME/USD".into();
     for (chart, name) in view.charts.iter_mut().zip(["Sample", "A longer source"]) {
-        chart.source = Some(ChartSource {
-            name: name.into(),
-            connection: None,
-        });
+        chart.source = Some(source_named(name));
         chart.timeframe = "1h".into();
     }
     view

@@ -284,6 +284,19 @@ fn it_loads_the_history_then_follows_the_forming_bar() {
     assert_eq!(run.requests().len(), 1, "the feed alone, no more requests");
 }
 
+/// The app names the step of a changed timeframe by taking it back and making it again, which starts
+/// the source three times before it steps. Only the last one may ask Kraken for anything.
+#[test]
+fn a_source_replaced_before_its_first_step_sends_nothing() {
+    let mut run = Run::new(TestHost::default(), &defaults());
+    assert!(run.requests().is_empty(), "a start alone sends nothing");
+    assert_eq!(run.socket_count(), 0, "and opens nothing");
+    run = Run::new(run.host, &defaults());
+    run.step_at(0, true).unwrap();
+    assert_eq!(run.requests(), [HISTORY_URL], "one request for both");
+    assert_eq!(run.socket_count(), 1, "and one connection");
+}
+
 #[test]
 fn the_history_gives_the_columns_their_decimals() {
     let mut run = live_run();

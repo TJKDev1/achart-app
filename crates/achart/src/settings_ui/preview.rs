@@ -30,6 +30,8 @@ impl Preview {
         view.forget_pointer();
         // It says whether that changed anything, and nothing was drawn yet.
         let _changed = view.set_show_legend(false);
+        // The window's readout isn't in the preview, so its lines needn't start right of it.
+        let _changed = view.set_header_width(None);
         Self {
             view,
             drawn: Vec::new(),

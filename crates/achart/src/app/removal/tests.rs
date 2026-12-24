@@ -1,4 +1,9 @@
+mod page;
+
+use std::cell::RefCell;
 use std::fs;
+use std::path::Path;
+use std::rc::Rc;
 
 use achart_chart::ChartView;
 use achart_core::{
@@ -16,6 +21,7 @@ use achart_draw::{Command, Point};
 use achart_host::catalog::{Entry, EntryKind};
 use achart_host::palette::PanePlace;
 use achart_host::settings_schema::ToSchema;
+use achart_host::{Clipboard, LogLevel, MemoryClipboard};
 use achart_view::{Beside, Direction, LinkGroup, Place};
 
 use crate::app::tests::{press, primary_key};
@@ -30,7 +36,7 @@ use crate::removal::{self, PRICES_COMMAND, REMOVED_COMMAND};
 use crate::settings_ui::{Action, Change, EditTarget};
 use crate::test_support::{
     CATALOG_ID, PROVIDER_ID, USER_ID, add_kraken, add_plugin_node, app_without, catalog_wasm,
-    empty_folder, full_app, named_key_press, provider_wasm, user_wasm,
+    empty_folder, full_app, named_key_press, provider_wasm, slow_presses, user_wasm,
 };
 use crate::trust::ManagerClock;
 use crate::trust::{Shown, Trust};
@@ -92,8 +98,14 @@ fn type_text(app: &mut AChart, host: &mut Host, window: WindowKey, text: &str) -
         .unwrap()
 }
 
-/// Clicks `label` on the manager's row that shows `name`.
-fn click_in_row(app: &mut AChart, host: &mut Host, window: WindowKey, name: &str, label: &str) {
+/// Clicks `label` on the manager's row that shows `name`, and returns where.
+fn click_in_row(
+    app: &mut AChart,
+    host: &mut Host,
+    window: WindowKey,
+    name: &str,
+    label: &str,
+) -> Point {
     let found = texts(app, host, window);
     // The manager draws last, over the window.
     let (_, row) = found.iter().rfind(|(text, _)| text == name).unwrap();
@@ -102,6 +114,7 @@ fn click_in_row(app: &mut AChart, host: &mut Host, window: WindowKey, name: &str
         .rfind(|(text, at)| text == label && (at.y - row.y).abs() < 6.0)
         .unwrap_or_else(|| panic!("no {label} beside {name}: {found:?}"));
     click(app, host, window, *at);
+    *at
 }
 
 fn is_removed(host: &Host, id: &str) -> bool {
@@ -123,6 +136,92 @@ fn remove(app: &mut AChart, host: &mut Host, window: WindowKey, id: &str) {
 
 fn restore(app: &mut AChart, host: &mut Host, window: WindowKey, id: &str) {
     ask(app, host, window, ManagerRequest::RestoreBundled(id.into()));
+}
+
+#[test]
+fn a_plugins_page_shows_its_log_and_follows_it() {
+    let folder = empty_folder("manager-log");
+    let (mut app, mut host, window) = full_app(&folder);
+    assert!(app.run_command(&mut host, window, PLUGINS));
+    let found = texts(&mut app, &mut host, window);
+    let (_, name) = found.iter().rfind(|(text, _)| text == "Sample").unwrap();
+    click(&mut app, &mut host, window, *name);
+    // The host calls it after each input and each step.
+    assert!(app.delivered(&mut host).unwrap(), "the page has a log");
+    assert!(draws(&mut app, &mut host, window, "Nothing logged"));
+    assert!(!app.delivered(&mut host).unwrap(), "nothing new");
+
+    let log = host.logs().written_by(SAMPLE_SOURCE);
+    log.write(LogLevel::Warn, "Lost a bar");
+    assert!(app.delivered(&mut host).unwrap(), "a line more");
+    assert!(draws(&mut app, &mut host, window, "Lost a bar"));
+
+    app.trust.shown = None;
+    log.write(LogLevel::Warn, "Lost another");
+    assert!(!app.delivered(&mut host).unwrap(), "no page to show it");
+}
+
+/// A clipboard that can't be written, as without a display server.
+struct Unreachable;
+
+impl Clipboard for Unreachable {
+    fn read_text(&mut self) -> Result<Option<String>, String> {
+        Err("no display server".into())
+    }
+
+    fn write_text(&mut self, _text: &str) -> Result<(), String> {
+        Err("no display server".into())
+    }
+}
+
+/// The app with the page of the sample source open in the manager, whose log has one line.
+fn app_with_a_log(folder: &Path) -> (AChart, Host, WindowKey) {
+    let (mut app, mut host, window) = full_app(folder);
+    assert!(app.run_command(&mut host, window, PLUGINS));
+    let found = texts(&mut app, &mut host, window);
+    let (_, name) = found.iter().rfind(|(text, _)| text == "Sample").unwrap();
+    click(&mut app, &mut host, window, *name);
+    let log = host.logs().written_by(SAMPLE_SOURCE);
+    log.write(LogLevel::Warn, "Lost a bar");
+    assert!(app.delivered(&mut host).unwrap());
+    (app, host, window)
+}
+
+fn click_text(app: &mut AChart, host: &mut Host, window: WindowKey, text: &str) {
+    let found = texts(app, host, window);
+    let (_, at) = found.iter().rfind(|(content, _)| content == text).unwrap();
+    click(app, host, window, *at);
+}
+
+#[test]
+fn a_plugins_log_goes_to_the_clipboard() {
+    let folder = empty_folder("manager-copy");
+    let (mut app, mut host, window) = app_with_a_log(&folder);
+    let clipboard = Rc::new(RefCell::new(MemoryClipboard::default()));
+    host.set_clipboard(Rc::<RefCell<MemoryClipboard>>::clone(&clipboard));
+    click_text(&mut app, &mut host, window, "Copy");
+    let copied = clipboard.borrow().text.clone().unwrap();
+    assert!(copied.contains("Lost a bar"), "{copied}");
+    assert!(draws(&mut app, &mut host, window, "Copied"));
+    assert!(!draws(&mut app, &mut host, window, "Copy failed"));
+}
+
+#[test]
+fn a_copy_that_fails_says_so_over_the_manager() {
+    let folder = empty_folder("manager-copy-fails");
+    let (mut app, mut host, window) = app_with_a_log(&folder);
+    host.set_clipboard(Rc::new(RefCell::new(Unreachable)));
+    // A toast from before stays under the manager.
+    app.toasts
+        .edited(window, "Edited", app.content_revision(&host));
+    let last = |app: &mut AChart, host: &mut Host| texts(app, host, window).pop().unwrap().0;
+    assert_ne!(last(&mut app, &mut host), "Undo");
+
+    click_text(&mut app, &mut host, window, "Copy");
+    assert_eq!(last(&mut app, &mut host), "Copy failed", "drawn last");
+    assert!(!draws(&mut app, &mut host, window, "Copied"));
+    assert!(app.trust.is_open(), "the page stays");
+    assert!(!app.trust.take_copy_failed(), "said once");
 }
 
 #[test]
@@ -156,10 +255,44 @@ fn a_double_click_on_remove_does_not_answer_what_it_asks() {
     let (mut app, mut host, window) = full_app(&folder);
     app.trust.clock = ManagerClock::at(|| 0);
     app.run_command(&mut host, window, PLUGINS);
-    click_in_row(&mut app, &mut host, window, "Sample", "Remove");
-    click_in_row(&mut app, &mut host, window, "Sample", "Remove");
+    let at = click_in_row(&mut app, &mut host, window, "Sample", "Remove");
+    click(&mut app, &mut host, window, at);
     assert!(!is_removed(&host, SAMPLE_SOURCE));
     assert!(draws(&mut app, &mut host, window, "1 chart goes empty"));
+}
+
+#[test]
+fn a_second_press_at_once_on_the_questions_own_remove_answers_it() {
+    let folder = empty_folder("remove-answer");
+    let (mut app, mut host, window) = full_app(&folder);
+    app.trust.clock = ManagerClock::at(|| 0);
+    app.run_command(&mut host, window, PLUGINS);
+    let asked = click_in_row(&mut app, &mut host, window, "Sample", "Remove");
+    let answered = click_in_row(&mut app, &mut host, window, "Sample", "Remove");
+    assert_ne!(asked, answered, "the question has a button of its own");
+    assert!(is_removed(&host, SAMPLE_SOURCE));
+}
+
+#[test]
+fn a_second_enter_at_once_does_not_answer_what_the_first_one_asks() {
+    for (clock, goes) in [(ManagerClock::at(|| 0), false), (slow_presses(), true)] {
+        let folder = empty_folder(&format!("remove-double-enter-{goes}"));
+        let (mut app, mut host, window) = full_app(&folder);
+        app.trust.clock = clock;
+        app.run_command(&mut host, window, PLUGINS);
+        // The name of the first row, then its Remove.
+        for key in [NamedKey::ArrowDown, NamedKey::Tab, NamedKey::Enter] {
+            press(&mut app, &mut host, window, &named_key_press(key));
+        }
+        assert!(draws(&mut app, &mut host, window, "1 chart goes empty"));
+        press(
+            &mut app,
+            &mut host,
+            window,
+            &named_key_press(NamedKey::Enter),
+        );
+        assert_eq!(is_removed(&host, SAMPLE_SOURCE), goes);
+    }
 }
 
 #[test]
@@ -1304,9 +1437,7 @@ fn a_close_among_other_edits_of_the_shell_stays_as_it_is() {
 /// The app with a Kraken pane that the shell closed while Kraken was removed and its module
 /// couldn't be read, then a later edit, and Kraken back. Returns the closed chart, the other one
 /// and Kraken.
-fn restored_after_a_lost_close(
-    folder: &std::path::Path,
-) -> (AChart, Host, WindowKey, [ChartId; 2], NodeId) {
+fn restored_after_a_lost_close(folder: &Path) -> (AChart, Host, WindowKey, [ChartId; 2], NodeId) {
     let (mut app, mut host, window) = full_app(folder);
     let first = chart_in(&app, window);
     let left = split(&mut app, &mut host, window, first);
