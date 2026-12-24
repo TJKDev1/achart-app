@@ -243,10 +243,12 @@ fn the_price_says_what_is_wrong_with_it() {
     assert_eq!(said(buy, Kind::Limit, "96631.9"), "Fills now");
     assert_eq!(said(sell, Kind::Limit, "96632"), "");
     assert_eq!(said(sell, Kind::Limit, "96631.9"), "Fills now");
-    assert_eq!(said(buy, Kind::Stop, "96631.9"), "Below market");
+    assert_eq!(said(buy, Kind::Stop, "96631.8"), "Below market");
+    assert_eq!(said(buy, Kind::Stop, "96631.9"), "Fills now");
     assert_eq!(said(buy, Kind::Stop, "96632"), "");
     assert_eq!(said(sell, Kind::Stop, "96632"), "Above market");
-    assert_eq!(said(sell, Kind::Stop, "96631.9"), "");
+    assert_eq!(said(sell, Kind::Stop, "96631.9"), "Fills now");
+    assert_eq!(said(sell, Kind::Stop, "96631.8"), "");
     assert_eq!(said(buy, Kind::Limit, "80000"), "\u{2212}17% from last");
     assert_eq!(said(sell, Kind::Limit, "110000"), "+14% from last");
     assert_eq!(said(buy, Kind::Limit, "86968.7"), "\u{2212}10% from last");
@@ -1229,4 +1231,51 @@ fn a_market_without_terms_takes_what_was_typed() {
     assert_eq!(all.stops_at(), None, "{all:?}");
     let left = 31_540.21 - all.worst.unwrap();
     assert!((0.0..1e-6).contains(&left), "{left}");
+}
+
+#[test]
+fn a_remark_never_takes_the_place_of_a_mistake() {
+    let remark = || Problem::Odd("Fills now".to_owned());
+    let mistakes = [
+        Problem::Wrong("Not a price".to_owned()),
+        Problem::Missing("Enter price"),
+    ];
+    for mistake in mistakes {
+        for problems in [[mistake.clone(), remark()], [remark(), mistake.clone()]] {
+            let mut sums = Sums::default();
+            for problem in problems {
+                sums.say(Field::Price, problem);
+            }
+            assert_eq!(sums.problem(Field::Price), Some(&mistake));
+            assert_eq!(sums.stops_at(), Some(Field::Price));
+        }
+    }
+    let mut sums = Sums::default();
+    sums.say(Field::Price, remark());
+    assert_eq!(sums.problem(Field::Price), Some(&remark()));
+    assert_eq!(sums.stops_at(), None);
+}
+
+#[test]
+fn a_price_is_far_from_the_last_one_past_a_tenth_of_it() {
+    let mut account = paper();
+    account.bars = data("time close", &["9/13:04 1000"]);
+    let books = read(&account);
+    let said = |side, price: &str| {
+        let sums = sums(&draft(side, Kind::Limit, price, "0.01"), &books);
+        wrong(&sums, Field::Price)
+    };
+    assert_eq!(said(Side::Buy, "900"), "");
+    assert_eq!(said(Side::Buy, "899.9"), "\u{2212}10% from last");
+    assert_eq!(said(Side::Sell, "1100"), "");
+    assert_eq!(said(Side::Sell, "1100.1"), "+10% from last");
+}
+
+#[test]
+fn nothing_has_no_share() {
+    let broke = read(&holding("0 - 0 0 0"));
+    for draft in [buy("95400", "0.05"), sell("97000", "0.05")] {
+        let sums = sums(&draft, &broke);
+        assert_eq!((sums.free, sums.share), (Some(0.0), None));
+    }
 }

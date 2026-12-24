@@ -133,7 +133,7 @@ impl Sums {
     }
 
     /// Notes `problem`, unless something that is worse is wrong with `field` already.
-    fn say(&mut self, field: Field, problem: Problem) {
+    pub(crate) fn say(&mut self, field: Field, problem: Problem) {
         if let Some(place) = self.problems.get_mut(field as usize)
             && (place.is_none() || !matches!(problem, Problem::Odd(_)))
         {
@@ -203,12 +203,12 @@ impl Work<'_> {
         let distance = (price / last - 1.0) * 100.0;
         sums.distance = Some(distance);
         match (self.draft.kind, self.draft.side) {
-            (Kind::Stop, Side::Buy) if price <= last => sums.wrong(Field::Price, "Below market"),
+            (Kind::Stop, Side::Buy) if price < last => sums.wrong(Field::Price, "Below market"),
             (Kind::Stop, Side::Sell) if price > last => sums.wrong(Field::Price, "Above market"),
             _ if self.fills_now(price) => {
                 sums.say(Field::Price, Problem::Odd("Fills now".to_owned()));
             }
-            _ if distance.abs() > FAR * 100.0 => {
+            _ if (price - last).abs() > FAR * last => {
                 let far = with_sign(distance, format!("{}%", number(distance, 0)));
                 sums.say(Field::Price, Problem::Odd(format!("{far} from last")));
             }
@@ -216,15 +216,17 @@ impl Work<'_> {
         }
     }
 
-    /// Whether a limit at `price` takes the price that is there, instead of resting.
+    /// Whether an order at `price` trades at the next price if that is the last one again, instead of
+    /// resting: a limit that allows it, or a stop that it reaches. A stop does so at exactly its own
+    /// price, on both sides, as at the paper account. One that is past it is a mistake.
     fn fills_now(&self, price: f64) -> bool {
-        self.draft.kind == Kind::Limit
-            && self.on.books.last.is_some_and(|last| {
-                if self.is_buy() {
-                    price >= last
-                } else {
-                    price <= last
-                }
+        self.on
+            .books
+            .last
+            .is_some_and(|last| match (self.draft.kind, self.draft.side) {
+                (Kind::Market, _) => false,
+                (Kind::Limit, Side::Buy) | (Kind::Stop, Side::Sell) => price >= last,
+                (Kind::Limit, Side::Sell) | (Kind::Stop, Side::Buy) => price <= last,
             })
     }
 
@@ -268,7 +270,7 @@ impl Work<'_> {
         let orders = books.orders_with(&self.on.market.unknown);
         let coming = orders.iter().filter_map(|order| order.remaining);
         let held = books.standing.map(|standing| standing.position);
-        let sizes = coming.chain(held).filter(|&size| size > 0.0);
+        let sizes = coming.chain(held).filter(|&size| size >= 0.0);
         let steps = sizes.filter_map(|size| step.count(step.up(size)));
         MOST - steps.sum::<i128>()
     }
@@ -321,6 +323,7 @@ impl Work<'_> {
         } else {
             Some(size)
         };
+        // Of nothing there is no share.
         let free = sums.free.filter(|&free| free > 0.0);
         sums.share = taken.zip(free).map(|(taken, free)| taken / free * 100.0);
     }

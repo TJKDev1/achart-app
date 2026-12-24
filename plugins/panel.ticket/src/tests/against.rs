@@ -10,7 +10,7 @@ use achart_plugin_broker_paper::{
 
 use super::made::{Account, STANDING, data};
 use super::{read, sums, wrong};
-use crate::{Draft, Exits, Kind, Resting, Side, Texts, Unit};
+use crate::{Draft, Exits, Field, Kind, Resting, Side, Texts, Unit};
 
 const SECOND: i64 = 1_000_000_000;
 
@@ -298,6 +298,40 @@ fn a_buy_with_all_the_cash_is_taken_and_a_little_more_is_not() {
         *taken.entry(format!("{kind:?}")).or_insert(0) += 1;
     }
     assert!(taken.values().all(|&count| count > 200), "{taken:?}");
+}
+
+#[test]
+fn a_stop_at_the_last_price_is_taken_and_trades_at_the_next() {
+    for (side, quantity, left) in [(Side::Buy, 1.0, 3.0), (Side::Sell, -1.0, 1.0)] {
+        let market = Market::new(1, 4, None).unwrap();
+        let costs = Costs::new(0, 0).unwrap();
+        let mut desk = Desk {
+            paper: Paper::new(market, costs, 1_000.0).unwrap(),
+            decimals: (1, 4),
+            costs: (0, 0),
+            smallest: 0.0001,
+            price: 100.0,
+            now: 0,
+        };
+        desk.trade(Vec::new(), Vec::new());
+        desk.trade(Vec::new(), vec![desk.row(1, 2.0)]);
+        desk.trade(Vec::new(), Vec::new());
+        assert_eq!(desk.paper.standing().position.to_string(), "2");
+
+        let draft = draft(side, Kind::Stop, (Unit::Coins, "1"), 100.0);
+        let sums = sums(&draft, &desk.books());
+        assert_eq!(sums.stops_at(), None, "{side:?}");
+        assert_eq!(wrong(&sums, Field::Price), "Fills now", "{side:?}");
+        let row = Row {
+            stop: Some(100.0),
+            ..desk.row(2, quantity)
+        };
+        assert_eq!(desk.place(row), [], "{side:?}");
+        assert_eq!(desk.paper.open_orders().len(), 1);
+        desk.trade(Vec::new(), Vec::new());
+        assert_eq!(desk.paper.open_orders().len(), 0, "{side:?}");
+        assert_eq!(desk.paper.standing().position.to_string(), left.to_string());
+    }
 }
 
 #[test]
