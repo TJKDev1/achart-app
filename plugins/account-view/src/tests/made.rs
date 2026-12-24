@@ -42,7 +42,9 @@ fn column(name: &str, cells: &[&str]) -> Column {
                 .map(|cell| time(if cell == "-" { "1" } else { cell }))
                 .collect(),
         ),
-        "id" => ColumnValues::I64(given.map(|cell| cell.parse().unwrap_or_default()).collect()),
+        "id" | "exits" => {
+            ColumnValues::I64(given.map(|cell| cell.parse().unwrap_or_default()).collect())
+        }
         "strategy" | "closes" => ColumnValues::Bool(given.map(|cell| cell == "yes").collect()),
         "reason" | "message" => {
             let texts: Vec<String> = given.map(|cell| cell.replace('_', " ")).collect();

@@ -5,6 +5,10 @@ use achart_sdk::view::{Clock, DateOrder, Locale, Notation, NumberFormat};
 
 /// The true minus, as in the design.
 const MINUS: char = '\u{2212}';
+/// The most digits of which an `f64` holds every number.
+const DIGITS: usize = 15;
+/// The most decimals a market's prices and sizes have.
+const MOST_DECIMALS: usize = 12;
 
 /// How the panels write numbers and times. The host doesn't tell a panel the user's own way yet.
 #[must_use]
@@ -32,44 +36,62 @@ pub fn number(value: f64, decimals: u8) -> String {
 /// The fewest decimals that write `value` as it is.
 #[must_use]
 pub fn needed_decimals(value: f64) -> u8 {
-    let text = exact(value, 0);
-    let decimals = text
-        .split_once('.')
-        .map_or(0, |(_, decimals)| decimals.len());
+    decimals_in(&exact(value, 0))
+}
+
+fn decimals_in(text: &str) -> u8 {
+    let decimals = text.split_once('.');
+    let decimals = decimals.map_or(0, |(_, decimals)| decimals.len());
     u8::try_from(decimals).unwrap_or(u8::MAX)
 }
 
-/// `value` as it is, with at least so many decimals. It is rounded only past the eighth, where
-/// an `f64` has no more than what adding up left there, and never to 0.
+/// How many decimals of `value` are sure: an `f64` holds 15 digits, and what it has after them is
+/// what adding up left there. No market has more than 12.
+#[must_use]
+pub fn sure_decimals(value: f64) -> u8 {
+    let whole = format!("{:.0}", value.abs()).len();
+    let decimals = DIGITS.saturating_sub(whole).min(MOST_DECIMALS);
+    u8::try_from(decimals).unwrap_or(u8::MAX)
+}
+
+/// `value` as it is, with at least so many decimals. It is rounded only past those that are
+/// [sure](sure_decimals), and never to 0.
 #[must_use]
 pub fn exact(value: f64, least: u8) -> String {
-    let mut text = number(value, least.max(8));
-    let point = text.find('.').unwrap_or(text.len());
-    let shortest = if least == 0 {
-        point
+    // The text of an `f64` is the shortest one that is that number.
+    let own = decimals_in(&value.to_string());
+    let most = if own <= least {
+        own
     } else {
-        point + 1 + usize::from(least)
+        sure_decimals(value).max(least)
     };
-    while text.len() > shortest && text.ends_with(['0', '.']) {
+    let text = with_decimals(value, least, most);
+    if value == 0.0 || !is_zero(&text) {
+        return text;
+    }
+    let mut finer = (most..=u8::MAX).map(|decimals| number(value, decimals));
+    finer.find(|text| !is_zero(text)).unwrap_or(text)
+}
+
+/// `value` rounded to `most` decimals, without the zeros at its end past the first `least`.
+#[must_use]
+pub fn with_decimals(value: f64, least: u8, most: u8) -> String {
+    let mut text = number(value, most.max(least));
+    while decimals_in(&text) > least && text.ends_with('0') {
         text.pop();
     }
-    let mut finer = 9..=u8::MAX;
-    while is_zero(&text) && value != 0.0 {
-        let Some(decimals) = finer.next() else {
-            break;
-        };
-        text = number(value, decimals);
+    if text.ends_with('.') {
+        text.pop();
     }
     text
 }
 
-/// The sum of two sizes or amounts. An `f64` holds 15 digits, and what it has after them in a sum
-/// isn't the sum's.
+/// The sum of two sizes or amounts, without what an `f64` has after its 15 digits.
 #[must_use]
 pub fn add(one: f64, other: f64) -> f64 {
     let sum = one + other;
     let whole = format!("{:.0}", one.abs().max(other.abs()));
-    let decimals = 15_usize.saturating_sub(whole.len());
+    let decimals = DIGITS.saturating_sub(whole.len());
     format!("{sum:.decimals$}").parse().unwrap_or(sum)
 }
 
@@ -117,7 +139,7 @@ pub fn money(value: f64, currency: &str) -> String {
 }
 
 /// The sign before an amount of `currency`.
-fn money_sign(currency: &str) -> Option<char> {
+pub(crate) fn money_sign(currency: &str) -> Option<char> {
     match currency {
         "USD" => Some('$'),
         "EUR" => Some('€'),
@@ -129,7 +151,8 @@ fn money_sign(currency: &str) -> Option<char> {
 
 /// How many decimals an amount of `currency` has. One that isn't money of a country or pegged to it is
 /// a coin, whose amounts have 8.
-fn money_decimals(currency: &str) -> u8 {
+#[must_use]
+pub fn money_decimals(currency: &str) -> u8 {
     match currency {
         "JPY" | "KRW" => 0,
         "USD" | "EUR" | "GBP" | "CHF" | "CAD" | "AUD" | "USDT" | "USDC" | "DAI" => 2,

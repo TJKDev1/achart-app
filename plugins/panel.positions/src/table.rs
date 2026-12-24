@@ -296,7 +296,7 @@ pub(crate) fn count(tab: Tab, books: &Books, market: &Market) -> Option<usize> {
             let holds = |standing: Standing| standing.position != 0.0;
             usize::from(books.standing.is_some_and(holds))
         }
-        Tab::Orders => orders(books, market).len(),
+        Tab::Orders => books.orders_with(&market.unknown).len(),
         Tab::Balances | Tab::History => 0,
     };
     (count > 0).then_some(count)
@@ -311,24 +311,6 @@ pub(crate) fn empty(tab: Tab, books: &Books) -> &'static str {
         Tab::History => books.knows_news,
     };
     if is_known { tab.empty() } else { NONE }
-}
-
-/// The orders that rest, those whose outcome nobody knows first. One of those that the broker still
-/// lists is one order, with the broker's numbers.
-fn orders(books: &Books, market: &Market) -> Vec<Order> {
-    let mut listed: Vec<Option<Order>> = books.orders.iter().copied().map(Some).collect();
-    let mut orders = Vec::new();
-    for unknown in &market.unknown {
-        let mut places = listed.iter_mut();
-        let same = places.find(|place| place.is_some_and(|order| order.name.is(unknown.name)));
-        let order = same.and_then(Option::take).unwrap_or(*unknown);
-        orders.push(Order {
-            is_unknown: true,
-            ..order
-        });
-    }
-    orders.extend(listed.into_iter().flatten());
-    orders
 }
 
 /// The profit or loss in percent of `price` against `base`.
@@ -389,7 +371,7 @@ impl Write<'_> {
     /// price here says that the position has that exit and "None" that it hasn't, so both show only
     /// where that is sure.
     fn exits(&self, is_stop: bool) -> Cell {
-        let orders = orders(self.books, self.market);
+        let orders = self.books.orders_with(&self.market.unknown);
         let closing = || {
             let orders = orders.iter();
             orders.filter(|order| self.closes(order) != Some(false))
@@ -430,7 +412,7 @@ impl Write<'_> {
             Head::right("Value").goes(0),
             Head::right("P/L"),
         ];
-        let orders = orders(self.books, self.market);
+        let orders = self.books.orders_with(&self.market.unknown);
         let has_unknown = orders.iter().any(|order| order.is_unknown);
         if has_unknown {
             heads.push(Head::right("State").untitled().goes(9));
@@ -505,7 +487,7 @@ impl Write<'_> {
             return self.gain(None);
         }
         let average = self.books.standing.and_then(|standing| standing.average);
-        let known = price.zip(average).zip(self.books.taker_fee);
+        let known = price.zip(average).zip(self.books.terms.taker_fee);
         // A sale that closes has a size below 0.
         let sold = order.remaining.map(|size| -size);
         let gain = known.zip(sold).map(|(((price, average), fee), sold)| {
@@ -640,7 +622,7 @@ impl Write<'_> {
     /// An order's type. One that came as another's target says so.
     fn kind(&self, order: &Order) -> Cell {
         let has_no_stop = order.prices.is_some_and(|prices| prices.stop.is_none());
-        if order.is_exit && has_no_stop && self.closes(order) == Some(true) {
+        if order.of.is_some() && has_no_stop && self.closes(order) == Some(true) {
             Cell::text("Target")
         } else {
             kind(order.prices)

@@ -5,15 +5,17 @@ use achart_sdk::core::{
 use achart_sdk::panel::AppData;
 use achart_sdk::view::ZoneOffsets;
 
-use crate::books::{self, Books, Changed, Name, News, Order, Outcome, Prices};
+use crate::books::{self, Books, Changed, Name, News, Order, Outcome, Prices, Terms};
 use crate::market::{self as markets, Broker, MARKET, Market};
 use crate::numbers::{
-    add, amount, exact, is_zero, locale, money, needed_decimals, percentage, with_sign,
+    add, amount, exact, is_zero, locale, money, needed_decimals, percentage, sure_decimals,
+    with_decimals, with_sign,
 };
 use crate::reason::{What, is_cut, is_new_order, is_refusal, known, one_line};
 use made::{Account, FILLS, LIVE, STANDING, TERMS, data, market, time};
 
 mod made;
+mod typed;
 
 /// A node that only reads an account.
 #[derive(Debug, Default)]
@@ -67,7 +69,10 @@ fn an_account_is_read_by_the_names_of_its_columns() {
     );
     let cash = (standing.cash, standing.free_cash);
     assert_eq!(cash, (Some(36_342.18), Some(31_540.21)));
-    assert_eq!((books.last, books.taker_fee), (Some(96_631.9), Some(0.004)));
+    assert_eq!(
+        (books.last, books.terms.taker_fee),
+        (Some(96_631.9), Some(0.004))
+    );
     assert!(books.knows_orders && books.knows_news);
     let stop = Order {
         name: Name {
@@ -82,7 +87,7 @@ fn an_account_is_read_by_the_names_of_its_columns() {
             stop: Some(94_400.0),
         }),
         closes: true,
-        is_exit: false,
+        of: None,
         is_unknown: false,
     };
     assert_eq!(books.orders[0], stop);
@@ -98,9 +103,52 @@ fn an_account_is_read_by_the_names_of_its_columns() {
     let orders = read(&account).orders;
     assert_eq!(orders.len(), 1, "one with nothing left is gone");
     let order = orders[0];
-    assert!(order.is_exit && !order.closes && order.name.by_strategy == Some(true));
+    assert!(
+        order.of == Some(time("9/13:02").0)
+            && !order.closes
+            && order.name.by_strategy == Some(true)
+    );
     assert_eq!(order.filled, None);
     assert_eq!(order.prices.unwrap().first(), Some(95_000.0));
+}
+
+#[test]
+fn the_terms_are_read_and_what_cant_be_is_missing() {
+    let columns = "time taker_fee maker_fee slippage min_size min_value size_step price_step exits";
+    let terms = |row: &str| {
+        let mut account = Account::empty();
+        account.terms = data(columns, &["1 1 1 1 1 1 1 1 0", row]);
+        read(&account).terms
+    };
+    let all = Terms {
+        taker_fee: Some(0.004),
+        maker_fee: Some(0.0025),
+        slippage: Some(0.0005),
+        min_size: Some(0.0001),
+        min_value: Some(5.0),
+        size_step: Some(0.01),
+        price_step: Some(0.1),
+        exits: Some(1),
+    };
+    assert_eq!(terms("2 0.004 0.0025 0.0005 0.0001 5 0.01 0.1 1"), all);
+    let none = Terms::default();
+    assert_eq!(terms("2 - - - - - - - -"), none);
+    // The exchange may pay a maker, and nothing else can be below 0.
+    let rebate = Terms {
+        maker_fee: Some(-0.0001),
+        ..none
+    };
+    assert_eq!(terms("2 - -0.0001 -1 -1 -1 -1 -1 -"), rebate);
+    let zero = Terms {
+        slippage: Some(0.0),
+        min_size: Some(0.0),
+        min_value: Some(0.0),
+        ..none
+    };
+    assert_eq!(terms("2 - - 0 0 0 0 0 -"), zero, "a step of 0 is none");
+    let mut account = Account::empty();
+    account.terms = data(columns, &[]);
+    assert_eq!(read(&account).terms, none);
 }
 
 #[test]
@@ -112,7 +160,7 @@ fn what_a_broker_lacks_is_missing_and_not_none() {
     account.fills = data("time order id", &[]);
     account.terms = data("time", &["1"]);
     let books = read(&account);
-    assert_eq!((books.standing, books.taker_fee), (None, None));
+    assert_eq!((books.standing, books.terms.taker_fee), (None, None));
     assert!(!books.knows_orders && !books.knows_news);
     assert_eq!(books.orders[0].remaining, None, "but it is there");
     account.fills = data("time order id quantity", &[]);
@@ -164,7 +212,7 @@ fn a_value_of_the_wrong_kind_reads_as_none() {
     assert_eq!(books.standing.unwrap().average, None);
     let order = books.orders[0];
     assert_eq!((order.name.id, order.name.by_strategy), (None, None));
-    assert!(!order.closes && !order.is_exit);
+    assert!(!order.closes && order.of.is_none());
     let one = &books.news[0];
     assert_eq!((one.order, &one.reason, &one.message), (None, &None, &None));
 }
@@ -270,6 +318,26 @@ fn decimals_are_those_of_the_steps_or_else_of_the_brokers_columns() {
     account.positions = precise(&account.positions, "average", of(5));
     account.positions = precise(&account.positions, "position", of(5));
     assert_eq!(decimals(&account), (Some(5), Some(5), Some(1)));
+}
+
+#[test]
+fn a_step_can_have_twelve_decimals() {
+    // The engine counts those of a step only up to the ninth.
+    let step = Precision::Step(1e-12);
+    let mut account = Account::empty();
+    account.terms = data("time taker_fee", &["1 0"]);
+    account.positions = data("time position average", &["1 1 1"]);
+    for name in ["position", "average"] {
+        account.positions = precise(&account.positions, name, step);
+    }
+    let decimals = |account: &Account| {
+        let decimals = read(account).decimals;
+        (decimals.price, decimals.size)
+    };
+    assert_eq!(decimals(&account), (Some(12), Some(12)));
+    let steps = ["1 0.0000000001 0.00000000001"];
+    account.terms = data("time size_step price_step", &steps);
+    assert_eq!(decimals(&account), (Some(11), Some(10)));
 }
 
 #[test]
@@ -418,6 +486,38 @@ fn a_name_is_an_orders_only_if_all_it_says_is_the_same() {
 }
 
 #[test]
+fn an_order_without_an_answer_comes_first_and_only_once() {
+    let mut account = Account::empty();
+    let columns = "time id remaining strategy";
+    account.orders = data(columns, &["1 1 0.5 no", "1 2 0.3 no", "1 3 0.1 no"]);
+    let books = read(&account);
+    // The app knows what it sent, and of the second the broker says more.
+    let sent = |id| Order {
+        name: Name {
+            id: Some(id),
+            ..books.orders[1].name
+        },
+        remaining: Some(0.4),
+        ..Order::default()
+    };
+    let ids = |orders: Vec<Order>| {
+        let orders = orders.into_iter();
+        let orders = orders.map(|order| (order.name.id, order.remaining, order.is_unknown));
+        orders.collect::<Vec<_>>()
+    };
+    assert_eq!(
+        ids(books.orders_with(&[sent(9), sent(2)])),
+        [
+            (Some(9), Some(0.4), true),
+            (Some(2), Some(0.3), true),
+            (Some(1), Some(0.5), false),
+            (Some(3), Some(0.1), false),
+        ]
+    );
+    assert_eq!(books.orders_with(&[]), books.orders);
+}
+
+#[test]
 fn the_apps_data_is_read_line_by_line_and_a_damaged_one_is_refused() {
     let read = |data: &AppData| markets::read(data);
     assert_eq!(read(&market(&[])), Ok(Some(Broker::Missing)));
@@ -510,11 +610,29 @@ fn a_number_is_written_as_it_is() {
     assert_eq!([exact(1_200.0, 0), exact(1_200.0, 1)], ["1,200", "1,200.0"]);
     assert_eq!(exact(0.300_000_000_000_000_04, 0), "0.3");
     assert_eq!(exact(-0.000_04, 2), "\u{2212}0.00004");
-    assert_eq!(exact(0.000_000_000_012, 0), "0.00000000001", "never 0");
+    assert_eq!(exact(0.000_000_000_012, 0), "0.000000000012");
+    assert_eq!(
+        exact(-0.000_000_000_000_012, 2),
+        "\u{2212}0.00000000000001",
+        "never 0"
+    );
+    assert_eq!(exact(1_234.000_000_000_5, 0), "1,234.0000000005");
+    assert_eq!(
+        [0, 12].map(|least| exact(95_060.3, least)),
+        ["95,060.3", "95,060.300000000000"]
+    );
+    assert_eq!(exact(95_060.3_f64.next_up(), 1), "95,060.3");
     assert_eq!(exact(0.0, 2), "0.00");
     assert_eq!(exact(0.123_456_789, 9), "0.123456789");
-    let needed = [0.0, 5.0, 0.25, 0.123_456_78].map(needed_decimals);
-    assert_eq!(needed, [0, 0, 2, 8]);
+    let needed = [0.0, 5.0, 0.25, 0.123_456_78, 1e-12].map(needed_decimals);
+    assert_eq!(needed, [0, 0, 2, 8, 12]);
+    let sure = [0.0, 9.9, -95_060.3, 123_456_789_012_345.0, 1e15].map(sure_decimals);
+    assert_eq!(sure, [12, 12, 10, 0, 0]);
+    let written = |least, most| with_decimals(1_234.567_890_123_456, least, most);
+    assert_eq!(written(4, 12), "1,234.567890123456");
+    assert_eq!([written(4, 0), written(0, 0)], ["1,234.5679", "1,235"]);
+    let round = [(0, 4), (2, 4), (4, 4)].map(|(least, most)| with_decimals(1_200.0, least, most));
+    assert_eq!(round, ["1,200", "1,200.00", "1,200.0000"]);
 }
 
 #[test]

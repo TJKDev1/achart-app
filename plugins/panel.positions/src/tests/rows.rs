@@ -728,10 +728,17 @@ fn a_number_is_shown_as_it_is() {
     let none = "1 0.004 - -";
     assert_eq!(shown("0.30000000000000004", "2", none), "0.3000 2.0");
     assert_eq!(shown("1200", "0.00001234", none), "1,200.0000 0.00001234");
+    assert_eq!(shown("0.000000000012", "1", steps), "0.000000000012 1.0");
     assert_eq!(
-        shown("0.000000000012", "1", steps),
-        "0.00000000001 1.0",
+        shown("0.000000000000012", "1", steps),
+        "0.00000000000001 1.0",
         "never 0"
+    );
+    // Some markets have prices with nine decimals and more.
+    let fine = "1 0.004 0.000000000001 0.000000000001";
+    assert_eq!(
+        shown("0.123456789012", "0.0000012345678", fine),
+        "0.123456789012 0.000001234568"
     );
     assert_eq!(shown("-0.00004", "1", steps), "\u{2212}0.00004 1.0");
 }
