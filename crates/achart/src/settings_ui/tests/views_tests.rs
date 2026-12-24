@@ -16,8 +16,9 @@ use super::super::layout::{Layout, Shape};
 use super::super::pages::Scopes;
 use super::super::search::{Destination, SearchHit, SearchResults};
 use super::super::views::{
-    ChromeMessage, HeaderMode, NavItem, NavSection, RESET_PAGE, SCOPE_MENU, app_tree, bar_tree,
-    changed_tree, header_tree, more_tree, scopes_tree, search_tree, sidebar_tree, why_tree,
+    ChromeMessage, HeaderMode, NavItem, NavSection, RESET_PAGE, SCOPE_MENU, VIEW_SWITCH, WHY,
+    app_tree, bar_tree, changed_tree, header_tree, more_tree, scopes_tree, search_tree,
+    sidebar_tree, why_tree,
 };
 use super::super::{Action, EditTarget};
 use super::{Fixture, drawn_text, field};
@@ -356,8 +357,11 @@ fn a_search_with_no_results_offers_another() {
 
 #[test]
 fn the_header_of_a_search_says_how_many_results_it_has() {
+    let host = Fixture::new("views-search-header").host;
+    let lengths = Lengths::from_theme(&Theme::new(Mode::Dark));
     for (count, words) in [(0, ""), (1, "1 result"), (12, "12 results")] {
-        let header = header_tree("Page".into(), HeaderMode::Search(count));
+        let sizes = (&lengths, host.measurer());
+        let header = header_tree("Page", HeaderMode::Search(count), 600.0, sizes);
         let [
             _,
             Widget::Fill,
@@ -482,8 +486,87 @@ fn the_bar_holds_close_as_an_icon_and_quick_mode_leads_to_all_settings() {
 }
 
 #[test]
+fn an_indicators_header_keeps_its_title_whole_and_gives_way_beside_it() {
+    let host = Fixture::new("views-narrow-header").host;
+    let theme = Theme::new(Mode::Dark);
+    let lengths = Lengths::from_theme(&theme);
+    let views = ["Form", "Line", WHY].map(|view| (view.to_owned(), ChromeMessage::ClearSearch));
+    let words = |title: &str, readers: &[&str], width: f32| {
+        let indicator = Indicator {
+            node: NodeId::from_index(3),
+            plugin: "ind.ma".into(),
+            name: title.into(),
+            readers: readers.iter().map(|&reader| reader.to_owned()).collect(),
+        };
+        let mode = HeaderMode::Views {
+            views: views.to_vec(),
+            shown: 0,
+            remove: Some(indicator),
+        };
+        let header = header_tree(title, mode, width, (&lengths, host.measurer()));
+        let area = Area {
+            width,
+            height: 100.0,
+            focused: false,
+        };
+        let mut ui = Ui::new();
+        let commands = ui.view(&header, area, &lengths, host.measurer()).commands;
+        let drawn = drawn_text(&commands);
+        let views = ui.rect_of(&header, VIEW_SWITCH, &lengths, host.measurer());
+        let views = views.unwrap();
+        assert!(views.x + views.width <= width, "{drawn:?} in {width}");
+        drawn
+    };
+    let whole = ["EMA 10000", "Remove", "Form", "Line", WHY];
+    let short = ["EMA 10000", "Remove", "Form", "Line", "Why?"];
+    let without = ["EMA 10000", "Form", "Line", "Why?"];
+    let mut seen: Vec<Vec<String>> = Vec::new();
+    for width in (250u16..600).rev() {
+        let drawn = words("EMA 10000", &[], f32::from(width));
+        if seen.last() != Some(&drawn) {
+            seen.push(drawn);
+        }
+    }
+    assert_eq!(seen, [&whole[..], &short, &without]);
+
+    // The smallest window Settings is useful in (`docs/SETTINGS.md` §3).
+    let layout = Layout::compute(&theme, LogicalSize::new(560, 600), Shape::Full);
+    let smallest = layout.header.width;
+    assert_eq!(words("EMA 10000", &[], smallest), short);
+    let with_reader = words("RSI 14", &["SMA 9"], smallest);
+    let expected = ["RSI 14", "Remove with SMA 9", "Form", "Line", "Why?"];
+    assert_eq!(with_reader, expected);
+}
+
+#[test]
+fn an_indicators_header_removes_it_and_says_what_goes_along() {
+    let host = Fixture::new("views-remove").host;
+    let lengths = Lengths::from_theme(&Theme::new(Mode::Dark));
+    let average = Indicator {
+        node: NodeId::from_index(3),
+        plugin: "ind.ma".into(),
+        name: "EMA 20".into(),
+        readers: vec!["SMA 9".into()],
+    };
+    let mode = HeaderMode::Views {
+        views: vec![("Form".to_owned(), ChromeMessage::ClearSearch)],
+        shown: 0,
+        remove: Some(average),
+    };
+    let removable = header_tree("EMA 20", mode, 600.0, (&lengths, host.measurer()));
+    let [_, _, Widget::Button(remove), Widget::Segmented(_)] = cells(&removable) else {
+        panic!("expected Remove and the views: {removable:?}");
+    };
+    assert_eq!(remove.label, "Remove with SMA 9");
+    let removes = Action::RemoveIndicator(NodeId::from_index(3));
+    assert_eq!(remove.on_press, Some(ChromeMessage::Act(removes)));
+}
+
+#[test]
 fn a_pages_header_has_its_title_and_what_the_page_can_do() {
-    let header = |mode| header_tree("Page".into(), mode);
+    let host = Fixture::new("views-header").host;
+    let lengths = Lengths::from_theme(&Theme::new(Mode::Dark));
+    let header = |mode| header_tree("Page", mode, 600.0, (&lengths, host.measurer()));
     let plain = header(HeaderMode::Plain);
     assert!(matches!(&cells(&plain)[0], Widget::Text(text) if text.content == "Page"));
     assert_eq!(cells(&plain).len(), 2, "the title and the room after it");
@@ -492,15 +575,11 @@ fn a_pages_header_has_its_title_and_what_the_page_can_do() {
         ("Form".to_owned(), ChromeMessage::SetWhy(false)),
         ("Why this value?".to_owned(), ChromeMessage::SetWhy(true)),
     ];
-    let views_and = |remove| {
-        let views = views.to_vec();
-        header(HeaderMode::Views {
-            views,
-            shown: 1,
-            remove,
-        })
-    };
-    let subject = views_and(None);
+    let subject = header(HeaderMode::Views {
+        views: views.to_vec(),
+        shown: 1,
+        remove: None,
+    });
     let Widget::Segmented(view) = &cells(&subject)[2] else {
         panic!("expected a view switch: {subject:?}");
     };
@@ -508,20 +587,6 @@ fn a_pages_header_has_its_title_and_what_the_page_can_do() {
     let on_select = view.on_select.as_ref().unwrap();
     assert_eq!(on_select.message(0), ChromeMessage::SetWhy(false));
     assert_eq!(on_select.message(1), ChromeMessage::SetWhy(true));
-
-    let average = Indicator {
-        node: NodeId::from_index(3),
-        plugin: "ind.ma".into(),
-        name: "EMA 20".into(),
-        readers: vec!["SMA 9".into()],
-    };
-    let removable = views_and(Some(average));
-    let [_, _, Widget::Button(remove), Widget::Segmented(_)] = cells(&removable) else {
-        panic!("expected Remove and the views: {removable:?}");
-    };
-    assert_eq!(remove.label, "Remove with SMA 9");
-    let removes = Action::RemoveIndicator(NodeId::from_index(3));
-    assert_eq!(remove.on_press, Some(ChromeMessage::Act(removes)));
 
     let chart = ChartId(42);
     let changed = header(HeaderMode::Changed {

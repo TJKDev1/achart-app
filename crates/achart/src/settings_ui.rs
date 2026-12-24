@@ -1522,7 +1522,9 @@ impl SettingsUi {
             },
             Pane::App => HeaderMode::Plain,
         };
-        header_tree(title, mode)
+        let lengths = Lengths::from_theme(env.theme);
+        let width = self.layout.header.width;
+        header_tree(&title, mode, width, (&lengths, host.measurer()))
     }
 
     fn page_title(&self, host: &Host) -> String {

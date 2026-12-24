@@ -13,7 +13,7 @@ use super::catalog::{
     scope_label, subject_plugin, subject_title,
 };
 use super::search::{Destination, SearchHit, SearchResults};
-use super::views::{ChromeMessage, NavItem, NavSection};
+use super::views::{ChromeMessage, NavItem, NavSection, WHY};
 use super::{APP_PAGE, Page};
 use crate::indicators::{self, Indicator};
 use crate::picker::is_source;
@@ -275,7 +275,7 @@ pub(super) fn views(
     } else {
         shown.map_or(0, |line| line + 1)
     };
-    views.push(("Why this value?".to_owned(), ChromeMessage::SetWhy(true)));
+    views.push((WHY.to_owned(), ChromeMessage::SetWhy(true)));
     (views, shown)
 }
 
