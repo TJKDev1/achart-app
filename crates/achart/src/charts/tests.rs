@@ -1,7 +1,7 @@
 use achart_chart::{ChartView, Problem, SeriesProblem};
 use achart_core::{
     AxisId, Change, ChartId, Column, ColumnSpec, ColumnType, ColumnValues, Context, Dataset, Graph,
-    Input, Node, NodeDescription, NodeError, NodeId, Owner, PaneId, Placement, Schema,
+    Input, Node, NodeDescription, NodeError, NodeId, OutputPort, Owner, PaneId, Placement, Schema,
     SchemaMismatch, Series, Settings, Timestamp,
 };
 use achart_desktop::{
@@ -646,15 +646,13 @@ fn a_second_entry_loads_in_the_source_the_first_added() {
     assert_eq!(setup.candles_on(), Some(node));
 }
 
-#[test]
-fn a_kraken_entry_puts_the_charts_candles_on_a_kraken_source() {
-    let mut setup = setup("charts-kraken");
+/// Opens BTC/USD on the chart as the Kraken catalog lists it, and returns its source.
+fn open_kraken(setup: &mut Setup) -> NodeId {
     let grants = [
         Permission::Net(KRAKEN_HOSTS.iter().map(|&host| host.into()).collect()),
         Permission::Storage,
     ];
     setup.host.load_plugin(&kraken_wasm(), &grants).unwrap();
-    // As the Kraken catalog lists the pair.
     let entry = Entry {
         id: "BTC/USD".into(),
         title: "BTC/USD".into(),
@@ -668,11 +666,76 @@ fn a_kraken_entry_puts_the_charts_candles_on_a_kraken_source() {
         ..setup.picked(entry, None)
     };
     setup.open(&picked).unwrap();
-    let node = setup.shown().unwrap();
+    setup.shown().unwrap()
+}
+
+#[test]
+fn a_kraken_entry_puts_the_charts_candles_on_a_kraken_source() {
+    let mut setup = setup("charts-kraken");
+    let node = open_kraken(&mut setup);
     let graph = setup.host.graph();
     assert_eq!(graph.description(node).unwrap().kind, KRAKEN_SOURCE);
     assert_eq!(setup.candles_on(), Some(node), "its candles");
     assert_eq!(setup.symbol(), "BTC/USD");
+}
+
+/// What each series and each node with an input reads, by its kind.
+fn what_is_read(graph: &Graph) -> Vec<(String, OutputPort)> {
+    let series = graph.series_in_order().flat_map(|(_, series)| {
+        series
+            .inputs
+            .iter()
+            .map(|&from| (series.kind.clone(), from))
+    });
+    let nodes = graph.descriptions().flat_map(|(node, description)| {
+        let wires = graph.connections(node).into_iter();
+        wires
+            .filter(move |wire| wire.to.node == node)
+            .map(|wire| (description.kind.clone(), wire.from))
+    });
+    series.chain(nodes).collect()
+}
+
+#[test]
+fn krakens_market_terms_are_an_output_that_no_chart_reads() {
+    let folder = empty_folder("charts-kraken-terms");
+    let mut host = host_with_catalog(&folder);
+    host.load_series_plugin(&volume_wasm()).unwrap();
+    host.load_series_plugin(&line_wasm()).unwrap();
+    host.load_plugin(&moving_average_wasm(), &[]).unwrap();
+    let mut setup = setup_on(host, &folder, bars_with_volume());
+    // One that moves to Kraken with its chart, and one that is added there.
+    let chart = setup.chart;
+    let moved = add_average(&mut setup, chart, "close");
+    let node = open_kraken(&mut setup);
+    let added = add_average(&mut setup, chart, "volume");
+
+    let bars = node.output(0);
+    let check = |graph: &Graph| {
+        assert!(graph.output_schema(node.output(1)).is_some(), "the terms");
+        assert_eq!(bars_port(graph, node), bars);
+        assert_eq!(bars_of(graph, chart), Some(bars));
+        assert_eq!(sources(graph).iter().filter(|&&it| it == node).count(), 1);
+        let mut read = what_is_read(graph);
+        read.retain(|(_, from)| from.node == node);
+        read.sort();
+        let kinds = [CANDLES, VOLUME, MOVING_AVERAGE, MOVING_AVERAGE];
+        assert_eq!(read, kinds.map(|kind| (kind.to_owned(), bars)));
+        let offered = graph.output_schema(bars).unwrap().columns.iter();
+        let offered: Vec<_> = offered.map(|column| column.name.as_str()).collect();
+        assert_eq!(offered, ["time", "open", "high", "low", "close", "volume"]);
+    };
+    check(setup.host.graph());
+    for average in [moved, added] {
+        assert_eq!(feeding(setup.host.graph(), average), Some(node));
+    }
+
+    // Opened again it reads the same.
+    let saved = folder.join("workspace");
+    let windows = setup.windows.saved();
+    setup.host.save_workspace(&saved, &windows).unwrap();
+    setup.host.open_workspace(&saved).unwrap();
+    check(setup.host.graph());
 }
 
 #[test]
