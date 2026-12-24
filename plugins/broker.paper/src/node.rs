@@ -50,7 +50,7 @@ enum Whose {
     Ours,
     /// The source hasn't said it yet.
     Unknown,
-    Anothers,
+    Other,
 }
 
 /// What an update has to write anew.
@@ -104,7 +104,7 @@ impl<S: Store> Paper<S> {
             );
             self.strange = Some(named.to_owned());
         }
-        Whose::Anothers
+        Whose::Other
     }
 
     /// Refuses the orders in `rows` and leaves the cancels.
@@ -282,7 +282,7 @@ impl<S: Store> Node for Paper<S> {
         // does (engine ADR 0105).
         let strategy_reset = is_reset && !context.starting_over();
         let (_, mut hand_rows) = tables::sent(hand_orders.changes);
-        if whose == Whose::Anothers {
+        if whose == Whose::Other {
             self.refuse_orders(&mut strategy_rows, (true, now));
             self.refuse_orders(&mut hand_rows, (false, now));
         }
