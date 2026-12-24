@@ -30,6 +30,7 @@ achart-palette = { git = "https://github.com/TJKDev1/achartengine", rev = "0eb47
 achart-market-series = { git = "https://github.com/TJKDev1/achartengine", rev = "0eb47baeb130997a950778919144b3c7f7146f3e" }
 achart-sdk = { git = "https://github.com/TJKDev1/achartengine", rev = "0eb47baeb130997a950778919144b3c7f7146f3e" }
 achart-series = { git = "https://github.com/TJKDev1/achartengine", rev = "0eb47baeb130997a950778919144b3c7f7146f3e" }
+achart-trading = { git = "https://github.com/TJKDev1/achartengine", rev = "0eb47baeb130997a950778919144b3c7f7146f3e" }
 achart-ui = { git = "https://github.com/TJKDev1/achartengine", rev = "0eb47baeb130997a950778919144b3c7f7146f3e" }
 achart-view = { git = "https://github.com/TJKDev1/achartengine", rev = "0eb47baeb130997a950778919144b3c7f7146f3e" }
 

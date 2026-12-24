@@ -1,0 +1,237 @@
+//! The node: the broker's ports around the account.
+
+use achart_sdk::core::{Change, ColumnSpec, ColumnType, Context, Input, Node, NodeError, Schema};
+use achart_trading::{
+    fills_schema, hand_orders_schema, open_orders_schema, orders_schema, positions_schema,
+    terms_schema,
+};
+
+use crate::keeper::{Keeper, Opened, Told, Update, Wanted};
+use crate::store::Store;
+use crate::tables::{self, Bars, Fill, Log};
+use crate::{Costs, Market, OpenOrder, Standing, Time};
+
+/// A paper broker in the graph.
+#[derive(Debug)]
+pub(crate) struct Paper<S> {
+    keeper: Keeper<S>,
+    costs: Costs,
+    /// Whether the app connected the source's `terms`, so the steps come from there.
+    has_terms: bool,
+    bars: Bars,
+    /// What was said about the strategy's orders and about those by hand.
+    logs: [Log; 2],
+    /// The account as it was last saved, once it is read.
+    saved: Option<Saved>,
+    /// The time of the last row of `positions`.
+    dated: Option<Time>,
+}
+
+/// What the node tells of a saved account.
+#[derive(Debug)]
+struct Saved {
+    open_orders: Vec<OpenOrder>,
+    standing: Standing,
+    market: Market,
+    /// Since when it knows the market.
+    since: Time,
+}
+
+/// What an update has to write anew.
+#[derive(Clone, Copy, Debug)]
+struct Anew {
+    /// The node starts over, or the account was read or began. Every output starts with a reset
+    /// then.
+    begins: bool,
+    /// Something was saved.
+    saved: bool,
+    /// A price came.
+    priced: bool,
+}
+
+impl<S: Store> Paper<S> {
+    pub(crate) fn new((wanted, has_terms): (Wanted, bool), store: S) -> Self {
+        Self {
+            costs: wanted.costs,
+            keeper: Keeper::new(wanted, store),
+            has_terms,
+            bars: Bars::default(),
+            logs: Default::default(),
+            saved: None,
+            dated: None,
+        }
+    }
+
+    /// Notes what may be told.
+    fn note(&mut self, told: Told, now: Time) {
+        if let Some(opened) = told.opened {
+            self.open(opened, now);
+        }
+        for sent in &told.refused {
+            // As the account dates its answers.
+            let bar = self.bars.newest.filter(|_| sent.strategy);
+            if let Some(fill) = Fill::refusal(sent, bar.map_or(now, |bar| bar.time)) {
+                self.log(fill);
+            }
+        }
+        for news in told.news {
+            for answer in &news.answers {
+                self.log(answer.into());
+            }
+            if let Some(saved) = &mut self.saved {
+                saved.open_orders = news.open_orders;
+                saved.standing = news.standing;
+            }
+        }
+    }
+
+    fn open(&mut self, opened: Opened, now: Time) {
+        for (log, strategy) in self.logs.iter_mut().zip([true, false]) {
+            let history = opened.history.iter();
+            let history = history.filter(|answer| answer.name.strategy == strategy);
+            log.add_history(history.map(Fill::from));
+        }
+        self.saved = Some(Saved {
+            open_orders: opened.open_orders,
+            standing: opened.standing,
+            market: opened.market,
+            since: now,
+        });
+    }
+
+    fn log(&mut self, fill: Fill) {
+        let [by_strategy, by_hand] = &mut self.logs;
+        let log = if fill.name.strategy {
+            by_strategy
+        } else {
+            by_hand
+        };
+        log.push(fill);
+    }
+
+    /// The changes to the outputs, in their order.
+    fn changes(&mut self, anew: Anew) -> Result<Vec<Vec<Change>>, NodeError> {
+        let [by_strategy, by_hand] = &mut self.logs;
+        let fills = by_strategy.changes(anew.begins)?;
+        // Before the account is read the host would take an empty list as news.
+        let hand_fills = if self.saved.is_none() && by_hand.is_silent() {
+            Vec::new()
+        } else {
+            by_hand.changes(anew.begins)?
+        };
+        let Some(saved) = &self.saved else {
+            return Ok(vec![fills, hand_fills, Vec::new(), Vec::new(), Vec::new()]);
+        };
+        let whole = |is_due: bool, rows: &dyn Fn() -> Result<_, NodeError>| {
+            let change = is_due.then(|| rows().map(Change::Reset)).transpose()?;
+            Ok::<Vec<Change>, NodeError>(change.into_iter().collect())
+        };
+        let open_orders = whole(anew.begins || anew.saved, &|| {
+            tables::open_orders(&saved.open_orders)
+        })?;
+        let terms = whole(anew.begins, &|| {
+            tables::terms(saved.market, self.costs, saved.since)
+        })?;
+        let positions = self.position(anew.begins, anew.saved || anew.priced)?;
+        Ok(vec![fills, hand_fills, open_orders, positions, terms])
+    }
+
+    /// The change to `positions`, which has one row for each bar.
+    fn position(&mut self, begins: bool, is_due: bool) -> Result<Vec<Change>, NodeError> {
+        let (Some(saved), Some(bar)) = (&self.saved, self.bars.newest) else {
+            return Ok(Vec::new());
+        };
+        let dated = self.dated.filter(|_| !begins);
+        if !is_due && dated.is_some() {
+            return Ok(Vec::new());
+        }
+        // After a jump back the newest bar is an older one, and no row is dated before the last.
+        let time = bar.time.max(dated.unwrap_or(Time::MIN));
+        let row = tables::position(&saved.standing, time, bar.close)?;
+        self.dated = Some(time);
+        Ok(vec![match dated {
+            None => Change::Reset(row),
+            Some(dated) if dated == time => Change::UpdateLast(row),
+            Some(_) => Change::Append(row),
+        }])
+    }
+}
+
+impl<S: Store> Node for Paper<S> {
+    fn inputs(&self) -> Vec<Schema> {
+        let numbers = |names: &[&str]| Schema {
+            columns: [ColumnSpec::new("time", ColumnType::Timestamp)]
+                .into_iter()
+                .chain(
+                    names
+                        .iter()
+                        .map(|&name| ColumnSpec::new(name, ColumnType::F64)),
+                )
+                .collect(),
+            key: Some(ColumnType::Timestamp),
+            tags: Vec::new(),
+        };
+        vec![
+            numbers(&["open", "high", "low", "close"]),
+            // A strategy may know nothing of the further columns (engine ADR 0105).
+            Schema {
+                columns: orders_schema().columns.into_iter().take(7).collect(),
+                ..orders_schema()
+            },
+            hand_orders_schema(),
+            // A source knows only a part of its market's terms.
+            numbers(&["min_size", "size_step", "price_step"]),
+        ]
+    }
+
+    fn input_is_optional(&self, port: usize) -> bool {
+        port > 0
+    }
+
+    fn outputs(&self) -> Vec<Schema> {
+        vec![
+            fills_schema(),
+            fills_schema(),
+            open_orders_schema(),
+            positions_schema(),
+            terms_schema(),
+        ]
+    }
+
+    fn update(
+        &mut self,
+        context: &mut Context<'_>,
+        inputs: &[Input<'_>],
+    ) -> Result<Vec<Vec<Change>>, NodeError> {
+        let [bars, orders, hand_orders, terms] = inputs else {
+            return Err(NodeError {
+                message: "the broker has four inputs".into(),
+            });
+        };
+        let now = context.now().0;
+        let prices = self.bars.read(bars);
+        let has_price = !matches!(prices, crate::Prices::None);
+        let (strategy_reset, strategy_rows) = tables::sent(orders.changes);
+        let (_, hand_rows) = tables::sent(hand_orders.changes);
+        let told = self.keeper.update(Update {
+            now,
+            has_cause: inputs.iter().any(|input| !input.changes.is_empty()),
+            market: tables::market(bars.dataset, terms.dataset, self.has_terms),
+            strategy_reset,
+            strategy_rows,
+            prices,
+            hand_rows,
+            newest: self.bars.newest,
+        });
+        let anew = Anew {
+            begins: context.starting_over() || told.opened.is_some(),
+            saved: !told.news.is_empty(),
+            priced: has_price,
+        };
+        self.note(told, now);
+        self.changes(anew)
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -144,9 +144,19 @@
 
 mod account;
 mod amounts;
+mod keeper;
 mod ledger;
+mod node;
 mod orders;
 mod prices;
+mod settings;
+mod store;
+mod tables;
+
+use achart_sdk::Settings;
+
+use crate::node::Paper;
+use crate::store::HostStore;
 
 pub use account::{Account, Answer, OpenOrder, Reason, Standing, Step};
 pub use amounts::{Costs, Market};
@@ -159,3 +169,24 @@ pub type Time = i64;
 
 /// The `until` of an order that rests until it fills or is cancelled.
 pub const UNTIL_CANCELLED: Time = Time::MAX;
+
+/// The broker the settings describe.
+///
+/// # Errors
+///
+/// A message naming the setting that is wrong.
+fn paper_broker(settings: &Settings) -> Result<Paper<HostStore>, String> {
+    settings::wanted(settings).map(|wanted| Paper::new(wanted, HostStore))
+}
+
+achart_sdk::compute_plugin!(
+    paper_broker,
+    id = "broker.paper",
+    name = "Paper broker",
+    settings = settings::SETTINGS,
+    permissions = [
+        achart_sdk::Permission::Orders(achart_sdk::Orders::Paper),
+        // For the account.
+        achart_sdk::Permission::Storage,
+    ],
+);

@@ -2,8 +2,10 @@
 
 use std::collections::BTreeSet;
 
+use achart_trading::reason;
+
 use crate::Time;
-use crate::amounts::{Costs, Market, Round, Side, value};
+use crate::amounts::{Costs, Market, Round, Side};
 use crate::orders::{Expired, Life, Name, Order, Row};
 use crate::prices::Prices;
 
@@ -118,26 +120,26 @@ pub enum Reason {
 }
 
 impl Reason {
-    /// The word for it in a broker's `reason` column (achartengine#1116).
+    /// The word for it in a broker's `reason` column.
     #[must_use]
     pub fn word(self) -> &'static str {
         match self {
-            Self::Late => "late",
-            Self::Invalid => "invalid",
-            Self::TooSmall => "too-small",
-            Self::TooLarge => "too-large",
-            Self::NoCash => "no-cash",
-            Self::CutToCash => "cut-to-cash",
-            Self::NothingFree => "nothing-free",
-            Self::CutToFree => "cut-to-free",
-            Self::NoPrice => "no-price",
-            Self::TooMany => "too-many",
-            Self::Gone => "gone",
-            Self::Replaced => "replaced",
-            Self::Cancelled => "cancelled",
-            Self::Reset => "reset",
-            Self::Expired => "expired",
-            Self::Closed => "flat",
+            Self::Late => reason::LATE,
+            Self::Invalid => reason::INVALID,
+            Self::TooSmall => reason::TOO_SMALL,
+            Self::TooLarge => reason::TOO_LARGE,
+            Self::NoCash => reason::NO_CASH,
+            Self::CutToCash => reason::CUT_TO_CASH,
+            Self::NothingFree => reason::NOTHING_FREE,
+            Self::CutToFree => reason::CUT_TO_FREE,
+            Self::NoPrice => reason::NO_PRICE,
+            Self::TooMany => reason::TOO_MANY,
+            Self::Gone => reason::GONE,
+            Self::Replaced => reason::REPLACED,
+            Self::Cancelled => reason::CANCELLED,
+            Self::Reset => reason::RESET,
+            Self::Expired => reason::EXPIRED,
+            Self::Closed => reason::FLAT,
         }
     }
 
@@ -200,9 +202,22 @@ pub struct Standing {
     pub cash: f64,
     /// The cash no resting order claims.
     pub free_cash: f64,
-    /// The profit or loss since the start with the coins at the last closing price, or `None` if
-    /// none has arrived and coins are held.
-    pub pnl: Option<f64>,
+    /// The cash the account started with.
+    pub start: f64,
+}
+
+impl Standing {
+    /// The profit or loss since the start with the coins at the price `close`, or `None` if coins
+    /// are held and it isn't known.
+    #[must_use]
+    pub fn pnl(&self, close: Option<f64>) -> Option<f64> {
+        let worth = if self.position == 0.0 {
+            0.0
+        } else {
+            self.position * close.filter(|close| close.is_finite() && *close > 0.0)?
+        };
+        Some(self.cash + worth - self.start)
+    }
 }
 
 /// The names and times of one input.
@@ -411,19 +426,13 @@ impl Account {
     /// What it holds now.
     #[must_use]
     pub fn standing(&self) -> Standing {
-        let close = self.last_price();
-        let worth = if self.held == 0 {
-            Some(0)
-        } else {
-            close.map(|close| value(close, self.held))
-        };
         Standing {
             position: self.market.size(self.held),
             free_position: self.market.size(self.free_coins()),
             average: (self.held > 0).then(|| self.market.average(self.paid)),
             cash: self.market.cash(self.cash),
             free_cash: self.market.cash(self.free_cash(Time::MIN)),
-            pnl: worth.map(|worth| self.market.cash(self.cash + worth - self.start)),
+            start: self.market.cash(self.start),
         }
     }
 
