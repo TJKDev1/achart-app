@@ -5,7 +5,6 @@
 //! the last. So a part is left when Tab takes the focus where it goes from no focus at all: to the
 //! first widget, or to the last with Shift.
 
-use achart_desktop::Platform;
 use achart_draw::input::{
     Button, Input, Key, KeyEvent, KeyState, Modifiers, NamedKey, PointerAction, PointerEvent,
 };
@@ -53,16 +52,15 @@ fn tab_key(back: bool) -> Input {
     })
 }
 
-/// A press of the key that selects all of a field's text.
+/// A press of the key that selects all of a field's text. A field takes it with Control on every
+/// platform, macOS too.
 fn select_all() -> Input {
     let a = Key::Character("a".into());
-    let is_mac = Platform::current() == Platform::MacOs;
     Input::Key(KeyEvent {
         key: a.clone(),
         unmodified: a,
         modifiers: Modifiers {
-            meta: is_mac,
-            control: !is_mac,
+            control: true,
             ..Modifiers::default()
         },
         state: KeyState::Pressed,
