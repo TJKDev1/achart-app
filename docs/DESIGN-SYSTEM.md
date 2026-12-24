@@ -289,7 +289,7 @@ for every screen, not a token.
 | `width.thin` | 1 px | Dividers, grid and candle strokes; 1.5 px with Projector |
 | `width.line` | 2 px | Series and indicator lines; 3 px with Projector |
 | `width.drawing` | 2 px | Trend lines, fibs |
-| `dash.grid`, `dash.crosshair`, `dash.drawing`, `dash.series-1` to `dash.series-8` | `"none"` | In multiples of the line width. Print dots its grid and dashes series 2, which EMA 50 uses by default |
+| `dash.grid`, `dash.crosshair`, `dash.drawing`, `dash.series-1` to `dash.series-8` | `"none"`, and `"4 4"` for the crosshair | In multiples of the line width. Print dots its grid and dashes series 2, which EMA 50 uses by default |
 | `motion.fast`, `motion.normal`, `motion.slow` | 100, 200, 300 ms | 0 when the OS asks for reduced motion |
 
 ## 4. Rules for every screen
