@@ -138,8 +138,9 @@ pub fn money(value: f64, currency: &str) -> String {
     }
 }
 
-/// The sign before an amount of `currency`.
-pub(crate) fn money_sign(currency: &str) -> Option<char> {
+/// The sign before an amount of `currency`, if it has one.
+#[must_use]
+pub fn money_sign(currency: &str) -> Option<char> {
     match currency {
         "USD" => Some('$'),
         "EUR" => Some('€'),

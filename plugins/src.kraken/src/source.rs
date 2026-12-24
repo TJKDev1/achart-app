@@ -8,8 +8,9 @@
 //! API has a flat bar at the last close with no volume, so the node adds those flat bars itself
 //! when the next trade skips intervals.
 //!
-//! When the socket fails or Kraken closes it, the node notes its last bar and connects again
-//! after a backoff ([`Backoff`]). Once the new subscription is taken it asks the REST API for
+//! When the socket fails, Kraken closes it, or it goes 30 seconds without the heartbeat that Kraken
+//! sends every second ([`LastHeard`]), the node notes its last bar and connects again after a backoff
+//! ([`Backoff`]). Once the new subscription is taken it asks the REST API for
 //! the bars since that last bar, which fills what it missed, even when the new feed has sent
 //! bars by then. A gap longer than the 720 bars Kraken keeps can't be filled, so then the
 //! history replaces the bars before the gap. The feed's bars are newer than any history, so a
@@ -32,7 +33,8 @@
 //!
 //! The node never blocks or reads a clock: it acts on what arrived and on [`Context::now`]. A
 //! backoff that has passed takes effect at the node's next update, which the host runs when a
-//! result arrives or the app wakes its sources.
+//! result arrives or the app wakes its sources. Silence wakes nobody, so it is noticed only because
+//! the app wakes every source of the graph at each step of its timer, drawn or not.
 
 use achart_sdk::core::{Change, Context, Input, Node, NodeError, Rng, Schema, Timestamp};
 use achart_sdk::host::net::{self, Connection};
@@ -41,7 +43,7 @@ use achart_sdk::host::{ErrorKind, HostError, HttpResponse, LogLevel, SocketEvent
 
 use crate::backoff::{AFTER_CLOSE, AFTER_THROTTLE, Backoff, HELD};
 use crate::bars::{Bars, bars_schema};
-use crate::connection::ConnectionReport;
+use crate::connection::{ConnectionReport, LastHeard};
 use crate::kraken::{
     self, Bar, Interval, Message, Ohlc, Refusal, WS_URL, ohlc_url, parse_message, parse_ohlc,
     subscribe_message,
@@ -100,6 +102,7 @@ struct History {
 #[derive(Debug)]
 struct Socket {
     connection: Connection,
+    heard: LastHeard,
 }
 
 /// What the socket brought in one update.
@@ -250,13 +253,14 @@ impl KrakenSource {
 
     /// Reads every event the socket has, as the SDK asks. Events after the feed ended, such as
     /// messages that came before a failed send, still count: the node drops the connection
-    /// after them.
-    fn read_socket(&mut self) -> FromSocket {
+    /// after them. A socket that has nothing to read and fell silent has ended too.
+    fn read_socket(&mut self, now: Timestamp) -> FromSocket {
         let mut from = FromSocket::default();
         let Some(socket) = &mut self.socket else {
             return from;
         };
         while let Some(event) = socket.connection.next_event() {
+            socket.heard.note(now);
             match event {
                 Ok(SocketEvent::Opened { .. }) => {
                     let subscribe = subscribe_message(&self.pair, self.interval);
@@ -290,6 +294,10 @@ impl KrakenSource {
                     from.ended = Some(0);
                 }
             }
+        }
+        if socket.heard.is_silent(now) {
+            log(LogLevel::Warn, "the feed went silent");
+            from.ended = Some(0);
         }
         from
     }
@@ -364,7 +372,11 @@ impl KrakenSource {
             return;
         }
         match net::connect(WS_URL, &[]) {
-            Ok(connection) => self.socket = Some(Socket { connection }),
+            Ok(connection) => {
+                let mut heard = LastHeard::default();
+                heard.note(now);
+                self.socket = Some(Socket { connection, heard });
+            }
             Err(error) => match host_refusal(&error, kraken::WS_HOST) {
                 Refusal::Permanent(message) => self.fatal = Some(message),
                 refusal @ (Refusal::Transient(_) | Refusal::Throttled(_)) => {
@@ -455,7 +467,7 @@ impl Node for KrakenSource {
         if self.fatal.is_none() {
             self.read_history(now, context.rng());
             self.terms.read(now, context.rng());
-            let from = self.read_socket();
+            let from = self.read_socket(now);
             self.take_socket(from, now, context.rng());
         }
         if self.fatal.is_none() {

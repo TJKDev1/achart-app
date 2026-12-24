@@ -89,6 +89,11 @@ impl Claim {
             .any(|order| order.name.by_strategy == Some(true))
     }
 
+    /// Whether nobody knows what became of one of its orders, so that it may have filled.
+    fn is_unknown(&self) -> bool {
+        self.orders.iter().any(|order| order.is_unknown)
+    }
+
     /// Whether it is a sale at the market that waits for a price.
     fn is_at_market(&self) -> bool {
         self.orders.iter().any(|order| {
@@ -189,7 +194,8 @@ impl Covers {
 /// One at the market can sell everything held, but for what others by hand are about to sell: one at
 /// the market too, and a stop that the price has passed. The others give way to it, and [`cuts`]
 /// says what is left of them. A limit or a stop can't sell what other sales claim. A strategy's sale
-/// at the market that waits goes after either.
+/// at the market that waits goes after either. One whose outcome nobody knows gives way to none, since
+/// it may have filled.
 #[must_use]
 pub fn sellable(kind: Kind, books: &Books, orders: &[Order]) -> Option<f64> {
     let held = books.standing?.position.max(0.0);
@@ -208,7 +214,7 @@ pub fn sellable(kind: Kind, books: &Books, orders: &[Order]) -> Option<f64> {
         } else {
             claim.is_strategys() && claim.is_at_market()
         };
-        if !gives_way {
+        if claim.is_unknown() || !gives_way {
             free -= step.count(step.up(claim.size))?;
         }
     }
@@ -218,7 +224,7 @@ pub fn sellable(kind: Kind, books: &Books, orders: &[Order]) -> Option<f64> {
 /// What a sale by hand of `sold` coins leaves of the `orders` it makes smaller, in the order in which
 /// they give way. One left with less than `least` ends. It is empty if all stay as they are, and
 /// `None` if sales rest, or may, and nobody can tell: the broker doesn't say enough, or one of them
-/// is about to sell too.
+/// is about to sell too, or may have filled already.
 ///
 /// Only one at the market makes others smaller. The user's own go first, and of each input a stop goes
 /// after the others. Of those the newest goes first. The broker doesn't say which that is: the stop
@@ -280,7 +286,8 @@ pub fn cuts(
         }));
         excess -= claimed(&next);
     }
-    Some(cuts)
+    let are_sure = cuts.is_empty() || !claims.iter().any(|(claim, _)| claim.is_unknown());
+    are_sure.then_some(cuts)
 }
 
 /// A kind, how many of it there are, and how many are left with how many steps. Each of these two is

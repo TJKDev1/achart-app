@@ -33,6 +33,11 @@ no sooner than five seconds.
 A pair Kraken doesn't list fails the node with Kraken's message until the settings change. So
 does a host that refuses the plugin's network access.
 
+A connection can go silent without ending, as after the computer slept or a router dropped it. Kraken
+sends a heartbeat every second while a connection has a subscription, also for a pair that nobody
+trades, so 30 seconds without any message count as a dropped feed. Nothing arrives to say so: the
+node notices it because the app updates every source at each of its steps, four times a second.
+
 The node tells the app how its connection stands whenever that changes, for the status bar:
 connecting until its first connection succeeds or ends, connected while a subscription holds,
 reconnecting while it waits to try again, and failed once the node stops. The report is a call
@@ -96,8 +101,8 @@ while the app shows a list, and closes it after.
 
 Kraken writes a ticker's prices with all of the pair's decimals too, `49500.0`, so the quote's decimals
 are counted there. A pair that didn't trade in 24 hours has a last price of 0, which counts as none. If
-the connection ends, or brings nothing for 30 seconds though Kraken sends a heartbeat every second, the
-plugin connects again after the same waits as a chart's node and asks for the whole list.
+the connection ends, or brings nothing for 30 seconds as with a chart's node, the plugin connects again
+after the same waits and asks for the whole list.
 
 ## The catalog
 

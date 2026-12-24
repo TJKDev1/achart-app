@@ -1,18 +1,38 @@
-//! The ticket's sums on made-up accounts, and against the paper account.
+//! The ticket on made-up accounts, and its sums against the paper account.
 
+use std::rc::Rc;
+
+use achart_host_wasmtime::testing::{TestHost, plugin_panel_in};
 use achart_plugin_account_view::books::{self, Books};
 use achart_plugin_account_view::market::{self as markets, Broker, Market};
-use achart_sdk::core::{Change, Context, Input, Node, NodeError, Schema};
+use achart_sdk::core::{Change, Context, Input, Licence, Node, NodeError, Schema};
+use achart_sdk::{Settings, SettingsCodec as _};
 
 use crate::{Draft, Field, On, Problem, Sums};
+use half_em::HalfEm;
 use made::{Account, LIVE, STANDING, data, market};
+use screen::{PAPER, Screen, VIEW};
 
+mod account;
 mod against;
+mod calls;
 mod form;
-#[expect(dead_code, reason = "the panel's tests need more of it")]
+#[path = "../../account-view/src/tests/half_em.rs"]
+mod half_em;
+mod holding;
+mod looks;
+#[expect(dead_code, reason = "the positions panel's tests need more of it")]
 #[path = "../../account-view/src/tests/made.rs"]
 mod made;
+mod news;
+mod odd_sizes;
 mod orders;
+mod press;
+mod random;
+mod screen;
+mod typing;
+mod words;
+mod world;
 
 /// A node that only reads an account.
 #[derive(Debug, Default)]
@@ -58,6 +78,7 @@ fn sums(draft: &Draft, books: &Books) -> Sums {
         books,
         market: &ready(&LIVE),
         most_value: None,
+        own: None,
     };
     Sums::of(draft, on)
 }
@@ -86,4 +107,22 @@ fn holding(row: &str) -> Account {
     let mut account = paper();
     account.positions = data(STANDING, &[&format!("9/13:02 {row}")]);
     account
+}
+
+#[test]
+fn the_wasm_panel_shows_the_ticket() {
+    let host = TestHost::default();
+    let wasm = achart_host_wasmtime::build_plugin!().unwrap();
+    let settings = Settings::new().encode().unwrap();
+    let fuel = 1_000_000_000;
+    let mut wasm = plugin_panel_in(&host, &wasm, &settings, fuel, Rc::new(HalfEm)).unwrap();
+    assert_eq!(wasm.node.inputs(), books::inputs());
+    assert_eq!(wasm.node.outputs(), []);
+    let data = screen::account(&[&PAPER[..], &["since|0"], &LIVE].concat());
+    wasm.panel.app_data(data, Licence::default()).unwrap();
+    paper().give(&mut wasm.node);
+    let viewed = wasm.panel.view(VIEW).unwrap();
+    let native = Screen::on_paper().viewed;
+    assert_eq!(viewed.commands, native.commands);
+    assert_eq!(viewed.title, "Order");
 }

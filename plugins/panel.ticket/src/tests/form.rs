@@ -3,7 +3,7 @@
 use achart_plugin_account_view::books::Books;
 use achart_plugin_account_view::numbers::money;
 
-use super::made::{Account, LIVE, ORDERS, data};
+use super::made::{Account, FILLS, LIVE, ORDERS, data, time};
 use super::{TERMS, holding, paper, read, ready, sums, sums as sums_of, wrong};
 use achart_plugin_account_view::typed::Typed;
 
@@ -342,6 +342,7 @@ fn an_order_over_the_users_own_maximum_doesnt_go() {
             books: &books,
             market: &ready(&LIVE),
             most_value: Some(5_000.0),
+            own: None,
         };
         wrong(&Sums::of(draft, on), Field::Amount)
     };
@@ -434,6 +435,7 @@ fn an_order_without_an_answer_still_claims_its_coins() {
             books: &books,
             market: &ready(lines),
             most_value: None,
+            own: None,
         };
         Sums::of(&sell("97000", "0.01"), on).free
     };
@@ -444,6 +446,108 @@ fn an_order_without_an_answer_still_claims_its_coins() {
     account.orders = data(ORDERS, &["9/13:02 1 - 0 - 94400 yes -"]);
     let sums = sums(&sell("97000", "0.01"), &read(&account));
     assert_eq!((sums.free, sums.cuts), (None, None));
+}
+
+/// What `draft` comes to on `account` while nobody knows what became of the orders `unknown`. The one
+/// with the id 7 is its own.
+fn with_unknown(draft: &Draft, account: &Account, unknown: &[&str]) -> Sums {
+    let lines: Vec<&str> = LIVE.iter().chain(unknown).copied().collect();
+    let on = On {
+        books: &read(account),
+        market: &ready(&lines),
+        most_value: None,
+        own: Some((time("9/13:03").0, 7)),
+    };
+    Sums::of(draft, on)
+}
+
+/// The app's line on an order of 13:03 with an `id`, a size and what it waits for.
+fn sent_at_three(rest: &str) -> String {
+    format!("unknown|{}|{rest}", time("9/13:03").0)
+}
+
+#[test]
+fn a_buy_nobody_knows_of_has_taken_its_cash() {
+    let mut account = paper();
+    account.terms = data(TERMS, &["1 0.004 0.0025 0.01 0.0001 - 0.00000001 0.1 1"]);
+    let buy = buy("95400", "0.05");
+    let free = |lines: &[&str]| {
+        let lines: Vec<String> = lines.iter().map(|line| sent_at_three(line)).collect();
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        with_unknown(&buy, &account, &lines).free
+    };
+    let cash = 31_540.21;
+    assert!(near(free(&[]), cash));
+    // The fee is that of one that takes a price, and only one without a limit may slip.
+    let limit = 0.05 * 95_400.0 * 1.004;
+    assert!(near(free(&["9|0.05|95400|"]), cash - limit));
+    let stop = 0.05 * 97_000.0 * 1.01 * 1.004;
+    assert!(near(free(&["9|0.05||97000"]), cash - stop));
+    let market = 0.05 * 96_631.9 * 1.01 * 1.004;
+    assert!((free(&["9|0.05||"]).unwrap() - (cash - market)).abs() < 0.02);
+    let both = free(&["9|0.05|95400|", "10|0.05||97000"]);
+    assert!(near(both, cash - limit - stop));
+    // Neither does a sale take any, nor the order that the ticket still shows.
+    assert!(near(free(&["9|-0.05|98000|", "7|0.05|95400|"]), cash));
+    let strategys = free(&["7|0.05|95400||strategy"]);
+    assert!(near(strategys, cash - limit), "another one of that name");
+    let nothing = with_unknown(&buy, &account, &[&sent_at_three("9|0.5|95400|")]);
+    assert_eq!(nothing.free, Some(0.0));
+    assert_eq!(wrong(&nothing, Field::Amount), "Over free $0.00");
+}
+
+#[test]
+fn a_buy_nobody_knows_of_counts_for_the_percentages() {
+    let mut half = buy("95400", "100");
+    half.unit = Unit::Percent;
+    let line = sent_at_three("9|0.1|95400|");
+    let whole = with_unknown(&half, &paper(), &[]);
+    let rest = with_unknown(&half, &paper(), &[&line]);
+    let sizes = whole.size.zip(rest.size).unwrap();
+    assert!((sizes.0 - sizes.1 - 0.1).abs() < 1e-6, "{sizes:?}");
+    // Without a price there is no telling what it took.
+    let mut account = paper();
+    account.bars = data("time close", &[]);
+    let line = sent_at_three("9|0.1||");
+    assert_eq!(with_unknown(&half, &account, &[&line]).free, None);
+}
+
+#[test]
+fn an_order_the_broker_has_a_row_of_counts_as_that_row_says() {
+    let free = |change: fn(&mut Account)| {
+        let mut account = paper();
+        change(&mut account);
+        let line = sent_at_three("9|0.05|95400|");
+        with_unknown(&buy("95400", "0.05"), &account, &[&line]).free
+    };
+    let cash = Some(31_540.21);
+    assert_ne!(free(|_| {}), cash);
+    let rests = free(|account| account.orders = data(ORDERS, &["9/13:03 9 0.05 0 95400 - - -"]));
+    assert_eq!(rests, cash, "the broker's own number has it already");
+    let refused = free(|account| {
+        account.hand_fills = data(FILLS, &["9/13:03 9/13:03 9 0 0 0.05 - 95400 - no-cash -"]);
+    });
+    assert_eq!(refused, cash, "it took nothing");
+}
+
+#[test]
+fn a_sale_nobody_knows_of_gives_way_to_no_other() {
+    let market = |amount: &str| draft(Side::Sell, Kind::Market, "", amount);
+    let line = sent_at_three("9|-0.05|98000|");
+    let on = |amount: &str, lines: &[&str]| with_unknown(&market(amount), &paper(), lines);
+    assert_eq!(on("0.01", &[]).free, Some(0.25));
+    assert_eq!(on("0.01", &[&line]).free, Some(0.2));
+    let own = line.replace("|9|", "|7|");
+    assert_eq!(on("0.01", &[&own]).free, Some(0.25));
+    let strategys = format!("{line}|strategy");
+    assert_eq!(on("0.01", &[&strategys]).free, Some(0.2));
+    // What it leaves is sure only if it touches none.
+    assert_eq!(on("0.05", &[&line]).cuts, Some(Vec::new()));
+    assert_eq!(on("0.2", &[&line]).cuts, None);
+    assert!(on("0.2", &[]).cuts.is_some_and(|cuts| !cuts.is_empty()));
+    let all = sent_at_three("9|-0.25|98000|");
+    let nothing = on("0.01", &[&all]);
+    assert_eq!(wrong(&nothing, Field::Amount), "All held by orders");
 }
 
 #[test]
@@ -1196,6 +1300,7 @@ fn limits_on_the_value_are_compared_to_the_last_digit() {
             books: &read(&account),
             market: &ready(&LIVE),
             most_value: most,
+            own: None,
         };
         wrong(&Sums::of(&buy(price, amount), on), Field::Amount)
     };
