@@ -779,7 +779,7 @@ impl AChart {
             return true;
         }
         let before = self.windows.keys();
-        let steps = match self.walk_with_tidying(host, walk) {
+        let steps = match self.walk_to_named(host, walk) {
             Ok(0) => return false,
             Ok(steps) => steps,
             Err(error) => {
@@ -806,6 +806,31 @@ impl AChart {
                 .walked(shown_in, walk, walked_step(host.graph(), walk), revision);
         }
         true
+    }
+
+    /// Walks a step of the user's ([`walk_with_tidying`](Self::walk_with_tidying)), and goes on while
+    /// that leaves a chart saying another timeframe than its bars have. The engine makes such a step
+    /// before it asks the app for a timeframe the source lacks, and earlier versions saved them.
+    /// Returns how many steps it walked, or 0 if none leads to a state to show.
+    ///
+    /// # Errors
+    ///
+    /// If a step can't be walked. The graph is then as it was.
+    fn walk_to_named(&mut self, host: &mut Host, walk: Walk) -> Result<usize, String> {
+        let before = charts::misnamed(host);
+        let mut steps = 0;
+        loop {
+            let walked = self.walk_with_tidying(host, walk);
+            let Ok(more @ 1..) = walked else {
+                self.walk_back(host, walk, steps);
+                return walked;
+            };
+            steps += more;
+            let mut misnamed = charts::misnamed(host).into_iter();
+            if misnamed.all(|chart| before.contains(&chart)) {
+                return Ok(steps);
+            }
+        }
     }
 
     /// Walks a step of the user's, and with it each step in which the app tidied up after a restore

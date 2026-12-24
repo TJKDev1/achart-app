@@ -1,3 +1,5 @@
+mod bars;
+
 use achart_chart::ChartView;
 use achart_core::{ChartId, Setting, Settings};
 use achart_desktop::{Host, LayerTarget, NewChart, ShellEffect, TargetScope, Variant, WindowKey};
@@ -99,7 +101,11 @@ fn a_picked_timeframe_loads_its_bars_in_one_step() {
 
     pick(&mut app, &mut host, window, chart, "4h");
     assert_eq!(shown(&host, chart), both("4h"));
-    assert_eq!(shown(&host, beside), both("4h"), "they share the sample");
+    assert_eq!(
+        shown(&host, beside),
+        both("1h"),
+        "the other keeps the sample"
+    );
     assert_eq!(host.graph().undo_label(), Some("Timeframe changed"));
     undo(&mut host, &mut app.windows);
     assert_eq!(shown(&host, chart), both("1h"));
@@ -246,5 +252,29 @@ fn a_sources_timeframe_is_the_choice_that_answers_to_it() {
     };
     for (field, is_one) in [(field, true), (&switch, false), (&another, false)] {
         assert_eq!(charts::is_timeframe(field), is_one, "{field:?}");
+    }
+}
+
+#[test]
+fn a_chart_is_misnamed_only_if_its_bars_have_another_length() {
+    let folder = empty_folder("timeframe-misnamed");
+    let (app, mut host) = app(&folder);
+    let chart = chart_in(&app, app.windows.keys()[0]);
+    for (name, is_misnamed) in [("60m", false), ("1h", false), ("", false), ("4h", true)] {
+        host.set_chart_timeframe(chart, name.into()).unwrap();
+        assert_eq!(!charts::misnamed(&host).is_empty(), is_misnamed, "{name:?}");
+    }
+    for (one, other, same) in [
+        ("60m", "1h", true),
+        ("120s", "2m", true),
+        ("24h", "1d", true),
+        ("7d", "1w", true),
+        ("1M", "1m", false),
+        ("30d", "1M", false),
+        ("1t", "1s", false),
+        ("tick", "tick", true),
+        ("tick", "time", false),
+    ] {
+        assert_eq!(charts::is_same_timeframe(one, other), same, "{one} {other}");
     }
 }

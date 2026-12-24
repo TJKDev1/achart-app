@@ -552,20 +552,11 @@ pub(super) fn edit_and_feed<E>(
         .iter()
         .flat_map(|&chart| series_style::columns_on(host, chart))
         .collect();
-    let timeframes: Vec<_> = charts
-        .iter()
-        .map(|&chart| charts::source_timeframe(host, chart))
-        .collect();
+    let timeframes = charts::timeframes(host);
     host.graph_mut().begin_group();
     let made = edit(host);
     if made.is_ok() {
-        let changed: Vec<ChartId> = charts
-            .iter()
-            .zip(timeframes)
-            .filter(|(chart, before)| charts::source_timeframe(host, **chart) != *before)
-            .map(|(chart, _)| *chart)
-            .collect();
-        if let Err(error) = charts::name_timeframes(host, &changed) {
+        if let Err(error) = charts::name_changed(host, &timeframes) {
             report(&error);
         }
         for chart in charts {

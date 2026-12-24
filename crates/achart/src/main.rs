@@ -514,7 +514,10 @@ fn open_windows(
     // them in the repair drops the saved undo steps that touched them.
     let all: Vec<_> = host.graph().charts().map(|(chart, _)| chart).collect();
     let named = charts::name_charts(host, &all)?;
-    let as_saved = as_saved && named == 0;
+    // Earlier versions let a chart say another timeframe than its bars have.
+    let misnamed = charts::misnamed(host);
+    charts::name_timeframes(host, &misnamed)?;
+    let as_saved = as_saved && named == 0 && misnamed.is_empty();
     let repaired = workspace::end_repair(host, &started.relaid);
     if let Some(message) = workspace::dropped_message(repaired) {
         report(&message);

@@ -1,10 +1,10 @@
 //! `test.catalog`: a source whose catalog lists made-up symbols, for the app's picker tests
 //! (engine ADR 0067). The app never bundles it.
 //!
-//! Its node outputs bars with no rows, and keeps how many times it updated under `updates` in its
-//! store if the host grants it storage, so the tests can see where the host keeps its store. Its
-//! catalog lists the 120 symbols `SYM000` to `SYM119`,
-//! each in 1 or 5 minutes. A query matches each symbol that holds it, in any case, and a cursor
+//! Its node outputs three bars, one each `minutes`, the last of them open at its first update. It
+//! keeps how many times it updated under `updates` in its store if the host grants it storage, so
+//! the tests can see where the host keeps its store. Its catalog lists the 120 symbols `SYM000`
+//! to `SYM119`, each in 1 or 5 minutes. A query matches each symbol that holds it, in any case, and a cursor
 //! is the offset of the next page in decimal. A few queries make the catalog misbehave, so the
 //! tests can see what the picker does then:
 //!
@@ -25,7 +25,10 @@ use achart_sdk::Settings;
 use achart_sdk::catalog::{
     self, CatalogAnswer, CatalogRequest, Entry, EntryKind, Page, Problem, TimeUnit, Timeframe,
 };
-use achart_sdk::core::{Change, ColumnSpec, ColumnType, Context, Input, Node, NodeError, Schema};
+use achart_sdk::core::{
+    Change, Column, ColumnSpec, ColumnType, ColumnValues, Context, Dataset, Input, Node, NodeError,
+    Schema, Timestamp,
+};
 use achart_sdk::host::service::{self, Serving};
 use achart_sdk::host::{HostError, storage};
 use achart_sdk::services::{Provided, Services};
@@ -51,9 +54,13 @@ const SERVICES: Services = Services {
     needs: &[],
 };
 
-/// The source's node, which outputs bars with no rows.
+/// How many bars a node outputs.
+const BARS: i64 = 3;
+
+/// The source's node, which outputs its bars once.
 #[derive(Debug)]
 struct Bars {
+    minutes: i64,
     updates: u64,
 }
 
@@ -75,13 +82,26 @@ impl Node for Bars {
 
     fn update(
         &mut self,
-        _context: &mut Context<'_>,
+        context: &mut Context<'_>,
         _inputs: &[Input<'_>],
     ) -> Result<Vec<Vec<Change>>, NodeError> {
         self.updates += 1;
         // Refused without the storage grant, which most tests don't give it.
         let _stored = storage::set("updates", self.updates.to_string().as_bytes());
-        Ok(vec![Vec::new()])
+        if self.updates > 1 && !context.starting_over() {
+            return Ok(vec![Vec::new()]);
+        }
+        let length = self.minutes * 60_000_000_000;
+        let open = context.now().0.div_euclid(length);
+        let time = (1 - BARS..=0).map(|bar| Timestamp((open + bar) * length));
+        let columns = vec![
+            Column::new("time", ColumnValues::Timestamp(time.collect())),
+            Column::new("close", ColumnValues::F64(vec![1.0, 2.0, 3.0])),
+        ];
+        let bars = Dataset::new(columns, Some("time")).map_err(|problem| NodeError {
+            message: problem.to_string(),
+        })?;
+        Ok(vec![vec![Change::Reset(bars)]])
     }
 }
 
@@ -92,7 +112,10 @@ fn bars(settings: &Settings) -> Result<Bars, String> {
     if settings.str("symbol") == Ok(FRAGILE) && storage::get("grant").is_ok() {
         return Err(format!("{FRAGILE} doesn't start with storage"));
     }
-    Ok(Bars { updates: 0 })
+    Ok(Bars {
+        minutes: settings.int("minutes")?,
+        updates: 0,
+    })
 }
 
 /// The catalog, which answers each request as it arrives.

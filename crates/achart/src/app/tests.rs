@@ -1425,7 +1425,7 @@ fn primary_p() -> Input {
 }
 
 /// Types `text` into the picker in `window`, one key at a time.
-fn type_in(app: &mut AChart, host: &mut Host, window: WindowKey, text: &str) {
+pub(super) fn type_in(app: &mut AChart, host: &mut Host, window: WindowKey, text: &str) {
     let size = LogicalSize::new(800, 600);
     for character in text.chars() {
         app.input(host, window, &key(Key::Character(character.into())), size)

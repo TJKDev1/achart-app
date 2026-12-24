@@ -731,6 +731,29 @@ fn a_reopened_workspace_draws_the_candles_of_the_source_an_entry_opened() {
     );
 }
 
+#[test]
+fn a_workspace_whose_chart_had_a_wrong_name_is_saved_again() {
+    for (name, was_right) in [("4h", false), ("1h", true)] {
+        let folder = empty_folder("reopen-misnamed");
+        let mut host = host_with_sample(&folder);
+        hand_empty_preferences(&mut host, &folder);
+        let started = workspace::open(&mut host, &folder, Access::Free, Location::Named).unwrap();
+        let (windows, _) = open_windows(&mut host, &started, &bars(), &mut Dialogs::new()).unwrap();
+        let chart = windows.window(windows.keys()[0]).unwrap().focus().unwrap();
+        host.set_chart_timeframe(chart, name.into()).unwrap();
+        host.save_workspace(&folder, &windows.saved()).unwrap();
+
+        let mut reopened = host_with_sample(&folder);
+        hand_empty_preferences(&mut reopened, &folder);
+        let started =
+            workspace::open(&mut reopened, &folder, Access::Free, Location::Named).unwrap();
+        let (_, as_saved) =
+            open_windows(&mut reopened, &started, &bars(), &mut Dialogs::new()).unwrap();
+        assert_eq!(reopened.graph().chart(chart).unwrap().timeframe, "1h");
+        assert_eq!(as_saved, was_right, "saved as {name}");
+    }
+}
+
 /// What `start` gives for the workspace in `folder` after `workspace.json` is set to `file`.
 fn started_with(folder: &Path, file: &[u8]) -> (Started, Windows) {
     fs::write(folder.join(WORKSPACE_FILE), file).unwrap();
