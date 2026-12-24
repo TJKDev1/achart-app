@@ -14,7 +14,7 @@ use super::super::views::{ChromeMessage, SCOPE_MENU};
 use super::super::{Action, Focus, Page, Region, SettingsEnv, SettingsUi, SubjectOpen, in_window};
 use super::interactions::{draws_ring, named};
 use super::pages::{candles, defaults_of, own_page, page_of, with_average};
-use super::{Fixture, SIZE, click, escape, near, release, send};
+use super::{Fixture, SIZE, click, drawn_text, escape, near, release, send};
 use crate::bundled::{CANDLES, LINE, MOVING_AVERAGE, SAMPLE_SOURCE};
 use crate::test_support::{CATALOG_ID, catalog_wasm, find_text_origin};
 
@@ -61,6 +61,12 @@ fn the_row_of_scopes_takes_presses_then_arrow_keys() {
     drop(ui.input(env, &click(menu), SIZE));
     drop(ui.input(env, &release(menu), SIZE));
     let commands = ui.draw(env, SIZE);
+    let last = drawn_text(&commands).pop();
+    assert_eq!(
+        last.as_deref(),
+        Some("BTC charts"),
+        "after the form under it"
+    );
     let rule = find_text_origin(&commands, "BTC charts").expect("the rule");
     let rule = Point::new(rule.x + 4.0, rule.y - 4.0);
     drop(ui.input(env, &click(rule), SIZE));

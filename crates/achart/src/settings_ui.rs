@@ -780,14 +780,16 @@ impl SettingsUi {
         self.chrome_outcome(env.host, response)
     }
 
+    /// Draws the row that says whose values the page changes, and returns its open list, which goes
+    /// over the form under it.
     fn draw_scopes(
         &mut self,
         env: SettingsEnv<'_>,
         lengths: &Lengths,
         commands: &mut Vec<Command>,
-    ) {
+    ) -> Vec<Command> {
         let Some(tree) = self.build_scopes(env, lengths) else {
-            return;
+            return Vec::new();
         };
         let at = self.layout.scopes;
         self.scopes_ui
@@ -808,13 +810,11 @@ impl SettingsUi {
             let (switch, menu) = (in_window(switch, at), in_window(menu, at));
             commands.extend(track_end(env.theme, switch, menu));
         }
-        commands.extend(clipped_frame(
-            env.theme,
-            0,
-            at,
-            frame.commands,
-            frame.popover,
-        ));
+        let mut row = clipped_frame(env.theme, 0, at, frame.commands, frame.popover);
+        // The first command is the row's clip, and the rest are the list.
+        let list = row.split_off(1);
+        commands.extend(row);
+        list
     }
 
     fn draw_body(
@@ -828,7 +828,7 @@ impl SettingsUi {
         self.scopes_list = None;
         self.more_at = None;
         if pane == Pane::Form {
-            self.draw_scopes(env, lengths, commands);
+            let scopes_list = self.draw_scopes(env, lengths, commands);
             let frame = self.draw_form(env)?;
             // Under an open list of the form.
             self.draw_more(env, frame.height, lengths, commands);
@@ -836,6 +836,7 @@ impl SettingsUi {
             // before what it fills. The engine has raised it onto a menu's surface.
             self.popover = frame.commands.iter().skip(1).find_map(filled);
             commands.extend(frame.commands);
+            commands.extend(scopes_list);
             return (self.focus == Focus::Form)
                 .then_some(frame.text_area)
                 .flatten();
