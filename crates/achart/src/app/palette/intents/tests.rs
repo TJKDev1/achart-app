@@ -623,7 +623,7 @@ fn a_phrase_takes_the_indicators_it_names_off_the_chart() {
     }
     let row = fixture.one("delete ema 50");
     let command = IntentAction::RunAppCommand {
-        command: "indicators.remove.6".into(),
+        command: "indicators.remove.00000000000000000006".into(),
         arguments: None,
     };
     assert_eq!(row.action, command);

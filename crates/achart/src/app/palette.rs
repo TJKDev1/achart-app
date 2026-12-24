@@ -979,12 +979,17 @@ impl AChart {
 
     /// Records the row that ran `action` in the history, for Recent and the ranking. A
     /// sensitive command and a provider's, Ask's or a plan's row are never recorded.
+    ///
+    /// Nor is one that removes an indicator: the history is every workspace's, and another has
+    /// another indicator by the same number.
     fn record_pick(&mut self, action: &PaletteAction) {
+        let is_removal = matches!(action, PaletteAction::RunAppCommand { command, .. }
+            if command.starts_with(indicators::REMOVE_ONE));
         let Some(row) = self
             .palette
             .picked
             .take()
-            .filter(|row| row.action == *action)
+            .filter(|row| row.action == *action && !is_removal)
         else {
             return;
         };

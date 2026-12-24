@@ -8,10 +8,10 @@ use std::collections::BTreeSet;
 use achart_core::{
     ChartId, Connection, NodeDescription, NodeId, Owner, PaneId, SeriesId, Settings,
 };
-use achart_desktop::{Host, WindowKey, Windows};
+use achart_desktop::{ChartWindow, Host, WindowKey, Windows};
 use achart_host::{Command, SettingsCodec as _};
 
-use crate::charts;
+use crate::report;
 use crate::settings_ui::catalog::indicator_name;
 
 /// The app's command that lists the indicators to remove, in the search and in a chart's menu.
@@ -35,9 +35,10 @@ pub(crate) struct Indicator {
 }
 
 impl Indicator {
-    /// The id of the command that removes it.
+    /// The id of the command that removes it. The search orders rows that fit alike by their ids, as
+    /// text, so the number is as long for every node and they come in the order they were added.
     pub(crate) fn command(&self) -> String {
-        format!("{REMOVE_ONE}{}", self.node.index())
+        format!("{REMOVE_ONE}{:020}", self.node.index())
     }
 
     /// What removes it, with what else goes: `Remove EMA 20` or `Remove RSI 14 with EMA 9`.
@@ -123,9 +124,10 @@ pub(crate) fn named(host: &Host, which: &str) -> Option<(ChartId, Vec<Indicator>
         let chart = charts.find(|chart| chart.0.to_string() == number)?;
         return Some((chart, on(host, chart)));
     }
+    let number: usize = which.parse().ok()?;
     charts.find_map(|chart| {
         let mut indicators = on(host, chart).into_iter();
-        let one = indicators.find(|one| one.node.index().to_string() == which)?;
+        let one = indicators.find(|one| one.node.index() == number)?;
         Some((chart, vec![one]))
     })
 }
@@ -142,16 +144,12 @@ pub(crate) fn any(host: &Host) -> bool {
 /// built for it ([`crate::app::AChart::with_kept`]).
 ///
 /// A node that another chart still draws or reads goes to that chart.
-///
-/// # Errors
-///
-/// If the panes can't change. Nothing changed then.
 pub(crate) fn remove(
     host: &mut Host,
     windows: &mut Windows,
     (chart, nodes): (ChartId, &[NodeId]),
     label: &str,
-) -> Result<(), String> {
+) {
     let wires = wires(host);
     let gone = with_readers(&wires, &nodes_on(host, chart, &wires), nodes);
     let (series, panes) = drawn_by(host, chart, &gone);
@@ -170,13 +168,8 @@ pub(crate) fn remove(
             }
         }
     }
-    let closed = close_empty(host, windows, chart, &panes);
-    if closed.is_err() {
-        charts::abandon(host, windows);
-    } else {
-        host.graph_mut().end_group();
-    }
-    closed
+    close_empty(host, windows, chart, &panes);
+    host.graph_mut().end_group();
 }
 
 /// Every wire, those `host` keeps for the nodes of a removed plugin too.
@@ -269,33 +262,31 @@ fn reader_elsewhere(host: &Host, node: NodeId) -> Option<ChartId> {
     })
 }
 
-/// Closes those of `panes` that no series of `chart` is in any more. The last pane stays.
-fn close_empty(
-    host: &mut Host,
-    windows: &mut Windows,
-    chart: ChartId,
-    panes: &BTreeSet<PaneId>,
-) -> Result<(), String> {
+/// Closes those of `panes` that no series of `chart` is in any more. The last pane stays. One that
+/// can't close is reported and stays empty.
+fn close_empty(host: &mut Host, windows: &mut Windows, chart: ChartId, panes: &BTreeSet<PaneId>) {
     let Some(window) = host
         .graph()
         .chart(chart)
         .map(|state| WindowKey(state.window.0))
     else {
-        return Ok(());
+        return;
     };
-    let layout = windows.window(window).and_then(|window| window.layout());
+    let layout = windows.window(window).and_then(ChartWindow::layout);
     let Some(mut left) = layout.and_then(|layout| Some(layout.chart(chart)?.panes.clone())) else {
-        return Ok(());
+        return;
     };
     for &pane in panes {
-        if host.graph().series_in_pane(chart, pane).next().is_none() && left.panes().len() > 1 {
-            left.remove_pane(pane).map_err(|error| error.to_string())?;
+        if host.graph().series_in_pane(chart, pane).next().is_none() {
+            // The layout refuses to lose its last pane.
+            let _index = left.remove_pane(pane);
         }
     }
-    windows
-        .set_panes(host, window, chart, left)
-        .map(|_changed| ())
-        .map_err(|error| error.to_string())
+    if let Err(error) = windows.set_panes(host, window, chart, left) {
+        report(&format!(
+            "couldn't close the empty panes of {chart}: {error}"
+        ));
+    }
 }
 
 /// What `node`, built or kept for a restore, goes by.

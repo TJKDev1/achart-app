@@ -6,7 +6,6 @@ use achart_draw::input::TextEvent;
 
 use super::AChart;
 use crate::indicators::{self, Indicator};
-use crate::report;
 use crate::settings_ui::search::Destination;
 
 impl AChart {
@@ -85,14 +84,9 @@ impl AChart {
             _ => indicators::removed_label(wanted.len()),
         };
         let nodes: Vec<_> = wanted.iter().map(|one| one.node).collect();
-        let removed = self.with_kept(host, &[chart], |app, host| {
-            indicators::remove(host, &mut app.windows, (chart, &nodes), &label)
+        self.with_kept(host, &[chart], |app, host| {
+            indicators::remove(host, &mut app.windows, (chart, &nodes), &label);
         });
-        if let Err(error) = removed {
-            report(&format!("couldn't remove from {chart}: {error}"));
-            self.notices.show_passing(window, "Couldn't remove it");
-            return true;
-        }
         self.show_undo_toast(host, window)
     }
 
