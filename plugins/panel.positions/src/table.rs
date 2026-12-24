@@ -3,20 +3,20 @@
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
-use achart_sdk::core::{Precision, Timestamp};
-use achart_sdk::view::{
-    Clock, ClockPrecision, DateOrder, Locale, Notation, NumberFormat, TimeParts,
+use achart_plugin_account_view::books::{Books, News, Order, Outcome, Prices, Standing};
+use achart_plugin_account_view::market::Market;
+use achart_plugin_account_view::numbers::{
+    add, amount, exact, is_zero, locale, money, needed_decimals, number, percentage, with_sign,
 };
+use achart_plugin_account_view::reason::{is_new_order, is_refusal};
+use achart_sdk::core::Timestamp;
+use achart_sdk::view::{ClockPrecision, TimeParts};
 use achart_ui::Key;
 
-use crate::books::{Books, News, Order, Outcome, Prices, Standing};
-use crate::market::Market;
 use crate::reason;
 
 /// What stands where a value isn't known.
 pub(crate) const NONE: &str = "\u{2013}";
-/// The true minus, as in the design.
-const MINUS: char = '\u{2212}';
 
 /// One of the panel's tables.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -532,7 +532,7 @@ impl Write<'_> {
             let both = total.zip(free);
             both.map(|(total, free)| add(total, -free))
         };
-        let amount = |value| Cell::number(value, |value| self.amount(value));
+        let amount = |value| Cell::number(value, |value| amount(value, &self.market.quote));
         let cash = told(|standing| standing.cash);
         let free_cash = told(|standing| standing.free_cash);
         let mut lines = vec![line(
@@ -686,31 +686,12 @@ impl Write<'_> {
         sizes.map(needed_decimals).fold(least, u8::max)
     }
 
-    /// An amount of the quote currency without its sign.
-    fn amount(&self, value: f64) -> String {
-        number(value, money_decimals(&self.market.quote))
-    }
-
-    /// An amount of the quote currency, as in `$1,908.00`, or `1,908.00 CHF` where there is no sign.
-    fn write_money(&self, value: f64) -> String {
-        let size = self.amount(value.abs());
-        let minus = if value.is_sign_negative() && !is_zero(&size) {
-            MINUS.to_string()
-        } else {
-            String::new()
-        };
-        match money_sign(&self.market.quote) {
-            Some(sign) => format!("{minus}{sign}{size}"),
-            None => format!("{minus}{size} {}", self.market.quote),
-        }
-    }
-
     fn money(&self, value: Option<f64>) -> Cell {
-        Cell::number(value, |value| self.write_money(value))
+        Cell::number(value, |value| money(value, &self.market.quote))
     }
 
     fn gain(&self, value: Option<f64>) -> Cell {
-        signed(value, |value| self.write_money(value))
+        signed(value, |value| money(value, &self.market.quote))
     }
 
     /// `cell` in grey while the price it is worked out from isn't a live one.
@@ -739,26 +720,6 @@ impl Write<'_> {
     }
 }
 
-/// How the panel writes numbers and times. The host doesn't tell a panel the user's own way yet.
-fn locale() -> Locale {
-    Locale {
-        minus_sign: MINUS,
-        date_order: DateOrder::DayMonthYear,
-        clock: Clock::TwentyFourHour,
-        ..Locale::default()
-    }
-}
-
-fn number(value: f64, decimals: u8) -> String {
-    let format = NumberFormat {
-        precision: Precision::Decimals(decimals),
-        unit: achart_sdk::core::Unit::None,
-        notation: Notation::Standard,
-        min_decimals: 0,
-    };
-    locale().number(Some(value), &format)
-}
-
 /// A cell with the size `value`, with the `decimals` that [`Write::decimals`] gives all beside it.
 fn size(value: Option<f64>, decimals: u8) -> Cell {
     Cell::number(value, |value| exact(value, decimals))
@@ -774,74 +735,15 @@ fn order_size(order: &Order) -> Option<f64> {
 /// The size that `one` is about. An order that ended without a row about what rested leaves that
 /// unknown.
 fn news_size(one: &News) -> Option<f64> {
-    let never_filled = one.asked.filter(|_| reason::is_new_order(one));
+    let never_filled = one.asked.filter(|_| is_new_order(one));
     one.size.or(never_filled).map(f64::abs)
 }
 
 /// The size that was asked for, where the order got less than that.
 fn asked_for(one: &News) -> Option<f64> {
     let is_less = one.outcome == Outcome::PartlyFilled || one.cut.is_some();
-    let is_shown = is_less && !reason::is_refusal(one);
+    let is_shown = is_less && !is_refusal(one);
     one.asked.filter(|_| is_shown).map(f64::abs)
-}
-
-/// The fewest decimals that write `value` as it is.
-fn needed_decimals(value: f64) -> u8 {
-    let text = exact(value, 0);
-    let decimals = text
-        .split_once('.')
-        .map_or(0, |(_, decimals)| decimals.len());
-    u8::try_from(decimals).unwrap_or(u8::MAX)
-}
-
-/// `value` as it is, with at least so many decimals. It is rounded only past the eighth, where
-/// an `f64` has no more than what adding up left there, and never to 0.
-fn exact(value: f64, least: u8) -> String {
-    let mut text = number(value, least.max(8));
-    let point = text.find('.').unwrap_or(text.len());
-    let shortest = if least == 0 {
-        point
-    } else {
-        point + 1 + usize::from(least)
-    };
-    while text.len() > shortest && text.ends_with(['0', '.']) {
-        text.pop();
-    }
-    let mut finer = 9..=u8::MAX;
-    while is_zero(&text) && value != 0.0 {
-        let Some(decimals) = finer.next() else {
-            break;
-        };
-        text = number(value, decimals);
-    }
-    text
-}
-
-/// The sum of two sizes or amounts. An `f64` holds 15 digits, and what it has after them in a sum
-/// isn't the sum's.
-fn add(one: f64, other: f64) -> f64 {
-    let sum = one + other;
-    let whole = format!("{:.0}", one.abs().max(other.abs()));
-    let decimals = 15_usize.saturating_sub(whole.len());
-    format!("{sum:.decimals$}").parse().unwrap_or(sum)
-}
-
-/// Whether `text` writes the number 0.
-fn is_zero(text: &str) -> bool {
-    !text.contains(|digit: char| ('1'..='9').contains(&digit))
-}
-
-fn percentage(value: f64) -> String {
-    format!("{}%", number(value, 2))
-}
-
-/// `text`, which writes `value`, with a plus if that is above 0. A minus is in it already.
-fn with_sign(value: f64, text: String) -> String {
-    if value.is_sign_positive() && !is_zero(&text) {
-        format!("+{text}")
-    } else {
-        text
-    }
 }
 
 /// `value` as `text` writes it, with a plus above 0, in the colour of a gain or a loss.
@@ -890,25 +792,4 @@ fn share_filled(filled: f64, left: f64) -> Option<f32> {
     )]
     let share = (filled / (filled + left)) as f32;
     (share > 0.0).then_some(share)
-}
-
-/// The sign before an amount of `currency`.
-fn money_sign(currency: &str) -> Option<char> {
-    match currency {
-        "USD" => Some('$'),
-        "EUR" => Some('€'),
-        "GBP" => Some('£'),
-        "JPY" => Some('¥'),
-        _ => None,
-    }
-}
-
-/// How many decimals an amount of `currency` has. One that isn't money of a country or pegged to it is
-/// a coin, whose amounts have 8.
-fn money_decimals(currency: &str) -> u8 {
-    match currency {
-        "JPY" | "KRW" => 0,
-        "USD" | "EUR" | "GBP" | "CHF" | "CAD" | "AUD" | "USDT" | "USDC" | "DAI" => 2,
-        _ => 8,
-    }
 }

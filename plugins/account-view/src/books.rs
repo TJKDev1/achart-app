@@ -1,4 +1,4 @@
-//! What the panel knows of an account: the rows of a broker's outputs, read by name.
+//! What a panel knows of an account: the rows of a broker's outputs, read by name.
 //!
 //! The columns are engine ADR 0105's, with those of TJKDev1/achartengine#1116. A broker that doesn't
 //! know a value leaves its column out or its row empty, and the panel shows a dash there. So only the
@@ -49,30 +49,34 @@ mod name {
 
 /// What the account holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct Standing {
-    pub(crate) position: f64,
+pub struct Standing {
+    /// The coins held, below 0 if the account owes them.
+    pub position: f64,
     /// What each unit held cost on average, before fees.
-    pub(crate) average: Option<f64>,
+    pub average: Option<f64>,
     /// The part of the position no resting order claims.
-    pub(crate) free: Option<f64>,
-    pub(crate) cash: Option<f64>,
+    pub free: Option<f64>,
+    /// The money in the market's quote currency.
+    pub cash: Option<f64>,
     /// The part of the cash no resting order claims.
-    pub(crate) free_cash: Option<f64>,
+    pub free_cash: Option<f64>,
 }
 
 /// An order's name: which input it came from, its time and its id.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Name {
+pub struct Name {
     /// `None` if the broker doesn't say.
-    pub(crate) by_strategy: Option<bool>,
-    pub(crate) time: i64,
+    pub by_strategy: Option<bool>,
+    /// In nanoseconds since 1970.
+    pub time: i64,
     /// `None` if the row lacks it, which then is no known order.
-    pub(crate) id: Option<i64>,
+    pub id: Option<i64>,
 }
 
 impl Name {
     /// Whether both name one order, as far as they say.
-    pub(crate) fn is(self, other: Self) -> bool {
+    #[must_use]
+    pub fn is(self, other: Self) -> bool {
         let inputs = self.by_strategy.zip(other.by_strategy);
         self.time == other.time
             && self.id.is_some_and(|id| other.id == Some(id))
@@ -82,41 +86,46 @@ impl Name {
 
 /// The prices an order waits for, or none for a market order.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct Prices {
-    pub(crate) limit: Option<f64>,
-    pub(crate) stop: Option<f64>,
+pub struct Prices {
+    /// The worst price it takes.
+    pub limit: Option<f64>,
+    /// The price it starts at.
+    pub stop: Option<f64>,
 }
 
 impl Prices {
     /// The price that comes first: a stop limit order waits for its stop.
-    pub(crate) fn first(self) -> Option<f64> {
+    #[must_use]
+    pub fn first(self) -> Option<f64> {
         self.stop.or(self.limit)
     }
 }
 
 /// An order that rests.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct Order {
-    pub(crate) name: Name,
+pub struct Order {
+    /// What tells it from any other.
+    pub name: Name,
     /// The size that still rests, below 0 for a sale.
-    pub(crate) remaining: Option<f64>,
+    pub remaining: Option<f64>,
     /// What has filled so far, with the order's sign.
-    pub(crate) filled: Option<f64>,
+    pub filled: Option<f64>,
     /// `None` if the broker doesn't say what its orders wait for.
-    pub(crate) prices: Option<Prices>,
+    pub prices: Option<Prices>,
     /// Whether it can only make the position smaller.
-    pub(crate) closes: bool,
+    pub closes: bool,
     /// Whether it came with another order, as its stop or its target.
-    pub(crate) is_exit: bool,
+    pub is_exit: bool,
     /// Whether nobody knows what became of it, so that it can't be moved or cancelled.
-    pub(crate) is_unknown: bool,
+    pub is_unknown: bool,
 }
 
 /// What became of an order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Outcome {
+pub enum Outcome {
     /// It filled, and nothing of it rests.
     Filled,
+    /// A part of it filled, and the rest rests.
     PartlyFilled,
     /// It ended without a fill after it had rested.
     Ended,
@@ -128,35 +137,40 @@ pub(crate) enum Outcome {
 
 /// News about one order: a fill, or its end.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct News {
+pub struct News {
     /// Which one it is of those that say the same, counted from the oldest.
-    pub(crate) copy: u64,
+    pub copy: u64,
     /// The time and the id of the order it is about, if the row has both.
-    pub(crate) order: Option<(i64, i64)>,
-    pub(crate) by_hand: bool,
-    pub(crate) time: Timestamp,
-    pub(crate) outcome: Outcome,
+    pub order: Option<(i64, i64)>,
+    /// Whether the user placed the order, and not a strategy.
+    pub by_hand: bool,
+    /// When it happened.
+    pub time: Timestamp,
+    /// What happened.
+    pub outcome: Outcome,
     /// What filled, or what still rested of an order when it ended, below 0 for a sale.
-    pub(crate) size: Option<f64>,
+    pub size: Option<f64>,
     /// The size the order was placed with, below 0 for a sale.
-    pub(crate) asked: Option<f64>,
-    pub(crate) price: Option<f64>,
+    pub asked: Option<f64>,
+    /// What it filled at.
+    pub price: Option<f64>,
     /// What rests after it.
-    pub(crate) remaining: Option<f64>,
+    pub remaining: Option<f64>,
     /// `None` if the broker doesn't say what its orders wait for.
-    pub(crate) prices: Option<Prices>,
+    pub prices: Option<Prices>,
     /// Why the order was refused or ended, as a word of the engine's.
-    pub(crate) reason: Option<String>,
+    pub reason: Option<String>,
     /// Why the order was made smaller than what was asked for, now or while it rested.
-    pub(crate) cut: Option<String>,
+    pub cut: Option<String>,
     /// The exchange's own words.
-    pub(crate) message: Option<String>,
+    pub message: Option<String>,
 }
 
 impl News {
     /// What tells it from other news, but for a copy: its input, its order, its time and what it says
     /// of it.
-    pub(crate) fn identity(&self) -> impl PartialEq + std::fmt::Debug + use<> {
+    #[must_use]
+    pub fn identity(&self) -> impl PartialEq + std::fmt::Debug + use<> {
         let bits = |value: Option<f64>| value.map(f64::to_bits);
         let what = [self.size, self.remaining, self.price].map(bits);
         (self.by_hand, self.order, self.time.0, what)
@@ -165,37 +179,42 @@ impl News {
 
 /// What a broker's outputs say of its account.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Books {
+pub struct Books {
     /// `None` until a row says what the account holds.
-    pub(crate) standing: Option<Standing>,
-    pub(crate) orders: Vec<Order>,
+    pub standing: Option<Standing>,
+    /// Those that rest, in the broker's order.
+    pub orders: Vec<Order>,
     /// Whether the broker says which orders rest, so that none is none.
-    pub(crate) knows_orders: bool,
+    pub knows_orders: bool,
     /// The newest first.
-    pub(crate) news: Vec<News>,
+    pub news: Vec<News>,
     /// Whether the broker says what became of the orders.
-    pub(crate) knows_news: bool,
+    pub knows_news: bool,
     /// The price of the last trade.
-    pub(crate) last: Option<f64>,
-    pub(crate) decimals: Decimals,
+    pub last: Option<f64>,
+    /// How the market writes its numbers.
+    pub decimals: Decimals,
     /// What a market order costs, as a share of its value.
-    pub(crate) taker_fee: Option<f64>,
+    pub taker_fee: Option<f64>,
     /// The news of the strategy's orders and of those by hand.
     ledgers: [Ledger; 2],
 }
 
 /// How many decimals the market's steps have, where the broker says so.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Decimals {
-    pub(crate) price: Option<u8>,
-    pub(crate) size: Option<u8>,
+pub struct Decimals {
+    /// Those of the price step.
+    pub price: Option<u8>,
+    /// Those of the size step.
+    pub size: Option<u8>,
     /// Those of the bars' prices, which a source may pick for a legend. So they never round a price.
-    pub(crate) bars: Option<u8>,
+    pub bars: Option<u8>,
 }
 
 /// What changed since the last step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Changed {
+pub enum Changed {
+    /// Nothing that shows.
     Nothing,
     /// The price or what the account holds, as with every trade.
     Standing,
@@ -204,7 +223,8 @@ pub(crate) enum Changed {
 }
 
 /// The inputs, in the order of [`Books::read`].
-pub(crate) fn inputs() -> Vec<Schema> {
+#[must_use]
+pub fn inputs() -> Vec<Schema> {
     use name::{CLOSE, ID, ORDER, POSITION, QUANTITY, REMAINING, TAKER_FEE, TIME};
     let schema = |columns: &[(&str, ColumnType)]| Schema {
         columns: columns
@@ -236,7 +256,7 @@ pub(crate) fn inputs() -> Vec<Schema> {
 
 impl Books {
     /// Takes in what changed in the `inputs`, or all of them when `starting_over`.
-    pub(crate) fn read(&mut self, inputs: &[Input<'_>], starting_over: bool) -> Changed {
+    pub fn read(&mut self, inputs: &[Input<'_>], starting_over: bool) -> Changed {
         let [positions, orders, fills, hand_fills, terms, bars] = inputs else {
             return Changed::Nothing;
         };

@@ -182,6 +182,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "achart-plugin-account-view"
+version = "0.0.0"
+dependencies = [
+ "achart-sdk",
+]
+
+[[package]]
 name = "achart-plugin-broker-paper"
 version = "0.0.0"
 
@@ -241,6 +248,7 @@ name = "achart-plugin-panel-positions"
 version = "0.0.0"
 dependencies = [
  "achart-host-wasmtime",
+ "achart-plugin-account-view",
  "achart-sdk",
  "achart-ui",
 ]

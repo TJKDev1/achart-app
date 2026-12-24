@@ -1,13 +1,10 @@
 //! What stands in the tables' cells.
 
-use achart_sdk::core::{Change, Column, ColumnMeta, Dataset, Node as _, Precision};
-use achart_sdk::panel::AppData;
+use achart_sdk::core::{Column, ColumnMeta, Dataset, Node as _, Precision};
 use achart_ui::Key;
 
-use super::made::{Account, FILLS, LIVE, ORDERS, STANDING, TERMS, data, market};
+use super::made::{Account, FILLS, LIVE, ORDERS, STANDING, TERMS, data};
 use super::{Positions, VIEW, panel, rows_of, view};
-use crate::books::{self, Changed};
-use crate::market::{self as markets, Broker, MARKET};
 use crate::table::{Ink, Line, Sorted, Tab};
 
 /// The one cell of `tab` in `column` of the first row, with its colour.
@@ -551,66 +548,6 @@ fn a_rows_key_stays_with_what_it_is_about() {
 }
 
 #[test]
-fn the_books_say_what_changed() {
-    let account = Account::paper();
-    let sets = [
-        &account.positions,
-        &account.orders,
-        &account.fills,
-        &account.hand_fills,
-        &account.terms,
-        &account.bars,
-    ];
-    let reset = |dataset: &Dataset| [Change::Reset(dataset.clone())];
-    let changes = sets.map(reset);
-    let mut books = books::Books::default();
-    let mut read = |changed: usize, starting_over| {
-        let inputs = sets.iter().zip(&changes).enumerate();
-        let inputs: Vec<_> = inputs
-            .map(|(index, (dataset, changes))| achart_sdk::core::Input {
-                dataset,
-                changes: if index == changed { changes } else { &[] },
-            })
-            .collect();
-        (books.read(&inputs, starting_over), books.news.len())
-    };
-    // The first bars say how the market writes its prices.
-    let seen = [5, 5, 0, 1, 2, 3, 4, 6].map(|input| read(input, false).0);
-    let (history, standing) = (Changed::History, Changed::Standing);
-    assert_eq!(
-        seen,
-        [
-            history,
-            standing,
-            standing,
-            standing,
-            history,
-            history,
-            standing,
-            Changed::Nothing
-        ]
-    );
-    assert_eq!(read(6, true), (history, 4));
-    let mut books = books::Books::default();
-    assert_eq!(books.read(&[], true), Changed::Nothing);
-    let names = Positions::new().inputs().into_iter().map(|schema| {
-        let names = schema.columns.iter().map(|column| column.name.clone());
-        names.collect::<Vec<_>>().join(" ")
-    });
-    assert_eq!(
-        names.collect::<Vec<_>>(),
-        [
-            "time position",
-            "time id remaining",
-            "time order id quantity remaining",
-            "time order id quantity remaining",
-            "time taker_fee",
-            "time close",
-        ]
-    );
-}
-
-#[test]
 fn either_input_of_news_is_read_when_it_alone_changed() {
     let mut account = Account::paper();
     let mut panel = panel(Tab::History, &account, &LIVE);
@@ -714,27 +651,6 @@ fn what_says_nothing_sorts_last_either_way() {
     assert_eq!(sorted(Tab::History, 2, true), "Sell,Buy,\u{2013}");
     assert_eq!(sorted(Tab::Orders, 9, false), "Unknown,,");
     assert_eq!(sorted(Tab::Orders, 9, true), "Unknown,,");
-}
-
-#[test]
-fn the_apps_data_is_read_line_by_line_and_a_damaged_one_is_refused() {
-    let read = |data: &AppData| markets::read(data);
-    assert_eq!(read(&market(&[])), Ok(Some(Broker::Missing)));
-    let Ok(Some(Broker::Ready(plain))) = read(&market(&["news|1", "symbol|A/B|A|B|more"])) else {
-        panic!("a broker");
-    };
-    let names = [plain.symbol, plain.base, plain.quote];
-    assert_eq!(
-        (names, plain.is_connected),
-        (["A/B", "A", "B"].map(str::to_owned), false)
-    );
-    let damaged = AppData {
-        name: MARKET.into(),
-        data: vec![0xff],
-    };
-    assert!(read(&damaged).is_err());
-    let back = market(&[LIVE[0], "offset|0|0", "offset|20|0", "offset|10|0"]);
-    assert!(read(&back).is_err(), "times that go back");
 }
 
 /// `dataset` with `precision` on its column `name`.
@@ -1224,4 +1140,12 @@ fn what_cant_be_read_is_a_dash_and_never_nothing() {
         let mut panel = panel(tab, &account, &LIVE);
         assert_eq!(super::shown(&mut panel, &VIEW)[1], "\u{2013}", "{tab:?}");
     }
+}
+
+#[test]
+fn the_panel_asks_for_what_an_account_is_read_from() {
+    assert_eq!(
+        Positions::new().inputs(),
+        achart_plugin_account_view::books::inputs()
+    );
 }

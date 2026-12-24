@@ -28,6 +28,8 @@ crate-type = ["cdylib"]
 workspace = true
 
 [dependencies]
+# What it shares with the order ticket.
+achart-plugin-account-view = { path = "../account-view" }
 achart-sdk.workspace = true
 achart-ui.workspace = true
 

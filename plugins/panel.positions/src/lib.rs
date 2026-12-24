@@ -10,6 +10,8 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 
+use achart_plugin_account_view::books::{self, Books, Changed};
+use achart_plugin_account_view::market::{self, Broker};
 use achart_sdk::core::{Change, Context, Input, Node, NodeError, Schema};
 use achart_sdk::draw::input::{
     Input as InputEvent, KeyState, Modifiers, PointerAction, WheelDelta, WheelEvent,
@@ -22,14 +24,10 @@ use achart_sdk::panel::{self, AppData, Cursor, Handled, View, Viewed};
 use achart_sdk::{Panel, Settings};
 use achart_ui::{Area, Axis, Column, Gap, Handler, Key, Roles, Stack, TableRows, Ui, Widget};
 
-use crate::books::{Books, Changed};
 use crate::draw::{Around, Measured, Pen, Place, TabLabel, find};
-use crate::market::Broker;
 use crate::table::{Sorted, Tab, Table};
 
-mod books;
 mod draw;
-mod market;
 mod reason;
 mod table;
 
