@@ -76,20 +76,26 @@ pub(super) fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
     }
 }
 
-fn text_origins(commands: &[Command]) -> Vec<(&str, Point)> {
+pub(super) fn text_origins(commands: &[Command]) -> Vec<(&str, Point)> {
     commands
         .iter()
-        .filter_map(|cmd| match cmd {
+        .flat_map(|cmd| match cmd {
             Command::Text {
                 content, origin, ..
-            } => Some((content.as_str(), *origin)),
-            Command::FillRects { .. }
+            } if !content.is_empty() => vec![(content.as_str(), *origin)],
+            Command::Clip {
+                offset, commands, ..
+            } => text_origins(commands)
+                .into_iter()
+                .map(|(text, at)| (text, Point::new(at.x + offset.x, at.y + offset.y)))
+                .collect(),
+            Command::Text { .. }
+            | Command::FillRects { .. }
             | Command::Shadow { .. }
             | Command::FillTriangles { .. }
             | Command::Segments { .. }
             | Command::Polyline { .. }
-            | Command::StrokeRects { .. }
-            | Command::Clip { .. } => None,
+            | Command::StrokeRects { .. } => Vec::new(),
         })
         .collect()
 }
@@ -275,10 +281,10 @@ fn geometry_enforces_exact_dock_and_rail_collapse_thresholds() {
     let clamped = Geometry::compute(rect(0.0, 0.0, 600.0, 400.0), &metrics, dock_only);
     assert!(near(clamped.dock.unwrap().frame.width, 200.0));
 
-    // Exact dock minimum width (12 * 13 = 156 => area width 468 gives 156 dock, 312 charts).
-    let at_min = Geometry::compute(rect(0.0, 0.0, 468.0, 400.0), &metrics, dock_only);
+    // Exact dock minimum width (12.5 * 13 = 162.5 => area width 487.5 gives 162.5 dock, 325 charts).
+    let at_min = Geometry::compute(rect(0.0, 0.0, 487.5, 400.0), &metrics, dock_only);
     assert!(at_min.dock.is_some());
-    let below_min = Geometry::compute(rect(0.0, 0.0, 467.0, 400.0), &metrics, dock_only);
+    let below_min = Geometry::compute(rect(0.0, 0.0, 487.0, 400.0), &metrics, dock_only);
     assert!(below_min.dock.is_none());
 }
 
@@ -511,7 +517,7 @@ fn chrome_helpers_and_empty_view_trees_use_fallback_labels_and_disable_actions()
 }
 
 #[test]
-fn the_docks_title_stands_in_the_middle_of_the_controls_and_clear_of_them() {
+fn the_docks_title_stands_in_the_middle_of_the_controls_and_ends_before_them() {
     let metrics = Metrics::of(&custom_lengths(), &FixedMeasure, RAIL);
     let panel = WindowPanel {
         node: 1,
@@ -524,38 +530,30 @@ fn the_docks_title_stands_in_the_middle_of_the_controls_and_clear_of_them() {
         width,
         height: 29.0,
     };
-    let title = |panels: Vec<WindowPanel>, width: f32| {
+    let title = |panels: Vec<WindowPanel>, width: f32, has_buttons: bool| {
         let view = sample_view(0, vec![], panels, KeyboardTarget::Shell);
         let installed = Installed::default();
-        dock_title(&view, &installed, strip(width), &metrics, &FixedMeasure)
+        let place = (strip(width), has_buttons);
+        dock_title(&view, &installed, place, &metrics, &FixedMeasure)
     };
-    let one = title(vec![panel.clone()], 200.0);
-    let Some(Command::Clip {
-        rect: clip,
-        commands,
-        ..
-    }) = &one
-    else {
-        panic!("a clipped title: {one:?}");
-    };
-    // Two controls of 26 stay free.
-    assert!(near_rect(*clip, rect(0.0, 0.0, 200.0 - 52.0, 29.0)));
-    let origins = text_origins(commands);
-    assert_eq!(origins[0].0, "Orders");
     // The ring's 3, then half of what a line of 11 leaves of the control's 26, and its ascent.
     let baseline = 3.0 + (26.0 - 11.0) / 2.0 + 11.0 * 0.8;
-    assert!(near_pt(origins[0].1, Point::new(3.0, baseline)));
-
-    let narrow = title(vec![panel.clone()], 30.0);
-    assert!(
-        matches!(narrow, Some(Command::Clip { rect, .. }) if near(rect.width, 0.0)),
-        "no room: {narrow:?}"
-    );
-    assert_eq!(
-        title(vec![panel.clone(), panel], 200.0),
-        None,
-        "tabs name them"
-    );
+    // A character is 6.05 wide, the ring takes 3 at each end, and two controls of 26 the rest.
+    let whole = 6.0 * 6.05 + 6.0;
+    for (width, has_buttons, reads) in [
+        (whole + 0.1, false, "Orders"),
+        (whole - 0.1, false, "Orde\u{2026}"),
+        (whole + 52.1, true, "Orders"),
+        (whole + 51.9, true, "Orde\u{2026}"),
+        (30.0, true, "\u{2026}"),
+    ] {
+        let drawn = title(vec![panel.clone()], width, has_buttons).unwrap();
+        let origins = text_origins(std::slice::from_ref(&drawn));
+        assert_eq!(origins[0].0, reads, "{width} wide, buttons: {has_buttons}");
+        assert!(near_pt(origins[0].1, Point::new(3.0, baseline)));
+    }
+    let two = vec![panel.clone(), panel];
+    assert_eq!(title(two, 200.0, false), None, "tabs name them");
 }
 
 /// A command of `plugin`, or the app's with `None`, titled as its `id`, in no menu.

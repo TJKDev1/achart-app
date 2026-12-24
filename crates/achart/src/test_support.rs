@@ -158,6 +158,14 @@ pub(crate) fn load_watchlist(host: &mut Host) {
         .unwrap();
 }
 
+/// The id of [`panel_wasm`]'s plugin.
+pub(crate) const PANEL_ID: &str = "test.panel";
+
+/// The wasm build of a panel with nothing in it.
+pub(crate) fn panel_wasm() -> Vec<u8> {
+    achart_host_wasmtime::build_plugin!("achart-test-plugin-panel").unwrap()
+}
+
 /// The default shell's wasm build.
 pub(crate) fn shell_wasm() -> Vec<u8> {
     achart_host_wasmtime::build_plugin!("achart-plugin-shell-default").unwrap()

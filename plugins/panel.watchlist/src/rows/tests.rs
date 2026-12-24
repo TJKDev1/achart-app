@@ -1,3 +1,4 @@
+use achart_sdk::draw::Color;
 use achart_sdk::panel::AppData;
 
 use super::{ROWS, Row, Trend, read};
@@ -21,6 +22,7 @@ fn each_line_is_a_row() {
         is_over_a_day: false,
         is_active: false,
         lost: String::new(),
+        old_ink: None,
     };
     assert_eq!(
         rows,
@@ -42,8 +44,20 @@ fn each_line_is_a_row() {
 }
 
 #[test]
+fn an_old_prices_colour_is_the_apps_or_none() {
+    let ink = |field: &str| {
+        let line = format!("a\tA\t1\t\tOffline{field}\n");
+        read(&data(ROWS, &line)).unwrap().unwrap().remove(0).old_ink
+    };
+    assert_eq!(ink("\t#4a5557"), Some(Color::rgb(0x4a, 0x55, 0x57)));
+    for none in ["", "\t", "\tgrey"] {
+        assert_eq!(ink(none), None, "{none:?}");
+    }
+}
+
+#[test]
 fn what_a_later_app_adds_is_skipped() {
-    let rows = read(&data(ROWS, "zu\tA\t1\t+1.00%\t\tmore\ntoo\tshort\t1\n"))
+    let rows = read(&data(ROWS, "zu\tA\t1\t+1.00%\t\t\tmore\ntoo\tshort\t1\n"))
         .unwrap()
         .unwrap();
     assert_eq!(rows.len(), 1, "a line without its fields is no row");

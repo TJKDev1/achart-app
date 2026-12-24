@@ -14,9 +14,9 @@ use achart_ui::Area as UiArea;
 /// The dock is 232 px wide at 13 px `size.text-md`.
 const DOCK_EM_WIDTH: f32 = 232.0 / 13.0;
 const MIN_CHART_EM_WIDTH: f32 = 16.0;
-/// 156 px at 13 px `size.text-md`: a row of the watchlist has room for a short symbol and a whole
-/// price in it.
-const MIN_DOCK_EM_WIDTH: f32 = 12.0;
+/// 162 px at 13 px `size.text-md`: a row of the watchlist has room for a symbol and a whole price in
+/// it, and the heading for `Watchlist · Reconnecting`.
+const MIN_DOCK_EM_WIDTH: f32 = 12.5;
 /// The widest name the rail writes, before it cuts it: 5 em, 65 px at 13 px `size.text-md`.
 const RAIL_LABEL_EM_WIDTH: f32 = 5.0;
 
@@ -349,8 +349,8 @@ fn compute_dock(area: Rect, metrics: &Metrics) -> Option<DockGeometry> {
         return None;
     }
     let dock_w = metrics.dock_w.min(area.width / 3.0);
-    // Since `dock_w <= area.width / 3.0`, keeping `dock_w >= 12 em` also guarantees charts keep at
-    // least `24 em`, more than `min_chart_w`.
+    // Since `dock_w <= area.width / 3.0`, keeping `dock_w >= 12.5 em` also guarantees charts keep at
+    // least `25 em`, more than `min_chart_w`.
     if dock_w < MIN_DOCK_EM_WIDTH * metrics.text_md {
         return None;
     }

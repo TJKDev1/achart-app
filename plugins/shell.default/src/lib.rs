@@ -491,8 +491,15 @@ impl<A: Actions> Workstation<A> {
     }
 
     /// Opens a panel of `plugin` in `window`, or shows the one the window has: a second would show
-    /// the same.
+    /// the same. In a window with no room for the dock it does neither. The app's command for the
+    /// panel, if it has one named after the plugin, then says so.
     fn open_panel(&mut self, window: WindowId, plugin: &str) {
+        if !self.fits_dock(window) {
+            if has_app_command(&self.installed, plugin) {
+                self.run_command(window, &CommandRef::app(plugin));
+            }
+            return;
+        }
         if self.show_open_panel(window, plugin) {
             return;
         }
@@ -501,6 +508,12 @@ impl<A: Actions> Workstation<A> {
             self.state.show_panels = true;
             self.state.active_panel.insert(window, node);
         }
+    }
+
+    /// Whether `window` last had room for the dock, shown or not.
+    fn fits_dock(&self, window: WindowId) -> bool {
+        let chrome = self.windows.get(&window);
+        chrome.is_none_or(|chrome| chrome.geometry.fits_dock)
     }
 
     /// Shows the dock on the panel of `plugin` that `window` has, and says whether it has one.
@@ -523,8 +536,7 @@ impl<A: Actions> Workstation<A> {
     ///
     /// If the window has no room for the dock.
     fn show_panel(&mut self, window: WindowId, plugin: &str) -> Result<(), String> {
-        let chrome = self.windows.get(&window);
-        if chrome.is_some_and(|chrome| !chrome.geometry.fits_dock) {
+        if !self.fits_dock(window) {
             return Err("the window has no room for its panels".into());
         }
         let _is_open = self.show_open_panel(window, plugin);
@@ -915,7 +927,8 @@ impl<A: Actions> Workstation<A> {
         let panel = self.state.active_panel_in(view)?;
         let is_pointed_at = self.is_on_dock_header(view.window);
         let tree = dock_header_tree(view, panel, &self.installed, is_pointed_at);
-        let title = dock_title(view, &self.installed, strip, metrics, env.measure);
+        let place = (strip, is_pointed_at);
+        let title = dock_title(view, &self.installed, place, metrics, env.measure);
         Some((tree, title))
     }
 

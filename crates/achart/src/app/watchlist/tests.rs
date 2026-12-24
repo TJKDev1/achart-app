@@ -1,10 +1,11 @@
 use std::path::Path;
 
-use achart_core::{ChartId, Timestamp};
+use achart_core::{ChartId, Settings, Timestamp};
 use achart_desktop::{Host, LogicalSize, MultiWindowApp as _, QuotesStatus, WindowKey};
 use achart_draw::input::{Button, Input, Modifiers, NamedKey, PointerAction, PointerEvent};
 use achart_draw::theme::LengthToken;
 use achart_draw::{Command, Point};
+use achart_host::SettingsCodec as _;
 use achart_host::topics::{SymbolChange, TopicMessage as _};
 use achart_view::LinkGroup;
 
@@ -15,8 +16,8 @@ use crate::bundled::{SAMPLE_SYMBOL, WATCHLIST, WATCHLIST_EDIT_TOPIC};
 use crate::foot::Foot;
 use crate::picker::draw::Surface;
 use crate::test_support::{
-    CATALOG_ID, app_without, catalog_wasm, empty_folder, find_text_origin, load_watchlist,
-    named_key_press,
+    CATALOG_ID, PANEL_ID, app_without, catalog_wasm, empty_folder, find_text_origin,
+    load_watchlist, named_key_press, panel_wasm,
 };
 use crate::watchlist::tests::{entry, names};
 use crate::watchlist::{self, Direction, is_panel};
@@ -199,7 +200,7 @@ fn prices_reach_the_panel_only_while_it_is_open_and_make_no_step() {
     );
     let status = |host: &Host| host.quotes_status(CATALOG_ID);
     assert!(matches!(status(&host), QuotesStatus::Running(Some(_))));
-    assert!(!step(&mut app, &mut host, millis(1)), "once");
+    assert!(!step(&mut app, &mut host, millis(1)), "the same rows again");
     assert_eq!(host.graph().revision(), revision, "no edit of the graph");
     assert!(host.graph().can_redo(), "so a redo stays in reach");
     let _walked = host.redo().unwrap();
@@ -276,9 +277,13 @@ fn prices_stop_behind_another_panel_and_the_shortcut_brings_the_watchlist_forwar
     let (mut app, mut host, window) = watching(&empty_folder("watchlist-behind"));
     list(&mut host, "SYM012");
     assert!(is_quoted(&mut app, &mut host, 0));
-    // The app bundles no other panel, so a second watchlist, which the shell never opens, is one.
-    super::open_panel(&mut host, &mut app.windows, window).unwrap();
+    host.load_plugin(&panel_wasm(), &[]).unwrap();
+    let settings = Settings::new().encode().unwrap();
+    app.windows
+        .open_panel(&mut host, window, PANEL_ID, settings)
+        .unwrap();
     draw(&mut app, &mut host, window);
+    assert!(!app.has_watchlist_on_screen(&host, window));
     assert!(!is_quoted(&mut app, &mut host, millis(250)), "behind it");
 
     let revision = host.graph().revision();
@@ -520,9 +525,16 @@ fn the_shortcut_shows_the_watchlist_of_a_hidden_dock_without_a_step() {
     let revision = host.graph().revision();
     assert!(app.run_command(&mut host, window, SHOW_WATCHLIST));
     draw(&mut app, &mut host, window);
-    assert!(is_quoted(&mut app, &mut host, millis(500)), "shown");
+    assert!(
+        is_quoted(&mut app, &mut host, millis(500)),
+        "the dock shows the watchlist"
+    );
     assert_eq!(host.command_state(None, SHOW_WATCHLIST), Some(true));
-    assert_eq!(app.watchlist_in(host.graph(), window), panel, "the same");
+    assert_eq!(
+        app.watchlist_in(host.graph(), window),
+        panel,
+        "no second panel"
+    );
     assert!(!app.notices.shows(window));
     assert_eq!(host.graph().revision(), revision);
     press(&mut app, &mut host, window, &primary_key("z", false));
@@ -612,6 +624,38 @@ fn the_bars_buttons_take_their_clicks_beside_the_hosts_mark_for_a_hidden_watchli
         app.input(&mut host, window, &named_key_press(NamedKey::Escape), size)
             .unwrap();
         assert!(app.settings.is_none(), "{width}");
+    }
+}
+
+#[test]
+fn in_a_window_too_narrow_layouts_watchlist_says_so_too() {
+    let (mut app, mut host, window) = watching(&empty_folder("watchlist-layout"));
+    let size = LogicalSize::new(400, 700);
+    for is_open in [true, false] {
+        assert_eq!(app.watchlist_in(host.graph(), window).is_some(), is_open);
+        list(&mut host, "SYM001");
+        let _walked = host.undo().unwrap();
+        let revision = host.graph().revision();
+
+        for item in ["Layout", "Watchlist"] {
+            let drawn = app.draw(&mut host, window, size).unwrap();
+            // The host draws its mark for the hidden panel last, so the first "Watchlist" is the menu's.
+            let at = find_text_origin(&drawn, item).unwrap_or_else(|| panic!("{item} is drawn"));
+            press_at(
+                &mut app,
+                &mut host,
+                (window, size),
+                Point::new(at.x + 1.0, at.y - 2.0),
+            );
+        }
+        assert!(app.notices.shows(window), "open: {is_open}");
+        app.notices.close(window);
+        assert_eq!(app.watchlist_in(host.graph(), window).is_some(), is_open);
+        assert_eq!(host.graph().revision(), revision, "open: {is_open}");
+        assert!(host.graph().can_redo(), "open: {is_open}");
+
+        draw(&mut app, &mut host, window);
+        app.run_command(&mut host, window, SHOW_WATCHLIST);
     }
 }
 

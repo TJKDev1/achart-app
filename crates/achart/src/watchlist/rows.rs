@@ -5,6 +5,8 @@
 
 use achart_core::Licence;
 use achart_desktop::{Host, QuoteState, QuotesStatus};
+use achart_draw::theme::{ColorToken, Theme};
+use achart_draw::{Color, Paint};
 use achart_host::panel::AppData;
 use achart_host::quotes::{Quote, QuoteAnswer, QuoteSince};
 
@@ -21,9 +23,52 @@ const LOST_STATES: [&str; 4] = ["Connecting", "Reconnecting", "Offline", FAILED]
 /// What it calls a source that can't connect.
 const FAILED: &str = "Failed";
 
-/// The rows of `list` where `active` is the symbol of the active chart, and what the licences of
-/// the prices in them allow together.
-pub(crate) fn data(host: &Host, list: &[ListedSymbol], active: &str) -> (AppData, Licence) {
+/// The step of the theme's surfaces that the shell places a docked panel on.
+const PANEL_STEP: u8 = 1;
+/// The least contrast of text with what is under it, as WCAG AA asks.
+const LEAST_CONTRAST: f64 = 4.5;
+/// How opaque the charted row's text is as an old price where muted text doesn't read: 70%.
+const FADED: u8 = 178;
+
+/// What an old price is written in on the charted symbol's row, whose fill the theme chooses: muted
+/// text, or the row's own text faded where that doesn't read, as on Swiss's solid row. The engine
+/// has no such colour (achartengine#929).
+pub(crate) fn old_price_ink(theme: &Theme) -> Color {
+    let paint = |token| theme.paint(Paint::Token(token), PANEL_STEP);
+    let panel = theme.paint(Paint::Surface(0), PANEL_STEP);
+    let row = over(paint(ColorToken::SelectedRow), panel);
+    let text = paint(ColorToken::SelectedRowText);
+    let faded = over(Color { a: FADED, ..text }, row);
+    [paint(ColorToken::TextMuted), faded]
+        .into_iter()
+        .find(|ink| ink.contrast(row) >= LEAST_CONTRAST)
+        .unwrap_or(text)
+}
+
+/// `front` as it looks over the opaque `back`.
+fn over(front: Color, back: Color) -> Color {
+    let blend = |front_part: u8, back_part: u8| {
+        let opacity = u16::from(front.a);
+        let parts = u16::from(front_part) * opacity + u16::from(back_part) * (255 - opacity);
+        u8::try_from((parts + 127) / 255).unwrap_or(u8::MAX)
+    };
+    Color::rgb(
+        blend(front.r, back.r),
+        blend(front.g, back.g),
+        blend(front.b, back.b),
+    )
+}
+
+/// The rows of `list` where `active` is the symbol of the active chart, whose price is written in
+/// `old_ink` while it's old, and what the licences of the prices in them allow together.
+pub(crate) fn data(
+    host: &Host,
+    list: &[ListedSymbol],
+    active: &str,
+    old_ink: Color,
+) -> (AppData, Licence) {
+    let Color { r, g, b, .. } = old_ink;
+    let old_ink = format!("#{r:02x}{g:02x}{b:02x}");
     let mut licence = Licence::default();
     let mut text = String::new();
     for one in list {
@@ -40,7 +85,16 @@ pub(crate) fn data(host: &Host, list: &[ListedSymbol], active: &str) -> (AppData
             change = change_of(&quote, &mut letters);
             connection = lost_connection(&host.quotes_status(&one.plugin));
         }
-        let row = [&letters, one.symbol.as_str(), &price, &change, connection];
+        let is_old_and_active = one.symbol == active && !connection.is_empty();
+        let ink = if is_old_and_active { &old_ink } else { "" };
+        let row = [
+            &letters,
+            one.symbol.as_str(),
+            &price,
+            &change,
+            connection,
+            ink,
+        ];
         text.push_str(&row.join("\t"));
         text.push('\n');
     }

@@ -746,41 +746,39 @@ pub(crate) fn dock_header_tree(
 }
 
 /// The name of the panel in the dock when it's the only one, in the pixels of the header's `strip`.
-/// A header with several panels has tabs instead.
+/// One too long for it, or for what the buttons leave while they show (`has_buttons`), ends in an
+/// ellipsis. A header with several panels has tabs instead.
 pub(crate) fn dock_title(
     view: &WindowView,
     installed: &Installed,
-    strip: Strip,
+    (strip, has_buttons): (Strip, bool),
     metrics: &Metrics,
     measure: &dyn Measure,
 ) -> Option<Command> {
     let [panel] = view.panels.as_slice() else {
         return None;
     };
-    let title = panel_title(panel, installed);
     let weight = Weight::Token(WeightToken::Strong);
-    let line = measure.measure(&ui_run(title, metrics.text_sm, weight));
+    let line = |text: &str| measure.measure(&ui_run(text, metrics.text_sm, weight));
+    let buttons = if has_buttons {
+        2.0 * metrics.control
+    } else {
+        0.0
+    };
+    let room = strip.inner_width(metrics.ring) - buttons;
+    let title = cut(panel_title(panel, installed), |text| {
+        line(text).advance <= room
+    });
+    let line = line(&title);
     // `achart-ui` lays the buttons out a focus ring's reach inside the strip.
     let top = metrics.ring + (metrics.control - line.height()) / 2.0;
-    let title = text_command(
-        title,
+    Some(text_command(
+        &title,
         Point::new(metrics.ring, top + line.ascent),
         Length::Token(LengthToken::TextSm),
         ColorToken::Text,
         weight,
-    );
-    // Clear of the buttons, which come with the pointer.
-    let buttons = 2.0 * metrics.control;
-    Some(Command::Clip {
-        offset: Point::new(0.0, 0.0),
-        rect: Rect {
-            x: 0.0,
-            y: 0.0,
-            width: (strip.width - buttons).max(0.0),
-            height: strip.height,
-        },
-        commands: vec![title],
-    })
+    ))
 }
 
 /// Draws a surface-1 chrome strip (`top_bar`, `rail`, `dock_header`), with a divider along `edge`

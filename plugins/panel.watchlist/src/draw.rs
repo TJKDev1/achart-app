@@ -148,21 +148,21 @@ impl Text<'_> {
     }
 
     /// `content` from `left`, centred in `row`.
-    fn at(&self, content: String, left: f32, row: Rect, color: ColorToken) -> Command {
+    fn at(&self, content: String, left: f32, row: Rect, color: Paint) -> Command {
         let size = self.size(&content);
         let top = row.y + (row.height - size.height) / 2.0;
         Command::Text {
             origin: Point::new(left, top + size.ascent),
             content,
             size: Length::Token(LengthToken::TextSm),
-            color: Paint::Token(color),
+            color,
             font: Font::Token(FontToken::Ui),
             weight: Weight::Token(WeightToken::Text),
         }
     }
 
     /// `content` ending at `right`, centred in `row`.
-    fn ending(&self, content: &str, right: f32, row: Rect, color: ColorToken) -> Command {
+    fn ending(&self, content: &str, right: f32, row: Rect, color: Paint) -> Command {
         let left = right - self.advance(content);
         self.at(content.to_owned(), left, row, color)
     }
@@ -186,7 +186,7 @@ impl Columns {
     /// symbols leave out their quote currency, and at last the changes go.
     pub(crate) fn of(rows: &[Row], width: f32, text: Text<'_>) -> Self {
         let widest = |of: &dyn Fn(&Row) -> f32| rows.iter().map(of).fold(0.0, f32::max);
-        let change = widest(&|row| text.advance(row.change_or_lost()));
+        let change = widest(&|row| text.advance(&row.change));
         let named = |short: bool| {
             widest(&|row| {
                 let price = text.advance(row.price_or_dash());
@@ -373,9 +373,8 @@ fn draw_texts(row: &Row, ground: Rect, columns: Columns, text: Text<'_>) -> Vec<
     let left = ground.x + text.gap();
     let mut right = ground.x + ground.width - text.gap();
     if let Some(width) = columns.change {
-        let change = row.change_or_lost();
-        if !change.is_empty() {
-            commands.push(text.ending(change, right, ground, change_color(row)));
+        if !row.change.is_empty() {
+            commands.push(text.ending(&row.change, right, ground, change_color(row)));
         }
         right -= width + text.gap();
     }
@@ -394,32 +393,37 @@ fn draw_texts(row: &Row, ground: Rect, columns: Columns, text: Text<'_>) -> Vec<
     };
     let shown = shown_symbol(row, columns.short_symbols);
     let symbol = text.fitted(&shown, symbol_end - left);
-    commands.push(text.at(symbol, left, ground, ink));
+    commands.push(text.at(symbol, left, ground, ink.into()));
     commands
 }
 
-/// A price's colour. On the charted symbol's row there is one text colour that reads on every
-/// theme's fill, so an old price there only loses the colour of its change.
-fn price_color(row: &Row) -> ColorToken {
+/// A price's colour, muted while the price is old. On the charted symbol's row the app says which
+/// colour is muted there and still reads on the theme's fill.
+fn price_color(row: &Row) -> Paint {
     if row.is_active {
-        ColorToken::SelectedRowText
+        let old = row.old_ink.filter(|_| row.is_old());
+        old.map_or(ColorToken::SelectedRowText.into(), Paint::Color)
     } else if row.is_old() || row.price.is_empty() {
-        ColorToken::TextMuted
+        ColorToken::TextMuted.into()
     } else {
-        ColorToken::Text
+        ColorToken::Text.into()
     }
 }
 
-fn change_color(row: &Row) -> ColorToken {
-    let trend = if row.is_old() { Trend::Flat } else { row.trend };
-    match (trend, row.is_active) {
+/// The colour of a change, which is written as its price is while that is old.
+fn change_color(row: &Row) -> Paint {
+    if row.is_old() {
+        return price_color(row);
+    }
+    let token = match (row.trend, row.is_active) {
         (Trend::Up, false) => ColorToken::UpText,
         (Trend::Up, true) => ColorToken::SelectedRowUp,
         (Trend::Down, false) => ColorToken::DownText,
         (Trend::Down, true) => ColorToken::SelectedRowDown,
         (Trend::Flat, false) => ColorToken::TextMuted,
         (Trend::Flat, true) => ColorToken::SelectedRowText,
-    }
+    };
+    token.into()
 }
 
 /// The first node of `role` in `tree`.

@@ -490,7 +490,8 @@ fn a_backlog_is_read_over_several_updates() {
     live.open(0);
     live.update(1);
     let size = u32::try_from(EVENTS_PER_UPDATE).unwrap();
-    // As long as Kraken's messages are, so they use as much fuel.
+    // `Live` runs the wasm build with `FUEL` for each update, and these messages are as long as
+    // Kraken's, so reading all 1,500 in one update would run out of it.
     let ticker = |price: u32| {
         let priced = UPDATE.replace(r#""last":1517.26"#, &format!(r#""last":{price}.5"#));
         priced.replace("ETH/USD", "BTC/USD")
@@ -500,7 +501,7 @@ fn a_backlog_is_read_over_several_updates() {
     }
     live.update(2);
     let read = |updates: u32| Some(f64::from(updates * size) + 0.5);
-    assert_eq!(live.price("BTC/USD"), read(1), "within one update's fuel");
+    assert_eq!(live.price("BTC/USD"), read(1), "500 of them");
     live.update(3);
     assert_eq!(live.price("BTC/USD"), read(2), "with nothing new to read");
     live.update(4);

@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 
 use achart_sdk::draw::theme::{ColorToken, LengthToken, Lengths};
-use achart_sdk::draw::{Command, Point, Rect, shadow};
+use achart_sdk::draw::{Color, Command, Paint, Point, Rect, shadow};
 
 use super::{
     CHANGE_WIDTH, Columns, Measured, ROW_HEIGHT_TOKEN, Text, change_color, focus_ring, left_edge,
@@ -19,6 +19,7 @@ fn row(price: &str, change: &str) -> Row {
         is_over_a_day: true,
         is_active: false,
         lost: String::new(),
+        old_ink: None,
     }
 }
 
@@ -142,20 +143,43 @@ fn a_change_takes_the_colour_of_its_way_and_its_ground() {
             trend,
             ..row("1", "+1.00%")
         };
-        assert_eq!(change_color(&row), plain, "{trend:?}");
-        assert_eq!(change_color(&active(row)), charted, "{trend:?}, charted");
+        assert_eq!(change_color(&row), plain.into(), "{trend:?}");
+        assert_eq!(
+            change_color(&active(row)),
+            charted.into(),
+            "{trend:?}, charted"
+        );
     }
     let old = Row {
         lost: "Offline".into(),
         ..row("1", "+1.00%")
     };
-    assert_eq!(change_color(&old), ColorToken::TextMuted);
-    assert_eq!(price_color(&old), ColorToken::TextMuted);
-    assert_eq!(price_color(&row("1", "")), ColorToken::Text);
-    assert_eq!(price_color(&row("", "")), ColorToken::TextMuted);
-    let old = active(old);
-    assert_eq!(change_color(&old), ColorToken::SelectedRowText);
-    assert_eq!(price_color(&old), ColorToken::SelectedRowText);
+    assert_eq!(change_color(&old), ColorToken::TextMuted.into());
+    assert_eq!(price_color(&old), ColorToken::TextMuted.into());
+    assert_eq!(price_color(&row("1", "")), ColorToken::Text.into());
+    assert_eq!(price_color(&row("", "")), ColorToken::TextMuted.into());
+
+    let ink = Color::rgb(0x4a, 0x55, 0x57);
+    let charted = |row: Row| {
+        active(Row {
+            old_ink: Some(ink),
+            ..row
+        })
+    };
+    let old = charted(old);
+    assert_eq!(
+        price_color(&old),
+        Paint::Color(ink),
+        "muted as the app says"
+    );
+    assert_eq!(change_color(&old), Paint::Color(ink), "and its word");
+    let live = price_color(&charted(row("1", "+1.00%")));
+    assert_eq!(live, ColorToken::SelectedRowText.into());
+    let untold = Row {
+        old_ink: None,
+        ..old
+    };
+    assert_eq!(price_color(&untold), ColorToken::SelectedRowText.into());
 }
 
 #[test]

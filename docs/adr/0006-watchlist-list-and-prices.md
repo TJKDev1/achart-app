@@ -66,9 +66,12 @@ until 200 ms after the last rows, since each set of rows draws the window again.
 and a change of the active chart don't wait.
 
 A row shows a dash without a price: when its source isn't loaded, gives no quotes, hasn't answered,
-or doesn't know the symbol. While a source's connection is lost, its last prices stay, muted, with
-what became of the connection in place of their change, in the status bar's word for it, such as
-"Reconnecting".
+or doesn't know the symbol. While a source's connection is lost, its last prices and changes stay,
+muted, so the columns don't move. What became of the connection stands in the panel's heading, at
+every width, in the status bar's word for it: "Watchlist · Reconnecting" if every price is old, and
+"Watchlist · 2 reconnecting" if only some are, since the rows of another source go on as before. In
+the rows the word is wider than a change, so it would cost every row its change or its quote
+currency.
 
 **The changes** are what the source gives. Kraken's are over exactly the last 24 hours, and the
 panel's title says so. The chart's readout measures from the close of the bar 24 hours or more
@@ -85,9 +88,9 @@ ticker with all its decimals, such as `49500.0`, and on 23 December 2026 the two
 **The panel's messages.** A clicked symbol goes on `symbol.1` with no link group, which means the
 active chart. The app opens it there and on the charts linked to it. Edits go on `watchlist.edit.1`.
 
-**Adding a symbol.** The Workstation design (#113) shows only rows, with no way to add one. The
-shell shows the buttons of a docked panel, Add and Close, while the pointer is over its heading. A
-row's menu, the palette and an empty list offer to add one too.
+**Adding a symbol.** The approved design of the Workstation layout shows only rows, with no way to
+add one. The shell shows the buttons of a docked panel, Add and Close, while the pointer is over its
+heading. A row's menu, the palette and an empty list offer to add one too.
 
 ## Consequences
 

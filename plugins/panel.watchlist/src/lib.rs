@@ -125,8 +125,9 @@ impl Rows for Spoken<'_> {
 
     fn row(&self, index: usize) -> Cow<'_, str> {
         self.0.get(index).map_or(Cow::Borrowed(""), |row| {
-            let texts = [&row.symbol, row.price_or_dash(), row.change_or_lost()];
-            Cow::Owned(texts.join(" ").trim_end().to_owned())
+            let texts = [&row.symbol, row.price_or_dash(), &row.change, &row.lost];
+            let said = texts.into_iter().filter(|text| !text.is_empty());
+            Cow::Owned(said.collect::<Vec<_>>().join(" "))
         })
     }
 
@@ -168,17 +169,29 @@ impl Watchlist {
         self.listed().iter().position(|row| row.symbol == symbol)
     }
 
-    /// The panel's name, with the period of the changes while they show and share one. A chart's own
-    /// change can be over another.
-    fn title(&self) -> &'static str {
-        let mut changes = self.listed().iter().filter(|row| !row.change.is_empty());
-        let has_one = changes.clone().next().is_some();
-        let shows = self.last_view.as_ref().is_some_and(|last| last.has_changes);
-        if shows && has_one && changes.all(|row| row.is_over_a_day) {
-            "Watchlist · 24h"
+    /// The panel's name. While prices are old, what became of the connection stands behind it, in any
+    /// width: the status bar's word if every price is, such as `Reconnecting`, or else with how many
+    /// are, as in `2 reconnecting`. Otherwise it is the period of the changes while they show and
+    /// share one, since a chart's own change can be over another.
+    fn title(&self) -> String {
+        let priced = self.listed().iter().filter(|row| !row.price.is_empty());
+        let detail = if let Some(old) = priced.clone().find(|row| row.is_old()) {
+            let count = priced.clone().filter(|row| row.lost == old.lost).count();
+            if count == priced.count() {
+                old.lost.clone()
+            } else {
+                format!("{count} {}", old.lost.to_lowercase())
+            }
         } else {
-            "Watchlist"
-        }
+            let shows_changes = self.last_view.as_ref().is_some_and(|last| last.has_changes);
+            let mut changes = priced.filter(|row| !row.change.is_empty()).peekable();
+            let has_one = changes.peek().is_some();
+            if !(shows_changes && has_one && changes.all(|row| row.is_over_a_day)) {
+                return "Watchlist".to_owned();
+            }
+            "24h".to_owned()
+        };
+        format!("Watchlist · {detail}")
     }
 
     /// The list with the keyboard on the row at `marked` and room for `rows_shown`, or a button that
@@ -643,7 +656,7 @@ impl Panel for Watchlist {
         }
         Ok(Viewed {
             commands: frame.commands,
-            title: self.title().into(),
+            title: self.title(),
             text_area: frame.text_area.map(|area| TextArea {
                 field: area.field,
                 caret: area.caret,

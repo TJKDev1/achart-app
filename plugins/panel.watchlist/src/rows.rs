@@ -9,11 +9,14 @@
 //! 3. the last price as the row shows it, such as `96,631.9`, or nothing without one;
 //! 4. the change in percent, such as `+1.92%`, or nothing without one;
 //! 5. what became of the source's connection, such as `Reconnecting`, if the price is old because of
-//!    it, or nothing.
+//!    it, or nothing;
+//! 6. the colour of an old price on the active chart's row, such as `#4a5557`, or nothing. A panel
+//!    doesn't know the theme's colours, and no token names one that reads on every theme's fill.
 //!
 //! The panel draws the texts unchanged. A reader skips letters it doesn't know, and the fields after
-//! the fifth.
+//! the sixth.
 
+use achart_sdk::draw::Color;
 use achart_sdk::panel::AppData;
 use achart_ui::Key;
 
@@ -46,6 +49,8 @@ pub(crate) struct Row {
     pub(crate) is_active: bool,
     /// What became of the source's connection while the price is old, or empty.
     pub(crate) lost: String,
+    /// What an old price is written in on the active chart's row, if the app said.
+    pub(crate) old_ink: Option<Color>,
 }
 
 impl Row {
@@ -58,18 +63,9 @@ impl Row {
         }
     }
 
-    /// Whether the price stopped coming, so it's muted.
+    /// Whether the price stopped coming, so it and the change are muted.
     pub(crate) const fn is_old(&self) -> bool {
         !self.lost.is_empty()
-    }
-
-    /// The change, or for an old price the word that says why it stands still.
-    pub(crate) fn change_or_lost(&self) -> &str {
-        if self.is_old() {
-            &self.lost
-        } else {
-            &self.change
-        }
     }
 }
 
@@ -101,6 +97,7 @@ fn read_row(line: &str) -> Option<Row> {
         price: field()?,
         change: field()?,
         lost: field().unwrap_or_default(),
+        old_ink: field().and_then(|ink| Color::parse(&ink)),
         trend: if letters.contains('u') {
             Trend::Up
         } else if letters.contains('d') {

@@ -9,9 +9,9 @@ use achart_draw::theme::{BuiltIn, Layer, Mode, Modes, Theme, ThemeFile};
 use crate::cvd::{CvdKind, fifth_root, oklab_distance, simulate};
 use crate::rules::{
     COLOURFUL_CHROMA, MIN_CVD_DISTANCE, Violation, below_cvd_distance, check_clear_signal_cvd,
-    check_file, check_folder, check_lines_apart, check_lines_on_the_chart, check_red_up_swap,
-    check_resolved_theme, closer_than, exceeds_neutral_chroma, hue_distance, list_toml_stems,
-    modes_for, over, stack_label, within_teal_band,
+    check_clear_signal_rows, check_file, check_folder, check_lines_apart, check_lines_on_the_chart,
+    check_red_up_swap, check_resolved_theme, closer_than, exceeds_neutral_chroma, hue_distance,
+    list_toml_stems, modes_for, over, stack_label, within_teal_band,
 };
 use crate::{parse_args, run};
 
@@ -543,6 +543,39 @@ fn clear_signal_and_red_up_checks_catch_cvd_collapse_and_unswapped_colours() {
         &mut half_violations,
     );
     assert_has(&half_violations, "only up swapped", "did not swap");
+}
+
+#[test]
+fn a_selected_rows_own_colours_must_follow_red_up_and_clear_signal() {
+    let theme = |up: &str, down: &str, row_up: &str, row_down: &str| {
+        let text = format!(
+            "color.up = \"{up}\"\ncolor.down = \"{down}\"\n\
+             color.selected-row-up = \"{row_up}\"\ncolor.selected-row-down = \"{row_down}\"\n"
+        );
+        theme_from_toml(&text, Mode::Light)
+    };
+    let (green, red) = ("#0b7a4a", "#c62828");
+    let base = theme(green, red, "#3dd68c", "#ff7a75");
+    let swap = |overlaid: &Theme| {
+        let mut violations = Vec::new();
+        check_red_up_swap("swiss", Mode::Light, &base, overlaid, &mut violations);
+        violations
+    };
+    assert!(swap(&theme(red, green, "#ff7a75", "#3dd68c")).is_empty());
+    for (row_up, row_down) in [("#3dd68c", "#ff7a75"), ("#ff7a75", "#ff7a75")] {
+        let stuck = swap(&theme(red, green, row_up, row_down));
+        assert_has(&stuck, "a fixed row", "`color.selected-row-up`");
+    }
+
+    let blue = |row_up: &str, row_down: &str| {
+        let overlaid = theme("#0069a6", "#b44d00", row_up, row_down);
+        let mut violations = Vec::new();
+        check_clear_signal_rows("swiss", Mode::Light, &base, &overlaid, &mut violations);
+        violations
+    };
+    assert!(blue("#528dbc", "#ca7950").is_empty());
+    assert_has(&blue("#3dd68c", "#ca7950"), "up", "selected-row-up");
+    assert_has(&blue("#528dbc", "#ff7a75"), "down", "selected-row-down");
 }
 
 #[test]

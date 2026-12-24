@@ -3,6 +3,7 @@
 
 use achart_core::{Graph, NodeId, Settings, Timestamp};
 use achart_desktop::{ChartWindow, Host, WindowKey};
+use achart_draw::Color;
 use achart_host::catalog::EntryKind;
 use achart_host::topics::{SymbolChange, TopicMessage as _};
 use achart_host::{Listener, SettingsCodec as _};
@@ -66,6 +67,8 @@ struct Shown {
     /// The graph's revision, so the list's.
     revision: u64,
     panels: Vec<PanelMark>,
+    /// The colour of an old price on the charted row, which changes with the theme.
+    old_ink: Color,
 }
 
 /// The symbol a panel marks as its window's charted one, empty without one.
@@ -207,6 +210,7 @@ impl AChart {
                     active: self.active_symbol(host, window).unwrap_or_default(),
                 })
                 .collect(),
+            old_ink: watchlist::rows::old_price_ink(&self.theme),
         };
         if !self.watchlist.prices_are_due() && self.watchlist.shown.as_ref() == Some(&shown) {
             return false;
@@ -214,7 +218,7 @@ impl AChart {
         let mut changed = false;
         for PanelMark { panel, active } in &shown.panels {
             let list = self.watchlist.list(host);
-            let (data, licence) = watchlist::rows::data(host, list, active);
+            let (data, licence) = watchlist::rows::data(host, list, active, shown.old_ink);
             match host.set_panel_data(*panel, data, licence) {
                 Ok(different) => changed |= different,
                 Err(error) => report(&format!("couldn't show the watchlist's rows: {error}")),

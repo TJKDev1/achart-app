@@ -274,6 +274,9 @@ fn check_stacks(
                 if overlays == [RED_UP] {
                     check_red_up_swap(theme_name, mode, &base, &overlaid, violations);
                 }
+                if overlays == [CLEAR_SIGNAL] {
+                    check_clear_signal_rows(theme_name, mode, &base, &overlaid, violations);
+                }
             }
         }
     }
@@ -788,7 +791,7 @@ fn check_terminal_tokens(target: &str, theme: &Theme, violations: &mut Vec<Viola
     }
 }
 
-/// Verifies Red up swaps `color.up` and `color.down` on `base`.
+/// Verifies Red up swaps `color.up` and `color.down` on `base`, and a selected row's two.
 pub(crate) fn check_red_up_swap(
     theme_name: &str,
     mode: Mode,
@@ -797,13 +800,37 @@ pub(crate) fn check_red_up_swap(
     violations: &mut Vec<Violation>,
 ) {
     let target = stack_label(theme_name, &[RED_UP], mode);
-    if overlaid.color(ColorToken::Up) != base.color(ColorToken::Down)
-        || overlaid.color(ColorToken::Down) != base.color(ColorToken::Up)
-    {
-        violations.push(Violation::new(
-            &target,
-            "red-up did not swap `color.up` and `color.down`",
-        ));
+    for (up, down) in [
+        (ColorToken::Up, ColorToken::Down),
+        (ColorToken::SelectedRowUp, ColorToken::SelectedRowDown),
+    ] {
+        if overlaid.color(up) != base.color(down) || overlaid.color(down) != base.color(up) {
+            let (up, down) = (up.name(), down.name());
+            violations.push(Violation::new(
+                &target,
+                format!("red-up did not swap `{up}` and `{down}`"),
+            ));
+        }
+    }
+}
+
+/// Verifies Clear signal changes a selected row's rising and falling colours, also on a theme that
+/// sets its own.
+pub(crate) fn check_clear_signal_rows(
+    theme_name: &str,
+    mode: Mode,
+    base: &Theme,
+    overlaid: &Theme,
+    violations: &mut Vec<Violation>,
+) {
+    let target = stack_label(theme_name, &[CLEAR_SIGNAL], mode);
+    for token in [ColorToken::SelectedRowUp, ColorToken::SelectedRowDown] {
+        if overlaid.color(token) == base.color(token) {
+            violations.push(Violation::new(
+                &target,
+                format!("clear-signal did not change `{}`", token.name()),
+            ));
+        }
     }
 }
 

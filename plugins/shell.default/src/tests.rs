@@ -995,6 +995,48 @@ fn show_panel_brings_a_panel_to_the_front_of_the_dock() {
 }
 
 #[test]
+fn a_panel_from_layout_waits_for_room_and_the_apps_command_says_so() {
+    let lengths = Lengths::base();
+    let mut shell = shell_with_watchlist();
+    let mut narrow = watchlist_view();
+    narrow.content.width = 240.0;
+    let open = |shell: &mut Workstation<Recorder>, plugin: &str| {
+        shell.actions.calls.clear();
+        shell.apply_message(WindowId(0), Message::OpenPanel(plugin.into()));
+        shell.actions.calls.clone()
+    };
+    shell.state.show_panels = false;
+    shell.view(&narrow, &lengths, &FixedMeasure).unwrap();
+    for plugin in ["panel.watchlist", "panel.news"] {
+        assert_eq!(open(&mut shell, plugin), [], "no command to say it with");
+    }
+
+    shell.installed.commands = vec![
+        installed_command(None, "panel.watchlist", None),
+        installed_command(None, "panel.news", None),
+    ];
+    for plugin in ["panel.watchlist", "panel.news"] {
+        let calls = open(&mut shell, plugin);
+        let [
+            Recorded::RunCommand {
+                plugin: None, id, ..
+            },
+        ] = calls.as_slice()
+        else {
+            panic!("the app's command: {calls:?}");
+        };
+        assert_eq!(id, plugin);
+    }
+    assert!(!shell.state.show_panels, "the dock stays as it was");
+
+    shell
+        .view(&watchlist_view(), &lengths, &FixedMeasure)
+        .unwrap();
+    assert_eq!(open(&mut shell, "panel.watchlist"), []);
+    assert!(shell.state.show_panels, "with room it shows the panel");
+}
+
+#[test]
 fn the_dock_names_a_lone_panel_in_the_small_strong_type() {
     let lengths = Lengths::base();
     let mut shell = shell_with_watchlist();
@@ -1024,6 +1066,43 @@ fn the_dock_names_a_lone_panel_in_the_small_strong_type() {
         names("").contains(&strong("Watchlist")),
         "its plugin's name until it has drawn"
     );
+}
+
+#[test]
+fn a_long_title_gives_way_to_the_docks_buttons_only_while_they_show() {
+    let lengths = Lengths::base();
+    let mut shell = shell_with_watchlist();
+    let long = "A panel with quite a long name";
+    let mut view = watchlist_view();
+    view.panels[0].title = long.into();
+    let title = |shell: &mut Workstation<Recorder>| {
+        let viewed = shell.view(&view, &lengths, &FixedMeasure).unwrap();
+        let Some(Item::Drawing { commands, .. }) = viewed.items.first() else {
+            panic!("the chrome");
+        };
+        let texts = details::text_origins(commands);
+        let found = texts.iter().find(|(text, _)| text.starts_with("A panel"));
+        let (text, at) = found.expect("the title");
+        ((*text).to_owned(), *at)
+    };
+    let (whole, at) = title(&mut shell);
+    assert_eq!(whole, long);
+    let button = dock_button(&shell, 0);
+    send(
+        &mut shell,
+        pointer_event(PointerAction::Moved, button),
+        &lengths,
+    );
+    let (cut, still) = title(&mut shell);
+    assert!(cut.ends_with('\u{2026}') && cut.len() < long.len(), "{cut}");
+    assert_eq!(still, at, "it doesn't move");
+    let chart = Point::new(300.0, 400.0);
+    send(
+        &mut shell,
+        pointer_event(PointerAction::Moved, chart),
+        &lengths,
+    );
+    assert_eq!(title(&mut shell), (whole, at));
 }
 
 #[test]

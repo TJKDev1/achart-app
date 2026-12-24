@@ -11,7 +11,7 @@ use achart_sdk::draw::input::{
 };
 use achart_sdk::draw::text::{Boundary, Measure, Metrics, Run};
 use achart_sdk::draw::theme::{ColorToken, LengthToken, Lengths};
-use achart_sdk::draw::{Command, Paint, Point, Rect};
+use achart_sdk::draw::{Color, Command, Paint, Point, Rect};
 use achart_sdk::panel::{AppData, Event as PanelEvent, Handled, View, Viewed};
 use achart_sdk::{Panel, Settings, SettingsCodec as _};
 use achart_ui::Rows as _;
@@ -191,7 +191,7 @@ fn each_row_shows_its_price_and_change_in_columns_and_a_dash_without_one() {
         "u\tOLD\t7\t+2.00%\tReconnecting",
     ]);
     let viewed = view(&mut panel, &VIEW);
-    assert_eq!(viewed.title, "Watchlist");
+    assert_eq!(viewed.title, "Watchlist · 1 reconnecting");
     let drawn = texts(&viewed.commands);
     let find = |text: &str| {
         let found = drawn.iter().find(|(content, ..)| content == text);
@@ -203,11 +203,7 @@ fn each_row_shows_its_price_and_change_in_columns_and_a_dash_without_one() {
     assert_eq!(color("\u{2212}5.00%"), ColorToken::DownText.into());
     assert_eq!(color("\u{2013}"), ColorToken::TextMuted.into());
     assert_eq!(color("7"), ColorToken::TextMuted.into(), "an old price");
-    assert_eq!(
-        color("Reconnecting"),
-        ColorToken::TextMuted.into(),
-        "and why"
-    );
+    assert_eq!(color("+2.00%"), ColorToken::TextMuted.into(), "its change");
 
     let half = Lengths::base().length(LengthToken::TextSm) / 2.0;
     let right = |text: &str| {
@@ -827,6 +823,74 @@ fn the_title_names_the_period_all_changes_share() {
     assert_eq!(view(&mut panel, &VIEW).title, "Watchlist · 24h");
 }
 
+/// What `panel` draws `text` in at `width`, if it does, and its title.
+fn ink_and_title(panel: &mut Watchlist, width: f32, text: &str) -> (Option<Paint>, String) {
+    let viewed = view(panel, &View { width, ..VIEW });
+    let drawn = texts(&viewed.commands);
+    let ink = drawn.iter().find(|(content, ..)| content == text);
+    (ink.map(|found| found.1), viewed.title)
+}
+
+#[test]
+fn a_lost_connection_mutes_its_rows_and_shows_in_the_heading_at_any_width() {
+    let mut panel = native(&[
+        "auh\tBTC/USD\t96,631.9\t+1.00%\tReconnecting\t#4a5557",
+        "uh\tFARTCOIN/USD\t0.06692\t+2.00%\tReconnecting\t",
+        "\tNONE\t\t\t\t",
+    ]);
+    let charted = Some(Paint::Color(Color::rgb(0x4a, 0x55, 0x57)));
+    let muted = Some(ColorToken::TextMuted.into());
+    let (full, narrowest) = (231.0, 161.0);
+    for (width, change) in [(full, muted), (narrowest, None)] {
+        let mut ink = |text: &str| ink_and_title(&mut panel, width, text);
+        let title = "Watchlist · Reconnecting".to_owned();
+        assert_eq!(ink("96,631.9"), (charted, title), "in {width}");
+        assert_eq!(ink("0.06692").0, muted, "in {width}");
+        assert_eq!(ink("+1.00%").0, change.and(charted), "in {width}");
+        assert_eq!(ink("+2.00%").0, change, "in {width}");
+        assert_eq!(ink("Reconnecting").0, None, "not in the rows");
+
+        let list = panel.last_view.as_ref().and_then(|last| last.list.as_ref());
+        let spoken: Vec<&str> = list
+            .unwrap()
+            .children
+            .iter()
+            .map(|row| row.name.as_str())
+            .collect();
+        let rows = [
+            "BTC/USD 96,631.9 +1.00% Reconnecting",
+            "FARTCOIN/USD 0.06692 +2.00% Reconnecting",
+            "NONE \u{2013}",
+        ];
+        assert_eq!(spoken, rows, "a screen reader hears it in {width}");
+    }
+}
+
+#[test]
+fn one_lost_source_of_two_leaves_the_others_rows_as_they_are() {
+    let mut panel = native(&[
+        "uh\tA/USD\t1.5\t+1.00%\tOffline\t",
+        "uh\tB/USD\t2.5\t+2.00%\t\t",
+        "dh\tC/USD\t3.5\t+3.00%\tOffline\t",
+    ]);
+    let mut ink = |text: &str| ink_and_title(&mut panel, 231.0, text);
+    let (live, title) = ink("+2.00%");
+    assert_eq!(live, Some(ColorToken::UpText.into()));
+    assert_eq!(title, "Watchlist · 2 offline", "not the whole list");
+    assert_eq!(ink("2.5").0, Some(ColorToken::Text.into()));
+    for old in ["1.5", "+1.00%", "3.5", "+3.00%"] {
+        assert_eq!(ink(old).0, Some(ColorToken::TextMuted.into()), "{old}");
+    }
+    assert_eq!(
+        ink_and_title(&mut panel, 100.0, "").1,
+        "Watchlist · 2 offline"
+    );
+
+    let mut both = native(&["\tA\t1\t\tOffline\t", "\tB\t2\t\tFailed\t"]);
+    let title = view(&mut both, &VIEW).title;
+    assert_eq!(title, "Watchlist · 1 offline", "each word for its own rows");
+}
+
 #[test]
 fn an_input_asks_for_a_drawing_only_if_something_changed() {
     let mut panel = native(&["\tA\t\t", "\tB\t\t", "\tC\t\t"]);
@@ -860,7 +924,7 @@ fn a_screen_reader_hears_the_whole_row() {
     assert_eq!(spoken.row(0), "A 1.5 +1.00%");
     assert_eq!(spoken.row(1), "B \u{2013}");
     let old = native(&["u\tA\t1.5\t+1.00%\tReconnecting"]);
-    assert_eq!(Spoken(old.listed()).row(0), "A 1.5 Reconnecting");
+    assert_eq!(Spoken(old.listed()).row(0), "A 1.5 +1.00% Reconnecting");
     assert_eq!(spoken.row(2), "");
 }
 
