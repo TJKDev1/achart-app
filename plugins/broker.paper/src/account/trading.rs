@@ -252,7 +252,6 @@ impl Doing<'_> {
                 newest.max(entry.after)
             },
             fresh: true,
-            aside: false,
             of: Some(entry.name.time),
             ..entry.clone()
         };

@@ -290,24 +290,33 @@ fn a_stop_that_was_reached_keeps_no_other_target_out_of_the_bar() {
     assert_eq!(fills(&filled), [(target_of(other, 1), -1.0, 110.0)]);
 }
 
-/// Two sales at the market that are both there for the user at once, with limits beside them.
+/// One that is set aside for nothing comes back in the same step. But it counts as placed then, so it
+/// would lose the prices of a bar that is on.
 #[test]
 fn a_sale_at_the_market_sets_aside_no_more_than_it_needs() {
+    let after = |paper: &Paper, name: Name| {
+        let mut resting = paper.account.resting.iter();
+        resting.find(|order| order.name == name).unwrap().after
+    };
     // The first needs 1 of the newer limit, which is out of the way as a whole. The second has room.
     let mut paper = holding(10.0);
-    paper.hand(limit(-4.0, 130.0));
+    let (older, _) = paper.hand(limit(-4.0, 130.0));
     let (newer, _) = paper.hand(limit(-4.0, 131.0));
+    let before = after(&paper, older);
     paper.hand(order(-3.0));
     assert_eq!(aside(&paper), [newer]);
     paper.hand(order(-2.0));
     assert_eq!(aside(&paper), [newer]);
+    assert_eq!(after(&paper, older), before);
 
     // A strategy's sale at the market gets what the user leaves, so it takes no room from that.
     let mut paper = holding(10.0);
-    paper.hand(limit(-4.0, 130.0));
+    let (limited, _) = paper.hand(limit(-4.0, 130.0));
+    let before = after(&paper, limited);
     strategy(&mut paper, (1, 7), order(-5.0));
     paper.hand(order(-6.0));
     assert_eq!(aside(&paper), []);
+    assert_eq!(after(&paper, limited), before);
 }
 
 #[test]
