@@ -237,6 +237,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "achart-plugin-panel-positions"
+version = "0.0.0"
+dependencies = [
+ "achart-host-wasmtime",
+ "achart-sdk",
+ "achart-ui",
+]
+
+[[package]]
 name = "achart-plugin-panel-watchlist"
 version = "0.0.0"
 dependencies = [

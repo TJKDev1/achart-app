@@ -1,0 +1,543 @@
+//! What the panel knows of an account: the rows of a broker's outputs, read by name.
+//!
+//! The columns are engine ADR 0105's, with those of TJKDev1/achartengine#1116. A broker that doesn't
+//! know a value leaves its column out or its row empty, and the panel shows a dash there. So only the
+//! columns an output is nothing without are asked for in [`inputs`].
+
+use std::collections::BTreeMap;
+
+use achart_sdk::core::{
+    Change, ColumnSpec, ColumnType, ColumnValues, Dataset, Input, Precision, Schema, Timestamp,
+};
+
+use crate::reason;
+
+/// How much news the history keeps, the newest.
+const HISTORY: usize = 1_000;
+
+/// The names of the columns, in one place.
+mod name {
+    pub(super) const TIME: &str = "time";
+    pub(super) const ID: &str = "id";
+    /// The time of the order that news is about, which with its id names it.
+    pub(super) const ORDER: &str = "order";
+    /// Whether the order came from a strategy.
+    pub(super) const STRATEGY: &str = "strategy";
+    pub(super) const POSITION: &str = "position";
+    pub(super) const AVERAGE: &str = "average";
+    pub(super) const FREE: &str = "free";
+    pub(super) const CASH: &str = "cash";
+    pub(super) const FREE_CASH: &str = "free_cash";
+    pub(super) const REMAINING: &str = "remaining";
+    pub(super) const FILLED: &str = "filled";
+    pub(super) const LIMIT: &str = "limit";
+    pub(super) const STOP: &str = "stop";
+    pub(super) const CLOSES: &str = "closes";
+    /// The time of the order a stop or a target came with.
+    pub(super) const OF: &str = "of";
+    pub(super) const QUANTITY: &str = "quantity";
+    /// The size the order was placed with, below 0 for a sale.
+    pub(super) const ASKED: &str = "asked";
+    pub(super) const PRICE: &str = "price";
+    pub(super) const REASON: &str = "reason";
+    pub(super) const MESSAGE: &str = "message";
+    pub(super) const TAKER_FEE: &str = "taker_fee";
+    pub(super) const SIZE_STEP: &str = "size_step";
+    pub(super) const PRICE_STEP: &str = "price_step";
+    pub(super) const CLOSE: &str = "close";
+}
+
+/// What the account holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Standing {
+    pub(crate) position: f64,
+    /// What each unit held cost on average, before fees.
+    pub(crate) average: Option<f64>,
+    /// The part of the position no resting order claims.
+    pub(crate) free: Option<f64>,
+    pub(crate) cash: Option<f64>,
+    /// The part of the cash no resting order claims.
+    pub(crate) free_cash: Option<f64>,
+}
+
+/// An order's name: which input it came from, its time and its id.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Name {
+    /// `None` if the broker doesn't say.
+    pub(crate) by_strategy: Option<bool>,
+    pub(crate) time: i64,
+    /// `None` if the row lacks it, which then is no known order.
+    pub(crate) id: Option<i64>,
+}
+
+impl Name {
+    /// Whether both name one order, as far as they say.
+    pub(crate) fn is(self, other: Self) -> bool {
+        let inputs = self.by_strategy.zip(other.by_strategy);
+        self.time == other.time
+            && self.id.is_some_and(|id| other.id == Some(id))
+            && inputs.is_none_or(|(one, two)| one == two)
+    }
+}
+
+/// The prices an order waits for, or none for a market order.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Prices {
+    pub(crate) limit: Option<f64>,
+    pub(crate) stop: Option<f64>,
+}
+
+impl Prices {
+    /// The price that comes first: a stop limit order waits for its stop.
+    pub(crate) fn first(self) -> Option<f64> {
+        self.stop.or(self.limit)
+    }
+}
+
+/// An order that rests.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Order {
+    pub(crate) name: Name,
+    /// The size that still rests, below 0 for a sale.
+    pub(crate) remaining: Option<f64>,
+    /// What has filled so far, with the order's sign.
+    pub(crate) filled: Option<f64>,
+    /// `None` if the broker doesn't say what its orders wait for.
+    pub(crate) prices: Option<Prices>,
+    /// Whether it can only make the position smaller.
+    pub(crate) closes: bool,
+    /// Whether it came with another order, as its stop or its target.
+    pub(crate) is_exit: bool,
+    /// Whether nobody knows what became of it, so that it can't be moved or cancelled.
+    pub(crate) is_unknown: bool,
+}
+
+/// What became of an order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    /// It filled, and nothing of it rests.
+    Filled,
+    PartlyFilled,
+    /// It ended without a fill after it had rested.
+    Ended,
+    /// It ended without a fill, and no row says that it rested before.
+    EndedAtOnce,
+    /// The row lacks what would say so.
+    Untold,
+}
+
+/// News about one order: a fill, or its end.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct News {
+    /// Which one it is of those that say the same, counted from the oldest.
+    pub(crate) copy: u64,
+    /// The time and the id of the order it is about, if the row has both.
+    pub(crate) order: Option<(i64, i64)>,
+    pub(crate) by_hand: bool,
+    pub(crate) time: Timestamp,
+    pub(crate) outcome: Outcome,
+    /// What filled, or what still rested of an order when it ended, below 0 for a sale.
+    pub(crate) size: Option<f64>,
+    /// The size the order was placed with, below 0 for a sale.
+    pub(crate) asked: Option<f64>,
+    pub(crate) price: Option<f64>,
+    /// What rests after it.
+    pub(crate) remaining: Option<f64>,
+    /// `None` if the broker doesn't say what its orders wait for.
+    pub(crate) prices: Option<Prices>,
+    /// Why the order was refused or ended, as a word of the engine's.
+    pub(crate) reason: Option<String>,
+    /// Why the order was made smaller than what was asked for, now or while it rested.
+    pub(crate) cut: Option<String>,
+    /// The exchange's own words.
+    pub(crate) message: Option<String>,
+}
+
+impl News {
+    /// What tells it from other news, but for a copy: its input, its order, its time and what it says
+    /// of it.
+    pub(crate) fn identity(&self) -> impl PartialEq + std::fmt::Debug + use<> {
+        let bits = |value: Option<f64>| value.map(f64::to_bits);
+        let what = [self.size, self.remaining, self.price].map(bits);
+        (self.by_hand, self.order, self.time.0, what)
+    }
+}
+
+/// What a broker's outputs say of its account.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Books {
+    /// `None` until a row says what the account holds.
+    pub(crate) standing: Option<Standing>,
+    pub(crate) orders: Vec<Order>,
+    /// Whether the broker says which orders rest, so that none is none.
+    pub(crate) knows_orders: bool,
+    /// The newest first.
+    pub(crate) news: Vec<News>,
+    /// Whether the broker says what became of the orders.
+    pub(crate) knows_news: bool,
+    /// The price of the last trade.
+    pub(crate) last: Option<f64>,
+    pub(crate) decimals: Decimals,
+    /// What a market order costs, as a share of its value.
+    pub(crate) taker_fee: Option<f64>,
+    /// The news of the strategy's orders and of those by hand.
+    ledgers: [Ledger; 2],
+}
+
+/// How many decimals the market's steps have, where the broker says so.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Decimals {
+    pub(crate) price: Option<u8>,
+    pub(crate) size: Option<u8>,
+    /// Those of the bars' prices, which a source may pick for a legend. So they never round a price.
+    pub(crate) bars: Option<u8>,
+}
+
+/// What changed since the last step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Changed {
+    Nothing,
+    /// The price or what the account holds, as with every trade.
+    Standing,
+    /// The history too.
+    History,
+}
+
+/// The inputs, in the order of [`Books::read`].
+pub(crate) fn inputs() -> Vec<Schema> {
+    use name::{CLOSE, ID, ORDER, POSITION, QUANTITY, REMAINING, TAKER_FEE, TIME};
+    let schema = |columns: &[(&str, ColumnType)]| Schema {
+        columns: columns
+            .iter()
+            .map(|&(name, column_type)| ColumnSpec::new(name, column_type))
+            .collect(),
+        key: Some(ColumnType::Timestamp),
+        tags: Vec::new(),
+    };
+    let time = (TIME, ColumnType::Timestamp);
+    let id = (ID, ColumnType::I64);
+    let remaining = (REMAINING, ColumnType::F64);
+    let fills = schema(&[
+        time,
+        (ORDER, ColumnType::Timestamp),
+        id,
+        (QUANTITY, ColumnType::F64),
+        remaining,
+    ]);
+    vec![
+        schema(&[time, (POSITION, ColumnType::F64)]),
+        schema(&[time, id, remaining]),
+        fills.clone(),
+        fills,
+        schema(&[time, (TAKER_FEE, ColumnType::F64)]),
+        schema(&[time, (CLOSE, ColumnType::F64)]),
+    ]
+}
+
+impl Books {
+    /// Takes in what changed in the `inputs`, or all of them when `starting_over`.
+    pub(crate) fn read(&mut self, inputs: &[Input<'_>], starting_over: bool) -> Changed {
+        let [positions, orders, fills, hand_fills, terms, bars] = inputs else {
+            return Changed::Nothing;
+        };
+        let is_new = |input: &Input<'_>| starting_over || !input.changes.is_empty();
+        if is_new(positions) {
+            self.standing = read_standing(positions.dataset);
+        }
+        if is_new(orders) {
+            self.knows_orders = orders.dataset.column(name::REMAINING).is_some();
+            let rows = 0..orders.dataset.row_count();
+            let rows = rows.filter_map(|row| read_order(Row(orders.dataset, row)));
+            self.orders = rows.collect();
+        }
+        let has_news = is_new(fills) || is_new(hand_fills);
+        if has_news {
+            let told = [fills, hand_fills].map(|input| input.dataset.column(name::QUANTITY));
+            self.knows_news = told.iter().any(Option::is_some);
+            let [strategy, hand] = &mut self.ledgers;
+            strategy.read(fills, starting_over, false);
+            hand.read(hand_fills, starting_over, true);
+            self.news = newest(&strategy.news, &hand.news);
+        }
+        if is_new(terms) {
+            self.taker_fee = last_row(terms.dataset).and_then(|row| row.f64(name::TAKER_FEE));
+        }
+        if is_new(bars) {
+            self.last = last_row(bars.dataset).and_then(|row| row.f64(name::CLOSE));
+        }
+        let before = self.decimals;
+        if inputs.iter().any(is_new) {
+            self.decimals = read_decimals(inputs);
+        }
+        if has_news || self.decimals != before {
+            Changed::History
+        } else if inputs.iter().any(is_new) {
+            Changed::Standing
+        } else {
+            Changed::Nothing
+        }
+    }
+}
+
+/// The market's decimals: those of the steps the broker gives, or else of its own columns.
+fn read_decimals(inputs: &[Input<'_>]) -> Decimals {
+    use name::{AVERAGE, CLOSE, LIMIT, POSITION, PRICE, PRICE_STEP, QUANTITY, REMAINING};
+    use name::{SIZE_STEP, STOP};
+    let [positions, orders, fills, hand_fills, terms, bars] = inputs else {
+        return Decimals::default();
+    };
+    let step = |name: &str| {
+        let step = last_row(terms.dataset)?.f64(name)?;
+        (step > 0.0)
+            .then_some(Precision::Step(step))?
+            .fixed_decimals()
+    };
+    let of = |input: &Input<'_>, name: &str| {
+        let column = input.dataset.column(name)?;
+        column.meta.precision.fixed_decimals()
+    };
+    let prices = [
+        (positions, AVERAGE),
+        (orders, LIMIT),
+        (orders, STOP),
+        (fills, PRICE),
+        (hand_fills, PRICE),
+    ];
+    let sizes = [
+        (positions, POSITION),
+        (orders, REMAINING),
+        (fills, QUANTITY),
+        (hand_fills, QUANTITY),
+    ];
+    let columns = |columns: &[(&Input<'_>, &str)]| {
+        let mut columns = columns.iter();
+        columns.find_map(|(input, name)| of(input, name))
+    };
+    Decimals {
+        price: step(PRICE_STEP).or_else(|| columns(&prices)),
+        size: step(SIZE_STEP).or_else(|| columns(&sizes)),
+        bars: of(bars, CLOSE),
+    }
+}
+
+fn read_standing(dataset: &Dataset) -> Option<Standing> {
+    let row = last_row(dataset)?;
+    Some(Standing {
+        position: row.f64(name::POSITION)?,
+        average: row.f64(name::AVERAGE),
+        free: row.f64(name::FREE),
+        cash: row.f64(name::CASH),
+        free_cash: row.f64(name::FREE_CASH),
+    })
+}
+
+/// The order that `row` is about, unless it has none left. One whose row lacks
+/// something is there all the same.
+fn read_order(row: Row<'_>) -> Option<Order> {
+    let remaining = row.f64(name::REMAINING);
+    if remaining == Some(0.0) {
+        return None;
+    }
+    Some(Order {
+        name: Name {
+            by_strategy: row.bool(name::STRATEGY),
+            time: row.time(name::TIME)?.0,
+            id: row.i64(name::ID),
+        },
+        remaining,
+        filled: row.f64(name::FILLED),
+        prices: row.prices(),
+        closes: row.bool(name::CLOSES) == Some(true),
+        is_exit: row.time(name::OF).is_some(),
+        is_unknown: false,
+    })
+}
+
+/// The newest of the news of two ledgers, the newest first and of those at one time the later row.
+fn newest(one: &[News], other: &[News]) -> Vec<News> {
+    let mut news: Vec<&News> = one.iter().chain(other).collect();
+    news.reverse();
+    news.sort_by_key(|one| std::cmp::Reverse(one.time));
+    news.truncate(HISTORY);
+    news.into_iter().cloned().collect()
+}
+
+/// What one input of fills has said so far. It reads each row once, since an order's end only makes
+/// sense with what rested before, however long ago.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Ledger {
+    /// The orders that rest, by their time and id.
+    resting: BTreeMap<(i64, i64), Rest>,
+    /// The oldest first.
+    news: Vec<News>,
+}
+
+/// What rests of an order.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Rest {
+    /// With the order's sign.
+    size: f64,
+    asked: Option<f64>,
+    cut: Option<String>,
+}
+
+impl Ledger {
+    /// Reads the rows that joined `input`, or all of them if others changed too.
+    fn read(&mut self, input: &Input<'_>, starting_over: bool, by_hand: bool) {
+        let joined = input.changes.iter().map(|change| match change {
+            Change::Append(rows) => Some(rows.row_count()),
+            Change::Reset(_) | Change::UpdateLast(_) | Change::Revise { .. } => None,
+        });
+        let joined: Option<usize> = if starting_over { None } else { joined.sum() };
+        let count = input.dataset.row_count();
+        let first = if let Some(joined) = joined {
+            count.saturating_sub(joined)
+        } else {
+            *self = Self::default();
+            0
+        };
+        for row in first..count {
+            self.add(Row(input.dataset, row), by_hand);
+            if self.news.len() >= 2 * HISTORY {
+                self.news.drain(..HISTORY);
+            }
+        }
+    }
+
+    /// Takes in one row. One that only says that an order rests is no news.
+    fn add(&mut self, row: Row<'_>, by_hand: bool) {
+        let Some(time) = row.time(name::TIME) else {
+            return;
+        };
+        let order = row.time(name::ORDER).map(|time| time.0);
+        let order = order.zip(row.i64(name::ID));
+        let before = order.and_then(|order| self.resting.remove(&order));
+        let quantity = row.f64(name::QUANTITY);
+        let remaining = row.f64(name::REMAINING);
+        let word = row.text(name::REASON);
+        let (now_cut, reason) = match word {
+            Some(word) if reason::is_cut(&word) => (Some(word), None),
+            word => (None, word),
+        };
+        let earlier = before.clone().unwrap_or_default();
+        let cut = now_cut.or(earlier.cut);
+        let asked = row.f64(name::ASKED).filter(|&size| size != 0.0);
+        let asked = asked.or(earlier.asked);
+        let rests = remaining.filter(|&size| size != 0.0);
+        if let Some((order, size)) = order.zip(rests) {
+            let cut = cut.clone();
+            self.resting.insert(order, Rest { size, asked, cut });
+        }
+        let has_filled = quantity.map(|size| size != 0.0);
+        let outcome = match (has_filled, remaining, rests) {
+            (Some(false), _, Some(_)) => return,
+            (Some(true), Some(_), None) => Outcome::Filled,
+            (Some(true), _, Some(_)) => Outcome::PartlyFilled,
+            (Some(false), Some(_), None) if before.is_some() => Outcome::Ended,
+            (Some(false), Some(_), None) => Outcome::EndedAtOnce,
+            _ => Outcome::Untold,
+        };
+        let filled = quantity.filter(|&size| size != 0.0);
+        let mut one = News {
+            copy: 0,
+            order,
+            by_hand,
+            time,
+            outcome,
+            size: filled.or(before.map(|before| before.size)),
+            asked,
+            price: row.f64(name::PRICE),
+            remaining,
+            prices: row.prices(),
+            reason,
+            cut,
+            message: row.text(name::MESSAGE),
+        };
+        // A broker that lacks a column may give two rows that look the same, and are two.
+        let mut same_time = self
+            .news
+            .iter()
+            .rev()
+            .take_while(|other| other.time == time);
+        let last_copy = same_time.find(|other| other.identity() == one.identity());
+        one.copy = last_copy.map_or(0, |other| other.copy + 1);
+        self.news.push(one);
+    }
+}
+
+fn last_row(dataset: &Dataset) -> Option<Row<'_>> {
+    let row = dataset.row_count().checked_sub(1)?;
+    Some(Row(dataset, row))
+}
+
+/// One row of a dataset. A column that isn't there reads as one without a value.
+#[derive(Clone, Copy)]
+struct Row<'a>(&'a Dataset, usize);
+
+impl Row<'_> {
+    fn values(&self, name: &str) -> Option<&ColumnValues> {
+        let column = self.0.column(name)?;
+        column.is_valid(self.1).then_some(&column.values)
+    }
+
+    fn f64(&self, name: &str) -> Option<f64> {
+        let ColumnValues::F64(values) = self.values(name)? else {
+            return None;
+        };
+        values
+            .get(self.1)
+            .copied()
+            .filter(|value| value.is_finite())
+    }
+
+    fn i64(&self, name: &str) -> Option<i64> {
+        let ColumnValues::I64(values) = self.values(name)? else {
+            return None;
+        };
+        values.get(self.1).copied()
+    }
+
+    fn time(&self, name: &str) -> Option<Timestamp> {
+        let ColumnValues::Timestamp(values) = self.values(name)? else {
+            return None;
+        };
+        values.get(self.1).copied()
+    }
+
+    fn bool(&self, name: &str) -> Option<bool> {
+        let ColumnValues::Bool(values) = self.values(name)? else {
+            return None;
+        };
+        values.get(self.1).copied()
+    }
+
+    /// A text that isn't empty.
+    fn text(&self, name: &str) -> Option<String> {
+        let ColumnValues::Str(values) = self.values(name)? else {
+            return None;
+        };
+        let text = values.get(self.1).filter(|text| !text.is_empty())?;
+        Some(text.to_owned())
+    }
+
+    /// The prices of an order, or `None` if the row doesn't tell them both: without one, a stop could
+    /// pass for a market order.
+    fn prices(&self) -> Option<Prices> {
+        Some(Prices {
+            limit: self.price(name::LIMIT)?,
+            stop: self.price(name::STOP)?,
+        })
+    }
+
+    /// The price in the column `name`, where an empty cell says that there is none. `None` if the
+    /// column is missing or its value can't be read.
+    #[expect(
+        clippy::option_option,
+        reason = "that there is no price isn't that nobody knows it"
+    )]
+    fn price(&self, name: &str) -> Option<Option<f64>> {
+        let is_empty = !self.0.column(name)?.is_valid(self.1);
+        let price = self.f64(name);
+        (is_empty || price.is_some()).then_some(price)
+    }
+}

@@ -1,0 +1,140 @@
+//! What the app tells the panel of the broker's market, which no output of the broker says.
+//!
+//! The data named [`MARKET`] is UTF-8 text with a line for each thing, whose fields have a tab
+//! between them. The first field says what it is:
+//!
+//! - `symbol`, then the market's symbol, its base currency and its quote currency. Without this line
+//!   there is no broker;
+//! - `key-needed`, if the broker has no key yet, so nothing is known of its account;
+//! - `unreadable`, if the broker can't read its saved account;
+//! - `loading`, while the broker is still reading it, and then `long` once that takes longer than about
+//!   half a second. A panel has no clock, so the app keeps the time;
+//! - `connected`, if the source of the prices is;
+//! - `offset`, then a time in seconds since 1970 and what the user's time zone adds to UTC from then
+//!   on, in seconds. The first also holds before its time;
+//! - `unknown`, then an order whose outcome nobody knows: its time in nanoseconds, its id, its size,
+//!   below 0 for a sale, its limit and its stop, each empty without one, and `strategy` if a strategy
+//!   placed it, and not the user. It is the broker's order of the same name, if that still lists it,
+//!   also if what has no answer is a cancel or a change by hand of a strategy's order.
+//!
+//! A reader skips lines it doesn't know, and fields after those it does.
+
+use achart_sdk::core::Timestamp;
+use achart_sdk::panel::AppData;
+use achart_sdk::view::{OffsetChange, ZoneOffsets};
+
+use crate::books::{Name, Order, Prices};
+
+/// The name of the data, which ends in the version of its layout.
+pub(crate) const MARKET: &str = "positions.market.1";
+
+const NANOS_PER_SECOND: i64 = 1_000_000_000;
+
+/// The market of the account's broker.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Market {
+    pub(crate) symbol: String,
+    pub(crate) base: String,
+    pub(crate) quote: String,
+    /// Whether the price is a live one.
+    pub(crate) is_connected: bool,
+    pub(crate) zone: ZoneOffsets,
+    /// The orders whose outcome nobody knows.
+    pub(crate) unknown: Vec<Order>,
+}
+
+/// Whether there is an account to show.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) enum Broker {
+    /// The app hasn't said yet, or the broker has only begun to read its account.
+    #[default]
+    Unknown,
+    Missing,
+    KeyNeeded,
+    /// Reading the account takes long enough to say so.
+    Loading,
+    Unreadable,
+    Ready(Market),
+}
+
+/// The broker in `data`, or `None` if the data is for another panel.
+///
+/// # Errors
+///
+/// If the data isn't text, or its time zone can't be.
+pub(crate) fn read(data: &AppData) -> Result<Option<Broker>, String> {
+    if data.name != MARKET {
+        return Ok(None);
+    }
+    let text = std::str::from_utf8(&data.data).map_err(|error| error.to_string())?;
+    let mut names = None;
+    let mut is_connected = false;
+    // Why nothing is known of the account.
+    let mut nothing = None;
+    let mut offsets = Vec::new();
+    let mut unknown = Vec::new();
+    for line in text.lines() {
+        let mut fields = line.split('\t');
+        match fields.next() {
+            Some("symbol") => names = Some([(); 3].map(|()| fields.next().unwrap_or_default())),
+            Some("key-needed") => nothing = Some(Broker::KeyNeeded),
+            Some("unreadable") => nothing = Some(Broker::Unreadable),
+            Some("loading") if fields.next() == Some("long") => nothing = Some(Broker::Loading),
+            Some("loading") => nothing = Some(Broker::Unknown),
+            Some("connected") => is_connected = true,
+            Some("offset") => offsets.extend(read_offset(fields)),
+            Some("unknown") => unknown.extend(read_unknown(fields)),
+            _ => {}
+        }
+    }
+    let Some([symbol, base, quote]) = names else {
+        return Ok(Some(Broker::Missing));
+    };
+    if nothing.is_some() {
+        return Ok(nothing);
+    }
+    let first = offsets.first().map_or(0, |first| first.offset_seconds);
+    let changes = offsets.into_iter().skip(1).collect();
+    let zone = ZoneOffsets::new(first, changes).map_err(|error| error.to_string())?;
+    Ok(Some(Broker::Ready(Market {
+        symbol: symbol.to_owned(),
+        base: base.to_owned(),
+        quote: quote.to_owned(),
+        is_connected,
+        zone,
+        unknown,
+    })))
+}
+
+fn read_offset<'a>(mut fields: impl Iterator<Item = &'a str>) -> Option<OffsetChange> {
+    let seconds: i64 = fields.next()?.parse().ok()?;
+    Some(OffsetChange {
+        at: Timestamp(seconds.saturating_mul(NANOS_PER_SECOND)),
+        offset_seconds: fields.next()?.parse().ok()?,
+    })
+}
+
+fn read_unknown<'a>(mut fields: impl Iterator<Item = &'a str>) -> Option<Order> {
+    let time = fields.next()?.parse().ok()?;
+    let id = Some(fields.next()?.parse().ok()?);
+    let mut number = || {
+        let number: f64 = fields.next()?.parse().ok()?;
+        number.is_finite().then_some(number)
+    };
+    let remaining = Some(number()?);
+    let prices = Prices {
+        limit: number(),
+        stop: number(),
+    };
+    let name = Name {
+        by_strategy: Some(fields.next() == Some("strategy")),
+        time,
+        id,
+    };
+    Some(Order {
+        name,
+        remaining,
+        prices: Some(prices),
+        ..Order::default()
+    })
+}
