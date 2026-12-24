@@ -15,7 +15,7 @@ use crate::bundled::CANDLES;
 use crate::test_support::find_text_origin;
 
 /// Search with the results for the colour of rising bodies.
-fn searched(fx: &Fixture) -> SettingsUi {
+pub(super) fn searched(fx: &Fixture) -> SettingsUi {
     let mut ui = SettingsUi::open_full(fx.window, None);
     let query = ChromeMessage::Search("up body".into());
     drop(send(&mut ui, &fx.host, vec![query]));
@@ -23,7 +23,7 @@ fn searched(fx: &Fixture) -> SettingsUi {
 }
 
 /// Presses the colour of "Up body", which opens its picker.
-fn open(ui: &mut SettingsUi, env: SettingsEnv<'_>) {
+pub(super) fn open(ui: &mut SettingsUi, env: SettingsEnv<'_>) {
     let commands = ui.draw(env, SIZE);
     let at = find_text_origin(&commands, "Up").expect("the colour's name");
     let at = Point::new(at.x + 4.0, at.y - 4.0);

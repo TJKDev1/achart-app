@@ -1176,10 +1176,14 @@ column at most 680 px wide, under a header with its title. The heights are the d
 (`ui-mocks/settings/04-prototype.html`), so the first field is at the same height on every page of
 settings; the Quick panel is tighter. Each part has its own `achart-ui` `Ui`. Its colours are
 resolved for the surface it is on before they join the window's, since colours such as
-`color.selected-row` depend on that surface. The navigation is one list per heading. The bar, the
-navigation's pages, the header, the row of scopes and More settings show their focus ring only after
-a key, because they already show what a press did. The search field, the form and the pages without
-one (Appearance, Search, Changed and "Why this value?") show theirs after a press too.
+`color.selected-row` depend on that surface. The navigation (`settings_ui::sidebar`) is one list per
+heading, whose rows are half of `space.small` taller than a control. A page that Changed lists
+something of has a dot. The search field has the engine's look for a search box, and the app draws
+the outline and the ring round it and the button that clears it. While it is empty the keys that go
+to it show at its right, if they fit. The bar, the navigation's pages, the header, the row of scopes
+and More settings show their focus ring only after a key, because they already show what a press
+did. The search field, the form and the pages without one (Appearance, Search, Changed and "Why this
+value?") show theirs after a press too.
 
 Tab goes through the bar, the navigation, the header, the row of scopes, the page and More settings,
 and round; Shift+Tab goes the other way, and both skip a part with nothing to focus
@@ -1281,10 +1285,10 @@ switches. Undo restores the whole list in order, including user overlays. The fi
 edit splits a legacy theme name into its theme, mode and overlays in one write.
 
 Search ranks fields across pages with the palette's `match_candidate` (engine ADR 0077). It passes
-the label, aliases and keywords, leaving the field's storage key out. An alias that matches
-another field's label ranks as a keyword, below even a fuzzy label or alias match. Page, group
-and help text matches come last. Ties keep page and field order. The results are then grouped by
-page, in the order of each page's best match, and `pages::count_results` counts them in the
+the label, aliases and keywords, leaving the field's storage key out. An alias that matches another
+field's label ranks as a keyword, below even a fuzzy label or alias match. Page, group and help text
+matches come last. Ties keep page and field order. The results are then grouped by page, in the
+order of each page's best match, and `pages::dim_unmatched` dims the pages without one in the
 navigation. A colour field also answers to "colour" and "color". With no hits, Search suggests the
 nearest page, group or field label, or "Theme" if none is near.
 

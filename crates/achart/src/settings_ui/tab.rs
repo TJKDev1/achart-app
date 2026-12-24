@@ -164,7 +164,7 @@ impl SettingsUi {
     }
 
     /// Takes the focus from the widgets of `part`, and returns the edits of what was typed there.
-    fn leave(&mut self, env: SettingsEnv<'_>, part: Focus) -> Vec<Action> {
+    pub(super) fn leave(&mut self, env: SettingsEnv<'_>, part: Focus) -> Vec<Action> {
         let mut actions = self.drive_part(env, &elsewhere(PRESS), part).actions;
         if let Some(ui) = self.ui_of(part) {
             ui.set_focus(None);
@@ -212,7 +212,7 @@ impl SettingsUi {
     }
 
     /// Whether text is being composed in the part with the focus.
-    fn is_composing(&mut self) -> bool {
+    pub(super) fn is_composing(&mut self) -> bool {
         let in_form = self.form_composing;
         self.ui_of(self.focus)
             .map_or(in_form, |ui| ui.is_composing())

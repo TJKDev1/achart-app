@@ -14,6 +14,7 @@ mod origin;
 pub(crate) mod pages;
 mod preview;
 pub(crate) mod search;
+mod sidebar;
 mod tab;
 pub(crate) mod undo;
 mod views;
@@ -28,7 +29,7 @@ use achart_draw::input::{Button, Input, Key, KeyState, NamedKey, PointerAction, 
 use achart_draw::theme::{LengthToken, Lengths, Theme};
 use achart_draw::{Command, Point, Rect};
 use achart_host::{SettingsForm, View};
-use achart_ui::{CardPlace, Response, Roles, Ui, Widget};
+use achart_ui::{CardPlace, Response, Ui, Widget};
 use achart_view::Chart;
 
 use self::appearance::{AppChoices, app_fields};
@@ -46,17 +47,15 @@ use self::origin::{ObjectPage, Origin, OriginCard};
 use self::pages::Scopes;
 use self::preview::Preview;
 use self::search::{Destination, SearchHit, search_fields};
+use self::sidebar::nav_ui;
 use self::views::{
-    ChromeMessage, HeaderMode, NavSection, REMOVE_BUTTON, RESET_PAGE, SCOPE_MENU, SCOPE_SWITCH,
-    SEARCH_FIELD, app_dot, bar_tree, changed_tree, header_tree, more_tree, origin_tree,
-    preview_title, scopes_tree, search_control_key, search_tree, sidebar_tree, why_tree,
+    ChromeMessage, HeaderMode, REMOVE_BUTTON, RESET_PAGE, SCOPE_MENU, SCOPE_SWITCH, app_dot,
+    bar_tree, changed_tree, header_tree, more_tree, origin_tree, preview_title, scopes_tree,
+    search_control_key, search_tree, why_tree,
 };
 
 /// The name of the app's own page.
 const APP_PAGE: &str = "Appearance";
-/// A text field's line height in multiples of its text size: at least what the engine measures
-/// for the bundled fonts, so the navigation under it is never too tall for its room.
-const FIELD_LINE: f32 = 1.5;
 /// A point that is on no part of any window.
 const NOWHERE: Point = Point {
     x: f32::MIN,
@@ -681,35 +680,6 @@ impl SettingsUi {
         self.layout = Layout::compute(env.theme, env.room(size), self.shape(env));
     }
 
-    fn draw_sidebar(
-        &mut self,
-        env: SettingsEnv<'_>,
-        lengths: &Lengths,
-        commands: &mut Vec<Command>,
-    ) -> Option<TextArea> {
-        let side = self.layout.sidebar?;
-        let nav = self.nav_sections(env);
-        let tree = sidebar_tree(&self.query, &nav, nav_height(side, lengths));
-        let rings = self.by_key || self.sidebar_ui.focus() == Some(SEARCH_FIELD);
-        let frame = self.sidebar_ui.view(
-            &tree,
-            area_of(side, self.focus == Focus::Sidebar && rings),
-            lengths,
-            env.host.measurer(),
-        );
-        commands.extend(clipped_frame(
-            env.theme,
-            1,
-            side,
-            frame.commands,
-            frame.popover,
-        ));
-        (self.focus == Focus::Sidebar)
-            .then_some(frame.text_area)
-            .flatten()
-            .map(|area| ui_text_area(area, side))
-    }
-
     fn draw_bar(&mut self, env: SettingsEnv<'_>, lengths: &Lengths, commands: &mut Vec<Command>) {
         let bar = self.layout.bar_content;
         let tree = bar_tree(self.is_quick());
@@ -960,6 +930,11 @@ impl SettingsUi {
         size: LogicalSize<u32>,
     ) -> Outcome {
         self.layout = Layout::compute(env.theme, env.room(size), self.shape(env));
+        if self.finds(input) {
+            // They take every key while they are open.
+            self.origin = None;
+            self.colour_pick = None;
+        }
         if let Some(outcome) = self.origin_input(env, input) {
             return outcome;
         }
@@ -1005,9 +980,10 @@ impl SettingsUi {
 
     fn route_input(&mut self, env: SettingsEnv<'_>, input: &Input) -> Outcome {
         // The form's open list or colour picker hears of everything first: a press beside it only
-        // closes it. Tab may go on past the form's end from there, which `tab` sees to.
-        let is_tab = tab::direction(input).is_some();
-        if self.shows_form() && self.popover.is_some() && !is_tab {
+        // closes it. Tab may go on past the form's end from there, which `tab` sees to, and the
+        // shortcut to the search leaves the form.
+        let leaves = tab::direction(input).is_some() || self.finds(input);
+        if self.shows_form() && self.popover.is_some() && !leaves {
             let outcome = self.drive_form_input(env, input);
             if outcome.used {
                 self.focus = Focus::Form;
@@ -1101,12 +1077,7 @@ impl SettingsUi {
         let Some(side) = self.layout.sidebar.filter(|_| !is_elsewhere) else {
             return Outcome::default();
         };
-        let nav = self.nav_sections(env);
-        let tree = sidebar_tree(&self.query, &nav, nav_height(side, &lengths));
-        let response = self
-            .sidebar_ui
-            .text(&tree, event, &lengths, env.host.measurer());
-        self.chrome_outcome(env.host, response)
+        self.type_in_sidebar(env, event, side)
     }
 
     fn pointed_input(&mut self, env: SettingsEnv<'_>, input: &Input, point: Point) -> Outcome {
@@ -1215,6 +1186,9 @@ impl SettingsUi {
 
     fn key_input(&mut self, env: SettingsEnv<'_>, input: &Input) -> Outcome {
         self.focus = self.focused_part(env);
+        if self.finds(input) && !self.is_composing() {
+            return self.find(env, input);
+        }
         // The form of an object that is gone uses no key, so Escape still closes Settings.
         let mut outcome = match tab::direction(input) {
             Some(back) => self.tab(env, input, back),
@@ -1224,23 +1198,12 @@ impl SettingsUi {
             if self.query.is_empty() {
                 outcome.actions.push(Action::Close);
             } else {
-                self.query.clear();
+                self.escape_search();
             }
             outcome.redraw = true;
             outcome.used = true;
         }
         outcome
-    }
-
-    fn drive_sidebar(&mut self, env: SettingsEnv<'_>, input: &Input, rect: Rect) -> Outcome {
-        let lengths = Lengths::from_theme(env.theme);
-        let nav = self.nav_sections(env);
-        let tree = sidebar_tree(&self.query, &nav, nav_height(rect, &lengths));
-        let local = local_input(input, rect.x, rect.y);
-        let response = self
-            .sidebar_ui
-            .input(&tree, &local, &lengths, env.host.measurer());
-        self.chrome_outcome(env.host, response)
     }
 
     fn drive_bar(&mut self, env: SettingsEnv<'_>, input: &Input, rect: Rect) -> Outcome {
@@ -1455,7 +1418,11 @@ impl SettingsUi {
                     self.query = query;
                     self.colour_pick = None;
                 }
-                ChromeMessage::ClearSearch => self.query.clear(),
+                ChromeMessage::ClearSearch => {
+                    self.query.clear();
+                    // The buttons that clear it go with it.
+                    self.focus_search();
+                }
                 // `drive_pane` knows where the dot is.
                 ChromeMessage::OpenOrigin(_) => {}
                 ChromeMessage::UseNearest(term) => self.query = term,
@@ -1575,24 +1542,6 @@ impl SettingsUi {
         }
     }
 
-    /// The navigation's pages. While a search shows, none is active and each shows how many of the
-    /// results it has.
-    fn nav_sections(&self, env: SettingsEnv<'_>) -> Vec<NavSection> {
-        let SettingsEnv {
-            host, preferences, ..
-        } = env;
-        let changed = changed_entries(host, preferences, self.chart).total();
-        let mut sections = pages::nav_sections(host, self.chart, &self.page, changed);
-        if !self.query.is_empty() {
-            for item in sections.iter_mut().flat_map(|section| &mut section.items) {
-                item.active = false;
-            }
-            let results = search_fields(env, self.chart, &self.query);
-            pages::count_results(host, self.chart, &mut sections, &results);
-        }
-        sections
-    }
-
     /// Whether the header's buttons are small and muted, as Remove is beside the views.
     fn has_compact_header(&self) -> bool {
         matches!(self.pane(), Pane::Form | Pane::Why)
@@ -1701,27 +1650,6 @@ fn search_title(query: &str) -> String {
         shown.push('\u{2026}');
     }
     format!("\u{201c}{shown}\u{201d}")
-}
-
-/// The navigation's widgets, whose rows are as tall as a control.
-fn nav_ui() -> Ui {
-    let mut ui = Ui::new();
-    ui.set_roles(Roles {
-        row_height: Some(LengthToken::ControlHeight),
-        ..Roles::default()
-    });
-    ui
-}
-
-/// The height the navigation's pages get in `side`: what the search field above them leaves.
-fn nav_height(side: Rect, lengths: &Lengths) -> f32 {
-    let text = lengths.length(LengthToken::TextMd) * FIELD_LINE;
-    let field = (text + 2.0 * lengths.length(LengthToken::SmallSpace))
-        .max(lengths.length(LengthToken::ControlHeight));
-    let gap = lengths.length(LengthToken::MediumSpace);
-    // `achart-ui` leaves room for a focus ring at both ends.
-    let rings = 2.0 * lengths.length(LengthToken::FocusWidth);
-    (side.height - field - gap - rings).max(0.0)
 }
 
 /// The colours a picker for `hit` shows.

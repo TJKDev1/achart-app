@@ -8,11 +8,12 @@ use achart_host::settings_schema::{Importance, SettingsSchema};
 use achart_host::{LayerValues, View};
 
 use super::catalog::{
-    ALL_CHARTS, APP_PLACE, ChartSubject, SHARED_PLACE, WhyEntry, chart_subjects, default_target,
-    display_name, format_setting, given_again, is_shared, non_default_settings, own_place,
-    plugin_schema, scope_label, subject_plugin, subject_title, why_defaults, why_entries,
+    ALL_CHARTS, APP_PLACE, ChangedGroups, ChartSubject, SHARED_PLACE, WhyEntry, chart_subjects,
+    default_target, display_name, format_setting, given_again, is_shared, non_default_settings,
+    own_place, plugin_schema, scope_label, subject_plugin, subject_title, why_defaults,
+    why_entries,
 };
-use super::search::{Destination, SearchHit, SearchResults};
+use super::search::{Destination, SearchResults};
 use super::views::{ChromeMessage, NavItem, NavSection, WHY};
 use super::{APP_PAGE, Page};
 use crate::indicators::{self, Indicator};
@@ -156,6 +157,8 @@ pub(super) fn nav_sections(
             items: vec![NavItem {
                 label: "Changed".to_owned(),
                 count: Some(changed).filter(|&count| count > 0),
+                changed: false,
+                muted: false,
                 active: *page == Page::Changed,
                 message: ChromeMessage::SelectChanged,
             }],
@@ -173,36 +176,54 @@ pub(super) fn nav_sections(
     sections
 }
 
-/// Shows on each of `sections`' pages how many of `results` are on it, in place of any other
-/// number. A line's are on the page of what it draws.
-pub(super) fn count_results(
+/// Dims those of `sections`' pages that have none of `results`. A line's are on the page of what it
+/// draws. Changed isn't a page the search looks through.
+pub(super) fn dim_unmatched(
     host: &Host,
     chart: Option<ChartId>,
     sections: &mut [NavSection],
     results: &SearchResults,
 ) {
-    let objects = objects(host, chart);
-    let page_of = |hit: &SearchHit| {
-        let Destination::Subject(subject) = hit.destination else {
-            return hit.destination.clone();
-        };
-        let subject = object_of(host, subject);
-        // An object without a page of its own is on its plugin's.
-        let plugin = objects
-            .iter()
-            .find(|object| object.subject == subject)
-            .map(|object| &object.plugin)
-            .filter(|plugin| object_on(host, chart, plugin) == Some(subject));
-        plugin.map_or(Destination::Subject(subject), |plugin| {
-            Destination::Plugin(plugin.clone())
-        })
-    };
-    let pages: Vec<_> = results.hits.iter().map(page_of).collect();
+    let pages = listed_pages(host, chart, results.hits.iter().map(|hit| &hit.destination));
     for item in sections.iter_mut().flat_map(|section| &mut section.items) {
-        let is_on_it = |page: &&Destination| item.message == ChromeMessage::Open((*page).clone());
-        let count = pages.iter().filter(is_on_it).count();
-        item.count = Some(count).filter(|&count| count > 0);
+        let is_page = matches!(item.message, ChromeMessage::Open(_));
+        item.muted = is_page && !pages.iter().any(|page| item.opens(page));
     }
+}
+
+/// Puts a dot on those of `sections`' pages that `changed` lists a setting of. A line's is on the
+/// page of what it draws.
+pub(super) fn mark_changed(
+    host: &Host,
+    chart: Option<ChartId>,
+    sections: &mut [NavSection],
+    changed: &ChangedGroups,
+) {
+    let pages = listed_pages(host, chart, changed.0.iter().map(|group| &group.page));
+    for item in sections.iter_mut().flat_map(|section| &mut section.items) {
+        item.changed = pages.iter().any(|page| item.opens(page));
+    }
+}
+
+/// The page of the values of `subject`, a series or node of `chart`: its plugin's if `subject` is
+/// the one object of that, and otherwise its own.
+pub(super) fn page_of(host: &Host, chart: Option<ChartId>, subject: Subject) -> Destination {
+    let plugin = subject_plugin(host, subject);
+    let shared = plugin.filter(|plugin| object_on(host, chart, plugin) == Some(subject));
+    shared.map_or(Destination::Subject(subject), Destination::Plugin)
+}
+
+/// The page in the navigation of each of `destinations`. A line's is that of what it draws.
+fn listed_pages<'a>(
+    host: &Host,
+    chart: Option<ChartId>,
+    destinations: impl Iterator<Item = &'a Destination>,
+) -> Vec<Destination> {
+    let listed = |destination: &Destination| match destination {
+        Destination::Subject(subject) => page_of(host, chart, object_of(host, *subject)),
+        Destination::App | Destination::Plugin(_) => destination.clone(),
+    };
+    destinations.map(listed).collect()
 }
 
 /// The plugins' part of the navigation.
@@ -252,6 +273,8 @@ fn nav_item(label: String, active: bool, destination: Destination) -> NavItem {
     NavItem {
         label,
         count: None,
+        changed: false,
+        muted: false,
         active,
         message: ChromeMessage::Open(destination),
     }

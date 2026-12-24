@@ -31,9 +31,15 @@ pub(super) fn with_average(name: &str) -> (Fixture, NodeId, SeriesId) {
     fx.host.load_plugin(&moving_average_wasm(), &[]).unwrap();
     fx.host.load_series_plugin(&line_wasm()).unwrap();
     fx.host.set_chart_symbol(fx.chart, "BTC".into()).unwrap();
-    let defaults = your_defaults(&fx.host, MOVING_AVERAGE);
+    let (node, line) = add_drawn(&mut fx, MOVING_AVERAGE);
+    (fx, node, line)
+}
+
+/// Adds an average of 50 bars by `plugin` to the fixture's chart, with the line that draws it.
+pub(super) fn add_drawn(fx: &mut Fixture, plugin: &str) -> (NodeId, SeriesId) {
+    let defaults = your_defaults(&fx.host, plugin);
     let add = AddToChart {
-        plugin: MOVING_AVERAGE,
+        plugin,
         inputs: &Settings::new().with("length", 50i64),
         chart: fx.chart,
         pane: PaneChoice::Price,
@@ -41,7 +47,7 @@ pub(super) fn with_average(name: &str) -> (Fixture, NodeId, SeriesId) {
         your_defaults: defaults.as_your_defaults(),
     };
     let added = fx.app.windows.add_to_chart(&mut fx.host, &add).unwrap();
-    (fx, added.node, added.series[0])
+    (added.node, added.series[0])
 }
 
 fn open_subject(subject: Subject) -> ChromeMessage {
@@ -390,7 +396,7 @@ fn the_quick_panel_is_as_tall_as_its_form() {
 }
 
 /// Another series like `series` on the fixture's chart.
-fn copy_of(fx: &mut Fixture, series: SeriesId) -> SeriesId {
+pub(super) fn copy_of(fx: &mut Fixture, series: SeriesId) -> SeriesId {
     let copy = fx.host.graph().series(series).unwrap().clone();
     fx.host.graph_mut().add_series(copy).unwrap()
 }
@@ -427,14 +433,19 @@ fn two_lines_of_one_average_go_by_their_columns() {
     assert_eq!(labels, ["Form", "Ma", "Upper", "Why this value?"]);
 }
 
-#[test]
-fn a_line_of_prices_can_reset_its_column() {
-    let (mut fx, _, line) = with_average("pages-price-line");
+/// Adds a line of the prices the candles show, as `line` is otherwise.
+pub(super) fn add_price_line(fx: &mut Fixture, line: SeriesId) -> Subject {
     let (candles, _) = candles_of(fx.host.graph(), fx.chart).unwrap();
     let graph = fx.host.graph_mut();
     let mut prices = graph.series(line).unwrap().clone();
     prices.inputs = graph.series(candles).unwrap().inputs.clone();
-    let prices = Subject::Series(graph.add_series(prices).unwrap());
+    Subject::Series(graph.add_series(prices).unwrap())
+}
+
+#[test]
+fn a_line_of_prices_can_reset_its_column() {
+    let (mut fx, _, line) = with_average("pages-price-line");
+    let prices = add_price_line(&mut fx, line);
     let Page::Subject { target, .. } = own_page(&fx, prices) else {
         panic!("a subject's page");
     };

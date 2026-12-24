@@ -194,12 +194,9 @@ fn tab_goes_from_the_search_to_its_results() {
     ));
     ui.focus = Focus::Sidebar;
     drop(ui.draw(env, SIZE));
-    // The search, six lists; Clear; each result's page and number.
+    // The search with its button, six lists; each result's page and number.
     let parts = parts_of(&mut ui, env, &named(NamedKey::Tab), 13);
-    assert_eq!(
-        parts[1..4],
-        [(Focus::Header, 1), (Focus::Pane, 4), (Focus::Bar, 1)]
-    );
+    assert_eq!(parts[1..3], [(Focus::Pane, 4), (Focus::Bar, 1)]);
 }
 
 #[test]

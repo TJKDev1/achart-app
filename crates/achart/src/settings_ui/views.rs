@@ -26,6 +26,7 @@ use crate::indicators::Indicator;
 // Widget keys for the sidebar, header and custom views.
 const SIDEBAR_SCROLL: Key = Key::named("settings.sidebar.scroll");
 pub(super) const SEARCH_FIELD: Key = Key::named("settings.sidebar.search");
+pub(super) const CLEAR_FIELD: Key = Key::named("settings.sidebar.clear");
 const NAV_SECTION: Key = Key::named("settings.nav");
 const CLOSE_BUTTON: Key = Key::named("settings.close");
 const ALL_SETTINGS_BUTTON: Key = Key::named("settings.all_settings");
@@ -36,7 +37,6 @@ pub(super) const SCOPE_MENU: Key = Key::named("settings.scope.rule");
 const MORE_SWITCH: Key = Key::named("settings.more");
 pub(super) const RESET_PAGE: Key = Key::named("settings.reset");
 const RESET_CHART_BUTTON: Key = Key::named("settings.reset_chart");
-const SEARCH_CLEAR_BUTTON: Key = Key::named("settings.search.clear");
 const PANE_SCROLL: Key = Key::named("settings.pane.scroll");
 const CHANGED_FILTER: Key = Key::named("settings.changed.filter");
 const WHY_OPEN: Key = Key::named("settings.why.open");
@@ -121,7 +121,7 @@ impl ChromeMessage {
 /// What the page's header holds beside its title.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum HeaderMode {
-    /// A search's results, by how many there are, with a Clear button.
+    /// A search's results, by how many there are. The search field has the button that clears it.
     Search(usize),
     /// An object's views, each with what choosing it does, and the index of the one on show.
     Views {
@@ -144,12 +144,22 @@ pub(crate) enum HeaderMode {
 #[derive(Debug)]
 pub(crate) struct NavItem {
     pub(crate) label: String,
-    /// A number at the row's right end, such as how many settings changed, or while a search
-    /// shows, how many of its results are on the page.
+    /// A number at the row's right end: on Changed, how many settings changed.
     pub(crate) count: Option<usize>,
+    /// Whether a setting on the page changed, which a dot in the number's place says.
+    pub(crate) changed: bool,
+    /// Whether a search shows that found nothing on the page.
+    pub(crate) muted: bool,
     /// Whether it is the page on show.
     pub(crate) active: bool,
     pub(crate) message: ChromeMessage,
+}
+
+impl NavItem {
+    /// Whether it opens `page`.
+    pub(super) fn opens(&self, page: &Destination) -> bool {
+        matches!(&self.message, ChromeMessage::Open(opened) if opened == page)
+    }
 }
 
 /// Pages under one heading of the navigation.
@@ -170,20 +180,24 @@ impl Rows for NavSection {
     }
 
     fn parts(&self, index: usize) -> RowParts<'_> {
-        let count = self.items.get(index).and_then(|item| item.count);
+        let item = self.items.get(index);
+        let count = item.and_then(|item| item.count);
+        let count = count.map(|count| RowEnd::Text(count.to_string().into()));
+        // A dot is drawn as one that is on, and a row without a change has none that is off.
+        let dot = item.filter(|item| item.changed).map(|_| RowEnd::Dot(true));
         RowParts {
-            end: count
-                .map(|count| RowEnd::Text(count.to_string().into()))
-                .into_iter()
-                .collect(),
+            end: count.or(dot).into_iter().collect(),
+            muted: item.is_some_and(|item| item.muted),
             ..RowParts::default()
         }
     }
 }
 
-/// Builds the navigation: a search field, then `sections` in the `nav_height` under it.
+/// Builds the navigation: a search field that says `words` while it is empty, then `sections` in
+/// the `nav_height` under it.
 pub(crate) fn sidebar_tree<'a>(
     query: &str,
+    words: &'static str,
     sections: &'a [NavSection],
     nav_height: f32,
 ) -> Widget<'a, ChromeMessage> {
@@ -211,20 +225,41 @@ pub(crate) fn sidebar_tree<'a>(
         key: SEARCH_FIELD,
         text: query.to_owned().into(),
         label: "Search settings".into(),
-        placeholder: "Search settings".into(),
-        look: FieldLook::Box,
+        placeholder: words.into(),
+        // With a magnifier and no outline, which `SettingsUi::draw_sidebar` draws.
+        look: FieldLook::Search,
         on_change: Some(Handler::new(ChromeMessage::Search)),
         on_submit: None,
     });
+    let mut field = vec![search];
+    if !query.is_empty() {
+        field.push(Widget::Button(Button {
+            key: CLEAR_FIELD,
+            label: "Clear search".into(),
+            icon: ButtonIcon::Only(Icon::CLOSE),
+            kind: ButtonKind::Quiet,
+            on_press: Some(ChromeMessage::ClearSearch),
+        }));
+    }
     Widget::Stack(Stack {
         axis: Axis::Column,
-        gap: Gap::Medium,
+        gap: Gap::None,
         padding: Gap::None,
         children: vec![
-            search,
+            Widget::Stack(Stack {
+                axis: Axis::Row,
+                gap: Gap::None,
+                padding: Gap::Medium,
+                children: field,
+            }),
             scrolled(SIDEBAR_SCROLL, nav_height, Gap::None, items),
         ],
     })
+}
+
+/// The keys that go to the search, each in a cap, at the right end of the search field.
+pub(super) fn search_keys(keys: [&'static str; 2]) -> Widget<'static, ChromeMessage> {
+    row(Gap::None, vec![Widget::Fill, Widget::key_hint(keys, "")])
 }
 
 /// A heading of the navigation, smaller than the pages under it and three times as far from the
@@ -333,12 +368,6 @@ pub(crate) fn header_tree(
                 _ => format!("{count} results"),
             };
             children.push(Widget::styled(results, TextStyle::Muted));
-            children.push(button(
-                SEARCH_CLEAR_BUTTON,
-                "Clear",
-                ButtonKind::Quiet,
-                ChromeMessage::ClearSearch,
-            ));
         }
         HeaderMode::Changed {
             only,
@@ -695,7 +724,7 @@ pub(super) fn app_tree(
         // The first group is apart from the others, and a line parts those.
         let part = if index > 0 { &mut others } else { &mut column };
         if !part.is_empty() {
-            part.push(Widget::Divider);
+            part.push(line_between());
         }
         part.push(Widget::Grid(Grid {
             columns: 3,
@@ -712,6 +741,19 @@ pub(super) fn app_tree(
         children: others,
     }));
     scrolled(PANE_SCROLL, height, Gap::Large, column)
+}
+
+/// The line between two groups of the Appearance page. The page's cells start where a focus ring
+/// would, so its ends are a ring's width in, under those of the line below the scopes.
+fn line_between() -> Widget<'static, ChromeMessage> {
+    let ring = Track::Length(LengthToken::FocusWidth);
+    Widget::Grid(Grid {
+        columns: 3,
+        widths: vec![ring, Track::Fill, ring],
+        rows: RowHeight::Fit,
+        gap: Gap::None,
+        children: vec![Widget::Fill, Widget::Divider, Widget::Fill],
+    })
 }
 
 /// The cells of the app's setting `hit`: a dot if it is `changed`, its label, larger for one of the

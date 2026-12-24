@@ -668,3 +668,49 @@ fn a_field_of_a_plugins_form_says_where_typed_text_goes() {
         Point::new(area.field.x, area.field.y)
     ));
 }
+
+/// The left and right end of each dividing line across in `commands`, which are `x` from the left.
+fn dividers(theme: &Theme, commands: &[Command], x: f32) -> Vec<[f32; 2]> {
+    let is_divider = |paint: Paint| {
+        let token = ColorToken::Divider;
+        paint == Paint::Token(token) || paint == Paint::Color(theme.color(token))
+    };
+    let mut ends = Vec::new();
+    for command in commands {
+        if let Command::Clip {
+            offset, commands, ..
+        } = command
+        {
+            ends.extend(dividers(theme, commands, x + offset.x));
+        }
+        if let Command::Segments { stroke, segments } = command
+            && is_divider(stroke.color)
+        {
+            let across = segments.iter().filter(|[from, to]| near(from.y, to.y));
+            ends.extend(across.map(|[from, to]| [x + from.x, x + to.x]));
+        }
+    }
+    ends
+}
+
+#[test]
+fn appearances_lines_have_the_same_ends() {
+    let fx = Fixture::new("page-input-dividers");
+    let size = LogicalSize::new(1440, 1000);
+    for mode in [Mode::Dark, Mode::Light] {
+        let theme = Theme::new(mode);
+        let env = fx.env(&theme);
+        let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
+        ui.open_destination(&fx.host, Destination::App);
+        let commands = ui.draw(env, size);
+        let mut lines = dividers(&theme, &commands, 0.0);
+        lines.retain(|[left, _]| *left >= ui.layout.header.x);
+        let [scopes, plugins] = lines[..] else {
+            panic!("one under the scopes and one over Plugins: {lines:?}");
+        };
+        assert!(
+            near(scopes[0], plugins[0]) && near(scopes[1], plugins[1]),
+            "{lines:?}"
+        );
+    }
+}
