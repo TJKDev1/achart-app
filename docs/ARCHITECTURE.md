@@ -1228,8 +1228,12 @@ moves what a scrolled form shows, so the two are compared once more with the not
 that changes nothing leaves it too: the form has one widget, whose typed text that sends. While text
 is being composed Tab does nothing, since a move of the focus would throw it away. A control that
 goes with what it did leaves the focus beside it: Reset in a dot's card on the setting's own
-control, and Done in Search in its field, from where Tab goes on. Escape in a result ends the search
-and goes back to the search field.
+control, Done in Search in its field, from where Tab goes on, and Reset on Changed or in "Why this
+value?" on the nearest widget of the page, or in the header if none is left. All settings in a
+result goes to the first setting of the page it opens, and Escape in a result back to the search
+field. What goes by a value that an edit changes, such as the text a field selects, waits until the
+edit is made (`tab::Follow`), at the next draw or input. After a press the focus shows no ring on a
+control the press wasn't on.
 
 **A plugin's page** (`settings_ui::pages`) has the engine's form under the app's own header, which
 `SettingsScreen::draw_in` leaves to the app. The header has the title, Remove for an indicator, and
