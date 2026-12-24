@@ -35,7 +35,8 @@ impl Node for Reader {
         context: &mut Context<'_>,
         inputs: &[Input<'_>],
     ) -> Result<Vec<Vec<Change>>, NodeError> {
-        self.0.read(inputs, context.starting_over());
+        self.0
+            .read(inputs, context.starting_over().then(|| context.now()));
         Ok(Vec::new())
     }
 }
@@ -231,7 +232,7 @@ fn the_books_say_what_changed() {
     let reset = |dataset: &Dataset| [Change::Reset(dataset.clone())];
     let changes = sets.map(reset);
     let mut books = Books::default();
-    let mut read = |changed: usize, starting_over| {
+    let mut read = |changed: usize, starting_over: bool| {
         let inputs = sets.iter().zip(&changes).enumerate();
         let inputs: Vec<_> = inputs
             .map(|(index, (dataset, changes))| Input {
@@ -239,7 +240,8 @@ fn the_books_say_what_changed() {
                 changes: if index == changed { changes } else { &[] },
             })
             .collect();
-        (books.read(&inputs, starting_over), books.news.len())
+        let start = starting_over.then_some(Timestamp(0));
+        (books.read(&inputs, start), books.news.len())
     };
     // The first bars say how the market writes its prices.
     let seen = [5, 5, 0, 1, 2, 3, 4, 6].map(|input| read(input, false).0);
@@ -259,7 +261,7 @@ fn the_books_say_what_changed() {
     );
     assert_eq!(read(6, true), (history, 4));
     let mut books = Books::default();
-    assert_eq!(books.read(&[], true), Changed::Nothing);
+    assert_eq!(books.read(&[], Some(Timestamp(0))), Changed::Nothing);
     let names = books::inputs().into_iter().map(|schema| {
         let names = schema.columns.iter().map(|column| column.name.clone());
         names.collect::<Vec<_>>().join(" ")
@@ -559,6 +561,43 @@ fn the_app_says_whether_the_account_is_read() {
     };
     assert_eq!(markets::read(&other), Ok(None), "for another panel");
     assert!(ready(&LIVE).is_connected);
+}
+
+#[test]
+fn rows_from_before_the_market_was_connected_are_of_another() {
+    let of = |since: &str| Broker::Ready(ready(&[LIVE[0], since]));
+    assert_eq!(ready(&[LIVE[0], "since|500"]).since, Some(Timestamp(500)));
+    let account = Account::paper();
+    let mut reader = Reader::default();
+    let is_own = |reader: &Reader, since: &str| {
+        let broker = of(since);
+        let with = broker.with(&reader.0);
+        assert!(*with == broker || *with == Broker::Loading);
+        *with == broker
+    };
+    assert!(!is_own(&reader, "since|0"), "there are none");
+    account.give_at(Timestamp(500), &mut reader, true);
+    // More of the same rows don't make them another's.
+    account.give_at(Timestamp(700), &mut reader, false);
+    let seen =
+        ["since|499", "since|500", "since|501", "since|700"].map(|line| is_own(&reader, line));
+    assert_eq!(seen, [true, true, false, false]);
+    for nothing in ["since|", "since|soon"] {
+        assert!(!is_own(&reader, nothing), "{nothing}");
+    }
+    account.give_at(Timestamp(701), &mut reader, true);
+    assert!(is_own(&reader, "since|700"));
+    // Why there is no account stays as it is.
+    let others = [
+        Broker::Unknown,
+        Broker::Missing,
+        Broker::KeyNeeded,
+        Broker::Loading,
+        Broker::Unreadable,
+    ];
+    for broker in others {
+        assert_eq!(broker.with(&Books::default()), &broker);
+    }
 }
 
 #[test]

@@ -209,6 +209,8 @@ pub struct Books {
     pub terms: Terms,
     /// The news of the strategy's orders and of those by hand.
     ledgers: [Ledger; 2],
+    /// The time of the step in which the panel last started over, and so got all of this anew.
+    started: Option<Timestamp>,
 }
 
 /// What an order costs and may be, as far as the broker says. Fees and slippage are shares, so 0.0026
@@ -307,8 +309,18 @@ impl Books {
         orders
     }
 
-    /// Takes in what changed in the `inputs`, or all of them when `starting_over`.
-    pub fn read(&mut self, inputs: &[Input<'_>], starting_over: bool) -> Changed {
+    /// Whether all of this came in the step at `since` or later. Without a time nobody knows.
+    #[must_use]
+    pub fn is_since(&self, since: Option<Timestamp>) -> bool {
+        let started = self.started.zip(since);
+        started.is_some_and(|(started, since)| started >= since)
+    }
+
+    /// Takes in what changed in the `inputs`, or all of them when the panel starts over, which `start`
+    /// has the time of the step for.
+    pub fn read(&mut self, inputs: &[Input<'_>], start: Option<Timestamp>) -> Changed {
+        let starting_over = start.is_some();
+        self.started = start.or(self.started);
         let [positions, orders, fills, hand_fills, terms, bars] = inputs else {
             return Changed::Nothing;
         };

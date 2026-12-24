@@ -111,10 +111,15 @@ impl Positions {
         }
     }
 
+    /// The broker, or one that loads until its own rows are here.
+    fn broker(&self) -> &Broker {
+        self.broker.with(&self.books)
+    }
+
     /// What stands in place of a table: why there is none, or that it has no rows. It is empty for the
     /// moment before the account is known, so nothing flashes by, and where no column fits.
     fn note(&self, spoken: &Spoken<'_>) -> Option<&'static str> {
-        match self.broker {
+        match self.broker() {
             Broker::Unknown => Some(""),
             Broker::Missing => Some("No broker"),
             Broker::KeyNeeded => Some("Key needed"),
@@ -127,7 +132,7 @@ impl Positions {
 
     /// The table of the chosen tab, sorted as the user asked.
     fn table(&self) -> Table {
-        let Broker::Ready(market) = &self.broker else {
+        let Broker::Ready(market) = self.broker() else {
             return Table::default();
         };
         let mut table = Table::of(self.tab, &self.books, market);
@@ -141,7 +146,7 @@ impl Positions {
     fn labels(&self) -> [TabLabel<'static>; Tab::ALL.len()] {
         Tab::ALL.map(|tab| TabLabel {
             name: tab.name(),
-            count: match &self.broker {
+            count: match self.broker() {
                 Broker::Ready(market) => table::count(tab, &self.books, market),
                 Broker::Unknown
                 | Broker::Missing
@@ -539,7 +544,8 @@ impl Node for Positions {
         context: &mut Context<'_>,
         inputs: &[Input<'_>],
     ) -> Result<Vec<Vec<Change>>, NodeError> {
-        let keeps_table = match self.books.read(inputs, context.starting_over()) {
+        let start = context.starting_over().then(|| context.now());
+        let keeps_table = match self.books.read(inputs, start) {
             Changed::Nothing => true,
             // With its thousand rows it isn't made again with every trade.
             Changed::Standing => self.tab == Tab::History,

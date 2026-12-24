@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use achart_host_wasmtime::testing::{TestHost, plugin_panel_in};
-use achart_sdk::core::{Licence, Node as _};
+use achart_sdk::core::{Licence, Node as _, Timestamp};
 use achart_sdk::draw::input::{
     Button, Input as Event, Key as KeyName, KeyEvent, KeyState, Modifiers, NamedKey, PointerAction,
     PointerEvent, TextEvent, TouchEvent, TouchPhase, WheelDelta, WheelEvent,
@@ -15,7 +15,7 @@ use achart_sdk::{Panel as _, Settings, SettingsCodec as _};
 use achart_ui::TableRows as _;
 
 use super::{MOST_ROWS, Positions, Spoken, Tab, positions, rows_that_fit};
-use made::{Account, FILLS, LIVE, ORDERS, STANDING, data, market};
+use made::{Account, FILLS, LIVE, ORDERS, STANDING, data, market, time};
 
 mod looks;
 #[path = "../../account-view/src/tests/made.rs"]
@@ -301,6 +301,34 @@ fn nothing_is_claimed_of_an_account_that_isnt_read_yet() {
     panel.tab = Tab::Positions;
     let row = shown(&mut panel, &VIEW)[2].clone();
     assert!(row.starts_with("BTC/USD | 0.2500 | 95,060.0"), "{row}");
+}
+
+#[test]
+fn an_account_never_shows_the_rows_of_the_one_before_it() {
+    let names = "Positions | Orders | Balances | History";
+    let (old, new) = (Account::paper(), Account::empty());
+    let at = |later: i64| Timestamp(time("9/13:03").0 + later);
+    let since = format!("since|{}", at(500).0);
+    let ether = ["symbol|ETH/USD|ETH|USD", "connected", &since];
+    for tab in Tab::ALL {
+        // The names first, and rows of the old one after them.
+        let mut panel = panel(tab, &old, &LIVE);
+        panel.app_data(&market(&ether)).unwrap();
+        assert_eq!(shown(&mut panel, &VIEW), [names, "Loading"], "{tab:?}");
+        old.give_at(at(499), &mut panel, true);
+        old.give_at(at(501), &mut panel, false);
+        assert_eq!(shown(&mut panel, &VIEW), [names, "Loading"], "{tab:?}");
+        new.give_at(at(502), &mut panel, true);
+        let named_first = shown(&mut panel, &VIEW);
+        assert_eq!(named_first[0], names);
+        assert_ne!(named_first[1], "Loading");
+
+        // The rows first, as when the host hands the names over before a View.
+        let mut panel = self::panel(tab, &old, &LIVE);
+        new.give_at(at(500), &mut panel, true);
+        panel.app_data(&market(&ether)).unwrap();
+        assert_eq!(shown(&mut panel, &VIEW), named_first, "{tab:?}");
+    }
 }
 
 #[test]
