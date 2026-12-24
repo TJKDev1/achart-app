@@ -640,7 +640,7 @@ pub(crate) fn changed_tree(groups: &ChangedGroups, height: f32) -> Widget<'stati
         cells.push(Widget::styled(group.name.clone(), TextStyle::Strong));
         cells.extend((1..CHANGED_COLUMNS).map(|_| blank()));
         for (index, row) in group.rows.iter().enumerate() {
-            let key = CHANGED_RESET.child(group_id as u64).child(index as u64);
+            let key = changed_reset(group_id, index);
             cells.extend([
                 Widget::text(row.label.clone()),
                 Widget::text(row.value.clone()),
@@ -654,6 +654,22 @@ pub(crate) fn changed_tree(groups: &ChangedGroups, height: f32) -> Widget<'stati
     }
     let grid = grid(CHANGED_COLUMNS, cells);
     scrolled(PANE_SCROLL, height, Gap::None, vec![grid])
+}
+
+/// The key of the Reset of row `index` of group `group` on Changed.
+fn changed_reset(group: usize, index: usize) -> Key {
+    CHANGED_RESET.child(group as u64).child(index as u64)
+}
+
+/// The keys of the Resets of `groups` on Changed, in order.
+pub(super) fn changed_resets(groups: &ChangedGroups) -> Vec<Key> {
+    let mut keys = Vec::new();
+    for (at, group) in groups.0.iter().enumerate() {
+        let rows = group.rows.iter().enumerate();
+        let with_reset = rows.filter(|(_, row)| row.reset.is_some());
+        keys.extend(with_reset.map(|(index, _)| changed_reset(at, index)));
+    }
+    keys
 }
 
 /// Reset, at its own width in a grid's last column.

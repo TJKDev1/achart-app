@@ -5,12 +5,14 @@
 //! the last. So a part is left when Tab takes the focus where it goes from no focus at all: to the
 //! first widget, or to the last with Shift.
 
+use achart_desktop::Platform;
 use achart_draw::input::{
     Button, Input, Key, KeyEvent, KeyState, Modifiers, NamedKey, PointerAction, PointerEvent,
 };
 use achart_ui::Ui;
 
-use super::{Action, Focus, NOWHERE, Outcome, SettingsEnv, SettingsUi, pages};
+use super::views::changed_resets;
+use super::{Action, Focus, NOWHERE, Outcome, Rings, SettingsEnv, SettingsUi, pages};
 
 /// Which way `input` moves the focus: `Some(true)` for Shift+Tab, or `None` for any other input.
 pub(super) fn direction(input: &Input) -> Option<bool> {
@@ -48,6 +50,33 @@ fn tab_key(back: bool) -> Input {
         },
         state: KeyState::Pressed,
     })
+}
+
+/// A press of the key that selects all of a field's text.
+fn select_all() -> Input {
+    let a = Key::Character("a".into());
+    let is_mac = Platform::current() == Platform::MacOs;
+    Input::Key(KeyEvent {
+        key: a.clone(),
+        unmodified: a,
+        modifiers: Modifiers {
+            meta: is_mac,
+            control: !is_mac,
+            ..Modifiers::default()
+        },
+        state: KeyState::Pressed,
+    })
+}
+
+/// What the focus does once the edits of an input are made, since it goes by what they change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Follow {
+    /// It selects the text of the field it went to, so typing takes the place of the new value.
+    Select,
+    /// It goes to the page that opened.
+    Enter,
+    /// It goes to the Reset on Changed that is at this place now, if the one it was on is gone.
+    NextReset(usize),
 }
 
 /// A press away from every widget, which sends what is typed in a field and takes its focus.
@@ -121,16 +150,63 @@ impl SettingsUi {
         outcome
     }
 
-    /// Leaves the row of scopes, which has nothing to focus any more: a key goes on to the first
-    /// widget under it as Tab does, and a press takes the focus to the page without a ring on it.
+    /// Does what the focus still has to do after the last input, now that its edits are made.
+    pub(super) fn follow(&mut self, env: SettingsEnv<'_>) {
+        match self.follow.take() {
+            Some(Follow::Select) => self.select_text(env),
+            Some(Follow::Enter) => {
+                // The engine's form learns that it is part of a page when it first draws. Before
+                // that a key would go to a title it doesn't show.
+                drop(self.draw_form(env));
+                self.enter_page(env);
+            }
+            Some(Follow::NextReset(place)) => self.go_to_reset(env, place),
+            None => {}
+        }
+    }
+
+    /// Selects the text of the field with the focus, if it is one.
+    pub(super) fn select_text(&mut self, env: SettingsEnv<'_>) {
+        let cursor = self.cursor;
+        let _selected = self.drive_part(env, &select_all(), self.focus);
+        self.cursor = cursor;
+    }
+
+    /// Goes from a Reset on Changed that is gone to the one at `place` now, or the last. With none
+    /// left the page has only words, so the focus goes to the header.
+    fn go_to_reset(&mut self, env: SettingsEnv<'_>, place: usize) {
+        let resets = changed_resets(&self.changed_groups(env));
+        if resets.iter().any(|&key| self.pane_ui.focus() == Some(key)) {
+            return;
+        }
+        let next = resets.get(place).or(resets.last()).copied();
+        self.pane_ui.set_focus(next);
+        if !self.by_key() {
+            self.rings = Rings::None;
+        }
+        if next.is_none() {
+            self.focus = Focus::Header;
+            self.header_ui.set_focus(None);
+            self.step_on(env);
+        }
+    }
+
+    /// Leaves the row of scopes, which has nothing to focus any more, for the page under it.
     pub(super) fn leave_scopes(&mut self, env: SettingsEnv<'_>) {
         self.scopes_ui.set_focus(None);
+        self.enter_page(env);
+    }
+
+    /// Goes to the page: after a key to its first widget as Tab does, and after a press without a
+    /// ring on it.
+    fn enter_page(&mut self, env: SettingsEnv<'_>) {
+        self.pane_ui.set_focus(None);
         self.focus = if self.shows_form() {
             Focus::Form
         } else {
             Focus::Pane
         };
-        if self.by_key {
+        if self.by_key() {
             self.step_on(env);
         }
     }

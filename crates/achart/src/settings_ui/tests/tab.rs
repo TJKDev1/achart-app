@@ -981,3 +981,235 @@ fn remove_is_quiet_until_the_pointer_or_the_focus_is_on_it() {
     assert_eq!(ui.header_ui.focus(), Some(VIEW_SWITCH));
     assert_eq!(rings(&fx.app.theme, &first).len(), 1);
 }
+
+/// Presses the button or the dot at `point` of the app's open dialog, and returns the frame after.
+fn press(fx: &mut Fixture, point: Point) -> Vec<Command> {
+    give(fx, &click(point));
+    give(fx, &release(point))
+}
+
+/// How the user gets to a dot's card and to its Reset.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum By {
+    Key,
+    Pointer,
+}
+
+/// Opens the card of the changed `label` on the page on show and resets it there.
+fn reset_in_card(fx: &mut Fixture, label: &str, by: By) -> Vec<Command> {
+    let page = fx.app.draw(&mut fx.host, fx.window, SIZE).unwrap();
+    let at = find_text_origin(&page, label).unwrap();
+    let card = press(fx, Point::new(at.x - 10.0, at.y - 4.0));
+    if by == By::Pointer {
+        let at = find_text_origin(&card, "Reset").unwrap();
+        return press(fx, Point::new(at.x + 4.0, at.y - 4.0));
+    }
+    // Opened by a press, nothing in the card has the focus yet.
+    give(fx, &named(NamedKey::Tab));
+    give(fx, &named(NamedKey::Enter))
+}
+
+#[test]
+fn what_is_typed_after_a_reset_takes_the_place_of_the_whole_value() {
+    for by in [By::Key, By::Pointer] {
+        let (mut fx, ..) = with_average("tab-reset-type");
+        let on = [("length", Some(Setting::Int(5)))];
+        fx.host
+            .set_your_defaults(MOVING_AVERAGE, &Variant::All, &on)
+            .unwrap();
+        fx.app
+            .open_settings_plugin(&mut fx.host, fx.window, MOVING_AVERAGE);
+        let length = |fx: &Fixture| {
+            let schema = plugin_schema(&fx.host, MOVING_AVERAGE).unwrap();
+            let values = fx.preferences().plugin(MOVING_AVERAGE, schema);
+            values.int("length").unwrap()
+        };
+        assert_eq!(length(&fx), 5);
+        reset_in_card(&mut fx, "Length", by);
+        assert_eq!(length(&fx), 20, "{by:?}");
+        let typed = TextEvent::Commit("7".into());
+        drop(fx.app.text(&mut fx.host, fx.window, typed));
+        give(&mut fx, &named(NamedKey::Enter));
+        assert_eq!(length(&fx), 7, "{by:?}");
+    }
+}
+
+#[test]
+fn a_press_on_reset_leaves_the_focus_on_the_setting() {
+    let pages = [
+        (
+            Destination::Plugin(CANDLES.into()),
+            "Hollow up candles",
+            NamedKey::Space,
+            1,
+        ),
+        (Destination::App, "Light or dark", NamedKey::ArrowRight, 0),
+    ];
+    for (page, label, key, which) in pages {
+        let rings_after = |next: NamedKey, by| {
+            let mut fx = Fixture::new("tab-press-goes-on");
+            let on = [("hollow", Some(Setting::Bool(true)))];
+            fx.host
+                .set_your_defaults(CANDLES, &Variant::All, &on)
+                .unwrap();
+            let light = Action::Edit {
+                target: EditTarget::App {
+                    field: "mode".into(),
+                },
+                change: Change::Set(Setting::Str("light".into())),
+            };
+            fx.app
+                .apply_settings_actions(&mut fx.host, fx.window, vec![light]);
+            fx.app.open_settings_full(&mut fx.host, fx.window);
+            let ui = fx.app.settings.as_mut().unwrap();
+            ui.open_destination(&fx.host, page.clone());
+            let reset = reset_in_card(&mut fx, label, by);
+            assert_eq!(
+                rings(&fx.app.theme, &reset).len(),
+                usize::from(by == By::Key)
+            );
+            let before = mode_and_hollow(&fx)[which].clone();
+            let drawn = give(&mut fx, &named(next));
+            let changed = mode_and_hollow(&fx)[which] != before;
+            (rings(&fx.app.theme, &drawn), changed)
+        };
+        // Tab goes on from the setting, and another key is its control's, as after a key.
+        let goes_on = rings_after(NamedKey::Tab, By::Pointer);
+        assert_eq!(goes_on, rings_after(NamedKey::Tab, By::Key), "{label}");
+        assert_eq!(goes_on.0.len(), 1);
+        assert!(rings_after(key, By::Pointer).1, "{label}");
+    }
+}
+
+#[test]
+fn tab_from_a_typed_field_goes_where_it_would_from_an_untouched_one() {
+    // The only result, and the first of two.
+    for query in ["symbol", "market"] {
+        let after = |types: bool| {
+            let mut fx = Fixture::new("tab-typed-last");
+            fx.host.load_plugin(&catalog_wasm(), &[]).unwrap();
+            fx.app.open_settings_full(&mut fx.host, fx.window);
+            let ui = fx.app.settings.as_mut().unwrap();
+            send(ui, &fx.host, vec![ChromeMessage::Search(query.into())]);
+            ui.focus = Focus::Header;
+            let in_field = (0..6).any(|_| {
+                give(&mut fx, &named(NamedKey::Tab));
+                fx.app.settings.as_ref().unwrap().text_area().is_some()
+            });
+            assert!(in_field);
+            if types {
+                let typed = TextEvent::Commit("X".into());
+                drop(fx.app.text(&mut fx.host, fx.window, typed));
+                drop(fx.app.draw(&mut fx.host, fx.window, SIZE).unwrap());
+            }
+            let drawn = give(&mut fx, &named(NamedKey::Tab));
+            let ui = fx.app.settings.as_ref().unwrap();
+            (ui.focus, rings(&fx.app.theme, &drawn))
+        };
+        assert_eq!(after(true), after(false), "{query}");
+    }
+}
+
+#[test]
+fn all_settings_by_key_goes_to_the_first_setting_of_the_page() {
+    let mut fx = Fixture::new("tab-all-settings");
+    // A page with a form, and Appearance, which has none.
+    for (query, focus) in [("hollow", Focus::Form), ("projector", Focus::Pane)] {
+        fx.app.open_settings_full(&mut fx.host, fx.window);
+        let ui = fx.app.settings.as_mut().unwrap();
+        send(ui, &fx.host, vec![ChromeMessage::Search(query.into())]);
+        ui.focus = Focus::Header;
+        // The first stop in the results.
+        let in_results = (0..3).any(|_| {
+            give(&mut fx, &named(NamedKey::Tab));
+            fx.app.settings.as_ref().unwrap().focus == Focus::Pane
+        });
+        assert!(in_results, "{query}");
+        let opened = give(&mut fx, &named(NamedKey::Enter));
+        let ui = fx.app.settings.as_ref().unwrap();
+        assert_eq!((ui.query.as_str(), ui.focus), ("", focus), "{query}");
+        assert_eq!(rings(&fx.app.theme, &opened).len(), 1, "{query}");
+    }
+}
+
+#[test]
+fn a_reset_by_key_on_changed_goes_on_to_the_next_one() {
+    let mut fx = Fixture::new("tab-changed-reset");
+    let on = [
+        ("hollow", Some(Setting::Bool(true))),
+        ("up_body", Some(Setting::Str("#123456".into()))),
+        ("down_body", Some(Setting::Str("#654321".into()))),
+    ];
+    fx.host
+        .set_your_defaults(CANDLES, &Variant::All, &on)
+        .unwrap();
+    fx.app.open_settings_full(&mut fx.host, fx.window);
+    let ui = fx.app.settings.as_mut().unwrap();
+    send(ui, &fx.host, vec![ChromeMessage::SelectChanged]);
+    ui.focus = Focus::Pane;
+    let left = |fx: &Fixture| {
+        let chart = Some(fx.chart);
+        super::super::changed_entries(&fx.host, fx.preferences(), chart).total()
+    };
+    assert_eq!(left(&fx), 3);
+    // To the second, then the last, whose place nothing takes.
+    let mut at = Vec::new();
+    for _ in 0..2 {
+        let drawn = give(&mut fx, &named(NamedKey::Tab));
+        at = rings(&fx.app.theme, &drawn);
+    }
+    let second = at[0];
+    let next = give(&mut fx, &named(NamedKey::Enter));
+    assert_eq!(left(&fx), 2);
+    assert_eq!(
+        rings(&fx.app.theme, &next),
+        [second],
+        "the third is there now"
+    );
+    let next = give(&mut fx, &named(NamedKey::Enter));
+    assert_eq!(left(&fx), 1);
+    let [first] = rings(&fx.app.theme, &next)[..] else {
+        panic!("one ring");
+    };
+    assert!(first.y < second.y, "the one before");
+    // With none left, the focus is on what the page shows.
+    let last = give(&mut fx, &named(NamedKey::Enter));
+    assert_eq!(left(&fx), 0);
+    assert_eq!(rings(&fx.app.theme, &last).len(), 1);
+    assert_eq!(fx.app.settings.as_ref().unwrap().focus, Focus::Header);
+}
+
+#[test]
+fn the_nearest_search_is_in_the_field() {
+    let fx = Fixture::new("tab-nearest");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
+    drop(send(
+        &mut ui,
+        &fx.host,
+        vec![ChromeMessage::Search("hollwo".into())],
+    ));
+    let drawn = ui.draw(env, SIZE);
+    let button = find_text_origin(&drawn, "No settings match").expect("no results");
+    let button = Point::new(button.x + 40.0, button.y + 28.0);
+    drop(ui.input(env, &click(button), SIZE));
+    drop(ui.input(env, &release(button), SIZE));
+    assert!(!ui.query.is_empty() && ui.query != "hollwo", "{}", ui.query);
+    assert_eq!(
+        (ui.focus, ui.sidebar_ui.focus()),
+        (Focus::Sidebar, Some(SEARCH_FIELD))
+    );
+}
+
+#[test]
+fn a_step_of_the_focus_leaves_the_pointer_as_it_was() {
+    let fx = Fixture::new("tab-step-cursor");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let mut ui = SettingsUi::open_plugin(fx.window, Some(fx.chart), CANDLES);
+    drop(ui.draw(env, SIZE));
+    ui.cursor = Cursor::Text;
+    ui.step_on(env);
+    assert_eq!(ui.cursor(), Cursor::Text);
+}
