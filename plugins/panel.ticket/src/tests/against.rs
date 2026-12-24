@@ -30,7 +30,7 @@ impl Dice {
 }
 
 /// `steps` of `10^-decimals`, as a source writes it.
-fn exact(steps: i64, decimals: u8) -> f64 {
+pub(super) fn exact(steps: i64, decimals: u8) -> f64 {
     format!("{steps}e-{decimals}").parse().unwrap()
 }
 

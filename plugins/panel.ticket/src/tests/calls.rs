@@ -7,7 +7,7 @@ use achart_sdk::panel::Event;
 use super::made::{LIVE, ORDERS, data, time};
 use super::paper;
 use super::press::the_buy;
-use super::screen::{PAPER, REAL, Screen, account, key, pointer};
+use super::screen::{PAPER, REAL, Screen, account, key, pointer, take};
 use crate::order::{Asked, Host, News, OrderName, Sending};
 use crate::ticket::{NEW_ORDER, SEND};
 use crate::{Field, Kind, Side};
@@ -196,6 +196,7 @@ fn sending_ends_with_the_apps_word_if_no_news_come() {
         let mut screen = Screen::with_buy();
         screen.press(SEND);
         let call = screen.ticket.call;
+        screen.hear(News::Sent(name()));
         if answer {
             screen.hear(News::Answered(name()));
         }
@@ -216,32 +217,10 @@ fn sending_ends_with_the_apps_word_if_no_news_come() {
 }
 
 #[test]
-fn the_name_of_an_order_let_go_comes_with_its_news() {
-    let mut screen = Screen::with_buy();
-    screen.press(SEND);
-    let call = screen.ticket.call;
-    // The app lists another of the same numbers, beside which the user starts one.
-    switch(&mut screen, &may_start(), &listing("7|0.05|95400|"));
-    screen.press(NEW_ORDER);
-    let other = listing("8|0.05|95400|");
-    let plain = PAPER.map(str::to_owned);
-    switch(&mut screen, &plain, &other);
-    assert!(screen.shows(NOTE), "nobody said that this is the one");
-    screen.ticket.hear(call, News::Sent);
-    screen.ticket.hear(call, News::Unknown((name().0, 8)));
-    screen.look();
-    assert!(!screen.shows(NOTE));
-    // Nor does it come back with its market.
-    screen.switch(&PAPER, &ETHER);
-    switch(&mut screen, &plain, &other);
-    assert_eq!(screen.ticket.sending, Sending::Nothing);
-    assert!(!screen.shows(NOTE));
-}
-
-#[test]
 fn an_order_let_go_doesnt_come_back_with_its_market() {
     let mut screen = Screen::with_buy();
     screen.press(SEND);
+    screen.hear(News::Sent(name()));
     switch(&mut screen, &may_start(), &listing("7|0.05|95400|"));
     screen.press(NEW_ORDER);
     screen.switch(&PAPER, &ETHER);
@@ -283,10 +262,10 @@ fn a_press_the_host_didnt_see_leaves_the_form_as_it_was() {
     assert_eq!(after.len(), before.len(), "no note: {after:?}");
     screen.ticket.host = Host(|order| {
         assert_eq!(order, &the_buy());
-        Asked::Taken
+        take(order)
     });
     screen.press(SEND);
-    assert_eq!(screen.sent(), Some(&the_buy()));
+    assert_eq!(screen.sent(), Some(the_buy()));
 }
 
 #[test]
@@ -315,5 +294,113 @@ fn undo_doesnt_bring_back_the_size_of_another_account() {
         // The keyboard stays where it was.
         screen.write("3");
         assert_eq!(screen.text(Field::Amount), "3");
+    }
+}
+
+#[test]
+fn every_call_has_a_number_of_its_own() {
+    let send = |screen: &mut Screen| {
+        screen.choose(Side::Buy, Kind::Limit);
+        screen.fill(Field::Price, "95400");
+        screen.fill(Field::Amount, "0.05");
+        screen.press(SEND);
+        assert!(screen.sent().is_some());
+        screen.ticket.call
+    };
+    let mut screen = Screen::of(&paper(), &LIVE, &REAL);
+    let live = send(&mut screen);
+    screen.switch(&PAPER, &LIVE);
+    let on_paper = send(&mut screen);
+    screen.switch(&REAL, &LIVE);
+    screen.hear(News::NotSent("late".to_owned()));
+    let again = send(&mut screen);
+    assert!(live < on_paper && on_paper < again);
+    let refused = News::NotSent("late".to_owned());
+    screen.ticket.hear(on_paper, refused.clone());
+    assert!(screen.sent().is_some(), "that was the order on paper");
+    screen.ticket.hear(again, refused.clone());
+    assert_eq!(screen.sent(), None);
+}
+
+/// What the app says of paper once another order may start beside the one with this `id`.
+fn beside(id: i64) -> Vec<String> {
+    let line = format!("new-order|{}|{id}", name().0);
+    let paper = PAPER.iter().map(|&line| line.to_owned());
+    paper.chain([line]).collect()
+}
+
+/// What it says of the market while it lists these orders.
+fn listing_all(rests: &[&str]) -> Vec<String> {
+    let mut lines = LIVE.map(str::to_owned).to_vec();
+    lines.extend(
+        rests
+            .iter()
+            .map(|rest| format!("unknown|{}|{rest}", name().0)),
+    );
+    lines
+}
+
+#[test]
+fn new_order_lets_go_of_the_one_it_names_and_of_no_other() {
+    let mut screen = Screen::on_paper();
+    let lines = listing_all(&["8|-0.2|98000|", "9|0.05|95400|"]);
+    let more = |order: &str| format!("{order} BTC \u{b7} nothing sent again");
+    switch(&mut screen, &beside(8), &lines);
+    assert!(screen.shows(NOTE) && screen.shows(&more("Sell 0.2000")));
+    screen.press(NEW_ORDER);
+    assert!(screen.shows(NOTE) && screen.shows(&more("Buy 0.0500")));
+    assert!(!screen.shows("New order"), "the app named the first");
+    switch(&mut screen, &beside(9), &lines);
+    screen.press(NEW_ORDER);
+    assert!(!screen.shows(NOTE));
+
+    // One of its own that is on its way stays, and so does one that nobody knows.
+    for news in [None, Some(News::Unknown(name()))] {
+        let mut screen = Screen::with_buy();
+        screen.press(SEND);
+        if let Some(news) = news.clone() {
+            screen.hear(news);
+        }
+        let own = screen.ticket.sending.clone();
+        switch(&mut screen, &beside(8), &listing("8|-0.2|98000|"));
+        assert!(screen.shows(NOTE) && screen.shows(&more("Sell 0.2000")));
+        screen.press(NEW_ORDER);
+        assert_eq!(screen.ticket.sending, own);
+        assert_eq!(screen.text(Field::Amount), "0.0500");
+        assert!(!screen.shows("New order"));
+        assert_eq!(screen.shows("Sending\u{2026}"), news.is_none());
+        let own_note = screen.shows("Checking \u{b7} nothing sent again");
+        assert_eq!(own_note, news.is_some());
+        screen.key(NamedKey::Enter);
+        assert_eq!(screen.ticket.sending, own);
+    }
+}
+
+#[test]
+fn an_order_is_let_go_in_its_own_account_and_market() {
+    let lines = listing("7|0.05|95400|");
+    let ether = |screen: &mut Screen| {
+        let mut lines = lines.clone();
+        lines[0] = ETHER[0].to_owned();
+        switch(screen, &PAPER.map(str::to_owned), &lines);
+    };
+    let live = |screen: &mut Screen| switch(screen, &REAL.map(str::to_owned), &lines);
+    for news in [News::Sent(name()), News::Unknown(name())] {
+        let mut screen = Screen::with_buy();
+        screen.press(SEND);
+        let call = screen.ticket.call;
+        screen.hear(news);
+        switch(&mut screen, &may_start(), &lines);
+        screen.press(NEW_ORDER);
+        assert!(!screen.shows(NOTE));
+        ether(&mut screen);
+        assert!(screen.shows(NOTE), "another market's of the same name");
+        screen.ticket.hear(call, News::Unknown(name()));
+        screen.look();
+        assert!(screen.shows(NOTE));
+        live(&mut screen);
+        assert!(screen.shows(NOTE), "another account's");
+        switch(&mut screen, &PAPER.map(str::to_owned), &lines);
+        assert!(!screen.shows(NOTE));
     }
 }

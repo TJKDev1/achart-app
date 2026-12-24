@@ -114,13 +114,14 @@ impl Account {
         if self.is_live { &self.broker } else { "Paper" }
     }
 
-    /// What the ticket says of the last order, unless it is on its way or placed.
-    fn note_on(&self, order: &Answer, new_order: Option<&NewOrder>) -> Option<Note> {
-        let (head, why) = match order {
+    /// What the ticket says of the order `before` this one, unless it is on its way or placed.
+    fn note_on(&self, before: &Before<'_>) -> Option<Note> {
+        let (head, why) = match before.answer.as_ref()? {
             Answer::Sending | Answer::Placed => return None,
             // There should be a sign that something is going on (TJKDev1/achartengine#1127).
             Answer::Unknown => {
-                let more = match new_order {
+                let more = match before.new_order {
+                    _ if let Some(other) = &before.other => format!("{other} · nothing sent again"),
                     Some(new_order) if new_order.asked.is_empty() => {
                         "No answer · nothing sent again".to_owned()
                     }
@@ -185,6 +186,17 @@ pub(crate) enum Press {
     Gone,
 }
 
+/// What came before the order in the form.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Before<'a> {
+    /// What became of the last order.
+    pub(crate) answer: Option<Answer>,
+    /// The app's word that this one may start although nobody knows that.
+    pub(crate) new_order: Option<&'a NewOrder>,
+    /// The order nobody knows about, in words, if it isn't the one in the form.
+    pub(crate) other: Option<String>,
+}
+
 /// What the state of things allows, whatever the order is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Gate {
@@ -195,13 +207,11 @@ pub(crate) struct Gate {
 }
 
 impl Gate {
-    /// What an order of `kind` may do on `account` at `broker`, where `order` is what became of the one
-    /// before it, and with `new_order` this one may start although nobody knows that.
+    /// What an order of `kind` may do on `account` at `broker`, after what came `before` it.
     pub(crate) fn of(
         broker: &Broker,
         account: Option<&Account>,
-        order: Option<&Answer>,
-        new_order: Option<&NewOrder>,
+        before: &Before<'_>,
         kind: Kind,
     ) -> Self {
         let shut = |note: Option<Note>, press| Self {
@@ -226,10 +236,10 @@ impl Gate {
             Broker::Unreadable => return shut(quiet("Account unreadable"), Press::Gone),
             Broker::Ready(market) => market,
         };
-        let said = order.and_then(|order| account.note_on(order, new_order));
-        match order {
+        let said = account.note_on(before);
+        match before.answer {
             Some(Answer::Unknown) => {
-                let press = if new_order.is_some() {
+                let press = if before.new_order.is_some() {
                     Press::NewOrder
                 } else {
                     Press::Gone

@@ -356,6 +356,7 @@ impl Ticket {
             form: Some(Shown {
                 draft: self.draft.clone(),
                 sums: now.sums.clone(),
+                last: now.last,
                 order,
             }),
             parts,

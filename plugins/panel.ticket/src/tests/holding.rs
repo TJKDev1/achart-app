@@ -107,7 +107,7 @@ fn a_press_sends_nothing_if_more_than_the_price_changed() {
     screen.pointer(DOWN, point);
     screen.switch(&PAPER, &LIVE);
     screen.pointer(UP, point);
-    assert_eq!(screen.sent(), Some(&the_buy()));
+    assert_eq!(screen.sent(), Some(the_buy()));
 }
 
 #[test]
@@ -121,7 +121,7 @@ fn a_press_that_wrote_a_number_out_is_spent_until_all_are_up() {
     screen.finger(2, TouchPhase::Ended, SEND);
     assert_eq!(screen.sent(), None);
     screen.touch(SEND);
-    assert_eq!(screen.sent(), Some(&the_buy()));
+    assert_eq!(screen.sent(), Some(the_buy()));
 
     // The first finger stays where it is.
     let mut screen = Screen::with_buy();
@@ -133,7 +133,7 @@ fn a_press_that_wrote_a_number_out_is_spent_until_all_are_up() {
     assert_eq!(screen.sent(), None);
     screen.finger(1, TouchPhase::Cancelled, SEND);
     screen.press(SEND);
-    assert_eq!(screen.sent(), Some(&the_buy()));
+    assert_eq!(screen.sent(), Some(the_buy()));
 
     // Another button of the mouse is a press too.
     let mut screen = Screen::with_buy();
@@ -146,7 +146,7 @@ fn a_press_that_wrote_a_number_out_is_spent_until_all_are_up() {
     assert_eq!(screen.sent(), None);
     screen.pointer(PointerAction::Released(Button::Secondary), point);
     screen.press(SEND);
-    assert_eq!(screen.sent(), Some(&the_buy()));
+    assert_eq!(screen.sent(), Some(the_buy()));
 }
 
 #[test]
@@ -155,7 +155,7 @@ fn a_press_whose_end_got_lost_is_over_with_the_next() {
     screen.fill(Field::Amount, "0,05");
     screen.pointer(DOWN, screen.middle(SEND));
     screen.press(SEND);
-    assert_eq!(screen.sent(), Some(&the_buy()));
+    assert_eq!(screen.sent(), Some(the_buy()));
 }
 
 #[test]
@@ -184,7 +184,7 @@ fn a_press_ends_what_the_input_method_composes_and_sends_nothing() {
         assert_eq!(screen.sent(), None);
         assert_eq!(screen.text(Field::Amount), "0.0500");
         press(&mut screen);
-        assert_eq!(screen.sent(), Some(&the_buy()));
+        assert_eq!(screen.sent(), Some(the_buy()));
     }
     // While it composes, Enter is its own key.
     let mut screen = Screen::with_buy();
@@ -205,4 +205,111 @@ fn a_locked_account_takes_no_press_that_was_down() {
     screen.ticket.app_data(&locked).unwrap();
     screen.pointer(UP, point);
     assert_eq!(screen.sent(), None);
+}
+
+#[test]
+fn a_press_is_over_when_the_window_loses_the_keyboard() {
+    let lose = |screen: &mut Screen| {
+        screen.blindly(&Event::Text(TextEvent::FocusLost));
+        screen.look();
+    };
+    // Another button or a finger that was down can't tell its end any more.
+    let downs: [fn(&mut Screen); 2] = [
+        |screen| {
+            let point = screen.middle(SEND);
+            screen.pointer(PointerAction::Pressed(Button::Secondary), point);
+        },
+        |screen| screen.finger(3, TouchPhase::Started, SEND),
+    ];
+    for down in downs {
+        let mut screen = Screen::with_buy();
+        screen.fill(Field::Amount, "0,05");
+        down(&mut screen);
+        screen.press(SEND);
+        assert_eq!(screen.sent(), None);
+        lose(&mut screen);
+        screen.press(SEND);
+        assert_eq!(screen.sent(), Some(the_buy()));
+    }
+    // The numbers follow the price again, and a late end sends nothing.
+    let mut screen = half();
+    let point = screen.middle(SEND);
+    let said = screen.shown();
+    screen.pointer(DOWN, point);
+    trade_at(&mut screen, "48000");
+    assert_eq!(screen.shown(), said);
+    lose(&mut screen);
+    assert_ne!(screen.shown().last(), said.last());
+    screen.pointer(UP, point);
+    assert_eq!(screen.sent(), None);
+    screen.press(SEND);
+    assert!(screen.sent().is_some());
+}
+
+/// The cash changes, or the coins, as the row `standing` of the broker says.
+fn holds(screen: &mut Screen, standing: &str) {
+    super::holding(standing).give(&mut screen.ticket);
+}
+
+#[test]
+fn a_press_sends_nothing_the_account_takes_no_more() {
+    type Change = fn(&mut Screen);
+    let most: Change = |screen| {
+        let lines = [PAPER[0], PAPER[1], PAPER[2], "most|1000"];
+        screen.ticket.app_data(&account(&lines)).unwrap();
+    };
+    let poor: Change = |screen| holds(screen, "0.25 95060 0.1 1000 1000");
+    let unsaid: Change = |screen| holds(screen, "0.25 95060 0.1 1000 -");
+    let sold: Change = |screen| holds(screen, "0.01 95060 0.01 36342.18 31540.21");
+    let sale = || {
+        let mut screen = Screen::on_paper();
+        screen.choose(Side::Sell, Kind::Market);
+        screen.fill(Field::Amount, "0.05");
+        screen
+    };
+    let cases: [(fn() -> Screen, Change, &str); 6] = [
+        (Screen::with_buy, most, "Over $1,000 max"),
+        (Screen::with_buy, poor, "Over free $1,000.00"),
+        (Screen::with_buy, unsaid, "Not known"),
+        (sale, sold, "Over 0.0100 max"),
+        // Half of what is left now would be right, and isn't what the button said.
+        (half, most, "Over $1,000 max"),
+        (half, poor, ""),
+    ];
+    for (start, change, why) in cases {
+        for with_key in [false, true] {
+            let mut screen = start();
+            let point = screen.middle(SEND);
+            if with_key {
+                screen.ticket.ui.set_focus(Some(key_of(Field::Amount)));
+                // The rows came after the last View.
+                change(&mut screen);
+                screen.key(NamedKey::Enter);
+            } else {
+                screen.pointer(DOWN, point);
+                change(&mut screen);
+                screen.look();
+                screen.pointer(UP, point);
+            }
+            assert_eq!(screen.sent(), None, "{why}");
+            assert!(
+                why.is_empty() || screen.shows(why),
+                "{why}: {:?}",
+                screen.shown()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_press_counts_with_the_price_it_saw() {
+    // All of the cash, which wouldn't pay for as many coins at the new price.
+    let mut screen = half();
+    screen.fill(Field::Amount, "100");
+    let point = screen.middle(SEND);
+    screen.pointer(DOWN, point);
+    trade_at(&mut screen, "99000");
+    screen.pointer(UP, point);
+    let sent = screen.sent().unwrap().size;
+    assert!(sent * 96_631.9 > 31_000.0, "{sent}");
 }

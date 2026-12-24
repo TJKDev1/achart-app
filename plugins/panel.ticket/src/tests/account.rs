@@ -6,7 +6,7 @@ use achart_sdk::panel::AppData;
 use super::made::{LIVE, market};
 use super::screen::{REAL, account};
 use crate::Kind;
-use crate::account::{ACCOUNT, Account, Edge, Gate, NewOrder, Note, Press};
+use crate::account::{ACCOUNT, Account, Before, Edge, Gate, NewOrder, Note, Press};
 use crate::order::Answer;
 
 fn read(lines: &[&str]) -> Result<Option<Account>, String> {
@@ -88,21 +88,25 @@ fn note(edge: Edge, head: &str, more: &str) -> Note {
 fn gate(app: &[&str], lines: &[&str], order: Option<&Answer>, kind: Kind) -> Gate {
     let broker = markets::read(&market(lines)).unwrap().unwrap();
     let account = the_account(app);
-    Gate::of(
-        &broker,
-        Some(&account),
-        order,
-        account.new_order.as_ref(),
-        kind,
-    )
+    let before = Before {
+        answer: order.cloned(),
+        new_order: account.new_order.as_ref(),
+        other: None,
+    };
+    Gate::of(&broker, Some(&account), &before, kind)
 }
 
 #[test]
 fn without_an_open_account_there_is_no_button() {
     let account = the_account(&REAL);
+    let nothing = Before::default();
+    let sending = Before {
+        answer: Some(Answer::Sending),
+        ..Before::default()
+    };
     let unknown = [
-        Gate::of(&Broker::Missing, None, None, None, Kind::Limit),
-        Gate::of(&Broker::Unknown, Some(&account), None, None, Kind::Limit),
+        Gate::of(&Broker::Missing, None, &nothing, Kind::Limit),
+        Gate::of(&Broker::Unknown, Some(&account), &nothing, Kind::Limit),
     ];
     for gate in unknown {
         assert_eq!((gate.note, gate.press), (None, Press::Gone));
@@ -122,16 +126,10 @@ fn without_an_open_account_there_is_no_button() {
     ];
     let locked = the_account(&["account|k", "live", "broker|Kraken", "locked"]);
     for (broker, note) in brokers {
-        let gate = Gate::of(
-            &broker,
-            Some(&account),
-            Some(&Answer::Sending),
-            None,
-            Kind::Limit,
-        );
+        let gate = Gate::of(&broker, Some(&account), &sending, Kind::Limit);
         assert_eq!(gate.note, Some(note));
         assert_eq!((gate.press, gate.is_form_open), (Press::Gone, false));
-        let gate = Gate::of(&broker, Some(&locked), None, None, Kind::Limit);
+        let gate = Gate::of(&broker, Some(&locked), &nothing, Kind::Limit);
         let is_there = broker != Broker::Missing;
         assert_eq!(gate.note.unwrap().head == "Locked", is_there);
     }

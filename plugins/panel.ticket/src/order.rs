@@ -55,11 +55,11 @@ impl Order {
 )]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum News {
-    /// It went out.
-    Sent,
+    /// It went out under this name.
+    Sent(OrderName),
     /// The broker said something of it, which may be that it refuses it. Its rows say what.
     Answered(OrderName),
-    /// It went out, and the broker started over before it said anything.
+    /// It went out, and the broker started over before it said anything. It may still answer.
     Unknown(OrderName),
     /// It never went out, for this reason: a word of the engine's.
     NotSent(String),
@@ -94,8 +94,8 @@ pub(crate) enum Sending {
     /// There is none, or everything was said of it.
     #[default]
     Nothing,
-    /// This one is on its way, or waits for the broker.
-    Waiting(Order),
+    /// It is on its way, or waits for the broker. It has its name once it went out.
+    Waiting(Option<OrderName>),
     /// The broker's rows say what became of it.
     Answered(OrderName),
     /// No answer came.
@@ -125,7 +125,7 @@ impl Sending {
     /// Takes in the news of the order that waits.
     pub(crate) fn hear(&mut self, news: News) {
         *self = match news {
-            News::Sent => return,
+            News::Sent(name) => Self::Waiting(Some(name)),
             News::Answered(name) => Self::Answered(name),
             News::Unknown(name) => Self::Unknown(name),
             // The user took it back, or a question about it went unanswered: they know.
@@ -140,7 +140,8 @@ impl Sending {
     pub(crate) fn name(&self) -> Option<OrderName> {
         match self {
             Self::Answered(name) | Self::Unknown(name) => Some(*name),
-            Self::Nothing | Self::Waiting(_) | Self::NotSent(_) => None,
+            Self::Waiting(name) => *name,
+            Self::Nothing | Self::NotSent(_) => None,
         }
     }
 

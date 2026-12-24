@@ -42,7 +42,7 @@ fn a_press_sends_the_order_that_is_on_show() {
         let mut screen = Screen::with_buy();
         assert_eq!(screen.sent(), None);
         press(&mut screen);
-        assert_eq!(screen.sent(), Some(&the_buy()), "{way}");
+        assert_eq!(screen.sent(), Some(the_buy()), "{way}");
         assert!(screen.shows("Sending\u{2026}"));
     }
 }
@@ -54,7 +54,7 @@ fn a_double_click_and_a_held_enter_make_one_order() {
     for _ in 0..3 {
         screen.key_with(NamedKey::Enter, KeyState::Repeated, Modifiers::NONE);
     }
-    assert_eq!(screen.sent(), Some(&the_buy()));
+    assert_eq!(screen.sent(), Some(the_buy()));
     // A refusal lets the user press again. The held key does nothing: it is a new order.
     screen.hear(News::NotSent("late".to_owned()));
     screen.key_with(NamedKey::Enter, KeyState::Repeated, Modifiers::NONE);
@@ -72,13 +72,13 @@ fn a_double_click_and_a_held_enter_make_one_order() {
         }
     };
     click(&mut screen);
-    assert_eq!(screen.sent(), Some(&the_buy()));
+    assert_eq!(screen.sent(), Some(the_buy()));
     screen.ticket.hear(1, News::NotSent("late".to_owned()));
     click(&mut screen);
     assert_eq!(screen.sent(), None);
     screen.look();
     click(&mut screen);
-    assert_eq!(screen.sent(), Some(&the_buy()));
+    assert_eq!(screen.sent(), Some(the_buy()));
 }
 
 #[test]
@@ -118,7 +118,7 @@ fn a_tab_to_the_button_shows_the_number_so_the_next_enter_sends() {
     assert_eq!(screen.ticket.ui.focus(), Some(SEND));
     assert_eq!(screen.sent(), None);
     screen.key(NamedKey::Enter);
-    assert_eq!(screen.sent(), Some(&the_buy()));
+    assert_eq!(screen.sent(), Some(the_buy()));
 
     // Without a View between them nobody has seen the number.
     let mut screen = Screen::with_buy();
@@ -146,13 +146,13 @@ fn a_paste_is_held_and_a_text_of_the_fields_own_is_not() {
     assert_eq!(screen.text(Field::Price), "95,400.0");
     screen.fill(Field::Price, "95,400.0");
     screen.key(NamedKey::Enter);
-    assert_eq!(screen.sent(), Some(&the_buy()));
+    assert_eq!(screen.sent(), Some(the_buy()));
 
     // It's exactly how this market writes the number.
     let mut screen = Screen::with_buy();
     screen.fill(Field::Price, "95400.0");
     screen.key(NamedKey::Enter);
-    assert_eq!(screen.sent(), Some(&the_buy()));
+    assert_eq!(screen.sent(), Some(the_buy()));
 }
 
 #[test]
@@ -239,7 +239,7 @@ fn an_order_carries_what_the_user_chose() {
         stop_loss: Some(94_700.0),
         ..the_buy()
     };
-    assert_eq!(screen.sent(), Some(&with_stop));
+    assert_eq!(screen.sent(), Some(with_stop));
 
     let mut screen = Screen::with_buy();
     screen.press(crate::ticket::EXIT.child(2));
@@ -249,7 +249,7 @@ fn an_order_carries_what_the_user_chose() {
         target: Some(96_800.0),
         ..the_buy()
     };
-    assert_eq!(screen.sent(), Some(&with_target));
+    assert_eq!(screen.sent(), Some(with_target));
 
     // A sale has a size below 0, and at the market no price.
     let mut screen = Screen::on_paper();
@@ -261,7 +261,7 @@ fn an_order_carries_what_the_user_chose() {
         limit: None,
         ..the_buy()
     };
-    assert_eq!(screen.sent(), Some(&sale));
+    assert_eq!(screen.sent(), Some(sale));
 }
 
 /// The ticket after its order went out and the broker answered, as the broker's rows say with `orders`
@@ -269,9 +269,10 @@ fn an_order_carries_what_the_user_chose() {
 fn answered(orders: &[&str], fills: &[&str]) -> Screen {
     let mut screen = Screen::with_buy();
     screen.press(SEND);
-    screen.hear(News::Sent);
+    let name = (time("9/13:03").0, 7);
+    screen.hear(News::Sent(name));
     assert!(screen.sent().is_some());
-    screen.hear(News::Answered((time("9/13:03").0, 7)));
+    screen.hear(News::Answered(name));
     assert!(screen.shows("Sending\u{2026}"), "the rows aren't there yet");
     let mut account = paper();
     account.orders = data(ORDERS, orders);
@@ -370,7 +371,7 @@ fn an_order_never_goes_to_another_account_or_market() {
     screen.ticket.app_data(&market(&LIVE)).unwrap();
     assert_eq!(screen.text(Field::Amount), "0.05");
     screen.key(NamedKey::Enter);
-    assert_eq!(screen.sent(), Some(&the_buy()));
+    assert_eq!(screen.sent(), Some(the_buy()));
 }
 
 #[test]
@@ -399,5 +400,5 @@ fn a_shut_button_sends_nothing() {
     screen.choose(Side::Buy, Kind::Limit);
     screen.fill(Field::Price, "95400");
     screen.press(SEND);
-    assert_eq!(screen.sent(), Some(&the_buy()));
+    assert_eq!(screen.sent(), Some(the_buy()));
 }

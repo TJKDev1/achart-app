@@ -2,16 +2,10 @@
 
 use super::made::{Account, FILLS, ORDERS, data, time};
 use super::{paper, read};
-use crate::order::{Answer, News, Order, Sending};
+use crate::order::{Answer, News, Sending};
 
 fn on_its_way() -> Sending {
-    Sending::Waiting(Order {
-        size: 1.0,
-        limit: None,
-        stop: None,
-        stop_loss: None,
-        target: None,
-    })
+    Sending::Waiting(None)
 }
 
 /// The account with these rows and no other orders.
@@ -30,7 +24,7 @@ fn the_hosts_news_say_where_the_order_is() {
         sending.hear(news);
         sending
     };
-    assert_eq!(heard(News::Sent), on_its_way());
+    assert_eq!(heard(News::Sent(name)), Sending::Waiting(Some(name)));
     assert_eq!(heard(News::Answered(name)), Sending::Answered(name));
     assert_eq!(heard(News::Unknown(name)), Sending::Unknown(name));
     let not_sent = |word: &str| heard(News::NotSent(word.to_owned()));

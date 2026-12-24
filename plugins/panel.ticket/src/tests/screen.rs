@@ -1,5 +1,7 @@
 //! The panel as the user has it: what they press and type, and what they see after it.
 
+use std::cell::RefCell;
+
 use achart_sdk::Panel as _;
 use achart_sdk::draw::input::{
     Button, Input as InputEvent, Key as KeyName, KeyEvent, KeyState, Modifiers, NamedKey,
@@ -14,7 +16,7 @@ use super::half_em::HalfEm;
 use super::made::{Account, LIVE, market};
 use super::paper;
 use crate::account::ACCOUNT;
-use crate::order::{News, Order, Sending};
+use crate::order::{Asked, Host, News, Order, Sending};
 use crate::ticket::{Ticket, key_of};
 use crate::{Field, Kind, Side};
 
@@ -82,6 +84,17 @@ pub(super) fn texts(commands: &[Command]) -> Vec<Drawn> {
     drawn
 }
 
+thread_local! {
+    /// The last order that the ticket asked for.
+    static LAST: RefCell<Option<Order>> = const { RefCell::new(None) };
+}
+
+/// A host that takes every order.
+pub(super) fn take(order: &Order) -> Asked {
+    LAST.set(Some(order.clone()));
+    Asked::Taken
+}
+
 /// A ticket and its last View.
 pub(super) struct Screen {
     pub(super) ticket: Ticket,
@@ -94,6 +107,7 @@ impl Screen {
     /// The ticket on `books`, with what the app says of the market and of the account.
     pub(super) fn of(books: &Account, lines: &[&str], app: &[&str]) -> Self {
         let mut ticket = Ticket::new();
+        ticket.host = Host(take);
         ticket.app_data(&account(app)).unwrap();
         ticket.app_data(&market(lines)).unwrap();
         books.give(&mut ticket);
@@ -243,11 +257,9 @@ impl Screen {
     }
 
     /// The order that is on its way.
-    pub(super) fn sent(&self) -> Option<&Order> {
-        let Sending::Waiting(order) = &self.ticket.sending else {
-            return None;
-        };
-        Some(order)
+    pub(super) fn sent(&self) -> Option<Order> {
+        let is_on_its_way = matches!(self.ticket.sending, Sending::Waiting(_));
+        LAST.with_borrow(Clone::clone).filter(|_| is_on_its_way)
     }
 
     /// What the user sees, a line for each row from the top, with bars between the texts from the

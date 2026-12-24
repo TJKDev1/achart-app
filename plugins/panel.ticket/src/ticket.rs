@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 
-use achart_plugin_account_view::books::{self, Books, Name, Order as Row, Prices};
+use achart_plugin_account_view::books::{self, Books, Name, Order as Row};
 use achart_plugin_account_view::market::{self, Broker, Market};
 use achart_plugin_account_view::numbers::{amount, exact};
 use achart_plugin_account_view::pen::Measured;
@@ -19,7 +19,7 @@ use achart_sdk::draw::theme::{ColorToken, Lengths};
 use achart_sdk::panel::{self, AppData, Cursor, Handled, View, Viewed};
 use achart_ui::{Key, Response, Roles, Ui};
 
-use crate::account::{Account, Gate, NewOrder, Press};
+use crate::account::{Account, Before, Gate, NewOrder, Press};
 use crate::order::{Answer, Asked, Host, News, Order, OrderName, Sending};
 use crate::parts::Parts;
 use crate::sums::unlisted;
@@ -97,6 +97,8 @@ pub(crate) enum Message {
 pub(crate) struct Shown {
     pub(crate) draft: Draft,
     pub(crate) sums: Sums,
+    /// The last price that those count with.
+    pub(crate) last: Option<f64>,
     /// The order it was, unless something kept it from going.
     pub(crate) order: Option<Order>,
 }
@@ -115,6 +117,8 @@ pub(crate) struct Seen {
 #[derive(Clone, Debug)]
 pub(crate) struct Now {
     pub(crate) sums: Sums,
+    /// The last price that those count with.
+    pub(crate) last: Option<f64>,
     pub(crate) gate: Gate,
 }
 
@@ -126,15 +130,13 @@ pub(crate) struct Home {
     symbol: String,
 }
 
-/// An order that went out and isn't on show: the user is somewhere else, or started another.
+/// An order that went out and isn't on show, since the user is somewhere else.
 #[derive(Debug)]
 struct Call {
     id: u64,
     home: Home,
     draft: Draft,
     sending: Sending,
-    /// Whether the user started another order beside it, so that it doesn't come back.
-    is_let_go: bool,
 }
 
 /// What a press is made with.
@@ -166,10 +168,12 @@ pub(crate) struct Ticket {
     pub(crate) sending: Sending,
     /// Which of the ticket's calls to the host that is.
     pub(crate) call: u64,
-    /// The others whose news may still come.
+    /// How many calls there were, for all accounts together, so that no two have the same number.
+    call_count: u64,
+    /// Those of the other accounts and markets, whose news may still come.
     calls: Vec<Call>,
     /// The orders beside which the user started another.
-    let_go: Vec<OrderName>,
+    let_go: Vec<(Home, OrderName)>,
     pub(crate) host: Host,
     /// Whether the user tried to send the draft, so that an empty field is a mistake.
     pub(crate) was_tried: bool,
@@ -219,7 +223,7 @@ impl Ticket {
             books: &self.books,
             market,
             most_value: account.and_then(|account| account.most_value),
-            own: self.own_name(),
+            own: self.sending.name(),
         })
     }
 
@@ -229,39 +233,27 @@ impl Ticket {
         let all = self.market().into_iter();
         let all = all.flat_map(|market| unlisted(&self.books, market));
         all.filter(|order| {
-            let was_let_go = self
-                .let_go
-                .iter()
-                .any(|&name| order.name.is(Name::by_hand(name)));
+            let was_let_go = self.let_go.iter().any(|(home, name)| {
+                self.home.as_ref() == Some(home) && order.name.is(Name::by_hand(*name))
+            });
             order.name.by_strategy != Some(true) && !was_let_go
         })
-    }
-
-    /// The name of the order on show, if it went out. Before the broker has answered it is the one the
-    /// app lists with the same numbers.
-    fn own_name(&self) -> Option<OrderName> {
-        let Sending::Waiting(order) = &self.sending else {
-            return self.sending.name();
-        };
-        let prices = Prices {
-            limit: order.limit,
-            stop: order.stop,
-        };
-        let own = self
-            .unsettled()
-            .find(|one| one.remaining == Some(order.size) && one.prices == Some(prices))?;
-        Some((own.name.time, own.name.id?))
     }
 
     /// The app's word that another order may start, if it is about one that keeps the form shut.
     fn new_order(&self) -> Option<&NewOrder> {
         let new_order = self.account.as_ref()?.new_order.as_ref()?;
         let beside = new_order.beside;
-        let is_open = self.sending.name() == Some(beside)
-            || self
-                .unsettled()
-                .any(|order| order.name.is(Name::by_hand(beside)));
+        let is_own = self.sending.name() == Some(beside) && self.is_open();
+        let mut unsettled = self.unsettled();
+        let is_open = is_own || unsettled.any(|order| order.name.is(Name::by_hand(beside)));
         is_open.then_some(new_order)
+    }
+
+    /// Whether the ticket's own order is on its way, or nobody knows what became of it.
+    fn is_open(&self) -> bool {
+        let own = self.sending.answer(&self.books);
+        matches!(own, Some(Answer::Sending | Answer::Unknown))
     }
 
     /// What became of the last order here. One the app lists as unknown counts, also if the ticket has
@@ -276,19 +268,43 @@ impl Ticket {
         }
     }
 
+    /// The order that keeps the form shut, as in `Sell 0.2000 BTC`, if it isn't the one in the form.
+    fn other(&self) -> Option<String> {
+        let order = if let Some(new_order) = self.new_order() {
+            let beside = new_order.beside;
+            let mut all = self
+                .unsettled()
+                .filter(|_| self.sending.name() != Some(beside));
+            all.find(|order| order.name.is(Name::by_hand(beside)))?
+        } else {
+            let own = self.sending.answer(&self.books);
+            let mut all = self.unsettled().filter(|_| own != Some(Answer::Unknown));
+            all.next()?
+        };
+        let (on, size) = self.on().zip(order.remaining)?;
+        let side = if size < 0.0 { "Sell" } else { "Buy" };
+        let size = on.steps().1.write_size(size.abs());
+        Some(format!("{side} {size} {}", on.market.base))
+    }
+
     pub(crate) fn now(&self) -> Now {
         let mut held = self.down.iter().filter_map(|down| down.held.as_ref());
-        let sums = held.next().map(|shown| shown.sums.clone());
-        let sums = sums.or_else(|| self.on().map(|on| Sums::of(&self.draft, on)));
+        let (sums, last) = if let Some(shown) = held.next() {
+            (shown.sums.clone(), shown.last)
+        } else {
+            let sums = self.on().map(|on| Sums::of(&self.draft, on));
+            (sums.unwrap_or_default(), self.books.last)
+        };
+        let before = Before {
+            answer: self.answer(),
+            new_order: self.new_order(),
+            other: self.other(),
+        };
+        let account = self.account.as_ref();
         Now {
-            sums: sums.unwrap_or_default(),
-            gate: Gate::of(
-                &self.broker,
-                self.account.as_ref(),
-                self.answer().as_ref(),
-                self.new_order(),
-                self.draft.kind,
-            ),
+            sums,
+            last,
+            gate: Gate::of(&self.broker, account, &before, self.draft.kind),
         }
     }
 
@@ -426,19 +442,9 @@ impl Ticket {
             self.follow();
             return;
         }
-        let Some(at) = self.calls.iter().position(|one| one.id == call) else {
-            return;
-        };
-        let Some(one) = self.calls.get_mut(at) else {
-            return;
-        };
-        one.sending.hear(news);
-        if !one.is_let_go || matches!(one.sending, Sending::Waiting(_)) {
-            return;
+        if let Some(one) = self.calls.iter_mut().find(|one| one.id == call) {
+            one.sending.hear(news);
         }
-        // Its name is all that was missing: the app may list it by that.
-        self.let_go.extend(one.sending.name());
-        self.calls.remove(at);
     }
 
     /// Starts a new draft once the last order is placed: on the same side and at the same price, with
@@ -474,7 +480,7 @@ impl Ticket {
     }
 
     /// Puts the order on show with the others, if one went out.
-    fn put_away(&mut self, is_let_go: bool) {
+    fn put_away(&mut self) {
         let sending = std::mem::take(&mut self.sending);
         let Some(home) = self.home.clone().filter(|_| sending != Sending::Nothing) else {
             return;
@@ -484,7 +490,6 @@ impl Ticket {
             home,
             draft: std::mem::take(&mut self.draft),
             sending,
-            is_let_go,
         });
     }
 
@@ -500,10 +505,10 @@ impl Ticket {
         if home == self.home {
             return;
         }
-        self.put_away(false);
+        self.put_away();
         self.start_over();
         let mut calls = self.calls.iter();
-        let own = calls.position(|call| !call.is_let_go && Some(&call.home) == home.as_ref());
+        let own = calls.position(|call| Some(&call.home) == home.as_ref());
         if let Some(at) = own {
             let call = self.calls.remove(at);
             self.call = call.id;
@@ -513,20 +518,21 @@ impl Ticket {
         self.home = home;
     }
 
-    /// Starts another order beside the ones nobody knows about. These still count, and the ticket
-    /// never sends one again.
+    /// Starts another order beside the one that the app named, and beside no other: one that is on its
+    /// way too, or that nobody knows about either, still keeps the form shut. The one that is let go
+    /// still counts, and the ticket never sends it again.
     fn begin_another(&mut self) {
-        let unsettled: Vec<OrderName> = self
-            .unsettled()
-            .filter_map(|order| Some((order.name.time, order.name.id?)))
-            .collect();
-        self.let_go.extend(unsettled);
-        self.let_go.extend(self.sending.name());
-        // One without a name yet will have it from its news.
-        if matches!(self.sending, Sending::Waiting(_)) {
-            self.put_away(true);
+        let Some(beside) = self.new_order().map(|new_order| new_order.beside) else {
+            return;
+        };
+        let is_of_other = self.is_open() && self.sending.name() != Some(beside);
+        let home = self.home.clone();
+        self.let_go.extend(home.map(|home| (home, beside)));
+        if is_of_other {
+            self.hide();
+        } else {
+            self.start_over();
         }
-        self.start_over();
     }
 
     /// Sends the order that is on show, once, if nothing keeps it from going. The order goes as the
@@ -545,14 +551,6 @@ impl Ticket {
         if was_written {
             return;
         }
-        if let Some(field) = self.now().sums.stops_at() {
-            self.was_tried = true;
-            if self.takes_text(field) {
-                self.ui.set_focus(Some(key_of(field)));
-                self.put_caret_last(field);
-            }
-            return;
-        }
         let shown = match self.ending {
             // What the button said when this press went down on it.
             Some(by) => {
@@ -562,7 +560,9 @@ impl Ticket {
             None => self.seen.form.as_ref(),
         };
         let shown = shown.filter(|shown| self.is_same(&shown.draft));
-        let Some(order) = shown.and_then(|shown| shown.order.clone()) else {
+        let order = shown.and_then(|shown| self.allowed(shown));
+        let Some(order) = order else {
+            self.say_why();
             return;
         };
         let Host(ask) = self.host;
@@ -573,8 +573,40 @@ impl Ticket {
         }
         self.hide();
         self.was_tried = false;
-        self.call += 1;
-        self.sending = Sending::Waiting(order);
+        self.call_count += 1;
+        self.call = self.call_count;
+        self.sending = Sending::Waiting(None);
+    }
+
+    /// The order that `shown` was, if the account takes it now. The price is the one it was shown with,
+    /// and all else may have changed since then: the cash, the coins and the user's maximum.
+    fn allowed(&self, shown: &Shown) -> Option<Order> {
+        let (order, on) = shown.order.as_ref().zip(self.on())?;
+        let mut draft = shown.draft.clone();
+        // Half of the cash was this size then. What goes is the size and not another half.
+        draft.unit = Unit::Coins;
+        draft.texts.amount = Text::written(on.steps().1.write_size(order.size.abs()));
+        let mut books = self.books.clone();
+        books.last = shown.last;
+        let on = On {
+            books: &books,
+            ..on
+        };
+        let now = Order::of(&draft, &Sums::of(&draft, on))?;
+        (now == *order).then_some(now)
+    }
+
+    /// Shows what keeps the order from going, with the numbers of now.
+    fn say_why(&mut self) {
+        self.let_numbers_go();
+        let Some(field) = self.now().sums.stops_at() else {
+            return;
+        };
+        self.was_tried = true;
+        if self.takes_text(field) {
+            self.ui.set_focus(Some(key_of(field)));
+            self.put_caret_last(field);
+        }
     }
 
     /// Whether `draft` is the order that the user has now, however its numbers are written.
@@ -1008,6 +1040,12 @@ impl Panel for Ticket {
                 self.held = None;
             }
             self.is_press_spent &= !self.down.is_empty();
+        }
+        if is_lost {
+            // The host tells nobody how a press ends after that.
+            self.down.clear();
+            self.held = None;
+            self.is_press_spent = false;
         }
         self.cursor = match response.cursor {
             achart_ui::Cursor::Hand => Cursor::Hand,
