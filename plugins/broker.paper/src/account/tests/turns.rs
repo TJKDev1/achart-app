@@ -220,3 +220,37 @@ fn a_claim_whose_stop_was_reached_still_has_one() {
     let aside = super::closing::aside(&paper);
     assert_eq!(aside, [older], "and not {target:?}");
 }
+
+/// Nor does a purchase for one bar go before the others, which only a sale does.
+#[test]
+fn an_order_that_a_refused_row_names_keeps_its_place() {
+    let mut paper = holding(2.0);
+    let (first, _) = paper.hand(limit(-1.0, 110.0));
+    let (second, _) = paper.hand(limit(-1.0, 111.0));
+    let (buy, _) = paper.hand(limit(1.0, 95.0));
+    let (one_bar, _) = paper.hand(for_one_bar(limit(1.0, 96.0)));
+    let (_, answers) = paper.hand(moved(first, limit(1.0, 97.0)));
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    let answers = paper.see(bar(100, [100.0, 120.0, 90.0, 100.0]));
+    let order: Vec<_> = fills(&answers).iter().map(|fill| fill.0).collect();
+    assert_eq!(order, [first, second, buy, one_bar]);
+}
+
+/// Its target is newer than the other stop, and the stop that was moved came after both.
+#[test]
+fn a_stop_and_its_target_are_as_old_as_the_older_of_them() {
+    let mut paper = holding(4.0);
+    let (first, _) = paper.hand(stop(-2.0, 90.0));
+    let (other, _) = paper.hand(stop(-2.0, 85.0));
+    let row = Row {
+        take_profit: Some(120.0),
+        ..stop(-2.0, 91.0)
+    };
+    let (again, _) = paper.hand(moved(first, row));
+    let (again, _) = paper.hand(moved(again, stop(-2.0, 92.0)));
+    paper.hand(order(-2.0));
+    let answers = paper.see(tick(1, 100.0));
+    assert_eq!(reasons(&answers), [(other, Reason::NothingFree)]);
+    assert_eq!(paper.resting()[0], (again, -2.0));
+    assert_eq!(paper.resting().len(), 2);
+}

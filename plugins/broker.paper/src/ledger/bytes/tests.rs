@@ -66,3 +66,11 @@ fn what_does_not_fit_what_is_read_is_damaged() {
     assert_eq!(read().int(), Err(Unreadable::Damaged));
     assert_eq!(read().finish(), Err(Unreadable::Damaged));
 }
+
+/// Its checksum is right, so only the version tells.
+#[test]
+fn an_older_version_is_not_read() {
+    let mut to = Writer::new();
+    to.0[0] = 1;
+    assert_eq!(Reader::new(&to.finish()).err(), Some(Unreadable::Damaged));
+}
