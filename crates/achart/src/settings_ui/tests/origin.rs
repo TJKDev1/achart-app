@@ -5,13 +5,16 @@ use achart_desktop::{Host, LayerTarget, MultiWindowApp, PresetId, Subject, Targe
 use achart_draw::input::{NamedKey, TextEvent};
 use achart_draw::theme::{ColorToken, LengthToken, Lengths, Mode, Theme, ThemeFile};
 use achart_draw::{Color, Command, Paint, Point, Rect};
+use achart_host::View;
 
 use super::super::layout::contains;
 use super::super::origin::{Origin, OriginCard};
 use super::super::pages::rules_on;
 use super::super::search::Destination;
 use super::super::views::ChromeMessage;
-use super::super::{Action, Change, EditTarget, Focus, Move, SettingsEnv, SettingsUi};
+use super::super::{
+    Action, Change, EditTarget, Focus, Move, Page, SettingsEnv, SettingsUi, SubjectOpen,
+};
 use super::interactions::{draws_ring, named};
 use super::pages::{candles, defaults_of, page_of, with_average};
 use super::{Fixture, SIZE, click, drawn_text, escape, near, release, send};
@@ -529,6 +532,9 @@ fn a_value_moves_only_where_it_replaces_nothing_another_workspace_saved() {
     let (own, everywhere) = offered(&fx);
     assert_eq!(own, [all, btc_charts, both]);
     assert_eq!(everywhere, nowhere);
+    // The plugin's page shows the file's 120, and a move would take the copy's 100 out unseen.
+    let mut page = SettingsUi::open_plugin(fx.window, Some(fx.chart), MOVING_AVERAGE);
+    assert_eq!(labels(&moves(&mut page, fx.env(&theme), "length")), nowhere);
 }
 
 #[test]
@@ -551,6 +557,39 @@ fn a_page_for_all_charts_follows_its_value_to_a_rule() {
     let page = |fx: &Fixture| fx.app.settings.as_ref().unwrap().page().clone();
     let expected = page_of(candles(&fx), defaults_of(CANDLES, btc()));
     assert_eq!(page(&fx), expected, "where the value is now");
+
+    // So does an object's page for all charts, in the Quick panel too.
+    set_for_all(&mut fx.host, MOVING_AVERAGE, "length", Setting::Int(100));
+    for view in [View::Primary, View::Full] {
+        let average = Subject::Node(node);
+        fx.app.open_settings_node(
+            &mut fx.host,
+            SubjectOpen {
+                window: fx.window,
+                subject: average,
+                target: defaults_of(MOVING_AVERAGE, Variant::All),
+                view,
+            },
+        );
+        let narrow = to_btc(MOVING_AVERAGE, "length", Setting::Int(100));
+        fx.app
+            .apply_settings_actions(&mut fx.host, fx.window, vec![narrow]);
+        let expected = Page::Subject {
+            subject: average,
+            target: defaults_of(MOVING_AVERAGE, btc()),
+            view,
+        };
+        assert_eq!(page(&fx), expected);
+        drop(fx.host.undo_with_preferences().unwrap());
+    }
+
+    // Another plugin's page has nothing to follow.
+    fx.app
+        .open_settings_plugin(&mut fx.host, fx.window, CANDLES);
+    let elsewhere = to_btc(MOVING_AVERAGE, "length", Setting::Int(100));
+    fx.app
+        .apply_settings_actions(&mut fx.host, fx.window, vec![elsewhere]);
+    assert_eq!(page(&fx), Page::Plugin(CANDLES.into()));
 
     // A value of this chart leaves the page as it is: it shows the value it now inherits.
     let settings = fx.app.settings.as_mut().unwrap();

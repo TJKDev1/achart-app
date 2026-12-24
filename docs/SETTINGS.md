@@ -123,10 +123,10 @@ vertical list of actions: Reset, "Use on all charts", "Only BTC-PERP charts", "O
 charts". "Use on all charts" moves the value up: it sets All charts and removes it from this chart,
 in one step. From the page for All charts, the page goes on to the rule that has the value now. An
 action is offered only where something here reads the place, no value between the two covers it, and
-no rule loses by it: neither its own value nor, as a timeframe's rule would to one for the symbol,
-its charts. "Use on all charts" replaces the default for all charts. The column a line draws stays
-with the line. In the legend the dot sits raised after the name and its card lists what changed on
-that line.
+no rule loses its value or charts that the action doesn't name: "Only BTC charts" would take BTC
+charts from a rule for a timeframe. "Use on all charts" replaces the default for all charts. The
+column a line draws stays with the line. In the legend the dot sits raised after the name and its
+card lists what changed on that line.
 
 ### Presets
 

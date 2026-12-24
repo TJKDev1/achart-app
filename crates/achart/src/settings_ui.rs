@@ -21,8 +21,7 @@ use achart_chart::{ChartError, ChartView};
 use achart_core::{ChartId, Setting};
 use achart_desktop::{
     ColourPicker, Cursor, FormContext, FormEdit, FormFrame, Host, LayerTarget, LogicalSize,
-    PickerColours, PickerResponse, Preferences, SettingsScreen, Subject, TextArea, Variant,
-    WindowKey,
+    PickerColours, PickerResponse, Preferences, SettingsScreen, Subject, TextArea, WindowKey,
 };
 use achart_draw::input::{
     Button, Input, Key, KeyState, Modifiers, NamedKey, PointerAction, PointerEvent, TextEvent,
@@ -1396,13 +1395,26 @@ impl SettingsUi {
     /// Opens the page of the rule that `moved` put a value in, if the page changed your defaults for
     /// all charts. They no longer hold the value, so there it would look lost.
     pub(crate) fn follow_move(&mut self, host: &Host, moved: &Move) {
-        let was_here = matches!(&self.page, Page::Plugin(plugin) if *plugin == moved.from.plugin);
-        if was_here
-            && moved.to != Variant::All
-            && let Some(page) =
-                pages::rule_page(host, self.chart, &moved.from.plugin, moved.to.clone())
-        {
-            self.switch_page(page);
+        let rule = match &self.page {
+            Page::Plugin(plugin) if *plugin == moved.from.plugin => {
+                pages::rule_page(host, self.chart, plugin, moved.to.clone())
+            }
+            Page::Subject {
+                subject,
+                target,
+                view,
+            } if *target == pages::your_defaults(&moved.from.plugin) => Some(Page::Subject {
+                subject: *subject,
+                target: LayerTarget {
+                    variant: moved.to.clone(),
+                    ..target.clone()
+                },
+                view: *view,
+            }),
+            Page::Plugin(_) | Page::Subject { .. } | Page::App | Page::Changed => None,
+        };
+        if let Some(rule) = rule {
+            self.switch_page(rule);
         }
     }
 

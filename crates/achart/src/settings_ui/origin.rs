@@ -208,8 +208,8 @@ impl Layers<'_> {
 /// preferences file and this workspace's copy of it. They differ once another workspace changed the
 /// file.
 struct Rules {
-    /// The file's value for all charts.
-    in_file_for_all: Option<Setting>,
+    /// The defaults for all charts, one from each place that has one.
+    for_all: Vec<Setting>,
     /// The rules with a value, in either place.
     held: Vec<Variant>,
 }
@@ -241,14 +241,19 @@ impl Rules {
             };
             value_in(host, &layer, field).is_some()
         }));
+        let in_file = file.values.get(field).cloned();
+        let for_all = in_file.into_iter();
         Self {
-            in_file_for_all: file.values.get(field).cloned(),
+            for_all: for_all
+                .chain(value_in(host, &your_defaults(plugin), field))
+                .collect(),
             held,
         }
     }
 
-    /// Whether a value of a chart can go to `to` with every rule keeping its value and its charts. A
-    /// rule for a symbol goes before every rule for a timeframe, so it would take charts from them.
+    /// Whether a value of a chart can go to `to` without replacing the value of a rule, or taking
+    /// charts from one that the move doesn't name: a rule for a symbol goes before every rule for a
+    /// timeframe. "Only BTC 1h charts" does name the charts it takes from a rule for either.
     fn let_in(&self, to: &Variant) -> bool {
         !self.held.iter().any(|rule| {
             rule == to || matches!((rule, to), (Variant::Timeframe(_), Variant::Symbol(_)))
@@ -256,10 +261,10 @@ impl Rules {
     }
 
     /// As [`let_in`](Self::let_in), for `value`, your default for all charts, which the rule `to`
-    /// gets. The file has to have the same default, or it would lose another, and no rule may show
-    /// on the charts of `to` in its place.
+    /// gets. The move takes the default out of both places, so neither may have another, and no
+    /// rule may show on the charts of `to` in its place.
     fn let_narrow(&self, value: &Setting, to: &Variant) -> bool {
-        let is_the_files = self.in_file_for_all.as_ref().is_none_or(|own| own == value);
+        let is_the_only = self.for_all.iter().all(|own| own == value);
         let shows_there = |rule: &Variant| {
             let Variant::Both { symbol, timeframe } = to else {
                 return false;
@@ -267,7 +272,7 @@ impl Rules {
             *rule == Variant::Symbol(symbol.clone())
                 || *rule == Variant::Timeframe(timeframe.clone())
         };
-        is_the_files && self.let_in(to) && !self.held.iter().any(shows_there)
+        is_the_only && self.let_in(to) && !self.held.iter().any(shows_there)
     }
 }
 
