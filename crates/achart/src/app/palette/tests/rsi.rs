@@ -155,7 +155,7 @@ fn rsi_is_found_by_its_name_what_it_stands_for_and_what_it_is() {
     for scope in [PALETTE, PALETTE_ADD] {
         for query in ["rsi", "relative strength", "oscillator"] {
             assert!(app.run_command(&mut host, window, scope));
-            let text = achart_draw::input::TextEvent::Commit(query.into());
+            let text = TextEvent::Commit(query.into());
             app.text(&mut host, window, text).unwrap();
             let row = app.palette.layer.palette().selected_row().unwrap();
             assert!(
