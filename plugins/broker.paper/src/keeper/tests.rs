@@ -983,6 +983,46 @@ fn a_full_store_waits_for_the_list_of_old_pages() {
     }
 }
 
+/// The store can refuse a save in the call itself, before it has answered with its keys.
+#[test]
+fn a_save_refused_at_once_waits_for_the_list_of_old_pages() {
+    let store = Shared::default();
+    reset_and_filled(&store, 0);
+    let reset = || Wanted {
+        resets: 1,
+        ..wanted()
+    };
+    Run::with(&store, reset()).open(|| ());
+    assert_eq!(dead_pages(&store, 1), 1_000 / PAGE);
+
+    store.wrong(Ask::Set, Fault::AtOnce(ErrorKind::TooLarge), 1);
+    let mut run = Run::with(&store, reset());
+    let mut told = run.send(&[limit(1.0, 0.5)]);
+    told.add(run.settle());
+    assert_eq!((told.news.len(), told.refused.len()), (1, 0));
+    assert_eq!(dead_pages(&store, 1), 0);
+}
+
+/// Else the order would wait for whatever wakes the account next.
+#[test]
+fn a_save_refused_at_once_is_tried_again_in_the_same_update() {
+    let store = Shared::default();
+    let mut run = Run::opened(&store);
+    for _ in 0..25 {
+        run.buy(100);
+    }
+    let pages = u32::try_from(MAX_PAGES).unwrap();
+    assert_eq!(store.keys_now().len(), 17, "16 pages and the account");
+    // Each time it gives up a page, until none is left.
+    store.wrong(Ask::Set, Fault::AtOnce(ErrorKind::TooLarge), pages);
+    store.asked(Ask::Set);
+    let mut told = run.send(&[limit(1.0, 0.5)]);
+    assert_eq!(store.asked(Ask::Set), 17);
+    told.add(run.settle());
+    assert_eq!((told.news.len(), told.refused.len()), (1, 0));
+    assert_eq!(store.keys_now().len(), 1);
+}
+
 #[test]
 fn a_price_alone_saves_nothing() {
     let store = Shared::default();

@@ -38,7 +38,7 @@
 
 use achart_sdk::host::{ErrorKind, LogLevel, log};
 
-use crate::ledger::{MAX_PAGES, News, Save, Unreadable, read_page};
+use crate::ledger::{News, Save, Unreadable, read_page};
 use crate::store::{Answered, Pending, Store};
 use crate::{
     Account, Answer, Bar, Costs, Ledger, Market, OpenOrder, Prices, Row, Standing, Step, Time,
@@ -53,8 +53,8 @@ const BETWEEN_READS: Time = 5_000_000_000;
 /// How often a value is written before the account is dropped.
 const WRITES: u32 = 3;
 /// How many saves an update begins at most. Another follows only if a full store refused the one before
-/// at once and old pages went for it, one of the account's at a time.
-const SAVES: u64 = MAX_PAGES + 2;
+/// at once and old pages went for it: first those left over, then the account's 16 one at a time.
+const SAVES: u32 = 18;
 /// How many old pages an update deletes. The store may write its whole file for each.
 const DELETES: usize = 4;
 
@@ -329,7 +329,7 @@ impl<S: Store> Keeper<S> {
     }
 
     /// Reads one page after another, and opens the account once all are there. It ends, as each round
-    /// takes one of the keys, and an account has at most [`MAX_PAGES`].
+    /// takes one of the keys, and an account has at most 16 ([`MAX_PAGES`](crate::ledger::MAX_PAGES)).
     fn read_pages(&mut self, now: Time, told: &mut Told) {
         while let State::Paging(paging) = &mut self.state
             && let Some(answer) = paging.answer.take()
