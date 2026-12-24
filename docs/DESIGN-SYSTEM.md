@@ -164,7 +164,8 @@ them next to `color.up`, `color.down` and `color.accent`.
 
 The candle tokens default to `color.up` and `color.down`, so most themes set two colours and the
 candles follow. Graphite sets the volume tokens to the same two at 28% opacity, so the candles show
-through the bars drawn over them, and volume follows Red up. Print uses its text ink instead, at
+through the bars drawn over them, and volume follows Red up. AChart in light mode uses 30% and 25%,
+and Swiss 25%. Print uses its text ink instead, at
 20% for rising bars and 45% for falling ones. Print and Stone set the candle tokens themselves, and
 Print sets `color.last-price-up` and `color.last-price-down` so the last-price tag shows the last
 bar's direction. How wide a candle body is, 0.7 of the bar spacing by default, is a setting of the
@@ -186,6 +187,10 @@ still change them.
 AChart and Swiss take their values from the approved design, written as mixes of the canvas and the
 ink so that Projector's contrast still moves them. AChart's scales are fainter than its other text,
 and a hovered row is about half as strong as a selected one.
+
+Three values differ from the design on purpose. Its series colours include blues, and blue is kept
+for `color.live`, so both themes keep Graphite's series. AChart's light dividers and Swiss's light
+outlines are a little darker, to reach the least contrast in §8 on every surface.
 
 `color.grid` stays faint, near 1.1:1 against the background in most themes, so the lines don't
 compete with the candles. Print's dots cover a quarter of each line and take a stronger colour.
