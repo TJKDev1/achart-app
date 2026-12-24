@@ -57,7 +57,7 @@ impl Doing<'_> {
         let at = self.account.position_of(old).ok_or(Reason::Gone)?;
         // Out of the way first, since the new one may use what the old one claims.
         let old = self.account.resting.remove(at);
-        let is_same_side = (new.2 > 0.0) == (old.side == Side::Buy);
+        let is_same_side = new.2.is_sign_positive() == (old.side == Side::Buy);
         let answered = self.answers.len();
         let placed = if is_same_side {
             self.place(new)

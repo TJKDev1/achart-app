@@ -62,10 +62,7 @@ impl Shown {
     /// Without what isn't a price of `market`.
     fn known(self, market: Market) -> Self {
         let known = |price: Option<f64>| {
-            let is_price = |&price: &f64| {
-                let steps = |round| market.price_steps(price, round);
-                steps(Round::Down).is_some() && steps(Round::Up).is_some()
-            };
+            let is_price = |&price: &f64| market.price_steps(price, Round::Down).is_some();
             price.filter(is_price)
         };
         Self {

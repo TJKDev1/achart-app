@@ -127,7 +127,7 @@ impl Asked {
     /// price for the user, and a stop to the later one. Only a buy has a stop-loss, and that is
     /// below the order's own price.
     pub(crate) fn read(row: &Row, quantity: f64, market: Market) -> Option<Self> {
-        let side = if quantity > 0.0 {
+        let side = if quantity.is_sign_positive() {
             Side::Buy
         } else {
             Side::Sell

@@ -379,6 +379,45 @@ fn new_costs_are_for_new_orders() {
 }
 
 #[test]
+fn the_profit_counts_the_coins_at_the_last_closing_price() {
+    let mut paper = Paper::new();
+    paper.hold(2.0, 100.0);
+    let pnl = |paper: &Paper| paper.account.standing().pnl;
+    paper.see(tick(0, 110.009));
+    assert_eq!(
+        pnl(&paper),
+        Some(20.0),
+        "a price between two steps counts less"
+    );
+    // A bar without one leaves it.
+    paper.see(crate::Bar {
+        close: None,
+        ..tick(0, 90.0)
+    });
+    assert_eq!(pnl(&paper), Some(20.0));
+    paper.hand(order(-2.0));
+    paper.see(tick(0, 95.0));
+    assert_eq!(pnl(&paper), Some(-10.0));
+}
+
+#[test]
+fn only_the_names_that_can_come_again_are_kept() {
+    let mut paper = Paper::new();
+    let (first, _) = paper.hand(Row {
+        stop_loss: Some(1.0),
+        ..limit(1.0, 2.0)
+    });
+    for _ in 0..20 {
+        paper.hand(limit(1.0, 0.5));
+    }
+    let last = by_hand_at(paper.now);
+    assert_eq!(
+        Vec::from_iter(&paper.account.by_hand.names),
+        [&first, &last]
+    );
+}
+
+#[test]
 fn an_answer_is_never_dated_before_the_last_one() {
     let mut paper = Paper::new();
     paper.now = 100;
@@ -406,5 +445,19 @@ fn an_account_can_hold_only_what_it_can_count() {
         ..buy(time, 5e12)
     };
     let both = rows(vec![cheap(1), cheap(2)]);
-    assert_eq!(why(&account.step(&both)), [Reason::TooLarge]);
+    assert_eq!(why(&account.clone().step(&both)), [Reason::TooLarge]);
+    let up_to_the_most = rows(vec![cheap(1), buy(2, 4e12), buy(3, 0.001)]);
+    let up_to_the_most = Step {
+        hand_rows: up_to_the_most
+            .hand_rows
+            .into_iter()
+            .map(|row| Row {
+                limit: Some(0.01),
+                ..row
+            })
+            .collect(),
+        ..Step::default()
+    };
+    assert_eq!(why(&account.step(&up_to_the_most)), [Reason::TooLarge]);
+    assert_eq!(account.open_orders().len(), 2);
 }

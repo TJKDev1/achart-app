@@ -87,9 +87,95 @@ fn a_stop_the_price_is_past_already_closes_at_the_market() {
     let mut paper = Paper::new();
     let (name, _) = paper.hand(protected(limit(1.0, 95.0), 90.0));
     paper.see(bar(10, [100.0, 100.0, 85.0, 89.0]));
+    assert_eq!(paper.position(), 1.0);
     // Even if the price came back.
     let sold = paper.see(bar(10, [100.0, 100.0, 85.0, 93.0]));
     assert_eq!(fills(&sold), [(stop_of(name), -1.0, 93.0)]);
+}
+
+#[test]
+fn a_stop_at_the_price_it_is_placed_at_is_reached() {
+    let mut paper = Paper::new();
+    let (name, _) = paper.hand(protected(order(1.0), 90.0));
+    paper.see(tick(0, 90.0));
+    let sold = paper.see(tick(0, 91.0));
+    assert_eq!(fills(&sold), [(stop_of(name), -1.0, 91.0)]);
+}
+
+#[test]
+fn a_new_stop_waits_for_a_later_step() {
+    let mut paper = Paper::new();
+    let (name, _) = paper.hand(protected(order(1.0), 90.0));
+    let twice = || super::live([tick(0, 95.0), tick(0, 80.0)]);
+    assert_eq!(fills(&paper.step(twice())), [(name, 1.0, 95.0)]);
+    let sold = paper.see(tick(0, 81.0));
+    assert_eq!(fills(&sold), [(stop_of(name), -1.0, 81.0)]);
+
+    // So does one that is put back.
+    let (mut paper, stop_name) = with_stop(5.0);
+    let (sale, _) = paper.hand(order(-2.0));
+    assert_eq!(fills(&paper.step(twice())), [(sale, -2.0, 95.0)]);
+    let sold = paper.see(tick(0, 82.0));
+    assert_eq!(fills(&sold), [(stop_name, -3.0, 82.0)]);
+}
+
+#[test]
+fn a_stop_that_is_put_back_forgets_the_low_from_before() {
+    let (mut paper, stop_name) = with_stop(5.0);
+    paper.see(tick(10, 100.0));
+    paper.hand(order(-2.0));
+    paper.see(bar(10, [100.0, 100.0, 85.0, 95.0]));
+    assert_eq!(fills(&paper.see(bar(10, [100.0, 100.0, 85.0, 96.0]))), []);
+    assert_eq!(paper.resting(), [(stop_name, -3.0)]);
+}
+
+#[test]
+fn a_stop_is_put_back_down_to_the_smallest_order() {
+    let (mut paper, stop_name) = with_stop(1.0);
+    paper.hand(order(-0.99));
+    paper.see(tick(0, 100.0));
+    assert_eq!(paper.resting(), [(stop_name, -0.01)]);
+}
+
+#[test]
+fn a_sale_at_the_market_that_becomes_a_limit_gives_the_stop_back() {
+    let (mut paper, stop_name) = with_stop(4.0);
+    paper.hold(1.0, 100.0);
+    let (sale, _) = paper.hand(order(-2.0));
+    let (name, _) = paper.hand(Row {
+        replaces: Some(sale.time),
+        ..limit(-1.0, 120.0)
+    });
+    assert_eq!(paper.resting(), [(stop_name, -4.0), (name, -1.0)]);
+    assert!(!paper.account.open_orders()[0].aside);
+}
+
+#[test]
+fn a_replacement_cannot_take_the_name_of_a_stop() {
+    let mut paper = Paper::new();
+    let send = |paper: &mut Paper, time, id, row| {
+        let row = Row {
+            time,
+            id: Some(id),
+            ..row
+        };
+        paper.step(Step {
+            strategy_rows: vec![row],
+            ..Step::default()
+        })
+    };
+    for time in [3, 5] {
+        send(&mut paper, time, 0, protected(order(1.0), 90.0));
+        paper.see(tick(10, 100.0));
+    }
+    let before = paper.resting();
+    assert_eq!(before.len(), 2);
+    let moved = Row {
+        replaces: Some(3),
+        ..stop(-1.0, 95.0)
+    };
+    assert_eq!(send(&mut paper, 5, 1 << 32, moved), []);
+    assert_eq!(paper.resting(), before);
 }
 
 #[test]

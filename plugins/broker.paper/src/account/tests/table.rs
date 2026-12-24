@@ -208,11 +208,60 @@ fn the_first_bar_an_account_sees_counts_only_with_its_closing_price() {
         ..limit(1.0, 95.0)
     };
     account.step(&step(1, Vec::new(), vec![row]));
+    let mut other = account.clone();
+    let closes_lower = step(2, vec![tick(10, 94.0)], Vec::new());
+    assert_eq!(fills(&other.step(&closes_lower))[0].2, 94.0);
     let first = bar(10, [100.0, 100.0, 90.0, 97.0]);
     assert_eq!(account.step(&step(2, vec![first], Vec::new())), []);
     let next = bar(20, [97.0, 97.0, 95.0, 96.0]);
     let filled = account.step(&step(3, vec![next], Vec::new()));
     assert_eq!(fills(&filled)[0].2, 95.0);
+}
+
+#[test]
+fn a_price_between_two_steps_is_against_the_user() {
+    let next = bar(10, [100.005; 4]);
+    assert_eq!(filled_in_next(order(1.0), next), Some(100.01));
+    assert_eq!(filled_in_next(order(-1.0), next), Some(100.0));
+    // Less than a step is no price.
+    for quantity in [1.0, -1.0] {
+        assert_eq!(filled_in_next(order(quantity), tick(10, 0.004)), None);
+    }
+
+    // What an order asks for goes to the step that is no worse than asked.
+    let mut paper = Paper::new();
+    paper.hold(HELD, 50.0);
+    let protected = Row {
+        stop_loss: Some(89.999),
+        ..limit(1.0, 94.999)
+    };
+    for row in [
+        protected,
+        stop(1.0, 105.001),
+        limit(-1.0, 105.001),
+        stop(-1.0, 94.999),
+    ] {
+        paper.hand(row);
+    }
+    let open = paper.account.open_orders();
+    let prices: Vec<_> = open
+        .iter()
+        .map(|order| order.limit.or(order.stop))
+        .collect();
+    assert_eq!(prices, [94.99, 105.01, 105.01, 94.99].map(Some));
+    assert_eq!(open[0].stop_loss, Some(89.99));
+}
+
+#[test]
+fn a_stop_limit_past_its_stop_at_the_open_is_a_limit_from_then_on() {
+    let mut paper = Paper::new();
+    let (name, _) = paper.hand(Row {
+        limit: Some(90.0),
+        ..stop(1.0, 99.0)
+    });
+    assert_eq!(fills(&paper.see(bar(10, [100.0, 100.0, 96.0, 96.0]))), []);
+    let filled = paper.see(bar(20, [95.0, 95.0, 89.0, 91.0]));
+    assert_eq!(fills(&filled), [(name, 1.0, 90.0)]);
 }
 
 #[test]
