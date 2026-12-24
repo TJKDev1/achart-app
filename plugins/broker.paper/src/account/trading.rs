@@ -153,8 +153,8 @@ impl Doing<'_> {
     /// multiple of 2^32 added.
     fn name_stop(&mut self, entry: Name) -> Option<Name> {
         let names = &mut self.account.seen(entry.strategy).names;
-        // One more try than there are names, so one of them is free.
-        let free = (1_i64..).take(names.len() + 1).find_map(|turn| {
+        // The entry's own name is none of these, so as many tries as there are names find a free one.
+        let free = (1_i64..).take(names.len()).find_map(|turn| {
             let id = turn.checked_mul(OWN_IDS)?.checked_add(entry.id)?;
             let name = Name { id, ..entry };
             (!names.contains(&name)).then_some(name)
@@ -313,7 +313,7 @@ fn price_for(order: &mut Order, bar: &Bar, market: Market) -> Option<i64> {
 fn affordable(order: &Order, price: i64, cash: i128) -> i64 {
     // From the highest bit of a size down, so it takes the same few turns for any size.
     (0..i64::BITS - 1).rev().fold(0, |size, bit| {
-        let more = size | 1 << bit;
+        let more = size + (1 << bit);
         if more <= order.size && order.cost(price, more) <= cash {
             more
         } else {
