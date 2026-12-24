@@ -12,7 +12,7 @@ impl Doing<'_> {
         let Some(id) = row.id else {
             return;
         };
-        let since = if strategy { Time::MIN } else { self.now };
+        let since = self.known_since(strategy);
         if let Some(time) = row.cancels {
             let strategy = strategy || row.strategy;
             return self.cancel(Name { strategy, time, id }, since);
@@ -47,6 +47,12 @@ impl Doing<'_> {
             self.refuse(name, row, reason);
         }
         self.settle(since);
+    }
+
+    /// The time up to which the one who gives a row may know bars that the account doesn't: now for
+    /// one by hand. A strategy knows only those that the account was shown.
+    fn known_since(&self, strategy: bool) -> Time {
+        if strategy { Time::MIN } else { self.now }
     }
 
     /// Cancels the order called `name`, unless its time is over. That one ends as expired, and a row
@@ -121,6 +127,7 @@ impl Doing<'_> {
         (name, row, quantity): (Name, &Row, f64),
         old: Option<(Option<usize>, &Order)>,
     ) -> Result<(), Reason> {
+        let since = self.known_since(name.strategy);
         let account = &*self.account;
         let last = account.last_price();
         let asked = Asked::read(row, quantity, (account.market, last)).ok_or(Reason::Invalid)?;
@@ -142,8 +149,8 @@ impl Doing<'_> {
             worst: self.worst_price(&asked)?,
             costs: account.costs,
             // After a restart a bar can come that was on before the order, and is newer than all the
-            // account knows. The row is dated in that bar or later.
-            after: account.newest_time().max(name.time),
+            // account knows. The user, who saw it, asked by now at the latest, whatever the row says.
+            after: account.newest_time().max(name.time).max(since),
             fresh: true,
             aside: !at_market && old.is_some_and(|(_, old)| old.aside),
         };

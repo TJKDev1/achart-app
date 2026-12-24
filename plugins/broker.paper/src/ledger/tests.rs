@@ -317,8 +317,8 @@ fn a_cancel_of_an_expired_stop_needs_no_save() {
 }
 
 /// An account that holds 1 coin, after a restart since which it saw only the bar before the one that
-/// was on, with what `row` by hand from the time 35 makes of it. The bar at 30 then arrives with the
-/// high and the low it had before that, and closes at `close`.
+/// was on, with what `row` by hand makes of it, which arrives at the time 35. The bar at 30 then
+/// arrives with the high and the low it had before that, and closes at `close`.
 fn answers_after_a_restart(row: Row, close: f64) -> Vec<Answer> {
     let (mut ledger, mut store) = (opened(), Store::default());
     buy(&mut ledger, 2, 100);
@@ -333,7 +333,6 @@ fn answers_after_a_restart(row: Row, close: f64) -> Vec<Answer> {
     ledger.step(&Step {
         now: 35,
         hand_rows: vec![Row {
-            time: 35,
             id: Some(0),
             until: Some(UNTIL_CANCELLED),
             ..row
@@ -381,7 +380,10 @@ fn an_order_by_hand_fills_at_no_price_from_before_it_after_a_restart() {
         stop_loss: Some(90.0),
         ..Row::default()
     };
-    for (row, past) in [(stop, 85.0), (limit, 115.0), (with_stop, 85.0)] {
+    // A row that was on its way may be dated in the bar before.
+    let rows = [(stop, 85.0), (limit, 115.0), (with_stop, 85.0)];
+    let dated = |time| rows.map(|(row, past)| (Row { time, ..row }, past));
+    for (row, past) in dated(35).into_iter().chain(dated(25)) {
         assert_eq!(answers_after_a_restart(row, 100.0), [], "{row:?}");
         // The closing price arrived after it.
         let answers = answers_after_a_restart(row, past);

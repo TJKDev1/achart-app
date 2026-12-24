@@ -33,7 +33,7 @@
 //! the bar it was placed in, and after a gap, a reset or a revise of the bars, it fills only at a
 //! closing price that arrives in a later step, since that bar's high and low may be older. A bar
 //! older than one seen before is never one after an order. After a restart the account may not know
-//! the newest bars it saw, so for an order by hand no bar counts that opened before the row's own time.
+//! the newest bars it saw, so for an order by hand no bar counts that opened before its row arrived.
 //!
 //! An order for one bar lives by the bars that are shown, also after a jump back to an older one:
 //! it ends when the second new bar after its own arrives. Its own is the one shown at its placing,

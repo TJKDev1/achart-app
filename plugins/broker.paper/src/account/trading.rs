@@ -233,7 +233,7 @@ impl Doing<'_> {
         let after = if name.strategy {
             newest
         } else {
-            newest.max(name.time)
+            newest.max(entry.after)
         };
         let order = Order {
             name,
