@@ -982,13 +982,19 @@ impl AChart {
         } else {
             0.0
         };
-        self.clear_of_chart(host, window) + notice
+        // Settings covers the dates, and the toast sits in its dialog.
+        let below = if self.settings_in(window) {
+            self.status_bar_height(host, window)
+        } else {
+            self.clear_of_chart(host, window)
+        };
+        below + notice
     }
 
-    /// How far above the foot of `window` a toast or a notice covers neither the status bar nor the
-    /// dates on a chart's time axis. With Settings open it's in that dialog, which has no dates.
+    /// How far above the foot of `window` something covers neither the status bar nor the dates on
+    /// a chart's time axis.
     fn clear_of_chart(&self, host: &Host, window: WindowKey) -> f32 {
-        let is_dated = !self.windows.shown_charts(window).is_empty() && !self.settings_in(window);
+        let is_dated = !self.windows.shown_charts(window).is_empty();
         self.status_bar_height(host, window) + if is_dated { TIME_AXIS_HEIGHT } else { 0.0 }
     }
 

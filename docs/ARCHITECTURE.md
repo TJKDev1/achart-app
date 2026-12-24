@@ -638,7 +638,8 @@ tools" command with the Command availability call. The right dock hides while no
 status bar along the window's foot, under a window with a chart, names the active chart's source,
 how its connection stands as the source last reported it (Connected, Connecting, Reconnecting,
 Offline or Failed, the last two in `color.warning`), and the View's time zone as its city and a
-short offset, such as `New York UTC−5`. The app keeps its toasts and notices above the status bar.
+short offset, such as `New York UTC−5`. The app keeps its toasts and notices above the status bar and
+the chart's dates.
 Over a single chart the shell draws a top-left price readout and moves the chart's legend below it
 through the Charts item; split views have no readout, since `WindowView` gives no per-pane
 rectangles. The readout writes the symbol, the source's name and the timeframe, then the price,

@@ -672,6 +672,11 @@ fn check_loading_clears_the_foot(app: &mut AChart, host: &mut Host, window: Wind
         "above the label, which is above the dates"
     );
     let plain = label_y(app, host);
+    let dates = 600.0 - AXIS;
+    assert!(
+        (dates - foot::height(&app.theme)..dates).contains(&plain),
+        "the label is drawn just above the dates, not at {plain}"
+    );
 
     host.load_plugin(&crate::test_support::shell_wasm(), &[])
         .unwrap();
@@ -2576,6 +2581,10 @@ fn toasts_and_notices_sit_above_the_dates_and_the_status_bar() {
     assert!(
         (app.toast_above(&host, window) - (status + notice)).abs() < 0.001,
         "in the dialog, which has no dates"
+    );
+    assert!(
+        (app.clear_of_chart(&host, window) - (AXIS + status)).abs() < 0.001,
+        "the notice under the dialog stays above the dates"
     );
 
     let plain = empty_folder("toast-above-plain");
