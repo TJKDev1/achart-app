@@ -146,6 +146,13 @@ impl Ledger {
         format!("account:{id}")
     }
 
+    /// The name that a node claims the account with this [id](Title::id) by. The host takes 64 bytes
+    /// at most, and an id can be longer, so this has a sum of it.
+    #[must_use]
+    pub fn claim(id: &str) -> String {
+        format!("account:{:016x}", bytes::sum(id.as_bytes().iter()))
+    }
+
     /// The account with this id in this [market](Title::market) from what the store answered for its
     /// [`key`](Self::key), or `None` if it said that nothing is there. It keeps the currency and the
     /// steps of prices and sizes it began with.

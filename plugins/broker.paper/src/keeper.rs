@@ -267,7 +267,7 @@ impl<S: Store> Keeper<S> {
 
     /// Claims the account at the time `now`.
     fn claim(&mut self, now: Time) -> State {
-        match self.store.claim(&Ledger::key(&self.wanted.id)) {
+        match self.store.claim(&Ledger::claim(&self.wanted.id)) {
             Ok(answer) => State::Claiming(answer),
             Err(error) => unclaimed(&error, now),
         }

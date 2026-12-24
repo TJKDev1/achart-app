@@ -150,13 +150,18 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// A sum of `bytes` without the place of the checksum (FNV-1a). A change to any one byte changes it.
+/// A sum of `bytes` without the place of the checksum.
 fn checksum(bytes: &[u8]) -> u64 {
     let summed = bytes
         .iter()
         .take(VERSION_BYTES)
         .chain(bytes.iter().skip(HEAD_BYTES));
-    summed.fold(0xCBF2_9CE4_8422_2325, |sum, &byte| {
+    sum(summed)
+}
+
+/// A sum of `bytes` (FNV-1a). A change to any one byte changes it.
+pub(super) fn sum<'a>(bytes: impl Iterator<Item = &'a u8>) -> u64 {
+    bytes.fold(0xCBF2_9CE4_8422_2325, |sum, &byte| {
         (sum ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3)
     })
 }

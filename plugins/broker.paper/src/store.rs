@@ -53,9 +53,9 @@ pub(crate) trait Store: fmt::Debug {
 pub(crate) struct HostStore;
 
 impl Store for HostStore {
-    // PIN: storage::claim(name) with 56cfc741.
-    fn claim(&mut self, _name: &str) -> Answered<Pending<bool>> {
-        Ok(Pending::new(|| Some(Ok(true))))
+    fn claim(&mut self, name: &str) -> Answered<Pending<bool>> {
+        let mut token = storage::claim(name)?;
+        Ok(Pending::new(move || token.take()))
     }
 
     fn get(&mut self, key: &str) -> Answered<Pending<Option<Vec<u8>>>> {

@@ -132,6 +132,25 @@ fn buy(ledger: &mut Ledger, now: i64, count: i64) {
     see(ledger, now, 100.0);
 }
 
+/// The longest id an account can have is far over what the host takes.
+#[test]
+fn every_account_is_claimed_by_a_short_name_of_its_own() {
+    let long = "x".repeat(MAX_NAME - 1);
+    let ids = [
+        "",
+        "main",
+        "paper:src.kraken:BTC/USD",
+        "paper:src.kraken:BTC/EUR",
+    ];
+    let mut names: Vec<_> = ids.map(Ledger::claim).into();
+    names.extend(["a", "b"].map(|end| Ledger::claim(&format!("{long}{end}"))));
+    assert_eq!(names[0], "account:cbf29ce484222325");
+    assert!(names.iter().all(|name| name.len() == 24));
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), 6);
+}
+
 #[test]
 fn a_fill_is_read_with_all_of_its_columns() {
     let (mut ledger, mut store) = (opened(), Store::default());
