@@ -1,8 +1,9 @@
 //! `broker.paper`: a broker that fills orders on paper, at the prices of a live source.
 //!
-//! This is its account: what it holds, which orders rest, and when one fills (engine ADR 0105). It
-//! calls nothing of the engine's. The node around it (#199) hands [`Account::step`] what one update
-//! brought, and writes the [`Answer`]s, the [`OpenOrder`]s and the [`Standing`] to its outputs.
+//! Its account knows what it holds, which orders rest, and when one fills (engine ADR 0105). That
+//! part calls nothing of the engine's. The node around it hands [`Account::step`] what one update
+//! brought, and writes the [`Answer`]s, the [`OpenOrder`]s and the [`Standing`] to its outputs, once
+//! they are saved.
 //!
 //! # A step
 //!
@@ -20,8 +21,13 @@
 //! its market, rounds up for a buy and down for a sale. A size rounds down.
 //!
 //! What a resting buy may cost and what a resting sale may sell is claimed, and no other order can
-//! use it, but for an order by hand (see [below](#by-hand-first)). The cash and the coins are therefore never below 0. What is held under the market's
-//! smallest order can't be sold until more is bought.
+//! use it, but for an order by hand (see [below](#by-hand-first)). The cash and the coins are
+//! therefore never below 0. What is held under the market's smallest order can't be sold until more
+//! is bought.
+//!
+//! The steps and the smallest order come from the source, and a new account waits for them. A saved
+//! one keeps those it began with, also when the exchange changes them later. An order can then be
+//! finer than the market allows, which does no harm on paper.
 //!
 //! An order fills whole. Only a buy that got a worse price than it counted with can lack cash. It
 //! is then cut down to what the cash pays for, and the rest ends. So there is no order here that
@@ -62,9 +68,9 @@
 //!   on before: a strategy's that is dated no later than the last bar the sale could fill in, or one
 //!   by hand from before that bar ended. The new one counts as any other: it lives one bar without an
 //!   `until`, or is refused if the old one had one, and it gets only coins that no other order
-//!   claims. So a stop never comes back beside its successor, nor for another position. A buy whose
+//!   claims. It is as old as the sale it replaces. So a stop never comes back beside its successor, nor for another position. A buy whose
 //!   time is over, and any order that filled, was cancelled or was replaced, has ended for good. The
-//!   newest 50 such sales are kept.
+//!   newest 30 such sales are kept.
 //! - A cancel of an order whose time is over does nothing, so a row can still move a stop then.
 //! - A sale placed at the market sets aside the orders that claim what it needs, and once it filled
 //!   they are cut down to what is held. Those of the input that sold go first, then those of the
@@ -85,8 +91,9 @@
 //! At each price the orders by hand trade before those of a strategy, whichever came first (engine ADR
 //! 0105):
 //!
-//! - A strategy's sale at the market that waits for a price claims nothing against an order by hand.
-//!   When it trades, it sells what orders by hand leave, or ends if that is nothing.
+//! - A strategy's sale at the market or for one bar claims nothing against an order by hand while it
+//!   waits for its price. When it trades, it sells what orders by hand leave, or ends if that is
+//!   nothing. A sale by hand at the market sets aside one that is for one bar.
 //! - Nor does a strategy's stop that was reached and waits, against a sale by hand at the market.
 //! - A sale of a strategy neither sets aside nor cuts an order by hand, nor keeps one set aside that a
 //!   sale by hand did.
