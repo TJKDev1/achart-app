@@ -384,6 +384,7 @@ impl<A: Actions> Workstation<A> {
             Message::SelectTab(tab) => self.select_tab(window, tab),
             Message::SetTimeframe(timeframe) => {
                 if let Some(chart) = self.active_chart_id(window) {
+                    let timeframe = &timeframe;
                     drop(self.call(ShellCall::SetTimeframe { chart, timeframe }));
                 }
             }

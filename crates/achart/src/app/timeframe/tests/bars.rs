@@ -5,24 +5,28 @@ use std::cell::Cell;
 
 use achart_core::{ChartId, ColumnValues, NodeId, Owner, Setting, Timestamp};
 use achart_desktop::{
-    Host, LayerTarget, LogicalSize, MultiWindowApp as _, PaletteAction, PaletteEffect, Subject,
-    TargetScope, Variant, WindowKey,
+    CommandRef, Host, LayerTarget, LogicalSize, MultiWindowApp as _, PaletteAction, PaletteEffect,
+    Preferences, Subject, TargetScope, Variant, WindowKey, chord_from_text,
 };
 use achart_draw::Point;
 use achart_draw::input::{
     Button, Input, Modifiers, NamedKey, PointerAction, PointerEvent, TextEvent,
 };
+use achart_host::Command;
 use achart_host::palette::PlanStep;
-use achart_palette::check_plan;
+use achart_palette::{KeyEdit, check_plan};
 use achart_view::LinkGroup;
 
-use super::{chart_in, pick, shown, split};
+use super::{chart_in, pick, show_catalog, show_kraken, shown, split};
 use crate::app::tests::type_in;
-use crate::app::{AChart, NEW_WORKSPACE, OPEN, PALETTE_ADD, PALETTE_SYMBOLS, REDO, UNDO};
+use crate::app::{
+    AChart, DARK_MODE, NEW_WORKSPACE, OPEN, PALETTE, PALETTE_ADD, PALETTE_SYMBOLS, REDO, UNDO,
+};
 use crate::bundled::{LINE, MOVING_AVERAGE, VOLUME};
 use crate::settings_ui::{Action, Change, EditTarget};
 use crate::test_support::{
-    bars_with_volume, catalog_wasm, empty_folder, find_text_origin, full_app, named_key_press,
+    FEED_ID, bars_with_volume, catalog_wasm, empty_folder, feed_wasm, find_text_origin, full_app,
+    named_key_press,
 };
 use crate::{charts, workspace};
 
@@ -211,15 +215,101 @@ fn the_menus_load_their_bars() {
     click(&mut app, &mut host, window, "More", WIDE);
     click(&mut app, &mut host, window, "5m", WIDE);
     check(&mut app, &mut host, chart, 5, "5m");
-    // The menu now reads as the chart's timeframe. The sample has no weeks.
+    // The menu now reads as the chart's timeframe.
     click(&mut app, &mut host, window, "5m", WIDE);
-    click(&mut app, &mut host, window, "1W", WIDE);
-    check(&mut app, &mut host, chart, 5, "5m");
+    click(&mut app, &mut host, window, "1m", WIDE);
+    check(&mut app, &mut host, chart, 1, "1m");
     let drawn = app.draw(&mut host, window, NARROW).unwrap();
     assert!(find_text_origin(&drawn, "4h").is_none(), "only the menu");
-    click(&mut app, &mut host, window, "5m", NARROW);
+    click(&mut app, &mut host, window, "1m", NARROW);
     click(&mut app, &mut host, window, "4h", NARROW);
     check(&mut app, &mut host, chart, 240, "4h");
+}
+
+#[test]
+fn the_bar_offers_the_timeframes_the_charts_source_has() {
+    let folder = empty_folder("bars-offered");
+    let (mut app, mut host, window) = full_app(&folder);
+    let chart = chart_in(&app, window);
+    let offers = |app: &mut AChart, host: &mut Host, menu: &str, size| {
+        click(app, host, window, menu, size);
+        let drawn = app.draw(host, window, size).unwrap();
+        let offered = ["1m", "5m", "15m", "30m", "1h", "4h", "1D", "1W", "15D"]
+            .into_iter()
+            .filter(|timeframe| find_text_origin(&drawn, timeframe).is_some())
+            .collect::<Vec<_>>();
+        app.input(host, window, &named_key_press(NamedKey::Escape), size)
+            .unwrap();
+        offered
+    };
+    let sample = ["1m", "5m", "15m", "1h", "4h", "1D"];
+    assert_eq!(offers(&mut app, &mut host, "More", WIDE), sample);
+    assert_eq!(offers(&mut app, &mut host, "1h", NARROW), sample);
+
+    show_kraken(&app, &mut host, window, chart, "ETH/USD");
+    app.rebuild_keymap(&mut host);
+    let kraken = ["1m", "5m", "15m", "30m", "1h", "4h", "1D", "1W", "15D"];
+    assert_eq!(offers(&mut app, &mut host, "More", WIDE), kraken);
+    let rows = crate::app::user_commands(&host).commands;
+    let is_listed = |command: &Command| command.id.starts_with("chart.timeframe.");
+    assert!(!rows.iter().any(is_listed), "only the shell reads the list");
+
+    show_catalog(&mut app, &mut host, window, chart);
+    app.rebuild_keymap(&mut host);
+    let drawn = app.draw(&mut host, window, WIDE).unwrap();
+    for control in ["1h", "4h", "More"] {
+        assert!(find_text_origin(&drawn, control).is_none(), "{control}");
+    }
+}
+
+#[test]
+fn a_changed_shortcut_keeps_the_sources_timeframes() {
+    let folder = empty_folder("bars-rebound");
+    let (mut app, mut host, window) = full_app(&folder);
+    let offers_week = |app: &mut AChart, host: &mut Host| {
+        click(app, host, window, "More", WIDE);
+        let drawn = app.draw(host, window, WIDE).unwrap();
+        app.input(host, window, &named_key_press(NamedKey::Escape), WIDE)
+            .unwrap();
+        assert!(find_text_origin(&drawn, "5m").is_some(), "the menu is open");
+        find_text_origin(&drawn, "1W").is_some()
+    };
+    assert!(!offers_week(&mut app, &mut host), "the sample has no weeks");
+
+    assert!(app.run_command(&mut host, window, PALETTE));
+    app.text(&mut host, window, TextEvent::Commit("Dark mode".into()))
+        .unwrap();
+    press(&mut app, &mut host, window, NamedKey::ArrowRight);
+    // Another run's edit of the keys makes this one tell the shell the commands again.
+    let mut other = Preferences::open(host.preferences().unwrap().path()).unwrap();
+    let mut keys = other.keys().clone();
+    let dark = CommandRef {
+        owner: achart_desktop::Owner::App,
+        command: DARK_MODE.into(),
+    };
+    keys.set(chord_from_text("primary+j").unwrap(), Some(dark));
+    other.set_keys(keys).unwrap();
+    let before = app.keymap.clone();
+    app.rebind(&mut host, window, &KeyEdit::Remove);
+    assert!(app.keymap != before, "the commands went out again");
+    app.close_palette(&mut host);
+    assert!(!offers_week(&mut app, &mut host));
+}
+
+#[test]
+fn a_source_without_a_name_gets_its_timeframes_too() {
+    let folder = empty_folder("bars-nameless");
+    let (_app, mut host, _window) = full_app(&folder);
+    host.load_plugin(&feed_wasm(), &[]).unwrap();
+    let listed = crate::app::shell_commands(&host).commands;
+    let of_feed = |id: &str| {
+        let found = listed.iter().find(|command| command.id == id);
+        found.map(|command| command.title.clone())
+    };
+    let hour = of_feed(&format!("chart.timeframe.{FEED_ID}.1h"));
+    // The View names a chart's source so, by its id without a name of its own.
+    assert_eq!(hour.as_deref(), Some(FEED_ID));
+    assert!(of_feed("chart.timeframe").is_some());
 }
 
 #[test]

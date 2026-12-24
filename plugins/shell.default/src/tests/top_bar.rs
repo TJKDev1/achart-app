@@ -457,16 +457,16 @@ fn top_bar_controls_set_timeframes_and_run_app_commands() {
     assert_eq!(
         picked,
         [
-            Message::SetTimeframe("15m"),
-            Message::SetTimeframe("1h"),
-            Message::SetTimeframe("4h"),
-            Message::SetTimeframe("1d"),
+            Message::SetTimeframe("15m".into()),
+            Message::SetTimeframe("1h".into()),
+            Message::SetTimeframe("4h".into()),
+            Message::SetTimeframe("1d".into()),
         ],
         "1D sends the chart's 1d timeframe"
     );
     assert!(matches!(
         &menu(&top, "More").items[0],
-        MenuItem::Action(a) if a.on_select == Some(Message::SetTimeframe("1m"))
+        MenuItem::Action(a) if a.on_select == Some(Message::SetTimeframe("1m".into()))
     ));
     assert_eq!(pressed(&top, "BTCUSDT"), Message::OpenSource);
     assert_eq!(pressed(&top, "Search"), Message::Search);
@@ -925,6 +925,92 @@ fn a_narrow_top_bar_drops_chart_controls_in_order() {
     );
 }
 
+/// The app's command that says that the source named `name` has `timeframe`.
+fn timeframe_of(name: &str, timeframe: &str) -> InstalledCommand {
+    InstalledCommand {
+        title: name.into(),
+        ..installed_command(None, &format!("chart.timeframe.src.one.{timeframe}"), None)
+    }
+}
+
+/// The timeframes the bar of `view` offers: those side by side, then the menu's label and its items.
+fn offered(view: &WindowView, installed: &Installed, compact: Compact) -> Vec<String> {
+    let state = LayoutState::default();
+    let controls = chart_controls(view, &state, &bar(installed, &[], false), compact);
+    let mut offered = Vec::new();
+    for found in controls.iter().flat_map(walk) {
+        if let Widget::Segmented(choices) = found
+            && choices.label == "Timeframe"
+        {
+            offered.extend(choices.options.iter().map(ToString::to_string));
+            let picked = choices.on_select.as_ref().unwrap();
+            let last = choices.options.len() - 1;
+            assert_eq!(picked.message(last + 1), picked.message(last));
+        }
+        if let Widget::Menu(menu) = found
+            && menu.key == achart_ui::Key::named("top.more-timeframes")
+        {
+            offered.push(format!("{}:", menu.label));
+            offered.extend(items(menu));
+        }
+    }
+    offered
+}
+
+#[test]
+fn the_bar_offers_the_timeframes_the_app_lists_for_the_charts_source() {
+    let (mut view, mut installed) = crowded();
+    let wide = Compact::Full;
+    // Until the app says that it lists them, the bar has some of its own.
+    let any = ["15m", "1h", "4h", "1D", "More:", "1m", "5m", "30m", "1W"];
+    assert_eq!(offered(&view, &installed, wide), any);
+    installed.commands.push(InstalledCommand {
+        title: "Timeframes".into(),
+        ..installed_command(None, "chart.timeframe", None)
+    });
+    let none: [&str; 0] = [];
+    assert_eq!(offered(&view, &installed, wide), none, "it lists none");
+    // Another source of the same name has some of them too.
+    let again = InstalledCommand {
+        title: "Kraken".into(),
+        ..installed_command(None, "chart.timeframe.src.two.1h", None)
+    };
+    for timeframe in ["5m", "1h", "1d", "15d"] {
+        installed.commands.push(timeframe_of("Kraken", timeframe));
+    }
+    installed.commands.push(again);
+    installed.commands.push(timeframe_of("Sample", "4h"));
+    let of_plugin = InstalledCommand {
+        plugin: Some("other".into()),
+        ..timeframe_of("Kraken", "30m")
+    };
+    installed.commands.push(of_plugin);
+    let more = ["1h", "1D", "More:", "5m", "15D"];
+    assert_eq!(offered(&view, &installed, wide), more);
+    let menu = ["1h:", "5m", "1h", "1D", "15D"];
+    assert_eq!(offered(&view, &installed, Compact::TimeframeMenu), menu);
+    view.charts[0].timeframe = "15d".into();
+    let chosen = ["1h", "1D", "15D:", "5m", "15D"];
+    assert_eq!(offered(&view, &installed, wide), chosen);
+
+    let named = |view: &mut WindowView, name: &str| {
+        view.charts[0].source.as_mut().unwrap().name = name.into();
+    };
+    named(&mut view, "Sample");
+    let gone = ["4h", "15D:", "15D"];
+    assert_eq!(offered(&view, &installed, wide), gone, "still chosen");
+    view.charts[0].timeframe = "4h".into();
+    assert_eq!(offered(&view, &installed, wide), ["4h"], "no empty menu");
+    view.charts[0].timeframe = "15d".into();
+    installed.commands.push(timeframe_of("Daily", "2d"));
+    named(&mut view, "Daily");
+    assert_eq!(offered(&view, &installed, wide), ["15D:", "2D"]);
+    named(&mut view, "File");
+    for compact in [wide, Compact::TimeframeMenu] {
+        assert_eq!(offered(&view, &installed, compact), none, "{compact:?}");
+    }
+}
+
 #[test]
 fn the_timeframe_menu_lists_every_timeframe() {
     let (view, installed) = crowded();
@@ -944,7 +1030,7 @@ fn the_timeframe_menu_lists_every_timeframe() {
     );
     assert!(matches!(
         &menu.items[6],
-        MenuItem::Action(a) if a.on_select == Some(Message::SetTimeframe("1d"))
+        MenuItem::Action(a) if a.on_select == Some(Message::SetTimeframe("1d".into()))
     ));
     let mut blank = view.clone();
     blank.charts[0].timeframe = String::new();

@@ -702,7 +702,7 @@ fn chart_messages_update_tabs_timeframe_link_and_splits() {
         "selecting second chart tab isolates chart 2"
     );
 
-    shell.apply_message(WindowId(0), Message::SetTimeframe("15m"));
+    shell.apply_message(WindowId(0), Message::SetTimeframe("15m".into()));
     assert_eq!(
         shell.actions.calls.last(),
         Some(&Recorded::SetTimeframe(ChartId(2), "15m".into())),

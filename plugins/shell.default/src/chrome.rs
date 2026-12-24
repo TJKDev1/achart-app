@@ -39,12 +39,16 @@ const ALL_TAB: usize = 0;
 /// What that tab says.
 const ALL_LABEL: &str = "All";
 
-/// The timeframes the top bar shows side by side: 15m 1h 4h 1D.
+/// The timeframes the top bar shows side by side where a chart's source has them: 15m 1h 4h 1D.
 pub(crate) const TIMEFRAMES: [&str; 4] = ["15m", "1h", "4h", "1d"];
-/// The other timeframes, in the More menu after them.
-pub(crate) const MORE_TIMEFRAMES: [&str; 4] = ["1m", "5m", "30m", "1w"];
-/// Every timeframe, shortest first, for the single menu a narrow top bar shows instead.
-const ALL_TIMEFRAMES: [&str; 8] = ["1m", "5m", "15m", "30m", "1h", "4h", "1d", "1w"];
+/// The timeframes the bar offers for an app that never lists those of its sources
+/// ([`LISTS_TIMEFRAMES`]).
+const ANY_TIMEFRAMES: [&str; 8] = ["1m", "5m", "15m", "30m", "1h", "4h", "1d", "1w"];
+/// The prefix of the commands the app lists its sources' timeframes with. The source's plugin and the
+/// timeframe follow it, as in `chart.timeframe.src.kraken.4h`, and the title is the source's name.
+const TIMEFRAME_PREFIX: &str = "chart.timeframe.";
+/// The command with which the app says it lists them, also when no source has any.
+const LISTS_TIMEFRAMES: &str = "chart.timeframe";
 /// The prefix of the app's chart-type commands, which the series kind follows, as in
 /// `chart.type.chart.line` (the engine's `CHART_TYPE_COMMAND`).
 pub(crate) const CHART_TYPE_PREFIX: &str = "chart.type.";
@@ -168,6 +172,27 @@ pub(crate) fn chart_types(installed: &Installed) -> Vec<ChartType> {
         .collect()
 }
 
+/// The timeframes the source of `chart` has, in its order. The app lists them as commands, since the
+/// View doesn't have them (achartengine#1050). All the shell knows of the source is its name, so two
+/// sources of one name share what they have, each timeframe once.
+pub(crate) fn timeframes<'a>(installed: &'a Installed, chart: &WindowChart) -> Vec<&'a str> {
+    if !has_app_command(installed, LISTS_TIMEFRAMES) {
+        return ANY_TIMEFRAMES.to_vec();
+    }
+    let mut timeframes = Vec::new();
+    for command in &installed.commands {
+        if command.plugin.is_none()
+            && source_name(chart) == Some(command_label(command))
+            && let Some(of_source) = command.id.strip_prefix(TIMEFRAME_PREFIX)
+            && let Some((_, timeframe)) = of_source.rsplit_once('.')
+            && !timeframes.contains(&timeframe)
+        {
+            timeframes.push(timeframe);
+        }
+    }
+    timeframes
+}
+
 /// Whether a chart lost its prices with a removed plugin, which the app says by listing
 /// [`PRICES_COMMAND`]. A chart's readout may then be another series' value, such as volume.
 pub(crate) fn price_is_removed(installed: &Installed) -> bool {
@@ -186,7 +211,7 @@ pub(crate) enum Message {
     UsePointer,
     /// Pick `All` or isolate one chart tab in the window.
     SelectTab(Tab),
-    SetTimeframe(&'static str),
+    SetTimeframe(String),
     /// Draw the active chart's prices with this kind of series.
     SetChartType(String),
     SetLink(Option<LinkGroup>),
@@ -342,13 +367,13 @@ pub(crate) fn chart_controls(
     let Some(active) = active else {
         return controls;
     };
-    if compact < Compact::TimeframeMenu {
-        controls.push(group(vec![
-            timeframe_segments(active),
-            more_timeframes_menu(active),
-        ]));
-    } else if compact < Compact::NoTimeframe {
-        controls.push(timeframe_menu(active));
+    let timeframes = timeframes(bar.installed, active);
+    if !timeframes.is_empty() && compact < Compact::NoTimeframe {
+        controls.push(if compact < Compact::TimeframeMenu {
+            timeframe_controls(active, &timeframes)
+        } else {
+            timeframe_menu(active, &timeframes)
+        });
     }
     let types = chart_types(bar.installed);
     // The app marks the type of the chart with the keyboard, which isn't the active one until the
@@ -1032,50 +1057,76 @@ pub(crate) fn timeframe_label(timeframe: &str) -> Cow<'_, str> {
     Cow::Borrowed(timeframe)
 }
 
-/// The four main timeframes side by side, none chosen when the chart is on another one.
-fn timeframe_segments(active: &WindowChart) -> Widget<'static, Message> {
-    let options = TIMEFRAMES
+/// Those of `offered` that are among the four main [`TIMEFRAMES`] side by side, none chosen when the
+/// chart is on another one, and the others in a menu, labelled with the chart's then. A chart can be on
+/// one its source doesn't offer any more, which the menu has alone if there are no others.
+fn timeframe_controls(active: &WindowChart, offered: &[&str]) -> Widget<'static, Message> {
+    let main: Vec<String> = TIMEFRAMES
+        .iter()
+        .filter(|timeframe| offered.contains(timeframe))
+        .map(|&timeframe| timeframe.to_owned())
+        .collect();
+    let is_main = |timeframe: &str| main.iter().any(|one| one == timeframe);
+    let mut others: Vec<&str> = offered
+        .iter()
+        .copied()
+        .filter(|timeframe| !is_main(timeframe))
+        .collect();
+    let other = !active.timeframe.is_empty() && !is_main(&active.timeframe);
+    if other && others.is_empty() {
+        others.push(&active.timeframe);
+    }
+    let mut controls = Vec::new();
+    if !others.is_empty() {
+        let chosen = other.then(|| timeframe_label(&active.timeframe).into_owned());
+        let items = timeframe_items(&others);
+        controls.push(choice_menu(KEY_MORE_TIMEFRAMES, chosen, "More", items));
+    }
+    if !main.is_empty() {
+        controls.insert(0, timeframe_segments(active, main));
+    }
+    group(controls)
+}
+
+/// The timeframes `main` side by side.
+fn timeframe_segments(active: &WindowChart, main: Vec<String>) -> Widget<'static, Message> {
+    let options = main
         .iter()
         .map(|timeframe| Cow::Owned(timeframe_label(timeframe).into_owned()))
         .collect();
-    let selected = TIMEFRAMES
+    let selected = main
         .iter()
-        .position(|&timeframe| timeframe == active.timeframe)
-        .unwrap_or(TIMEFRAMES.len());
-    Widget::segmented(KEY_TIMEFRAME, "Timeframe", options, selected, |index| {
-        // An index past the four (the segment's "none chosen") reads as the last.
-        let [.., last] = TIMEFRAMES;
-        Message::SetTimeframe(TIMEFRAMES.get(index).copied().unwrap_or(last))
-    })
+        .position(|timeframe| *timeframe == active.timeframe)
+        .unwrap_or(main.len());
+    Widget::segmented(
+        KEY_TIMEFRAME,
+        "Timeframe",
+        options,
+        selected,
+        move |index| {
+            // An index past the last (the segment's "none chosen") reads as the last.
+            let picked = main.get(index).or(main.last());
+            Message::SetTimeframe(picked.cloned().unwrap_or_default())
+        },
+    )
 }
 
-/// The other timeframes, labelled with the chart's when it isn't one of the four.
-fn more_timeframes_menu(active: &WindowChart) -> Widget<'static, Message> {
-    let other = !active.timeframe.is_empty() && !TIMEFRAMES.contains(&active.timeframe.as_str());
-    let chosen = other.then(|| timeframe_label(&active.timeframe).into_owned());
-    let items = MORE_TIMEFRAMES
+/// A menu item for each of `timeframes`.
+fn timeframe_items(timeframes: &[&str]) -> Vec<MenuItem<'static, Message>> {
+    timeframes
         .iter()
         .map(|&timeframe| {
             let label = timeframe_label(timeframe).into_owned();
-            MenuItem::action(label, Message::SetTimeframe(timeframe))
+            MenuItem::action(label, Message::SetTimeframe(timeframe.to_owned()))
         })
-        .collect();
-    choice_menu(KEY_MORE_TIMEFRAMES, chosen, "More", items)
+        .collect()
 }
 
-/// Every timeframe in one menu, labelled with the chart's, for a narrow top bar.
-fn timeframe_menu(active: &WindowChart) -> Widget<'static, Message> {
+/// Every timeframe of `offered` in one menu, labelled with the chart's, for a narrow top bar.
+fn timeframe_menu(active: &WindowChart, offered: &[&str]) -> Widget<'static, Message> {
     let chosen = Some(timeframe_label(&active.timeframe).into_owned())
         .filter(|timeframe| !timeframe.is_empty());
-    let items = ALL_TIMEFRAMES
-        .iter()
-        .map(|&timeframe| {
-            MenuItem::action(
-                timeframe_label(timeframe).into_owned(),
-                Message::SetTimeframe(timeframe),
-            )
-        })
-        .collect();
+    let items = timeframe_items(offered);
     choice_menu(KEY_MORE_TIMEFRAMES, chosen, "Timeframe", items)
 }
 
