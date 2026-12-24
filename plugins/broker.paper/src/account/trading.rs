@@ -1,8 +1,8 @@
 //! What the prices do to the orders that rest, and how an order ends.
 
-use super::{Answer, Doing, OWN_IDS, Reason};
-use crate::amounts::{Market, Side, value};
-use crate::orders::{Life, Name, Order};
+use super::{Answer, Doing, Reason};
+use crate::amounts::{Market, Side, part_of, value};
+use crate::orders::{Life, Name, Order, Row};
 use crate::prices::{Bar, Prices, Shown, Trade, trade};
 use crate::{Time, UNTIL_CANCELLED};
 
@@ -37,8 +37,9 @@ impl Doing<'_> {
         for order in &mut self.account.resting {
             order.after = order.after.max(bar.time);
             if let Life::OneBar { placed, bar: its } = &mut order.life {
-                // Its bar may be gone, or the ones up to it. It counts from the bar shown now.
-                *placed = order.name.placed_in(bar.time);
+                // Its bar may be gone, or the ones up to it. After a jump back it counts from the bar
+                // shown now. One that is new counts as any other.
+                *placed = order.name.placed_in(bar.time).min(*placed);
                 *its = its.map(|its| its.min(bar.time));
             }
         }
@@ -100,6 +101,9 @@ impl Doing<'_> {
         let fee = order.costs.fee_on(value);
         match order.side {
             Side::Buy => {
+                let held = self.account.held;
+                let before = part_of(self.account.paid, held);
+                self.account.paid = (before + value, held + size);
                 self.account.cash -= value + fee;
                 self.account.held += size;
             }
@@ -114,32 +118,37 @@ impl Doing<'_> {
             price: Some(market.price(price)),
             fee: market.cash(fee),
             reason: (size < order.size).then_some(Reason::CutToCash),
-            ..self.about(order.name)
+            ..self.about_order(&order)
         };
         self.answers.push(answer);
         if let Some(price) = order.stop_loss {
-            self.place_stop(order.name, size, (price, bar));
+            self.place_stop(&order, size, (price, bar));
         }
     }
 
-    /// Places the stop at `price` for the `size` that the order called `entry` bought in `bar`. It
-    /// counts as placed then, so it waits for the next closing price.
+    /// Places the stop at `price` for the `size` that `entry` bought in `bar`. It counts as placed
+    /// then, so it waits for the next closing price.
     ///
     /// If the price is past the stop already, it closes at the market.
-    fn place_stop(&mut self, entry: Name, size: i64, (price, bar): (i64, &Bar)) {
-        let Some(name) = self.name_stop(entry) else {
+    fn place_stop(&mut self, entry: &Order, size: i64, (price, bar): (i64, &Bar)) {
+        let seen = self.account.seen(entry.name.strategy);
+        let Some(id) = entry.stop_id.or_else(|| seen.stop_id(entry.name)) else {
             return;
         };
+        let name = Name { id, ..entry.name };
+        seen.names.insert(name);
         let stop = self.account.market.price(price);
         let order = Order {
             name,
             side: Side::Sell,
             size,
+            asked: size,
             limit: None,
             stop: Some(price),
             reached: bar.close.is_some_and(|close| close <= stop),
             life: Life::Until(UNTIL_CANCELLED),
             stop_loss: None,
+            stop_id: None,
             worst: 1,
             costs: self.account.costs,
             after: self.account.newest_time(),
@@ -147,21 +156,6 @@ impl Doing<'_> {
             aside: false,
         };
         self.rest(order, None);
-    }
-
-    /// The name of the stop of the order called `entry`: its time, and its id with the first free
-    /// multiple of 2^32 added.
-    fn name_stop(&mut self, entry: Name) -> Option<Name> {
-        let names = &mut self.account.seen(entry.strategy).names;
-        // The entry's own name is none of these, so as many tries as there are names find a free
-        // one.
-        let free = (1_i64..).take(names.len()).find_map(|turn| {
-            let id = turn.checked_mul(OWN_IDS)?.checked_add(entry.id)?;
-            let name = Name { id, ..entry };
-            (!names.contains(&name)).then_some(name)
-        })?;
-        names.insert(free);
-        Some(free)
     }
 
     /// Ends the order called `name`, if it rests.
@@ -225,8 +219,15 @@ impl Doing<'_> {
         }
     }
 
-    pub(super) fn refuse(&mut self, name: Name, reason: Reason) {
+    /// Refuses the `row` that asks for an order called `name`.
+    pub(super) fn refuse(&mut self, name: Name, row: &Row, reason: Reason) {
+        let known = |number: Option<f64>| number.filter(|number| number.is_finite());
+        let asked = known(row.quantity);
         let answer = Answer {
+            asked,
+            limit: known(row.limit),
+            stop: known(row.stop),
+            closes: asked.is_some_and(f64::is_sign_negative),
             reason: Some(reason),
             ..self.about(name)
         };
@@ -237,7 +238,7 @@ impl Doing<'_> {
     pub(super) fn ended(&mut self, order: &Order, reason: Reason) -> Answer {
         Answer {
             reason: Some(reason),
-            ..self.about(order.name)
+            ..self.about_order(order)
         }
     }
 
@@ -246,9 +247,22 @@ impl Doing<'_> {
         let answer = Answer {
             remaining: order.side.signed(self.account.market.size(order.size)),
             reason: cut,
-            ..self.about(order.name)
+            ..self.about_order(order)
         };
         self.answers.push(answer);
+    }
+
+    /// The same as [`about`](Self::about) for an order that was placed.
+    fn about_order(&mut self, order: &Order) -> Answer {
+        let market = self.account.market;
+        let price = |steps: Option<i64>| steps.map(|steps| market.price(steps));
+        Answer {
+            asked: Some(order.side.signed(market.size(order.asked))),
+            limit: price(order.limit),
+            stop: price(order.stop),
+            closes: order.side == Side::Sell,
+            ..self.about(order.name)
+        }
     }
 
     /// An answer about `name` that nothing filled and nothing rests, dated no earlier than the last
@@ -265,6 +279,10 @@ impl Doing<'_> {
             price: None,
             remaining: 0.0,
             fee: 0.0,
+            asked: None,
+            limit: None,
+            stop: None,
+            closes: false,
             reason: None,
         }
     }
@@ -287,9 +305,12 @@ fn price_for(order: &mut Order, bar: &Bar, market: Market) -> Option<i64> {
         Shown::closing(bar)
     };
     // One that is set aside doesn't trade, nor does one placed in this step at its closing price.
-    // The bar is one of theirs all the same.
+    // The bar is one of theirs all the same, if it has the prices they need.
     let done = if order.aside || (order.fresh && !rested_before) {
-        bar.close.map_or(Trade::Missing, |_| Trade::No)
+        match trade(&mut order.clone(), shown, market) {
+            Trade::Missing => Trade::Missing,
+            Trade::At(_) | Trade::No | Trade::ReachedInside => Trade::No,
+        }
     } else {
         trade(order, shown, market)
     };

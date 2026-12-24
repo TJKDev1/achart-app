@@ -508,6 +508,59 @@ fn the_profit_counts_the_coins_at_the_last_closing_price() {
 }
 
 #[test]
+fn the_average_is_what_the_coins_held_cost() {
+    let mut paper = Paper::with(10_000, 0);
+    let average = |paper: &Paper| paper.account.standing().average;
+    assert_eq!(average(&paper), None);
+    let mut trade = |size, price| {
+        paper.hand(order(size));
+        paper.see(tick(0, price));
+        average(&paper)
+    };
+    assert_eq!(trade(1.0, 100.0), Some(100.0), "before the fee");
+    assert_eq!(trade(1.0, 110.0), Some(105.0));
+    // A sale leaves it as it is, at any price.
+    assert_eq!(trade(-1.5, 200.0), Some(105.0));
+    assert_eq!(trade(0.5, 95.0), Some(100.0));
+    assert_eq!(trade(-1.0, 50.0), None);
+    assert_eq!(trade(1.0, 60.1), Some(60.1), "it starts over");
+    // Between two price steps.
+    let uneven = trade(2.0, 60.2).unwrap();
+    assert!((uneven - 180.5 / 3.0).abs() < 1e-9, "{uneven}");
+}
+
+#[test]
+fn an_answer_has_what_its_order_asked_for() {
+    let mut paper = Paper::new();
+    let asked = |answers: &[crate::Answer]| {
+        let asked = answers
+            .iter()
+            .map(|answer| (answer.limit, answer.stop, answer.closes));
+        asked.collect::<Vec<_>>()
+    };
+    let both = |size| Row {
+        stop: Some(100.0),
+        ..limit(size, 101.0)
+    };
+    let buy = (Some(101.0), Some(100.0), false);
+    assert_eq!(asked(&paper.hand(both(1.0)).1), [buy]);
+    assert_eq!(asked(&paper.see(tick(0, 100.5))), [buy]);
+    let sale = (Some(101.0), Some(100.0), true);
+    let (name, _) = paper.hand(both(-1.0));
+    let cancel = Row {
+        cancels: Some(name.time),
+        ..Row::default()
+    };
+    assert_eq!(asked(&paper.hand(cancel).1), [sale]);
+    // And one that is refused what its row had, if that is a number.
+    assert_eq!(asked(&paper.hand(both(-0.001)).1), [sale]);
+    assert_eq!(asked(&paper.hand(both(0.001)).1), [buy]);
+    let (_, refused) = paper.hand(stop(-1.0, f64::NAN));
+    assert_eq!(why(&refused), [Reason::Invalid]);
+    assert_eq!(asked(&refused), [(None, None, true)]);
+}
+
+#[test]
 fn only_the_names_that_can_come_again_are_kept() {
     let mut paper = Paper::new();
     // Two at one time, of which one ended at once. The stop of the other can't get its name.
@@ -569,4 +622,76 @@ fn an_account_can_hold_only_what_it_can_count() {
     let up_to_the_most = rows(vec![cheap(1), the_rest(2, 4e12), the_rest(3, 0.001)]);
     let refused = [(by_hand_at(3), Reason::TooLarge)];
     assert_eq!(reasons(&account.step(&up_to_the_most)), refused);
+}
+
+#[test]
+fn an_answer_keeps_the_size_its_order_was_placed_with() {
+    let asked = |answers: &[crate::Answer]| {
+        let asked = answers
+            .iter()
+            .map(|answer| (answer.asked, answer.quantity, answer.reason));
+        asked.collect::<Vec<_>>()
+    };
+    let mut paper = Paper::new();
+    // It counts with 100, and the cash pays for five at 200. A part of a step isn't placed.
+    paper.hand(Row {
+        stop_loss: Some(50.0),
+        ..order(9.0001)
+    });
+    assert_eq!(
+        asked(&paper.see(tick(0, 200.0))),
+        [
+            (Some(9.0), 5.0, Some(Reason::CutToCash)),
+            (Some(-5.0), 0.0, None)
+        ],
+        "its stop has the size that filled"
+    );
+    // Cut down to what is held, replaced, and cancelled.
+    let (sale, answers) = paper.hand(limit(-20.0, 300.0));
+    let cut = (Some(-20.0), 0.0, Some(Reason::NothingFree));
+    assert_eq!(asked(&answers), [cut], "the stop has them all");
+    let stop = paper.resting()[0].0;
+    paper.hand(cancel_of(stop));
+    assert_ne!(sale, stop);
+    let (sale, answers) = paper.hand(limit(-20.0, 300.0));
+    assert_eq!(
+        asked(&answers),
+        [(Some(-20.0), 0.0, Some(Reason::CutToFree))]
+    );
+    let (sale, answers) = paper.hand(Row {
+        replaces: Some(sale.time),
+        ..limit(-3.0, 300.0)
+    });
+    assert_eq!(
+        asked(&answers),
+        [
+            (Some(-20.0), 0.0, Some(Reason::Replaced)),
+            (Some(-3.0), 0.0, None)
+        ]
+    );
+    let (_, answers) = paper.hand(cancel_of(sale));
+    assert_eq!(
+        asked(&answers),
+        [(Some(-3.0), 0.0, Some(Reason::Cancelled))]
+    );
+    // One that is refused has what its row asked for, if that is a number.
+    for (size, kept, reason) in [
+        (0.0004, Some(0.0004), Reason::TooSmall),
+        (-0.0004, Some(-0.0004), Reason::TooSmall),
+        (f64::NAN, None, Reason::Invalid),
+        (f64::NEG_INFINITY, None, Reason::Invalid),
+    ] {
+        let (_, answers) = paper.hand(order(size));
+        assert_eq!(asked(&answers), [(kept, 0.0, Some(reason))]);
+        assert_eq!(answers[0].closes, kept.is_some_and(|size| size < 0.0));
+    }
+}
+
+/// A row that cancels the order by hand called `name`.
+fn cancel_of(name: Name) -> Row {
+    Row {
+        id: Some(name.id),
+        cancels: Some(name.time),
+        ..Row::default()
+    }
 }

@@ -59,7 +59,7 @@ pub struct Row {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Life {
     /// The first bar after the one it was `placed` in that has the prices it needs. It has that
-    /// bar's time once it came.
+    /// bar's time once it came. `placed` is `Time::MAX` until the first bar after a gap arrives.
     OneBar {
         placed: Time,
         bar: Option<Time>,
@@ -74,6 +74,8 @@ pub(crate) struct Order {
     pub(crate) side: Side,
     /// In steps. It fills whole or ends, so this is also what is left of it.
     pub(crate) size: i64,
+    /// The size it was placed with, before any cut.
+    pub(crate) asked: i64,
     pub(crate) limit: Option<i64>,
     pub(crate) stop: Option<i64>,
     /// Whether the price reached the stop. The order is then a limit or a market order.
@@ -81,6 +83,8 @@ pub(crate) struct Order {
     pub(crate) life: Life,
     /// The price of the stop it gets once it fills, in steps.
     pub(crate) stop_loss: Option<i64>,
+    /// The id of that stop, once no row can take it any more.
+    pub(crate) stop_id: Option<i64>,
     /// The price its claim counts with.
     pub(crate) worst: i64,
     pub(crate) costs: Costs,

@@ -1593,5 +1593,17 @@ is a whole number of price step times size step, so no sum drifts. Only the fee 
 round, against the user. What a resting order may cost or sell is claimed, so neither cash nor coins
 go below 0. The crate's docs list what differs from the engine's `BacktestBroker`.
 
-A test runs random orders and prices and works out the cash and the coins a second time from the
-fills alone after every step.
+`Ledger` is the account with the history of its orders: the fill, the end or the refusal of each. It
+turns both into values for the plugin's store, and gives an answer out only once the save that has it
+is stored. If the store refuses a save, the broker drops the ledger with what it didn't tell and
+opens the account again, as after a restart. One value has the account and the newest part of the
+history, and pages of 128 orders have the older parts and never change. A save gives the new pages
+first and the account last, so a crash between two writes leaves the account as it was before. A full
+store can make room by giving up the oldest page. Each value begins with a version and a checksum.
+The account's also has its name and its market. One that is damaged, from a newer version or of
+another market is an error without an account, so nothing writes over it. An account that starts over
+has pages of its own, and the old ones can be deleted once it is saved. It still knows the rows it
+took in, so none counts twice. A test keeps the largest account under the 64 KiB of one host call.
+
+A test runs random orders and prices, sometimes with a restart in between, and works out the cash,
+the coins and their average cost a second time from the fills alone after every step.

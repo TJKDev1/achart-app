@@ -1,7 +1,7 @@
 //! Tests of sales: what they may sell, the stop of an order, and what is set aside.
 
 use super::{Paper, bar, fills, limit, order, reasons, stop, stop_of, tick, why};
-use crate::account::{Reason, Step};
+use crate::account::{OWN_IDS, Reason, Step};
 use crate::{Name, Prices, Row, UNTIL_CANCELLED};
 
 fn protected(row: Row, stop_loss: f64) -> Row {
@@ -85,7 +85,11 @@ fn the_stop_of_an_order_comes_with_its_fill() {
 #[test]
 fn a_stop_the_price_is_past_already_closes_at_the_market() {
     let mut paper = Paper::new();
-    let (name, _) = paper.hand(protected(limit(1.0, 95.0), 90.0));
+    let (name, _) = paper.hand(Row {
+        id: Some(7),
+        ..protected(limit(1.0, 95.0), 90.0)
+    });
+    let name = Name { id: 7, ..name };
     paper.see(bar(10, [100.0, 100.0, 85.0, 89.0]));
     assert_eq!(paper.position(), 1.0);
     // Even if the price came back.
@@ -280,7 +284,93 @@ fn a_stop_takes_the_next_free_name() {
     paper.see(tick(0, 100.0));
     let names = paper.resting().into_iter().map(|(name, _)| name);
     let ids: Vec<_> = names.map(|name| (name.time, name.id)).collect();
-    assert_eq!(ids, [(60, 0), (50, 2 << 32)]);
+    assert_eq!(ids, [(60, 0), (50, 3 << 32)]);
+}
+
+#[test]
+fn a_stop_takes_no_name_that_a_row_of_its_time_took() {
+    let (mut paper, first) = with_stop(1.0);
+    let rows = [
+        (0, None, protected(limit(1.0, 95.0), 70.0)),
+        (first.id, Some(first.time), stop(-1.0, 85.0)),
+    ];
+    // Each in a step of its own, so the name was free after the first.
+    for (id, replaces, row) in rows {
+        let row = Row {
+            time: 50,
+            id: Some(id),
+            replaces,
+            ..row
+        };
+        paper.step(Step {
+            hand_rows: vec![row],
+            ..Step::default()
+        });
+    }
+    paper.see(tick(10, 95.0));
+    let ids: Vec<_> = paper.resting().iter().map(|(name, _)| name.id).collect();
+    assert_eq!(ids, [1 << 32, 3 << 32]);
+}
+
+#[test]
+fn a_stop_gets_its_name_once_no_row_of_its_time_can_come() {
+    for strategy in [true, false] {
+        let mut paper = Paper::new();
+        let send = |paper: &mut Paper, strategy: bool, time, ids: &[i64], stop_loss| {
+            let rows = ids.iter().map(|&id| Row {
+                time,
+                id: Some(id),
+                stop_loss,
+                ..limit(1.0, 50.0)
+            });
+            let (mut strategy_rows, mut hand_rows) = (rows.collect(), Vec::new());
+            if !strategy {
+                std::mem::swap(&mut strategy_rows, &mut hand_rows);
+            }
+            paper.step(Step {
+                strategy_rows,
+                hand_rows,
+                ..Step::default()
+            });
+            let names = paper.account.resting.iter();
+            names.map(|order| order.stop_id).collect::<Vec<_>>()
+        };
+        send(&mut paper, strategy, 50, &[7], Some(40.0));
+        // The name its stop would get first.
+        let first = Name {
+            strategy,
+            time: 50,
+            id: OWN_IDS + 7,
+        };
+        paper.account.seen(strategy).names.insert(first);
+        // Another row of the same time could still take one, and one of the other input never does.
+        assert_eq!(send(&mut paper, strategy, 50, &[8], None), [None; 2]);
+        assert_eq!(send(&mut paper, !strategy, 60, &[9], None), [None; 3]);
+
+        let id = Some(3 * OWN_IDS + 7);
+        let expected = [id, None, None, None];
+        assert_eq!(send(&mut paper, strategy, 51, &[10], None), expected);
+        // It keeps that one, though the first is free by now.
+        assert!(!paper.account.seen(strategy).names.contains(&first));
+        assert_eq!(send(&mut paper, strategy, 52, &[], None), expected);
+        assert_eq!(send(&mut paper, strategy, 52, &[11], None)[0], id);
+
+        // The stop has it once the order fills, and a cancel finds it there.
+        let stop_name = Name {
+            id: 3 * OWN_IDS + 7,
+            ..first
+        };
+        paper.see(tick(10, 45.0));
+        let rests = |paper: &Paper| paper.resting().iter().any(|(name, _)| *name == stop_name);
+        assert!(rests(&paper));
+        let row = Row {
+            time: 60,
+            strategy,
+            ..cancel(stop_name)
+        };
+        paper.hand(row);
+        assert!(!rests(&paper));
+    }
 }
 
 #[test]
@@ -457,6 +547,53 @@ fn the_one_bar_of_an_order_passes_while_it_is_set_aside() {
     assert_eq!(paper.resting(), [(one_bar, -3.0)]);
     let ended = paper.see(tick(20, 100.0));
     assert_eq!(reasons(&ended), [(one_bar, Reason::Expired)]);
+}
+
+#[test]
+fn a_bar_without_the_prices_an_order_needs_is_not_its_one_bar() {
+    let close_only = |time| crate::Bar {
+        open: None,
+        high: None,
+        low: None,
+        ..tick(time, 100.0)
+    };
+    // Set aside or not, it is counted by the same rule.
+    for sells in [true, false] {
+        let mut paper = Paper::new();
+        paper.hold(5.0, 100.0);
+        let (one_bar, _) = paper.hand(Row {
+            until: None,
+            ..stop(-5.0, 50.0)
+        });
+        if sells {
+            paper.hand(order(-2.0));
+        }
+        paper.see(close_only(10));
+        paper.see(crate::Bar {
+            open: None,
+            ..tick(10, 100.0)
+        });
+        let answers = paper.see(close_only(20));
+        assert_eq!(reasons(&answers), [], "{sells}");
+        let aside: Vec<_> = paper
+            .account
+            .open_orders()
+            .iter()
+            .map(|order| order.aside)
+            .collect();
+        assert_eq!(
+            aside,
+            if sells {
+                vec![true, false]
+            } else {
+                vec![false]
+            }
+        );
+        // It has them in the next one, so that is its bar.
+        paper.see(tick(30, 100.0));
+        let ended = paper.see(tick(40, 100.0));
+        assert_eq!(reasons(&ended), [(one_bar, Reason::Expired)], "{sells}");
+    }
 }
 
 #[test]
