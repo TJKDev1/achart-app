@@ -1,6 +1,6 @@
 //! Tests that orders by hand go before a strategy's, whichever came first (engine ADR 0105).
 
-use super::closing::cancel;
+use super::closing::{aside, cancel};
 use super::keeping::{hand, holding, moved, strategy};
 use super::{Paper, decided, fills, limit, live, order, reasons, stop, stop_of, tick, why};
 use crate::account::{Answer, Reason, Step};
@@ -197,7 +197,8 @@ fn a_strategys_sale_at_the_market_leaves_nothing_to_another_one() {
 fn an_order_by_hand_is_taken_back_while_a_strategys_sale_waits() {
     for (row, price) in [(stop(-6.0, 95.0), 90.0), (limit(-6.0, 110.0), 115.0)] {
         let mut paper = holding(10.0);
-        let (theirs, _) = strategy(&mut paper, (5, 0), order(-4.0));
+        // Together with the order by hand it asks for more than there is.
+        let (theirs, _) = strategy(&mut paper, (5, 0), order(-8.0));
         let (own, _) = hand(&mut paper, row);
         let (sale, _) = hand(&mut paper, order(-6.0));
         assert!(paper.account.open_orders()[1].aside, "for the sale by hand");
@@ -207,6 +208,20 @@ fn an_order_by_hand_is_taken_back_while_a_strategys_sale_waits() {
         let answers = paper.see(tick(5, price));
         assert_eq!(fills(&answers), [(own, -6.0, price), (theirs, -4.0, price)]);
     }
+}
+
+#[test]
+fn a_strategys_stop_is_live_again_beside_its_own_sale_that_waits() {
+    let mut paper = holding(10.0);
+    let (stop, _) = strategy(&mut paper, (0, 0), stop(-6.0, 95.0));
+    strategy(&mut paper, (5, 1), order(-4.0));
+    assert_eq!(aside(&paper), [], "both have their coins");
+    let (sale, _) = hand(&mut paper, order(-6.0));
+    assert_eq!(aside(&paper), [stop]);
+    hand(&mut paper, cancel(sale));
+    assert_eq!(aside(&paper), []);
+    let answers = paper.see(tick(1, 90.0));
+    assert_eq!(fills(&answers)[0], (stop, -6.0, 90.0));
 }
 
 #[test]

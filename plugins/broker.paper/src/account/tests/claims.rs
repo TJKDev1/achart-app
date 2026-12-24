@@ -25,6 +25,13 @@ struct Sale {
     until: Option<Time>,
 }
 
+impl Sale {
+    /// Whether the bar of `step` is after its `until`. It claims nothing then.
+    fn is_over(&self, step: &Step) -> bool {
+        shown(step).is_some_and(|bar| self.until.is_some_and(|until| bar > until))
+    }
+}
+
 /// The sales that rest, and what was seen of them.
 #[derive(Default)]
 pub(super) struct Claims {
@@ -61,7 +68,6 @@ impl Claims {
         let mut seller = None;
         let mut replaced = None;
         hand_goes_first(answers);
-        self.forget(&step.strategy_rows, true);
         for answer in answers {
             let place = self.sales.iter().position(|sale| sale.name == answer.name);
             let Some(place) = place else {
@@ -87,7 +93,9 @@ impl Claims {
             }
             match answer.reason {
                 Some(Reason::Cancelled) => {
-                    assert!(row_of(step, |row| row.cancels, sale.name).is_some());
+                    let row = row_of(step, |row| row.cancels, sale.name);
+                    let is_by_hand = row.is_some_and(|row| step.hand_rows.contains(&row));
+                    assert!(row.is_some() && (is_by_hand || !sale.is_over(step)));
                 }
                 Some(Reason::Replaced) => {
                     assert!(row_of(step, |row| row.replaces, sale.name).is_some());
@@ -113,7 +121,6 @@ impl Claims {
             self.sales.remove(place);
             seller = None;
         }
-        self.forget(&step.hand_rows, false);
         self.is_what_rests(account);
     }
 
@@ -134,17 +141,6 @@ impl Claims {
         if self.held == 0 {
             self.expired.clear();
         }
-    }
-
-    /// Forgets the expired sales that `rows` cancel, which come from the input `strategy` names.
-    fn forget(&mut self, rows: &[Row], strategy: bool) {
-        self.expired.retain(|(sale, _)| {
-            !rows.iter().any(|row| {
-                row.cancels == Some(sale.name.time)
-                    && row.id == Some(sale.name.id)
-                    && (strategy || row.strategy) == sale.name.strategy
-            })
-        });
     }
 
     /// The expired sale that the one of `answer` replaces, if it does, with the place of the new one.
@@ -185,8 +181,7 @@ impl Claims {
             let is_its = row.is_some_and(|row| {
                 row.time == answer.name.time && sale.until.is_some_and(|until| row.time <= until)
             });
-            let is_cancelled = row_of(step, |row| row.cancels, sale.name).is_some();
-            named == answer.name && is_its && !is_cancelled
+            named == answer.name && is_its
         });
         assert!(!could, "it could still be replaced: {answer:?}");
     }
@@ -209,6 +204,7 @@ impl Claims {
                 row.until.or(kept)
             }
         };
+        self.has_its_coins(answer, step, replaced.map(|(_, old)| old));
         let place = replaced.map_or(self.sales.len(), |(place, _)| place);
         let sale = Sale {
             name: answer.name,
@@ -223,6 +219,24 @@ impl Claims {
             until,
         };
         self.sales.insert(place, sale);
+    }
+
+    /// Checks that a sale which waits for its price and is larger than the `old` one it replaces takes
+    /// no coins that another counts on. A strategy's at the market counts on none that are left to
+    /// one by hand.
+    fn has_its_coins(&self, answer: &Answer, step: &Step, old: Option<Sale>) {
+        let size = -whole(answer.remaining * SIZE_STEPS);
+        let waits = answer.stop.is_some() || answer.limit.is_some();
+        if !waits || old.is_none_or(|old| size <= old.size) {
+            return;
+        }
+        let others = self.sales.iter().filter(|sale| {
+            let goes_later = sale.name.strategy && sale.is_market && !sale.has_stop;
+            let may_be_over = sale.until.is_none() || sale.is_over(step);
+            !may_be_over && (answer.name.strategy || !goes_later)
+        });
+        let claimed: i128 = others.map(|sale| sale.size).sum();
+        assert!(size + claimed <= self.held, "{claimed} beside {answer:?}");
     }
 
     /// Checks that a new sale by hand gets all that no other order may claim before it: not a

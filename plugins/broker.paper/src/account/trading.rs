@@ -233,7 +233,7 @@ impl Doing<'_> {
         let after = if name.strategy {
             newest
         } else {
-            newest.max(name.time)
+            newest.max(entry.after)
         };
         let order = Order {
             name,
@@ -256,16 +256,12 @@ impl Doing<'_> {
         self.account.resting.push(order);
     }
 
-    /// Ends the order called `name`, if it rests. One that expired and is cancelled can't be replaced
-    /// any more.
+    /// Ends the order called `name`, if it rests.
     pub(super) fn end(&mut self, name: Name, reason: Reason) {
         if let Some(at) = self.account.position_of(name) {
             let order = self.account.resting.remove(at);
             let ended = self.ended(&order, reason);
             self.answers.push(ended);
-        } else if reason == Reason::Cancelled {
-            let expired = &mut self.account.expired;
-            expired.retain(|expired| expired.order.name != name);
         }
     }
 
@@ -279,26 +275,44 @@ impl Doing<'_> {
     }
 
     /// Brings the closing orders in line with what is held: ends them once nothing is, and takes
-    /// back each that was set aside once no sale at the market rests any more that it gives way to.
-    /// The user does that at the time `since`, and may have seen bars the account doesn't know.
+    /// back each that was set aside once it has its coins beside the sales at the market that still
+    /// wait. The user does that at the time `since`, and may have seen bars the account doesn't know.
     pub(super) fn settle(&mut self, since: Time) {
         if self.account.held == 0 {
             self.end_all(Reason::Closed, |order| order.side == Side::Sell);
             self.account.expired.clear();
         }
-        let resting = &mut self.account.resting;
-        let at_market = resting.iter().filter(|order| order.sells_at_market());
-        let sellers: Vec<_> = at_market.map(|order| order.name.strategy).collect();
-        let newest = self.account.newest.map_or(Time::MIN, |(time, _)| time);
-        for order in resting.iter_mut().filter(|order| order.aside) {
-            if sellers.iter().any(|&seller| order.gives_way(seller)) {
+        let account = &*self.account;
+        if !account.resting.iter().any(|order| order.aside) {
+            return;
+        }
+        let sales = || {
+            let alive = account.alive(self.at);
+            alive.filter(|order| order.side == Side::Sell)
+        };
+        let live = sales().filter(|order| !order.sells_at_market() && !order.aside);
+        let mut claimed: i64 = live.map(|order| order.size).sum();
+        let [by_hand, by_strategy] = [false, true].map(|strategy| -> i64 {
+            let waits = |order: &&Order| order.sells_at_market() && order.name.strategy == strategy;
+            sales().filter(waits).map(|order| order.size).sum()
+        });
+        let after = account.newest_time().max(since);
+        // The one that would be cut last comes back first.
+        for (name, size) in self.sales_to_cut(false).into_iter().rev() {
+            // An order by hand never gives way to a strategy's.
+            let waiting = by_hand + if name.strategy { by_strategy } else { 0 };
+            if claimed + waiting + size > self.account.held {
                 continue;
             }
-            // The coins for it are there: each sale at the market cut it down to what it left.
-            order.aside = false;
-            // That counts as placing it, so it waits for the next closing price.
-            order.fresh = true;
-            order.after = order.after.max(newest).max(since);
+            if let Some(order) = self.account.order_mut(name)
+                && order.aside
+            {
+                order.aside = false;
+                // That counts as placing it, so it waits for the next closing price.
+                order.fresh = true;
+                order.after = order.after.max(after);
+                claimed += size;
+            }
         }
     }
 

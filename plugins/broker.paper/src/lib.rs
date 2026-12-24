@@ -33,7 +33,7 @@
 //! the bar it was placed in, and after a gap, a reset or a revise of the bars, it fills only at a
 //! closing price that arrives in a later step, since that bar's high and low may be older. A bar
 //! older than one seen before is never one after an order. After a restart the account may not know
-//! the newest bars it saw, so for an order by hand no bar counts that opened before the row's own time.
+//! the newest bars it saw, so for an order by hand no bar counts that opened before its row arrived.
 //!
 //! An order for one bar lives by the bars that are shown, also after a jump back to an older one:
 //! it ends when the second new bar after its own arrives. Its own is the one shown at its placing,
@@ -64,10 +64,15 @@
 //!   claims. So a stop never comes back beside its successor, nor for another position. A buy whose
 //!   time is over, and any order that filled, was cancelled or was replaced, has ended for good. The
 //!   newest 50 such sales are kept.
+//! - A cancel of an order whose time is over does nothing, so a row can still move a stop then.
 //! - A sale placed at the market sets aside the orders that claim what it needs, and once it filled
 //!   they are cut down to what is held. Those of the input that sold go first, then those of the
 //!   other. Of each input the ones without a stop price go before its stops, and the newest go
 //!   first. One that replaced another is as old as that one.
+//! - What was set aside comes back at the next closing price once it has its coins beside the sales
+//!   at the market that still wait, as when one of them is cancelled or gets smaller. The one that
+//!   would be cut last comes first. Until then a row can replace it by an order as large as it was.
+//!   For more, that needs coins that none of those sales counts on.
 //! - An order claims nothing in a bar that is past its `until`, also for the rows and the fills
 //!   that come before its end is told.
 //!
