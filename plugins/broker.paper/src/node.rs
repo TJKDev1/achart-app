@@ -277,7 +277,10 @@ impl<S: Store> Node for Paper<S> {
         let whose = self.whose(named.map(|(market, _)| market));
         let prices = self.bars.read(bars, whose == Whose::Ours);
         let has_price = !matches!(prices, crate::Prices::None);
-        let (strategy_reset, mut strategy_rows) = tables::sent(orders.changes);
+        let (is_reset, mut strategy_rows) = tables::sent(orders.changes);
+        // Every input begins with a reset when the broker itself starts over, whatever its strategy
+        // does (engine ADR 0105).
+        let strategy_reset = is_reset && !context.starting_over();
         let (_, mut hand_rows) = tables::sent(hand_orders.changes);
         if whose == Whose::Anothers {
             self.refuse_orders(&mut strategy_rows, (true, now));

@@ -60,6 +60,13 @@
 //! reached inside a bar and whose limit doesn't allow that price rests from the next bar. Here it
 //! also fills at that bar's later closing prices, which are known to come after the stop.
 //!
+//! # Starting over
+//!
+//! A strategy that starts over ends its buys that rest. Its stops and its other sales stay, since they
+//! guard what is held. When the broker itself starts over, as after a restart, a new wire or an update
+//! that failed, its inputs begin with a reset too, but that says nothing of the strategy, so no order
+//! ends. If both start over in one step, nobody can tell, and all of them stay.
+//!
 //! # Stops
 //!
 //! A position loses a stop only by a cancel, a fill, the stop's own `until` or a sale of what it

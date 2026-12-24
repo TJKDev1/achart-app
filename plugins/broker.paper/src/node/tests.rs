@@ -518,6 +518,80 @@ fn a_node_that_starts_over_says_all_of_it_again() {
     assert_eq!(run.told(HAND_FILLS).len(), 3);
 }
 
+/// An account whose strategy holds 1 with a stop at 90, and has a buy that rests at 50.
+fn with_a_strategy(store: &Shared) -> Run {
+    let mut run = Run::opened(store);
+    run.connect(ORDERS);
+    run.bar(1, 100.0);
+    run.settle();
+    let decided = |row: Row| Row {
+        time: START + MINUTE,
+        ..row
+    };
+    let bought = Row {
+        stop_loss: Some(90.0),
+        ..order(1.0)
+    };
+    run.order(ORDERS, decided(bought));
+    run.bar(2, 100.0);
+    run.settle();
+    let rests = Row {
+        time: START + 2 * MINUTE,
+        ..limit(2.0, 50.0)
+    };
+    run.order(ORDERS, rests);
+    run.settle();
+    assert_eq!(run.position(), 1.0);
+    assert_eq!(resting(&run), [-1.0, 2.0]);
+    run
+}
+
+/// What is left of each order that rests, the sales first.
+fn resting(run: &Run) -> Vec<f64> {
+    let left = run.numbers(OPEN_ORDERS, "remaining");
+    let mut left: Vec<_> = left.into_iter().flatten().collect();
+    left.sort_by(f64::total_cmp);
+    left
+}
+
+#[test]
+fn a_broker_that_is_built_again_ends_no_order_of_its_strategy() {
+    let store = Shared::default();
+    with_a_strategy(&store);
+    let mut again = Run::new(&store, &free());
+    again.connect(ORDERS);
+    again.bar(3, 100.0);
+    again.settle();
+    assert_eq!(resting(&again), [-1.0, 2.0]);
+    again.tick(3, 80.0);
+    again.settle();
+    assert_eq!(again.position(), 0.0, "the stop still works");
+}
+
+#[test]
+fn a_broker_that_only_starts_over_ends_no_order_of_its_strategy() {
+    let mut run = with_a_strategy(&Shared::default());
+    // A new wire starts the node over, and every input begins with a reset.
+    run.connect(TERMS);
+    run.settle();
+    assert_eq!(resting(&run), [-1.0, 2.0]);
+    assert!(!run.reasons(FILLS).contains(&reason::RESET.to_owned()));
+}
+
+#[test]
+fn a_strategy_that_starts_over_loses_its_buy_and_keeps_its_stop() {
+    let mut run = with_a_strategy(&Shared::default());
+    let empty = Dataset::empty(&orders_schema()).unwrap();
+    run.send(ORDERS, Change::Reset(empty));
+    run.settle();
+    assert_eq!(resting(&run), [-1.0]);
+    let last = run.reasons(FILLS).pop();
+    assert_eq!(last.as_deref(), Some(reason::RESET));
+    run.tick(2, 80.0);
+    run.settle();
+    assert_eq!(run.position(), 0.0, "the stop still works");
+}
+
 #[test]
 fn a_position_has_one_row_for_each_bar() {
     let mut run = Run::opened(&Shared::default());
