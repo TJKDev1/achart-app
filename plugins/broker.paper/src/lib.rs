@@ -118,8 +118,7 @@
 //!   them, and shares the claim all the same.
 //! - A row that moves one of them was decided on at its time. If the other sold since then, the moved
 //!   one gets no more than both would still sell. The account knows its last 20 such sales. A row that
-//!   could be from before an older one is refused as late, so the order it names stays, whose size is
-//!   right.
+//!   could be from before an older one gets no more than what the order it names has left.
 //!
 //! The market says how many of a stop and a target an order may carry, and one with more is refused
 //! as invalid. That is 1 on Kraken, where an order has room for one, and 2 if the source doesn't say
@@ -129,8 +128,8 @@
 //!
 //! At each price the orders by hand trade before those of a strategy, whichever came first (engine ADR
 //! 0105). Of each of the two the sales at the market and for one bar go first, then the others in the
-//! order they came, and targets last, as in the engine's `BacktestBroker`. One that took the place of
-//! another came when its own row did. Between orders by hand and a strategy's more holds:
+//! order they came, and targets last. One that took the place of another came when its own row did.
+//! Between orders by hand and a strategy's more holds:
 //!
 //! - A strategy's sale at the market or for one bar claims nothing against an order by hand while it
 //!   waits for its price. When it trades, it sells what orders by hand leave, or ends if that is
@@ -201,7 +200,8 @@
 //! | Cash | No limit | A buy needs it |
 //! | Sales | Can go below 0, unless `closes` is set | Cut down to what is held |
 //! | Fee and slippage | None | Both |
-//! | A row from before more sales than the last 20 | Counts all of them | Refused |
+//! | By hand before a strategy | Only the sales at the market and for one bar | Every order |
+//! | A row that moves an order, from before more sales beside others than the last 20 | Counts what was sold since | Gets no more than the order has left |
 //! | Many orders at once | No limit | See "Limits" |
 //! | A row dated before the last one | Taken in, as history | Refused |
 

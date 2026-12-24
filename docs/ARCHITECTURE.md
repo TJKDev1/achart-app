@@ -1617,15 +1617,16 @@ at the market, the orders that would sell it too are cut in the order of engine 
 those of the input that sold, of each input those without a stop price first, and then the newest.
 At each price the orders by hand trade before a strategy's, and a strategy's sale sells only what
 they leave. Of each of the two the sales at the market and for one bar go first, then the others as
-they came, and targets last, as in the engine's `BacktestBroker`.
+they came, and targets last. The engine's `BacktestBroker` has that order too, but there only the
+sales at the market and for one bar go by hand first.
 
 An order can have a target too, a limit order that sells at a gain. A stop and its target count on
 the same coins, so the two are one claim (`account/claims.rs`), as large as the larger of them:
 whatever adds up what is on sale adds up claims. What one of them sells comes off the other, and if
 one bar reaches both, the stop sells. A row that moves a stop can move its target or give it one. If
 the target sold after that row was decided on, the moved stop is smaller by that much, for which the
-account remembers its last 20 such sales. A row that could be from before an older one is refused,
-and the old stop stays. The market says how many of the two an order may carry.
+account remembers its last 20 such sales. A row that could be from before an older one gets no more
+than what the old stop has left. The market says how many of the two an order may carry.
 
 `Ledger` is the account with the history of its orders: the fill, the end or the refusal of each. It
 turns both into values for the plugin's store, and gives an answer out only once the save that has it

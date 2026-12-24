@@ -17,8 +17,8 @@ const ROOM_TO_SELL: usize = 50;
 /// The most expired sales that a row can still replace, for the same reason. The newest are kept.
 const MAX_EXPIRED: usize = 30;
 /// The most sales beside a stop or a target that an account remembers, for the same reason. One bar can
-/// bring more. A row that moves an order and could be from before one that is forgotten is refused,
-/// since nothing says how large the order may be.
+/// bring more. A row that moves an order and could be from before one that is forgotten gets no more
+/// than the order has left.
 const MAX_SOLD: usize = 20;
 /// The most names of one input at one time, for the same reason. The stops and targets that its orders
 /// leave count too, so it can be fewer orders once some have filled.

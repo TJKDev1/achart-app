@@ -139,29 +139,157 @@ fn move_stop(paper: &mut Paper, name: Name, time: i64) -> Vec<Reason> {
     why(&strategy(paper, (time, stop_of(name).id), row).1)
 }
 
-/// Each target sells 1 of the 2 in the same bar, which are more sales than the account remembers.
+/// Goes on from the saved account, whose last price was `price` in the bar at `time`.
+fn restart(paper: &mut Paper, time: i64, price: f64) {
+    paper.account = super::super::stored::tests::read_back(&paper.account);
+    paper.jump(tick(time, price));
+}
+
+/// Moves the stops of the positions called `names` in one step, by rows of the bar at `time` that ask
+/// for `sizes` and end with the bar at `until`. Returns their new names.
+fn move_stops(
+    paper: &mut Paper,
+    names: &[Name],
+    time: i64,
+    (sizes, until): (&[f64], i64),
+) -> Vec<Name> {
+    let rows = names.iter().zip(sizes).map(|(&stop_of_it, &size)| {
+        let row = Row {
+            until: Some(until),
+            ..stop(-size, 0.5)
+        };
+        decided(time, stop_of_it.id, moved(stop_of_it, row))
+    });
+    paper.step(Step {
+        strategy_rows: rows.collect(),
+        ..Step::default()
+    });
+    let moved: Vec<_> = names.iter().map(|&name| Name { time, ..name }).collect();
+    let resting = paper.resting();
+    let rests = |name: &Name| resting.iter().any(|(other, _)| other == name);
+    assert!(moved.iter().all(rests), "each has its stop: {resting:?}");
+    moved
+}
+
+/// What the stops that rest are for.
+fn stops(paper: &Paper) -> Vec<f64> {
+    let open = paper.account.open_orders().into_iter();
+    let stops = open.filter(|order| order.stop.is_some());
+    stops.map(|order| -order.remaining).collect()
+}
+
+/// Each target sells 1 of the 2 in the same bar, which are more sales than the account remembers. The
+/// rows didn't know of them.
 #[test]
-fn a_stop_is_not_moved_by_a_row_from_before_a_sale_that_is_forgotten() {
+fn a_stop_that_is_moved_never_sells_what_a_forgotten_sale_did() {
     for restarts in [false, true] {
         let (mut paper, names) = with_positions(&[1.5; MAX_SOLD + 5]);
         paper.see(bar(10, [1.0, 1.5, 1.0, 1.4]));
         assert_eq!(paper.position(), 50.0 + 25.0);
         if restarts {
-            paper.account = super::super::stored::tests::read_back(&paper.account);
-            paper.jump(tick(10, 1.4));
+            restart(&mut paper, 10, 1.4);
         }
         for &name in &names {
-            assert_eq!(move_stop(&mut paper, name, 10), [Reason::Late]);
+            assert_eq!(move_stop(&mut paper, name, 10), [Reason::Replaced]);
         }
-        // Each still has its stop, for what is left of it.
+        assert_eq!(stops(&paper), [1.0; 25]);
         paper.see(tick(11, 0.5));
         assert_eq!(paper.position(), 50.0);
         assert_eq!(paper.resting(), []);
     }
 }
 
-/// Only what could be from before such a sale is refused. Of the others the account knows what was
-/// sold.
+/// As a strategy does that moves its stops at each bar: on the close of the bar that reached the
+/// targets, which was the last one of the stops. A refusal would have cost all of them.
+#[test]
+fn stops_for_one_bar_go_on_after_many_sales_in_it() {
+    // The last target isn't reached, so that position sells nothing.
+    let mut targets = vec![1.5; MAX_SOLD + 1];
+    targets.push(3.0);
+    let mut left = vec![1.0; MAX_SOLD + 1];
+    left.push(2.0);
+    for (restarts, comes_late) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (mut paper, names) = with_positions(&targets);
+        let names: Vec<_> = names.into_iter().map(stop_of).collect();
+        let names = move_stops(&mut paper, &names, 1, (&[2.0; MAX_SOLD + 2], 10));
+        paper.see(bar(10, [1.0, 1.5, 1.0, 1.4]));
+        assert_eq!(stops(&paper), left);
+        if restarts {
+            restart(&mut paper, 10, 1.4);
+        }
+        if comes_late {
+            // They have ended by then.
+            paper.see(tick(11, 1.4));
+            assert_eq!(stops(&paper), []);
+        }
+        move_stops(&mut paper, &names, 10, (&left, 11));
+        assert_eq!(stops(&paper), left);
+        paper.see(tick(11, 0.4));
+        assert_eq!(paper.position(), 50.0);
+    }
+}
+
+/// The targets go on after the stops have ended, and sell before the rows for the stops come. Those
+/// still ask for all of it.
+#[test]
+fn a_sale_comes_off_a_stop_that_has_expired() {
+    for restarts in [false, true] {
+        let (mut paper, names) = with_positions(&[1.5; MAX_SOLD + 5]);
+        let names: Vec<_> = names.into_iter().map(stop_of).collect();
+        let names = move_stops(&mut paper, &names, 1, (&[2.0; MAX_SOLD + 5], 10));
+        paper.see(tick(10, 1.0));
+        paper.see(tick(11, 1.0));
+        assert_eq!(stops(&paper), []);
+        paper.see(tick(11, 1.5));
+        assert_eq!(paper.position(), 50.0 + 25.0);
+        if restarts {
+            restart(&mut paper, 11, 1.5);
+        }
+        move_stops(&mut paper, &names, 10, (&[2.0; MAX_SOLD + 5], 12));
+        assert_eq!(stops(&paper), [1.0; 25]);
+        paper.see(tick(12, 0.5));
+        assert_eq!(paper.position(), 50.0);
+    }
+}
+
+/// The user's rows are dated by the clock, which can be set back.
+#[test]
+fn a_stop_by_hand_is_moved_after_the_clock_went_back() {
+    let mut paper = Paper::new();
+    paper.see(tick(0, 1.0));
+    paper.hold(50.0, 1.0);
+    let names: Vec<_> = (0..MAX_SOLD + 1)
+        .map(|_| {
+            let (name, _) = paper.hand(with_exits(order(2.0), 0.5, 2.0));
+            paper.see(tick(0, 1.0));
+            let target = target_of(name, 1);
+            hand(&mut paper, moved(target, limit(-1.0, 1.5)));
+            name
+        })
+        .collect();
+    let (alone, _) = paper.hand(limit(-1.0, 3.0));
+    let before = paper.now;
+    paper.now += 1_000;
+    paper.see(bar(5_000, [1.0, 1.5, 1.0, 1.4]));
+    assert_eq!(paper.position(), 50.0 + 21.0);
+
+    paper.now = before;
+    for &name in &names {
+        let row = moved(stop_of(name), stop(-2.0, 0.6));
+        assert_eq!(why(&hand(&mut paper, row).1), [Reason::Replaced]);
+    }
+    assert_eq!(stops(&paper), [1.0; 21]);
+    // One that never had a sale beside it can get larger, as at any other time.
+    hand(&mut paper, moved(alone, limit(-3.0, 3.0)));
+    let sales = paper.account.open_orders().into_iter();
+    let alone = sales.filter(|order| order.stop.is_none());
+    assert_eq!(alone.map(|it| it.remaining).collect::<Vec<_>>(), [-3.0]);
+    paper.see(tick(5_001, 0.5));
+    assert_eq!(paper.position(), 50.0);
+}
+
+/// Only what could be from before a forgotten sale gets no more than the old order has left. Of the
+/// others the account knows what was sold.
 #[test]
 fn the_newest_sales_are_the_ones_that_are_remembered() {
     let mut targets = vec![1.6; MAX_SOLD];
@@ -170,11 +298,17 @@ fn the_newest_sales_are_the_ones_that_are_remembered() {
     paper.see(bar(10, [1.0, 1.5, 1.0, 1.4]));
     paper.see(bar(11, [1.4, 1.6, 1.4, 1.4]));
     assert_eq!(paper.position(), 50.0 + 23.0);
-    assert_eq!(move_stop(&mut paper, names[0], 10), [Reason::Late]);
-    assert_eq!(move_stop(&mut paper, names[0], 11), [Reason::Replaced]);
-    let moved = paper.account.open_orders();
-    let moved = moved.iter().find(|order| order.stop == Some(0.6)).unwrap();
-    assert_eq!(moved.remaining, -1.0);
+    // The user adds to what the first two have, which a row after all the sales may do. The one of the
+    // bar before can't tell.
+    let grown = |paper: &mut Paper, name, time| {
+        let row = moved(stop_of(name), stop(-5.0, 0.6));
+        let (_, answers) = strategy(paper, (time, stop_of(name).id), row);
+        assert_eq!(why(&answers), [Reason::Replaced]);
+        -answers.last().unwrap().remaining
+    };
+    assert_eq!(grown(&mut paper, names[0], 10), 1.0);
+    assert_eq!(grown(&mut paper, names[1], 11), 4.0);
+    assert_eq!(grown(&mut paper, names[2], 12), 5.0);
 }
 
 /// The target sells after the bar in which the time of the stop ended, and a row from that bar still

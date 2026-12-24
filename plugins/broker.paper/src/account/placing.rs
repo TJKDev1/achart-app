@@ -198,16 +198,18 @@ impl Doing<'_> {
     /// it takes the place of one.
     ///
     /// An order fills whole, so only what the sale beside the old one sold since then comes off. Where
-    /// that isn't known any more, the row is late and the old one stays, whose size is right.
+    /// that isn't known any more, the order gets no more than the old one had left, which every such
+    /// sale was taken off. A refusal could cost the stop, if this is the last bar of the old one.
     fn size_of(&self, asked: &Asked, time: Time, old: Option<&Order>) -> Result<i64, Reason> {
-        let forgotten = |old: &Order| self.account.seen(old.name.strategy).forgotten;
-        if old.is_some_and(|old| time <= forgotten(old)) {
-            return Err(Reason::Late);
-        }
         let sold = self.account.sold.iter();
         let since =
             sold.filter(|sold| sold.time >= time && old.is_some_and(|old| old.is_on(sold.of)));
         let size = since.fold(asked.size, |left, sold| sold.left_of(left));
+        // An order that came with no other and is no stop never had a sale beside it.
+        let unknown = old.filter(|old| {
+            old.of.is_some() && time <= self.account.seen(old.name.strategy).forgotten
+        });
+        let size = unknown.map_or(size, |old| old.size.min(size));
         if size == 0 && asked.size > 0 {
             return Err(Reason::Gone);
         }

@@ -71,21 +71,28 @@ impl Doing<'_> {
         on_it.map(|order| order.name).collect()
     }
 
-    /// Takes the `size` that `sale` sold off the sales beside it, which count on the same coins.
+    /// Takes the `size` that `sale` sold off the sales beside it, which count on the same coins. Also
+    /// off one whose time is over, as a row can still replace it.
     pub(super) fn sold_beside(&mut self, sale: &Order, size: i64) {
         let of = sale.claim();
         let claimed = claimed(self.account.alive(self.at).filter(|order| order.is_on(of)));
         // A strategy dates its rows by the bar, and the user by the clock.
         let time = if of.strategy { self.at } else { self.now };
-        let expired = self.account.expired.iter().map(|expired| &expired.order);
-        let mut others = self.account.resting.iter().chain(expired);
-        if others.any(|other| other.is_on(of)) {
-            self.account.sold.push(Sold {
-                of,
-                time,
-                claimed,
-                size,
-            });
+        let sold = Sold {
+            of,
+            time,
+            claimed,
+            size,
+        };
+        let expired = self.account.expired.iter_mut();
+        let expired = expired.map(|expired| &mut expired.order);
+        let mut is_beside = self.account.resting.iter().any(|other| other.is_on(of));
+        for order in expired.filter(|order| order.is_on(of)) {
+            order.size = sold.left_of(order.size);
+            is_beside = true;
+        }
+        if is_beside {
+            self.account.sold.push(sold);
         }
         for name in self.sales_on(of, |_| true) {
             self.cut(name, claimed - size, Reason::PartnerFilled);
