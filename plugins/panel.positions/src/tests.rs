@@ -18,6 +18,7 @@ use super::{MOST_ROWS, Positions, Spoken, Tab, positions, rows_that_fit};
 use made::{Account, FILLS, LIVE, ORDERS, STANDING, data, market};
 
 mod looks;
+#[path = "../../account-view/src/tests/made.rs"]
 mod made;
 mod numbers;
 mod rows;
@@ -782,7 +783,7 @@ fn the_wasm_panel_shows_the_account() {
     wasm.panel
         .app_data(market(&LIVE), Licence::default())
         .unwrap();
-    account.give_to(&mut wasm.node);
+    account.give(&mut wasm.node);
     let viewed = wasm.panel.view(VIEW).unwrap();
     let mut native = panel(Tab::Positions, &account, &LIVE);
     assert_eq!(viewed.commands, view(&mut native, &VIEW).commands);

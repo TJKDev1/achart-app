@@ -1,0 +1,626 @@
+use achart_sdk::core::{
+    Change, Column, ColumnMeta, ColumnValues, Context, Dataset, Input, Node, NodeError, Precision,
+    Schema, Timestamp,
+};
+use achart_sdk::panel::AppData;
+use achart_sdk::view::ZoneOffsets;
+
+use crate::books::{self, Books, Changed, Name, News, Order, Outcome, Prices};
+use crate::market::{self as markets, Broker, MARKET, Market};
+use crate::numbers::{
+    add, amount, exact, is_zero, locale, money, needed_decimals, percentage, with_sign,
+};
+use crate::reason::{What, is_cut, is_new_order, is_refusal, known, one_line};
+use made::{Account, FILLS, LIVE, STANDING, TERMS, data, market, time};
+
+mod made;
+
+/// A node that only reads an account.
+#[derive(Debug, Default)]
+struct Reader(Books);
+
+impl Node for Reader {
+    fn inputs(&self) -> Vec<Schema> {
+        books::inputs()
+    }
+
+    fn outputs(&self) -> Vec<Schema> {
+        Vec::new()
+    }
+
+    fn update(
+        &mut self,
+        context: &mut Context<'_>,
+        inputs: &[Input<'_>],
+    ) -> Result<Vec<Vec<Change>>, NodeError> {
+        self.0.read(inputs, context.starting_over());
+        Ok(Vec::new())
+    }
+}
+
+fn read(account: &Account) -> Books {
+    let mut reader = Reader::default();
+    account.give(&mut reader);
+    reader.0
+}
+
+/// What a broker's news say when `rows` are the fills by hand, the newest first.
+fn news(rows: &[&str]) -> Vec<News> {
+    let mut account = Account::empty();
+    account.hand_fills = data(FILLS, rows);
+    read(&account).news
+}
+
+/// The size, the size asked for and the outcome of each.
+fn sizes(news: &[News]) -> Vec<(Option<f64>, Option<f64>, Outcome)> {
+    let sizes = news.iter().map(|one| (one.size, one.asked, one.outcome));
+    sizes.collect()
+}
+
+#[test]
+fn an_account_is_read_by_the_names_of_its_columns() {
+    let books = read(&Account::paper());
+    let standing = books.standing.unwrap();
+    assert_eq!(
+        (standing.position, standing.average, standing.free),
+        (0.25, Some(95_060.0), Some(0.1))
+    );
+    let cash = (standing.cash, standing.free_cash);
+    assert_eq!(cash, (Some(36_342.18), Some(31_540.21)));
+    assert_eq!((books.last, books.taker_fee), (Some(96_631.9), Some(0.004)));
+    assert!(books.knows_orders && books.knows_news);
+    let stop = Order {
+        name: Name {
+            by_strategy: None,
+            time: time("9/13:02").0,
+            id: Some(1),
+        },
+        remaining: Some(-0.15),
+        filled: Some(0.0),
+        prices: Some(Prices {
+            limit: None,
+            stop: Some(94_400.0),
+        }),
+        closes: true,
+        is_exit: false,
+        is_unknown: false,
+    };
+    assert_eq!(books.orders[0], stop);
+    assert_eq!(books.orders.len(), 2);
+
+    let mut account = Account::paper();
+    let columns = "time id remaining limit stop closes of strategy";
+    let rows = [
+        "9/13:03 3 0 1 - - - -",
+        "9/13:04 4 -0.1 97000 95000 no 9/13:02 yes",
+    ];
+    account.orders = data(columns, &rows);
+    let orders = read(&account).orders;
+    assert_eq!(orders.len(), 1, "one with nothing left is gone");
+    let order = orders[0];
+    assert!(order.is_exit && !order.closes && order.name.by_strategy == Some(true));
+    assert_eq!(order.filled, None);
+    assert_eq!(order.prices.unwrap().first(), Some(95_000.0));
+}
+
+#[test]
+fn what_a_broker_lacks_is_missing_and_not_none() {
+    let mut account = Account::paper();
+    account.positions = data("time position", &["9/13:02 -"]);
+    account.orders = data("time id", &["9/13:02 1"]);
+    account.hand_fills = data("time order id", &[]);
+    account.fills = data("time order id", &[]);
+    account.terms = data("time", &["1"]);
+    let books = read(&account);
+    assert_eq!((books.standing, books.taker_fee), (None, None));
+    assert!(!books.knows_orders && !books.knows_news);
+    assert_eq!(books.orders[0].remaining, None, "but it is there");
+    account.fills = data("time order id quantity", &[]);
+    assert!(read(&account).knows_news, "one of the two is enough");
+    account.positions = data(STANDING, &[]);
+    assert_eq!(read(&account).standing, None);
+
+    // The prices of an order are known only with both columns and values that can be read.
+    let prices = |columns: &str, row: &str| {
+        let mut account = Account::paper();
+        account.orders = data(
+            &format!("time id remaining {columns}"),
+            &[&format!("9 1 1 {row}")],
+        );
+        read(&account).orders[0].prices
+    };
+    let none = Prices::default();
+    assert_eq!(prices("limit stop", "- -"), Some(none));
+    let limit = Some(5.0);
+    assert_eq!(prices("limit stop", "5 -"), Some(Prices { limit, ..none }));
+    let unread = ["NaN -", "- NaN", "5 inf"].map(|row| prices("limit stop", row));
+    assert_eq!(unread, [None; 3]);
+    assert_eq!([prices("limit", "5"), prices("stop", "5")], [None; 2]);
+}
+
+#[test]
+fn a_value_of_the_wrong_kind_reads_as_none() {
+    let mut account = Account::paper();
+    let columns = account.positions.columns().iter().cloned().map(|column| {
+        if column.name == "average" {
+            Column::new("average", ColumnValues::I64(vec![1]))
+        } else {
+            column
+        }
+    });
+    account.positions = Dataset::new(columns.collect(), Some("time")).unwrap();
+    let wrong = ["id", "of", "closes", "strategy"]
+        .map(|name| Column::new(name, ColumnValues::F64(vec![1.0])));
+    let mut columns = data("time remaining", &["9/13:02 1"]).columns().to_vec();
+    columns.extend(wrong);
+    account.orders = Dataset::new(columns, Some("time")).unwrap();
+    let mut columns = data("time quantity remaining", &["9/13:02 1 0"])
+        .columns()
+        .to_vec();
+    let wrong = ["order", "id", "reason", "message"];
+    columns.extend(wrong.map(|name| Column::new(name, ColumnValues::F64(vec![1.0]))));
+    account.hand_fills = Dataset::new(columns, Some("time")).unwrap();
+    let books = read(&account);
+    assert_eq!(books.standing.unwrap().average, None);
+    let order = books.orders[0];
+    assert_eq!((order.name.id, order.name.by_strategy), (None, None));
+    assert!(!order.closes && !order.is_exit);
+    let one = &books.news[0];
+    assert_eq!((one.order, &one.reason, &one.message), (None, &None, &None));
+}
+
+#[test]
+fn the_books_say_what_changed() {
+    let account = Account::paper();
+    let sets = [
+        &account.positions,
+        &account.orders,
+        &account.fills,
+        &account.hand_fills,
+        &account.terms,
+        &account.bars,
+    ];
+    let reset = |dataset: &Dataset| [Change::Reset(dataset.clone())];
+    let changes = sets.map(reset);
+    let mut books = Books::default();
+    let mut read = |changed: usize, starting_over| {
+        let inputs = sets.iter().zip(&changes).enumerate();
+        let inputs: Vec<_> = inputs
+            .map(|(index, (dataset, changes))| Input {
+                dataset,
+                changes: if index == changed { changes } else { &[] },
+            })
+            .collect();
+        (books.read(&inputs, starting_over), books.news.len())
+    };
+    // The first bars say how the market writes its prices.
+    let seen = [5, 5, 0, 1, 2, 3, 4, 6].map(|input| read(input, false).0);
+    let (history, standing) = (Changed::History, Changed::Standing);
+    assert_eq!(
+        seen,
+        [
+            history,
+            standing,
+            standing,
+            standing,
+            history,
+            history,
+            standing,
+            Changed::Nothing
+        ]
+    );
+    assert_eq!(read(6, true), (history, 4));
+    let mut books = Books::default();
+    assert_eq!(books.read(&[], true), Changed::Nothing);
+    let names = books::inputs().into_iter().map(|schema| {
+        let names = schema.columns.iter().map(|column| column.name.clone());
+        names.collect::<Vec<_>>().join(" ")
+    });
+    assert_eq!(
+        names.collect::<Vec<_>>(),
+        [
+            "time position",
+            "time id remaining",
+            "time order id quantity remaining",
+            "time order id quantity remaining",
+            "time taker_fee",
+            "time close",
+        ]
+    );
+}
+
+/// `dataset` with `precision` on its column `name`.
+fn precise(dataset: &Dataset, name: &str, precision: Precision) -> Dataset {
+    let columns = dataset.columns().iter().cloned().map(|column| {
+        if column.name == name {
+            column.with_meta(ColumnMeta {
+                precision,
+                ..ColumnMeta::default()
+            })
+        } else {
+            column
+        }
+    });
+    Dataset::new(columns.collect(), Some("time")).unwrap()
+}
+
+#[test]
+fn decimals_are_those_of_the_steps_or_else_of_the_brokers_columns() {
+    let mut account = Account::paper();
+    let decimals = |account: &Account| {
+        let decimals = read(account).decimals;
+        (decimals.price, decimals.size, decimals.bars)
+    };
+    assert_eq!(decimals(&account), (Some(1), Some(4), Some(1)));
+    account.terms = data(TERMS, &["1 0.004 0 -1"]);
+    assert_eq!(decimals(&account), (None, None, Some(1)), "no steps");
+    let of = |count| Precision::Decimals(count);
+    // Each column that says it goes before those after it.
+    account.hand_fills = precise(&account.hand_fills, "price", of(9));
+    account.hand_fills = precise(&account.hand_fills, "quantity", of(9));
+    assert_eq!(decimals(&account), (Some(9), Some(9), Some(1)));
+    account.fills = precise(&account.fills, "price", of(8));
+    account.fills = precise(&account.fills, "quantity", of(8));
+    assert_eq!(decimals(&account), (Some(8), Some(8), Some(1)));
+    account.orders = precise(&account.orders, "stop", of(7));
+    account.orders = precise(&account.orders, "remaining", of(7));
+    assert_eq!(decimals(&account), (Some(7), Some(7), Some(1)));
+    account.orders = precise(&account.orders, "limit", of(6));
+    assert_eq!(decimals(&account).0, Some(6));
+    account.positions = precise(&account.positions, "average", of(5));
+    account.positions = precise(&account.positions, "position", of(5));
+    assert_eq!(decimals(&account), (Some(5), Some(5), Some(1)));
+}
+
+#[test]
+fn news_say_what_became_of_an_order_with_what_came_before() {
+    let resting = "8/09:00 8 1 0 0.042 0.05 - 95000 - cut-to-cash -";
+    let part = "8/10:00 8 1 0.02 0.022 - 95000 95000 - - -";
+    let rest = "8/11:00 8 1 0.022 0 - 95000 95000 - - -";
+    let end = "8/12:00 8 1 0 0 - - 95000 - cancelled -";
+    let cut = |news: &[News]| {
+        news.iter()
+            .all(|one| one.cut.as_deref() == Some("cut-to-cash"))
+    };
+
+    let filled = news(&[resting, part, rest]);
+    let asked = Some(0.05);
+    assert_eq!(
+        sizes(&filled),
+        [
+            (Some(0.022), asked, Outcome::Filled),
+            (Some(0.02), asked, Outcome::PartlyFilled)
+        ]
+    );
+    assert!(cut(&filled), "the cut and what was asked for stay with it");
+    let ended = news(&[resting, part, end]);
+    assert_eq!(sizes(&ended)[0], (Some(0.022), asked, Outcome::Ended));
+    assert_eq!(ended[0].reason.as_deref(), Some("cancelled"));
+    assert!(cut(&ended));
+    let other = news(&[resting, "8/12:00 8 2 0 0 0.1 - - - late -"]);
+    let refused = (None, Some(0.1), Outcome::EndedAtOnce);
+    assert_eq!(sizes(&other), [refused], "another order");
+    assert_eq!(other[0].cut, None);
+
+    let newest = news(&[
+        "8/09:00 8 1 0 -1 -1 - - 9 - -",
+        "8/10:00 8 1 -1 -3 -4 9 - 9 - -",
+    ]);
+    let grown = (Some(-1.0), Some(-4.0), Outcome::PartlyFilled);
+    assert_eq!(
+        sizes(&newest),
+        [grown],
+        "the newest size that was asked for"
+    );
+    let untold = news(&["8/10:00 8 1 - 0 1 9 - 9 - -", "8/10:01 8 1 1 - 1 9 - 9 - -"]);
+    let outcomes: Vec<Outcome> = untold.iter().map(|one| one.outcome).collect();
+    assert_eq!(outcomes, [Outcome::Untold; 2]);
+}
+
+#[test]
+fn news_are_the_newest_thousand_however_many_rows_there_are() {
+    let mut rows = vec!["7/09:00 7 5000 0 0.3 0.3 - 9 - - -".to_owned()];
+    rows.extend((0..2_500).map(|id| {
+        let (hour, minute) = (id / 120, id / 2 % 60);
+        format!("8/{hour:02}:{minute:02} 7 {id} 0.01 0 0.01 9 9 - - -")
+    }));
+    rows.push("9/13:00 7 5000 0 0 0.3 - 9 - cancelled -".to_owned());
+    let found = news(&rows.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(found.len(), 1_000);
+    assert_eq!(sizes(&found)[0], (Some(0.3), Some(0.3), Outcome::Ended));
+    let ids = |index: usize| found[index].order.unwrap().1;
+    assert_eq!((ids(1), ids(999)), (2_499, 1_501));
+}
+
+#[test]
+fn rows_that_join_are_read_once_and_a_correction_again() {
+    let early = "8/09:00 8 1 0 0.3 0.3 - 9 - - -";
+    let end = "8/11:00 8 1 0 0 0.3 - 9 - cancelled -";
+    let mut account = Account::empty();
+    let mut reader = Reader::default();
+    account.hand_fills = data(FILLS, &[early]);
+    account.give(&mut reader);
+    assert_eq!(reader.0.news, []);
+    account.hand_fills = data(FILLS, &[early, end]);
+    account.join(3, data(FILLS, &[end]), &mut reader);
+    assert_eq!(
+        sizes(&reader.0.news),
+        [(Some(0.3), Some(0.3), Outcome::Ended)]
+    );
+    account.hand_fills = data(FILLS, &[end]);
+    account.give_only(3, &mut reader);
+    assert_eq!(
+        sizes(&reader.0.news),
+        [(None, Some(0.3), Outcome::EndedAtOnce)]
+    );
+    account.fills = data(FILLS, &["8/11:00 8 9 1 0 1 9 9 - - -"]);
+    account.give_only(2, &mut reader);
+    let by_hand: Vec<bool> = reader.0.news.iter().map(|one| one.by_hand).collect();
+    assert_eq!(by_hand, [true, false]);
+    account.give_nothing(&mut reader);
+    account.give_bars(&mut reader);
+    assert_eq!(reader.0.news.len(), 2);
+}
+
+#[test]
+fn rows_that_look_the_same_are_counted_from_the_oldest() {
+    let fill = |time: &str, price: &str| format!("{time} 9 1 0.1 0 0.1 {price} - - - -");
+    let copies = |rows: &[String]| {
+        let news = news(&rows.iter().map(String::as_str).collect::<Vec<_>>());
+        news.iter().rev().map(|one| one.copy).collect::<Vec<_>>()
+    };
+    let same = |price| fill("9/13:02", price);
+    assert_eq!(copies(&[same("90000"), same("91000")]), [0, 0]);
+    let rows = [same("90000"), same("91000"), same("90000"), same("90000")];
+    assert_eq!(copies(&rows), [0, 0, 1, 2]);
+    assert_eq!(copies(&[same("90000"), fill("9/13:03", "90000")]), [0, 0]);
+    // What tells two apart: the input, the order, the time, the size, what is left and the price.
+    let rows = [
+        "9/13:02 9 1 0.1 0 1 5 - - - -",
+        "9/13:02 9 2 0.1 0 1 5 - - - -",
+        "9/13:02 8 1 0.1 0 1 5 - - - -",
+        "9/13:02 9 1 0.2 0 1 5 - - - -",
+        "9/13:02 9 1 0.1 1 1 5 - - - -",
+    ];
+    assert!(news(&rows).iter().all(|one| one.copy == 0));
+}
+
+#[test]
+fn a_name_is_an_orders_only_if_all_it_says_is_the_same() {
+    let name = Name {
+        by_strategy: Some(true),
+        time: 5,
+        id: Some(1),
+    };
+    let open = Name {
+        by_strategy: None,
+        ..name
+    };
+    assert!(name.is(name) && name.is(open) && open.is(name));
+    let by_hand = Some(false);
+    let others = [
+        Name {
+            by_strategy: by_hand,
+            ..name
+        },
+        Name { time: 6, ..name },
+        Name {
+            id: Some(2),
+            ..name
+        },
+        Name { id: None, ..name },
+    ];
+    assert!(others.iter().all(|other| !name.is(*other)));
+    assert!(
+        !others[3].is(others[3]),
+        "one without an id is no known order"
+    );
+}
+
+#[test]
+fn the_apps_data_is_read_line_by_line_and_a_damaged_one_is_refused() {
+    let read = |data: &AppData| markets::read(data);
+    assert_eq!(read(&market(&[])), Ok(Some(Broker::Missing)));
+    let Ok(Some(Broker::Ready(plain))) = read(&market(&["news|1", "symbol|A/B|A|B|more"])) else {
+        panic!("a broker");
+    };
+    let names = [plain.symbol, plain.base, plain.quote];
+    assert_eq!(
+        (names, plain.is_connected),
+        (["A/B", "A", "B"].map(str::to_owned), false)
+    );
+    let damaged = AppData {
+        name: MARKET.into(),
+        data: vec![0xff],
+    };
+    assert!(read(&damaged).is_err());
+    let back = market(&[LIVE[0], "offset|0|0", "offset|20|0", "offset|10|0"]);
+    assert!(read(&back).is_err(), "times that go back");
+}
+
+fn ready(lines: &[&str]) -> Market {
+    let Ok(Some(Broker::Ready(market))) = markets::read(&market(lines)) else {
+        panic!("{lines:?}");
+    };
+    market
+}
+
+#[test]
+fn the_app_says_whether_the_account_is_read() {
+    let read = |line: &str| markets::read(&market(&[LIVE[0], line])).unwrap().unwrap();
+    assert_eq!(read("key-needed"), Broker::KeyNeeded);
+    assert_eq!(read("unreadable"), Broker::Unreadable);
+    assert_eq!(read("loading|long"), Broker::Loading);
+    assert_eq!(read("loading"), Broker::Unknown);
+    assert_eq!(Broker::default(), Broker::Unknown);
+    let other = AppData {
+        name: "news.1".into(),
+        data: Vec::new(),
+    };
+    assert_eq!(markets::read(&other), Ok(None), "for another panel");
+    assert!(ready(&LIVE).is_connected);
+}
+
+#[test]
+fn the_app_says_the_time_zone_and_the_orders_without_an_answer() {
+    let zone = ready(&[
+        LIVE[0],
+        "offset|7|3600",
+        "offset|1765065600|7200",
+        "offset|x|1",
+    ])
+    .zone;
+    let change = achart_sdk::view::OffsetChange {
+        at: Timestamp(1_765_065_600_000_000_000),
+        offset_seconds: 7_200,
+    };
+    assert_eq!(zone, ZoneOffsets::new(3_600, vec![change]).unwrap());
+    assert_eq!(ready(&LIVE).zone, ZoneOffsets::new(0, Vec::new()).unwrap());
+
+    let unknown = ready(&[
+        LIVE[0],
+        "unknown|1765285320000000000|9|-0.05||95800",
+        "unknown|5|1|2|3|4|strategy",
+        "unknown|soon|9|0.05|95800",
+        "unknown|5|9|inf|95800",
+    ])
+    .unknown;
+    assert_eq!(unknown.len(), 2, "a damaged line is none");
+    let order = |by_strategy, (time, id), size, limit, stop| Order {
+        name: Name {
+            by_strategy: Some(by_strategy),
+            time,
+            id: Some(id),
+        },
+        remaining: Some(size),
+        prices: Some(Prices { limit, stop }),
+        ..Order::default()
+    };
+    let at = time("9/13:02").0;
+    assert_eq!(
+        unknown[0],
+        order(false, (at, 9), -0.05, None, Some(95_800.0))
+    );
+    assert_eq!(unknown[1], order(true, (5, 1), 2.0, Some(3.0), Some(4.0)));
+}
+
+#[test]
+fn a_number_is_written_as_it_is() {
+    assert_eq!([exact(0.25, 0), exact(0.25, 4)], ["0.25", "0.2500"]);
+    assert_eq!([exact(1_200.0, 0), exact(1_200.0, 1)], ["1,200", "1,200.0"]);
+    assert_eq!(exact(0.300_000_000_000_000_04, 0), "0.3");
+    assert_eq!(exact(-0.000_04, 2), "\u{2212}0.00004");
+    assert_eq!(exact(0.000_000_000_012, 0), "0.00000000001", "never 0");
+    assert_eq!(exact(0.0, 2), "0.00");
+    assert_eq!(exact(0.123_456_789, 9), "0.123456789");
+    let needed = [0.0, 5.0, 0.25, 0.123_456_78].map(needed_decimals);
+    assert_eq!(needed, [0, 0, 2, 8]);
+}
+
+#[test]
+fn a_sum_has_no_more_digits_than_it_can() {
+    assert_eq!(exact(add(0.1, 0.2), 0), "0.3");
+    assert_eq!(exact(add(68_137_778.7, -68_060_380.8), 0), "77,397.9");
+    assert_eq!(exact(add(-0.5, 0.25), 0), "\u{2212}0.25");
+    assert_eq!(exact(add(1.0, 0.000_000_01), 0), "1.00000001");
+}
+
+#[test]
+fn money_has_its_sign_and_its_decimals() {
+    let written = |quote: &str| money(-50_000.0, quote);
+    let signs = ["USD", "EUR", "GBP", "JPY"].map(written);
+    assert_eq!(signs[0], "\u{2212}$50,000.00");
+    assert_eq!(signs[1], "\u{2212}\u{20ac}50,000.00");
+    assert_eq!(signs[2], "\u{2212}\u{a3}50,000.00");
+    assert_eq!(signs[3], "\u{2212}\u{a5}50,000");
+    for quote in ["CHF", "CAD", "AUD", "USDT", "USDC", "DAI"] {
+        assert_eq!(written(quote), format!("\u{2212}50,000.00 {quote}"));
+    }
+    assert_eq!(written("KRW"), "\u{2212}50,000 KRW");
+    assert_eq!(written("BTC"), "\u{2212}50,000.00000000 BTC");
+    assert_eq!(money(-0.001, "USD"), "$0.00", "no minus on nothing");
+    assert_eq!(amount(-1.0, "USD"), "\u{2212}1.00");
+}
+
+#[test]
+fn a_plus_stands_only_before_more_than_nothing() {
+    let signed = |value: f64| with_sign(value, percentage(value));
+    let signed = [1.5, -1.5, 0.001, 0.0].map(signed);
+    assert_eq!(signed, ["+1.50%", "\u{2212}1.50%", "0.00%", "0.00%"]);
+    assert!(is_zero("$0.00") && !is_zero("0.90") && !is_zero("0.10"));
+    let locale = locale();
+    let when = time("9/13:02");
+    let zone = ZoneOffsets::new(0, Vec::new()).unwrap();
+    let parts = achart_sdk::view::TimeParts::MonthAndDay;
+    assert_eq!(locale.time(when, &zone, parts), "9 Dec");
+    let clock = achart_sdk::view::TimeParts::Clock(achart_sdk::view::ClockPrecision::Minute);
+    assert_eq!(locale.time(when, &zone, clock), "13:02");
+}
+
+#[test]
+fn every_word_of_the_engines_has_ours() {
+    let stopped = [
+        ("late", "Too late"),
+        ("invalid", "Not valid"),
+        ("too-small", "Too small"),
+        ("too-large", "Too large"),
+        ("no-cash", "Too little cash"),
+        ("nothing-free", "Nothing free"),
+        ("no-price", "No price"),
+        ("too-many", "Too many orders"),
+        ("gone", "Order gone"),
+        ("already-filled", "Already filled"),
+        ("no-account", "No account"),
+        ("in-use", "Account in use"),
+        ("exchange", ""),
+    ];
+    let cut = [
+        ("cut-to-cash", "Cut to cash"),
+        ("cut-to-free", "Cut to holdings"),
+    ];
+    let ended = [
+        ("cancelled", "Cancelled"),
+        ("replaced", "Replaced"),
+        ("expired", "Expired"),
+        ("flat", "Position closed"),
+        ("partner-filled", "Other exit filled"),
+        ("reset", "Reset"),
+    ];
+    let is = |words: &[(&str, &'static str)], what: What| {
+        let mut words = words.iter();
+        words.all(|&(word, ours)| {
+            known(Some(word)) == Some((what, ours)) && is_cut(word) == (what == What::CutDown)
+        })
+    };
+    assert!(is(&stopped, What::Stopped) && is(&cut, What::CutDown) && is(&ended, What::Ended));
+    assert_eq!([known(None), known(Some("new-word"))], [None, None]);
+}
+
+#[test]
+fn an_order_that_never_rested_was_refused_unless_it_says_how_it_ended() {
+    let one = |reason: &str| news(&[&format!("8 8 1 0 0 0.05 - 9 - {reason} -")]).remove(0);
+    let rested = |reason: &str| {
+        let resting = "7 8 1 0 0.05 0.05 - 9 - - -";
+        news(&[resting, &format!("8 8 1 0 0 0.05 - 9 - {reason} -")]).remove(0)
+    };
+    let says = |news: News| (is_refusal(&news), is_new_order(&news));
+    for word in ["late", "new-word", "cut-to-free"] {
+        assert_eq!(says(one(word)), (true, true), "{word}");
+        assert_eq!(says(rested(word)), (false, false), "{word}");
+    }
+    assert_eq!(
+        says(one("expired")),
+        (false, true),
+        "a new order all the same"
+    );
+    assert_eq!(says(rested("expired")), (false, false));
+    assert_eq!(says(one("cancelled")), (false, false));
+    assert_eq!(says(one("-")), (false, false));
+}
+
+#[test]
+fn the_exchanges_own_words_are_plain_text_on_one_line() {
+    assert_eq!(one_line(" a\u{7}b \n\t c "), "a b c");
+    let marks = "\u{ad}\u{34f}\u{61c}\u{180e}\u{200b}\u{200f}\u{202a}\u{202e}\u{2060}\u{206f}\u{feff}\u{fff9}\u{fffb}\u{e0000}\u{e007f}";
+    assert_eq!(one_line(&format!("a{marks}b")), "ab");
+}

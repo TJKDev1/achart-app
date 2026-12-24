@@ -6,8 +6,7 @@ use achart_sdk::core::{
 };
 use achart_sdk::panel::AppData;
 
-use crate::Positions;
-use crate::market::MARKET;
+use achart_plugin_account_view::market::MARKET;
 
 const MINUTE: i64 = 60_000_000_000;
 
@@ -130,36 +129,31 @@ impl Account {
         }
     }
 
-    /// Hands all of it to `panel`.
-    pub(crate) fn give(&self, panel: &mut Positions) {
-        self.give_to(panel);
-    }
-
     /// Hands all of it to `node`, as after a start.
-    pub(crate) fn give_to(&self, node: &mut dyn Node) {
+    pub(crate) fn give(&self, node: &mut dyn Node) {
         self.step(node, true, |_| true);
     }
 
-    /// Hands `panel` only its bars, as after a trade.
-    pub(crate) fn give_bars(&self, panel: &mut Positions) {
-        self.give_only(5, panel);
+    /// Hands `node` only its bars, as after a trade.
+    pub(crate) fn give_bars(&self, node: &mut dyn Node) {
+        self.give_only(5, node);
     }
 
-    /// Hands `panel` only what goes to its input at `index`.
-    pub(crate) fn give_only(&self, index: usize, panel: &mut Positions) {
-        self.step(panel, false, |input| input == index);
+    /// Hands `node` only what goes to its input at `index`.
+    pub(crate) fn give_only(&self, index: usize, node: &mut dyn Node) {
+        self.step(node, false, |input| input == index);
     }
 
-    /// Hands `panel` the `rows` that joined its input at `index`, of which this has all.
-    pub(crate) fn join(&self, index: usize, rows: Dataset, panel: &mut Positions) {
+    /// Hands `node` the `rows` that joined its input at `index`, of which this has all.
+    pub(crate) fn join(&self, index: usize, rows: Dataset, node: &mut dyn Node) {
         let mut changes = [const { Vec::new() }; 6];
         changes[index] = vec![Change::Append(rows)];
-        self.step_with(panel, false, &changes);
+        self.step_with(node, false, &changes);
     }
 
     /// A step in which nothing changed.
-    pub(crate) fn give_nothing(&self, panel: &mut Positions) {
-        self.step(panel, false, |_| false);
+    pub(crate) fn give_nothing(&self, node: &mut dyn Node) {
+        self.step(node, false, |_| false);
     }
 
     fn step(&self, node: &mut dyn Node, starting_over: bool, is_new: impl Fn(usize) -> bool) {

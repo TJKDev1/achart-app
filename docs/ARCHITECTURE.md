@@ -10,6 +10,7 @@ did. When a change makes a section here wrong, fix the section in the same pull 
 achart-app
 ├── crates/achart       the host: the `achart` binary, GPL-3.0
 ├── plugins/<id>        first-party plugins, one crate each, MIT OR Apache-2.0
+├── plugins/account-view what the trading panels share, a library (§21)
 └── test-plugins/<name> plugins only the tests load, such as a source with a catalog
 ```
 
@@ -1627,14 +1628,16 @@ history of what became of its orders. The app doesn't bundle it yet, because the
 as soon as it is installed (§11) and no broker's outputs reach a panel before #199.
 
 **What it reads.** Its six inputs are a broker's `positions`, `open_orders`, `fills`, `hand_fills`
-and `terms` (engine ADR 0105) and the bars of the market, for the last price. `books.rs` reads the
-columns by name, with the names in one place, and asks only for those an input is nothing without.
-The app tells it the rest as app data named `positions.market.1`, a line for each thing: the symbol
-and its two currencies, whether the broker still needs a key, is still reading its account or can't
-read it, whether the source is connected, the user's time zone, and the orders whose outcome nobody
-knows. The line of such an order ends in `strategy` if a strategy placed it, also when it is a
-cancel by hand that has no answer, since the broker's own order of that name is the one meant.
-`market.rs` has the layout. The panel only shows: it has no permission, and sends no order.
+and `terms` (engine ADR 0105) and the bars of the market, for the last price.
+`plugins/account-view`, which the order ticket will use too, has the code that reads them and writes
+their numbers, since a wrong number costs money. Its `books.rs` reads the columns by name, with the
+names in one place, and asks only for those an input is nothing without. The app tells it the rest
+as app data named `positions.market.1`, a line for each thing: the symbol and its two currencies,
+whether the broker still needs a key, is still reading its account or can't read it, whether the
+source is connected, the user's time zone, and the orders whose outcome nobody knows. The line of
+such an order ends in `strategy` if a strategy placed it, also when it is a cancel by hand that has
+no answer, since the broker's own order of that name is the one meant. `market.rs` there has the
+layout. The panel only shows: it has no permission, and sends no order.
 
 **What it claims.** A value that is missing shows as a dash. "None", "No orders" and the like are
 promises, so they show only where the broker says enough to be sure. An input without data reads as
@@ -1649,10 +1652,11 @@ decimals never round a number, since a source picks them for a legend.
 
 **What it works out.** A position's profit or loss is before fees. That of an order that closes the
 position is what filling at its price would bring, after the fee of both sides. History reads every
-row of the fills once, as it arrives, because an order's end only makes sense with what rested before
-and whether it was cut down. It keeps the newest 1,000 that aren't about resting. Its words for the
-engine's reasons are in `reason.rs`. An order that never rested was refused, and one that had rested
-ended. An exchange's own message is shown as plain text on one line.
+row of the fills once, as it arrives, because an order's end only makes sense with what rested
+before and whether it was cut down. It keeps the newest 1,000 that aren't about resting. Our words
+for the engine's reasons are in `reason.rs` of `account-view`. An order that never rested was
+refused, and one that had rested ended. An exchange's own message is shown as plain text on one
+line.
 
 **How it looks.** One `achart-ui` tree lays the tabs and the table out, scrolls, sorts and takes the
 input, and `draw.rs` draws them in the rectangles of its semantic tree, as in the watchlist, because

@@ -1,0 +1,27 @@
+[package]
+name = "achart-plugin-account-view"
+description = "What AChart's trading panels read and write alike: an account, its market and its numbers."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+# Not the app's GPL: plugin authors may copy this crate into plugins of any licence.
+license = "MIT OR Apache-2.0"
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+authors.workspace = true
+# Plugins ship as wasm modules, not as crates.
+publish = false
+
+# A library for the trading panels, and never a plugin of its own.
+
+# Read by `scripts/build-plugins.sh` and the schema lint.
+[package.metadata.achart]
+module = false
+
+[lints]
+workspace = true
+
+[dependencies]
+achart-sdk.workspace = true

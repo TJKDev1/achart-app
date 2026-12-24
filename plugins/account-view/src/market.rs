@@ -1,4 +1,4 @@
-//! What the app tells the panel of the broker's market, which no output of the broker says.
+//! What the app tells a panel of the broker's market, which no output of the broker says.
 //!
 //! The data named [`MARKET`] is UTF-8 text with a line for each thing, whose fields have a tab
 //! between them. The first field says what it is:
@@ -26,34 +26,42 @@ use achart_sdk::view::{OffsetChange, ZoneOffsets};
 use crate::books::{Name, Order, Prices};
 
 /// The name of the data, which ends in the version of its layout.
-pub(crate) const MARKET: &str = "positions.market.1";
+pub const MARKET: &str = "positions.market.1";
 
 const NANOS_PER_SECOND: i64 = 1_000_000_000;
 
 /// The market of the account's broker.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Market {
-    pub(crate) symbol: String,
-    pub(crate) base: String,
-    pub(crate) quote: String,
+pub struct Market {
+    /// Its name, as in `BTC/USD`.
+    pub symbol: String,
+    /// The currency that is traded.
+    pub base: String,
+    /// The currency that pays for it.
+    pub quote: String,
     /// Whether the price is a live one.
-    pub(crate) is_connected: bool,
-    pub(crate) zone: ZoneOffsets,
+    pub is_connected: bool,
+    /// The user's time zone.
+    pub zone: ZoneOffsets,
     /// The orders whose outcome nobody knows.
-    pub(crate) unknown: Vec<Order>,
+    pub unknown: Vec<Order>,
 }
 
 /// Whether there is an account to show.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) enum Broker {
+pub enum Broker {
     /// The app hasn't said yet, or the broker has only begun to read its account.
     #[default]
     Unknown,
+    /// There is none.
     Missing,
+    /// It has no key yet.
     KeyNeeded,
     /// Reading the account takes long enough to say so.
     Loading,
+    /// The account can't be read.
     Unreadable,
+    /// Its account is read.
     Ready(Market),
 }
 
@@ -62,7 +70,7 @@ pub(crate) enum Broker {
 /// # Errors
 ///
 /// If the data isn't text, or its time zone can't be.
-pub(crate) fn read(data: &AppData) -> Result<Option<Broker>, String> {
+pub fn read(data: &AppData) -> Result<Option<Broker>, String> {
     if data.name != MARKET {
         return Ok(None);
     }
