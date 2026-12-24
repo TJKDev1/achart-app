@@ -126,6 +126,7 @@ impl Positions {
             Broker::KeyNeeded => Some("Key needed"),
             Broker::Loading => Some("Loading"),
             Broker::Unreadable => Some("Account unreadable"),
+            Broker::InUse => Some("Account in use"),
             Broker::Ready(_) if spoken.is_empty() => Some(table::empty(self.tab, &self.books)),
             Broker::Ready(_) => spoken.places.is_empty().then_some(""),
         }
@@ -153,7 +154,8 @@ impl Positions {
                 | Broker::Missing
                 | Broker::KeyNeeded
                 | Broker::Loading
-                | Broker::Unreadable => None,
+                | Broker::Unreadable
+                | Broker::InUse => None,
             },
             is_chosen: tab == self.tab,
             is_ringed: false,

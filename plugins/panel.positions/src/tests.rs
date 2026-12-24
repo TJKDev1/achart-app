@@ -268,6 +268,7 @@ fn nothing_is_claimed_of_an_account_that_isnt_read_yet() {
             };
             assert_eq!(say("loading"), [tabs, ""], "{tab:?}");
             assert_eq!(say("loading|long"), [tabs, "Loading"], "{tab:?}");
+            assert_eq!(say("in-use"), [tabs, "Account in use"], "{tab:?}");
             assert_eq!(say("unreadable"), [tabs, "Account unreadable"], "{tab:?}");
         }
     }

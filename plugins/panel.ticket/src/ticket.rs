@@ -242,7 +242,8 @@ impl Ticket {
             | Broker::Missing
             | Broker::KeyNeeded
             | Broker::Loading
-            | Broker::Unreadable => None,
+            | Broker::Unreadable
+            | Broker::InUse => None,
         }
     }
 

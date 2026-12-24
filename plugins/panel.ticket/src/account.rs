@@ -244,6 +244,7 @@ impl Gate {
             }
             Broker::Loading => return shut(quiet("Loading"), Press::Gone),
             Broker::Unreadable => return shut(quiet("Account unreadable"), Press::Gone),
+            Broker::InUse => return shut(quiet("Account in use"), Press::Gone),
             Broker::Ready(market) => market,
         };
         let said = account.note_on(before);
