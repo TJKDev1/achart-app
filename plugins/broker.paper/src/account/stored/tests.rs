@@ -145,7 +145,9 @@ fn the_fullest_account_fits_one_call_to_the_store() {
     to.put([0; 24]);
     Answer::write_all(&vec![last; PAGE - 1], &mut to);
     let value = to.finish();
-    let ledger = Ledger::open(&name, &market, Some(&value), account).unwrap();
+    let ledger = Ledger::open(&name, &market, Ok::<_, ()>(Some(value.as_slice())))
+        .unwrap()
+        .unwrap();
     assert_eq!(ledger.save().values, [(Ledger::key(&name), value.clone())]);
     let size = value.len();
 

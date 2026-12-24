@@ -29,7 +29,7 @@ impl Doing<'_> {
         if seen.names.contains(&name) {
             return;
         }
-        if row.time < seen.last_row {
+        if row.late || row.time < seen.last_row {
             return self.refuse(name, row, Reason::Late);
         }
         let at_that_time = seen.names.iter().filter(|other| other.time == row.time);

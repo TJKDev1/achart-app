@@ -534,7 +534,7 @@ struct Book {
 impl Book {
     fn new(fresh: Account) -> Self {
         Self {
-            ledger: Ledger::open("", "", None, fresh.clone()).unwrap(),
+            ledger: Ledger::begin("", "", Ok::<_, ()>(&[]), (0, fresh.clone())).unwrap(),
             stored: None,
             fresh,
         }
@@ -566,7 +566,9 @@ impl Book {
 
     /// Goes on with what is in the store, as after a restart. Only prices may be missing there.
     fn restart(&mut self) {
-        let read = Ledger::open("", "", self.stored.as_deref(), self.fresh.clone()).unwrap();
+        let read = Ledger::open("", "", Ok::<_, ()>(self.stored.as_deref())).unwrap();
+        let begun = || Ledger::begin("", "", Ok::<_, ()>(&[]), (0, self.fresh.clone()));
+        let read = read.unwrap_or_else(|| begun().unwrap());
         assert_eq!(
             read.account().without_prices(),
             self.account().without_prices()
@@ -578,7 +580,7 @@ impl Book {
     /// orders have ended.
     fn start_over(&mut self, now: Time, (reckoning, watch): (&mut Reckoning, &mut Watch)) {
         let resting = self.account().resting.len();
-        self.ledger.start_over(now, self.fresh.clone());
+        self.ledger.start_over(now, (0, self.fresh.clone()));
         let ended = self.save();
         assert_eq!(ended.len(), resting);
         for answer in ended {

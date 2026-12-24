@@ -219,3 +219,22 @@ fn the_name_of_a_stop_is_not_what_it_came_with() {
     assert_eq!(answers[1].name, expected);
     assert_eq!(answers[1].of, Some(buy.time));
 }
+
+#[test]
+fn an_order_that_waited_too_long_is_late_and_a_cancel_is_not() {
+    let waited = |row: Row| Row { late: true, ..row };
+    for row in [order(1.0), limit(1.0, 90.0), stop(-1.0, 90.0)] {
+        let mut paper = holding(1.0);
+        let (name, answers) = hand(&mut paper, waited(row));
+        assert_eq!(reasons(&answers), [(name, Reason::Late)]);
+        assert_eq!(answers[0].asked, row.quantity);
+        assert_eq!(paper.resting(), []);
+    }
+    let mut paper = holding(1.0);
+    let (name, _) = hand(&mut paper, stop(-1.0, 90.0));
+    let (_, answers) = hand(&mut paper, waited(moved(name, stop(-1.0, 95.0))));
+    assert_eq!(why(&answers), [Reason::Late]);
+    assert_eq!(paper.resting(), [(name, -1.0)], "the old one stays");
+    let (_, answers) = hand(&mut paper, waited(cancel(name)));
+    assert_eq!(reasons(&answers), [(name, Reason::Cancelled)]);
+}

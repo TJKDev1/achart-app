@@ -12,13 +12,19 @@ pub(crate) use bytes::{Reader, Writer};
 
 /// How many orders a page holds. Fewer than that are kept with the account.
 pub(crate) const PAGE: usize = 128;
+/// The most pages an account keeps, so its history has the last 2,048 orders and those after them. A
+/// page takes about 10 KB, and the store writes its whole file at each save.
+pub(crate) const MAX_PAGES: u64 = 16;
 
 /// Why a stored value can't be read. The value stays as it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unreadable {
+    /// The store gave an error in its place.
+    Failed,
     /// A newer version of the broker wrote it.
     Newer,
-    /// It isn't what was written, or a page that should be there is missing.
+    /// It isn't what was written, or something that should be there is missing: a page, or the
+    /// account that pages belong to.
     Damaged,
     /// It is the account of another market, or of another name.
     Another,
@@ -32,6 +38,7 @@ pub struct Save {
     pub values: Vec<(String, Vec<u8>)>,
     run: u64,
     pages: u64,
+    given_up: u64,
     /// The `changes` and the `answered` of the ledger it was made from.
     changes: u64,
     answered: u64,
@@ -48,6 +55,8 @@ pub struct News {
     pub open_orders: Vec<OpenOrder>,
     /// What the account held then.
     pub standing: Standing,
+    /// The keys of pages the saved account no longer counts on, to be deleted.
+    pub left_over: Vec<String>,
 }
 
 /// An account with the history of its orders.
@@ -58,7 +67,8 @@ pub struct News {
 /// # What a broker does with it
 ///
 /// 1. It reads the value under [`key`](Self::key) and [opens](Self::open) the account with it. If
-///    that gives an error, it writes nothing and refuses every order.
+///    nothing is there, it reads the store's keys and [begins](Self::begin) a new one. If either
+///    gives an error, it writes nothing and refuses every order.
 /// 2. It passes on each [step](Self::step). While [`needs_save`](Self::needs_save), it makes a
 ///    [save](Self::save) and stores its values one after another.
 /// 3. Once the last one is stored, [`stored`](Self::stored) gives what it may tell. So no answer
@@ -87,8 +97,10 @@ pub struct Ledger {
     stored_run: u64,
     /// How many pages of this run went to the store.
     pages: u64,
-    /// How many of them, the oldest ones, were given up to make room.
+    /// How many of them, the oldest ones, were given up to make room, and how many of those the
+    /// account in the store doesn't count on any more.
     given_up: u64,
+    stored_given_up: u64,
     /// The history after those pages.
     recent: Vec<Answer>,
     /// How often something changed that a restart must not lose, and how often when it was stored.
@@ -106,8 +118,8 @@ impl Ledger {
         format!("account:{name}")
     }
 
-    /// The account called `name` from the value `stored` under its [`key`](Self::key), or `fresh`
-    /// if there is none yet.
+    /// The account called `name` from what the store answered for its [`key`](Self::key), or `None`
+    /// if it said that nothing is there.
     ///
     /// `market` tells its market from every other, such as the source and the symbol. It takes at
     /// most 200 bytes. A saved account keeps the steps of prices and sizes it began with.
@@ -116,41 +128,79 @@ impl Ledger {
     ///
     /// # Errors
     ///
-    /// Why the value can't be read. There is no account then, so nothing to write over it.
-    pub fn open(
+    /// Why there is no account to go on with, so nothing may be written over it. An error of the
+    /// store's is one of them: it doesn't say whether there is an account.
+    pub fn open<E>(
         name: &str,
         market: &str,
-        stored: Option<&[u8]>,
-        fresh: Account,
+        answer: Result<Option<&[u8]>, E>,
+    ) -> Result<Option<Self>, Unreadable> {
+        let Some(stored) = answer.or(Err(Unreadable::Failed))? else {
+            return Ok(None);
+        };
+        let mut from = Reader::new(stored)?;
+        if (from.text()?, from.text()?) != (name, market) {
+            return Err(Unreadable::Another);
+        }
+        let account = Account::read(&mut from)?;
+        let run = from.take().map(u64::from_le_bytes)?;
+        let pages = from.take().map(u64::from_le_bytes)?;
+        let given_up = from.take().map(u64::from_le_bytes)?;
+        let recent = Answer::read_all(&mut from)?;
+        from.finish()?;
+        Ok(Some(Self {
+            pages,
+            given_up,
+            stored_given_up: given_up,
+            recent,
+            ..Self::with(name, market, (run, account))
+        }))
+    }
+
+    /// A new account called `name` that holds what `fresh` does, once [`open`](Self::open) said that
+    /// there is none. `keys` is what the store answered when it was asked for all its keys, and `run`
+    /// how often the user had an account of this name start over.
+    ///
+    /// # Errors
+    ///
+    /// If the store couldn't say, or has pages of an account with this name. Then that account is
+    /// lost and this isn't a new one.
+    pub fn begin<E>(
+        name: &str,
+        market: &str,
+        keys: Result<&[String], E>,
+        (run, fresh): (u64, Account),
     ) -> Result<Self, Unreadable> {
-        let mut ledger = Self {
+        let keys = keys.or(Err(Unreadable::Failed))?;
+        if keys.iter().any(|key| page_of(key, name).is_some()) {
+            return Err(Unreadable::Damaged);
+        }
+        Ok(Self::with(name, market, (run, fresh)))
+    }
+
+    /// An account without a history.
+    fn with(name: &str, market: &str, (run, account): (u64, Account)) -> Self {
+        Self {
             name: name.to_owned(),
             market: market.to_owned(),
-            account: fresh,
-            run: 0,
-            stored_run: 0,
+            account,
+            run,
+            stored_run: run,
             pages: 0,
             given_up: 0,
+            stored_given_up: 0,
             recent: Vec::new(),
             changes: 0,
             stored_changes: 0,
             untold: Vec::new(),
             answered: 0,
-        };
-        if let Some(stored) = stored {
-            let mut from = Reader::new(stored)?;
-            if (from.text()?, from.text()?) != (name, market) {
-                return Err(Unreadable::Another);
-            }
-            ledger.account = Account::read(&mut from)?;
-            ledger.run = from.take().map(u64::from_le_bytes)?;
-            ledger.stored_run = ledger.run;
-            ledger.pages = from.take().map(u64::from_le_bytes)?;
-            ledger.given_up = from.take().map(u64::from_le_bytes)?;
-            ledger.recent = Answer::read_all(&mut from)?;
-            from.finish()?;
         }
-        Ok(ledger)
+    }
+
+    /// How often it started over.
+    #[must_use]
+    pub fn run(&self) -> u64 {
+        self.run
     }
 
     /// The account as it is now, which may be ahead of the store.
@@ -176,12 +226,14 @@ impl Ledger {
     }
 
     /// Goes on with what the account `fresh` holds at the time `now`, and ends the orders of the old
-    /// one. The history begins with those. A row that was taken in before stays taken in.
-    pub fn start_over(&mut self, now: Time, fresh: Account) {
+    /// one. The history begins with those. A row that was taken in before stays taken in. `run` is
+    /// how often it started over then, which only grows.
+    pub fn start_over(&mut self, now: Time, (run, fresh): (u64, Account)) {
         let ended = self.account.start_over(now, fresh);
-        self.run += 1;
+        self.run = run.max(self.run + 1);
         self.pages = 0;
         self.given_up = 0;
+        self.stored_given_up = 0;
         self.recent.clear();
         self.changes += 1;
         self.take_down(ended);
@@ -211,19 +263,21 @@ impl Ledger {
             .map(|(page, answers)| (self.page_key(page), write_page(answers)))
             .collect();
         let pages = self.pages + count(values.len());
+        let given_up = self.given_up.max(pages.saturating_sub(MAX_PAGES));
         let mut to = Writer::new();
         to.text(&self.name);
         to.text(&self.market);
         self.account.write(&mut to);
         to.put(self.run.to_le_bytes());
         to.put(pages.to_le_bytes());
-        to.put(self.given_up.to_le_bytes());
+        to.put(given_up.to_le_bytes());
         Answer::write_all(rest, &mut to);
         values.push((Self::key(&self.name), to.finish()));
         Save {
             values,
             run: self.run,
             pages,
+            given_up,
             changes: self.changes,
             answered: self.answered,
             open_orders: self.account.open_orders(),
@@ -233,6 +287,7 @@ impl Ledger {
 
     /// Notes that the store has all of `save`, and gives what may be told now.
     pub fn stored(&mut self, save: Save) -> News {
+        let mut left_over = Vec::new();
         self.stored_run = self.stored_run.max(save.run);
         self.stored_changes = self.stored_changes.max(save.changes);
         if save.run == self.run {
@@ -241,6 +296,10 @@ impl Ledger {
                 self.recent.drain(..PAGE);
                 self.pages += 1;
             }
+            let given_up = self.stored_given_up..save.given_up;
+            left_over.extend(given_up.map(|page| self.page_key(page)));
+            self.given_up = self.given_up.max(save.given_up);
+            self.stored_given_up = self.stored_given_up.max(save.given_up);
         }
         // Those that came since wait for the next save.
         let since = self.answered - save.answered;
@@ -250,6 +309,7 @@ impl Ledger {
             answers: self.untold.drain(..told).collect(),
             open_orders: save.open_orders,
             standing: save.standing,
+            left_over,
         }
     }
 
@@ -278,23 +338,28 @@ impl Ledger {
         pages.map(|page| self.page_key(page))
     }
 
-    /// Whether `key` in the store is a page from before the account started over, which can be
-    /// deleted.
+    /// Whether `key` in the store is a page the saved account doesn't count on, from before it started
+    /// over or one it gave up. Such a page can be deleted.
     #[must_use]
     pub fn is_left_over(&self, key: &str) -> bool {
-        let mut parts = key.splitn(4, ':');
-        parts.next() == Some("orders")
-            && parts
-                .next()
-                .and_then(|run| run.parse().ok())
-                .is_some_and(|run: u64| run < self.stored_run)
-            && parts.nth(1) == Some(&self.name)
+        page_of(key, &self.name).is_some_and(|(run, page)| {
+            run < self.stored_run
+                || run == self.stored_run && run == self.run && page < self.stored_given_up
+        })
     }
 
     /// The name comes last, since it may hold anything.
     fn page_key(&self, page: u64) -> String {
         format!("orders:{}:{page}:{}", self.run, self.name)
     }
+}
+
+/// The run and the number of the page that `key` is, if it is one of the account called `name`.
+fn page_of(key: &str, name: &str) -> Option<(u64, u64)> {
+    let mut parts = key.strip_prefix("orders:")?.splitn(3, ':');
+    let run = parts.next()?.parse().ok()?;
+    let page = parts.next()?.parse().ok()?;
+    (parts.next() == Some(name)).then_some((run, page))
 }
 
 /// A page of the history, oldest first, from what the store has under its key.

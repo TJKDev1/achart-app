@@ -53,6 +53,9 @@ pub struct Row {
     pub stop_loss: Option<f64>,
     /// Whether the order that a row by hand cancels came from `orders`.
     pub strategy: bool,
+    /// Whether it waited too long for the account to be read. Its order is refused then, since the
+    /// price it was meant for may be long gone. A cancel is never too late.
+    pub late: bool,
 }
 
 /// How long an order lives.

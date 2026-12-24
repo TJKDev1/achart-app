@@ -81,7 +81,7 @@ impl Answer {
 /// It is saved by its place here, so a new one goes last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {
-    /// Its row is dated before the last one of its input, or it was to replace an order and its own
+    /// Its row is dated before the last one of its input or waited too long, or it was to replace an order and its own
     /// `until` has passed.
     Late,
     /// A number or its id can't be: a buy that closes, a stop-loss above the price, NaN.
