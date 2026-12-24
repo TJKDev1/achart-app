@@ -22,7 +22,7 @@ Today that is two sources, `src.sample` and `src.kraken`, four series, `chart.ca
 drawing tool, `tool.trendline`, a panel, `panel.watchlist` (§19), and `shell.default`, which lays
 out every window with the Workstation layout. The engine's `ChartView` lays each chart out and draws
 the series the graph places on it. `broker.paper` is only a library so far (§20),
-`panel.positions` isn't bundled yet (§21), and `panel.ticket` has only its sums (§22).
+`panel.positions` (§21) and `panel.ticket` (§22) aren't bundled yet.
 
 Code goes in the engine when a second app on the engine would otherwise write it again; code
 that decides how AChart looks or which markets it trades on stays here (engine ADR 0023). When
@@ -1635,7 +1635,7 @@ as soon as it is installed (§11) and no broker's outputs reach a panel before #
 
 **What it reads.** Its six inputs are a broker's `positions`, `open_orders`, `fills`, `hand_fills`
 and `terms` (engine ADR 0105) and the bars of the market, for the last price.
-`plugins/account-view`, which the order ticket will use too, has the code that reads them and writes
+`plugins/account-view`, which the order ticket uses too, has the code that reads them and writes
 their numbers, since a wrong number costs money. Its `books.rs` reads the columns by name, with the
 names in one place, and asks only for those an input is nothing without. The app tells it the rest
 as app data named `positions.market.1`, a line for each thing: the symbol and its two currencies,
@@ -1683,9 +1683,21 @@ the ones on show, those stay in place.
 
 ## 22. The order ticket
 
-`panel.ticket` is only its sums so far, a library without a look (#201). `Draft` is what the user typed
-and chose, and `Sums` is what that comes to on an account. It reads the account like the positions
-panel (§21).
+`panel.ticket` takes an order from the user and says what it comes to. The app doesn't bundle it yet,
+and it sends nothing: the engine's call for that (engine #1019) and the app's data come first (#201).
+`Draft` is what the user typed and chose, and `Sums` is what that comes to on an account. It reads the
+account like the positions panel (§21), and the app tells it the rest as app data named
+`ticket.account.1`: the account's name, whether that is of real money or on paper, the broker's name,
+whether the app is locked or the market closed, how old the last price is and the user's maximum.
+`account.rs` has the layout. Data that doesn't say which kind of account it is, is refused.
+
+**When an order goes.** `Ticket::send` is the one place. A press sends the order that the last View
+showed, and only if that is still the one the user has: after any other input the ticket has to be drawn
+first. An order that went leaves nothing on show to send, so a double click or a held Enter makes one.
+A press that makes a field write its number out sends nothing, and it doesn't matter whether that was
+Enter in the field or a click on the button, which leaves the field before it is pressed. While an order
+is on its way, or nobody knows what became of it, there is nothing to press. Another account or another
+market empties the draft. "Placed" is never taken from an answer alone, but from the broker's rows.
 
 **What it offers is what the broker takes.** The cash is counted in whole steps of the market, with the
 fee and the slippage rounded up as the broker rounds them, so 100% is all of it and no step more. A
@@ -1712,3 +1724,14 @@ and `1.500` are read as the app writes numbers, 1500 and 1.5. Anything else is r
 repaired. A number that was typed or pasted with a comma, with points for thousands or with a `k`, as in
 `95k`, is written out first and never goes on the same press. Nor does one that is typed as `1.500`,
 unless the field writes that number just so, as in a market whose prices have three decimals.
+
+**How it looks.** `achart-ui` takes the input and keeps the caret, the selection and the undo. Its
+widgets stand one above the other where nobody sees them, and `parts.rs` hands a press on a part to the
+widget it belongs to. `draw.rs` draws the parts in the places `places.rs` gives them, because the
+library's options don't share a row and its fields start at the left (engine #1126). The rows hang from
+the top and the sums and the button stand at the foot, so a choice or a note moves neither a field nor
+the button. In a low panel the rows move closer, and then the sums go. `words.rs` has every text, each
+with shorter ones for a narrow panel, so that a number shows as a whole or not at all. Only a number in
+a field may be longer than its place: it gets smaller and then ends in "…", and shows its digits around
+the caret while the user is in it. An order on paper has a dashed button with "Paper" on it and a real
+one a filled button that says "Review live", so they never differ by colour alone.

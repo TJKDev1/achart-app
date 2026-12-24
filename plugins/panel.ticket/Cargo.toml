@@ -14,19 +14,26 @@ authors.workspace = true
 # Plugins ship as wasm modules, not as crates.
 publish = false
 
-# Only the sums so far: there is no panel to build yet (#201).
+# The app doesn't bundle it until it can hand it an account and take its orders (#201).
 
 # Read by `scripts/build-plugins.sh` and the schema lint.
 [package.metadata.achart]
 module = false
 
+[lib]
+crate-type = ["cdylib"]
+
 [lints]
 workspace = true
 
 [dependencies]
+# What it shares with the positions panel.
 achart-plugin-account-view = { path = "../account-view" }
 achart-sdk.workspace = true
+achart-ui.workspace = true
 
 [dev-dependencies]
+# Runs the plugin's wasm build.
+achart-host-wasmtime = { workspace = true, features = ["testing"] }
 # What the ticket offers has to be what the paper account takes.
 achart-plugin-broker-paper = { path = "../broker.paper" }

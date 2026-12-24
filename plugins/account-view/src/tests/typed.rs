@@ -275,11 +275,15 @@ fn a_point_before_three_digits_is_sure_where_the_field_writes_it_so() {
 
 #[test]
 fn a_text_that_is_no_number_stays() {
-    for typed in ["x", "", "1,,5", "1,000,000,000,000,000"] {
+    for typed in ["x", "", "1,,5", "9,54,0"] {
         let mut text = Text::from(typed);
-        assert_eq!(settle(&mut text), typed.contains(','), "{typed}");
+        assert!(!settle(&mut text), "{typed}");
         assert_eq!(text, Text::typed(typed));
     }
+    // A number that can't be written out is never seen as it was read.
+    let mut text = Text::from("1,000,000,000,000,000");
+    assert!(settle(&mut text));
+    assert_eq!(text, Text::typed("1,000,000,000,000,000"));
 }
 
 #[test]
