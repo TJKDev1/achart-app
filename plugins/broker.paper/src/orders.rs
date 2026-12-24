@@ -51,6 +51,9 @@ pub struct Row {
     pub closes: bool,
     /// The price at which what it buys is sold again.
     pub stop_loss: Option<f64>,
+    /// The price at which what it buys is sold at a profit. There are no such orders yet, so a row
+    /// that has one is refused: an order that rests without it would be a promise nobody keeps.
+    pub take_profit: Option<f64>,
     /// Whether the order that a row by hand cancels came from `orders`.
     pub strategy: bool,
     /// Whether it waited too long for the account to be read. Its order is refused then, since the
@@ -196,7 +199,7 @@ pub(crate) struct Asked {
 }
 
 impl Asked {
-    /// What `row` asks for, or `None` if a number of it can't be.
+    /// What `row` asks for, or `None` if a number of it can't be or it wants a target.
     ///
     /// A price between two steps goes to the one that is no worse than asked: a limit to the better
     /// price for the user, and a stop to the later one. Only a buy has a stop-loss, and that is
@@ -211,7 +214,7 @@ impl Asked {
         } else {
             Side::Sell
         };
-        if side == Side::Buy && row.closes {
+        if side == Side::Buy && row.closes || row.take_profit.is_some() {
             return None;
         }
         let (better, later) = match side {

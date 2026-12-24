@@ -993,6 +993,10 @@ fn pages_without_their_account_are_a_damaged_one() {
     save(&mut ledger, &mut store);
     store.0.remove(&Ledger::key("main"));
     assert_eq!(store.open(), Err(Unreadable::Damaged));
+    // Its own key says that there is one after all.
+    let keys = [Ledger::key("main")];
+    let found = Ledger::begin(title("main"), Ok::<_, ()>(&keys), (0, fresh()));
+    assert_eq!(found, Err(Unreadable::Found));
     // What other accounts and other parts of the plugin keep is none of its pages.
     let keys = ["account:other", "orders:0:0:other", "orders:0:0:0:main"].map(str::to_owned);
     let begun = Ledger::begin(title("main"), Ok::<_, ()>(&keys), (0, fresh()));

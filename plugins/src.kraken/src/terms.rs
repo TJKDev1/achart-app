@@ -6,14 +6,16 @@
 //! A broker also needs the steps of the market's prices and sizes and its smallest order. The node
 //! asks for them once, after the history, so a chart's bars never wait for them.
 //! A request that fails is tried again after its own backoff for as long as the node runs, whatever
-//! the reason, and never fails the node: a chart needs no terms. A pair that Kraken doesn't list
+//! the reason, and never fails the node: a chart needs no terms. An answer that is odd fails too. A pair that Kraken doesn't list
 //! fails the history first.
+
+use std::fmt;
 
 use achart_sdk::core::{
     Change, Column, ColumnSpec, ColumnType, ColumnValues, Dataset, NodeError, Rng, Schema,
     StrValues, Timestamp,
 };
-use achart_sdk::host::{HttpResponse, LogLevel, Token, log, net};
+use achart_sdk::host::{HostError, HttpResponse, LogLevel, log, net};
 
 use crate::backoff::Backoff;
 use crate::kraken::{Terms, parse_terms, terms_url};
@@ -42,13 +44,22 @@ pub(crate) fn market_schema() -> Schema {
     }
 }
 
+/// A request under way, which ends once this is dropped. It gives its answer once.
+struct Request(Box<dyn FnMut() -> Option<Result<HttpResponse, HostError>>>);
+
+impl fmt::Debug for Request {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Request")
+    }
+}
+
 /// The terms of one pair, or the way to them.
 #[derive(Debug)]
 pub(crate) struct MarketTerms {
     pair: String,
     /// When the row was first sent.
     since: Option<Timestamp>,
-    request: Option<Token<HttpResponse>>,
+    request: Option<Request>,
     backoff: Backoff,
     known: Option<Terms>,
     /// Whether the output has them.
@@ -76,7 +87,7 @@ impl MarketTerms {
     /// Asks for the terms.
     pub(crate) fn ask(&mut self, now: Timestamp, rng: &mut Rng) {
         match net::get(&terms_url(&self.pair)) {
-            Ok(token) => self.request = Some(token),
+            Ok(mut token) => self.request = Some(Request(Box::new(move || token.take()))),
             Err(error) => {
                 let wait = least_wait(&host_refusal(&error, crate::kraken::REST_HOST));
                 self.backoff.failed(now, rng, wait);
@@ -84,14 +95,20 @@ impl MarketTerms {
         }
     }
 
+    /// Ends the request under way, if there is one.
+    pub(crate) fn stop(&mut self) {
+        self.request = None;
+    }
+
     /// Takes the answer, if it came.
     pub(crate) fn read(&mut self, now: Timestamp, rng: &mut Rng) {
-        let Some(answer) = self.request.as_mut().and_then(Token::take) else {
+        let request = self.request.as_mut();
+        let Some(answer) = request.and_then(|Request(take)| take()) else {
             return;
         };
         self.request = None;
         let terms = match answer {
-            Ok(response) => parse_terms(response.status, &response.body),
+            Ok(response) => parse_terms(response.status, &response.body, &self.pair),
             Err(error) => Err(host_refusal(&error, crate::kraken::REST_HOST)),
         };
         match terms {
@@ -104,11 +121,6 @@ impl MarketTerms {
                 self.backoff.failed(now, rng, least_wait(&refusal));
             }
         }
-    }
-
-    /// Drops the request in flight.
-    pub(crate) fn stop(&mut self) {
-        self.request = None;
     }
 
     /// The change at `now` that brings the output up to date. `reset` asks for all there is, as from a
@@ -144,7 +156,7 @@ impl MarketTerms {
             known.map(|terms| terms.size_step),
             known.map(|terms| terms.price_step),
         ];
-        let failed = |problem: &dyn std::fmt::Display| NodeError {
+        let failed = |problem: &dyn fmt::Display| NodeError {
             message: format!("the market isn't a dataset: {problem}"),
         };
         let mut columns = vec![Column::new("time", ColumnValues::Timestamp(vec![since]))];

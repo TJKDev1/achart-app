@@ -92,3 +92,29 @@ fn terms_that_fail_are_asked_for_again_and_the_chart_goes_on() {
     run.settle(200);
     assert_eq!(terms(&run), Some(BTC));
 }
+
+/// Kraken bans who asks on while it says to wait, and then the chart has no prices either.
+#[test]
+fn no_terms_are_asked_for_while_kraken_wants_a_pause() {
+    let mut run = live_run();
+    let net = std::rc::Rc::clone(&run.host.net);
+    let since = format!("{HISTORY_URL}&since={}", NINE_PM - 3_600);
+    net.borrow_mut().respond(&since, ok(RATE_LIMITED));
+    net.borrow_mut().respond(TERMS_URL, ok(ASSET_PAIR));
+    // The gap that the reconnect leaves is asked for a second after the first request.
+    reconnect(&mut run, 0);
+    for second in 1..6 {
+        run.settle(second);
+        assert_eq!(run.all_requests(), [HISTORY_URL, &since], "{second} s");
+    }
+    for second in 6..20 {
+        run.settle(second);
+    }
+    assert!(run.requests().len() > 2, "the gap is asked for again");
+    assert_eq!(terms(&run), None, "Kraken still wants a pause");
+    net.borrow_mut().respond(&since, ok(OHLC));
+    for second in 20..60 {
+        run.settle(second);
+    }
+    assert_eq!(terms(&run), Some(BTC));
+}

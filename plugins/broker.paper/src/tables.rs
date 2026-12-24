@@ -41,6 +41,7 @@ fn order(rows: &Dataset, row: usize) -> Row {
         replaces: time_at(rows, "replaces", row),
         closes: flag("closes"),
         stop_loss: number_at(rows, "stop_loss", row),
+        take_profit: number_at(rows, "take_profit", row),
         strategy: flag("strategy"),
         late: false,
     }
@@ -101,22 +102,51 @@ fn bar(rows: &Dataset, row: usize) -> Bar {
     }
 }
 
-/// The market of `bars`, whose steps and smallest order the newest row of `terms` says. `None` while
-/// that isn't known, which takes a row if the market `has_terms`: an account never begins with steps
-/// that are only guessed then, since it keeps them.
-pub(crate) fn market(bars: &Dataset, terms: &Dataset, has_terms: bool) -> Option<Market> {
+/// The market whose prices come, as far as its source says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Known {
+    /// Its steps aren't known yet.
+    Nothing,
+    /// No account can count with them.
+    Unusable,
+    Market(Market),
+}
+
+impl Known {
+    fn of(market: Option<Market>) -> Self {
+        market.map_or(Self::Unusable, Self::Market)
+    }
+}
+
+/// The market of `bars`, whose steps and smallest order the newest row of `terms` says. If the market
+/// `has_terms`, nothing is known without that row: an account never begins with steps that are only
+/// guessed then, since it keeps them.
+pub(crate) fn market(bars: &Dataset, terms: &Dataset, has_terms: bool) -> Known {
     let of_bars = || {
         let precision = bars.column("close")?.meta.precision;
         let decimals = precision.fixed_decimals();
         (bars.row_count() > 0).then(|| decimals.unwrap_or(UNKNOWN_DECIMALS).min(MAX_DECIMALS))
     };
     let Some(row) = terms.row_count().checked_sub(1) else {
-        let price = of_bars().filter(|_| !has_terms)?;
-        return Market::new(price, UNKNOWN_DECIMALS, None);
+        return match of_bars().filter(|_| !has_terms) {
+            Some(price) => Known::of(Market::new(price, UNKNOWN_DECIMALS, None)),
+            None => Known::Nothing,
+        };
     };
-    let step = |name| number_at(terms, name, row).and_then(decimals_of);
-    let price = step("price_step").or_else(of_bars)?;
-    Market::new(price, step("size_step")?, number_at(terms, "min_size", row))
+    // A source writes what it doesn't know as NaN too.
+    let said = |name| number_at(terms, name, row).filter(|number| !number.is_nan());
+    let Some(size) = said("size_step") else {
+        return Known::Nothing;
+    };
+    let price = match said("price_step") {
+        Some(step) => decimals_of(step),
+        None => match of_bars() {
+            Some(decimals) => Some(decimals),
+            None => return Known::Nothing,
+        },
+    };
+    let steps = price.zip(decimals_of(size));
+    Known::of(steps.and_then(|(price, size)| Market::new(price, size, said("min_size"))))
 }
 
 /// What the source calls its market, and the currency of its prices, if it says so.
@@ -134,10 +164,8 @@ pub(crate) fn named(terms: &Dataset) -> Option<(&str, &str)> {
 
 /// The fewest decimals that write `step`, or `None` if it isn't a step or takes too many.
 fn decimals_of(step: f64) -> Option<u8> {
-    // The engine's own count ends at 9 decimals, and the prices of some coins have more.
-    if !(step.is_finite() && step > 0.0) {
-        return None;
-    }
+    // The engine's own count ends at 9 decimals, and the prices of some coins have more. What is no
+    // step passes neither test below.
     let is_whole = |scaled: f64| (scaled - scaled.round()).abs() <= scaled * 1e-9;
     (0..=MAX_DECIMALS).find(|&decimals| {
         let scaled = step * power(decimals);
@@ -183,8 +211,13 @@ impl From<&Answer> for Fill {
 }
 
 impl Fill {
-    /// The refusal at `time` of an order that no account saw, or `None` if the row is no order.
-    pub(crate) fn refusal(sent: &Sent, time: Time, reason: &'static str) -> Option<Self> {
+    /// The refusal at `time` of an order that no account saw, or `None` if the row is no order. If it
+    /// was to replace the order `old`, that one says what it would have been.
+    pub(crate) fn refusal(
+        sent: &Sent,
+        old: Option<&OpenOrder>,
+        (time, reason): (Time, &'static str),
+    ) -> Option<Self> {
         let row = &sent.row;
         let known = |number: Option<f64>| number.filter(|number| number.is_finite());
         row.quantity.filter(|&quantity| quantity != 0.0)?;
@@ -203,8 +236,11 @@ impl Fill {
             fee: None,
             limit: known(row.limit),
             stop: known(row.stop),
-            closes: row.closes || asked.is_some_and(f64::is_sign_negative),
-            of: None,
+            closes: old.map_or(
+                row.closes || asked.is_some_and(f64::is_sign_negative),
+                |old| old.closes,
+            ),
+            of: old.and_then(|old| old.of),
             reason: Some(reason),
         })
     }
@@ -307,8 +343,8 @@ pub(crate) fn open_orders(orders: &[OpenOrder]) -> Result<Dataset, NodeError> {
         maybe("stop_loss", |order| order.stop_loss),
         maybe("take_profit", |_| None),
         times("of", orders.iter().map(|order| order.of)),
-        // A stop does nothing while the app isn't running.
-        flags("kept", orders.iter().map(|_| false)),
+        // The broker holds them itself, and nothing happens to them while the app isn't running.
+        flags("kept", orders.iter().map(|_| true)),
     ])
 }
 

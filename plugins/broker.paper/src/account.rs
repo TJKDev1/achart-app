@@ -490,8 +490,12 @@ impl Account {
 
     /// Lets `order` rest, at the place its age gives it.
     fn rest(&mut self, order: Order) {
-        let place = self.resting.partition_point(|other| other.age < order.age);
-        self.resting.insert(place, order);
+        // No other order that rests is as old, so there is only one place.
+        let place = self
+            .resting
+            .binary_search_by_key(&order.age, |other| other.age);
+        self.resting
+            .insert(place.unwrap_or_else(|place| place), order);
     }
 
     fn order_mut(&mut self, name: Name) -> Option<&mut Order> {

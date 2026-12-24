@@ -1634,16 +1634,25 @@ market's terms, and the outputs of engine ADR 0105: `fills`, `hand_fills`, `open
 `positions` and `terms`. Only the bars are required. It asks for storage and for orders on paper.
 
 - *Reading.* `keeper.rs` reads the account at the first update. Until it is read the outputs hold
-  nothing but an empty list of fills, and orders wait, for 10 seconds at most. If the read fails,
-  nothing is written and orders are refused, since the next read may find an account, so a failed
-  read never becomes a new account. It reads again when something else wakes it, at most every 5
-  seconds.
+  nothing but an empty list of fills, and orders wait. One that has waited for 10 seconds is refused
+  at the next update, whatever the account waits for. If the read fails, nothing is written and
+  orders are refused, since the next read may find an account, so a failed read never becomes a new
+  account. It reads again when something else wakes it, at most every 5 seconds. A new account
+  begins only if the store's keys, listed right before that, have neither the account nor a page of
+  it. The newest page of the history is read with the account, so at least the last 128 orders that
+  ended are told after a restart, also one that filled in the last save and was never told.
 - *Saving.* An answer is told only once it is saved. A save that the store refuses three times drops
-  the account and reads it again, and what was saved says which orders arrived.
+  the account and reads it again, and what was saved says which orders arrived. The refusals that the
+  node gives itself, without an account or for another market, aren't saved.
+- *Old pages.* A reset leaves the pages of the account before behind. Once the new one is saved, and
+  after each start, the node looks for them and deletes four in each update, or all at once if the
+  store is full.
 - *Its market.* With the setting `market_terms` a new account waits until its source says the steps
-  of prices and sizes and the smallest order, so it never begins with guessed ones. A saved one keeps
-  those it began with. If the source says that it has another market than the account's, the account
+  of prices and sizes and the smallest order, so it never begins with guessed ones. If they are
+  finer than 12 decimals or can't be, none begins and the log says so. A saved one keeps those it
+  began with. If the source says that it has another market than the account's, the account
   takes no price and refuses new orders, and the log says so. Cancels still work.
+- *Targets* come with #207. Until then an order with a `take_profit` is refused.
 - *Starting over.* A strategy that starts over loses its buys that rest and keeps its stops. When the
   broker itself starts over, as after a restart or with a new wire, no order ends.
 - *What is saved of an account* holds its id, its market, the currency of its cash, what it started
@@ -1653,7 +1662,8 @@ market's terms, and the outputs of engine ADR 0105: `fills`, `hand_fills`, `open
 **The market's terms** come from `src.kraken`'s second output, one row with the market's name, the
 currency, the smallest order and the steps. The name and the currency are there from the first
 update, and the numbers follow from one more request after the history, which is tried again until it
-succeeds and never holds up the chart. Charts don't read that output.
+succeeds and never holds up the chart. An account keeps the steps for good, so an answer about
+another pair, or with a step that can't be one, counts as a failed one. Charts don't read that output.
 
 ## 21. The positions panel
 

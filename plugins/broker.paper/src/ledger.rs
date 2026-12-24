@@ -28,6 +28,8 @@ pub enum Unreadable {
     Damaged,
     /// It is the account of another market, or has another id.
     Another,
+    /// An account is there by now, though the first answer had none. It can be read.
+    Found,
 }
 
 /// What to put in the store, from [`Ledger::save`].
@@ -82,7 +84,9 @@ pub struct Title {
 ///
 /// 1. It reads the value under [`key`](Self::key) and [opens](Self::open) the account with it. If
 ///    nothing is there, it reads the store's keys and [begins](Self::begin) a new one. If either
-///    gives an error, it writes nothing and refuses every order.
+///    gives an error, it writes nothing and refuses every order. An order may have filled in the
+///    last save before a restart without being told, so it also reads the newest of the
+///    [pages](Self::page_keys) and tells at least the last 128 orders that ended.
 /// 2. It passes on each [step](Self::step). While [`needs_save`](Self::needs_save), it makes a
 ///    [save](Self::save) and stores its values one after another.
 /// 3. Once the last one is stored, [`stored`](Self::stored) gives what it may tell. So no answer
@@ -174,14 +178,18 @@ impl Ledger {
     ///
     /// # Errors
     ///
-    /// If the store couldn't say, or has pages of an account with this id. Then that account is
-    /// lost and this isn't a new one.
+    /// If the store couldn't say, or has an account with this id by now, as another node of the
+    /// broker can save one meanwhile. Also if it only has pages of one. Then that account is lost and
+    /// this isn't a new one.
     pub fn begin<E>(
         title: Title,
         keys: Result<&[String], E>,
         (run, fresh): (u64, Account),
     ) -> Result<Self, Unreadable> {
         let keys = keys.or(Err(Unreadable::Failed))?;
+        if keys.contains(&Self::key(&title.id)) {
+            return Err(Unreadable::Found);
+        }
         if keys.iter().any(|key| page_of(key, &title.id).is_some()) {
             return Err(Unreadable::Damaged);
         }

@@ -121,6 +121,13 @@
 //! names that order by its time, and so does everything that takes its place. A stop placed alone has
 //! its own time there.
 //!
+//! An order that asks for a target is refused as invalid. There are none yet, and one that rested
+//! without its target would promise what nobody keeps.
+//!
+//! An order that no account took in, since there is none yet or the prices are another market's, is
+//! refused by the node alone. Such a refusal isn't saved: nothing came of the order, so after a
+//! restart it is only one that nobody knows.
+//!
 //! The coins that are free are those that none of the open orders is there to sell, whether or not
 //! an order by hand could still have them.
 //!

@@ -289,6 +289,22 @@ impl Run {
         filled.zip(self.reasons(port)).collect()
     }
 
+    fn flags(&self, port: usize, column: &str) -> Vec<bool> {
+        let rows = self.output(port).unwrap();
+        let ColumnValues::Bool(flags) = &rows.column(column).unwrap().values else {
+            panic!("{column} has no flags");
+        };
+        flags.clone()
+    }
+
+    fn ids(&self, port: usize, column: &str) -> Vec<i64> {
+        let rows = self.output(port).unwrap();
+        let ColumnValues::I64(ids) = &rows.column(column).unwrap().values else {
+            panic!("{column} has no whole numbers");
+        };
+        ids.clone()
+    }
+
     fn position(&self) -> f64 {
         let held = self.numbers(POSITIONS, "position");
         held.last().copied().flatten().unwrap()
@@ -354,7 +370,7 @@ fn order_rows(port: usize, rows: &[Row]) -> Dataset {
         flag("closes", |row| row.closes),
         when("replaces", |row| row.replaces),
         maybe("stop_loss", |row| row.stop_loss),
-        maybe("take_profit", |_| None),
+        maybe("take_profit", |row| row.take_profit),
     ];
     if port == HAND_ORDERS {
         columns.push(flag("strategy", |row| row.strategy));
@@ -444,6 +460,11 @@ fn an_order_by_hand_fills_and_is_there_after_a_restart() {
         assert_eq!(run.position(), 2.0);
         assert_eq!(run.numbers(POSITIONS, "average"), [Some(110.0)]);
         assert_eq!(run.numbers(POSITIONS, "free"), [Some(0.0)]);
+        assert_eq!(
+            run.flags(OPEN_ORDERS, "kept"),
+            [true],
+            "also while the app is closed"
+        );
         assert_eq!(run.numbers(POSITIONS, "cash"), [Some(9_780.0)]);
         assert_eq!(run.numbers(POSITIONS, "pnl"), [Some(20.0)]);
     };
@@ -672,6 +693,68 @@ fn without_an_account_an_order_is_refused_and_later_the_account_is_all_there() {
     assert_eq!(run.position(), 1.0);
 }
 
+/// The answer to a read wakes the node too. If that were a reason to read again, a store that fails
+/// would keep it busy for ever.
+#[test]
+fn an_account_that_cant_be_read_is_read_again_only_for_a_reason() {
+    let store = Shared::default();
+    let mut run = Run::opened(&store);
+    run.order(HAND_ORDERS, order(1.0));
+    run.tick(0, 100.0);
+    run.settle();
+
+    store.wrong(Ask::Get, Fault::Later(ErrorKind::Failed), 1);
+    let mut run = Run::new(&store, &free());
+    run.bar(0, 100.0);
+    run.settle();
+    assert!(store.asked(Ask::Get) > 0);
+    for _ in 0..3 {
+        run.now += 10 * SECOND;
+        run.settle();
+    }
+    assert_eq!(store.asked(Ask::Get), 0, "nothing came");
+    run.tick(0, 100.0);
+    run.settle();
+    assert_eq!(
+        run.position(),
+        1.0,
+        "a price came, and the account is there"
+    );
+}
+
+#[test]
+fn the_open_orders_change_in_the_update_that_says_so() {
+    let mut run = Run::opened(&Shared::default());
+    run.order(HAND_ORDERS, limit(1.0, 50.0));
+    let said = |run: &Run| run.output(HAND_FILLS).map_or(0, Dataset::row_count);
+    for _ in 0..6 {
+        if said(&run) == 0 {
+            run.step();
+        }
+    }
+    assert_eq!(said(&run), 1);
+    assert_eq!(
+        run.numbers(OPEN_ORDERS, "remaining"),
+        [Some(1.0)],
+        "at once"
+    );
+    // And in no other: the host reads the list again each time.
+    let version = run.graph.output_version(run.broker.output(OPEN_ORDERS));
+    run.settle();
+    run.tick(0, 99.0);
+    assert_eq!(
+        run.graph.output_version(run.broker.output(OPEN_ORDERS)),
+        version
+    );
+}
+
+#[test]
+fn only_the_bars_are_required() {
+    let node = Paper::new(wanted(&free()).unwrap(), Shared::default());
+    let optional = [BARS, ORDERS, HAND_ORDERS, TERMS].map(|port| node.input_is_optional(port));
+    assert_eq!(optional, [false, true, true, true]);
+}
+
 #[test]
 fn a_new_account_waits_for_the_markets_terms_and_a_saved_one_doesnt() {
     let store = Shared::default();
@@ -738,15 +821,19 @@ fn a_broker_connected_to_another_market_takes_no_price_and_no_order() {
     run.settle();
     run.tick(5, 2.0);
     let stop = run.times(OPEN_ORDERS, "time")[0];
+    let bought = run.times(OPEN_ORDERS, "of")[0];
     run.order(HAND_ORDERS, order(1.0));
     run.order(HAND_ORDERS, limit(1.0, 50.0));
     let moved = Row {
+        id: Some(run.ids(OPEN_ORDERS, "id")[0]),
         replaces: Some(stop),
         stop: Some(1.0),
         ..order(-1.0)
     };
     run.order(HAND_ORDERS, moved);
     run.order(ORDERS, order(1.0));
+    // A strategy's order never had the name of one by hand.
+    run.order(ORDERS, moved);
     run.bar(6, 4.0);
     run.settle();
     assert_eq!(run.numbers(OPEN_ORDERS, "stop"), [Some(90.0)]);
@@ -756,7 +843,10 @@ fn a_broker_connected_to_another_market_takes_no_price_and_no_order() {
         run.numbers(HAND_FILLS, "asked")[1..],
         [1.0, 1.0, -1.0].map(Some)
     );
-    assert_eq!(run.told(FILLS), [(0.0, reason::NO_PRICE.to_owned())]);
+    // The refused move says which stop it was about, so nobody takes the position for a bare one.
+    assert_eq!(run.times(HAND_FILLS, "of")[1..], [0, 0, bought]);
+    assert_eq!(run.reasons(FILLS), [reason::NO_PRICE; 2]);
+    assert_eq!(run.times(FILLS, "of"), [0, 0]);
 
     // With its own market again it goes on, and the stop is as it was.
     let own = told_of(MARKET, Some([0.001, 0.001, 0.01]));
@@ -781,18 +871,10 @@ fn a_cancel_works_whatever_the_market() {
     run.bar(5, 3.0);
     run.settle();
     let cancel = Row {
-        id: Some(1),
+        // The stop has an id of the broker's own.
+        id: Some(run.ids(OPEN_ORDERS, "id")[0]),
         cancels: Some(run.times(OPEN_ORDERS, "time")[0]),
         ..Row::default()
-    };
-    // The stop has an id of the broker's own.
-    let ids = run.output(OPEN_ORDERS).unwrap().column("id").unwrap();
-    let ColumnValues::I64(ids) = &ids.values else {
-        panic!("the ids are numbers");
-    };
-    let cancel = Row {
-        id: Some(ids[0]),
-        ..cancel
     };
     run.order(HAND_ORDERS, cancel);
     run.settle();
@@ -843,6 +925,59 @@ fn the_terms_say_what_the_settings_and_the_bars_do() {
     assert_eq!(term("price_step"), Some(0.01));
     assert_eq!(term("size_step"), Some(1e-8));
     assert_eq!(term("min_value"), None);
+    assert_eq!(run.ids(OWN_TERMS, "exits"), [1], "a stop, and no target");
+}
+
+#[test]
+fn a_buy_that_rests_claims_its_cash() {
+    let mut run = Run::opened(&Shared::default());
+    run.order(HAND_ORDERS, limit(3.0, 50.0));
+    run.settle();
+    assert_eq!(run.numbers(POSITIONS, "cash"), [Some(10_000.0)]);
+    assert_eq!(run.numbers(POSITIONS, "free_cash"), [Some(9_850.0)]);
+}
+
+/// A position without the target that the user asked for would be one they don't know of.
+#[test]
+fn an_order_with_a_target_is_refused_while_there_are_none() {
+    let mut run = Run::opened(&Shared::default());
+    run.connect(ORDERS);
+    run.settle();
+    let with_target = Row {
+        stop_loss: Some(90.0),
+        take_profit: Some(120.0),
+        ..order(1.0)
+    };
+    run.order(HAND_ORDERS, with_target);
+    let by_strategy = Row {
+        time: START + MINUTE,
+        ..with_target
+    };
+    run.order(ORDERS, by_strategy);
+    run.bar(2, 100.0);
+    run.settle();
+    for port in [FILLS, HAND_FILLS] {
+        assert_eq!(run.told(port), [(0.0, reason::INVALID.to_owned())]);
+    }
+    assert_eq!(run.position(), 0.0);
+    assert_eq!(run.output(OPEN_ORDERS).unwrap().row_count(), 0);
+}
+
+#[test]
+fn an_order_is_refused_while_the_markets_steps_cant_be_used() {
+    let store = Shared::default();
+    let mut run = Run::new(&store, &free().with("market_terms", true));
+    run.connect(TERMS);
+    let wrong = told_of(MARKET, Some([0.001, 0.001, 1e-13]));
+    run.send(TERMS, Change::Append(wrong));
+    run.bar(0, 100.0);
+    run.settle();
+    run.order(HAND_ORDERS, order(1.0));
+    assert!(run.output(HAND_FILLS).is_none(), "they may still come");
+    run.now += 10 * SECOND;
+    run.tick(0, 100.0);
+    assert_eq!(run.told(HAND_FILLS), [(0.0, reason::NO_ACCOUNT.into())]);
+    assert!(store.keys_now().is_empty());
 }
 
 #[test]
@@ -906,8 +1041,8 @@ fn the_module_keeps_its_account_in_the_hosts_store() {
     assert_eq!(run.position(), 0.0);
 }
 
-#[test]
-fn the_log_says_once_that_the_market_is_another() {
+/// What a broker logs whose source says `told`.
+fn logged(told: Dataset) -> String {
     const FUEL: u64 = 100_000_000;
     let wasm = achart_host_wasmtime::build_plugin!().unwrap();
     let (host, clock) = (TestHost::default(), Shared::default());
@@ -915,7 +1050,7 @@ fn the_log_says_once_that_the_market_is_another() {
     let (node, _link) = plugin_node_in(&host, &wasm, &settings, FUEL).unwrap();
     let mut run = Run::of(node, &clock);
     run.connect(TERMS);
-    run.send(TERMS, Change::Append(told_of(OTHER, None)));
+    run.send(TERMS, Change::Append(told));
     run.bar(0, 100.0);
     run.tick(0, 101.0);
     run.settle();
@@ -923,6 +1058,13 @@ fn the_log_says_once_that_the_market_is_another() {
     let [line] = &lines[..] else {
         panic!("one line: {lines:?}");
     };
-    let line = format!("{line:?}");
+    format!("{line:?}")
+}
+
+#[test]
+fn the_log_says_once_why_there_is_no_account() {
+    let line = logged(told_of(OTHER, None));
     assert!(line.contains(MARKET) && line.contains(OTHER), "{line}");
+    let line = logged(told_of(MARKET, Some([0.001, 0.001, 1e-13])));
+    assert!(line.contains(MARKET) && line.contains("steps"), "{line}");
 }

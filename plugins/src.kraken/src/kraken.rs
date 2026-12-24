@@ -619,21 +619,28 @@ pub(crate) struct Terms {
     pub(crate) min_value: Option<f64>,
     /// The step of a size, from `lot_decimals`.
     pub(crate) size_step: f64,
-    /// The step of a price: `tick_size`, or from `pair_decimals` for a pair without one.
+    /// The step of a price: `tick_size`, or from `pair_decimals` for a pair that has no such field.
     pub(crate) price_step: f64,
 }
 
-/// The terms in an `AssetPairs` answer about one pair.
+/// The terms in an `AssetPairs` answer about `pair`, a [`pair_name`].
+///
+/// A broker's account keeps them for good, so an answer that is odd in any way gives none.
 ///
 /// # Errors
 ///
-/// What [`Refusal`] Kraken's errors or a malformed answer give.
-pub(crate) fn parse_terms(status: u16, body: &[u8]) -> Result<Terms, Refusal> {
+/// What [`Refusal`] Kraken's errors give, a malformed answer or one about another pair.
+pub(crate) fn parse_terms(status: u16, body: &[u8], pair: &str) -> Result<Terms, Refusal> {
     let result = rest_result(status, body)?;
-    // The result holds the pair under its name.
-    let pair = result.members().and_then(<[_]>::first);
-    pair.and_then(|(_name, pair)| terms(pair))
-        .ok_or_else(|| Refusal::Transient("Kraken's answer about the pair is malformed".into()))
+    let odd = |what: &str| Refusal::Transient(format!("Kraken's answer about {pair} {what}"));
+    let [(_key, about)] = result.members().unwrap_or_default() else {
+        return Err(odd("isn't about one pair"));
+    };
+    let v1 = about.get("wsname").and_then(Json::as_str);
+    if v1.and_then(pair_name).as_deref() != Some(pair) {
+        return Err(odd(&format!("is about {v1:?}")));
+    }
+    terms(about).ok_or_else(|| odd("is malformed"))
 }
 
 fn terms(pair: &Json) -> Option<Terms> {
@@ -646,15 +653,21 @@ fn terms(pair: &Json) -> Option<Terms> {
         min_size: number("ordermin")?,
         min_value: number("costmin"),
         size_step: step("lot_decimals")?,
-        price_step: number("tick_size").or_else(|| step("pair_decimals"))?,
+        price_step: match pair.get("tick_size") {
+            Some(_) => number("tick_size")?,
+            None => step("pair_decimals")?,
+        },
     })
 }
 
 /// The `f64` nearest to the last of `decimals` decimals, 0.01 for 2. `None` past 18, which no pair has.
 fn decimal_step(decimals: i64) -> Option<f64> {
+    if !(0..=18).contains(&decimals) {
+        return None;
+    }
     // Powers of ten are exact up to 22, and a division rounds to the nearest.
     let powers = (0..decimals).fold(1.0, |power, _| power * 10.0);
-    (0..=18).contains(&decimals).then(|| 1.0 / powers)
+    Some(1.0 / powers)
 }
 
 /// A spot pair the catalog lists.

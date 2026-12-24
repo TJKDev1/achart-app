@@ -4,8 +4,15 @@
 //! # Reading
 //!
 //! The account is read at the first update. Nothing is there to tell until then, so the orders wait.
+//! With it comes the newest page of its history, since the last save may have had an answer that was
+//! never told.
+//!
 //! If the store says that nothing is saved, and has no pages of such an account either, a new one
-//! begins, as soon as the steps of its market are known.
+//! begins, as soon as the steps of its market are known. The store lists its keys right before that,
+//! so an account that another node saved meanwhile is found and read.
+//!
+//! An order that waited for ten seconds and still has no account is refused, however long the steps
+//! or an answer of the store take.
 //!
 //! If the read fails, nothing is written and new orders are refused, since there may be an account
 //! that the next read finds. A damaged one looks the same as a store that fails for a moment, so it
@@ -21,10 +28,15 @@
 //!
 //! - If it did, its history has what became of the orders.
 //! - If not, the orders are refused, and cancels are done again.
+//!
+//! # Old pages
+//!
+//! A reset leaves the pages of the old account behind. They are deleted once the new one is saved,
+//! or after the next start, a few in each update. If the store is full, all of them go at once.
 
-use achart_sdk::host::ErrorKind;
+use achart_sdk::host::{ErrorKind, LogLevel, log};
 
-use crate::ledger::{News, Save};
+use crate::ledger::{News, Save, read_page};
 use crate::store::{Answered, Pending, Store};
 use crate::{
     Account, Answer, Bar, Costs, Ledger, Market, OpenOrder, Prices, Row, Standing, Step, Time,
@@ -38,6 +50,8 @@ const LONGEST_WAIT: Time = 10_000_000_000;
 const BETWEEN_READS: Time = 5_000_000_000;
 /// How often a value is written before the account is dropped.
 const WRITES: u32 = 3;
+/// How many old pages an update deletes. The store may write its whole file for each.
+const DELETES: usize = 4;
 
 /// The account the settings ask for.
 #[derive(Clone, Debug, PartialEq)]
@@ -109,10 +123,12 @@ enum State {
     Unread(Option<Time>),
     /// The read is on its way.
     Reading(Pending<Option<Vec<u8>>>),
-    /// Nothing is saved under its key, and the list of all keys is on its way.
+    /// It is read, and the newest page of its history is on its way.
+    Paging(Box<Ledger>, Pending<Option<Vec<u8>>>),
+    /// Nothing is saved under its key, and the steps of its market aren't known.
+    New,
+    /// It can begin once the store says that none of its keys belong to such an account.
     Listing(Pending<Vec<String>>),
-    /// It is new and waits for the steps of its market. These are the store's keys.
-    New(Vec<String>),
     Open(Box<Open>),
 }
 
@@ -182,6 +198,9 @@ pub(crate) struct Keeper<S> {
     doubt: Option<Doubt>,
     /// Whether the account was reset as it was read. Then it is told with its first save.
     was_reset: bool,
+    /// The store's keys on their way, to look for old pages, and those found.
+    looking: Option<Pending<Vec<String>>>,
+    left_over: Vec<String>,
 }
 
 impl<S: Store> Keeper<S> {
@@ -195,6 +214,8 @@ impl<S: Store> Keeper<S> {
             unsaved: Taken::default(),
             doubt: None,
             was_reset: false,
+            looking: None,
+            left_over: Vec::new(),
         }
     }
 
@@ -216,9 +237,13 @@ impl<S: Store> Keeper<S> {
                     .step(&taken.step(update.now, newest.unwrap_or(update.prices)));
                 self.unsaved.add(taken);
                 self.save(update.now, &mut told);
+                self.clean_up();
             }
-            State::Unread(_) => self.refuse(&mut told),
-            State::Reading(_) | State::Listing(_) | State::New(_) => {}
+            State::Unread(_) => told.refused.extend(self.waiting.take_orders(|_| true)),
+            State::Reading(_) | State::Paging(..) | State::New | State::Listing(_) => {
+                let late = self.waiting.take_orders(|sent| sent.is_late(update.now));
+                told.refused.extend(late);
+            }
         }
         told
     }
@@ -256,30 +281,50 @@ impl<S: Store> Keeper<S> {
         {
             self.take_account(answer, update, told);
         }
-        if let State::Listing(answer) = &mut self.state
+        if let State::Paging(ledger, answer) = &mut self.state
             && let Some(answer) = answer.take()
         {
-            self.state = match answer {
-                Ok(keys) => State::New(keys),
+            match answer {
+                Ok(page) => {
+                    let ledger = ledger.clone();
+                    self.open(*ledger, &page_in(page.as_deref()), (update.now, told));
+                }
+                Err(error) => self.state = failed(error.kind, update.now),
+            }
+        }
+        let Some(market) = update.market else {
+            return;
+        };
+        if matches!(self.state, State::New) {
+            self.state = match self.store.keys() {
+                Ok(answer) => State::Listing(answer),
                 Err(error) => failed(error.kind, update.now),
             };
         }
-        if let State::New(keys) = &self.state
-            && let Some(market) = update.market
+        if let State::Listing(answer) = &mut self.state
+            && let Some(answer) = answer.take()
         {
-            let fresh = self.wanted.fresh(market);
-            let begun = fresh.map(|fresh| {
-                let title = Title {
-                    id: self.wanted.id.clone(),
-                    market: self.wanted.market.clone(),
-                    currency: update.currency.clone().unwrap_or_default(),
-                };
-                Ledger::begin(title, Ok::<_, ErrorKind>(keys), (self.wanted.resets, fresh))
-            });
-            match begun {
-                Some(Ok(ledger)) => self.open(ledger, update.now, told),
-                Some(Err(_)) | None => self.state = failed(ErrorKind::Failed, update.now),
+            match answer {
+                Ok(keys) => self.begin(&keys, market, (update, told)),
+                Err(error) => self.state = failed(error.kind, update.now),
             }
+        }
+    }
+
+    /// Begins a new account in `market`, if none of the store's `keys` belong to one.
+    fn begin(&mut self, keys: &[String], market: Market, (update, told): (&Update, &mut Told)) {
+        let begun = self.wanted.fresh(market).map(|fresh| {
+            let title = Title {
+                id: self.wanted.id.clone(),
+                market: self.wanted.market.clone(),
+                currency: update.currency.clone().unwrap_or_default(),
+            };
+            Ledger::begin(title, Ok::<_, ErrorKind>(keys), (self.wanted.resets, fresh))
+        });
+        match begun {
+            Some(Ok(ledger)) => self.open(ledger, &[], (update.now, told)),
+            // One that is there by now is found by the next read.
+            Some(Err(_)) | None => self.state = failed(ErrorKind::Failed, update.now),
         }
     }
 
@@ -299,14 +344,16 @@ impl<S: Store> Keeper<S> {
         match opened {
             Ok(Some(ledger)) => {
                 self.settle_doubt(answer.ok().flatten(), told);
-                self.open(ledger, update.now, told);
+                let newest = ledger.page_keys().next_back();
+                match newest.map(|key| self.store.get(&key)) {
+                    None => self.open(ledger, &[], (update.now, told)),
+                    Some(Ok(page)) => self.state = State::Paging(Box::new(ledger), page),
+                    Some(Err(error)) => self.state = failed(error.kind, update.now),
+                }
             }
             Ok(None) => {
                 self.settle_doubt(None, told);
-                self.state = match self.store.keys() {
-                    Ok(answer) => State::Listing(answer),
-                    Err(error) => failed(error.kind, update.now),
-                };
+                self.state = State::New;
             }
             Err(_) => self.state = failed(kind.unwrap_or(ErrorKind::Failed), update.now),
         }
@@ -325,13 +372,14 @@ impl<S: Store> Keeper<S> {
         };
         lost.add(doubt.since);
         // Nothing of this is in the account. A cancel is never lost, so it is done again.
-        told.refused.extend(lost.take_orders());
+        told.refused.extend(lost.take_orders(|_| true));
         lost.add(std::mem::take(&mut self.waiting));
         self.waiting = lost;
     }
 
-    /// Goes on with the account in `ledger`, or with a new one if the user reset it.
-    fn open(&mut self, mut ledger: Ledger, now: Time, told: &mut Told) {
+    /// Goes on with the account in `ledger`, or with a new one if the user reset it. `page` is the part
+    /// of its history before what it has itself.
+    fn open(&mut self, mut ledger: Ledger, page: &[Answer], (now, told): (Time, &mut Told)) {
         ledger.set_costs(self.wanted.costs);
         let market = ledger.account().market();
         if self.wanted.resets > ledger.run()
@@ -340,15 +388,17 @@ impl<S: Store> Keeper<S> {
             ledger.start_over(now, (self.wanted.resets, fresh));
             self.was_reset = true;
         } else {
+            self.was_reset = false;
+            self.look_for_pages();
             told.opened = Some(Opened {
-                history: ledger.recent().to_vec(),
+                history: [page, ledger.recent()].concat(),
                 open_orders: ledger.account().open_orders(),
                 standing: ledger.account().standing(),
                 market,
             });
         }
         for sent in &mut self.waiting.rows {
-            sent.row.late = now.saturating_sub(sent.since) > LONGEST_WAIT;
+            sent.row.late = sent.is_late(now);
         }
         self.state = State::Open(Box::new(Open {
             ledger,
@@ -356,9 +406,26 @@ impl<S: Store> Keeper<S> {
         }));
     }
 
-    /// Refuses the orders that wait. A cancel goes on waiting.
-    fn refuse(&mut self, told: &mut Told) {
-        told.refused.extend(self.waiting.take_orders());
+    /// Asks the store for its keys, to find what the account left behind.
+    fn look_for_pages(&mut self) {
+        // If that fails, they only take room until the next start.
+        self.looking = self.store.keys().ok();
+    }
+
+    /// Deletes some of the pages that the open account left behind.
+    fn clean_up(&mut self) {
+        let State::Open(open) = &self.state else {
+            return;
+        };
+        if let Some(Ok(keys)) = self.looking.as_mut().and_then(Pending::take) {
+            let mut keys = keys;
+            keys.retain(|key| open.ledger.is_left_over(key));
+            self.left_over = keys;
+        }
+        let kept = self.left_over.len().saturating_sub(DELETES);
+        for page in self.left_over.drain(kept..) {
+            let _deleted = self.store.delete(&page);
+        }
     }
 
     /// Saves what isn't, if nothing is on its way.
@@ -385,7 +452,7 @@ impl<S: Store> Keeper<S> {
         let Some(mut saving) = open.saving.take() else {
             return;
         };
-        let has_room = match saving.go_on(&mut self.store) {
+        let room = match saving.go_on(&mut self.store) {
             Outcome::Waits => {
                 open.saving = Some(saving);
                 return;
@@ -395,16 +462,14 @@ impl<S: Store> Keeper<S> {
                 self.tell(saving.save, told);
                 return;
             }
-            Outcome::Full => open.ledger.give_up_page(),
-            Outcome::Failed => None,
+            Outcome::Full if self.left_over.is_empty() => {
+                open.ledger.give_up_page().into_iter().collect()
+            }
+            Outcome::Full => std::mem::take(&mut self.left_over),
+            Outcome::Failed => Vec::new(),
         };
         let mut taken = std::mem::take(&mut self.saving);
-        if let Some(page) = has_room {
-            // The next save has what this one had.
-            let _deleted = self.store.delete(&page);
-            taken.add(std::mem::take(&mut self.unsaved));
-            self.unsaved = taken;
-        } else {
+        if room.is_empty() {
             let value = saving.save.values.pop().map(|(_, value)| value);
             self.doubt = Some(Doubt {
                 value: value.unwrap_or_default(),
@@ -412,7 +477,14 @@ impl<S: Store> Keeper<S> {
                 since: std::mem::take(&mut self.unsaved),
             });
             self.state = failed(ErrorKind::Failed, now);
+            return;
         }
+        for page in room {
+            let _deleted = self.store.delete(&page);
+        }
+        // The next save has what this one had.
+        taken.add(std::mem::take(&mut self.unsaved));
+        self.unsaved = taken;
     }
 
     /// Tells what `save` has, which the store took.
@@ -425,12 +497,14 @@ impl<S: Store> Keeper<S> {
             // If that fails, the page only takes room until the account is read again.
             let _deleted = self.store.delete(page);
         }
+        let market = open.ledger.account().market();
         if std::mem::take(&mut self.was_reset) {
+            self.look_for_pages();
             told.opened = Some(Opened {
                 history: Vec::new(),
                 open_orders: news.open_orders.clone(),
                 standing: news.standing,
-                market: open.ledger.account().market(),
+                market,
             });
         }
         told.news.push(news);
@@ -458,16 +532,22 @@ impl Sent {
         self.row.cancels.is_some()
     }
 
+    /// Whether it waits for the account too long at `now`.
+    fn is_late(&self, now: Time) -> bool {
+        now.saturating_sub(self.since) > LONGEST_WAIT
+    }
+
     fn opens_for_strategy(&self) -> bool {
-        let buys = self.row.quantity.is_some_and(|quantity| quantity > 0.0);
+        let buys = self.row.quantity.is_some_and(f64::is_sign_positive);
         self.strategy && buys && !self.cancels()
     }
 }
 
 impl Taken {
-    /// Takes out the orders and leaves the cancels.
-    fn take_orders(&mut self) -> impl Iterator<Item = Sent> + '_ {
-        self.rows.extract_if(.., |sent| !sent.cancels())
+    /// Takes out the orders that `is_meant` picks and leaves the cancels.
+    fn take_orders(&mut self, is_meant: impl Fn(&Sent) -> bool) -> impl Iterator<Item = Sent> {
+        self.rows
+            .extract_if(.., move |sent| !sent.cancels() && is_meant(sent))
     }
 
     /// The step in which the account takes it in.
@@ -531,6 +611,18 @@ impl Saving {
             self.write(store);
         }
     }
+}
+
+/// The answers on the page the store has as `stored`. If it can't be read, the account goes on
+/// without it, as it doesn't count on it.
+fn page_in(stored: Option<&[u8]>) -> Vec<Answer> {
+    read_page(stored).unwrap_or_else(|problem| {
+        log(
+            LogLevel::Error,
+            &format!("The newest page of the account's history can't be read: {problem:?}"),
+        );
+        Vec::new()
+    })
 }
 
 /// No account, after an error of the kind `kind` at the time `now`. What the user didn't allow isn't

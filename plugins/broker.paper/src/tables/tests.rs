@@ -5,7 +5,7 @@ use achart_sdk::core::{
 };
 use achart_trading::reason;
 
-use super::{Bars, Fill, Log, decimals_of, market, open_orders, position, sent};
+use super::{Bars, Fill, Known, Log, decimals_of, market, open_orders, position, sent};
 use crate::keeper::Sent;
 use crate::{Bar, Market, Name, OpenOrder, Prices, Row, Standing, Time};
 
@@ -100,15 +100,19 @@ fn terms(of: &[[Option<f64>; 3]]) -> Dataset {
 fn the_market_is_what_the_source_says_and_else_what_the_bars_show() {
     let two = bars(&[1], Precision::Decimals(2));
     let none = terms(&[]);
-    let some = Market::new;
+    let some = |price, size, smallest| Known::Market(Market::new(price, size, smallest).unwrap());
     assert_eq!(market(&two, &none, false), some(2, 8, None));
-    assert_eq!(market(&two, &none, true), None, "it isn't guessed");
+    assert_eq!(
+        market(&two, &none, true),
+        Known::Nothing,
+        "it isn't guessed"
+    );
     let auto = bars(&[1], Precision::Auto);
     assert_eq!(market(&auto, &none, false), some(8, 8, None));
     let fine = bars(&[1], Precision::Decimals(20));
     assert_eq!(market(&fine, &none, false), some(12, 8, None));
     let empty = bars(&[], Precision::Decimals(2));
-    assert_eq!(market(&empty, &none, false), None);
+    assert_eq!(market(&empty, &none, false), Known::Nothing);
 
     let known = terms(&[
         [Some(9.0), Some(1.0), Some(1.0)],
@@ -122,9 +126,31 @@ fn the_market_is_what_the_source_says_and_else_what_the_bars_show() {
     }
     let no_price = terms(&[[None, Some(0.001), None]]);
     assert_eq!(market(&two, &no_price, true), some(2, 3, None));
-    assert_eq!(market(&empty, &no_price, true), None);
-    let no_size = terms(&[[Some(1.0), None, Some(0.1)]]);
-    assert_eq!(market(&two, &no_size, true), None);
+    assert_eq!(market(&empty, &no_price, true), Known::Nothing);
+    let nan = Some(f64::NAN);
+    let unknown = terms(&[[nan, Some(0.001), nan]]);
+    assert_eq!(market(&two, &unknown, true), some(2, 3, None));
+    for size in [None, nan] {
+        let no_size = terms(&[[Some(1.0), size, Some(0.1)]]);
+        assert_eq!(market(&two, &no_size, true), Known::Nothing);
+    }
+}
+
+/// The decimals of the bars take no wrong step's place, since the account would keep them.
+#[test]
+fn a_market_whose_steps_cant_be_isnt_guessed_either() {
+    let two = bars(&[1], Precision::Decimals(2));
+    for wrong in [
+        [Some(1.0), Some(0.1), Some(1e-13)],
+        [Some(1.0), Some(1e-13), Some(0.1)],
+        [Some(1.0), Some(0.0), None],
+        [Some(1.0), Some(0.1), Some(0.0)],
+        [Some(-1.0), Some(0.1), Some(0.1)],
+        [Some(1e300), Some(0.1), Some(0.1)],
+    ] {
+        let terms = terms(&[wrong]);
+        assert_eq!(market(&two, &terms, true), Known::Unusable, "{wrong:?}");
+    }
 }
 
 #[test]
@@ -163,10 +189,12 @@ fn the_bars_say_which_prices_are_news() {
     let older = revise(0..0, &[-1, 0]);
     let now = [-1, 0, 1, 2, 3];
     assert_eq!(read(&[older], &now), (Prices::None, Some(flat(3))));
+    // The last bar anew is a price, however many older ones came before it.
+    let last = [revise(4..5, &[3])];
+    assert_eq!(read(&last, &now), (Prices::Jump(flat(3)), Some(flat(3))));
     let inside = [revise(1..2, &[0]), Change::UpdateLast(of(&[3]))];
     assert_eq!(read(&inside, &now), (live(&[3]), Some(flat(3))));
-    // The last bar anew, and later ones after a gap.
-    let last = [revise(4..5, &[3])];
+    // The same after a change inside, and later ones after a gap.
     assert_eq!(read(&last, &now), (Prices::Jump(flat(3)), Some(flat(3))));
     let later = [revise(5..5, &[7, 8]), Change::Append(of(&[9]))];
     let now = [-1, 0, 1, 2, 3, 7, 8, 9];
@@ -247,16 +275,8 @@ fn name(strategy: bool, time: Time, id: i64) -> Name {
     Name { strategy, time, id }
 }
 
-#[test]
-fn the_open_orders_are_sorted_by_their_names() {
-    let names = [
-        name(false, 2, 1),
-        name(true, 2, 1),
-        name(true, 1, 7),
-        name(false, 2, 0),
-        name(false, 1, 7),
-    ];
-    let orders = names.map(|name| OpenOrder {
+fn resting(name: Name) -> OpenOrder {
+    OpenOrder {
         name,
         remaining: 1.0,
         limit: None,
@@ -266,7 +286,19 @@ fn the_open_orders_are_sorted_by_their_names() {
         stop_loss: None,
         of: None,
         aside: false,
-    });
+    }
+}
+
+#[test]
+fn the_open_orders_are_sorted_by_their_names() {
+    let names = [
+        name(false, 2, 1),
+        name(true, 2, 1),
+        name(true, 1, 7),
+        name(false, 2, 0),
+        name(false, 1, 7),
+    ];
+    let orders = names.map(resting);
     let sorted = open_orders(&orders).unwrap();
     let (times, ids) = (sorted.column("time"), sorted.column("id"));
     let times = &times.unwrap().values;
@@ -287,7 +319,8 @@ fn refusal(time: Time, id: i64) -> Fill {
         quantity: Some(1.0),
         ..Row::default()
     };
-    Fill::refusal(&Sent::new((row, false), time), time, reason::NO_ACCOUNT).unwrap()
+    let sent = Sent::new((row, false), time);
+    Fill::refusal(&sent, None, (time, reason::NO_ACCOUNT)).unwrap()
 }
 
 /// The names of what `changes` say, and whether it begins anew.
@@ -330,7 +363,10 @@ fn a_log_says_everything_once_and_again_when_asked() {
 
 #[test]
 fn an_order_that_no_account_sees_is_refused_with_all_it_asked_for() {
-    let of = |row: Row| Fill::refusal(&Sent::new((row, true), 7), 7, reason::NO_PRICE);
+    let refused = |row: Row, old: Option<&OpenOrder>| {
+        Fill::refusal(&Sent::new((row, true), 7), old, (7, reason::NO_PRICE))
+    };
+    let of = |row| refused(row, None);
     let row = Row {
         time: 3,
         id: Some(4),
@@ -349,6 +385,16 @@ fn an_order_that_no_account_sees_is_refused_with_all_it_asked_for() {
         ..row
     };
     assert!(!of(buys).unwrap().closes);
+    // One that was to take the place of a stop says so, whatever else is wrong with it.
+    let stop = OpenOrder {
+        closes: true,
+        of: Some(2),
+        ..resting(name(true, 1, 4))
+    };
+    let moved = refused(buys, Some(&stop)).unwrap();
+    assert_eq!((moved.closes, moved.of), (true, Some(2)));
+    let buy = refused(row, Some(&resting(name(true, 1, 4)))).unwrap();
+    assert_eq!((buy.closes, buy.of), (false, None));
     let closes = Row {
         closes: true,
         ..buys

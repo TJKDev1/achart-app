@@ -4,8 +4,9 @@
 
 use achart_sdk::host::ErrorKind;
 
-use super::{BETWEEN_READS, Keeper, LONGEST_WAIT, Told, Update, WRITES, Wanted};
-use crate::ledger::MAX_PAGES;
+use super::{BETWEEN_READS, DELETES, Keeper, LONGEST_WAIT, Told, Update, WRITES, Wanted};
+use crate::ledger::{MAX_PAGES, PAGE};
+use crate::store::Pending;
 use crate::store::fake::{Ask, Fault, Shared};
 use crate::{Bar, Costs, Ledger, Market, Prices, Reason, Row, Time, UNTIL_CANCELLED};
 
@@ -107,6 +108,13 @@ impl Run {
         })
     }
 
+    /// Buys and fills `count` times.
+    fn buy(&mut self, count: usize) {
+        self.send(&vec![order(0.01); count]);
+        self.price(1.0);
+        self.settle();
+    }
+
     fn wait(&mut self, time: Time) {
         self.now += time;
     }
@@ -197,6 +205,69 @@ fn a_new_account_opens_and_what_fills_is_there_after_a_restart() {
     assert_eq!(filled, [2.0]);
 }
 
+/// What the last save before a restart had was never told, and it can have moved the fill to a page.
+#[test]
+fn a_fill_that_was_saved_and_not_told_is_told_after_the_restart() {
+    let store = Shared::default();
+    let mut run = Run::opened(&store);
+    run.buy(PAGE - 1);
+    run.send(&[order(2.0)]);
+    let name = run.now;
+    run.settle();
+    assert!(run.price(1.0).is_silent());
+    assert!(
+        run.answers().is_silent(),
+        "the page is there, and the account follows"
+    );
+    assert_eq!(run.ledger().unwrap().recent(), [], "all of them are on it");
+
+    let mut run = Run::new(&store);
+    let opened = run.settle().opened.unwrap();
+    assert_eq!(opened.standing.position, 3.27);
+    assert_eq!(opened.history.len(), PAGE);
+    let last = opened.history.last().unwrap();
+    assert_eq!((last.name.time, last.quantity), (name, 2.0));
+
+    // The page is told in front of what came after it.
+    run.buy(3);
+    let history = Run::new(&store).settle().opened.unwrap().history;
+    assert_eq!(history.len(), PAGE + 3);
+    assert_eq!(history[PAGE - 1], *last);
+    assert!(history.is_sorted_by_key(|answer| answer.time));
+}
+
+#[test]
+fn an_account_waits_for_the_page_of_its_history_but_not_for_a_damaged_one() {
+    let store = Shared::default();
+    let mut run = Run::opened(&store);
+    run.buy(PAGE + 5);
+    let page = run.ledger().unwrap().page_keys().next().unwrap();
+
+    // The account is read, and the store fails with the page.
+    let mut run = Run::new(&store);
+    run.answers();
+    store.wrong(Ask::Get, Fault::Later(ErrorKind::Failed), 1);
+    let mut told = run.settle();
+    told.add(run.send(&[order(1.0)]));
+    assert!(told.opened.is_none());
+    assert_eq!(told.refused.len(), 1);
+    run.wait(BETWEEN_READS);
+    run.price(1.0);
+    assert_eq!(run.settle().opened.unwrap().history.len(), PAGE + 5);
+
+    for damaged in [Some(vec![1, 2, 3]), None] {
+        let mut stored = store.0.borrow_mut();
+        stored.values.remove(&page);
+        stored
+            .values
+            .extend(damaged.map(|value| (page.clone(), value)));
+        drop(stored);
+        let opened = Run::new(&store).settle().opened.unwrap();
+        assert_eq!(opened.history.len(), 5);
+        assert_eq!(opened.standing.position, 1.33);
+    }
+}
+
 #[test]
 fn nothing_is_told_before_the_account_is_read_and_the_orders_wait() {
     let store = Shared::default();
@@ -257,7 +328,7 @@ fn a_new_account_waits_for_its_market_however_long_and_a_saved_one_doesnt() {
     }
     assert!(store.keys_now().is_empty());
     run.market = Some(market());
-    assert!(run.answers().opened.is_some());
+    assert!(run.settle().opened.is_some());
     run.send(&[limit(1.0, 50.0)]);
     run.settle();
 
@@ -265,6 +336,60 @@ fn a_new_account_waits_for_its_market_however_long_and_a_saved_one_doesnt() {
     run.market = None;
     let opened = run.settle().opened.unwrap();
     assert_eq!(opened.market, market());
+}
+
+#[test]
+fn an_order_waits_ten_seconds_for_an_account_that_cant_begin() {
+    let store = Shared::default();
+    let mut run = Run::new(&store);
+    run.market = None;
+    run.settle();
+    let cancel = Row {
+        cancels: Some(5),
+        ..Row::default()
+    };
+    assert!(run.send(&[order(1.0), cancel]).is_silent());
+    let sent = run.now;
+    run.wait(LONGEST_WAIT - STEP);
+    assert!(run.price(100.0).is_silent());
+    assert_eq!(run.now - sent, LONGEST_WAIT);
+    // One that came since goes on waiting.
+    assert_eq!(run.send(&[order(2.0)]).refused[0].row.quantity, Some(1.0));
+    assert!(run.price(100.0).is_silent(), "it is answered once");
+    run.market = Some(market());
+    let mut told = run.settle();
+    assert!(told.opened.is_some());
+    told.add(run.price(100.0));
+    told.add(run.settle());
+    assert_eq!(told.sums(), (2.0, vec![]));
+    assert!(told.refused.is_empty());
+}
+
+/// Two nodes can have the same account. What one saved while the other looked is never written over.
+#[test]
+fn an_account_that_was_saved_meanwhile_is_read_and_not_begun_again() {
+    // The other one saves either before the store lists its keys or long before the market is known.
+    for is_known in [true, false] {
+        let store = Shared::default();
+        let mut run = Run::new(&store);
+        run.market = run.market.filter(|_| is_known);
+        run.answers();
+        if !is_known {
+            run.settle();
+        }
+        let mut other = Run::opened(&store);
+        other.buy(1);
+        run.now = other.now;
+        run.market = Some(market());
+        let mut told = run.settle();
+        told.add(run.send(&[order(1.0)]));
+        assert_eq!((told.opened.is_none(), told.refused.len()), (true, 1));
+        run.wait(BETWEEN_READS);
+        run.price(1.0);
+        let opened = run.settle().opened.unwrap();
+        assert_eq!(opened.standing.position, 0.01);
+        assert_eq!(run.held(), 0.01);
+    }
 }
 
 #[test]
@@ -506,6 +631,12 @@ fn what_a_strategy_sent_before_it_started_over_opens_nothing() {
 }
 
 #[test]
+fn an_answer_on_its_way_shows_nothing_of_the_account() {
+    let answer = Pending::new(|| Some(Ok(b"cash".to_vec())));
+    assert_eq!(format!("{answer:?}"), "Pending");
+}
+
+#[test]
 fn a_reset_starts_once_and_is_told_once_it_is_saved() {
     let store = Shared::default();
     let mut run = Run::opened(&store);
@@ -520,7 +651,13 @@ fn a_reset_starts_once_and_is_told_once_it_is_saved() {
     };
     let mut run = Run::with(&store, reset());
     store.wrong(Ask::Set, Fault::Later(ErrorKind::Failed), 1);
-    let told = run.settle();
+    let mut told = Told::default();
+    for _ in 0..4 {
+        let is_saved = run.held() == 0.0;
+        let new = run.answers();
+        assert!(is_saved || new.is_silent(), "it isn't saved: {new:?}");
+        told.add(new);
+    }
     let opened = told.opened.as_ref().unwrap();
     assert_eq!(
         (opened.standing.position, opened.standing.cash),
@@ -586,6 +723,76 @@ fn old_pages_are_deleted_once_the_account_is_saved_without_them() {
     let kept = usize::try_from(MAX_PAGES).unwrap();
     assert_eq!(store.keys_now().len(), kept + 1);
     assert_eq!(store.asked(Ask::Delete), 2_500 / 128 - kept);
+}
+
+/// The account `wanted` after one more reset, with 1,000 orders since.
+fn reset_and_filled(store: &Shared, resets: u64) -> Run {
+    let mut run = Run::with(store, Wanted { resets, ..wanted() });
+    run.settle();
+    for _ in 0..10 {
+        run.buy(100);
+    }
+    run
+}
+
+/// How many pages the runs before `run` left in `store`.
+fn dead_pages(store: &Shared, run: u64) -> usize {
+    let keys = store.keys_now();
+    let is_dead = |key: &&String| (0..run).any(|old| key.starts_with(&format!("orders:{old}:")));
+    keys.iter().filter(is_dead).count()
+}
+
+#[test]
+fn the_pages_from_before_a_reset_are_deleted_a_few_at_a_time() {
+    let store = Shared::default();
+    for resets in 0..4 {
+        drop(reset_and_filled(&store, resets));
+        assert_eq!(dead_pages(&store, resets), 0, "after {resets}");
+    }
+    let pages = 1_000 / PAGE;
+    assert_eq!(store.keys_now().len(), pages + 1);
+
+    // Not before the new account is saved, and what an end of the app cut off goes on later.
+    let fourth = || Wanted {
+        resets: 4,
+        ..wanted()
+    };
+    store.asked(Ask::Delete);
+    let mut run = Run::with(&store, fourth());
+    while run.answers().opened.is_none() {
+        assert_eq!(store.asked(Ask::Delete), 0);
+    }
+    assert_eq!(dead_pages(&store, 4), pages);
+    run.answers();
+    assert_eq!(dead_pages(&store, 4), pages - DELETES);
+    let mut run = Run::with(&store, fourth());
+    run.settle();
+    assert_eq!(dead_pages(&store, 4), 0);
+    assert_eq!(store.asked(Ask::Delete), pages);
+}
+
+#[test]
+fn a_full_store_loses_the_pages_from_before_a_reset_first() {
+    let store = Shared::default();
+    for resets in 0..2 {
+        let mut run = reset_and_filled(&store, resets);
+        for _ in 0..10 {
+            run.buy(100);
+        }
+    }
+    let wanted = Wanted {
+        resets: 2,
+        ..wanted()
+    };
+    let mut run = Run::with(&store, wanted);
+    while run.answers().opened.is_none() {}
+    let account = store.0.borrow().values[&Ledger::key("main")].len();
+    store.0.borrow_mut().room = Some(account + 1_000);
+    let mut told = run.send(&[order(1.0)]);
+    assert!(dead_pages(&store, 2) > 2 * DELETES, "they are still there");
+    told.add(run.settle());
+    assert_eq!((told.news.len(), told.refused.len()), (1, 0));
+    assert_eq!(dead_pages(&store, 2), 0);
 }
 
 #[test]

@@ -251,6 +251,11 @@ impl Reckoning {
 /// Checks `account` against `reckoning`, and its claims against its open orders.
 fn check(account: &Account, reckoning: &Reckoning) {
     let standing = account.standing();
+    let ages = account.resting.iter().map(|order| order.age);
+    assert!(
+        ages.is_sorted_by(|one, next| one < next),
+        "each its own age"
+    );
     assert_eq!(account.cash, reckoning.cash);
     assert_eq!(i128::from(account.held), reckoning.coins);
     assert_eq!(whole(standing.position * SIZE_STEPS), reckoning.coins);

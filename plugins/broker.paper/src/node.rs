@@ -9,8 +9,8 @@ use achart_trading::{
 
 use crate::keeper::{Keeper, Opened, Sent, Told, Update, Wanted};
 use crate::store::Store;
-use crate::tables::{self, Bars, Fill, Log};
-use crate::{Costs, Market, OpenOrder, Row, Standing, Time};
+use crate::tables::{self, Bars, Fill, Known, Log};
+use crate::{Costs, Market, Name, OpenOrder, Row, Standing, Time};
 
 /// A paper broker in the graph.
 #[derive(Debug)]
@@ -24,6 +24,8 @@ pub(crate) struct Paper<S> {
     has_terms: bool,
     /// The other market whose prices come, once the log says so.
     strange: Option<String>,
+    /// Whether the log says that no account can count with the market's steps.
+    says_unusable: bool,
     bars: Bars,
     /// What was said about the strategy's orders and about those by hand.
     logs: [Log; 2],
@@ -71,6 +73,7 @@ impl<S: Store> Paper<S> {
             costs: wanted.costs,
             market: wanted.market.clone(),
             strange: None,
+            says_unusable: false,
             keeper: Keeper::new(wanted, store),
             has_terms,
             bars: Bars::default(),
@@ -107,6 +110,26 @@ impl<S: Store> Paper<S> {
         Whose::Other
     }
 
+    /// The market that `known` is, if a new account can begin in it. The log hears once why not.
+    fn usable(&mut self, known: Known) -> Option<Market> {
+        let is_unusable = known == Known::Unusable;
+        if is_unusable && !self.says_unusable && self.saved.is_none() {
+            log(
+                LogLevel::Error,
+                &format!(
+                    "No account can begin in {:?}: the source's steps of its prices or sizes, or its \
+                     smallest order, can't be used.",
+                    self.market
+                ),
+            );
+        }
+        self.says_unusable = is_unusable;
+        match known {
+            Known::Market(market) => Some(market),
+            Known::Nothing | Known::Unusable => None,
+        }
+    }
+
     /// Refuses the orders in `rows` and leaves the cancels.
     fn refuse_orders(&mut self, rows: &mut Vec<Row>, (strategy, now): (bool, Time)) {
         for row in rows.extract_if(.., |row| row.cancels.is_none()) {
@@ -118,9 +141,21 @@ impl<S: Store> Paper<S> {
         // As the account dates its answers.
         let bar = self.bars.newest.filter(|_| sent.strategy);
         let time = bar.map_or(now, |bar| bar.time);
-        if let Some(fill) = Fill::refusal(sent, time, reason) {
+        let old = self.replaced_by(sent);
+        if let Some(fill) = Fill::refusal(sent, old, (time, reason)) {
             self.log(fill);
         }
+    }
+
+    /// The order that `sent` was to replace, if it rests in the account.
+    fn replaced_by(&self, sent: &Sent) -> Option<&OpenOrder> {
+        let old = Name {
+            strategy: sent.strategy,
+            time: sent.row.replaces?,
+            id: sent.row.id?,
+        };
+        let mut open = self.saved.iter().flat_map(|saved| &saved.open_orders);
+        open.find(|order| order.name == old)
     }
 
     /// Notes what may be told.
@@ -286,11 +321,17 @@ impl<S: Store> Node for Paper<S> {
             self.refuse_orders(&mut strategy_rows, (true, now));
             self.refuse_orders(&mut hand_rows, (false, now));
         }
+        let market = match whose {
+            Whose::Ours => {
+                let known = tables::market(bars.dataset, terms.dataset, self.has_terms);
+                self.usable(known)
+            }
+            Whose::Unknown | Whose::Other => None,
+        };
         let told = self.keeper.update(Update {
             now,
             has_cause: inputs.iter().any(|input| !input.changes.is_empty()),
-            market: tables::market(bars.dataset, terms.dataset, self.has_terms)
-                .filter(|_| whose == Whose::Ours),
+            market,
             currency: named.map(|(_, currency)| currency.to_owned()),
             strategy_reset,
             strategy_rows,

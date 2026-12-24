@@ -465,7 +465,7 @@ impl Node for KrakenSource {
         }
         self.report.tell(self.connection_state());
         if let Some(fatal) = &self.fatal {
-            // Nothing more comes, so the connection and request go.
+            // Nothing more comes, so the connection and the requests go.
             self.socket = None;
             self.history.request = None;
             self.terms.stop();
