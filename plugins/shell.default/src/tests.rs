@@ -15,9 +15,9 @@ use achart_sdk::host::{ErrorKind, HostError};
 use achart_sdk::palette::Scope;
 use achart_sdk::panel::{Cursor, Event, Handled};
 use achart_sdk::shell::{
-    ChartSource, Installed, InstalledCommand, Item, KeyboardTarget, PanelPlugin, ShellCall,
-    ShellCallAnswer, ShellCommand, ShellInput, ToolPlugin, WindowChart, WindowPanel, WindowView,
-    ZoneLabel,
+    ChartSource, Installed, InstalledCommand, Item, KeyboardTarget, LayoutPart, PanelPlugin,
+    ShellCall, ShellCallAnswer, ShellCommand, ShellInput, ToolPlugin, WindowChart, WindowPanel,
+    WindowView, ZoneLabel,
 };
 use achart_sdk::view::{Direction, LinkGroup, Place, Readout};
 
@@ -222,6 +222,7 @@ fn sample_chart(id: u64, symbol: &str, timeframe: &str, readout: Option<&str>) -
             change: None,
         }),
         source: Some(source_named("")),
+        part: LayoutPart::WHOLE,
     }
 }
 
@@ -253,6 +254,7 @@ fn sample_view(
             height: 800.0,
         },
         title_bar: None,
+        active: charts.first().map(|chart| chart.id),
         charts,
         panels,
         keyboard,
@@ -634,7 +636,7 @@ fn readout_hides_in_split_view_and_returns_when_tab_isolated() {
     let split_viewed = shell.view(&split, &lengths, &FixedMeasure).unwrap();
     assert!(
         find_readout_texts(&split_viewed.items).is_none(),
-        "split layout omits corner readout because WindowView exposes no per-pane rects"
+        "the charts of a split have no readouts yet"
     );
     assert_eq!(
         charts_legend(&split_viewed.items),
