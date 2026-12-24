@@ -477,39 +477,60 @@ fn the_list_has_the_ring_while_no_shown_row_can() {
 }
 
 #[test]
-fn a_narrow_panel_keeps_the_changes_and_cuts_prices_before_symbols() {
-    let mut panel = native(&[
-        "u\tBTC/USD\t96,631.9\t+1.00%",
-        "u\tSHIB/USDT\t0.000003169\t+2.00%",
-    ]);
-    let mut at = |width| words(&view(&mut panel, &View { width, ..VIEW }).commands);
-    let has = |words: &[String], text: &str| words.iter().any(|word| word == text);
-    let is_cut = |words: &[String], start: &str| {
-        let cut = |word: &String| word.starts_with(start) && word.ends_with('\u{2026}');
-        words.iter().any(cut)
-    };
-    let wide = at(231.0);
-    assert!(
-        has(&wide, "0.000003169") && has(&wide, "+2.00%"),
-        "{wide:?}"
-    );
-    let narrow = at(192.0);
-    for text in ["BTC/USD", "96,631.9", "+1.00%", "SHIB/USDT", "+2.00%"] {
-        assert!(has(&narrow, text), "{text} in {narrow:?}");
+fn a_price_is_whole_or_not_there_in_a_panel_of_any_width() {
+    let rows = [
+        ("BTC/USD", "1,234,567.8", "+1.00%"),
+        ("DOGE/USD", "0.0501174", "+2.00%"),
+        ("SHIB/USDT", "0.000003169", "\u{2212}0.50%"),
+    ];
+    let lines = rows.map(|(symbol, price, change)| format!("u\t{symbol}\t{price}\t{change}"));
+    let mut panel = native(&lines.each_ref().map(String::as_str));
+    let mut stages = Vec::new();
+    for width in (40..=240_u8).rev() {
+        let shape = View {
+            width: f32::from(width),
+            ..VIEW
+        };
+        let words = words(&view(&mut panel, &shape).commands);
+        let shows = |text: &str| words.iter().any(|word| word == text);
+        let is_whole = |word: &String| rows.iter().any(|(_, price, _)| word == price);
+        let mut figures = words.iter().filter(|word| word.starts_with(['0', '1']));
+        assert!(figures.all(is_whole), "at {width}: {words:?}");
+        // The narrowest dock leaves a panel 155.
+        if width >= 155 {
+            assert!(rows.iter().all(|(_, price, _)| shows(price)), "at {width}");
+        }
+        let all = |texts: [bool; 3]| {
+            assert!(texts.iter().all(|shown| *shown == texts[0]), "at {width}");
+            texts[0]
+        };
+        let stage = (
+            all(rows.map(|(symbol, ..)| shows(symbol))),
+            all(rows.map(|(.., change)| shows(change))),
+        );
+        if stages.last() != Some(&stage) {
+            stages.push(stage);
+        }
     }
-    let tight = at(180.0);
-    assert!(
-        has(&tight, "SHIB/USDT") && is_cut(&tight, "0.0000"),
-        "{tight:?}"
-    );
-    assert!(has(&tight, "96,631.9"), "{tight:?}");
-    let narrower = at(150.0);
-    assert!(
-        is_cut(&narrower, "SHI") && is_cut(&narrower, "0.0"),
-        "{narrower:?}"
-    );
-    let narrowest = at(110.0);
-    assert!(!has(&narrowest, "+1.00%"), "{narrowest:?}");
+    let of_symbol_and_change = [(true, true), (false, true), (true, false), (false, false)];
+    assert_eq!(stages, of_symbol_and_change);
+}
+
+#[test]
+fn a_price_without_room_goes_and_a_long_name_is_cut_before_it() {
+    let mut panel = native(&["\tLONGNAME/USD\t0.0501174\t"]);
+    let mut at = |rest: f32| {
+        // The price is 45 wide, and 24 of the panel's width isn't for texts.
+        let width = 24.0 + 45.0 + rest;
+        let (_, commands) = list_drawn_in(&mut panel, &View { width, ..VIEW }, &odd_sizes());
+        words(&commands)
+    };
+    assert_eq!(at(7.0 + 60.0), ["0.0501174", "LONGNAME/USD"]);
+    assert_eq!(at(7.0 + 59.0), ["0.0501174", "LONGNAME/\u{2026}"]);
+    assert_eq!(at(7.0 + 50.0), ["0.0501174", "LONGNAME/\u{2026}"]);
+    assert_eq!(at(7.0 + 25.0), ["0.0501174", "LONG\u{2026}"]);
+    assert_eq!(at(0.0), ["0.0501174", ""], "the price comes first");
+    assert_eq!(at(-1.0), ["LONGNAM\u{2026}"], "but never a part of it");
 }
 
 #[test]
@@ -664,31 +685,6 @@ fn texts_and_rules_lie_where_the_themes_lengths_put_them() {
     assert_near(&rules, &feet, "the rules");
 }
 
-#[test]
-fn a_change_shows_only_with_seven_ems_beside_it_and_takes_no_space_without_one() {
-    let drawn = |row: &str, width| {
-        let view = View { width, ..VIEW };
-        texts(&list_drawn_in(&mut native(&[row]), &view, &odd_sizes()).1)
-    };
-    // The change is 30 wide, and 24 of the panel's width isn't for texts.
-    let row = "\tLONGNAME\t101.5\t+1.50%";
-    let least = 24.0 + 30.0 + 7.0 + 70.0;
-    for (width, shows) in [(least, true), (least - 1.0, false)] {
-        let texts = drawn(row, width);
-        let found = texts.iter().any(|(text, ..)| text == "+1.50%");
-        assert_eq!(found, shows, "in {width}: {texts:?}");
-    }
-    // The symbol has 38 left of the 40 it needs, with the gap before the price.
-    let cut = drawn(row, least);
-    assert!(
-        cut.iter().any(|(text, ..)| text == "LONGNA\u{2026}"),
-        "{cut:?}"
-    );
-    let texts = drawn("\tLONGNAME\t101.5\t", least);
-    let (.., price) = texts.iter().find(|(text, ..)| text == "101.5").unwrap();
-    assert_near(&[price.x], &[least - 12.0 - 25.0], "at the row's end");
-}
-
 /// Counts the measures, each of which is a call to the host in the plugin.
 #[derive(Default)]
 struct Counting {
@@ -821,6 +817,14 @@ fn the_title_names_the_period_all_changes_share() {
     assert_eq!(title(&["uh\tA\t1\t+1.00%", "\tB\t\t"]), "Watchlist · 24h");
     assert_eq!(title(&["uh\tA\t1\t+1.00%", "u\tB\t1\t+1.00%"]), "Watchlist");
     assert_eq!(title(&["\tA\t1\t"]), "Watchlist", "no change");
+
+    let narrow = View {
+        width: 100.0,
+        ..VIEW
+    };
+    let mut panel = native(&["uh\tBTC/USD\t96,631.9\t+1.00%"]);
+    assert_eq!(view(&mut panel, &narrow).title, "Watchlist", "no room");
+    assert_eq!(view(&mut panel, &VIEW).title, "Watchlist · 24h");
 }
 
 #[test]

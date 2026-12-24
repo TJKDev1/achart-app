@@ -14,7 +14,9 @@ use achart_ui::Area as UiArea;
 /// The dock is 232 px wide at 13 px `size.text-md`.
 const DOCK_EM_WIDTH: f32 = 232.0 / 13.0;
 const MIN_CHART_EM_WIDTH: f32 = 16.0;
-const MIN_DOCK_EM_WIDTH: f32 = 8.0;
+/// 156 px at 13 px `size.text-md`: a row of the watchlist has room for a short symbol and a whole
+/// price in it.
+const MIN_DOCK_EM_WIDTH: f32 = 12.0;
 /// The widest name the rail writes, before it cuts it: 5 em, 65 px at 13 px `size.text-md`.
 const RAIL_LABEL_EM_WIDTH: f32 = 5.0;
 
@@ -206,6 +208,12 @@ impl Strip {
         (self.width - 2.0 * ring).max(0.0)
     }
 
+    /// Narrows the area so its widgets end at `end`, a window pixel. `achart-ui` keeps `ring` free
+    /// after them.
+    pub(crate) fn end_at(&mut self, end: f32, ring: f32) {
+        self.width = self.width.min(end + ring - self.origin.x).max(0.0);
+    }
+
     /// The `achart-ui` layout area for this strip's inner widget region.
     pub(crate) const fn area(self, focused: bool) -> UiArea {
         UiArea {
@@ -341,8 +349,8 @@ fn compute_dock(area: Rect, metrics: &Metrics) -> Option<DockGeometry> {
         return None;
     }
     let dock_w = metrics.dock_w.min(area.width / 3.0);
-    // Since `dock_w <= area.width / 3.0`, keeping `dock_w >= 8 em` also guarantees charts keep at
-    // least `16 em` (`min_chart_w`).
+    // Since `dock_w <= area.width / 3.0`, keeping `dock_w >= 12 em` also guarantees charts keep at
+    // least `24 em`, more than `min_chart_w`.
     if dock_w < MIN_DOCK_EM_WIDTH * metrics.text_md {
         return None;
     }

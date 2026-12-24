@@ -25,6 +25,7 @@ mod chrome;
 mod context;
 mod layout;
 mod look;
+mod marks;
 mod rail;
 mod readout;
 mod state;
@@ -1033,7 +1034,7 @@ impl<A: Actions> Shell for Workstation<A> {
         let env = Env { lengths, measure };
         let tools = self.tools();
         let metrics = Metrics::of(lengths, measure, &written_labels(&tools));
-        let geometry = Geometry::compute(
+        let mut geometry = Geometry::compute(
             view.content,
             &metrics,
             Wanted {
@@ -1042,14 +1043,19 @@ impl<A: Actions> Shell for Workstation<A> {
                 status: self.state.active_chart(view).is_some(),
             },
         );
+        let docked = geometry.dock.zip(self.state.active_panel_in(view));
+        let shown = docked.map(|(_, panel)| panel.node);
+        if let Some(end) = marks::controls_end(view, shown, &metrics, measure) {
+            geometry.top_bar.end_at(end, metrics.ring);
+        }
         let (surface, popover, text_area) = self.build_chrome_surface(view, geometry, metrics, env);
 
         let mut items = vec![surface];
         let (charts, price) = self.charts(view, geometry, &metrics, measure);
         items.extend(charts);
-        if let (Some(dock), Some(panel)) = (geometry.dock, self.state.active_panel_in(view)) {
+        if let Some((dock, node)) = geometry.dock.zip(shown) {
             items.push(Item::Panel {
-                node: panel.node,
+                node,
                 area: dock.panel,
                 step: CHROME_STEP,
             });

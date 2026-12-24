@@ -1463,5 +1463,6 @@ fn the_wasm_shell_reports_toggle_tools_to_the_host_as_tools_come_and_go() {
 
 mod chrome_parts;
 mod details;
+mod marks;
 mod rail;
 mod top_bar;

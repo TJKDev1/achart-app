@@ -87,6 +87,8 @@ struct LastView {
     of: View,
     /// The list and its rows, unless it was empty.
     list: Option<semantic::Node>,
+    /// Whether the rows had room for their changes.
+    has_changes: bool,
     /// Where the open menu is.
     menu: Option<Rect>,
 }
@@ -166,12 +168,13 @@ impl Watchlist {
         self.listed().iter().position(|row| row.symbol == symbol)
     }
 
-    /// The panel's name, with the period of the changes while they share one. A chart's own change
-    /// can be over another.
+    /// The panel's name, with the period of the changes while they show and share one. A chart's own
+    /// change can be over another.
     fn title(&self) -> &'static str {
         let mut changes = self.listed().iter().filter(|row| !row.change.is_empty());
         let has_one = changes.clone().next().is_some();
-        if has_one && changes.all(|row| row.is_over_a_day) {
+        let shows = self.last_view.as_ref().is_some_and(|last| last.has_changes);
+        if shows && has_one && changes.all(|row| row.is_over_a_day) {
             "Watchlist · 24h"
         } else {
             "Watchlist"
@@ -470,6 +473,7 @@ impl Watchlist {
             .as_ref()
             .and_then(|tree| find(tree, semantic::Role::List))
             .cloned();
+        let mut has_changes = false;
         if let Some(list) = &list {
             let has_keyboard = view.focused && self.keyboard && ui.focus() == Some(LIST);
             let marked = self.marked().and_then(|place| self.listed().get(place));
@@ -488,7 +492,8 @@ impl Watchlist {
                 measure,
                 measured: &self.measured,
             };
-            let rows = draw::rows(list, self.listed(), pointed, text);
+            let rows;
+            (rows, has_changes) = draw::rows(list, self.listed(), pointed, text);
             // The list draws its rows in a clip, and a focus ring around itself. That ring is for
             // when no row can have it, as when the keyboard's row is scrolled away.
             let keeps_ring = has_keyboard && ringed.is_none();
@@ -503,6 +508,7 @@ impl Watchlist {
         self.last_view = Some(LastView {
             of: *view,
             list,
+            has_changes,
             menu: frame.popover.as_ref().map(|popover| popover.rect),
         });
         frame

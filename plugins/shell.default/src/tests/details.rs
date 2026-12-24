@@ -275,10 +275,10 @@ fn geometry_enforces_exact_dock_and_rail_collapse_thresholds() {
     let clamped = Geometry::compute(rect(0.0, 0.0, 600.0, 400.0), &metrics, dock_only);
     assert!(near(clamped.dock.unwrap().frame.width, 200.0));
 
-    // Exact dock minimum width (8 * 13 = 104 => area width 312 gives 104 dock, 208 charts).
-    let at_min = Geometry::compute(rect(0.0, 0.0, 312.0, 400.0), &metrics, dock_only);
+    // Exact dock minimum width (12 * 13 = 156 => area width 468 gives 156 dock, 312 charts).
+    let at_min = Geometry::compute(rect(0.0, 0.0, 468.0, 400.0), &metrics, dock_only);
     assert!(at_min.dock.is_some());
-    let below_min = Geometry::compute(rect(0.0, 0.0, 311.0, 400.0), &metrics, dock_only);
+    let below_min = Geometry::compute(rect(0.0, 0.0, 467.0, 400.0), &metrics, dock_only);
     assert!(below_min.dock.is_none());
 }
 

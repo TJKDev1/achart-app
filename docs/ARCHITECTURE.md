@@ -675,14 +675,21 @@ Search, a button as wide as a field that shows a magnifier and the app palette's
 host labels it, each key in a cap, and which runs the app's `palette` or opens the host's palette; a
 Layout menu with the splits, windows, installed panels and the rail and dock toggles; then after a
 divider the light or dark switch, a sun while dark and a moon while light, which runs the app's
-`dark-mode`, and Settings, two sliders, which runs the app's `settings`. A control whose command isn't
-installed, or that the app hid, is left out. When the window is too narrow for both groups, the left
+`dark-mode`, and Settings, two sliders until `achart-ui` has a gear (engine #1079), which runs the
+app's `settings`. A control whose command isn't installed, or that the app hid, is left out. When the window is too narrow for both groups, the left
 group gives way in steps until the right group fits: the source's name goes, then Search becomes an
 icon, then Indicators and the chart type go, then the timeframes and More become one timeframe menu,
 then the link menu goes, then the chart tabs, then the timeframe menu, and at last the symbol is
 cut. The shell measures each step with the theme's lengths and the host's text measurer. Menus open
 below the bar anywhere in the window (`Ui::set_popover_bounds`), and the bar's `achart-ui` area
 reaches `width.focus` past its controls so a focus ring isn't cut off.
+
+While a panel is open but not on show, because the dock is hidden, the window is too narrow or
+another panel is in front, the host draws a mark at the window's top right if the panel's plugin
+holds a permission (engine ADR 0064). It lies over the shell's drawing and takes the clicks, so the
+bar's controls end `space.small` before it (`marks.rs`). The View doesn't say where the marks are
+(engine #1078), so the shell works out their widths as the engine does, and leaves the room for every
+such panel, since it doesn't know which hold a permission.
 
 Where the design differs from `achart-ui`'s own controls, the shell works on the commands
 `achart-ui` returned and leaves its layout alone (`look.rs`). It swaps theme tokens, so that labels
@@ -714,22 +721,23 @@ and is greyed when there is no such command; the pointer's makes the Set active 
 tool. The rail doesn't scroll, so in a very short window the tools past its foot can be picked only
 from the palette or by a key. The rail hides while no tool plugin is loaded. While no tool plugin is
 installed, the shell hides its "Toggle tools" command with the Command availability call. The right
-dock hides while no panel is open. It shows a panel's buttons only while the pointer is over its
-heading: Close, and Add if the app has a command named after the panel's plugin with `.add` behind
-it. A window has one panel of each plugin, so opening one again in Layout shows the one it has. The
-status bar along the window's foot, under a window with a chart, names the active chart's source,
-how its connection stands as the source last reported it (Connected, Connecting, Reconnecting,
-Offline or Failed, the last two in `color.warning`), and the View's time zone as its city and a
-short offset, such as `New York UTC−5`. The app keeps its toasts and notices above the status bar
-and the chart's dates. Over a single chart the shell draws a top-left price readout and moves the
-chart's legend below it through the Charts item; split views have no readout, since `WindowView`
-gives no per-pane rectangles. The readout writes the symbol, the source's name and the timeframe,
-then the price, which is the close of candles (engine ADR 0065), and its change and change in
-percent in `color.up-text`, `color.down-text` or `color.text-muted` as it rose, fell or stayed, and
-muted after that what the change is measured from. The bars are sized from `size.control`, the
-height `achart-ui` draws its controls at, and icons from `size.icon`. Restore on a chart whose
-bundled plugin the user removed brings it back (§5); for any other plugin it opens the plugin
-manager.
+dock hides while no panel is open, and in a window that can't give it 12 em in a third of the space
+beside the rail, where a row of the watchlist still has its whole price. It shows a panel's buttons
+only while the pointer is over its heading: Close, and Add if the app has a command named after the
+panel's plugin with `.add` behind it. A window has one panel of each plugin, so opening one again in
+Layout shows the one it has. The status bar along the window's foot, under a window with a chart,
+names the active chart's source, how its connection stands as the source last reported it
+(Connected, Connecting, Reconnecting, Offline or Failed, the last two in `color.warning`), and the
+View's time zone as its city and a short offset, such as `New York UTC−5`. The app keeps its toasts
+and notices above the status bar and the chart's dates. Over a single chart the shell draws a
+top-left price readout and moves the chart's legend below it through the Charts item; split views
+have no readout, since `WindowView` gives no per-pane rectangles. The readout writes the symbol, the
+source's name and the timeframe, then the price, which is the close of candles (engine ADR 0065),
+and its change and change in percent in `color.up-text`, `color.down-text` or `color.text-muted` as
+it rose, fell or stayed, and muted after that what the change is measured from. The bars are sized
+from `size.control`, the height `achart-ui` draws its controls at, and icons from `size.icon`.
+Restore on a chart whose bundled plugin the user removed brings it back (§5); for any other plugin
+it opens the plugin manager.
 
 **Chart types, tools and the mode.** The app lists the host's chart-type commands
 (`Host::chart_type_commands`, `chart.type.<kind>`) and, for each loaded tool plugin, a
@@ -1470,7 +1478,9 @@ bar's word for it, such as "Reconnecting", in place of its change.
 **In the panel** the symbol of the window's active chart is marked. A click opens a symbol on that
 chart and the charts linked to it, in the chart's own timeframe where the source has it. The arrow
 keys move a ring of their own, Enter opens the row it's on, Delete removes it, and Alt with an arrow
-moves it. A row's menu adds, moves and removes. Adding opens the source picker (§12), whose next
+moves it. A price is whole or not there, since one without its end reads as another price. A list
+too narrow for all its rows first leaves out the symbols' quote currency, as in `BTC/…`, and then the
+changes, for every row alike. A row's menu adds, moves and removes. Adding opens the source picker (§12), whose next
 entry joins the list.
 
 | Command | Chord | Does |

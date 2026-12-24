@@ -4,8 +4,8 @@ use achart_sdk::draw::theme::{ColorToken, LengthToken, Lengths};
 use achart_sdk::draw::{Command, Point, Rect, shadow};
 
 use super::{
-    CHANGE_WIDTH, LEAST_BESIDE_CHANGE, Measured, ROW_HEIGHT_TOKEN, Text, change_color,
-    change_width, focus_ring, left_edge, price_color, row_height,
+    CHANGE_WIDTH, Columns, Measured, ROW_HEIGHT_TOKEN, Text, change_color, focus_ring, left_edge,
+    price_color, row_height,
 };
 use crate::rows::{Row, Trend};
 use crate::tests::HalfEm;
@@ -56,30 +56,58 @@ fn a_row_is_a_little_taller_than_a_control_unless_the_theme_says() {
 }
 
 #[test]
-fn the_changes_column_narrows_before_a_price_is_cut_and_then_goes() {
+fn a_narrow_list_gives_up_the_quote_currency_and_then_the_changes() {
     with_text(|text, half| {
-        let size = 2.0 * half;
         let gap = text.lengths.length(LengthToken::MediumSpace);
-        let wide = CHANGE_WIDTH * size;
+        let wide = CHANGE_WIDTH * 2.0 * half;
+        let long = Row {
+            symbol: "DOGE/USD".into(),
+            ..row("0.0501174", "+1.00%")
+        };
+        let rows = [row("9", ""), long];
+        // In characters: the symbol is 8, or 6 as `DOGE/\u{2026}`, the price 9 and the change 6.
+        let beside = |symbol: f32| (symbol + 9.0) * half + gap;
+        let changes = 6.0 * half;
+        let stages = [
+            (beside(8.0) + gap + wide, Some(wide), false),
+            (beside(8.0) + gap + changes, Some(changes), false),
+            (beside(6.0) + gap + changes, Some(changes), true),
+            (beside(8.0), None, false),
+            (0.0, None, true),
+        ];
+        let is = |width: f32, change: Option<f32>, short_symbols: bool| {
+            let found = Columns::of(&rows, width, text);
+            let same = match (found.change, change) {
+                (Some(found), Some(wanted)) => (found - wanted).abs() < 0.001,
+                (found, wanted) => found == wanted,
+            };
+            assert!(
+                same && found.short_symbols == short_symbols,
+                "{found:?} at {width}, not {change:?} and {short_symbols}"
+            );
+        };
+        for (least, change, short_symbols) in stages {
+            is(least + 0.01, change, short_symbols);
+        }
+        for ((least, ..), (_, change, short_symbols)) in stages.iter().zip(&stages[1..]) {
+            is(least - 0.01, *change, *short_symbols);
+        }
+    });
+}
+
+#[test]
+fn the_changes_column_holds_the_widest_change_and_stays_without_one() {
+    with_text(|text, half| {
+        let width = |rows: &[Row], width| Columns::of(rows, width, text).change;
         let is = |found: Option<f32>, wanted: f32| {
             found.is_some_and(|found| (found - wanted).abs() < 0.001)
         };
-        // One character of symbol and twelve of price beside the column.
-        let rows = [row("1,000,000.50", "+1.00%"), row("9", "")];
-        let exact = 13.0 * half + 2.0 * gap + wide;
-        assert!(is(change_width(&rows, exact + 0.1, text), wide));
-        let narrower = change_width(&rows, exact - 0.1, text);
-        assert!(is(narrower, 6.0 * half), "the widest change: {narrower:?}");
-        let least = LEAST_BESIDE_CHANGE * size + gap + 6.0 * half;
-        let long = [row("1,000,000,000.5", "+1.00%")];
-        assert!(is(change_width(&long, least + 0.1, text), 6.0 * half));
-        assert_eq!(change_width(&long, least - 0.1, text), None, "no room");
-
-        let huge = [row("1", "+123456789.00%")];
-        assert!(is(change_width(&huge, 1_000.0, text), 14.0 * half));
+        let huge = [row("1", "+123456789.00%"), row("1", "")];
+        assert!(is(width(&huge, 1_000.0), 14.0 * half));
         let none = [row("1", "")];
-        assert!(is(change_width(&none, 1_000.0, text), wide), "it stays");
-        assert_eq!(change_width(&none, wide + gap, text), None);
+        let wide = CHANGE_WIDTH * 2.0 * half;
+        assert!(is(width(&none, 1_000.0), wide), "it stays");
+        assert_eq!(width(&none, wide), None, "and gives way to the price");
     });
 }
 

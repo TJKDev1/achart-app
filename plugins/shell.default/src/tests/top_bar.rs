@@ -675,7 +675,7 @@ fn a_timeframe_outside_both_lists_names_the_more_menu() {
 /// Two linked charts, the first from Kraken, with Indicators, Settings, the palette's
 /// shortcut, the light or dark switch and two chart types installed: every control shows once
 /// a tab isolates the first chart.
-fn crowded() -> (WindowView, Installed) {
+pub(super) fn crowded() -> (WindowView, Installed) {
     let mut view = two_chart_view();
     view.charts[0].link = Some(LinkGroup(0));
     view.charts[0].source = Some(ChartSource {
@@ -1021,7 +1021,7 @@ fn a_narrow_window_keeps_search_layout_and_settings_inside_the_bar() {
 }
 
 /// The node named `name` in `node`'s tree.
-fn find_node(node: &Node, name: &str) -> Option<Node> {
+pub(super) fn find_node(node: &Node, name: &str) -> Option<Node> {
     if node.name == name {
         return Some(node.clone());
     }

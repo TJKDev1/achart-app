@@ -2,14 +2,15 @@ use std::path::Path;
 
 use achart_core::{ChartId, Timestamp};
 use achart_desktop::{Host, LogicalSize, MultiWindowApp as _, QuotesStatus, WindowKey};
-use achart_draw::input::{Input, Modifiers, NamedKey, PointerAction, PointerEvent};
+use achart_draw::input::{Button, Input, Modifiers, NamedKey, PointerAction, PointerEvent};
+use achart_draw::theme::LengthToken;
 use achart_draw::{Command, Point};
 use achart_host::topics::{SymbolChange, TopicMessage as _};
 use achart_view::LinkGroup;
 
 use super::Edit;
 use crate::app::tests::{app, app_with_shell, open_other, press, primary_key};
-use crate::app::{AChart, SHOW_WATCHLIST, WATCHLIST_ADD, WATCHLIST_REMOVE};
+use crate::app::{AChart, DARK_MODE, SHOW_WATCHLIST, WATCHLIST_ADD, WATCHLIST_REMOVE};
 use crate::bundled::{SAMPLE_SYMBOL, WATCHLIST, WATCHLIST_EDIT_TOPIC};
 use crate::foot::Foot;
 use crate::picker::draw::Surface;
@@ -552,6 +553,65 @@ fn in_a_window_too_narrow_the_command_says_so_and_changes_nothing() {
         draw(&mut app, &mut host, window);
         app.run_command(&mut host, window, SHOW_WATCHLIST);
         assert!(!app.notices.shows(window), "it has the room again");
+    }
+}
+
+/// Presses and lets go of the primary button at `point`.
+fn press_at(
+    app: &mut AChart,
+    host: &mut Host,
+    (window, size): (WindowKey, LogicalSize<u32>),
+    point: Point,
+) {
+    for action in [
+        PointerAction::Moved,
+        PointerAction::Pressed(Button::Primary),
+        PointerAction::Released(Button::Primary),
+    ] {
+        let pointer = Input::Pointer(PointerEvent {
+            action,
+            point,
+            modifiers: Modifiers::NONE,
+        });
+        app.input(host, window, &pointer, size).unwrap();
+    }
+}
+
+#[test]
+fn the_bars_buttons_take_their_clicks_beside_the_hosts_mark_for_a_hidden_watchlist() {
+    let (mut app, mut host, window) = watching(&empty_folder("watchlist-mark"));
+    let length = |app: &AChart, token| app.theme.length(token);
+    let small = length(&app, LengthToken::SmallSpace);
+    let control = length(&app, LengthToken::ControlHeight);
+    app.windows
+        .shell_command(&mut host, window, "toggle-panels");
+    for width in [1440, 900, 560] {
+        let size = LogicalSize::new(width, 700);
+        let on = (window, size);
+        let drawn = app.draw(&mut host, window, size).unwrap();
+        let title = find_text_origin(&drawn, "Watchlist").expect("the host's mark");
+        // The mark's edge, `space.small`, its dot as wide, and `space.small` before the title.
+        let mark = title.x - 3.0 * small;
+        let settings = Point::new(mark - small - control / 2.0, title.y);
+        let mode = Point::new(settings.x - control - small, title.y);
+        let layout = find_text_origin(&drawn, "Layout").unwrap();
+
+        let was_dark = host.command_state(None, DARK_MODE);
+        press_at(&mut app, &mut host, on, mode);
+        app.sync_toggles(&mut host);
+        assert_ne!(host.command_state(None, DARK_MODE), was_dark, "{width}");
+
+        press_at(&mut app, &mut host, on, Point::new(layout.x + 1.0, title.y));
+        let drawn = app.draw(&mut host, window, size).unwrap();
+        assert!(find_text_origin(&drawn, "Split right").is_some(), "{width}");
+        app.input(&mut host, window, &named_key_press(NamedKey::Escape), size)
+            .unwrap();
+
+        press_at(&mut app, &mut host, on, settings);
+        assert!(app.settings.is_some(), "{width}");
+        app.input(&mut host, window, &named_key_press(NamedKey::Escape), size)
+            .unwrap();
+        assert!(app.settings.is_none(), "{width}");
     }
 }
 

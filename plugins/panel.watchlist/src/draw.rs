@@ -11,6 +11,7 @@
 //! - the selected row is also where the keyboard is, and here the charted symbol keeps its mark while
 //!   the arrow keys go elsewhere.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
@@ -25,11 +26,6 @@ use crate::rows::{Row, Trend, row_with};
 const ELLIPSIS: &str = "\u{2026}";
 /// The width of the changes' column in sizes of its text, 58 px for 12 px. A wider change widens it.
 const CHANGE_WIDTH: f32 = 58.0 / 12.0;
-/// The least room for a symbol and its price together, in sizes of their text. A panel with less
-/// beside the changes shows no changes.
-const LEAST_BESIDE_CHANGE: f32 = 7.0;
-/// What stays of a price that is cut short so its symbol fits, in sizes of its text.
-const LEAST_PRICE: f32 = 4.0;
 /// The theme's name for a row's height, which it sets as `"plugin/panel.watchlist/row-height"`.
 pub(crate) const ROW_HEIGHT_TOKEN: &str = "row-height";
 
@@ -172,24 +168,71 @@ impl Text<'_> {
     }
 }
 
-/// The width of the changes' column in a panel whose rows have `width` for their text, or `None`
-/// without one.
-///
-/// It is as wide as the design's, also while no row has a change, so the prices stay where they are.
-/// Where a symbol and its price wouldn't fit beside that, it is only as wide as the widest change.
-pub(crate) fn change_width(rows: &[Row], width: f32, text: Text<'_>) -> Option<f32> {
-    let widest = rows
-        .iter()
-        .map(|row| text.advance(row.change_or_lost()))
-        .fold(0.0, f32::max);
-    let beside = |column: f32| width - column - text.gap();
-    let wide = widest.max(text.ems(CHANGE_WIDTH));
-    let all_fit = rows.iter().all(|row| {
-        let price = text.advance(row.price_or_dash());
-        text.advance(&row.symbol) + text.gap() + price <= beside(wide)
-    });
-    let column = if all_fit { wide } else { widest };
-    (column > 0.0 && beside(column) >= text.ems(LEAST_BESIDE_CHANGE)).then_some(column)
+/// What every row of a list shows beside its price.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Columns {
+    /// The width of the changes' column, if the rows show their changes.
+    pub(crate) change: Option<f32>,
+    /// Whether the symbols leave out their quote currency ([`without_quote`]).
+    pub(crate) short_symbols: bool,
+}
+
+impl Columns {
+    /// The roomiest columns in which every price of `rows` is whole beside its symbol, in rows with
+    /// `width` for their text. It's one choice for the whole list, so the columns stay in line.
+    ///
+    /// The changes' column is as wide as the design's, also while no row has a change, so the prices
+    /// stay where they are. Where that doesn't fit, it is only as wide as the widest change. Then the
+    /// symbols leave out their quote currency, and at last the changes go.
+    pub(crate) fn of(rows: &[Row], width: f32, text: Text<'_>) -> Self {
+        let widest = |of: &dyn Fn(&Row) -> f32| rows.iter().map(of).fold(0.0, f32::max);
+        let change = widest(&|row| text.advance(row.change_or_lost()));
+        let named = |short: bool| {
+            widest(&|row| {
+                let price = text.advance(row.price_or_dash());
+                text.advance(&shown_symbol(row, short)) + text.gap() + price
+            })
+        };
+        let (whole, short) = (named(false), named(true));
+        let least = Some(change).filter(|change| *change > 0.0);
+        let wide = Some(change.max(text.ems(CHANGE_WIDTH)));
+        let choices = [(wide, false), (least, false), (least, true), (None, false)];
+        choices
+            .into_iter()
+            .find(|&(change, short_symbols)| {
+                let taken = change.map_or(0.0, |change| change + text.gap());
+                let named = if short_symbols { short } else { whole };
+                named + taken <= width
+            })
+            .map_or(
+                Self {
+                    change: None,
+                    short_symbols: true,
+                },
+                |(change, short_symbols)| Self {
+                    change,
+                    short_symbols,
+                },
+            )
+    }
+}
+
+/// `symbol` with an ellipsis for its quote currency, as in `BTC/…`. One without a quote
+/// currency stays whole.
+fn without_quote(symbol: &str) -> Cow<'_, str> {
+    match symbol.split_once('/') {
+        Some((base, _)) => format!("{base}/{ELLIPSIS}").into(),
+        None => symbol.into(),
+    }
+}
+
+/// The symbol of `row` as the list shows it.
+fn shown_symbol(row: &Row, short: bool) -> Cow<'_, str> {
+    if short {
+        without_quote(&row.symbol)
+    } else {
+        Cow::Borrowed(&row.symbol)
+    }
 }
 
 /// The row the keyboard is on and the one under the pointer, by symbol.
@@ -201,14 +244,20 @@ pub(crate) struct Pointed<'a> {
     pub(crate) lit_up: Option<&'a str>,
 }
 
-/// Draws those of `rows` that `list`, the list's semantic node, shows.
-pub(crate) fn rows(list: &Node, rows: &[Row], pointed: Pointed<'_>, text: Text<'_>) -> Command {
+/// Draws those of `rows` that `list`, the list's semantic node, shows, and says whether they have room
+/// for their changes.
+pub(crate) fn rows(
+    list: &Node,
+    rows: &[Row],
+    pointed: Pointed<'_>,
+    text: Text<'_>,
+) -> (Command, bool) {
     // The list lies a focus ring's reach inside the panel, and a row's ground a small space.
     let inset = (text.lengths.length(LengthToken::SmallSpace)
         - text.lengths.length(LengthToken::FocusWidth))
     .max(0.0);
     let width = list.rect.width - 2.0 * (inset + text.gap());
-    let change = change_width(rows, width, text);
+    let columns = Columns::of(rows, width, text);
     let mut commands = Vec::new();
     let mut rules = Vec::new();
     let mut ring = None;
@@ -228,7 +277,7 @@ pub(crate) fn rows(list: &Node, rows: &[Row], pointed: Pointed<'_>, text: Text<'
             is(pointed.lit_up),
             text.lengths,
         ));
-        commands.extend(draw_texts(row, ground, change, text));
+        commands.extend(draw_texts(row, ground, columns, text));
         if is(pointed.ringed) {
             ring = Some(focus_ring(ground, text.lengths));
         }
@@ -248,11 +297,12 @@ pub(crate) fn rows(list: &Node, rows: &[Row], pointed: Pointed<'_>, text: Text<'
     });
     // Over the rules, which would cut its foot.
     commands.extend(ring);
-    Command::Clip {
+    let drawn = Command::Clip {
         offset: Point::new(0.0, 0.0),
         rect: list.rect,
         commands,
-    }
+    };
+    (drawn, columns.change.is_some())
 }
 
 /// The focus ring just inside the edge of `ground`, whose round corners it follows.
@@ -316,32 +366,34 @@ fn left_edge(outline: &[Point], middle: f32, width: f32) -> Vec<[Point; 3]> {
         .collect()
 }
 
-/// A row's symbol, price and change, the last in a column `change` wide if there is one. Where they
-/// don't all fit, the price is cut short, and then the symbol, which names the row.
-fn draw_texts(row: &Row, ground: Rect, change: Option<f32>, text: Text<'_>) -> Vec<Command> {
+/// A row's symbol, price and change in the list's `columns`. A price is whole or not there, since one
+/// without its end reads as another price. Where it leaves its symbol no room, the symbol is cut short.
+fn draw_texts(row: &Row, ground: Rect, columns: Columns, text: Text<'_>) -> Vec<Command> {
     let mut commands = Vec::new();
     let left = ground.x + text.gap();
     let mut right = ground.x + ground.width - text.gap();
-    if let Some(width) = change {
+    if let Some(width) = columns.change {
         let change = row.change_or_lost();
         if !change.is_empty() {
             commands.push(text.ending(change, right, ground, change_color(row)));
         }
         right -= width + text.gap();
     }
-    let beside_symbol = right - left - text.gap() - text.advance(&row.symbol);
-    let price = text.fitted(
-        row.price_or_dash(),
-        beside_symbol.max(text.ems(LEAST_PRICE)),
-    );
-    commands.push(text.ending(&price, right, ground, price_color(row)));
-    let beside_price = right - text.advance(&price) - text.gap() - left;
+    let price = row.price_or_dash();
+    let price_left = right - text.advance(price);
+    let symbol_end = if price_left >= left {
+        commands.push(text.ending(price, right, ground, price_color(row)));
+        price_left - text.gap()
+    } else {
+        right
+    };
     let ink = if row.is_active {
         ColorToken::SelectedRowText
     } else {
         ColorToken::Text
     };
-    let symbol = text.fitted(&row.symbol, beside_price);
+    let shown = shown_symbol(row, columns.short_symbols);
+    let symbol = text.fitted(&shown, symbol_end - left);
     commands.push(text.at(symbol, left, ground, ink));
     commands
 }
