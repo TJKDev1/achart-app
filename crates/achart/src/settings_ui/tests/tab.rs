@@ -7,7 +7,7 @@ use achart_draw::input::{
     TouchPhase,
 };
 use achart_draw::theme::{ColorToken, LengthToken, Mode, Theme};
-use achart_draw::{Command, Paint, Point, Rect};
+use achart_draw::{Command, Length, Paint, Point, Rect};
 use achart_host::View;
 
 use super::super::catalog::default_target;
@@ -600,17 +600,42 @@ fn a_reset_by_key_leaves_the_focus_beside_it() {
     assert_eq!(rings(&fx.app.theme, &commands).len(), 1);
 }
 
-/// The colour of the text `text` in `commands`, the one drawn over the others.
-fn color_of(commands: &[Command], text: &str) -> Option<Paint> {
+/// The colour and the size of the text `text` in `commands`, the one drawn over the others.
+fn look_of(commands: &[Command], text: &str) -> Option<(Paint, Length)> {
     commands.iter().rev().find_map(|command| {
         if let Command::Clip { commands, .. } = command {
-            color_of(commands, text)
-        } else if let Command::Text { content, color, .. } = command {
-            (content == text).then_some(*color)
+            look_of(commands, text)
+        } else if let Command::Text {
+            content,
+            color,
+            size,
+            ..
+        } = command
+        {
+            (content == text).then_some((*color, *size))
         } else {
             None
         }
     })
+}
+
+fn color_of(commands: &[Command], text: &str) -> Option<Paint> {
+    look_of(commands, text).map(|(color, _)| color)
+}
+
+#[test]
+fn only_the_head_of_a_page_with_views_has_small_buttons() {
+    let (fx, average, _) = with_average("tab-small-buttons");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
+    ui.open_destination(&fx.host, Destination::Subject(Subject::Node(average)));
+    let of_average = ui.draw(env, SIZE);
+    drop(send(&mut ui, &fx.host, vec![ChromeMessage::SelectChanged]));
+    let changed = ui.draw(env, SIZE);
+    let size = |commands: &[Command], text: &str| look_of(commands, text).unwrap().1;
+    assert_ne!(size(&of_average, "Remove"), size(&of_average, "Form"));
+    assert_eq!(size(&changed, "Reset chart"), size(&changed, "All charts"));
 }
 
 #[test]

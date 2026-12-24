@@ -156,15 +156,12 @@ fn take_off(
     close_empty(host, windows, chart, &panes)
 }
 
-/// Every wire, those `host` keeps for the nodes of a removed plugin too.
+/// Every wire, once from each of its ends, and those `host` keeps for the nodes of a removed plugin.
 fn wires(host: &Host) -> Vec<Connection> {
     let graph = host.graph();
-    let built = graph.descriptions().flat_map(|(node, _)| {
-        graph
-            .connections(node)
-            .into_iter()
-            .filter(move |wire| wire.to.node == node)
-    });
+    let built = graph
+        .descriptions()
+        .flat_map(|(node, _)| graph.connections(node));
     let kept = host.unconnected().iter().map(|wire| wire.connection);
     built.chain(kept).collect()
 }
@@ -226,7 +223,8 @@ fn drawn_by(host: &Host, chart: ChartId, nodes: &[NodeId]) -> (Vec<SeriesId>, BT
     (ids, panes)
 }
 
-/// The chart of a series or a node that still reads `node` once `gone` are gone.
+/// The chart of a series or a node that still reads `node` once `gone`, which `node` is one of, are
+/// gone.
 fn reader_elsewhere(host: &Host, node: NodeId, gone: &[NodeId]) -> Option<ChartId> {
     let graph = host.graph();
     let chart_of = |owner: Option<Owner>| match owner {
@@ -239,9 +237,8 @@ fn reader_elsewhere(host: &Host, node: NodeId, gone: &[NodeId]) -> Option<ChartI
         .find_map(|(_, series)| chart_of(series.owner));
     drawn.or_else(|| {
         let wires = graph.connections(node);
-        let mut readers = wires
-            .iter()
-            .filter(|wire| wire.from.node == node && !gone.contains(&wire.to.node));
+        // The wires to `node` itself are among those of the gone.
+        let mut readers = wires.iter().filter(|wire| !gone.contains(&wire.to.node));
         readers.find_map(|wire| chart_of(graph.owner(wire.to.node)))
     })
 }

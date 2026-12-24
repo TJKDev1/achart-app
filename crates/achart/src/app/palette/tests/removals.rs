@@ -10,6 +10,7 @@ use achart_draw::input::{
     Button, Input, Modifiers, NamedKey, PointerAction, PointerEvent, TextEvent,
 };
 use achart_host::MenuContext;
+use achart_host::shell::KeyboardTarget;
 use achart_view::{Beside, Direction, Place};
 
 use super::rsi::{added, app_with_rsi, panes, rsi_node};
@@ -217,6 +218,30 @@ fn another_chart_keeps_what_it_shows() {
 }
 
 #[test]
+fn an_average_that_another_charts_reads_goes_to_that_chart() {
+    let folder = empty_folder("removals-read-elsewhere");
+    let (mut app, mut host, window) = app_with_rsi(&folder);
+    add(&mut app, &mut host, window, "ema 20");
+    let first = chart_of(&app, window);
+    let average = listed(&app, &host, window)[0].node;
+    let other = split(&mut app, &mut host, window);
+    let target = KeyboardTarget::Chart(other);
+    let set = app.windows.set_keyboard_target(&mut host, window, target);
+    set.unwrap();
+    add(&mut app, &mut host, window, "sma 9");
+    let reader = listed(&app, &host, window)[0].node;
+    reads(&mut host, reader, average);
+
+    let label = "EMA 20 removed";
+    indicators::remove(&mut host, &mut app.windows, (first, &[average]), label).unwrap();
+    assert_eq!(indicators::on(&host, first), []);
+    assert_eq!(host.graph().owner(average), Some(Owner::Chart(other)));
+    let wires = host.graph().connections(reader);
+    let from: Vec<_> = wires.iter().map(|wire| wire.from.node).collect();
+    assert_eq!(from, [average], "it still reads it");
+}
+
+#[test]
 fn a_removed_plugins_indicators_can_go_and_dont_come_back() {
     let folder = empty_folder("removals-of-removed");
     let (mut app, mut host, window) = full_app(&folder);
@@ -400,14 +425,14 @@ fn the_rows_are_in_the_order_the_indicators_were_added() {
     let folder = empty_folder("removals-order");
     let (mut app, mut host, window) = app_with_rsi(&folder);
     // Nodes 9 and 10, whose numbers are in another order as text.
-    while host
-        .graph()
-        .descriptions()
-        .map(|(node, _)| node.index())
-        .max()
-        < Some(8)
-    {
-        add(&mut app, &mut host, window, "ema 5");
+    let last = |host: &Host| {
+        let nodes = host.graph().descriptions().map(|(node, _)| node.index());
+        nodes.max()
+    };
+    for _ in 0..8 {
+        if last(&host) < Some(8) {
+            add(&mut app, &mut host, window, "ema 5");
+        }
     }
     search(&mut app, &mut host, window, "remove all");
     add(&mut app, &mut host, window, "rsi 14");

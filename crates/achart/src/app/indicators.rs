@@ -37,10 +37,10 @@ impl AChart {
             self.notices.show_passing(window, NO_INDICATORS);
             return true;
         }
-        let opened = self.open_palette(host, window, None, None);
+        self.open_palette(host, window, None, None);
         let remove = TextEvent::Commit("remove ".into());
-        let typed = self.route_text_to_palette(host, window, &remove);
-        opened | typed.unwrap_or_default()
+        let _typed = self.route_text_to_palette(host, window, &remove);
+        true
     }
 
     /// Removes the indicator the search in `window` listed whose node has the number `which`, or

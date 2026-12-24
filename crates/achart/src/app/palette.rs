@@ -519,7 +519,8 @@ impl AChart {
     ///
     /// A phrase can only run a command the search has, and the search also matches each command it
     /// has with the text and lists them all in `>`. So they come this late, and nothing in their
-    /// ids or titles matches a text: the only rows are the phrase's.
+    /// ids or titles matches a text: the only rows are the phrase's. TJKDev1/achartengine#1076 is
+    /// for a command that only a phrase runs, which would need none of this.
     fn offer_removals(&mut self) -> bool {
         let query = self.palette.layer.palette().query();
         let offers = self.palette.layer.is_open() && intents::starts_removal(query);
@@ -1020,17 +1021,12 @@ impl AChart {
 
     /// Records the row that ran `action` in the history, for Recent and the ranking. A
     /// sensitive command and a provider's, Ask's or a plan's row are never recorded.
-    ///
-    /// Nor is one that removes an indicator: the history is every workspace's, and another has
-    /// another indicator by the same number.
     fn record_pick(&mut self, action: &PaletteAction) {
-        let is_removal = matches!(action, PaletteAction::RunAppCommand { command, .. }
-            if command.starts_with(indicators::REMOVE_LISTED));
         let Some(row) = self
             .palette
             .picked
             .take()
-            .filter(|row| row.action == *action && !is_removal)
+            .filter(|row| row.action == *action)
         else {
             return;
         };
