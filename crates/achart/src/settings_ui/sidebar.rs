@@ -246,21 +246,20 @@ impl SettingsUi {
     }
 
     /// The navigation's pages, with a dot on those that Changed lists something of. While a search
-    /// shows, none is active and each shows how many of the results it has.
+    /// shows, none is active and those it found nothing on are dim.
     pub(super) fn nav_sections(&self, env: SettingsEnv<'_>) -> Vec<NavSection> {
         let SettingsEnv {
             host, preferences, ..
         } = env;
         let changed = changed_entries(host, preferences, self.chart);
         let mut sections = pages::nav_sections(host, self.chart, &self.page, changed.total());
-        if self.query.is_empty() {
-            pages::mark_changed(host, self.chart, &mut sections, &changed);
-        } else {
+        pages::mark_changed(host, self.chart, &mut sections, &changed);
+        if !self.query.is_empty() {
             for item in sections.iter_mut().flat_map(|section| &mut section.items) {
                 item.active = false;
             }
             let results = search_fields(env, self.chart, &self.query);
-            pages::count_results(host, self.chart, &mut sections, &results);
+            pages::dim_unmatched(host, self.chart, &mut sections, &results);
         }
         sections
     }

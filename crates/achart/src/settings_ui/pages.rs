@@ -158,6 +158,7 @@ pub(super) fn nav_sections(
                 label: "Changed".to_owned(),
                 count: Some(changed).filter(|&count| count > 0),
                 changed: false,
+                muted: false,
                 active: *page == Page::Changed,
                 message: ChromeMessage::SelectChanged,
             }],
@@ -175,9 +176,9 @@ pub(super) fn nav_sections(
     sections
 }
 
-/// Shows on each of `sections`' pages how many of `results` are on it, in place of any other
-/// number. A line's are on the page of what it draws.
-pub(super) fn count_results(
+/// Dims those of `sections`' pages that have none of `results`. A line's are on the page of what it
+/// draws. Changed isn't a page the search looks through.
+pub(super) fn dim_unmatched(
     host: &Host,
     chart: Option<ChartId>,
     sections: &mut [NavSection],
@@ -185,8 +186,8 @@ pub(super) fn count_results(
 ) {
     let pages = listed_pages(host, chart, results.hits.iter().map(|hit| &hit.destination));
     for item in sections.iter_mut().flat_map(|section| &mut section.items) {
-        let count = pages.iter().filter(|page| item.opens(page)).count();
-        item.count = Some(count).filter(|&count| count > 0);
+        let is_page = matches!(item.message, ChromeMessage::Open(_));
+        item.muted = is_page && !pages.iter().any(|page| item.opens(page));
     }
 }
 
@@ -277,6 +278,7 @@ fn nav_item(label: String, active: bool, destination: Destination) -> NavItem {
         label,
         count: None,
         changed: false,
+        muted: false,
         active,
         message: ChromeMessage::Open(destination),
     }

@@ -37,7 +37,6 @@ pub(super) const SCOPE_MENU: Key = Key::named("settings.scope.rule");
 const MORE_SWITCH: Key = Key::named("settings.more");
 pub(super) const RESET_PAGE: Key = Key::named("settings.reset");
 const RESET_CHART_BUTTON: Key = Key::named("settings.reset_chart");
-const SEARCH_CLEAR_BUTTON: Key = Key::named("settings.search.clear");
 const PANE_SCROLL: Key = Key::named("settings.pane.scroll");
 const CHANGED_FILTER: Key = Key::named("settings.changed.filter");
 const WHY_OPEN: Key = Key::named("settings.why.open");
@@ -122,7 +121,7 @@ impl ChromeMessage {
 /// What the page's header holds beside its title.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum HeaderMode {
-    /// A search's results, by how many there are, with a Clear button.
+    /// A search's results, by how many there are. The search field has the button that clears it.
     Search(usize),
     /// An object's views, each with what choosing it does, and the index of the one on show.
     Views {
@@ -145,11 +144,12 @@ pub(crate) enum HeaderMode {
 #[derive(Debug)]
 pub(crate) struct NavItem {
     pub(crate) label: String,
-    /// A number at the row's right end, such as how many settings changed, or while a search
-    /// shows, how many of its results are on the page.
+    /// A number at the row's right end: on Changed, how many settings changed.
     pub(crate) count: Option<usize>,
     /// Whether a setting on the page changed, which a dot in the number's place says.
     pub(crate) changed: bool,
+    /// Whether a search shows that found nothing on the page.
+    pub(crate) muted: bool,
     /// Whether it is the page on show.
     pub(crate) active: bool,
     pub(crate) message: ChromeMessage,
@@ -187,6 +187,7 @@ impl Rows for NavSection {
         let dot = item.filter(|item| item.changed).map(|_| RowEnd::Dot(true));
         RowParts {
             end: count.or(dot).into_iter().collect(),
+            muted: item.is_some_and(|item| item.muted),
             ..RowParts::default()
         }
     }
@@ -367,12 +368,6 @@ pub(crate) fn header_tree(
                 _ => format!("{count} results"),
             };
             children.push(Widget::styled(results, TextStyle::Muted));
-            children.push(button(
-                SEARCH_CLEAR_BUTTON,
-                "Clear",
-                ButtonKind::Quiet,
-                ChromeMessage::ClearSearch,
-            ));
         }
         HeaderMode::Changed {
             only,

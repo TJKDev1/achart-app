@@ -363,17 +363,10 @@ fn the_header_of_a_search_says_how_many_results_it_has() {
     for (count, words) in [(0, ""), (1, "1 result"), (12, "12 results")] {
         let sizes = (&lengths, host.measurer());
         let header = header_tree("Page", HeaderMode::Search(count), 600.0, sizes);
-        let [
-            _,
-            Widget::Fill,
-            Widget::Text(results),
-            Widget::Button(clear),
-        ] = cells(&header)
-        else {
-            panic!("expected the results and Clear: {header:?}");
+        let [_, Widget::Fill, Widget::Text(results)] = cells(&header) else {
+            panic!("expected the results alone: {header:?}");
         };
         assert_eq!(results.content, words);
-        assert_eq!(clear.on_press, Some(ChromeMessage::ClearSearch));
     }
 }
 
@@ -900,12 +893,32 @@ fn the_button_under_a_form_counts_what_it_shows() {
 }
 
 #[test]
+fn the_search_field_has_its_button_while_there_is_text() {
+    let empty = sidebar_tree("", "Search", &[], 300.0);
+    let [Widget::TextField(search)] = cells(&cells(&empty)[0]) else {
+        panic!("nothing to clear: {empty:?}");
+    };
+    assert_eq!(
+        (&*search.placeholder, search.look),
+        ("Search", FieldLook::Search)
+    );
+    let typed = sidebar_tree("que", "Search", &[], 300.0);
+    let [Widget::TextField(search), Widget::Button(clear)] = cells(&cells(&typed)[0]) else {
+        panic!("expected the field and a button that clears it: {typed:?}");
+    };
+    assert_eq!(search.text, "que");
+    assert_eq!(clear.icon, ButtonIcon::Only(Icon::CLOSE));
+    assert_eq!(clear.on_press, Some(ChromeMessage::ClearSearch));
+}
+
+#[test]
 fn the_navigation_lists_pages_under_headings_with_counts_at_the_right() {
     let item = |label: &str, count, active| NavItem {
         label: label.into(),
         count,
         // A number takes the dot's place.
         changed: label != "Volume",
+        muted: label == "Volume",
         active,
         message: ChromeMessage::UseNearest(label.into()),
     };
@@ -923,24 +936,10 @@ fn the_navigation_lists_pages_under_headings_with_counts_at_the_right() {
             items: vec![item("Candles", None, false), item("Volume", None, true)],
         },
     ];
-    let empty = sidebar_tree("", "Search", &sections, 300.0);
-    let [Widget::TextField(search)] = cells(&cells(&empty)[0]) else {
-        panic!("nothing to clear: {empty:?}");
-    };
-    assert_eq!(
-        (&*search.placeholder, search.look),
-        ("Search", FieldLook::Search)
-    );
-    let tree = sidebar_tree("que", "Search", &sections, 300.0);
-    let [field, nav] = cells(&tree) else {
+    let tree = sidebar_tree("", "Search", &sections, 300.0);
+    let [_, nav] = cells(&tree) else {
         panic!("expected a search field and the pages: {tree:?}");
     };
-    let [Widget::TextField(search), Widget::Button(clear)] = cells(field) else {
-        panic!("expected the field and a button that clears it: {field:?}");
-    };
-    assert_eq!(search.text, "que");
-    assert_eq!(clear.icon, ButtonIcon::Only(Icon::CLOSE));
-    assert_eq!(clear.on_press, Some(ChromeMessage::ClearSearch));
     let [Widget::List(changed), space, heading, Widget::List(plugins)] = unwrap_column(nav) else {
         panic!("a section with no pages shows no heading: {nav:?}");
     };
@@ -956,6 +955,10 @@ fn the_navigation_lists_pages_under_headings_with_counts_at_the_right() {
     assert_eq!(plugins.rows.row(1), "Volume");
     assert_eq!(plugins.rows.parts(0).end, [RowEnd::Dot(true)]);
     assert_eq!(plugins.rows.parts(1).end, []);
+    assert_eq!(
+        [0, 1].map(|row| plugins.rows.parts(row).muted),
+        [false, true]
+    );
     assert_ne!(changed.key, plugins.key);
     assert_eq!(
         plugins.on_select.as_ref().unwrap().message(0),

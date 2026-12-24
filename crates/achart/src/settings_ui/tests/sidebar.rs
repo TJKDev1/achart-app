@@ -272,26 +272,13 @@ fn a_page_with_a_change_has_a_dot() {
 }
 
 #[test]
-fn dots_make_way_for_the_counts_of_a_search() {
-    let (fx, ..) = with_average("sidebar-dots-search");
+fn only_the_field_clears_a_search() {
+    let (fx, ..) = with_average("sidebar-one-clear");
     let theme = Theme::new(Mode::Dark);
     let env = fx.env(&theme);
     let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
-    let dots = |ui: &SettingsUi| {
-        let sections = ui.nav_sections(env);
-        let items = sections.iter().flat_map(|section| &section.items);
-        items.filter(|item| item.changed).count()
-    };
-    assert_eq!(dots(&ui), 1);
     ui.query = "length".into();
-    assert_eq!(dots(&ui), 0);
-    let opens = |item: &super::super::views::NavItem| item.opens(&Destination::App);
-    let sections = ui.nav_sections(env);
-    let app = sections.iter().flat_map(|section| &section.items);
-    assert_eq!(app.filter(|item| opens(item)).count(), 1);
-    assert_eq!(
-        sections[1].items[0].message,
-        ChromeMessage::Open(Destination::App)
-    );
-    assert!(find_text_origin(&ui.draw(env, SIZE), "Clear").is_some());
+    let commands = ui.draw(env, SIZE);
+    assert!(find_text_origin(&commands, "2 results").is_some());
+    assert!(find_text_origin(&commands, "Clear").is_none());
 }

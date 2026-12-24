@@ -23,7 +23,7 @@ use super::{
     undo_key,
 };
 use crate::bundled::{MOVING_AVERAGE, SAMPLE_SOURCE, SHELL_DEFAULT};
-use crate::test_support::{find_text_origin, moving_average_wasm};
+use crate::test_support::moving_average_wasm;
 
 #[test]
 fn quick_mode_expands_to_full_and_renders_subject_and_why_views() {
@@ -532,7 +532,7 @@ fn the_navigation_marks_only_the_page_on_show_and_counts_changes() {
 }
 
 #[test]
-fn a_search_counts_its_results_on_each_page() {
+fn a_search_dims_the_pages_without_a_result_and_changes_nothing_else() {
     let mut fx = Fixture::new("settings-nav-results");
     let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
     let theme = Theme::new(Mode::Dark);
@@ -541,34 +541,35 @@ fn a_search_counts_its_results_on_each_page() {
         MODE_SETTING,
         Change::Set(Setting::Str("dark".into())),
     );
-    let counts = |ui: &SettingsUi| {
+    let items = |ui: &SettingsUi| {
         let sections = ui.nav_sections(fx.env(&theme));
         let items = sections.into_iter().flat_map(|section| section.items);
+        items.collect::<Vec<_>>()
+    };
+    let bright = |ui: &SettingsUi| {
+        let bright = items(ui).into_iter().filter(|item| !item.muted);
+        bright.map(|item| item.label).collect::<Vec<_>>()
+    };
+    let all = bright(&ui);
+    let marks = |ui: &SettingsUi| {
+        let items = items(ui).into_iter();
         items
-            .filter_map(|item| Some((item.label, item.count?)))
+            .map(|item| (item.label, item.count, item.changed))
             .collect::<Vec<_>>()
     };
-    send(
-        &mut ui,
-        &fx.host,
-        vec![ChromeMessage::Search("candles".into())],
-    );
-    let found = search_fields(fx.env(&theme), Some(fx.chart), "candles").hits;
-    // The chart's candles share the plugin's page. Changed has no number of its own here.
-    let on_candles = found
-        .iter()
-        .filter(|hit| hit.page_name == "Candles")
-        .count();
-    assert!(counts(&ui).contains(&("Candles".to_owned(), on_candles)));
-    let total: usize = counts(&ui).iter().map(|(_, count)| count).sum();
-    assert_eq!(total, found.len(), "every result is on a page");
+    let before = marks(&ui);
+    assert!(before.contains(&("Changed".to_owned(), Some(1), false)));
+    assert!(before.contains(&("Appearance".to_owned(), None, true)));
 
-    send(
-        &mut ui,
-        &fx.host,
-        vec![ChromeMessage::Search("zzzz".into())],
-    );
-    assert_eq!(counts(&ui), []);
+    let mut search = |query: &str| {
+        send(&mut ui, &fx.host, vec![ChromeMessage::Search(query.into())]);
+        assert_eq!(marks(&ui), before, "{query}");
+        bright(&ui)
+    };
+    // The chart's candles share the plugin's page. Changed is always there.
+    assert_eq!(search("hollow"), ["Changed", "Candles"]);
+    assert_eq!(search("zzzz"), ["Changed"]);
+    assert_eq!(search(""), all);
 }
 
 #[test]
@@ -596,20 +597,6 @@ fn the_title_of_a_search_is_the_query_and_a_long_one_is_cut() {
         search_title(&long),
         format!("\u{201c}{fits}\u{2026}\u{201d}")
     );
-}
-
-#[test]
-fn a_press_on_clear_ends_the_search() {
-    let fx = Fixture::new("settings-clear-search");
-    let theme = Theme::new(Mode::Dark);
-    let env = fx.env(&theme);
-    let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
-    send(&mut ui, &fx.host, vec![ChromeMessage::Search("up".into())]);
-    let at = find_text_origin(&ui.draw(env, SIZE), "Clear").unwrap();
-    drop(ui.input(env, &click(at), SIZE));
-    assert!(ui.input(env, &release(at), SIZE).redraw);
-    let text = drawn_text(&ui.draw(env, SIZE));
-    assert!(!text.contains(&"Clear".to_owned()), "{text:?}");
 }
 
 #[test]
