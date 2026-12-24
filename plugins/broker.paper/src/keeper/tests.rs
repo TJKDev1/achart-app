@@ -627,6 +627,25 @@ fn the_broker_says_how_far_its_account_is() {
     assert_eq!(said(&store), [Connecting]);
 }
 
+/// What it said before holds only while it tries again, and never for an account that it had.
+#[test]
+fn an_account_that_is_lost_is_said_to_be_at_once() {
+    let store = Shared::default();
+    let said = |store: &Shared| std::mem::take(&mut store.0.borrow_mut().reports);
+    let mut run = Run::opened(&store);
+    run.settle();
+    assert_eq!(said(&store).last(), Some(&ConnectionState::Connected));
+    store.wrong(Ask::Set, Fault::AtOnce(ErrorKind::Failed), WRITES);
+    // The save of this order fails, so nobody knows what the store has.
+    run.send(&[order(1.0)]);
+    assert_eq!(said(&store), [ConnectionState::Error], "in the same update");
+    run.wait(BETWEEN_READS);
+    run.price(100.0);
+    assert_eq!(said(&store), [], "it isn't back while it is only read");
+    run.settle();
+    assert_eq!(said(&store), [ConnectionState::Connected]);
+}
+
 #[test]
 fn a_claim_that_isnt_allowed_is_made_once() {
     let store = Shared::default();
