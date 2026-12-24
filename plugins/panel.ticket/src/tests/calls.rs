@@ -7,7 +7,7 @@ use achart_sdk::draw::input::{
 };
 use achart_sdk::panel::Event;
 
-use super::made::{LIVE, ORDERS, data, time};
+use super::made::{FILLS, LIVE, ORDERS, data, time};
 use super::paper;
 use super::press::the_buy;
 use super::screen::{PAPER, REAL, Screen, account, key, pointer, take};
@@ -377,6 +377,38 @@ fn new_order_lets_go_of_the_one_it_names_and_of_no_other() {
         screen.key(NamedKey::Enter);
         assert_eq!(screen.ticket.sending, own);
     }
+}
+
+/// The design's buy after the broker refused it.
+fn refused() -> Screen {
+    let mut screen = unknown();
+    let mut account = paper();
+    account.hand_fills = data(FILLS, &["9/13:03 9/13:03 7 0 0 0.05 - 95400 - no-cash -"]);
+    account.give(&mut screen.ticket);
+    screen.look();
+    assert!(screen.shows("Paper refused"));
+    screen
+}
+
+#[test]
+fn a_word_on_an_order_that_is_over_opens_nothing() {
+    // The app says it of the refused one still, while nobody knows about another.
+    let mut screen = refused();
+    switch(&mut screen, &may_start(), &listing("8|-0.2|98000|"));
+    assert!(screen.shows(NOTE));
+    let other = "Sell 0.2000 BTC \u{b7} nothing sent again";
+    assert!(screen.shows(other), "{:?}", screen.shown());
+    assert!(!screen.shows("New order"), "it would do nothing");
+}
+
+#[test]
+fn new_order_empties_the_form_of_one_that_is_over() {
+    let mut screen = refused();
+    switch(&mut screen, &beside(8), &listing("8|-0.2|98000|"));
+    screen.press(NEW_ORDER);
+    assert!(!screen.shows(NOTE) && !screen.shows("Paper refused"));
+    assert_eq!(screen.text(Field::Amount), "");
+    assert_eq!(screen.ticket.sending, Sending::Nothing);
 }
 
 #[test]
