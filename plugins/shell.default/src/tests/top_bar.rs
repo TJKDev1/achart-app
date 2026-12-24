@@ -397,7 +397,7 @@ fn top_bar_shows_app_buttons_only_for_the_apps_commands() {
         ],
         "a timeframe outside the four chooses none and names the More menu"
     );
-    assert_eq!(items(menu(&top, "5m")), ["1m", "5m"]);
+    assert_eq!(items(menu(&top, "5m")), ["1m", "5m", "30m", "1W"]);
     assert_eq!(
         items(menu(&top, "Layout"))[5..],
         ["-", "Watchlist", "-", "Show tools"],
@@ -667,7 +667,7 @@ fn a_timeframe_outside_both_lists_names_the_more_menu() {
         &bar(&installed, &[], false),
     );
     assert_eq!(flat(&top)[2..4], ["seg 15m 1h 4h 1D@4", "menu 30m"]);
-    assert_eq!(items(menu(&top, "30m")), ["1m", "5m"]);
+    assert_eq!(items(menu(&top, "30m")), ["1m", "5m", "30m", "1W"]);
 }
 
 /// Two linked charts, the first from Kraken, with Indicators, Settings, the palette's
@@ -808,11 +808,11 @@ fn the_timeframe_menu_lists_every_timeframe() {
     };
     assert_eq!(
         items(menu),
-        ["1m", "5m", "15m", "1h", "4h", "1D"],
+        ["1m", "5m", "15m", "30m", "1h", "4h", "1D", "1W"],
         "shortest first"
     );
     assert!(matches!(
-        &menu.items[5],
+        &menu.items[6],
         MenuItem::Action(a) if a.on_select == Some(Message::SetTimeframe("1d"))
     ));
     let mut blank = view.clone();

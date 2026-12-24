@@ -541,8 +541,9 @@ fn reset_layer(host: &mut Host, target: &LayerTarget) -> Result<(), String> {
 }
 
 /// Makes `edit` as one undo step, then feeds every chart's nodes that it left without an input
-/// and points their lines at the columns they drew. An edit of a default can reach any chart.
-fn edit_and_feed<E>(
+/// and points their lines at the columns they drew. A chart whose source now has bars of another
+/// timeframe takes its name. An edit of a default can reach any chart.
+pub(super) fn edit_and_feed<E>(
     host: &mut Host,
     edit: impl FnOnce(&mut Host) -> Result<(), E>,
 ) -> Result<(), E> {
@@ -551,9 +552,22 @@ fn edit_and_feed<E>(
         .iter()
         .flat_map(|&chart| series_style::columns_on(host, chart))
         .collect();
+    let timeframes: Vec<_> = charts
+        .iter()
+        .map(|&chart| charts::source_timeframe(host, chart))
+        .collect();
     host.graph_mut().begin_group();
     let made = edit(host);
     if made.is_ok() {
+        let changed: Vec<ChartId> = charts
+            .iter()
+            .zip(timeframes)
+            .filter(|(chart, before)| charts::source_timeframe(host, **chart) != *before)
+            .map(|(chart, _)| *chart)
+            .collect();
+        if let Err(error) = charts::name_timeframes(host, &changed) {
+            report(&error);
+        }
         for chart in charts {
             charts::feed_readers(host, chart, None);
         }

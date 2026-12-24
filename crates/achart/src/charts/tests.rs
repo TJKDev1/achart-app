@@ -563,6 +563,8 @@ fn a_chart_with_no_symbol_takes_its_sources() {
         Ok(1),
         "only the chart given"
     );
+    let named = setup.host.graph().chart(sampled).unwrap();
+    assert_eq!(named.timeframe, "1h", "the sample's");
     assert_eq!(
         symbol(&setup, sampled),
         SAMPLE_SYMBOL,

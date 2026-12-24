@@ -3,6 +3,7 @@
 pub(crate) mod palette;
 mod removal;
 mod settings;
+mod timeframe;
 mod tools;
 
 use std::borrow::Cow;
@@ -513,7 +514,8 @@ impl AChart {
                 true
             }
             // The host already updated the chart in the graph; redraw to reflect it.
-            ShellEffect::SymbolChanged(_) | ShellEffect::TimeframeChanged { .. } => true,
+            ShellEffect::SymbolChanged(_) => true,
+            ShellEffect::TimeframeChanged { window, chart, .. } => self.retime(host, window, chart),
             // Only the user brings back what they removed, and its permissions with it.
             ShellEffect::RunCommand { command, .. } if command.starts_with(RESTORE_COMMAND) => {
                 report("a shell can't restore a plugin");

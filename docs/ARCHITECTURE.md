@@ -608,7 +608,7 @@ directions, from `color.grid` and `dash.grid`; the app has no setting for it yet
 **Shell.** `shell.default` implements the Workstation layout (DESIGN-SYSTEM §2). The top bar's
 left groups, with an upright divider between each two, are the symbol, which opens a source,
 with the source's name muted after it and chart tabs when the window has two or more charts; the
-timeframes 15m, 1h, 4h and 1D, with 1m and 5m under More; the chart type, one icon toggle for
+timeframes 15m, 1h, 4h and 1D, with 1m, 5m, 30m and 1W under More; the chart type, one icon toggle for
 each chart-type command the app lists, or a label toggle for a type the shell has no icon for,
 with the marked type on, which switch the shell's active chart with the Set chart type call, and show only while one chart shows (the window has one, or
 a tab isolates one) and a type is marked, so the chart they mark is the chart they change; Indicators, with a plus, which runs the app's
@@ -625,6 +625,13 @@ goes, then the chart tabs, then the timeframe menu. The shell measures each step
 theme's lengths and the host's text measurer. Menus open below the bar anywhere in the window
 (`Ui::set_popover_bounds`), and the bar's `achart-ui` area reaches `width.focus` past its
 controls so a focus ring isn't cut off.
+
+**Timeframes.** The engine only names a chart's timeframe when the shell sets it, so the app loads the
+bars (`app/timeframe.rs`): it sets the choice in the source's settings that answers to "timeframe",
+as one undo step with the name. A chart that shares its source with another gets its own, if the
+source has a catalog; the sample has none, so every chart that draws it changes. A timeframe the
+source lacks leaves the chart as it is, with the notice "No such timeframe". An interval changed in the
+settings names the chart too.
 
 The left rail holds a pointer button, then a button for each tool plugin in Installed. A button
 shows its icon. A tool whose icon `Icon::from_name` doesn't have shows its name instead, cut to 5

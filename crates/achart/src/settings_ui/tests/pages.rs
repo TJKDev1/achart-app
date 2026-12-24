@@ -154,7 +154,9 @@ fn a_page_changes_this_chart_all_charts_or_a_rule_for_its_symbol() {
         subject: candles,
         target: btc.clone(),
     };
-    assert_eq!(everywhere.rules, [("BTC charts".to_owned(), change)]);
+    let rules: Vec<&str> = everywhere.rules.iter().map(|(name, _)| &**name).collect();
+    assert_eq!(rules, ["1h charts", "BTC charts", "BTC 1h charts"]);
+    assert_eq!(everywhere.rules[1].1, change);
     assert_eq!((&everywhere.rule, &here.rule), (&None, &None));
     let rule = scopes_of(&fx, &page_of(candles, btc));
     assert_eq!((rule.shown, rule.rule.as_deref()), (2, Some("BTC charts")));
