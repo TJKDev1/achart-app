@@ -376,7 +376,7 @@ pub(crate) fn undo(host: &mut Host, windows: &mut Windows) {
     let Walked::Step { app_edits, .. } = host.undo().unwrap() else {
         panic!("there was a step to undo");
     };
-    let others = windows.walked(host.graph(), &app_edits, |_, _, _| ChartView::new());
+    let others = windows.walked(host, &app_edits, |_, _, _| ChartView::new());
     assert!(others.is_empty(), "the app makes no edits of its own");
 }
 
@@ -386,7 +386,7 @@ pub(crate) fn redo(host: &mut Host, windows: &mut Windows) {
     let Walked::Step { app_edits, .. } = host.redo().unwrap() else {
         panic!("there was a step to redo");
     };
-    let others = windows.walked(host.graph(), &app_edits, |_, _, _| ChartView::new());
+    let others = windows.walked(host, &app_edits, |_, _, _| ChartView::new());
     assert!(others.is_empty(), "the app makes no edits of its own");
 }
 

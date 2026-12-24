@@ -209,9 +209,7 @@ fn a_saver_for_an_opened_workspace_waits_for_a_change() {
     let opened = reopened.open_workspace(&folder).unwrap();
     let mut windows = Windows::new(reopened.bus());
     windows
-        .restore(reopened.graph(), &opened.windows, |_, _, _| {
-            ChartView::new()
-        })
+        .restore(&reopened, &opened.windows, |_, _, _| ChartView::new())
         .unwrap();
     fs::remove_file(folder.join(WORKSPACE_FILE)).unwrap();
     let mut saver = Saver::new(folder.clone(), &reopened, opened.windows);
@@ -937,21 +935,31 @@ fn primary_z_undoes_and_primary_shift_z_redoes() {
     }
     assert!(press(&mut app, &mut host, window, &primary_key("z", false)));
     assert_eq!(first_symbol(&app, &host, window), "BTC");
-    assert!(draws_text(&mut app, &mut host, window, "Undone"));
+    assert!(draws_text(
+        &mut app,
+        &mut host,
+        window,
+        "Undone: symbol changed"
+    ));
     assert!(
         draws_text(&mut app, &mut host, window, "Redo"),
         "the toast's button"
     );
     assert!(press(&mut app, &mut host, window, &primary_key("z", true)));
     assert_eq!(first_symbol(&app, &host, window), "ETH");
-    assert!(draws_text(&mut app, &mut host, window, "Redone"));
+    assert!(draws_text(
+        &mut app,
+        &mut host,
+        window,
+        "Redone: symbol changed"
+    ));
     assert!(draws_text(&mut app, &mut host, window, "Undo"));
     assert!(
         !press(&mut app, &mut host, window, &primary_key("z", true)),
         "nothing to redo, so nothing draws again"
     );
     assert!(
-        draws_text(&mut app, &mut host, window, "Redone"),
+        draws_text(&mut app, &mut host, window, "Redone: symbol changed"),
         "and the toast stays as it was"
     );
 }
@@ -1097,14 +1105,14 @@ fn the_toast_sits_above_a_notice() {
             })
             .unwrap()
     };
-    let alone = top_of(&mut app, &mut host, "Undone");
+    let alone = top_of(&mut app, &mut host, "Undone: symbol changed");
     let failed = SeriesProblem {
         series: SeriesId(99),
         kind: Problem::Draw("failed".into()),
     };
     app.notices.add(host.graph(), window, &[failed]);
     let notice = top_of(&mut app, &mut host, "Series failed");
-    let above = top_of(&mut app, &mut host, "Undone");
+    let above = top_of(&mut app, &mut host, "Undone: symbol changed");
     assert!((notice - alone).abs() < 0.001, "the notice takes the foot");
     let theme = &app.theme;
     let gap = foot::height(theme) + theme.length(LengthToken::SmallSpace);
@@ -1142,7 +1150,12 @@ fn the_toasts_button_walks_back_and_the_toast_keeps_the_click() {
     });
     assert!(press(&mut app, &mut host, window, &click));
     assert_eq!(first_symbol(&app, &host, window), "BTC", "redone");
-    assert!(draws_text(&mut app, &mut host, window, "Redone"));
+    assert!(draws_text(
+        &mut app,
+        &mut host,
+        window,
+        "Redone: symbol changed"
+    ));
 }
 
 #[test]
@@ -1173,7 +1186,7 @@ fn the_pointer_moving_onto_the_toasts_button_draws_again() {
             })
             .unwrap()
     };
-    let (label, button) = (origin_of("Undone"), origin_of("Redo"));
+    let (label, button) = (origin_of("Undone: symbol changed"), origin_of("Redo"));
     let pointer = |action, point| {
         Input::Pointer(PointerEvent {
             action,
@@ -1268,7 +1281,12 @@ fn a_toast_going_draws_again() {
     app.toasts.step(minutes(0), revision);
     app.toasts.step(minutes(1), revision);
     assert!(app.delivered(&mut host).unwrap(), "the toast went");
-    assert!(!draws_text(&mut app, &mut host, window, "Undone"));
+    assert!(!draws_text(
+        &mut app,
+        &mut host,
+        window,
+        "Undone: symbol changed"
+    ));
 }
 
 #[test]
@@ -1307,7 +1325,7 @@ fn an_edit_after_an_undo_takes_its_toast_and_button_away() {
     press(&mut app, &mut host, window, &click);
     assert_eq!(first_symbol(&app, &host, window), "ETH", "nothing redone");
     assert!(
-        !draws_text(&mut app, &mut host, window, "Undone"),
+        !draws_text(&mut app, &mut host, window, "Undone: symbol changed"),
         "the toast went"
     );
 }
@@ -2842,4 +2860,43 @@ fn price_line_start(commands: &[Command]) -> Option<f32> {
         | Command::StrokeRects { .. }
         | Command::Shadow { .. } => None,
     })
+}
+
+/// A window too small for a chart shows none, as one that a panel fills does, and has no chart for the
+/// keyboard then.
+#[test]
+fn a_window_that_shows_no_chart_does_nothing_with_a_key_or_a_command_for_one() {
+    let folder = empty_folder("app-no-chart-shown");
+    let (mut app, mut host, window) = crate::test_support::full_app(&folder);
+    let (small, large) = (LogicalSize::new(40, 30), LogicalSize::new(1400, 800));
+    let focus = |app: &AChart| app.windows.window(window).unwrap().focus();
+    let _drawn = app.draw(&mut host, window, large).unwrap();
+    let chart = focus(&app).expect("the chart of a new workspace");
+    let _drawn = app.draw(&mut host, window, small).unwrap();
+    assert_eq!(focus(&app), None);
+
+    let before = host.graph().revision();
+    let line = format!("{CHART_TYPE_COMMAND}{}", bundled::LINE);
+    assert!(!app.run_command(&mut host, window, &line));
+    for command in [
+        OPEN,
+        crate::indicators::REMOVE,
+        super::PALETTE,
+        super::SETTINGS_CMD,
+    ] {
+        let _redraw = app.run_command(&mut host, window, command);
+        let _drawn = app.draw(&mut host, window, small).unwrap();
+        for pressed in [NamedKey::Delete, NamedKey::Enter, NamedKey::Escape] {
+            let press = crate::test_support::named_key_press(pressed);
+            let _handled = app.input(&mut host, window, &press, small).unwrap();
+        }
+        app.close_palette(&mut host);
+        app.settings = None;
+    }
+    assert!(app.picker.is_none(), "no chart to open a symbol on");
+    assert_eq!(host.graph().revision(), before, "nothing changed");
+
+    let _drawn = app.draw(&mut host, window, large).unwrap();
+    assert_eq!(focus(&app), Some(chart), "it is back with the chart");
+    assert!(app.run_command(&mut host, window, &line));
 }

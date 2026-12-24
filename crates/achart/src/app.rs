@@ -332,13 +332,11 @@ pub(crate) fn installed_commands(host: &Host) -> Commands {
     app
 }
 
-/// The commands the shell's Installed takes: the [`installed_commands`], those that open the
-/// panels of its Trade mode ([`trade::open_commands`]), and those that say why a timeframe it set was
-/// refused ([`timeframe::refusal_commands`]).
+/// The commands the shell's Installed takes: the [`installed_commands`] and those that open the
+/// panels of its Trade mode ([`trade::open_commands`]).
 pub(crate) fn shell_commands(host: &Host) -> Commands {
     let mut app = installed_commands(host);
     app.commands.extend(trade::open_commands(host));
-    app.commands.extend(timeframe::refusal_commands());
     app
 }
 
@@ -578,9 +576,6 @@ impl AChart {
             report("a shell can't restore a plugin");
             return false;
         }
-        if self.timeframe_refused(window, command) {
-            return true;
-        }
         if command == crate::indicators::REMOVE {
             return self.removals_from_menu(host, window);
         }
@@ -605,9 +600,9 @@ impl AChart {
                 true
             }
             // The host already updated the chart in the graph; redraw to reflect it.
-            ShellEffect::SymbolChanged(_) => true,
-            effect @ (ShellEffect::TimeframeChanged { .. } | ShellEffect::SetTimeframe { .. }) => {
-                self.timeframe_set(host, &effect)
+            ShellEffect::SymbolChanged(_) | ShellEffect::TimeframeChanged { .. } => true,
+            effect @ (ShellEffect::SetTimeframe { .. } | ShellEffect::TimeframeRefused { .. }) => {
+                self.timeframe_refused(&effect)
             }
             ShellEffect::RunCommand {
                 window, command, ..
@@ -1106,7 +1101,7 @@ impl AChart {
     fn lay_out(&mut self, host: &Host, app_edits: &[Vec<u8>]) {
         let _later_versions = self
             .windows
-            .walked(host.graph(), app_edits, |_, _, _| ChartView::new());
+            .walked(host, app_edits, |_, _, _| ChartView::new());
     }
 
     /// Forgets what each window of `before` that is no longer open showed: its notice and its

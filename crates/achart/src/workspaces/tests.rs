@@ -363,6 +363,9 @@ fn duplicate_copies_the_workspace_with_its_stores_and_switches_to_it() {
     // The copy's stores are in a folder of their own name, which its `workspace.json` has.
     let named_alike = |folder: &Path, stores: &str| {
         let mut files = files(folder);
+        // The engine locks this empty file to write a store, and a copy goes without it.
+        let lock = Path::new(stores).join(format!("write {CATALOG_ID}"));
+        files.retain(|(name, _)| *name != lock);
         for (name, bytes) in &mut files {
             if name.ends_with(WORKSPACE_FILE) {
                 let text = String::from_utf8(bytes.clone()).unwrap();
