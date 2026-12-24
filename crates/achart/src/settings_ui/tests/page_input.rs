@@ -390,10 +390,13 @@ fn a_page_leads_back_to_the_object_it_was_opened_from() {
         press_text(&mut ui, env, "This chart", SIZE);
         assert_eq!(ui.page(), &page);
     }
-    // Another plugin's page isn't about it.
-    ui.open_destination(&fx.host, Destination::Plugin(SAMPLE_SOURCE.into()));
-    let texts = drawn_text(&ui.draw(env, SIZE));
-    assert!(!texts.iter().any(|text| text == "This chart"));
+    // Another plugin's page isn't about it, and once that was open the averages' page isn't either.
+    press_text(&mut ui, env, "All charts", SIZE);
+    for plugin in [SAMPLE_SOURCE, MOVING_AVERAGE] {
+        ui.open_destination(&fx.host, Destination::Plugin(plugin.into()));
+        let texts = drawn_text(&ui.draw(env, SIZE));
+        assert!(!texts.iter().any(|text| text == "This chart"), "{plugin}");
+    }
 }
 
 #[test]

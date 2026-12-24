@@ -618,6 +618,15 @@ fn a_page_follows_its_value_to_a_rule_on_the_object_it_was_opened_from() {
         assert_eq!(fx.app.settings.as_ref().unwrap().page(), &expected);
         drop(fx.host.undo_with_preferences().unwrap());
     }
+
+    // Opened from no object's page, it goes to the first average, and not to the candles before it.
+    fx.app
+        .open_settings_plugin(&mut fx.host, fx.window, MOVING_AVERAGE);
+    let narrow = to_btc(MOVING_AVERAGE, "length", Setting::Int(100));
+    fx.app
+        .apply_settings_actions(&mut fx.host, fx.window, vec![narrow]);
+    let first = page_of(Subject::Node(node), defaults_of(MOVING_AVERAGE, btc()));
+    assert_eq!(fx.app.settings.as_ref().unwrap().page(), &first);
 }
 
 #[test]

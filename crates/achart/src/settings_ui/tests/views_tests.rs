@@ -964,6 +964,14 @@ fn the_appearance_page_puts_a_dot_label_and_control_in_columns() {
         let rows = grid.children.chunks(3);
         rows.map(|row| (words(&row[0]), words(&row[1]))).collect()
     };
+    // The main labels are larger, and the others are not.
+    let label = |grid: &Grid<'_, ChromeMessage>, row: usize| {
+        let Widget::Text(text) = &grid.children[row * 3 + 1] else {
+            panic!("a label: {grid:?}");
+        };
+        text.style
+    };
+    assert_eq!([label(grid, 0), label(grid, 1)], [TextStyle::Lead; 2]);
     let row = |dot: &str, label: &str| (dot.to_owned(), label.to_owned());
     let main = [
         row("(Light or dark, changed)", "Light or dark"),
@@ -978,6 +986,8 @@ fn the_appearance_page_puts_a_dot_label_and_control_in_columns() {
     else {
         panic!("expected two groups: {others:?}");
     };
+    assert_eq!(label(adjustments, 0), TextStyle::SmallStrong, "a heading");
+    assert_eq!(label(adjustments, 1), TextStyle::Body);
     let labels = ["Adjustments", "Clear signal", "Red up", "Projector"];
     assert_eq!(rows(adjustments), labels.map(|label| row("", label)));
     let labels = ["Plugins", "Confirm removals"];
