@@ -870,6 +870,21 @@ fn a_new_order_whose_time_was_over_expired_and_wasnt_refused() {
 }
 
 #[test]
+fn a_brokers_own_stop_ends_and_a_users_is_refused() {
+    let columns = "time order id quantity remaining asked limit stop reason of";
+    let said = |order: &str| {
+        let mut account = Account::paper();
+        let row = format!("8/10:00 {order} 4294967296 0 0 -0.05 - 94000 nothing-free 8/09:00");
+        account.hand_fills = data(columns, &[&row]);
+        rows_of(Tab::History, &account, &LIVE)[0].clone()
+    };
+    let row = "8 Dec 10:00 | BTC/USD | Sell | Stop | 0.0500 | 94,000.0 | $4,700.00 |";
+    let (brokers, moved) = (said("8/09:00"), said("8/09:30"));
+    assert_eq!(brokers, format!("{row} Ended |  · Nothing free"));
+    assert_eq!(moved, format!("{row} Refused |  · Nothing free"));
+}
+
+#[test]
 fn a_size_that_shrank_without_a_reason_wasnt_cut() {
     // A replacement for 3, of which the old order had filled 2 by then.
     let replaced = history(&[

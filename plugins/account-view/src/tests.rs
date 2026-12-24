@@ -619,6 +619,29 @@ fn an_order_that_never_rested_was_refused_unless_it_says_how_it_ended() {
 }
 
 #[test]
+fn a_stop_that_the_broker_made_ended_and_was_never_refused() {
+    let columns = "time order id quantity remaining asked reason of";
+    let one = |row: &str| {
+        let mut account = Account::empty();
+        account.hand_fills = data(columns, &[row]);
+        let news = read(&account).news.remove(0);
+        (is_refusal(&news), is_new_order(&news))
+    };
+    let (ended, refused) = ((false, true), (true, true));
+    // Its id is the entry's and 2^32, and it has the entry's time.
+    assert_eq!(
+        one("8/10:00 8/09:00 4294967296 0 0 -0.05 nothing-free 8/09:00"),
+        ended
+    );
+    let moved = one("8/10:00 8/09:30 4294967296 0 0 -0.05 nothing-free 8/09:00");
+    assert_eq!(moved, refused, "one that was to take its place");
+    let own = one("8/10:00 8/09:00 4294967295 0 0 -0.05 nothing-free 8/09:00");
+    assert_eq!(own, refused, "a stop placed by itself");
+    let untold = one("8/10:00 8/09:00 4294967296 0 0 -0.05 nothing-free -");
+    assert_eq!(untold, refused, "a broker that doesn't say");
+}
+
+#[test]
 fn the_exchanges_own_words_are_plain_text_on_one_line() {
     assert_eq!(one_line(" a\u{7}b \n\t c "), "a b c");
     let marks = "\u{ad}\u{34f}\u{61c}\u{180e}\u{200b}\u{200f}\u{202a}\u{202e}\u{2060}\u{206f}\u{feff}\u{fff9}\u{fffb}\u{e0000}\u{e007f}";

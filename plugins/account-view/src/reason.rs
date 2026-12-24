@@ -53,13 +53,13 @@ pub fn is_cut(word: &str) -> bool {
 }
 
 /// Whether `news` is that an order was refused: it never rested, and has a reason that doesn't say
-/// how it ended.
+/// how it ended. A stop or a target that the broker made is never refused.
 #[must_use]
 pub fn is_refusal(news: &News) -> bool {
     let word = news.reason.as_deref();
     let ended = known(word).is_some_and(|(what, _)| what == What::Ended);
     let was_told = word.is_some() || news.cut.is_some();
-    news.outcome == Outcome::EndedAtOnce && was_told && !ended
+    news.outcome == Outcome::EndedAtOnce && was_told && !ended && !news.by_broker
 }
 
 /// Whether `news` is about a new order that came to nothing, so that the size it never filled is the
@@ -67,7 +67,8 @@ pub fn is_refusal(news: &News) -> bool {
 #[must_use]
 pub fn is_new_order(news: &News) -> bool {
     let was_over = news.reason.as_deref() == Some("expired");
-    is_refusal(news) || was_over && news.outcome == Outcome::EndedAtOnce
+    let is_new = was_over || news.by_broker;
+    is_refusal(news) || is_new && news.outcome == Outcome::EndedAtOnce
 }
 
 /// `text` on one line, without characters that draw nothing or turn the text around: it comes from

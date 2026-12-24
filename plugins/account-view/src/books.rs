@@ -12,6 +12,8 @@ use achart_sdk::core::{
 
 use crate::reason;
 
+/// The ids that the broker gives the stops and the targets it makes start here (engine ADR 0105).
+const BROKERS_IDS: i64 = 1 << 32;
 /// How much news the history keeps, the newest.
 const HISTORY: usize = 1_000;
 
@@ -144,6 +146,9 @@ pub struct News {
     pub order: Option<(i64, i64)>,
     /// Whether the user placed the order, and not a strategy.
     pub by_hand: bool,
+    /// Whether the broker made the order itself, as the stop or the target of another. It never
+    /// refuses one of those.
+    pub by_broker: bool,
     /// When it happened.
     pub time: Timestamp,
     /// What happened.
@@ -431,6 +436,10 @@ impl Ledger {
         };
         let order = row.time(name::ORDER).map(|time| time.0);
         let order = order.zip(row.i64(name::ID));
+        // The id alone doesn't tell: one that takes the place of such a stop keeps it, and can be
+        // refused. It has a time of its own.
+        let of = row.time(name::OF).map(|time| time.0);
+        let by_broker = order.is_some_and(|(time, id)| id >= BROKERS_IDS && of == Some(time));
         let before = order.and_then(|order| self.resting.remove(&order));
         let quantity = row.f64(name::QUANTITY);
         let remaining = row.f64(name::REMAINING);
@@ -462,6 +471,7 @@ impl Ledger {
             copy: 0,
             order,
             by_hand,
+            by_broker,
             time,
             outcome,
             size: filled.or(before.map(|before| before.size)),
