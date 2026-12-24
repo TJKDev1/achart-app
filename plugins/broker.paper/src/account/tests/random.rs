@@ -274,9 +274,10 @@ fn check(account: &Account, reckoning: &Reckoning) {
             let is_market = account
                 .resting
                 .iter()
-                .any(|rests| rests.name == order.name && rests.is_market() && rests.name.strategy);
-            // Only a strategy's sale that waits for a price can claim what others do too.
-            if !is_market {
+                .any(|rests| rests.name == order.name && rests.is_market());
+            // Only a strategy's sale that waits for a price or ends at once can claim what others do
+            // too.
+            if !(order.name.strategy && (is_market || order.until.is_none())) {
                 claimed += size;
             }
         }
@@ -296,7 +297,9 @@ fn check(account: &Account, reckoning: &Reckoning) {
         // strategy's never holds back an order by hand.
         let others = account.resting.iter().filter(|other| {
             let is_for = other.sells_at_market() && (order.name.strategy || !other.name.strategy);
-            is_for || (other.side == Side::Sell && !other.sells_at_market() && !other.aside)
+            let is_left = !order.name.strategy && other.sells_what_is_left();
+            let is_claim = other.side == Side::Sell && !other.sells_at_market() && !other.aside;
+            is_for || (is_claim && !is_left)
         });
         let claimed: i64 = others.map(|other| other.size).sum();
         assert!(

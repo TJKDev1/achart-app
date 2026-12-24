@@ -74,6 +74,9 @@ pub(crate) enum Life {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Order {
     pub(crate) name: Name,
+    /// Its place among the orders, above that of any older one. One that takes the place of another
+    /// is as old as that one, also if that one had expired.
+    pub(crate) age: i64,
     pub(crate) side: Side,
     /// In steps. It fills whole or ends, so this is also what is left of it.
     pub(crate) size: i64,
@@ -130,6 +133,14 @@ impl Order {
     /// reached only sells its own.
     pub(crate) fn sells_at_market(&self) -> bool {
         self.side == Side::Sell && self.limit.is_none() && self.stop.is_none()
+    }
+
+    /// Whether it is a strategy's sale that ends at once. It may wait for a price until then, and an
+    /// order by hand can count on the same coins, since what those claim is taken off when it trades
+    /// (engine ADR 0105).
+    pub(crate) fn sells_what_is_left(&self) -> bool {
+        let ends_at_once = self.sells_at_market() || matches!(self.life, Life::OneBar { .. });
+        self.name.strategy && self.side == Side::Sell && ends_at_once
     }
 
     /// Whether it gives way to a sale at the market from the input `strategy` names. An order by hand

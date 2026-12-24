@@ -8,6 +8,7 @@ use std::cmp::Reverse;
 
 use super::random::{SIZE_STEPS, whole};
 use crate::account::{Account, Answer, Reason, Step};
+use crate::orders::Life;
 use crate::{Name, Prices, Row, Time, UNTIL_CANCELLED};
 
 /// The smallest order of the runs' market, in size steps.
@@ -17,6 +18,8 @@ const SMALLEST: i128 = 10;
 #[derive(Clone, Copy, Debug)]
 struct Sale {
     name: Name,
+    /// Higher than that of any older one. One in the place of another has the age of that one.
+    age: usize,
     size: i128,
     has_stop: bool,
     /// Whether it sells at the next price, as a stop does that was reached. Such a one gives way to
@@ -30,16 +33,30 @@ impl Sale {
     fn is_over(&self, step: &Step) -> bool {
         shown(step).is_some_and(|bar| self.until.is_some_and(|until| bar > until))
     }
+
+    /// Whether it is a strategy's that lives for one bar. It leaves what an order by hand claims, and
+    /// none of those is cut for it.
+    fn goes_last(&self) -> bool {
+        self.name.strategy && self.until.is_none()
+    }
+
+    /// Whether it ended for lack of coins since it was its turn to trade, and not since the last
+    /// answer said that another `sold`.
+    fn came_to_trade(&self, sold: bool) -> bool {
+        (self.is_market && !(sold && self.has_stop)) || (self.goes_last() && !sold)
+    }
 }
 
 /// The sales that rest, and what was seen of them.
 #[derive(Default)]
 pub(super) struct Claims {
     held: i128,
-    /// In the order in which they were placed, with one that was moved in its old place.
+    /// By their age.
     sales: Vec<Sale>,
     /// Those that expired and may still be replaced, with the bar that ended each.
     expired: Vec<(Sale, Time)>,
+    /// The age of the next one.
+    next_age: usize,
     /// How often a stop was cut or ended by a sale, was moved without an `until`, and stayed since
     /// the time of the row that would move it had passed. And how often one that had expired was
     /// replaced.
@@ -99,7 +116,7 @@ impl Claims {
                 }
                 Some(Reason::Replaced) => {
                     assert!(row_of(step, |row| row.replaces, sale.name).is_some());
-                    replaced = Some((place, sale));
+                    replaced = Some(sale);
                 }
                 Some(Reason::Expired) => {
                     let bar = shown(step).expect("a bar ends it");
@@ -107,9 +124,7 @@ impl Claims {
                     self.expired.push((sale, bar));
                 }
                 Some(Reason::Closed) => assert_eq!(self.held, 0, "{sale:?}"),
-                Some(Reason::NothingFree)
-                    if sale.is_market && seller.is_none_or(|_| !sale.has_stop) =>
-                {
+                Some(Reason::NothingFree) if sale.came_to_trade(seller.is_some()) => {
                     self.had_nothing_left(sale);
                 }
                 Some(Reason::NothingFree | Reason::CutToFree) => {
@@ -143,8 +158,8 @@ impl Claims {
         }
     }
 
-    /// The expired sale that the one of `answer` replaces, if it does, with the place of the new one.
-    fn comes_back(&mut self, answer: &Answer, step: &Step) -> Option<(usize, Sale)> {
+    /// The expired sale that the one of `answer` replaces, if it does.
+    fn comes_back(&mut self, answer: &Answer, step: &Step) -> Option<Sale> {
         let row = placed_by(answer, step)?;
         let old = Name {
             time: row.replaces?,
@@ -164,7 +179,7 @@ impl Claims {
             "{sale:?}"
         );
         self.seen[3] += 1;
-        Some((self.sales.len(), sale))
+        Some(sale)
     }
 
     /// Checks that no row was refused as too late for a sale that it could still replace.
@@ -186,28 +201,26 @@ impl Claims {
         assert!(!could, "it could still be replaced: {answer:?}");
     }
 
-    /// Notes the sale that `answer` says rests, in the place of `replaced` if that is given.
-    fn add(
-        &mut self,
-        answer: &Answer,
-        (step, account): (&Step, &Account),
-        replaced: Option<(usize, Sale)>,
-    ) {
+    /// Notes the sale that `answer` says rests, as old as `replaced` if that is given.
+    fn add(&mut self, answer: &Answer, (step, account): (&Step, &Account), replaced: Option<Sale>) {
         let is_market = answer.stop.is_none() && answer.limit.is_none();
         let until = match placed_by(answer, step) {
             // The stop of an order.
             None => Some(UNTIL_CANCELLED),
             Some(row) => {
-                let of_stop = replaced.filter(|(_, old)| old.has_stop && !is_market);
-                let kept = of_stop.and_then(|(_, old)| old.until);
+                let of_stop = replaced.filter(|old| old.has_stop && !is_market);
+                let kept = of_stop.and_then(|old| old.until);
                 self.seen[1] += usize::from(row.until.is_none() && kept.is_some());
                 row.until.or(kept)
             }
         };
-        self.has_its_coins(answer, step, replaced.map(|(_, old)| old));
-        let place = replaced.map_or(self.sales.len(), |(place, _)| place);
+        self.has_its_coins(answer, step, replaced);
+        self.next_age += 1;
+        let age = replaced.map_or(self.next_age, |old| old.age);
+        let place = self.sales.partition_point(|sale| sale.age < age);
         let sale = Sale {
             name: answer.name,
+            age,
             size: -whole(answer.remaining * SIZE_STEPS),
             has_stop: answer.stop.is_some(),
             // The price can be past the stop of an order when that fills.
@@ -240,7 +253,7 @@ impl Claims {
     }
 
     /// Checks that a new sale by hand gets all that no other order may claim before it: not a
-    /// strategy's sale that waits, nor what gives way to one at the market.
+    /// strategy's sale that waits or ends at once, nor what gives way to one at the market.
     fn by_hand_gets(&self, answer: &Answer, (step, account): (&Step, &Account)) {
         let is_cut = matches!(answer.reason, Some(Reason::CutToFree | Reason::NothingFree));
         // Another row could have ended an order that claimed some.
@@ -254,7 +267,8 @@ impl Claims {
         let at_market = answer.stop.is_none() && answer.limit.is_none();
         let others = account.resting.iter().filter(|order| {
             let goes_first = !order.name.strategy && order.is_market();
-            let claims = !order.name.strategy || !order.sells_at_market();
+            let ends_at_once = matches!(order.life, Life::OneBar { .. });
+            let claims = !order.name.strategy || !(order.sells_at_market() || ends_at_once);
             order.name != answer.name && if at_market { goes_first } else { claims }
         });
         let known = |name| self.sales.iter().find(|sale| sale.name == name);
@@ -287,8 +301,9 @@ impl Claims {
         let resting = || {
             let sales = self.sales.iter().enumerate();
             // One that waits for a price gives way only as a strategy's stop to one by hand.
-            sales.filter(|(_, sale)| {
-                !sale.is_market || (!seller && sale.name.strategy && sale.has_stop)
+            sales.filter(|&(place, sale)| {
+                let gives_way = !sale.is_market || (!seller && sale.name.strategy && sale.has_stop);
+                gives_way && self.free_for(place) < sale.size
             })
         };
         let first = resting().min_by_key(|(place, sale)| {
@@ -300,11 +315,7 @@ impl Claims {
             "another goes first"
         );
 
-        // One at the market from the start shares its coins with those set aside for it.
-        let sales = self.sales.iter().enumerate();
-        let others =
-            sales.filter(|&(other, sale)| other != place && (sale.has_stop || !sale.is_market));
-        let free = self.held - others.map(|(_, sale)| sale.size).sum::<i128>();
+        let free = self.free_for(place);
         let left = -whole(answer.remaining * SIZE_STEPS);
         self.seen[0] += usize::from(sale.has_stop);
         if left == 0 {
@@ -317,6 +328,17 @@ impl Claims {
             );
             self.sales[place].size = left;
         }
+    }
+
+    /// What is held for the sale at `place`: all that no other claims.
+    fn free_for(&self, place: usize) -> i128 {
+        let by_strategy = self.sales[place].name.strategy;
+        let others = self.sales.iter().enumerate().filter(|&(other, sale)| {
+            // One at the market from the start shares its coins with those set aside for it.
+            let claims = sale.has_stop || !sale.is_market;
+            other != place && claims && (by_strategy || !sale.goes_last())
+        });
+        self.held - others.map(|(_, sale)| sale.size).sum::<i128>()
     }
 
     /// Checks that `account` has the same sales with the same lifetimes, so none went without an

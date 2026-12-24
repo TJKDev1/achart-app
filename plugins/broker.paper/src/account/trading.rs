@@ -160,12 +160,11 @@ impl Doing<'_> {
         }
     }
 
-    /// What `sale` may sell now. One by hand has its coins. A strategy's at the market leaves what
-    /// orders by hand and stops that were reached claim, which can be more than when it was placed,
-    /// and a stop that was reached leaves what the user sells at the market.
+    /// What `sale` may sell now. One by hand has its coins. A strategy's that ends at once
+    /// leaves what orders by hand and stops that were reached claim, which can be more than when it
+    /// was placed, and a stop that was reached leaves what the user sells at the market.
     fn unclaimed_for(&self, sale: &Order) -> i64 {
-        // Of all sales, only a strategy's at the market goes after the others.
-        let is_last = sale.name.strategy && sale.sells_at_market();
+        let is_last = sale.sells_what_is_left();
         let others = self.account.resting.iter();
         let kept = others.filter(|other| {
             other.side == Side::Sell
@@ -182,17 +181,19 @@ impl Doing<'_> {
     /// a part of it. Those that are set aside are cut too, so all have their coins once they are
     /// taken back.
     fn cut_sales(&mut self, strategy: bool) {
-        // A sale at the market is cut when it trades.
-        let claims = self.account.alive(self.at);
-        let claims = claims.filter(|order| order.side == Side::Sell && !order.sells_at_market());
-        let claimed: i64 = claims.map(|order| order.size).sum();
-        let mut excess = claimed - self.account.held;
         for (name, size) in self.sales_to_cut(strategy) {
-            if excess <= 0 {
-                return;
+            // What a strategy sells at once may count on the same coins as an order by hand, which
+            // isn't cut for it.
+            let claims = self.account.alive(self.at).filter(|order| {
+                // A sale at the market is cut when it trades.
+                let is_claim = order.side == Side::Sell && !order.sells_at_market();
+                is_claim && (name.strategy || !order.sells_what_is_left())
+            });
+            let claimed: i64 = claims.map(|order| order.size).sum();
+            if claimed <= self.account.held {
+                continue;
             }
-            let left = size - excess;
-            excess -= size;
+            let left = size - (claimed - self.account.held);
             if left < self.account.market.smallest() {
                 self.end(name, Reason::NothingFree);
             } else if let Some(order) = self.account.order_mut(name) {
@@ -237,6 +238,7 @@ impl Doing<'_> {
         };
         let order = Order {
             name,
+            age: self.account.next_age(),
             side: Side::Sell,
             size,
             asked: size,
@@ -254,7 +256,7 @@ impl Doing<'_> {
             of: Some(entry.name.time),
         };
         self.say_resting(&order, None);
-        self.account.resting.push(order);
+        self.account.rest(order);
     }
 
     /// Ends the order called `name`, if it rests. If its time is over, that is why (engine ADR 0105).
@@ -296,8 +298,10 @@ impl Doing<'_> {
             let alive = account.alive(self.at);
             alive.filter(|order| order.side == Side::Sell)
         };
-        let live = sales().filter(|order| !order.sells_at_market() && !order.aside);
-        let mut claimed: i64 = live.map(|order| order.size).sum();
+        let live = || sales().filter(|order| !order.sells_at_market() && !order.aside);
+        let mut claimed: i64 = live().map(|order| order.size).sum();
+        let left_over = live().filter(|order| order.sells_what_is_left());
+        let left_over: i64 = left_over.map(|order| order.size).sum();
         let [by_hand, by_strategy] = [false, true].map(|strategy| -> i64 {
             let waits = |order: &&Order| order.sells_at_market() && order.name.strategy == strategy;
             sales().filter(waits).map(|order| order.size).sum()
@@ -306,7 +310,12 @@ impl Doing<'_> {
         // The one that would be cut last comes back first.
         for (name, size) in self.sales_to_cut(false).into_iter().rev() {
             // An order by hand never gives way to a strategy's.
-            let waiting = by_hand + if name.strategy { by_strategy } else { 0 };
+            let waiting = by_hand
+                + if name.strategy {
+                    by_strategy
+                } else {
+                    -left_over
+                };
             if claimed + waiting + size > self.account.held {
                 continue;
             }

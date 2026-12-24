@@ -15,7 +15,7 @@ const MAX_RESTING: usize = 200;
 /// How many more sales may rest, and as many again at the market. The user can always get out.
 const ROOM_TO_SELL: usize = 50;
 /// The most expired sales that a row can still replace, for the same reason. The newest are kept.
-const MAX_EXPIRED: usize = 50;
+const MAX_EXPIRED: usize = 30;
 /// The most orders of one input at one time, for the same reason.
 const MAX_AT_ONE_TIME: usize = 250;
 /// The ids a strategy may choose from, and how far the ids the broker makes are apart.
@@ -267,8 +267,7 @@ pub struct Account {
     /// What the coins cost, before fees, and how many that were: those held and those sold since
     /// the last buy.
     paid: (i128, i64),
-    /// The orders that rest, in the order they were placed. One that replaced another has the place
-    /// of that one, so moving a stop doesn't make it the first to be cut.
+    /// The orders that rest, by their age, so moving a stop doesn't make it the first to be cut.
     resting: Vec<Order>,
     /// The sales that expired and that a row can still replace, the newest last.
     expired: Vec<Expired>,
@@ -480,6 +479,19 @@ impl Account {
     /// The last closing price in steps, or `None` before the first.
     fn last_price(&self) -> Option<i64> {
         self.market.price_steps(self.close?, Round::Down)
+    }
+
+    /// The age of an order placed now.
+    fn next_age(&self) -> i64 {
+        let expired = self.expired.iter().map(|expired| &expired.order);
+        let known = self.resting.iter().chain(expired);
+        known.map(|order| order.age).max().map_or(0, |age| age + 1)
+    }
+
+    /// Lets `order` rest, at the place its age gives it.
+    fn rest(&mut self, order: Order) {
+        let place = self.resting.partition_point(|other| other.age < order.age);
+        self.resting.insert(place, order);
     }
 
     fn order_mut(&mut self, name: Name) -> Option<&mut Order> {

@@ -101,6 +101,7 @@ impl Seen {
 impl Order {
     fn write(&self, to: &mut Writer) {
         self.name.write(to);
+        to.int(self.age);
         to.flag(self.side == Side::Buy);
         to.int(self.size);
         to.int(self.asked);
@@ -130,6 +131,7 @@ impl Order {
     fn read(from: &mut Reader<'_>) -> Result<Self, Unreadable> {
         Ok(Self {
             name: Name::read(from)?,
+            age: from.int()?,
             side: if from.flag()? { Side::Buy } else { Side::Sell },
             size: from.int()?,
             asked: from.int()?,

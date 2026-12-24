@@ -81,10 +81,10 @@ impl Doing<'_> {
         let placed = if is_gone {
             Err(Reason::Gone)
         } else {
-            self.place_instead(new, &old, Some(at))
+            self.place_instead(new, &old, true)
         };
         if placed.is_err() {
-            self.account.resting.insert(at, old);
+            self.account.rest(old);
         } else {
             let ended = self.ended(&old, Reason::Replaced);
             self.answers.insert(answered, ended);
@@ -92,13 +92,13 @@ impl Doing<'_> {
         placed
     }
 
-    /// The same for one that has expired. Its end was told already, so the new one goes last.
+    /// The same for one that has expired. Its end was told already.
     fn replace_expired(&mut self, old: Name, new: (Name, &Row, f64)) -> Result<(), Reason> {
         let mut expired = self.account.expired.iter();
         let is_old = |expired: &Expired| expired.order.name == old && new.1.time <= expired.last;
         let at = expired.position(is_old).ok_or(Reason::Gone)?;
         let old = self.account.expired.remove(at);
-        let placed = self.place_instead(new, &old.order, None);
+        let placed = self.place_instead(new, &old.order, false);
         if placed.is_err() {
             self.account.expired.insert(at, old);
         }
@@ -107,25 +107,26 @@ impl Doing<'_> {
 
     /// Places the new order if it trades the same way as the old one. On a spot market a sale only
     /// closes and a buy only opens, so neither can take the place of the other (engine ADR 0105).
+    /// `rested` says whether the old one still did.
     fn place_instead(
         &mut self,
         new: (Name, &Row, f64),
         old: &Order,
-        at: Option<usize>,
+        rested: bool,
     ) -> Result<(), Reason> {
         if new.2.is_sign_positive() == (old.side == Side::Buy) {
-            self.place(new, Some((at, old)))
+            self.place(new, Some((rested, old)))
         } else {
             Err(Reason::Invalid)
         }
     }
 
-    /// Places the order of `row`, in the place of `old` if there is one, which was at that place in
-    /// the list if it still rested.
+    /// Places the order of `row`, in the place of `old` if there is one, which comes with whether it
+    /// still rested.
     fn place(
         &mut self,
         (name, row, quantity): (Name, &Row, f64),
-        old: Option<(Option<usize>, &Order)>,
+        old: Option<(bool, &Order)>,
     ) -> Result<(), Reason> {
         let since = self.known_since(name.strategy);
         let account = &*self.account;
@@ -147,6 +148,7 @@ impl Doing<'_> {
         }
         let mut order = Order {
             name,
+            age: old.map_or_else(|| account.next_age(), |(_, old)| old.age),
             side: asked.side,
             size: asked.size,
             asked: asked.size,
@@ -173,8 +175,8 @@ impl Doing<'_> {
             Side::Sell if at_market => MAX_RESTING + 2 * ROOM_TO_SELL,
             Side::Sell => MAX_RESTING + ROOM_TO_SELL,
         };
-        let place = old.and_then(|(at, _)| at);
-        if place.is_none() && self.account.resting.len() >= room {
+        let adds_one = old.is_none_or(|(rested, _)| !rested);
+        if adds_one && self.account.resting.len() >= room {
             return Err(Reason::TooMany);
         }
         let cut = match order.side {
@@ -182,8 +184,7 @@ impl Doing<'_> {
             Side::Sell => self.cut_sale(&mut order, old.map(|(_, old)| old.size))?,
         };
         self.say_resting(&order, cut);
-        let last = self.account.resting.len();
-        self.account.resting.insert(place.unwrap_or(last), order);
+        self.account.rest(order);
         Ok(())
     }
 
@@ -253,9 +254,11 @@ impl Doing<'_> {
         let strategy = order.name.strategy;
         let at_market = order.is_market();
         let account = &*self.account;
-        // Orders by hand go first, so a strategy's sale at the market has only what they leave it.
-        let goes_later =
-            |other: &Order| !strategy && other.name.strategy && other.sells_at_market();
+        // Orders by hand go first, so a strategy's sale that ends at once has only what they leave
+        // it. One at the market sets aside those of them that wait for a price.
+        let goes_later = |other: &Order| {
+            !strategy && other.sells_what_is_left() && (!at_market || other.sells_at_market())
+        };
         // What was set aside before is used only by an order that could set it aside itself.
         let leaves_out =
             |other: &Order| goes_later(other) || (at_market && other.gives_way(strategy));
@@ -267,7 +270,8 @@ impl Doing<'_> {
         let claimed: i64 = sum(&mut sales().filter(|other| !leaves_out(other)));
         let mut free = (account.held - claimed).max(0);
         if let Some(old) = old.filter(|_| order.aside) {
-            let claimed: i64 = sum(&mut sales().filter(|other| !other.sells_at_market()));
+            let claimed: i64 =
+                sum(&mut sales().filter(|other| !other.sells_at_market() && !goes_later(other)));
             free = free.max(old.min(account.held - claimed));
         }
         if free == 0 {
