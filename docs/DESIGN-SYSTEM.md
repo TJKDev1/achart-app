@@ -104,16 +104,21 @@ Four layouts ship:
 
 - **Workstation** (the default): drawing toolbar on the left, watchlist docked on the right.
   Traders coming from other charting apps find everything where they expect it. The top bar is
-  one control high with `space.medium` above and below it. At its left are the symbol with its
-  source muted, the timeframes as a segmented control, the chart type, Indicators and the link
-  group, with upright dividers between the groups; at its right are Search with the palette's
-  shortcut, the Layout menu, and the light or dark switch and Settings as icons. The left rail
-  holds a pointer and the drawing tools as icons, the active one shown as on, and hides while no
-  tool is loaded; the right dock stays hidden until a panel fills it. A status bar along the foot
+  40 px high, a control and three times `space.small`. At its left are the symbol in
+  `weight.strong` with its source muted, the timeframes as a segmented control, the chart type,
+  Indicators and the link group, with upright dividers between the groups; at its right are Search
+  as a 180 px field with the palette's shortcut in key caps, the Layout menu, and the light or
+  dark switch and Settings as icons. Labels that don't say what is chosen are muted, but not
+  Indicators, the bar's one action on the chart. The left rail, 44 px wide, holds a pointer and
+  the drawing tools as icons, and hides while no tool is loaded. The active tool, the chart type
+  and a menu that holds the chosen timeframe or link group look as the theme shows a chosen button
+  (§3).
+  The right dock stays hidden until a panel fills it. A status bar in `size.text-xs` along the foot
   names the source, its connection and the time zone, and while a required plugin is removed
   marks it in `color.danger`, as in "Candles removed". A control whose feature doesn't exist yet
-  is left out. In a narrow window the left side gives way first, so Search, Layout and Settings
-  always fit.
+  is left out. In a narrow window the source's name goes first, then the search field becomes an
+  icon, then the rest of the left side goes from its end, the chart tabs and the timeframes last,
+  so Search, Layout and Settings always fit. A symbol is cut only when it stands there alone.
 - **Focus**: the chart fills the window. Controls float on it in small islands that fade after
   2 s without pointer movement, and panels slide in only when called. An island doesn't fade
   while keyboard focus is inside it or a screen reader is running, and with reduced motion it
@@ -232,8 +237,26 @@ them.
 With a neutral accent, a screen where every selected control is a solid black pill gets heavy.
 How a selected item looks is therefore a theme choice, and rows and options choose separately. A
 **row** is an item in a list or table; an **option** is one choice in a group, such as a
-segmented control or a toolbar toggle. By default only the main action of a view and a
-toast are a solid `color.accent` fill.
+segmented control. By default only the main action of a view and a toast are a solid
+`color.accent` fill.
+
+A **chosen button** stands alone and stays on, such as the active drawing tool in the rail or the
+chart type in the top bar. It looks as the theme shows what is chosen:
+
+- a theme that underlines options, such as Swiss, fills it with `color.palette-selected-row` over
+  the underline;
+- a theme that marks its rows, such as AChart and Graphite, fills it with
+  `color.palette-selected-row`, with a mark of `width.selected-row-mark` in
+  `color.selected-row-mark` on it: at the left in the rail, at the foot in the top bar;
+- a theme with neither, such as Stone, raises it on `color.selected-option` with
+  `color.selected-option-edge` around it.
+
+The approved design has the fill alone. The fill is a wash that sits close to the bar and to
+`color.hover`, so on its own it would tell the chosen button apart by far less than the 3:1 that §4
+asks. The 2 px mark is there for that, and is an intended difference from the design.
+
+On `color.palette-selected-row` the button's label and icon are in `color.palette-text`, which is
+readable on it. On `color.selected-option` they keep `color.selected-option-text`.
 
 | Token | Graphite | Stone | Swiss |
 |---|---|---|---|
@@ -432,6 +455,9 @@ alone and with the bundled overlays and presets:
   Red up, or text ink in Print, and differ from each other;
 - that `color.line` follows `color.series-1` and `dash.series-1` stays solid. Candle strokes
   (`width.thin`) and lines (`width.line`) measure 1 and 2 px, or 1.5 and 3 px with Projector;
+- that a chosen button (§3) isn't taken for a hovered one: its underline, mark or outline stands 3:1
+  against its own fill, the bar and `color.hover` on it. In AChart and Swiss the two fills differ as
+  well. Its label reaches 4.5:1 on its fill;
 - that no colour with OKLCH chroma above 0.04 has a hue between 250° and 340°;
 - that no colour with OKLCH chroma above 0.04 comes within 10° of the brand teal's hue;
 - that each series colour stays apart from the next, and the first four from each other, in normal

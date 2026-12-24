@@ -17,7 +17,10 @@ use achart_desktop::{
     WorkspaceError, layout_edit_windows,
 };
 use achart_host::SettingsCodec;
-use achart_view::{Beside, Chart, ChartLayout, ChartRange, Direction, Latest, PaneLayout, Place};
+use achart_view::{
+    AxisMargins, Beside, Chart, ChartLayout, ChartRange, Direction, Latest, PaneLayout, Place,
+    YAxis,
+};
 
 use crate::bundled::SAMPLE_SOURCE;
 use crate::in_use::Access;
@@ -540,18 +543,36 @@ pub(crate) fn starting_range() -> ChartRange {
     Latest::new(BAR_WIDTH, BARS_OF_ROOM).map_or(ChartRange::All, ChartRange::Latest)
 }
 
-/// The windows of `host`, whose charts open on the [`starting_range`].
+/// The windows of `host`, whose charts open as [`new_chart`] makes them, also one the shell splits
+/// off or opens in a new window.
 pub(crate) fn new_windows(host: &Host) -> Windows {
     let mut windows = Windows::new(host.bus());
     windows.set_starting_range(starting_range());
+    windows.set_new_chart_panes(new_chart().panes);
     windows
 }
 
+/// The room a new chart keeps above and below its prices, as shares of the pane, so a high doesn't
+/// touch the pane's edge and a low stays clear of the time axis.
+const PRICE_MARGINS: AxisMargins = AxisMargins {
+    top: 0.15,
+    bottom: 0.07,
+};
+
 /// A chart on its newest bars, with one pane and no link group yet.
 pub(crate) fn new_chart() -> Chart {
+    let mut panes = PaneLayout::default();
+    let price = panes.panes().first().and_then(|pane| pane.axes.first());
+    if let Some(price) = price.copied() {
+        // The axis is there and the margins are valid, so this is never refused.
+        let _set = panes.set_axis(YAxis {
+            margins: PRICE_MARGINS,
+            ..price
+        });
+    }
     Chart {
         range: starting_range(),
-        panes: PaneLayout::default(),
+        panes,
         link: None,
     }
 }

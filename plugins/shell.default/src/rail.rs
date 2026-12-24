@@ -16,7 +16,7 @@ use achart_ui::{Axis, Button, ButtonIcon, ButtonKind, Gap, Icon, Key, Stack, Wid
 use crate::chrome::{
     BASELINE_RATIO, CommandRef, Message, OVERLAY_STEP, app_command, float, text_command,
 };
-use crate::layout::{Metrics, Strip, contains, text_width};
+use crate::layout::{Metrics, Strip, contains, cut, text_width};
 
 /// The prefix of the app's command that makes a tool plugin the active tool, which the plugin's
 /// id follows, as in `tool.use.tool.trendline`.
@@ -95,10 +95,12 @@ pub(crate) fn rail_tree(
     });
     let buttons = tools.iter().map(|tool| {
         Widget::Button(Button {
-            key: Key::named(&format!("tool:{}", tool.plugin)),
+            key: tool_key(tool),
             label: Cow::Owned(match tool.icon {
                 Some(_) => tool.label.clone(),
-                None => cut(&tool.label, metrics, measure),
+                None => cut(&tool.label, |text| {
+                    text_width(text, metrics.text_md, measure) <= metrics.rail_label_w
+                }),
             }),
             icon: tool.icon.map_or(ButtonIcon::None, ButtonIcon::Only),
             kind: kind(tool.active),
@@ -113,20 +115,23 @@ pub(crate) fn rail_tree(
     })
 }
 
-/// `name` as the rail writes it: whole if it fits, or else its start and an ellipsis.
-fn cut(name: &str, metrics: &Metrics, measure: &dyn Measure) -> String {
-    let fits = |text: &str| text_width(text, metrics.text_md, measure) <= metrics.rail_label_w;
-    if fits(name) {
-        return name.to_owned();
-    }
-    let mut start = name.to_owned();
-    while start.pop().is_some() {
-        let written = format!("{}\u{2026}", start.trim_end());
-        if fits(&written) {
-            return written;
-        }
-    }
-    String::new()
+/// The rail's buttons, and the one of them that shows as on.
+pub(crate) struct Rail {
+    pub(crate) tree: Widget<'static, Message>,
+    pub(crate) on: Key,
+}
+
+/// The key of the button that shows as on.
+pub(crate) fn active_key(tools: &[Tool]) -> Key {
+    tools
+        .iter()
+        .find(|tool| tool.active)
+        .map_or(KEY_POINTER, tool_key)
+}
+
+/// The key of `tool`'s button.
+fn tool_key(tool: &Tool) -> Key {
+    Key::named(&format!("tool:{}", tool.plugin))
 }
 
 /// Which of the buttons for `tools` in `strip` shows its tooltip after `input`, given the one
@@ -163,15 +168,34 @@ fn tip_words(index: usize, installed: &Installed) -> Option<(String, Option<Stri
     Some((tool.label, tool.shortcut))
 }
 
-/// The tooltip of the rail's button `index`, drawn right of the rail in `strip`. It takes no
+/// Where a tooltip goes: beside its button of the rail in `strip`, or above the readout's `price`
+/// if it would cover that. What it covers there, the top bar says too.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TipPlace {
+    pub(crate) strip: Strip,
+    pub(crate) price: Option<Rect>,
+}
+
+impl TipPlace {
+    /// The top of a tooltip of `height` beside `button`.
+    fn top(self, button: Rect, height: f32) -> f32 {
+        let beside = button.y + (button.height - height) / 2.0;
+        self.price
+            .filter(|price| beside < price.y + price.height)
+            .map_or(beside, |price| beside.min(price.y - height))
+    }
+}
+
+/// The tooltip of the rail's button `index`, drawn right of the rail at `place`. It takes no
 /// pointer events, so they still reach the chart under it.
 pub(crate) fn tip_item(
     index: usize,
     installed: &Installed,
-    strip: Strip,
+    place: TipPlace,
     metrics: &Metrics,
     measure: &dyn Measure,
 ) -> Option<Item> {
+    let strip = place.strip;
     let (label, shortcut) = tip_words(index, installed)?;
     let width_of = |text: &str| text_width(text, metrics.text_sm, measure);
     let button = button_row(strip, metrics, index);
@@ -182,7 +206,7 @@ pub(crate) fn tip_item(
     });
     let bounds = Rect {
         x: strip.rect.x + strip.rect.width + metrics.space_sm,
-        y: button.y + (button.height - height) / 2.0,
+        y: place.top(button, height),
         width,
         height,
     };
@@ -220,14 +244,14 @@ pub(crate) fn tip_item(
 }
 
 /// Where button `index` of the rail in `strip` is, in the window. The rows are as `achart-ui` lays
-/// them out: one control high, `space.small` apart, and inset by a focus ring's reach. An icon's
+/// them out with [`rail_lengths`](crate::layout::rail_lengths), inset by a focus ring's reach. An icon's
 /// button is only the square at the left of its row, which is wider when a tool shows its name.
 fn button_row(strip: Strip, metrics: &Metrics, index: usize) -> Rect {
     Rect {
         x: strip.origin.x + metrics.ring,
-        y: strip.origin.y + metrics.ring + float(index) * (metrics.control + metrics.space_sm),
+        y: strip.origin.y + metrics.ring + float(index) * (metrics.rail_control + metrics.rail_gap),
         width: strip.inner_width(metrics.ring),
-        height: metrics.control,
+        height: metrics.rail_control,
     }
 }
 

@@ -2,8 +2,8 @@
 //!
 //! The top bar and the right dock header build on `achart-ui`
 //! widgets so every bundled theme and overlay restyles them through tokens. The top bar holds the
-//! symbol, the timeframes, Indicators and the link menu at the left, and Search, Layout and
-//! Settings at the right. A control shows only when what it runs exists, and the left group
+//! symbol, any chart tabs, the timeframes, the chart type, Indicators and the link menu at the left,
+//! and Search, Layout and Settings at the right. A control shows only when what it runs exists, and the left group
 //! compacts in a narrow window so the right group always fits. The corner price readout draws raw
 //! [`Command`]s using theme tokens and `plugin/shell.default/readout-size` (DESIGN-SYSTEM §2, §3).
 
@@ -11,7 +11,7 @@ use std::borrow::Cow;
 
 use achart_sdk::core::WindowId;
 use achart_sdk::draw::text::Measure;
-use achart_sdk::draw::theme::{ColorToken, FontToken, LengthToken};
+use achart_sdk::draw::theme::{ColorToken, FontToken, LengthToken, Lengths, WeightToken};
 use achart_sdk::draw::{Command, Dash, Font, Length, Paint, Point, Rect, Stroke, Weight};
 use achart_sdk::host::command::Availability;
 use achart_sdk::shell::{Installed, InstalledCommand, WindowChart, WindowPanel, WindowView};
@@ -21,7 +21,8 @@ use achart_ui::{
     TextStyle, Widget,
 };
 
-use crate::layout::{Metrics, Strip, text_width};
+use crate::layout::{Metrics, Strip, cut, text_width, ui_run};
+use crate::look::{Edge, Look, On};
 use crate::state::LayoutState;
 
 /// Surface ladder steps (DESIGN-SYSTEM §3): chart canvas, chrome strips, floating overlays.
@@ -72,10 +73,16 @@ const KEY_TIMEFRAME: Key = Key::named("top.timeframe");
 const KEY_MORE_TIMEFRAMES: Key = Key::named("top.more-timeframes");
 const KEY_INDICATORS: Key = Key::named("top.indicators");
 const KEY_LINK: Key = Key::named("top.link");
-const KEY_SEARCH: Key = Key::named("top.search");
+pub(crate) const KEY_SEARCH: Key = Key::named("top.search");
 const KEY_LAYOUT: Key = Key::named("top.layout");
 const KEY_SETTINGS: Key = Key::named("top.settings");
 const KEY_MODE: Key = Key::named("top.mode");
+
+/// The width of the search field: 180 px at 13 px `size.text-md`.
+const SEARCH_EM_WIDTH: f32 = 180.0 / 13.0;
+/// The spaces that fill the search button up to that width, and how many of each are enough in any
+/// font whose spaces have a width: no-break spaces, then hair spaces for what is left.
+const SEARCH_SPACES: [(&str, u16); 2] = [("\u{a0}", 200), ("\u{200a}", 20)];
 
 const KEY_DOCK_TABS: Key = Key::named("dock.tabs");
 /// Close button for the active docked panel, an icon named "Close panel".
@@ -212,15 +219,17 @@ pub(crate) struct Fit<'a> {
     pub(crate) measure: &'a dyn Measure,
 }
 
-/// How far the top bar's chart controls give way in a narrow window, each step keeping the ones
-/// before it: the source's name and Indicators go, then the chart type, then the timeframe
-/// segments and More become one menu, then the link menu goes, then the chart tabs, then the
-/// timeframe menu.
+/// How far the top bar gives way in a narrow window, each step keeping the ones before it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Compact {
     Full,
-    NoSourceOrIndicators,
+    /// The source's name goes.
+    NoSource,
+    /// Search becomes an icon.
+    SearchIcon,
+    NoIndicators,
     NoChartType,
+    /// The timeframe segments and More become one menu.
     TimeframeMenu,
     NoLink,
     NoTabs,
@@ -229,9 +238,11 @@ pub(crate) enum Compact {
 
 impl Compact {
     /// Every step, roomiest first.
-    pub(crate) const ALL: [Self; 7] = [
+    pub(crate) const ALL: [Self; 9] = [
         Self::Full,
-        Self::NoSourceOrIndicators,
+        Self::NoSource,
+        Self::SearchIcon,
+        Self::NoIndicators,
         Self::NoChartType,
         Self::TimeframeMenu,
         Self::NoLink,
@@ -241,20 +252,28 @@ impl Compact {
 }
 
 /// Builds the top bar widget tree for `view`: the chart controls at the left and the app
-/// controls at the right, with the chart controls compacted as far as `bar.fit` needs.
+/// controls at the right, compacted as far as `bar.fit` needs. A symbol too long even then is cut.
 pub(crate) fn top_bar_tree(
     view: &WindowView,
     state: &LayoutState,
     bar: &TopBar<'_>,
 ) -> Widget<'static, Message> {
-    let app = app_controls(view, state, bar);
-    let app_w = natural_width(&app, bar.fit);
+    let mut app = Widget::Fill;
     let mut chosen = Vec::new();
+    let mut missing = 0.0;
     for compact in Compact::ALL {
+        app = app_controls(view, state, bar, compact);
         chosen = chart_controls(view, state, bar, compact);
-        if bar_width(&chosen, app_w, bar.fit) <= bar.fit.width {
+        missing = bar_width(&chosen, natural_width(&app, bar.fit), bar.fit) - bar.fit.width;
+        if missing <= 0.0 {
             break;
         }
+    }
+    // Nothing is missing, or there is room to spare, unless the last step doesn't fit either.
+    if let Some(Widget::Button(symbol)) = chosen.first_mut() {
+        let strong = |text: &str| label_width(text, WeightToken::Strong, bar.fit);
+        let room = strong(&symbol.label) - missing;
+        symbol.label = Cow::Owned(cut(&symbol.label, |text| strong(text) <= room));
     }
     let mut children = with_dividers(chosen);
     children.push(Widget::Fill);
@@ -293,8 +312,8 @@ fn with_dividers(groups: Vec<Widget<'static, Message>>) -> Vec<Widget<'static, M
     children
 }
 
-/// The chart's controls, each a group: the symbol with any chart tabs, the timeframes,
-/// Indicators and the link menu, less what `compact` leaves out.
+/// The chart's controls, each a group: the symbol with its source, any chart tabs, the timeframes,
+/// the chart type, Indicators and the link menu, less what `compact` leaves out.
 pub(crate) fn chart_controls(
     view: &WindowView,
     state: &LayoutState,
@@ -302,16 +321,17 @@ pub(crate) fn chart_controls(
     compact: Compact,
 ) -> Vec<Widget<'static, Message>> {
     let active = state.active_chart(view);
-    let mut chart = vec![symbol_button(active)];
-    if compact < Compact::NoSourceOrIndicators
-        && let Some(source) = active.and_then(source_name)
-    {
-        chart.push(Widget::styled(source.to_owned(), TextStyle::Muted));
-    }
+    let symbol = symbol_button(active);
+    let source = active
+        .and_then(source_name)
+        .filter(|_| compact < Compact::NoSource);
+    let mut controls = vec![match source {
+        Some(source) => named_symbol(symbol, source),
+        None => symbol,
+    }];
     if view.charts.len() > 1 && compact < Compact::NoTabs {
-        chart.push(chart_tabs(view, state));
+        controls.push(chart_tabs(view, state));
     }
-    let mut controls = vec![group(chart)];
     let Some(active) = active else {
         return controls;
     };
@@ -331,7 +351,7 @@ pub(crate) fn chart_controls(
     if compact < Compact::NoChartType && types.len() > 1 && marked && one_shown {
         controls.push(chart_type_control(types));
     }
-    if compact < Compact::NoSourceOrIndicators && has_app_command(bar.installed, ADD_COMMAND) {
+    if compact < Compact::NoIndicators && has_app_command(bar.installed, ADD_COMMAND) {
         controls.push(Widget::Button(Button {
             key: KEY_INDICATORS,
             label: Cow::Borrowed("Indicators"),
@@ -353,8 +373,12 @@ pub(crate) fn app_controls(
     view: &WindowView,
     state: &LayoutState,
     bar: &TopBar<'_>,
+    compact: Compact,
 ) -> Widget<'static, Message> {
-    let mut app = vec![search_button(bar.installed), layout_menu(view, state, bar)];
+    let mut app = vec![
+        search_button(compact, bar.fit),
+        layout_menu(view, state, bar),
+    ];
     let mut icons = Vec::new();
     if let Some(mode) = app_command(bar.installed, DARK_MODE_COMMAND) {
         // The switch shows the mode it switches to: the sun while dark, the moon while light.
@@ -385,20 +409,155 @@ pub(crate) fn app_controls(
     group(app)
 }
 
-/// Search, outlined, with the magnifier and the app palette's shortcut as the host labels it
-/// for this platform, such as `⌘K` or `Ctrl+K`.
-fn search_button(installed: &Installed) -> Widget<'static, Message> {
-    let label = match app_command(installed, PALETTE_COMMAND).and_then(InstalledCommand::shortcut) {
-        Some(shortcut) => format!("Search {shortcut}"),
-        None => "Search".to_owned(),
+/// Search: an outlined button as wide as a field, in which [`search_field`] goes, or in a narrow
+/// window an icon.
+fn search_button(compact: Compact, fit: Fit<'_>) -> Widget<'static, Message> {
+    let (label, icon) = if compact < Compact::SearchIcon {
+        (search_label(fit).into(), ButtonIcon::None)
+    } else {
+        ("Search".into(), ButtonIcon::Only(Icon::SEARCH))
     };
     Widget::Button(Button {
         key: KEY_SEARCH,
-        label: Cow::Owned(label),
-        icon: ButtonIcon::Before(Icon::SEARCH),
+        label,
+        icon,
         kind: ButtonKind::Secondary,
         on_press: Some(Message::Search),
     })
+}
+
+/// "Search" and the spaces that make its button as wide as the search field: an `achart-ui` button
+/// is always as wide as its label. The label isn't drawn ([`Look::Unlabelled`]), but the spaces are
+/// in the name a screen reader gets. Remove this once engine #1048 lands, whose button can fill a
+/// width.
+fn search_label(fit: Fit<'_>) -> String {
+    let mut label = "Search".to_owned();
+    let mut missing =
+        SEARCH_EM_WIDTH * fit.metrics.text_md - label_width(&label, WeightToken::Text, fit);
+    for (space, most) in SEARCH_SPACES {
+        let width = text_width(space, fit.metrics.text_md, fit.measure);
+        let count = (0..most)
+            .take_while(|&n| f32::from(n + 1) * width <= missing)
+            .count();
+        label.push_str(&space.repeat(count));
+        missing -= float(count) * width;
+    }
+    label
+}
+
+/// What the search field shows, and how far that starts and ends from the field's edges.
+pub(crate) struct SearchField {
+    pub(crate) content: Widget<'static, Message>,
+    pub(crate) left: f32,
+    pub(crate) right: f32,
+}
+
+/// The search field's content, muted: the magnifier, its name, and at the end the keys of the app
+/// palette's shortcut, each in a cap, if they fit whole.
+pub(crate) fn search_field(installed: &Installed, fit: Fit<'_>) -> SearchField {
+    let metrics = fit.metrics;
+    // Inside the outline. `achart-ui` keeps a focus ring's reach free around the content, and
+    // `space.small` after the last cap.
+    let inside = metrics.space_md + metrics.thin - metrics.ring;
+    let left = inside + metrics.space_sm / 2.0;
+    let right = inside - metrics.space_sm;
+    let mut children = vec![
+        Widget::icon(Icon::SEARCH, TextStyle::Muted),
+        Widget::styled("Search", TextStyle::Muted),
+        Widget::Fill,
+    ];
+    let shortcut = app_command(installed, PALETTE_COMMAND).and_then(InstalledCommand::shortcut);
+    if let Some(shortcut) = shortcut {
+        let keys = keys(shortcut);
+        let room = SEARCH_EM_WIDTH * metrics.text_md - left - right - 2.0 * metrics.ring;
+        let name = text_width("Search", metrics.text_md, fit.measure);
+        let gaps = float(children.len()) * metrics.space_md;
+        if metrics.icon + name + gaps + caps_width(&keys, fit) <= room {
+            children.push(Widget::key_hint(keys, ""));
+        }
+    }
+    SearchField {
+        content: Widget::Stack(Stack {
+            axis: Axis::Row,
+            gap: Gap::Medium,
+            padding: Gap::None,
+            children,
+        }),
+        left,
+        right,
+    }
+}
+
+/// How wide `achart-ui` draws `keys`, each in a cap with `space.small` after it. A cap is at least
+/// as wide as a line of `size.text-md` is high.
+fn caps_width(keys: &[String], fit: Fit<'_>) -> f32 {
+    let metrics = fit.metrics;
+    let cap = |key: &String| {
+        let label = text_width(key, metrics.text_xs, fit.measure);
+        (label + 2.0 * metrics.space_sm).max(metrics.line_md) + metrics.space_sm
+    };
+    keys.iter().map(cap).sum()
+}
+
+/// The keys of `shortcut` as the host labels it for its platform: `⌘` and `K` of `⌘K`, or `Ctrl`
+/// and `K` of `Ctrl+K`. The key can be a plus itself, as in `⌘+` and `Ctrl++`.
+pub(crate) fn keys(shortcut: &str) -> Vec<String> {
+    // macOS writes the modifiers' signs right before the key.
+    let key = shortcut.trim_start_matches(['⌃', '⌥', '⇧', '⌘']);
+    if key.len() < shortcut.len() {
+        let signs = shortcut.chars().map(String::from);
+        let count = shortcut.chars().count() - key.chars().count();
+        return signs.take(count).chain([key.to_owned()]).collect();
+    }
+    let (modifiers, key) = match shortcut.strip_suffix('+') {
+        Some(before) => (before.strip_suffix('+'), "+"),
+        None => match shortcut.rsplit_once('+') {
+            Some((modifiers, key)) => (Some(modifiers), key),
+            None => (None, shortcut),
+        },
+    };
+    modifiers
+        .into_iter()
+        .flat_map(|modifiers| modifiers.split('+'))
+        .chain([key])
+        .map(str::to_owned)
+        .collect()
+}
+
+/// What the shell adds to the top bar `achart-ui` drew.
+pub(crate) struct Finish {
+    /// The controls whose look isn't `achart-ui`'s own.
+    pub(crate) looks: Vec<(Key, Look)>,
+    /// What goes in the search field.
+    pub(crate) search: SearchField,
+}
+
+impl Finish {
+    /// What the shell adds over `installed`, in a bar with the room of `fit` and the theme of
+    /// `lengths`.
+    pub(crate) fn of(installed: &Installed, fit: Fit<'_>, lengths: &Lengths) -> Self {
+        let on = Look::Toggle(On::of(lengths, Edge::Bottom));
+        let named = [
+            (KEY_TABS, Look::Quiet),
+            (KEY_TIMEFRAME, Look::Quiet),
+            (KEY_MORE_TIMEFRAMES, on),
+            (KEY_LINK, on),
+            (KEY_LAYOUT, Look::Quiet),
+            (KEY_SEARCH, Look::Unlabelled),
+        ];
+        let types = chart_types(installed)
+            .into_iter()
+            .map(|chart_type| (chart_type_key(&chart_type.kind), on));
+        Self {
+            looks: named.into_iter().chain(types).collect(),
+            search: search_field(installed, fit),
+        }
+    }
+}
+
+/// The key of the button for the chart type `kind`.
+fn chart_type_key(kind: &str) -> Key {
+    Key::named(&format!("top.chart-type:{kind}"))
 }
 
 /// The chart types side by side, the active chart's shown as on: each its icon, or its label when
@@ -409,7 +568,7 @@ fn chart_type_control(types: Vec<ChartType>) -> Widget<'static, Message> {
         .into_iter()
         .map(|chart_type| {
             Widget::Button(Button {
-                key: Key::named(&format!("top.chart-type:{}", chart_type.kind)),
+                key: chart_type_key(&chart_type.kind),
                 label: Cow::Owned(chart_type.label),
                 icon: chart_type_icon(&chart_type.kind).map_or(ButtonIcon::None, ButtonIcon::Only),
                 kind: if chart_type.on {
@@ -441,22 +600,28 @@ pub(crate) fn natural_width(widget: &Widget<'_, Message>, fit: Fit<'_>) -> f32 {
     let Fit {
         metrics, measure, ..
     } = fit;
-    let label = |text: &str| text_width(text, metrics.text_md, measure) + 2.0 * metrics.space_md;
+    let label = |text: &str, kind| label_width(text, label_weight(kind), fit);
     match widget {
         Widget::Button(button) => match button.icon {
-            ButtonIcon::None => label(&button.label),
-            ButtonIcon::Before(_) => metrics.icon + metrics.space_sm + label(&button.label),
+            ButtonIcon::None => label(&button.label, button.kind),
+            ButtonIcon::Before(_) => {
+                metrics.icon + metrics.space_sm + label(&button.label, button.kind)
+            }
             ButtonIcon::Only(_) => metrics.control,
         },
         Widget::Text(text) => text_width(&text.content, metrics.text_md, measure),
         Widget::Divider => metrics.thin,
         Widget::Menu(menu) => match &menu.trigger {
-            MenuTrigger::Button { label: text, .. } => {
-                label(text) + metrics.space_sm + metrics.space_md
+            MenuTrigger::Button { label: text, kind } => {
+                label(text, *kind) + metrics.space_sm + metrics.space_md
             }
             MenuTrigger::Context(_) => 0.0,
         },
-        Widget::Segmented(choices) => choices.options.iter().map(|option| label(option)).sum(),
+        Widget::Segmented(choices) => choices
+            .options
+            .iter()
+            .map(|option| segment_width(option, fit))
+            .sum(),
         Widget::Stack(stack) => {
             let gap = match stack.gap {
                 Gap::None => 0.0,
@@ -487,6 +652,29 @@ pub(crate) fn natural_width(widget: &Widget<'_, Message>, fit: Fit<'_>) -> f32 {
         | Widget::Grid(_)
         | Widget::Fill => 0.0,
     }
+}
+
+/// The weight `achart-ui` writes the label of a button of `kind` in.
+fn label_weight(kind: ButtonKind) -> WeightToken {
+    if kind == ButtonKind::StrongQuiet {
+        WeightToken::Strong
+    } else {
+        WeightToken::Text
+    }
+}
+
+/// How wide the option `text` of a segmented control is. It has room for its label in either weight,
+/// so that choosing it moves nothing.
+fn segment_width(text: &str, fit: Fit<'_>) -> f32 {
+    let width = |weight| label_width(text, weight, fit);
+    width(WeightToken::Text).max(width(WeightToken::Selected))
+}
+
+/// How wide a control with the label `text` in `weight` is: the label at `size.text-md` and
+/// `space.medium` on each side.
+fn label_width(text: &str, weight: WeightToken, fit: Fit<'_>) -> f32 {
+    let run = ui_run(text, fit.metrics.text_md, Weight::Token(weight));
+    fit.measure.measure(&run).advance.max(0.0) + 2.0 * fit.metrics.space_md
 }
 
 /// `count` as a float, for multiplying a gap.
@@ -609,14 +797,49 @@ fn symbol_button(active: Option<&WindowChart>) -> Widget<'static, Message> {
         .map(|chart| chart.symbol.as_str())
         .filter(|symbol| !symbol.is_empty())
         .unwrap_or("Open");
-    quiet_button(KEY_OPEN, label.to_owned(), Some(Message::OpenSource))
+    Widget::Button(Button {
+        icon: ButtonIcon::None,
+        key: KEY_OPEN,
+        label: Cow::Owned(label.to_owned()),
+        kind: ButtonKind::StrongQuiet,
+        on_press: Some(Message::OpenSource),
+    })
 }
 
+/// `symbol` with the name of its `source`, muted, after it. The button's own padding sets them apart.
+/// Room for three times `space.small` follows, since the name has no padding of its own.
+fn named_symbol(symbol: Widget<'static, Message>, source: &str) -> Widget<'static, Message> {
+    let row = |gap, children| {
+        Widget::Stack(Stack {
+            axis: Axis::Row,
+            gap,
+            padding: Gap::None,
+            children,
+        })
+    };
+    let source = Widget::styled(source.to_owned(), TextStyle::Muted);
+    let nothing = || row(Gap::None, Vec::new());
+    row(
+        Gap::Small,
+        vec![
+            row(Gap::None, vec![symbol, source]),
+            nothing(),
+            nothing(),
+            nothing(),
+        ],
+    )
+}
+
+/// `All`, then each chart by its symbol, with its timeframe when another chart has the same symbol.
 fn chart_tabs(view: &WindowView, state: &LayoutState) -> Widget<'static, Message> {
     let mut options = vec![Cow::Borrowed("All")];
     for (index, chart) in view.charts.iter().enumerate() {
         let label = if chart.symbol.is_empty() {
             format!("Chart {}", index + 1)
+        } else if view.charts.iter().any(|other| {
+            other.id != chart.id && other.symbol == chart.symbol && !chart.timeframe.is_empty()
+        }) {
+            format!("{} {}", chart.symbol, timeframe_label(&chart.timeframe))
         } else {
             chart.symbol.clone()
         };
@@ -664,11 +887,7 @@ fn timeframe_segments(active: &WindowChart) -> Widget<'static, Message> {
 /// The other timeframes, labelled with the chart's when it isn't one of the four.
 fn more_timeframes_menu(active: &WindowChart) -> Widget<'static, Message> {
     let other = !active.timeframe.is_empty() && !TIMEFRAMES.contains(&active.timeframe.as_str());
-    let label = if other {
-        timeframe_label(&active.timeframe).into_owned()
-    } else {
-        "More".to_owned()
-    };
+    let chosen = other.then(|| timeframe_label(&active.timeframe).into_owned());
     let items = MORE_TIMEFRAMES
         .iter()
         .map(|&timeframe| {
@@ -676,16 +895,13 @@ fn more_timeframes_menu(active: &WindowChart) -> Widget<'static, Message> {
             MenuItem::action(label, Message::SetTimeframe(timeframe))
         })
         .collect();
-    quiet_menu(KEY_MORE_TIMEFRAMES, label, items)
+    choice_menu(KEY_MORE_TIMEFRAMES, chosen, "More", items)
 }
 
 /// Every timeframe in one menu, labelled with the chart's, for a narrow top bar.
 fn timeframe_menu(active: &WindowChart) -> Widget<'static, Message> {
-    let label = if active.timeframe.is_empty() {
-        "Timeframe".to_owned()
-    } else {
-        timeframe_label(&active.timeframe).into_owned()
-    };
+    let chosen = Some(timeframe_label(&active.timeframe).into_owned())
+        .filter(|timeframe| !timeframe.is_empty());
     let items = ALL_TIMEFRAMES
         .iter()
         .map(|&timeframe| {
@@ -695,16 +911,16 @@ fn timeframe_menu(active: &WindowChart) -> Widget<'static, Message> {
             )
         })
         .collect();
-    quiet_menu(KEY_MORE_TIMEFRAMES, label, items)
+    choice_menu(KEY_MORE_TIMEFRAMES, chosen, "Timeframe", items)
 }
 
 fn link_menu(active: &WindowChart) -> Widget<'static, Message> {
-    let label = active.link.map_or("Link", link_label);
+    let chosen = active.link.map(|group| link_label(group).to_owned());
     let mut items = vec![MenuItem::action("Unlinked", Message::SetLink(None))];
     for &(group, name) in &LINK_GROUPS {
         items.push(MenuItem::action(name, Message::SetLink(Some(group))));
     }
-    quiet_menu(KEY_LINK, label.to_owned(), items)
+    choice_menu(KEY_LINK, chosen, "Link", items)
 }
 
 /// Splits, windows, panels to open, and the rail and dock toggles.
@@ -742,7 +958,7 @@ fn layout_menu(
             items.extend(section);
         }
     }
-    quiet_menu(KEY_LAYOUT, "Layout".to_owned(), items)
+    choice_menu(KEY_LAYOUT, None, "Layout", items)
 }
 
 /// One item per installed panel, which opens it.
@@ -797,20 +1013,6 @@ fn option_item(
     }
 }
 
-fn quiet_button(
-    key: Key,
-    label: impl Into<Cow<'static, str>>,
-    on_press: Option<Message>,
-) -> Widget<'static, Message> {
-    Widget::Button(Button {
-        icon: ButtonIcon::None,
-        key,
-        label: label.into(),
-        kind: ButtonKind::Quiet,
-        on_press,
-    })
-}
-
 /// Widgets in a row, `space.small` apart: one group of the top bar.
 fn group(mut children: Vec<Widget<'static, Message>>) -> Widget<'static, Message> {
     if children.len() == 1
@@ -835,18 +1037,22 @@ fn command_label(command: &InstalledCommand) -> &str {
     }
 }
 
-fn quiet_menu(
+/// A menu named by what is `chosen` in it, whose button then looks like one that is on, or else by
+/// `name`.
+fn choice_menu(
     key: Key,
-    label: String,
+    chosen: Option<String>,
+    name: &'static str,
     items: Vec<MenuItem<'static, Message>>,
 ) -> Widget<'static, Message> {
+    let (label, kind) = match chosen {
+        Some(chosen) => (Cow::Owned(chosen), ButtonKind::On),
+        None => (Cow::Borrowed(name), ButtonKind::Quiet),
+    };
     Widget::Menu(Menu {
         key,
-        label: Cow::Owned(label.clone()),
-        trigger: MenuTrigger::Button {
-            label: Cow::Owned(label),
-            kind: ButtonKind::Quiet,
-        },
+        label: label.clone(),
+        trigger: MenuTrigger::Button { label, kind },
         items,
     })
 }

@@ -314,10 +314,10 @@ fn rail_button(shell: &Workstation<Recorder>, index: u8) -> Point {
     let chrome = shell.windows.get(&WindowId(0)).expect("window 0 viewed");
     let rail = chrome.geometry.rail.expect("rail visible");
     let metrics = &chrome.metrics;
-    let row = metrics.control + metrics.space_sm;
+    let row = metrics.rail_control + metrics.rail_gap;
     Point::new(
-        rail.origin.x + metrics.ring + metrics.control / 2.0,
-        rail.origin.y + metrics.ring + f32::from(index) * row + metrics.control / 2.0,
+        rail.origin.x + metrics.ring + metrics.rail_control / 2.0,
+        rail.origin.y + metrics.ring + f32::from(index) * row + metrics.rail_control / 2.0,
     )
 }
 

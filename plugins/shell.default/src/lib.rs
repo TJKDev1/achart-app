@@ -14,6 +14,7 @@
 //! - `state`: versioned binary layout persistence (`Save` / `Start`)
 //! - `layout`: theme-scaled metrics and responsive strip geometry
 //! - `chrome`: `achart-ui` widget trees for the top bar and the dock header
+//! - `look`: how the bar's and the rail's controls look where the design differs from `achart-ui`
 //! - `rail`: the drawing-tools rail and its tooltips
 //! - `readout`: the corner price readout
 //! - `status`: the status bar
@@ -23,6 +24,7 @@
 mod chrome;
 mod context;
 mod layout;
+mod look;
 mod rail;
 mod readout;
 mod state;
@@ -56,18 +58,20 @@ use achart_sdk::view::{Direction, Place};
 use achart_ui::Ui;
 
 use chrome::{
-    CHROME_STEP, CommandRef, Fit, Message, PALETTE_COMMAND, REMOVED_COMMAND, Tab, TopBar,
+    CHROME_STEP, CommandRef, Finish, Fit, Message, PALETTE_COMMAND, REMOVED_COMMAND, Tab, TopBar,
     dock_header_tree, has_app_command, price_is_removed, top_bar_tree,
 };
 use context::{ContextAction, ContextMenu, MenuView};
-use layout::{Geometry, Metrics, Wanted, contains, to_window_rect};
-use rail::{Tool, rail_tree, tip_after, tip_item, tools, written_labels};
+use layout::{Geometry, Metrics, Wanted, contains, rail_lengths, to_window_rect};
+use rail::{
+    Rail, TipPlace, Tool, active_key, rail_tree, tip_after, tip_item, tools, written_labels,
+};
 use readout::readout_item;
 use state::LayoutState;
 use status::{Mark, RightEnd, removed_mark, status_commands};
 use surface::{
-    Env, StripEdge, SurfaceCollector, drive, from_ui, ignored, map_cursor, popover_item,
-    redraw_used, view_strip, with_redraw,
+    Env, StripEdge, SurfaceCollector, draw_rail, drive, finish_top_bar, from_ui, ignored,
+    map_cursor, popover_item, redraw_used, view_strip, with_redraw,
 };
 
 /// The app command id that opens the source picker when present in `Installed`.
@@ -273,16 +277,48 @@ impl<A> Workstation<A> {
         chrome
     }
 
-    /// The tooltip of the rail button under the pointer in `window`, laid out as `geometry`.
+    /// The charts of `view` where `geometry` has them, with the corner readout whenever one chart
+    /// fills that place, and where the readout's price is. Multi-chart split layouts
+    /// (`chart: None`) don't expose per-pane rectangles in `WindowView`, so omitting the readout
+    /// avoids drawing one chart's price across another pane.
+    fn charts(
+        &self,
+        view: &WindowView,
+        geometry: Geometry,
+        metrics: &Metrics,
+        measure: &dyn Measure,
+    ) -> (Vec<Item>, Option<Rect>) {
+        let area = geometry.charts;
+        if area.width <= 0.0 || area.height <= 0.0 {
+            return (Vec::new(), None);
+        }
+        let isolated = self.state.isolated_in(view);
+        let single = isolated.or_else(|| view.charts.first().filter(|_| view.charts.len() == 1));
+        let single = single.cloned().map(|chart| WindowChart {
+            readout: chart.readout.filter(|_| !price_is_removed(&self.installed)),
+            ..chart
+        });
+        let readout = single.and_then(|chart| readout_item(&chart, area, metrics, measure));
+        let mut items = vec![Item::Charts {
+            area,
+            chart: isolated.map(|chart| chart.id),
+            legend: readout.as_ref().map(|readout| readout.legend),
+        }];
+        let price = readout.as_ref().and_then(|readout| readout.price);
+        items.extend(readout.map(|readout| readout.item));
+        (items, price)
+    }
+
+    /// The tooltip of the rail button under the pointer in `window`, at `place`.
     fn rail_tip(
         &self,
         window: WindowId,
-        geometry: Geometry,
+        place: TipPlace,
         metrics: &Metrics,
         measure: &dyn Measure,
     ) -> Option<Item> {
         let index = self.windows.get(&window)?.rail_tip?;
-        tip_item(index, &self.installed, geometry.rail?, metrics, measure)
+        tip_item(index, &self.installed, place, metrics, measure)
     }
 
     /// Returns which chrome surface holds `point` in `window`, giving overlays priority over
@@ -631,7 +667,12 @@ impl<A: Actions> Workstation<A> {
         };
         let tip = tip_after(input, chrome.rail_tip, strip, &chrome.metrics, &tools);
         let tip_changed = std::mem::replace(&mut chrome.rail_tip, tip) != tip;
-        let response = drive(&mut chrome.rail_ui, &tree, strip, input, env);
+        let lengths = rail_lengths(env.lengths, &chrome.metrics);
+        let rail_env = Env {
+            lengths: &lengths,
+            ..env
+        };
+        let response = drive(&mut chrome.rail_ui, &tree, strip, input, rail_env);
         for message in response.messages {
             self.apply_message(window, message);
         }
@@ -791,7 +832,12 @@ impl<A: Actions> Workstation<A> {
             measure: env.measure,
         };
         let top_tree = self.top_tree(view, fit);
-        let tool_tree = rail_tree(&self.tools(), &metrics, env.measure);
+        let finish = Finish::of(&self.installed, fit, env.lengths);
+        let tools = self.tools();
+        let rail = Rail {
+            tree: rail_tree(&tools, &metrics, env.measure),
+            on: active_key(&tools),
+        };
         let dock_tree = self
             .state
             .active_panel_in(view)
@@ -800,18 +846,11 @@ impl<A: Actions> Workstation<A> {
         let (status, mark) = self.status_bar(view, geometry, &metrics, env);
         let chrome = self.refresh_chrome(view, geometry, metrics);
         chrome.mark = mark;
+        let ui = &mut chrome.top_ui;
         // Menus open below the bar, anywhere in the window, not over their own buttons.
-        chrome
-            .top_ui
-            .set_popover_bounds(Some(window_bounds(view, geometry.top_bar)));
-
-        let top = view_strip(
-            &mut chrome.top_ui,
-            &top_tree,
-            geometry.top_bar,
-            focused,
-            env,
-        );
+        ui.set_popover_bounds(Some(window_bounds(view, geometry.top_bar)));
+        let mut top = view_strip(ui, &top_tree, geometry.top_bar, focused, env);
+        finish_top_bar(&mut top, ui, &top_tree, &finish, env);
         chrome.top_popover = top
             .popover
             .as_ref()
@@ -824,9 +863,9 @@ impl<A: Actions> Workstation<A> {
             metrics.border,
             top.commands,
         );
-        if let Some(rail) = geometry.rail {
-            let frame = view_strip(&mut chrome.rail_ui, &tool_tree, rail, false, env);
-            surface.append_strip(rail, StripEdge::Right, metrics.border, frame.commands);
+        if let Some(strip) = geometry.rail {
+            let commands = draw_rail(&mut chrome.rail_ui, &rail, strip, &metrics, env);
+            surface.append_strip(strip, StripEdge::Right, metrics.border, commands);
         }
         if let (Some(dock), Some(tree)) = (geometry.dock, dock_tree.as_ref()) {
             let frame = view_strip(&mut chrome.dock_ui, tree, dock.header, false, env);
@@ -908,28 +947,8 @@ impl<A: Actions> Shell for Workstation<A> {
         let (surface, popover, text_area) = self.build_chrome_surface(view, geometry, metrics, env);
 
         let mut items = vec![surface];
-        let isolated = self.state.isolated_in(view);
-        if geometry.charts.width > 0.0 && geometry.charts.height > 0.0 {
-            // Draw the corner readout whenever one chart fills `geometry.charts`. Multi-chart
-            // split layouts (`chart: None`) don't expose per-pane rectangles in `WindowView`, so
-            // omitting the overlay avoids drawing one chart's price across another pane.
-            let single =
-                isolated.or_else(|| view.charts.first().filter(|_| view.charts.len() == 1));
-            let single = single.cloned().map(|chart| WindowChart {
-                readout: chart.readout.filter(|_| !price_is_removed(&self.installed)),
-                ..chart
-            });
-            let readout =
-                single.and_then(|chart| readout_item(&chart, geometry.charts, &metrics, measure));
-            items.push(Item::Charts {
-                area: geometry.charts,
-                chart: isolated.map(|chart| chart.id),
-                legend: readout.as_ref().map(|readout| readout.legend),
-            });
-            if let Some(readout) = readout {
-                items.push(readout.item);
-            }
-        }
+        let (charts, price) = self.charts(view, geometry, &metrics, measure);
+        items.extend(charts);
         if let (Some(dock), Some(panel)) = (geometry.dock, self.state.active_panel_in(view)) {
             items.push(Item::Panel {
                 node: panel.node,
@@ -940,7 +959,10 @@ impl<A: Actions> Shell for Workstation<A> {
         if let Some(popover) = popover {
             items.push(popover_item(geometry.top_bar.origin, view, popover));
         }
-        items.extend(self.rail_tip(view.window, geometry, &metrics, measure));
+        if let Some(strip) = geometry.rail {
+            let place = TipPlace { strip, price };
+            items.extend(self.rail_tip(view.window, place, &metrics, measure));
+        }
         if let Some(menu) = self
             .windows
             .get(&view.window)

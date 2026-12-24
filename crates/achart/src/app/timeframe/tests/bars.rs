@@ -28,7 +28,7 @@ use crate::{charts, workspace};
 
 const WIDE: LogicalSize<u32> = LogicalSize::new(1400, 800);
 /// Too narrow for the timeframes side by side, so one menu holds them all.
-const NARROW: LogicalSize<u32> = LogicalSize::new(480, 800);
+const NARROW: LogicalSize<u32> = LogicalSize::new(400, 800);
 
 /// Steps the app as its event loop does, a quarter of a second apart: enough for bars to load and
 /// a catalog to answer.

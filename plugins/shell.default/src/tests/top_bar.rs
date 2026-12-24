@@ -72,7 +72,8 @@ fn flatten(widget: &Widget<'_, Message>, out: &mut Vec<String>) {
                 flatten(child, out);
             }
         }
-        Widget::Button(button) => out.push(button.label.to_string()),
+        // The search field's label ends in the spaces that widen it.
+        Widget::Button(button) => out.push(button.label.trim_end().to_owned()),
         Widget::Menu(menu) => out.push(format!("menu {}", menu.label)),
         Widget::Segmented(choices) => out.push(format!(
             "seg {}@{}",
@@ -132,7 +133,7 @@ fn pressed(widget: &Widget<'static, Message>, label: &str) -> Message {
         .into_iter()
         .find_map(|found| {
             if let Widget::Button(button) = found
-                && button.label == label
+                && button.label.trim_end() == label
             {
                 button.on_press.clone()
             } else {
@@ -333,6 +334,7 @@ fn two_charts_show_tabs_and_layout_lists_moves_and_toggles() {
         flat(&top),
         [
             "ETHUSDT",
+            "|",
             "seg All BTCUSDT ETHUSDT@2",
             "|",
             "seg 15m 1h 4h 1D@2",
@@ -599,7 +601,7 @@ fn readout_runs(item: &Item) -> Vec<(String, Length, Weight, Paint)> {
 #[test]
 fn readout_symbol_is_large_and_strong_with_the_timeframe_muted() {
     let metrics = Metrics::of(&custom_lengths(), &FixedMeasure, RAIL);
-    let Readout { item, legend } = readout_item(
+    let Readout { item, legend, .. } = readout_item(
         &sample_chart(1, "BTCUSDT", "1h", Some("94,200")),
         rect(0.0, 0.0, 800.0, 600.0),
         &metrics,
@@ -725,13 +727,12 @@ fn however_narrow_the_app_controls_stay() {
         },
         ..bar(&installed, &[], false)
     };
-    let at = |_: f32| flat(&top_bar_tree(&view, &state, &narrow));
     assert_eq!(
-        at(1.0),
+        flat(&top_bar_tree(&view, &state, &narrow)),
         [
-            "BTCUSDT",
+            "\u{2026}",
             "Fill",
-            "Search Ctrl+K",
+            "Search",
             "menu Layout",
             "|",
             "Dark mode",
@@ -739,6 +740,115 @@ fn however_narrow_the_app_controls_stay() {
         ],
         "however narrow, the app controls stay"
     );
+}
+
+#[test]
+fn a_symbol_is_cut_only_once_nothing_else_can_go() {
+    let (view, installed) = crowded();
+    let symbol = |width: f32| {
+        let bar = TopBar {
+            fit: Fit { width, ..roomy() },
+            ..bar(&installed, &[], false)
+        };
+        let shown = flat(&top_bar_tree(&view, &isolated_first(), &bar));
+        let app = shown.iter().position(|control| control == "Fill").unwrap();
+        (shown[0].clone(), app)
+    };
+    let probe = bar(&installed, &[], false);
+    let narrowest = Compact::NoTimeframe;
+    let state = isolated_first();
+    let app_w = natural_width(&app_controls(&view, &state, &probe, narrowest), roomy());
+    let least = bar_width(
+        &chart_controls(&view, &state, &probe, narrowest),
+        app_w,
+        roomy(),
+    );
+    assert_eq!(symbol(least), ("BTCUSDT".into(), 1), "alone, and whole");
+    // Every letter is as wide, so the ellipsis takes the place of the last one that fits.
+    let letter = text_width("B", roomy().metrics.text_md, &FixedMeasure);
+    assert_eq!(symbol(least - 0.5).0, "BTCUS\u{2026}");
+    assert_eq!(symbol(least - 1.5 * letter).0, "BTCU\u{2026}");
+}
+
+/// The options of the bar's chart tabs over `view`.
+fn tabs(view: &WindowView) -> Vec<String> {
+    let installed = Installed::default();
+    let top = top_bar_tree(view, &LayoutState::default(), &bar(&installed, &[], false));
+    let options = walk(&top).into_iter().find_map(|widget| {
+        if let Widget::Segmented(choices) = widget {
+            Some(choices.options.iter().map(ToString::to_string).collect())
+        } else {
+            None
+        }
+    });
+    options.expect("the chart tabs come first")
+}
+
+#[test]
+fn tabs_of_the_same_symbol_tell_themselves_apart_by_timeframe() {
+    let mut view = two_chart_view();
+    assert_eq!(tabs(&view), ["All", "BTCUSDT", "ETHUSDT"]);
+    view.charts[1].symbol = "BTCUSDT".into();
+    view.charts[0].timeframe = "1h".into();
+    view.charts[1].timeframe = "1d".into();
+    assert_eq!(tabs(&view), ["All", "BTCUSDT 1h", "BTCUSDT 1D"]);
+    view.charts[1].timeframe = String::new();
+    assert_eq!(tabs(&view), ["All", "BTCUSDT 1h", "BTCUSDT"]);
+    view.charts[0].symbol = String::new();
+    view.charts[1].symbol = String::new();
+    assert_eq!(tabs(&view), ["All", "Chart 1", "Chart 2"]);
+}
+
+#[test]
+fn a_menu_named_by_what_is_chosen_in_it_is_strong() {
+    let (mut view, installed) = crowded();
+    let kinds = |view: &WindowView, compact| -> Vec<(String, ButtonKind)> {
+        let probe = bar(&installed, &[], false);
+        let controls = chart_controls(view, &isolated_first(), &probe, compact);
+        controls
+            .iter()
+            .flat_map(walk)
+            .filter_map(|widget| {
+                if let Widget::Menu(menu) = widget
+                    && let achart_ui::MenuTrigger::Button { label, kind } = &menu.trigger
+                {
+                    Some((label.to_string(), *kind))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    };
+    let chosen = |label: &str| (label.to_owned(), ButtonKind::On);
+    let plain = |label: &str| (label.to_owned(), ButtonKind::Quiet);
+    // One of the four segments says what is chosen, so More doesn't.
+    let full = kinds(&view, Compact::Full);
+    assert_eq!(full, [plain("More"), chosen("Link A")]);
+    let menus = kinds(&view, Compact::TimeframeMenu);
+    assert_eq!(menus, [chosen("1h"), chosen("Link A")]);
+    view.charts[0].timeframe = "5m".into();
+    view.charts[0].link = None;
+    let full = kinds(&view, Compact::Full);
+    assert_eq!(full, [chosen("5m"), plain("Link")]);
+    view.charts[0].timeframe = String::new();
+    let menus = kinds(&view, Compact::TimeframeMenu);
+    assert_eq!(menus, [plain("Timeframe"), plain("Link")]);
+}
+
+#[test]
+fn the_source_sits_by_its_symbol_with_room_after_it() {
+    let (mut view, installed) = crowded();
+    let group = |view: &WindowView| {
+        let probe = bar(&installed, &[], false);
+        let mut controls = chart_controls(view, &LayoutState::default(), &probe, Compact::Full);
+        natural_width(&controls.remove(0), roomy())
+    };
+    let named = group(&view);
+    view.charts[0].source = None;
+    let metrics = roomy().metrics;
+    let source = text_width("Kraken", metrics.text_md, &FixedMeasure);
+    // `space.small` three times, and `space.medium` comes before the divider.
+    assert!(near(named - group(&view), source + 3.0 * metrics.space_sm));
 }
 
 #[test]
@@ -754,8 +864,8 @@ fn a_narrow_top_bar_drops_chart_controls_in_order() {
     };
     // The width each step needs: its chart controls with dividers, Fill and the app group.
     let probe = bar(&installed, &[], false);
-    let app_w = natural_width(&app_controls(&view, &state, &probe), roomy());
     let needs = |compact: Compact| {
+        let app_w = natural_width(&app_controls(&view, &state, &probe, compact), roomy());
         bar_width(
             &chart_controls(&view, &state, &probe, compact),
             app_w,
@@ -766,7 +876,9 @@ fn a_narrow_top_bar_drops_chart_controls_in_order() {
     assert!(full.contains(&"Indicators".to_owned()), "{full:?}");
     assert!(full.contains(&"text Kraken".to_owned()), "{full:?}");
     let steps = [
-        (Compact::NoSourceOrIndicators, "Indicators"),
+        (Compact::NoSource, "text Kraken"),
+        (Compact::SearchIcon, "text Kraken"),
+        (Compact::NoIndicators, "Indicators"),
         (Compact::NoChartType, "Candles"),
         (Compact::TimeframeMenu, "seg 15m 1h 4h 1D@1"),
         (Compact::NoLink, "menu Link A"),
@@ -788,7 +900,7 @@ fn a_narrow_top_bar_drops_chart_controls_in_order() {
         width_before = needs(compact);
     }
     assert_eq!(
-        at(needs(Compact::TimeframeMenu))[3],
+        at(needs(Compact::TimeframeMenu))[4],
         "menu 1h",
         "the timeframes become one menu, named for the chart's"
     );
@@ -803,7 +915,7 @@ fn the_timeframe_menu_lists_every_timeframe() {
         &bar(&installed, &[], false),
         Compact::TimeframeMenu,
     );
-    let Some(Widget::Menu(menu)) = controls.get(1) else {
+    let Some(Widget::Menu(menu)) = controls.get(2) else {
         panic!("expected the timeframe menu: {controls:?}");
     };
     assert_eq!(
@@ -823,7 +935,7 @@ fn the_timeframe_menu_lists_every_timeframe() {
         &bar(&installed, &[], false),
         Compact::TimeframeMenu,
     );
-    assert!(matches!(controls.get(1), Some(Widget::Menu(m)) if m.label == "Timeframe"));
+    assert!(matches!(controls.get(2), Some(Widget::Menu(m)) if m.label == "Timeframe"));
 }
 
 /// Where the top bar's text `label` ends, in window pixels, from a View's chrome drawing.
@@ -882,14 +994,9 @@ fn a_narrow_window_keeps_search_layout_and_settings_inside_the_bar() {
     let viewed = shell.view(&view, &lengths, &FixedMeasure).unwrap();
     let strip = shell.windows[&WindowId(0)].geometry.top_bar;
     let right = strip.origin.x + strip.width;
-    for label in ["Search Ctrl+K", "Layout"] {
-        let end = label_end(&viewed.items, label);
-        assert!(
-            end <= right,
-            "{label} ends at {end}, past the bar's {right}"
-        );
-    }
-    // Settings is an icon, so find its button's right edge in the laid-out bar.
+    let end = label_end(&viewed.items, "Layout");
+    assert!(end <= right, "Layout ends at {end}, past the bar's {right}");
+    // Search and Settings are icons, so find the last one's right edge in the laid-out bar.
     let metrics = shell.windows[&WindowId(0)].metrics;
     let fit = Fit {
         width: strip.inner_width(metrics.ring),
@@ -999,5 +1106,103 @@ fn the_link_menu_counts_charts_in_other_windows_only() {
     assert!(
         has_link(&mut shell),
         "a chart in another window can be linked"
+    );
+}
+
+/// Each text, fill and line `commands` draws and its colour, clips flattened.
+pub(super) fn paints(commands: &[Command]) -> Vec<(&str, Paint)> {
+    commands
+        .iter()
+        .flat_map(|command| match command {
+            Command::Text { content, color, .. } => vec![(content.as_str(), *color)],
+            Command::FillRects { color, .. } | Command::FillTriangles { color, .. } => {
+                vec![("fill", *color)]
+            }
+            Command::Segments { stroke, .. }
+            | Command::Polyline { stroke, .. }
+            | Command::StrokeRects { stroke, .. } => vec![("line", stroke.color)],
+            Command::Clip { commands, .. } => paints(commands),
+            Command::Shadow { .. } => Vec::new(),
+        })
+        .collect()
+}
+
+/// What the top bar over `view` draws with `installed`, as [`paints`] gives it, in a theme that marks
+/// its selected rows.
+fn bar_paints(mut view: WindowView, installed: Installed) -> Vec<(String, Paint)> {
+    view.width = 1400.0;
+    view.content.width = 1400.0;
+    let mut lengths = Lengths::base();
+    lengths.set_length(LengthToken::SelectedRowMarkWidth, 2.0);
+    let mut shell: Workstation<Recorder> = Workstation::default();
+    shell.installed(installed).unwrap();
+    let viewed = shell.view(&view, &lengths, &FixedMeasure).unwrap();
+    // The bar's strip comes first, up to the dock's.
+    let Some(Item::Drawing { commands, .. }) = viewed.items.first() else {
+        panic!("the strips");
+    };
+    let Some(Command::Clip { commands, .. }) = commands.get(2) else {
+        panic!("the bar's fill, its divider and its controls: {commands:?}");
+    };
+    let found = paints(commands).into_iter();
+    found
+        .map(|(what, color)| (what.to_owned(), color))
+        .collect()
+}
+
+/// The colours of what `found` draws under the name `what`.
+fn colors(found: &[(String, Paint)], what: &str) -> Vec<Paint> {
+    let drawn = found.iter().filter(|(name, _)| name == what);
+    drawn.map(|&(_, color)| color).collect()
+}
+
+#[test]
+fn the_bar_mutes_the_tabs_that_arent_chosen() {
+    let found = bar_paints(two_chart_view(), Installed::default());
+    let muted = [Paint::Token(ColorToken::TextMuted)];
+    assert_eq!(colors(&found, "ETHUSDT"), muted);
+    assert_ne!(colors(&found, "All"), muted, "the chosen one");
+}
+
+#[test]
+fn a_chart_type_without_an_icon_is_muted_while_off() {
+    let (mut view, mut installed) = crowded();
+    view.charts.truncate(1);
+    let bars = chart_type("chart.bars", "Bars", false);
+    installed.commands.push(bars);
+    let found = bar_paints(view, installed);
+    assert_eq!(
+        colors(&found, "Bars"),
+        [Paint::Token(ColorToken::TextMuted)]
+    );
+}
+
+#[test]
+fn the_bar_mutes_what_isnt_chosen_and_marks_what_is() {
+    let (mut view, installed) = crowded();
+    // The chart types show for one chart alone.
+    view.charts.truncate(1);
+    let found = bar_paints(view, installed);
+    let colors = |what: &str| colors(&found, what);
+    let token = Paint::Token;
+    for label in ["15m", "More", "Layout", "Search", "Ctrl", "K"] {
+        assert_eq!(colors(label), [token(ColorToken::TextMuted)], "{label}");
+    }
+    assert_eq!(colors("BTCUSDT"), [token(ColorToken::Text)]);
+    let on = colors("Indicators");
+    assert_eq!(on, [token(ColorToken::Text)], "an action on the chart");
+    assert_eq!(colors("Link A"), [token(ColorToken::PaletteText)], "chosen");
+    // The chart type and the link menu.
+    for part in [ColorToken::PaletteSelectedRow, ColorToken::SelectedRowMark] {
+        let fills = colors("fill");
+        let drawn = fills.iter().filter(|&&color| color == token(part));
+        assert_eq!(drawn.count(), 2, "{part:?}");
+    }
+    let edges = colors("line");
+    let edge = token(ColorToken::SelectedOptionEdge);
+    assert_eq!(
+        edges.iter().filter(|&&color| color == edge).count(),
+        1,
+        "the chosen timeframe's alone"
     );
 }

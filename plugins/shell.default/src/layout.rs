@@ -1,9 +1,9 @@
 //! Theme-scaled geometry for the Workstation layout (DESIGN-SYSTEM §2 and §4).
 //!
 //! Every size derives from the theme's [`Lengths`] tokens and measured text, so no pixel size is
-//! hardcoded. The top bar is one control high with `space.medium` above and below it. When a window
-//! shrinks, the drawing-tools rail and panel dock collapse before the chart loses its minimum
-//! space.
+//! hardcoded. The top bar is one control and three times `space.small` high, with the control in the
+//! middle. When a window shrinks, the drawing-tools rail and panel dock collapse before the chart
+//! loses its minimum space.
 
 use achart_sdk::draw::text::{Measure, Run};
 use achart_sdk::draw::theme::{FontToken, LengthToken, Lengths, WeightToken};
@@ -70,29 +70,57 @@ pub(crate) struct Metrics {
     pub(crate) icon: f32,
     /// Measured single-line height at `text_md`.
     pub(crate) line_md: f32,
+    /// Resolved `size.text-xs` in pixels, the status bar's.
+    pub(crate) text_xs: f32,
+    /// Measured single-line height at `text_xs`.
+    pub(crate) line_xs: f32,
     /// Measured single-line height at `text_sm`.
     pub(crate) line_sm: f32,
     /// Measured single-line height at `text_lg` in `weight.strong`.
     pub(crate) line_lg: f32,
     /// Measured single-line height at `readout_size` and [`READOUT_WEIGHT`].
     pub(crate) line_readout: f32,
-    /// Full height of the top bar, including its bottom divider.
+    /// Full height of the top bar, including its bottom divider: a control and three times
+    /// `space.small`.
     pub(crate) top_bar_h: f32,
     /// Full height of the panel dock header, including its bottom divider.
     pub(crate) dock_header_h: f32,
     /// Full height of the status bar: a line of `size.text-sm` with `space.small` above and
     /// below, and its top divider.
     pub(crate) status_h: f32,
+    /// The side of a rail button: `space.small` more than a control.
+    pub(crate) rail_control: f32,
+    /// The space between two rail buttons: half of `space.small`.
+    pub(crate) rail_gap: f32,
     /// The widest name the rail writes for a tool without an icon; a longer one is cut to it.
     pub(crate) rail_label_w: f32,
     /// Full width of the left drawing-tools rail, including its right divider: a square icon
-    /// button, or the widest name it writes and a button's padding when that is wider, with a
-    /// focus ring's reach and `space.small` on each side.
+    /// button, or the widest name it writes and a button's padding when that is wider, and three
+    /// times `space.small`.
     pub(crate) rail_w: f32,
     /// Target width of the right panel dock before window clamping.
     pub(crate) dock_w: f32,
     /// Minimum width reserved for the chart area before chrome strips collapse.
     pub(crate) min_chart_w: f32,
+}
+
+/// The theme's lengths for the rail's widgets, whose buttons are larger than a control and closer
+/// together.
+pub(crate) fn rail_lengths(lengths: &Lengths, metrics: &Metrics) -> Lengths {
+    let mut rail = lengths.clone();
+    rail.set_length(LengthToken::ControlHeight, metrics.rail_control);
+    rail.set_length(LengthToken::SmallSpace, metrics.rail_gap);
+    rail
+}
+
+/// The readout's text size: the theme's [`READOUT_SIZE_TOKEN`], or else in step with
+/// `size.text-xl`.
+fn readout_size(lengths: &Lengths) -> f32 {
+    let text_xl = lengths.length(LengthToken::TextXl).max(1.0);
+    lengths
+        .plugin_length(READOUT_SIZE_TOKEN)
+        .unwrap_or(text_xl * (READOUT_DEFAULT_PX / TEXT_XL_BASE_PX))
+        .max(1.0)
 }
 
 impl Metrics {
@@ -101,12 +129,9 @@ impl Metrics {
     pub(crate) fn of(lengths: &Lengths, measure: &dyn Measure, rail_labels: &[&str]) -> Self {
         let text_md = lengths.length(LengthToken::TextMd).max(1.0);
         let text_sm = lengths.length(LengthToken::TextSm).max(1.0);
+        let text_xs = lengths.length(LengthToken::TextXs).max(1.0);
         let text_lg = lengths.length(LengthToken::TextLg).max(1.0);
-        let text_xl = lengths.length(LengthToken::TextXl).max(1.0);
-        let readout_size = lengths
-            .plugin_length(READOUT_SIZE_TOKEN)
-            .unwrap_or(text_xl * (READOUT_DEFAULT_PX / TEXT_XL_BASE_PX))
-            .max(1.0);
+        let readout_size = readout_size(lengths);
         let space_sm = lengths.length(LengthToken::SmallSpace).max(0.0);
         let space_md = lengths.length(LengthToken::MediumSpace).max(0.0);
         let space_lg = lengths.length(LengthToken::LargeSpace).max(0.0);
@@ -115,6 +140,7 @@ impl Metrics {
         let ring = lengths.length(LengthToken::FocusWidth).max(0.0);
         let line_md = line_height(text_md, Weight::Token(WeightToken::Text), measure);
         let line_sm = line_height(text_sm, Weight::Token(WeightToken::Text), measure);
+        let line_xs = line_height(text_xs, Weight::Token(WeightToken::Text), measure);
         let line_lg = line_height(text_lg, Weight::Token(WeightToken::Strong), measure);
         let line_readout = line_height(readout_size, Weight::Number(READOUT_WEIGHT), measure);
         // `achart-ui` draws a button, segmented control or menu `size.control` tall, or a line
@@ -126,12 +152,12 @@ impl Metrics {
         let icon = Some(lengths.length(LengthToken::IconSize))
             .filter(|side| side.is_finite() && *side > 0.0)
             .unwrap_or(line_md);
-        let bar_h = control + 2.0 * space_md + border;
+        let rail_control = control + space_sm;
         let rail_label_w = RAIL_LABEL_EM_WIDTH * text_md;
         let rail_button = rail_labels
             .iter()
             .map(|label| text_width(label, text_md, measure).min(rail_label_w) + 2.0 * space_md)
-            .fold(control, f32::max);
+            .fold(rail_control, f32::max);
         Self {
             text_md,
             text_sm,
@@ -146,14 +172,18 @@ impl Metrics {
             control,
             icon,
             line_md,
+            text_xs,
+            line_xs,
             line_sm,
             line_lg,
             line_readout,
-            top_bar_h: bar_h,
+            rail_control,
+            rail_gap: space_sm / 2.0,
+            top_bar_h: control + 3.0 * space_sm,
             dock_header_h: control + 2.0 * space_sm + border,
             status_h: line_sm + 2.0 * space_sm + border,
             rail_label_w,
-            rail_w: rail_button + 2.0 * ring + 2.0 * space_sm + border,
+            rail_w: rail_button + 3.0 * space_sm,
             dock_w: DOCK_EM_WIDTH * text_md,
             min_chart_w: MIN_CHART_EM_WIDTH * text_md,
         }
@@ -258,12 +288,15 @@ fn compute_status(content: Rect, below_bar: f32, metrics: &Metrics, wanted: bool
     })
 }
 
-/// The top bar: one control high with `space.medium` around it. Its `achart-ui` area reaches
-/// `width.focus` further on each side, since `achart-ui` lays widgets out that far inside its
-/// area, so the controls sit `space.medium` in and a focus ring around them isn't cut off.
+/// The top bar: a control in the middle of its height, `space.medium` in from the sides, and
+/// `space.small` more at the left, where the symbol's button shows no edge. Its `achart-ui` area
+/// reaches `width.focus` further on each side, since `achart-ui` lays widgets out that far inside
+/// its area. It starts on a whole pixel, since `achart-ui` rounds only inside its area, and a fill
+/// between two pixels is blurred.
 fn compute_top_bar(content: Rect, metrics: &Metrics) -> Strip {
     let top_h = metrics.top_bar_h.min(content.height.max(0.0));
     let inset = (metrics.space_md - metrics.ring).max(0.0);
+    let above = ((top_h - metrics.border - metrics.control) / 2.0 - metrics.ring).floor();
     Strip {
         rect: Rect {
             x: content.x,
@@ -271,13 +304,17 @@ fn compute_top_bar(content: Rect, metrics: &Metrics) -> Strip {
             width: content.width.max(0.0),
             height: top_h,
         },
-        origin: Point::new(content.x + inset, content.y + inset),
-        width: (content.width - 2.0 * inset).max(0.0),
-        height: (top_h - metrics.border - 2.0 * inset).max(0.0),
+        origin: Point::new(content.x + inset + metrics.space_sm, content.y + above),
+        width: (content.width - 2.0 * inset - metrics.space_sm).max(0.0),
+        height: metrics.control + 2.0 * metrics.ring,
     }
 }
 
+/// The rail: its buttons in the middle of its width, a little more than `space.small` below the top
+/// bar. Its area reaches `width.focus` further and starts on a whole pixel, as the top bar's does.
 fn compute_rail(body: Rect, metrics: &Metrics, enabled: bool) -> Option<Strip> {
+    let beside = ((3.0 * metrics.space_sm - metrics.border) / 2.0 - metrics.ring).floor();
+    let above = (1.5 * metrics.space_sm - metrics.ring).floor();
     (enabled && body.height > 0.0 && body.width >= metrics.rail_w + metrics.min_chart_w).then(
         || Strip {
             rect: Rect {
@@ -286,9 +323,9 @@ fn compute_rail(body: Rect, metrics: &Metrics, enabled: bool) -> Option<Strip> {
                 width: metrics.rail_w,
                 height: body.height,
             },
-            origin: Point::new(body.x + metrics.space_sm, body.y + metrics.space_sm),
-            width: (metrics.rail_w - metrics.border - 2.0 * metrics.space_sm).max(0.0),
-            height: (body.height - 2.0 * metrics.space_sm).max(0.0),
+            origin: Point::new(body.x + beside, body.y + above),
+            width: (metrics.rail_w - metrics.border - 2.0 * beside).max(0.0),
+            height: (body.height - above).max(0.0),
         },
     )
 }
@@ -341,6 +378,22 @@ pub(crate) fn text_width(text: &str, size: f32, measure: &dyn Measure) -> f32 {
         .measure(&ui_run(text, size, Weight::Token(WeightToken::Text)))
         .advance
         .max(0.0)
+}
+
+/// `name` whole if it `fits`, or else as much of its start as fits before an ellipsis, which is all
+/// that is left when nothing does.
+pub(crate) fn cut(name: &str, fits: impl Fn(&str) -> bool) -> String {
+    if fits(name) {
+        return name.to_owned();
+    }
+    let mut start = name.to_owned();
+    while start.pop().is_some() {
+        let written = format!("{}\u{2026}", start.trim_end());
+        if fits(&written) {
+            return written;
+        }
+    }
+    "\u{2026}".to_owned()
 }
 
 /// Measures the single-line height of the UI face at `size` and `weight`.

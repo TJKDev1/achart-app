@@ -16,7 +16,7 @@ use achart_host::manifest::Permission;
 use achart_host::read_settings_schema;
 use achart_series::Unfit;
 
-use achart_view::{AxisMargins, AxisSide, Chart, Direction, LinkGroup, Place};
+use achart_view::{AxisSide, Chart, Direction, LinkGroup, Place};
 
 use super::{
     Bars, NotOpened, OnShow, Picked, bars_of, bars_port, candles_of, feed_readers, name_charts,
@@ -901,7 +901,12 @@ fn a_new_workspaces_chart_shows_volume_at_the_foot_of_the_price_on_a_hidden_axis
         panic!("the price's axis, then volume's: {pane:?}");
     };
     assert_eq!(price.side, AxisSide::Right, "the price keeps its labels");
-    assert_eq!(price.margins, AxisMargins::default(), "and the whole pane");
+    let new = workspace::new_chart();
+    assert_eq!(
+        price.margins,
+        new.panes.panes()[0].axes[0].margins,
+        "and a new chart's margins"
+    );
     assert_eq!(foot.side, AxisSide::Hidden, "volume has no labels");
 
     let (_, volume) = volume_of(setup.host.graph(), setup.chart).unwrap();
@@ -934,10 +939,10 @@ fn a_new_workspaces_chart_shows_volume_at_the_foot_of_the_price_on_a_hidden_axis
     let bars = volume_bars(&commands);
     assert!(!bars.is_empty(), "volume bars");
     // The plot of the 600 pixel window ends 24 pixels from its edges.
-    let top = 24.0 + 552.0 * 0.8;
+    let top = 24.0 + 552.0 * 0.84;
     assert!(
         bars.iter().all(|bar| bar.y >= top - 0.5),
-        "all in the bottom fifth: {bars:?}"
+        "all in the bottom 16%: {bars:?}"
     );
     assert!(
         bars.iter().any(|bar| bar.y < top + 30.0),

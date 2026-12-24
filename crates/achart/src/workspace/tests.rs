@@ -539,3 +539,14 @@ fn a_new_chart_shows_its_newest_bars_at_a_readable_width() {
     assert!((latest.bar_width() - 7.5).abs() < f64::EPSILON);
     assert!((latest.room() - 4.0).abs() < f64::EPSILON);
 }
+
+#[test]
+fn a_new_chart_keeps_its_prices_clear_of_the_panes_edges() {
+    let chart = new_chart();
+    let [pane] = chart.panes.panes() else {
+        panic!("one pane");
+    };
+    let margins = pane.axes[0].margins;
+    assert!((margins.top - 0.15).abs() < f64::EPSILON);
+    assert!((margins.bottom - 0.07).abs() < f64::EPSILON);
+}

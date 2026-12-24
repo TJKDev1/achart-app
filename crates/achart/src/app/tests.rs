@@ -1931,6 +1931,28 @@ fn splitting_a_chart_via_the_shell_attaches_candles_to_the_new_chart() {
 }
 
 #[test]
+fn a_chart_the_shell_adds_keeps_its_prices_clear_of_the_panes_edges() {
+    let folder = empty_folder("shell-new-chart-panes");
+    let (mut app, mut host, first) = crate::test_support::full_app(&folder);
+    let size = LogicalSize::new(1200, 800);
+    app.draw(&mut host, first, size).unwrap();
+    for command in ["split-right", "new-window"] {
+        assert!(app.windows.shell_command(&mut host, first, command));
+        app.handle_shell_effects(&mut host);
+    }
+
+    let layouts = app.windows.keys().into_iter().map(|window| {
+        let layout = app.windows.window(window).unwrap().layout().unwrap();
+        layout.charts().into_iter().map(|(_, chart)| &chart.panes)
+    });
+    let panes: Vec<_> = layouts.flatten().collect();
+    assert_eq!(panes.len(), 3, "the first chart, the split and the window");
+    for panes in panes {
+        assert_eq!(*panes, workspace::new_chart().panes);
+    }
+}
+
+#[test]
 fn autosave_writes_when_only_shell_layout_state_changed() {
     let folder = empty_folder("shell-autosave");
     let (mut app, mut host) = app_with_shell(&folder);

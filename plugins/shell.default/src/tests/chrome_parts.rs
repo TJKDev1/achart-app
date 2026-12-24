@@ -7,8 +7,9 @@ use achart_sdk::core::{ChartId, WindowId};
 use achart_sdk::draw::input::{
     Button as PointerButton, Input, PointerAction, TouchEvent, TouchPhase,
 };
-use achart_sdk::draw::theme::{ColorToken, LengthToken, Lengths};
-use achart_sdk::draw::{Command, Paint, Point, Rect};
+use achart_sdk::draw::text::{Measure, Metrics as TextMetrics, Run};
+use achart_sdk::draw::theme::{ColorToken, LengthToken, Lengths, WeightToken};
+use achart_sdk::draw::{Command, Paint, Point, Rect, Weight};
 use achart_sdk::host::command::Availability;
 use achart_sdk::host::source::ConnectionState;
 use achart_sdk::panel::{Cursor, Event};
@@ -17,7 +18,7 @@ use achart_sdk::shell::{
     ZoneLabel,
 };
 use achart_sdk::view::{ChangeDirection, ChangeSince, Readout as ViewReadout, ReadoutChange};
-use achart_ui::{Button, ButtonIcon, ButtonKind, Icon, Widget};
+use achart_ui::{Button, ButtonIcon, ButtonKind, Icon, Ui, Widget};
 
 use super::details::{custom_lengths, installed_command, rect};
 use super::{
@@ -25,16 +26,18 @@ use super::{
     send, single_chart_view,
 };
 use crate::chrome::{
-    ADD_COMMAND, ChartType, CommandRef, Compact, DARK_MODE_COMMAND, Fit, Message, PALETTE_COMMAND,
-    SETTINGS_COMMAND, TopBar, bar_width, chart_controls, chart_types, natural_width, top_bar_tree,
+    ADD_COMMAND, ChartType, CommandRef, Compact, DARK_MODE_COMMAND, Finish, Fit, KEY_SEARCH,
+    Message, PALETTE_COMMAND, SETTINGS_COMMAND, TopBar, app_controls, bar_width, chart_controls,
+    chart_types, keys, natural_width, search_field, top_bar_tree,
 };
-use crate::layout::{Geometry, Metrics, Wanted, text_width};
+use crate::layout::{Geometry, Metrics, Strip, Wanted, text_width};
 use crate::readout::{change_color, readout_item};
 use crate::state::LayoutState;
 use crate::status::{
     RightEnd, connection_color, connection_label, removed_mark, short_offset, status_commands,
     zone_label,
 };
+use crate::surface::{Env, finish_top_bar, view_strip};
 use crate::{TOGGLE_TOOLS_COMMAND, Workstation, window_bounds};
 
 /// [`custom_lengths`] with a 15 px icon, so the icon's side differs from every other length.
@@ -90,11 +93,12 @@ fn buttons<'w>(widget: &'w Widget<'static, Message>) -> Vec<&'w Button<'static, 
     }
 }
 
-/// The button labelled `label` in `widget`'s tree.
+/// The button labelled `label` in `widget`'s tree. The search field's label ends in the spaces
+/// that widen it.
 fn button<'w>(widget: &'w Widget<'static, Message>, label: &str) -> &'w Button<'static, Message> {
     buttons(widget)
         .into_iter()
-        .find(|button| button.label == label)
+        .find(|button| button.label.trim_end() == label)
         .unwrap_or_else(|| panic!("no button {label}"))
 }
 
@@ -478,8 +482,8 @@ fn search_shows_the_palettes_shortcut_and_icons_mark_the_app_controls() {
         &LayoutState::default(),
         &bar(&installed, &metrics),
     );
-    let search = button(&top, "Search ⌘K");
-    assert_eq!(search.icon, ButtonIcon::Before(Icon::SEARCH));
+    let search = button(&top, "Search");
+    assert_eq!(search.icon, ButtonIcon::None, "the field draws its own");
     assert_eq!(search.kind, ButtonKind::Secondary, "Search is outlined");
     assert_eq!(search.on_press, Some(Message::Search));
     assert_eq!(
@@ -505,6 +509,234 @@ fn search_shows_the_palettes_shortcut_and_icons_mark_the_app_controls() {
 }
 
 #[test]
+fn the_search_field_shows_its_shortcuts_keys_in_caps() {
+    let metrics = metrics();
+    let field_in = |metrics: &Metrics, chords: &[&str]| {
+        let installed = with_commands(vec![InstalledCommand {
+            chord_labels: chords.iter().map(|&chord| chord.into()).collect(),
+            ..installed_command(None, PALETTE_COMMAND, None)
+        }]);
+        search_field(&installed, bar(&installed, metrics).fit).content
+    };
+    let field = |chords: &[&str]| field_in(&metrics, chords);
+    let caps = |content: &Widget<'static, Message>| {
+        let Widget::Stack(row) = content else {
+            panic!("a row: {content:?}");
+        };
+        row.children.iter().find_map(|child| {
+            if let Widget::KeyHint(hint) = child {
+                Some(hint.keys.iter().map(ToString::to_string).collect())
+            } else {
+                None
+            }
+        })
+    };
+    let shown = field(&["⌘K", "Ctrl+K"]);
+    assert!(has_text(&shown, "Search"));
+    assert_eq!(caps(&shown), Some(vec!["⌘".to_owned(), "K".to_owned()]));
+    assert_eq!(caps(&field(&[])), None, "no shortcut, no caps");
+    // 180 less 9 and 3 at the ends and twice the ring's 3 leaves 162. The 15 px icon, "Search" of
+    // 42.9 and three gaps of 8 leave 80.1 for the caps. A cap has 4 on each side and 4 after it,
+    // and a letter in it is 5.5 wide.
+    assert!(caps(&field(&["WWWWWWWWWWWW"])).is_some(), "78 wide");
+    let long = field(&["WWWWWWWWWWWWW"]);
+    assert_eq!(caps(&long), None, "83.5 wide, which would be cut");
+    assert!(has_text(&long, "Search"));
+    // A cap of one letter is as wide as a line of 13 is high, and 4 after it: 17 each.
+    assert!(caps(&field(&["⌃⌥⌘K"])).is_some(), "68 wide");
+    assert_eq!(caps(&field(&["⌃⌥⇧⌘K"])), None, "85 wide");
+    // With 6 there, 10 at the right end leaves 81.1.
+    let wide = Metrics {
+        space_sm: 6.0,
+        ..metrics
+    };
+    assert!(
+        caps(&field_in(&wide, &["WWWWWWWWWWW"])).is_some(),
+        "78.5 wide"
+    );
+    assert_eq!(caps(&field_in(&wide, &["WWWWWWWWWWWW"])), None, "84 wide");
+
+    assert_eq!(keys("Ctrl+K"), ["Ctrl", "K"]);
+    assert_eq!(keys("⇧⌘P"), ["⇧", "⌘", "P"]);
+    assert_eq!(keys("⌘Space"), ["⌘", "Space"]);
+    assert_eq!(keys("F1"), ["F1"]);
+    assert_eq!(keys("⌘+"), ["⌘", "+"]);
+    assert_eq!(keys("Ctrl++"), ["Ctrl", "+"]);
+    assert_eq!(keys("Ctrl+Shift++"), ["Ctrl", "Shift", "+"]);
+    assert_eq!(keys("+"), ["+"]);
+}
+
+/// A font whose strong text is twice as wide as the other, and whose no-break spaces are `space`
+/// wide and hair spaces a quarter of that.
+struct Uneven {
+    letter: f32,
+    space: f32,
+}
+
+impl Measure for Uneven {
+    fn measure(&self, run: &Run<'_>) -> TextMetrics {
+        let mut metrics = FixedMeasure.measure(run);
+        let width = match run.content {
+            "\u{a0}" => self.space,
+            "\u{200a}" => self.space / 4.0,
+            _ => self.letter,
+        };
+        let strong = run.weight == Weight::Token(WeightToken::Strong);
+        #[expect(clippy::cast_precision_loss, reason = "a label has few letters")]
+        let letters = run.content.chars().count() as f32;
+        metrics.advance = letters * width * if strong { 2.0 } else { 1.0 };
+        metrics
+    }
+}
+
+#[test]
+fn a_strong_button_is_as_wide_as_its_strong_label() {
+    let mut lengths = Lengths::base();
+    lengths.set_length(LengthToken::TextMd, 10.0);
+    lengths.set_length(LengthToken::MediumSpace, 5.0);
+    let metrics = Metrics::of(&lengths, &FixedMeasure, RAIL);
+    let fit = Fit {
+        width: 1_000.0,
+        metrics: &metrics,
+        measure: &Uneven {
+            letter: 5.5,
+            space: 5.5,
+        },
+    };
+    let button = |kind| {
+        Widget::Button(Button {
+            key: achart_ui::Key::named("b"),
+            label: "More".into(),
+            icon: ButtonIcon::None,
+            kind,
+            on_press: Some(Message::Search),
+        })
+    };
+    // Four characters of 5.5, twice as wide when strong, and 5 on each side.
+    let strong = natural_width(&button(ButtonKind::StrongQuiet), fit);
+    assert!(near(strong, 54.0), "{strong}");
+    assert!(near(natural_width(&button(ButtonKind::Quiet), fit), 32.0));
+}
+
+#[test]
+fn the_search_fields_label_is_filled_up_to_a_hair_space() {
+    let mut lengths = Lengths::base();
+    lengths.set_length(LengthToken::TextMd, 13.0);
+    lengths.set_length(LengthToken::MediumSpace, 6.0);
+    let metrics = Metrics::of(&lengths, &FixedMeasure, RAIL);
+    let installed = Installed::default();
+    let spaces = |space| {
+        let measure = Uneven { letter: 7.5, space };
+        let mut bar = bar(&installed, &metrics);
+        bar.fit.measure = &measure;
+        let app = app_controls(
+            &single_chart_view(None),
+            &LayoutState::default(),
+            &bar,
+            Compact::Full,
+        );
+        let label = &button(&app, "Search").label;
+        ['\u{a0}', '\u{200a}'].map(|space| label.chars().filter(|&other| other == space).count())
+    };
+    // 180 less 12 for the padding and 45 for "Search" leaves 123.
+    assert_eq!(spaces(10.0), [12, 1], "120, then 2.5");
+    assert_eq!(spaces(9.0), [13, 2], "117, then twice 2.25");
+    assert_eq!(spaces(30.0), [4, 0], "120, and 7.5 is too wide");
+    assert_eq!(
+        spaces(0.0),
+        [200, 20],
+        "spaces without a width don't go on for ever"
+    );
+}
+
+#[test]
+fn the_search_fields_content_lies_inside_its_button() {
+    let mut lengths = Lengths::base();
+    for (token, length) in [
+        (LengthToken::TextMd, 10.0),
+        (LengthToken::SmallSpace, 3.0),
+        (LengthToken::MediumSpace, 5.0),
+        (LengthToken::FocusWidth, 3.0),
+        (LengthToken::IconSize, 8.0),
+        (LengthToken::ThinLineWidth, 2.0),
+    ] {
+        lengths.set_length(token, length);
+    }
+    // Ten characters of 5.5 and 5 on each side: 65 wide.
+    let tree = Widget::button(
+        KEY_SEARCH,
+        "Search\u{a0}\u{a0}\u{a0}\u{a0}",
+        Message::Search,
+    );
+    let content = |control: f32| {
+        let mut lengths = lengths.clone();
+        lengths.set_length(LengthToken::ControlHeight, control);
+        let metrics = Metrics::of(&lengths, &FixedMeasure, RAIL);
+        let strip = Strip {
+            rect: rect(0.0, 0.0, 400.0, 50.0),
+            origin: Point::new(0.0, 0.0),
+            width: 400.0,
+            height: 50.0,
+        };
+        let env = Env {
+            lengths: &lengths,
+            measure: &FixedMeasure,
+        };
+        let installed = Installed::default();
+        let finish = Finish::of(&installed, bar(&installed, &metrics).fit, &lengths);
+        let mut ui = Ui::new();
+        let mut top = view_strip(&mut ui, &tree, strip, false, env);
+        finish_top_bar(&mut top, &mut ui, &tree, &finish, env);
+        let field = ui.rect_of(&tree, KEY_SEARCH, &lengths, &FixedMeasure);
+        let clip = top.commands.into_iter().find_map(|command| {
+            if let Command::Clip { offset, rect, .. } = command {
+                Some((offset, rect))
+            } else {
+                None
+            }
+        });
+        (field.unwrap(), clip)
+    };
+    let (field, clip) = content(30.0);
+    assert_eq!((field.x, field.width, field.height), (3.0, 65.0, 30.0));
+    let (offset, clip) = clip.expect("a field's content");
+    // `space.medium` 5 and the outline's 2, less the 3 that a focus ring reaches: 4. The icon has
+    // half of `space.small` 3 more before it, and the last cap's own 3 is left out after it.
+    assert!(near(offset.x, 3.0 + 5.5), "{offset:?}");
+    assert!(near(clip.width, 65.0 - 5.5 - 1.0), "{clip:?}");
+    assert!(clip.height > 0.0 && clip.height < 26.0, "{clip:?}");
+    let above = offset.y - field.y;
+    let below = field.y + field.height - (offset.y + clip.height);
+    assert!(near(above, below), "{above} above and {below} below");
+
+    // Search in a narrow window is no wider than twice its height.
+    assert_eq!(content(32.5).1, None);
+}
+
+#[test]
+fn search_is_a_field_until_the_window_is_too_narrow_for_it() {
+    let metrics = metrics();
+    let installed = Installed::default();
+    let at = |compact| {
+        let bar = bar(&installed, &metrics);
+        let app = app_controls(
+            &single_chart_view(None),
+            &LayoutState::default(),
+            &bar,
+            compact,
+        );
+        (button(&app, "Search").icon, natural_width(&app, bar.fit))
+    };
+    let (_, field) = at(Compact::Full);
+    assert_eq!(at(Compact::NoSource), (ButtonIcon::None, field));
+    let (icon, narrow) = at(Compact::SearchIcon);
+    assert_eq!(icon, ButtonIcon::Only(Icon::SEARCH));
+    // 180 px at a 13 px `size.text-md`, less at most a space, against one square control.
+    let short = 180.0 - metrics.control - (field - narrow);
+    assert!((0.0..13.0 * 0.55).contains(&short), "{short}");
+}
+
+#[test]
 fn the_mode_switch_shows_the_moon_while_light_and_hidden_commands_show_nothing() {
     let metrics = metrics();
 
@@ -520,11 +752,6 @@ fn the_mode_switch_shows_the_moon_while_light_and_hidden_commands_show_nothing()
             ButtonIcon::Only(Icon::MOON),
             "light, or unknown, shows the moon"
         );
-        assert_eq!(
-            button(&top, "Search").label,
-            "Search",
-            "no shortcut, no label"
-        );
     }
 
     let hidden_all = with_commands(vec![
@@ -537,7 +764,7 @@ fn the_mode_switch_shows_the_moon_while_light_and_hidden_commands_show_nothing()
         &LayoutState::default(),
         &bar(&hidden_all, &metrics),
     );
-    let labels: Vec<_> = buttons(&top).iter().map(|b| b.label.to_string()).collect();
+    let labels: Vec<_> = buttons(&top).iter().map(|b| b.label.trim_end()).collect();
     assert_eq!(
         labels,
         ["BTCUSDT", "Search"],
@@ -547,7 +774,7 @@ fn the_mode_switch_shows_the_moon_while_light_and_hidden_commands_show_nothing()
 }
 
 #[test]
-fn the_source_goes_with_indicators_at_the_first_step() {
+fn the_source_goes_at_the_first_step() {
     let metrics = metrics();
     let installed = Installed::default();
     let mut view = single_chart_view(None);
@@ -567,7 +794,7 @@ fn the_source_goes_with_indicators_at_the_first_step() {
     };
     assert!(has_source(Compact::Full));
     assert!(
-        !has_source(Compact::NoSourceOrIndicators),
+        !has_source(Compact::NoSource),
         "gone exactly at the step named for it"
     );
 }
@@ -668,6 +895,18 @@ fn the_readout_writes_the_change_after_the_price_coloured_by_its_direction() {
     assert!(near(change.1.x, 16.0 + 5.0 * 32.0 * 0.55 + 8.0));
     assert!(near(change.1.y, price.1.y), "on the price's baseline");
     assert_eq!(change.2, Paint::Token(ColorToken::UpText));
+
+    if let Some(readout) = &mut chart.readout
+        && let Some(change) = &mut readout.change
+    {
+        change.amount = "-1.5".into();
+        change.percent = Some("-1.52%".into());
+    }
+    let found = readout_texts(&chart);
+    assert_eq!(
+        found[3].0, "\u{2212}1.5 \u{2212}1.52%",
+        "a minus is as wide as the plus"
+    );
 
     changed(&mut chart, None, ChangeDirection::Down);
     chart.source = None;
@@ -803,17 +1042,17 @@ fn the_status_bar_writes_the_source_its_state_and_the_zone() {
         [[Point::new(0.0, 501.0), Point::new(400.0, 501.0)]]
     );
     let found = texts(&commands);
-    // The divider, `space.small` and 0.8 of an 11 px line.
-    let baseline = 500.0 + 2.0 + 4.0 + 11.0 * 0.8;
-    let small = |chars: f32| chars * 11.0 * 0.55;
+    // Under the divider, a 10 px line in the middle of the other 19.
+    let baseline = 500.0 + 2.0 + 4.5 + 10.0 * 0.8;
+    let small = |chars: f32| chars * 10.0 * 0.55;
     assert_eq!(found[0].0, "Kraken");
-    assert!(near(found[0].1.x, 8.0) && near(found[0].1.y, baseline));
+    assert!(near(found[0].1.x, 12.0) && near(found[0].1.y, baseline));
     assert_eq!(found[0].2, Paint::Token(ColorToken::TextMuted));
     assert_eq!(found[1].0, "Failed");
-    assert!(near(found[1].1.x, 8.0 + small(6.0) + 8.0));
+    assert!(near(found[1].1.x, 12.0 + small(6.0) + 12.0));
     assert_eq!(found[1].2, Paint::Token(ColorToken::Warning));
     assert_eq!(found[2].0, "UTC");
-    assert!(near(found[2].1.x, 400.0 - 8.0 - small(3.0)));
+    assert!(near(found[2].1.x, 400.0 - 12.0 - small(3.0)));
     assert!(near(found[2].1.y, baseline));
 }
 
@@ -878,7 +1117,7 @@ fn a_window_with_a_chart_shows_the_status_bar_and_an_empty_one_doesnt() {
 
 #[test]
 fn menus_open_below_the_bar_anywhere_in_the_window() {
-    let strip = crate::layout::Strip {
+    let strip = Strip {
         rect: rect(0.0, 0.0, 1200.0, 44.0),
         origin: Point::new(15.0, 25.0),
         width: 1170.0,
@@ -977,10 +1216,10 @@ fn the_removed_mark_sits_before_the_zone_in_danger() {
         "nothing required is removed"
     );
     let mark = removed_mark(bar, &with_mark(), &zone, &metrics, &FixedMeasure).unwrap();
-    let small = |chars: f32| chars * 11.0 * 0.55;
+    let small = |chars: f32| chars * 10.0 * 0.55;
     // The triangle as high as a line, `space.small` and the words.
-    let width = 11.0 + 4.0 + small(15.0);
-    let x = 410.0 - 8.0 - small(3.0) - 8.0 - width;
+    let width = 10.0 + 4.0 + small(15.0);
+    let x = 410.0 - 12.0 - small(3.0) - 12.0 - width;
     assert!(near(mark.rect.x, x) && near(mark.rect.width, width));
     assert!(near(mark.rect.y, 500.0) && near(mark.rect.height, 21.0));
 
@@ -996,15 +1235,15 @@ fn the_removed_mark_sits_before_the_zone_in_danger() {
     );
     let found = texts(&commands);
     assert_eq!(found[0].0, "Candles removed");
-    assert!(near(found[0].1.x, x + 11.0 + 4.0));
-    assert!(near(found[0].1.y, 500.0 + 2.0 + 4.0 + 11.0 * 0.8));
+    assert!(near(found[0].1.x, x + 10.0 + 4.0));
+    assert!(near(found[0].1.y, 500.0 + 2.0 + 4.5 + 10.0 * 0.8));
     assert_eq!(found[0].2, Paint::Token(ColorToken::Danger));
     assert_eq!(found[1].0, "UTC");
     let Some(Command::Clip { commands, .. }) = commands.last() else {
         panic!("the texts in a clip");
     };
-    // Drawn on a 16 by 16 grid in a square as high as the line, under the divider and a space.
-    let at = |(gx, gy): (f32, f32)| Point::new(x + gx / 16.0 * 11.0, 506.0 + gy / 16.0 * 11.0);
+    // Drawn on a 16 by 16 grid in a square as high as the line, in the middle under the divider.
+    let at = |(gx, gy): (f32, f32)| Point::new(x + gx / 16.0 * 10.0, 506.5 + gy / 16.0 * 10.0);
     let triangle = [(8.0, 2.5), (14.0, 13.5), (2.0, 13.5), (8.0, 2.5)];
     let bar = [(8.0, 6.5), (8.0, 10.5)];
     for (command, expected) in commands.iter().zip([&triangle[..], &bar[..]]) {

@@ -22,6 +22,8 @@ pub(crate) struct Readout {
     pub(crate) item: Item,
     /// Below the readout and in line with it, from the top-left of the charts' area.
     pub(crate) legend: Point,
+    /// Where the price is in the window, without the change beside it.
+    pub(crate) price: Option<Rect>,
 }
 
 /// The price `chart`'s readout shows, or `None` with no value.
@@ -34,12 +36,14 @@ fn readout_value(chart: &WindowChart) -> Option<&str> {
 }
 
 /// The change beside the price: the amount and, when there is one, the percent, as
-/// `+1,822.2 +1.92%`.
+/// `+1,822.2 +1.92%`. A fall has the true minus, as wide as the plus, where the engine writes a
+/// hyphen.
 fn change_text(change: &ReadoutChange) -> String {
-    match &change.percent {
+    let written = match &change.percent {
         Some(percent) => format!("{} {percent}", change.amount),
         None => change.amount.clone(),
-    }
+    };
+    written.replace('-', "\u{2212}")
 }
 
 /// The colour a change is written in: `color.up-text` for a rise, `color.down-text` for a fall
@@ -88,6 +92,7 @@ pub(crate) fn readout_item(
     let left = area.x + metrics.space_lg;
     let mut y = area.y + metrics.space_md;
     let mut commands = Vec::new();
+    let mut price_rect = None;
     if has_symbol {
         let baseline = y + metrics.line_lg * BASELINE_RATIO;
         commands.extend(header_commands(
@@ -110,13 +115,15 @@ pub(crate) fn readout_item(
             ColorToken::Text,
             Weight::Number(READOUT_WEIGHT),
         ));
-        commands.extend(change_command(
-            chart,
-            price,
-            Point::new(left, baseline),
-            metrics,
-            measure,
-        ));
+        let width = price_width(price, metrics, measure);
+        let after = Point::new(left + width + metrics.space_md, baseline);
+        commands.extend(change_command(chart, after));
+        price_rect = Some(Rect {
+            x: left,
+            y,
+            width,
+            height: metrics.line_readout,
+        });
         y += metrics.line_readout;
     }
     Some(Readout {
@@ -130,6 +137,7 @@ pub(crate) fn readout_item(
             regions: Vec::new(),
         },
         legend: Point::new(left - area.x, y + metrics.space_sm - area.y),
+        price: price_rect,
     })
 }
 
@@ -161,31 +169,29 @@ fn header_commands(
     commands
 }
 
-/// The change `chart`'s readout gives, in `size.text-md` coloured by its direction, after
-/// `price` written from `at` and `space.medium`, on the price's baseline.
-fn change_command(
-    chart: &WindowChart,
-    price: &str,
-    at: Point,
-    metrics: &Metrics,
-    measure: &dyn Measure,
-) -> Option<Command> {
+/// The change `chart`'s readout gives, in `size.text-md` coloured by its direction, written from
+/// `at`.
+fn change_command(chart: &WindowChart, at: Point) -> Option<Command> {
     let change = chart.readout.as_ref()?.change.as_ref()?;
-    let price_w = measure
+    Some(text_command(
+        &change_text(change),
+        at,
+        Length::Token(LengthToken::TextMd),
+        change_color(change.direction),
+        Weight::Token(WeightToken::Text),
+    ))
+}
+
+/// How wide the readout writes `price`.
+fn price_width(price: &str, metrics: &Metrics, measure: &dyn Measure) -> f32 {
+    measure
         .measure(&ui_run(
             price,
             metrics.readout_size,
             Weight::Number(READOUT_WEIGHT),
         ))
         .advance
-        .max(0.0);
-    Some(text_command(
-        &change_text(change),
-        Point::new(at.x + price_w + metrics.space_md, at.y),
-        Length::Token(LengthToken::TextMd),
-        change_color(change.direction),
-        Weight::Token(WeightToken::Text),
-    ))
+        .max(0.0)
 }
 
 /// The width of `text` at `size` in `weight.strong`.

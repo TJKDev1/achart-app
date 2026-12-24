@@ -26,8 +26,8 @@ use super::{
 use crate::chrome::{Message, Tab, dock_header_tree, draw_strip, link_label, panel_title};
 use crate::context::{self, ContextMenu, MenuView};
 use crate::layout::{
-    DockGeometry, Geometry, Metrics, Strip, Wanted, contains, local_point, text_width,
-    to_window_rect,
+    DockGeometry, Geometry, Metrics, Strip, Wanted, contains, local_point, rail_lengths,
+    text_width, to_window_rect,
 };
 use crate::readout::{Readout, readout_item};
 use crate::state::{LayoutState, StateError};
@@ -146,16 +146,20 @@ fn metrics_derive_exact_dimensions_from_theme_tokens() {
     assert!(near(metrics.line_lg, 14.0));
     assert!(near(metrics.text_lg, 14.0));
     assert!(near(metrics.line_readout, 32.0));
-    // One `size.control` control, `space.medium` above and below it and the 2 px divider.
-    assert!(near(metrics.top_bar_h, 26.0 + 16.0 + 2.0));
+    // One `size.control` control and three times `space.small`, the 2 px divider among them.
+    assert!(near(metrics.top_bar_h, 26.0 + 12.0));
     assert!(near(metrics.dock_header_h, 26.0 + 8.0 + 2.0));
-    // The label and `space.medium` on each side, a focus ring's 3 and `space.small` around it.
-    assert!(near(metrics.rail_w, widest + 16.0 + 6.0 + 8.0 + 2.0));
+    // The label, `space.medium` on each side, and three times `space.small`.
+    assert!(near(metrics.rail_w, widest + 16.0 + 12.0));
     let icons = Metrics::of(&lengths, &FixedMeasure, &[]);
     assert!(
-        near(icons.rail_w, 26.0 + 6.0 + 8.0 + 2.0),
-        "a square button"
+        near(icons.rail_w, 30.0 + 12.0),
+        "a square button, `space.small` larger than a control"
     );
+    let rail = rail_lengths(&lengths, &metrics);
+    assert!(near(rail.length(LengthToken::ControlHeight), 30.0));
+    assert!(near(rail.length(LengthToken::SmallSpace), 2.0));
+    assert!(near(rail.length(LengthToken::MediumSpace), 8.0));
     assert!(near(metrics.dock_w, 234.0));
     assert!(near(metrics.min_chart_w, 208.0));
 }
@@ -174,11 +178,13 @@ fn geometry_places_top_bar_and_rail_from_non_zero_origin() {
     );
     let bar_h = metrics.top_bar_h;
     assert!(near_rect(geo.top_bar.rect, rect(10.0, 20.0, 1000.0, bar_h)));
-    // `space.medium` 8 in, less the focus ring's 3 that `achart-ui` keeps inside the area.
-    assert!(near_pt(geo.top_bar.origin, Point::new(15.0, 25.0)));
-    assert!(near(geo.top_bar.width, 990.0));
-    assert!(near(geo.top_bar.height, bar_h - 2.0 - 10.0));
-    assert!(near(geo.top_bar.inner_width(metrics.ring), 984.0));
+    // `space.medium` 8 in, and `space.small` 4 more at the left, and the control in the middle of
+    // the bar's height above its divider, less the focus ring's 3 that `achart-ui` keeps inside
+    // the area.
+    assert!(near_pt(geo.top_bar.origin, Point::new(19.0, 22.0)));
+    assert!(near(geo.top_bar.width, 986.0));
+    assert!(near(geo.top_bar.height, 26.0 + 6.0));
+    assert!(near(geo.top_bar.inner_width(metrics.ring), 980.0));
 
     let tb = geo.rail.expect("rail visible");
     let body_y = 20.0 + bar_h;
@@ -187,9 +193,9 @@ fn geometry_places_top_bar_and_rail_from_non_zero_origin() {
         tb.rect,
         rect(10.0, body_y, metrics.rail_w, body_h)
     ));
-    assert!(near_pt(tb.origin, Point::new(14.0, body_y + 4.0)));
-    assert!(near(tb.width, metrics.rail_w - 10.0));
-    assert!(near(tb.height, body_h - 8.0));
+    assert!(near_pt(tb.origin, Point::new(12.0, body_y + 3.0)));
+    assert!(near(tb.width, metrics.rail_w - 2.0 - 4.0));
+    assert!(near(tb.height, body_h - 3.0));
 }
 
 #[test]
@@ -420,6 +426,7 @@ fn readout_item_places_symbol_timeframe_and_price_at_exact_baselines() {
     let Some(Readout {
         item: Item::Drawing { commands, .. },
         legend,
+        price,
     }) = readout_item(&chart, area, &metrics, &FixedMeasure)
     else {
         panic!("expected readout drawing");
@@ -428,6 +435,13 @@ fn readout_item_places_symbol_timeframe_and_price_at_exact_baselines() {
     assert!(
         near_pt(legend, Point::new(16.0, below_price)),
         "the legend starts below the price, in line with it, from the area's corner"
+    );
+    let price = price.expect("a price");
+    let width = text_width("94,200", metrics.readout_size, &FixedMeasure);
+    let top = 30.0 + 8.0 + metrics.line_lg + 4.0;
+    assert!(
+        near_rect(price, rect(36.0, top, width, metrics.line_readout)),
+        "{price:?}"
     );
     let Command::Clip {
         commands: inner, ..
