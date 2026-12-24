@@ -221,7 +221,7 @@ impl Fill {
         let row = &sent.row;
         let known = |number: Option<f64>| number.filter(|number| number.is_finite());
         row.quantity.filter(|&quantity| quantity != 0.0)?;
-        let asked = known(row.quantity);
+        let (closes, of) = row.refused(old.map(|old| (old.closes, old.of)));
         Some(Self {
             time,
             name: Name {
@@ -232,15 +232,12 @@ impl Fill {
             quantity: 0.0,
             price: None,
             remaining: 0.0,
-            asked,
+            asked: known(row.quantity),
             fee: None,
             limit: known(row.limit),
             stop: known(row.stop),
-            closes: old.map_or(
-                row.closes || asked.is_some_and(f64::is_sign_negative),
-                |old| old.closes,
-            ),
-            of: old.and_then(|old| old.of),
+            closes,
+            of,
             reason: Some(reason),
         })
     }

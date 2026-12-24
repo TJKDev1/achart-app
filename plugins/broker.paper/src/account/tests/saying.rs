@@ -125,6 +125,21 @@ fn a_stop_placed_alone_has_its_own_time_and_other_orders_none() {
     assert_eq!(answers[0].price, Some(80.0));
     assert_eq!(last(&answers), (true, Some(name.time)), "its fill too");
 
+    // One that is refused says so too. Without it nobody could tell that it was to be a stop.
+    let mut paper = Paper::new();
+    for (row, is_stop) in [
+        (stop(-1.0, 90.0), true),
+        (stop(-1.0, f64::NAN), true),
+        (limit(-1.0, 120.0), false),
+        (stop(1.0, f64::NAN), false),
+    ] {
+        let (name, answers) = hand(&mut paper, row);
+        assert_eq!(answers.len(), 1);
+        assert!(answers[0].reason.is_some());
+        let expected = (row.quantity < Some(0.0), is_stop.then_some(name.time));
+        assert_eq!(last(&answers), expected, "{row:?}");
+    }
+
     let mut paper = holding(1.0);
     let (first, answers) = hand(&mut paper, limit(-1.0, 120.0));
     assert_eq!(last(&answers), (true, None));

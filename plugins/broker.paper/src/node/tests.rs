@@ -1041,30 +1041,42 @@ fn the_module_keeps_its_account_in_the_hosts_store() {
     assert_eq!(run.position(), 0.0);
 }
 
-/// What a broker logs whose source says `told`.
-fn logged(told: Dataset) -> String {
+/// What a broker logs whose source says `told`, after an earlier one whose source said `before`.
+fn logged(before: Option<Dataset>, told: Dataset) -> Vec<String> {
     const FUEL: u64 = 100_000_000;
     let wasm = achart_host_wasmtime::build_plugin!().unwrap();
     let (host, clock) = (TestHost::default(), Shared::default());
     let settings = free().encode().unwrap();
-    let (node, _link) = plugin_node_in(&host, &wasm, &settings, FUEL).unwrap();
-    let mut run = Run::of(node, &clock);
-    run.connect(TERMS);
-    run.send(TERMS, Change::Append(told));
-    run.bar(0, 100.0);
-    run.tick(0, 101.0);
-    run.settle();
+    for told in before.into_iter().chain([told]) {
+        drop(host.logs.take());
+        let (node, _link) = plugin_node_in(&host, &wasm, &settings, FUEL).unwrap();
+        let mut run = Run::of(node, &clock);
+        run.connect(TERMS);
+        run.send(TERMS, Change::Append(told));
+        run.bar(0, 100.0);
+        run.settle();
+        run.order(HAND_ORDERS, limit(1.0, 50.0));
+        run.tick(0, 101.0);
+        run.settle();
+    }
     let lines = host.logs.take();
-    let [line] = &lines[..] else {
-        panic!("one line: {lines:?}");
-    };
-    format!("{line:?}")
+    lines.iter().map(|line| format!("{line:?}")).collect()
 }
 
 #[test]
 fn the_log_says_once_why_there_is_no_account() {
-    let line = logged(told_of(OTHER, None));
+    let another = logged(None, told_of(OTHER, None));
+    let [line] = &another[..] else {
+        panic!("one line: {another:?}");
+    };
     assert!(line.contains(MARKET) && line.contains(OTHER), "{line}");
-    let line = logged(told_of(MARKET, Some([0.001, 0.001, 1e-13])));
+    let wrong = || told_of(MARKET, Some([0.001, 0.001, 1e-13]));
+    let unusable = logged(None, wrong());
+    let [line] = &unusable[..] else {
+        panic!("one line: {unusable:?}");
+    };
     assert!(line.contains(MARKET) && line.contains("steps"), "{line}");
+    // A saved account has its own.
+    let right = told_of(MARKET, Some([0.001, 0.001, 0.01]));
+    assert_eq!(logged(Some(right), wrong()), [""; 0]);
 }

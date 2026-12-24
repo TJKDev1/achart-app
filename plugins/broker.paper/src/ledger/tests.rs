@@ -3,7 +3,9 @@
 
 use std::collections::BTreeMap;
 
-use super::{Ledger, MAX_PAGES, PAGE, Reader, Save, Title, Unreadable, read_page};
+use super::{
+    Ledger, MAX_CURRENCY, MAX_NAME, MAX_PAGES, PAGE, Reader, Save, Title, Unreadable, read_page,
+};
 use crate::{Account, Answer, Bar, Costs, Market, Prices, Reason, Row, Step, UNTIL_CANCELLED};
 
 const MARKET: &str = "src.test:BTC/USD";
@@ -479,13 +481,16 @@ fn a_history_of_any_length_is_read_from_its_pages() {
     assert_eq!(names(&store.history(&ledger)), bought);
 }
 
-/// `ledger` as it is after it was saved and read.
+/// `ledger`, which has nothing that isn't saved, as it is after it was read.
 fn ledger_after_a_gap(ledger: &Ledger) -> Ledger {
     let save = ledger.save();
     let (_, account) = save.values.last().unwrap();
-    Ledger::open("main", MARKET, Ok::<_, ()>(Some(account)))
-        .unwrap()
-        .unwrap()
+    let read = Ledger::open("main", MARKET, Ok::<_, ()>(Some(account)));
+    Ledger {
+        // This save would have been one more.
+        newest_from: ledger.newest_from,
+        ..read.unwrap().unwrap()
+    }
 }
 
 #[test]
@@ -790,6 +795,27 @@ fn what_is_saved_says_which_account_it_is_and_what_it_began_with() {
     // The currency stays the one it began with, and is there after a restart.
     let read = Ledger::open("main", MARKET, Ok::<_, ()>(Some(value))).unwrap();
     assert_eq!(read.unwrap().title, title("main"));
+}
+
+#[test]
+fn an_account_whose_name_is_too_long_never_begins() {
+    let longest = Title {
+        id: "i".repeat(MAX_NAME),
+        market: "m".repeat(MAX_NAME),
+        currency: "c".repeat(MAX_CURRENCY),
+    };
+    let begin = |title| Ledger::begin(title, Ok::<_, ()>(&[]), (0, fresh())).map(drop);
+    assert_eq!(begin(longest.clone()), Ok(()));
+    let parts: [fn(&mut Title) -> &mut String; 3] = [
+        |title| &mut title.id,
+        |title| &mut title.market,
+        |title| &mut title.currency,
+    ];
+    for part in parts {
+        let mut title = longest.clone();
+        part(&mut title).push('x');
+        assert_eq!(begin(title.clone()), Err(Unreadable::TooLong), "{title:?}");
+    }
 }
 
 #[test]

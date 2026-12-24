@@ -4,7 +4,7 @@ use crate::account::{
     Account, Answer, MAX_AT_ONE_TIME, MAX_EXPIRED, MAX_RESTING, OWN_IDS, ROOM_TO_SELL, Reason,
 };
 use crate::amounts::{Costs, Market, Side};
-use crate::ledger::{Ledger, PAGE, Reader, Unreadable, Writer};
+use crate::ledger::{Ledger, MAX_CURRENCY, MAX_NAME, PAGE, Reader, Title, Unreadable, Writer};
 use crate::orders::{Expired, Life, Name, Order};
 
 /// An account in which everything has a value of its own, with an order for each of `ids`.
@@ -138,13 +138,20 @@ fn the_fullest_account_fits_one_call_to_the_store() {
         of: Some(0),
         reason: Some(Reason::Late),
     };
-    let (id, market) = ("n".repeat(200), "m".repeat(200));
+    let (id, market) = ("n".repeat(MAX_NAME), "m".repeat(MAX_NAME));
+    let title = Title {
+        id: id.clone(),
+        market: market.clone(),
+        currency: "c".repeat(MAX_CURRENCY),
+    };
+    let begun = Ledger::begin(title.clone(), Ok::<_, ()>(&[]), (0, account.clone()));
+    assert!(begun.is_ok(), "nothing longer than that begins");
     let mut to = Writer::new();
-    for text in [&id, &market, &"c".repeat(20)] {
+    for text in [&id, &market, &title.currency] {
         to.text(text);
     }
     account.write(&mut to);
-    to.put([0; 24]);
+    to.put([0; 32]);
     Answer::write_all(&vec![last; PAGE - 1], &mut to);
     let value = to.finish();
     let ledger = Ledger::open(&id, &market, Ok::<_, ()>(Some(value.as_slice())))

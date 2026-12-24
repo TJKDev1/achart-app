@@ -363,10 +363,7 @@ fn a_log_says_everything_once_and_again_when_asked() {
 
 #[test]
 fn an_order_that_no_account_sees_is_refused_with_all_it_asked_for() {
-    let refused = |row: Row, old: Option<&OpenOrder>| {
-        Fill::refusal(&Sent::new((row, true), 7), old, (7, reason::NO_PRICE))
-    };
-    let of = |row| refused(row, None);
+    let of = |row| Fill::refusal(&Sent::new((row, true), 7), None, (7, reason::NO_PRICE));
     let row = Row {
         time: 3,
         id: Some(4),
@@ -385,16 +382,6 @@ fn an_order_that_no_account_sees_is_refused_with_all_it_asked_for() {
         ..row
     };
     assert!(!of(buys).unwrap().closes);
-    // One that was to take the place of a stop says so, whatever else is wrong with it.
-    let stop = OpenOrder {
-        closes: true,
-        of: Some(2),
-        ..resting(name(true, 1, 4))
-    };
-    let moved = refused(buys, Some(&stop)).unwrap();
-    assert_eq!((moved.closes, moved.of), (true, Some(2)));
-    let buy = refused(row, Some(&resting(name(true, 1, 4)))).unwrap();
-    assert_eq!((buy.closes, buy.of), (false, None));
     let closes = Row {
         closes: true,
         ..buys
@@ -404,7 +391,11 @@ fn an_order_that_no_account_sees_is_refused_with_all_it_asked_for() {
         quantity: Some(f64::NAN),
         ..row
     };
-    assert_eq!(of(no_number).unwrap().asked, None);
+    let refused = of(no_number).unwrap();
+    assert_eq!(
+        (refused.asked, refused.closes, refused.of),
+        (None, false, None)
+    );
     for no_order in [
         Row { id: None, ..row },
         Row {
@@ -418,6 +409,40 @@ fn an_order_that_no_account_sees_is_refused_with_all_it_asked_for() {
     ] {
         assert_eq!(of(no_order), None);
     }
+}
+
+#[test]
+fn a_refused_stop_says_which_order_it_came_with() {
+    let of = |row: Row, old: Option<&OpenOrder>| {
+        let fill = Fill::refusal(&Sent::new((row, true), 7), old, (7, reason::NO_PRICE)).unwrap();
+        (fill.closes, fill.of)
+    };
+    let new = Row {
+        time: 3,
+        id: Some(4),
+        quantity: Some(-2.0),
+        stop: Some(10.0),
+        ..Row::default()
+    };
+    assert_eq!(of(new, None), (true, Some(3)), "its own time");
+    let instead = Row {
+        replaces: Some(1),
+        ..new
+    };
+    assert_eq!(of(instead, None), (true, None), "of an order nobody knows");
+    // The order it was to replace says it, whatever the row does.
+    let buys = Row {
+        quantity: Some(2.0),
+        ..instead
+    };
+    let rests = resting(name(true, 1, 4));
+    let stop = OpenOrder {
+        closes: true,
+        of: Some(2),
+        ..rests
+    };
+    assert_eq!(of(buys, Some(&stop)), (true, Some(2)));
+    assert_eq!(of(instead, Some(&rests)), (false, None));
 }
 
 #[test]

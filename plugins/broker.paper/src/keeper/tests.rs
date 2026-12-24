@@ -10,6 +10,8 @@ use crate::store::Pending;
 use crate::store::fake::{Ask, Fault, Shared};
 use crate::{Bar, Costs, Ledger, Market, Prices, Reason, Row, Time, UNTIL_CANCELLED};
 
+mod random;
+
 /// A keeper with the time of its last update and what it told since the last look.
 struct Run {
     keeper: Keeper<Shared>,
@@ -236,6 +238,35 @@ fn a_fill_that_was_saved_and_not_told_is_told_after_the_restart() {
     assert!(history.is_sorted_by_key(|answer| answer.time));
 }
 
+/// One save can fill more than one page, and all of them are told after a restart. What was told
+/// before that isn't read again, but for the newest page.
+#[test]
+fn all_pages_of_a_save_that_was_not_told_are_told_after_the_restart() {
+    let store = Shared::default();
+    let mut run = Run::opened(&store);
+    run.buy(PAGE);
+    run.buy(100);
+    run.send(&vec![order(0.01); 190]);
+    run.settle();
+    // The save of all 190 arrives, and the app ends before the store says so.
+    assert!(run.price(1.0).is_silent());
+    for _ in 0..2 {
+        assert!(run.answers().is_silent(), "two pages, then the account");
+    }
+    assert_eq!(run.ledger().unwrap().page_keys().count(), 3);
+
+    let opened = Run::new(&store).settle().opened.unwrap();
+    assert_eq!(opened.standing.position, 4.18);
+    assert_eq!(opened.history.len(), 100 + 190);
+    assert!(opened.history.is_sorted_by_key(|answer| answer.time));
+
+    // After another save only the newest page is read.
+    let mut run = Run::opened(&store);
+    run.buy(1);
+    let history = Run::new(&store).settle().opened.unwrap().history;
+    assert_eq!(history.len(), 100 + 190 + 1 - PAGE);
+}
+
 #[test]
 fn an_account_waits_for_the_page_of_its_history_but_not_for_a_damaged_one() {
     let store = Shared::default();
@@ -244,16 +275,21 @@ fn an_account_waits_for_the_page_of_its_history_but_not_for_a_damaged_one() {
     let page = run.ledger().unwrap().page_keys().next().unwrap();
 
     // The account is read, and the store fails with the page.
-    let mut run = Run::new(&store);
-    run.answers();
-    store.wrong(Ask::Get, Fault::Later(ErrorKind::Failed), 1);
-    let mut told = run.settle();
-    told.add(run.send(&[order(1.0)]));
-    assert!(told.opened.is_none());
-    assert_eq!(told.refused.len(), 1);
-    run.wait(BETWEEN_READS);
-    run.price(1.0);
-    assert_eq!(run.settle().opened.unwrap().history.len(), PAGE + 5);
+    for fault in [
+        Fault::Later(ErrorKind::Failed),
+        Fault::AtOnce(ErrorKind::Failed),
+    ] {
+        let mut run = Run::new(&store);
+        run.answers();
+        store.wrong(Ask::Get, fault, 1);
+        let mut told = run.settle();
+        told.add(run.send(&[order(1.0)]));
+        assert!(told.opened.is_none());
+        assert_eq!(told.refused.len(), 1);
+        run.wait(BETWEEN_READS);
+        run.price(1.0);
+        assert_eq!(run.settle().opened.unwrap().history.len(), PAGE + 5);
+    }
 
     for damaged in [Some(vec![1, 2, 3]), None] {
         let mut stored = store.0.borrow_mut();
@@ -678,6 +714,63 @@ fn a_reset_starts_once_and_is_told_once_it_is_saved() {
     // Nor does a new account start over at once.
     let mut run = Run::with(&Shared::default(), reset());
     assert!(run.settle().news.is_empty());
+}
+
+/// The store took the reset and said that it didn't. The next read finds it, and nothing after that
+/// is told as another beginning.
+#[test]
+fn a_reset_that_arrived_although_the_store_said_no_is_told_once() {
+    let store = Shared::default();
+    let mut run = Run::opened(&store);
+    run.send(&[limit(1.0, 50.0)]);
+    run.settle();
+    let reset = Wanted {
+        resets: 1,
+        ..wanted()
+    };
+    let mut run = Run::with(&store, reset);
+    store.wrong(Ask::Set, Fault::Lies, WRITES);
+    assert!(run.settle().is_silent());
+    assert!(run.settle().is_silent());
+    run.wait(BETWEEN_READS);
+    run.price(100.0);
+    let opened = run.settle().opened.unwrap();
+    let ended: Vec<_> = opened.history.iter().map(|answer| answer.reason).collect();
+    assert_eq!(ended, [Some(Reason::Reset)]);
+    run.send(&[order(1.0)]);
+    let told = run.settle();
+    assert_eq!((told.opened.is_none(), told.news.len()), (true, 1));
+}
+
+/// Half an account is worse than none: once it is full it couldn't be saved any more.
+#[test]
+fn an_account_whose_name_is_too_long_is_never_asked_for() {
+    let store = Shared::default();
+    let too_long = "BTC".repeat(100);
+    let long_market = Wanted {
+        market: too_long.clone(),
+        ..wanted()
+    };
+    let mut run = Run::with(&store, long_market);
+    for _ in 0..3 {
+        let mut told = run.settle();
+        told.add(run.send(&[order(1.0)]));
+        assert_eq!((told.opened.is_none(), told.refused.len()), (true, 1));
+        run.wait(BETWEEN_READS);
+    }
+    assert_eq!(store.asked(Ask::Get), 0);
+
+    let mut run = Run::new(&store);
+    for _ in 0..3 {
+        run.update(Update {
+            has_cause: true,
+            currency: Some(too_long.clone()),
+            ..Update::default()
+        });
+        run.wait(BETWEEN_READS);
+    }
+    assert_eq!(run.send(&[order(1.0)]).refused.len(), 1);
+    assert_eq!(store.asked(Ask::Get), 1, "it stays as long");
 }
 
 #[test]

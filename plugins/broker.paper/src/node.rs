@@ -110,10 +110,10 @@ impl<S: Store> Paper<S> {
         Whose::Other
     }
 
-    /// The market that `known` is, if a new account can begin in it. The log hears once why not.
-    fn usable(&mut self, known: Known) -> Option<Market> {
-        let is_unusable = known == Known::Unusable;
-        if is_unusable && !self.says_unusable && self.saved.is_none() {
+    /// Says once in the log if a new account waits for steps and those `known` can't be used.
+    fn say_unusable(&mut self, known: Known) {
+        let is_unusable = known == Known::Unusable && self.keeper.waits_for_market();
+        if is_unusable && !self.says_unusable {
             log(
                 LogLevel::Error,
                 &format!(
@@ -124,10 +124,6 @@ impl<S: Store> Paper<S> {
             );
         }
         self.says_unusable = is_unusable;
-        match known {
-            Known::Market(market) => Some(market),
-            Known::Nothing | Known::Unusable => None,
-        }
     }
 
     /// Refuses the orders in `rows` and leaves the cancels.
@@ -321,17 +317,17 @@ impl<S: Store> Node for Paper<S> {
             self.refuse_orders(&mut strategy_rows, (true, now));
             self.refuse_orders(&mut hand_rows, (false, now));
         }
-        let market = match whose {
-            Whose::Ours => {
-                let known = tables::market(bars.dataset, terms.dataset, self.has_terms);
-                self.usable(known)
-            }
-            Whose::Unknown | Whose::Other => None,
+        let known = match whose {
+            Whose::Ours => tables::market(bars.dataset, terms.dataset, self.has_terms),
+            Whose::Unknown | Whose::Other => Known::Nothing,
         };
         let told = self.keeper.update(Update {
             now,
             has_cause: inputs.iter().any(|input| !input.changes.is_empty()),
-            market,
+            market: match known {
+                Known::Market(market) => Some(market),
+                Known::Nothing | Known::Unusable => None,
+            },
             currency: named.map(|(_, currency)| currency.to_owned()),
             strategy_reset,
             strategy_rows,
@@ -339,6 +335,7 @@ impl<S: Store> Node for Paper<S> {
             hand_rows,
             newest: self.bars.newest,
         });
+        self.say_unusable(known);
         let anew = Anew {
             begins: context.starting_over() || told.opened.is_some(),
             saved: !told.news.is_empty(),

@@ -1,6 +1,7 @@
 //! Tests that a position keeps its stop: when it is moved, when a part is sold, and when other
 //! orders end.
 
+use super::closing::{aside, cancel};
 use super::{Paper, bar, decided, fills, limit, live, order, reasons, stop, stop_of, tick, why};
 use crate::account::{Answer, Reason, Step};
 use crate::{Name, Row, UNTIL_CANCELLED};
@@ -538,4 +539,20 @@ fn buying_more_cuts_no_sale() {
     assert_eq!(why(&paper.see(tick(0, 100.0))), []);
     let expected = [(limit_name, -2.0), (stop_name, -2.0), (stop_of(buy), -3.0)];
     assert_eq!(paper.resting(), expected);
+}
+
+/// What a strategy sells at once may count on the same coins as an order by hand, also when both come
+/// back in one step and the strategy's is first.
+#[test]
+fn a_stop_by_hand_comes_back_beside_a_strategys_sale_for_one_bar() {
+    let mut paper = holding(10.0);
+    let (theirs, _) = strategy(&mut paper, (10, 0), until(None, stop(-8.0, 80.0)));
+    let (mine, _) = hand(&mut paper, stop(-4.0, 95.0));
+    let (sale, _) = hand(&mut paper, order(-8.0));
+    assert_eq!(aside(&paper), [theirs, mine]);
+    hand(&mut paper, cancel(sale));
+    assert_eq!(aside(&paper), []);
+    let answers = paper.see(tick(0, 90.0));
+    assert_eq!(fills(&answers), [(mine, -4.0, 90.0)]);
+    assert_eq!(paper.position(), 6.0);
 }

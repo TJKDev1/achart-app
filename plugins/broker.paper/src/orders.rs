@@ -61,6 +61,20 @@ pub struct Row {
     pub late: bool,
 }
 
+impl Row {
+    /// Whether the order it asks for closes, and the time of the order that one came with, for the
+    /// answer that refuses it. `old` says both of the order it was to replace, if that one is known.
+    pub(crate) fn refused(&self, old: Option<(bool, Option<Time>)>) -> (bool, Option<Time>) {
+        let sells = self
+            .quantity
+            .is_some_and(|quantity| quantity.is_finite() && quantity.is_sign_negative());
+        let is_new_stop = sells && self.stop.is_some() && self.replaces.is_none();
+        // A stop placed by itself has its own time there.
+        let own = || is_new_stop.then_some(self.time);
+        old.unwrap_or_else(|| (self.closes || sells, own()))
+    }
+}
+
 /// How long an order lives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Life {

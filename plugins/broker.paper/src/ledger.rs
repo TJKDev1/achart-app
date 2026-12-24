@@ -16,6 +16,11 @@ pub(crate) const PAGE: usize = 128;
 /// page takes about 10 KB, and the store writes its whole file at each save.
 pub(crate) const MAX_PAGES: u64 = 16;
 
+/// The most bytes of an account's id and of its market's name, and those of its currency. With longer
+/// ones the fullest account is more than the store takes in one call.
+pub(crate) const MAX_NAME: usize = 200;
+pub(crate) const MAX_CURRENCY: usize = 20;
+
 /// Why a stored value can't be read. The value stays as it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unreadable {
@@ -30,6 +35,8 @@ pub enum Unreadable {
     Another,
     /// An account is there by now, though the first answer had none. It can be read.
     Found,
+    /// Its id, its market or its currency is too long to be saved (see [`Title::fits`]).
+    TooLong,
 }
 
 /// What to put in the store, from [`Ledger::save`].
@@ -41,6 +48,7 @@ pub struct Save {
     run: u64,
     pages: u64,
     given_up: u64,
+    newest_from: u64,
     /// The `changes` and the `answered` of the ledger it was made from.
     changes: u64,
     answered: u64,
@@ -71,7 +79,8 @@ pub struct Title {
     /// What tells its market from every other: the source and the symbol, such as
     /// `src.kraken:BTC/USD`. It takes at most 200 bytes.
     pub market: String,
-    /// The currency of its cash, such as `USD`. It is empty if the source doesn't say it.
+    /// The currency of its cash, such as `USD`. It is empty if the source doesn't say it. It takes at
+    /// most 20 bytes.
     pub currency: String,
 }
 
@@ -85,8 +94,8 @@ pub struct Title {
 /// 1. It reads the value under [`key`](Self::key) and [opens](Self::open) the account with it. If
 ///    nothing is there, it reads the store's keys and [begins](Self::begin) a new one. If either
 ///    gives an error, it writes nothing and refuses every order. An order may have filled in the
-///    last save before a restart without being told, so it also reads the newest of the
-///    [pages](Self::page_keys) and tells at least the last 128 orders that ended.
+///    last save before a restart without being told, so it also reads the
+///    [pages of that save](Self::newest_page_keys) and tells what they have, too.
 /// 2. It passes on each [step](Self::step). While [`needs_save`](Self::needs_save), it makes a
 ///    [save](Self::save) and stores its values one after another.
 /// 3. Once the last one is stored, [`stored`](Self::stored) gives what it may tell. So no answer
@@ -117,6 +126,9 @@ pub struct Ledger {
     /// account in the store doesn't count on any more.
     given_up: u64,
     stored_given_up: u64,
+    /// The first page that the last save in the store wrote, or would have. A restart right after it
+    /// has nothing to tell from the pages before that.
+    newest_from: u64,
     /// The history after those pages.
     recent: Vec<Answer>,
     /// How often something changed that a restart must not lose, and how often when it was stored.
@@ -161,12 +173,14 @@ impl Ledger {
         let run = from.take().map(u64::from_le_bytes)?;
         let pages = from.take().map(u64::from_le_bytes)?;
         let given_up = from.take().map(u64::from_le_bytes)?;
+        let newest_from = from.take().map(u64::from_le_bytes)?;
         let recent = Answer::read_all(&mut from)?;
         from.finish()?;
         Ok(Some(Self {
             pages,
             given_up,
             stored_given_up: given_up,
+            newest_from,
             recent,
             ..Self::with(title, (run, account))
         }))
@@ -180,12 +194,15 @@ impl Ledger {
     ///
     /// If the store couldn't say, or has an account with this id by now, as another node of the
     /// broker can save one meanwhile. Also if it only has pages of one. Then that account is lost and
-    /// this isn't a new one.
+    /// this isn't a new one. And if `title` doesn't [fit](Title::fits).
     pub fn begin<E>(
         title: Title,
         keys: Result<&[String], E>,
         (run, fresh): (u64, Account),
     ) -> Result<Self, Unreadable> {
+        if !title.fits() {
+            return Err(Unreadable::TooLong);
+        }
         let keys = keys.or(Err(Unreadable::Failed))?;
         if keys.contains(&Self::key(&title.id)) {
             return Err(Unreadable::Found);
@@ -206,6 +223,7 @@ impl Ledger {
             pages: 0,
             given_up: 0,
             stored_given_up: 0,
+            newest_from: 0,
             recent: Vec::new(),
             changes: 0,
             stored_changes: 0,
@@ -251,6 +269,7 @@ impl Ledger {
         self.pages = 0;
         self.given_up = 0;
         self.stored_given_up = 0;
+        self.newest_from = 0;
         self.recent.clear();
         self.changes += 1;
         self.take_down(ended);
@@ -287,6 +306,7 @@ impl Ledger {
         to.put(self.run.to_le_bytes());
         to.put(pages.to_le_bytes());
         to.put(given_up.to_le_bytes());
+        to.put(self.pages.to_le_bytes());
         Answer::write_all(rest, &mut to);
         values.push((Self::key(&self.title.id), to.finish()));
         Save {
@@ -294,6 +314,7 @@ impl Ledger {
             run: self.run,
             pages,
             given_up,
+            newest_from: self.pages,
             changes: self.changes,
             answered: self.answered,
             open_orders: self.account.open_orders(),
@@ -307,6 +328,7 @@ impl Ledger {
         self.stored_run = self.stored_run.max(save.run);
         self.stored_changes = self.stored_changes.max(save.changes);
         if save.run == self.run {
+            self.newest_from = self.newest_from.max(save.newest_from);
             // What came since comes after them.
             while self.pages < save.pages {
                 self.recent.drain(..PAGE);
@@ -354,6 +376,16 @@ impl Ledger {
         pages.map(|page| self.page_key(page))
     }
 
+    /// The keys of the pages to read right after [`open`](Self::open), oldest first: the newest one,
+    /// and all that came with the last save, as nobody may have been told what they have.
+    #[must_use]
+    pub fn newest_page_keys(&self) -> std::vec::IntoIter<String> {
+        let newest = self.pages.saturating_sub(1);
+        let from = self.newest_from.min(newest).max(self.given_up);
+        let keys: Vec<_> = (from..self.pages).map(|page| self.page_key(page)).collect();
+        keys.into_iter()
+    }
+
     /// Whether `key` in the store is a page the saved account doesn't count on, from before it started
     /// over or one it gave up. Such a page can be deleted.
     #[must_use]
@@ -371,6 +403,14 @@ impl Ledger {
 }
 
 impl Title {
+    /// Whether each part is short enough for the fullest account to be saved.
+    #[must_use]
+    pub fn fits(&self) -> bool {
+        self.id.len() <= MAX_NAME
+            && self.market.len() <= MAX_NAME
+            && self.currency.len() <= MAX_CURRENCY
+    }
+
     fn write(&self, to: &mut Writer) {
         for text in [&self.id, &self.market, &self.currency] {
             to.text(text);

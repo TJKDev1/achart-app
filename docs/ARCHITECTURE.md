@@ -1622,6 +1622,8 @@ The account's also has its name and its market. One that is damaged, from a newe
 another market is an error without an account, so nothing writes over it. An account that starts over
 has pages of its own, and the old ones can be deleted once it is saved. It still knows the rows it
 took in, so none counts twice. A test keeps the largest account under the 64 KiB of one host call.
+For that the id and the market's name may take 200 bytes each and the currency 20. An account with
+longer ones never begins, and the log says so.
 
 A test runs random orders and prices, sometimes with a restart in between, and works out the cash,
 the coins and their average cost a second time from the fills alone after every step. It also keeps
@@ -1639,8 +1641,9 @@ market's terms, and the outputs of engine ADR 0105: `fills`, `hand_fills`, `open
   orders are refused, since the next read may find an account, so a failed read never becomes a new
   account. It reads again when something else wakes it, at most every 5 seconds. A new account
   begins only if the store's keys, listed right before that, have neither the account nor a page of
-  it. The newest page of the history is read with the account, so at least the last 128 orders that
-  ended are told after a restart, also one that filled in the last save and was never told.
+  it. The pages that the last save wrote, or at least the newest one, are read with the account. So
+  what filled in that save is told after a restart, however much it was, and so are at least the
+  last 128 orders that ended.
 - *Saving.* An answer is told only once it is saved. A save that the store refuses three times drops
   the account and reads it again, and what was saved says which orders arrived. The refusals that the
   node gives itself, without an account or for another market, aren't saved.

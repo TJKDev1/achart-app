@@ -300,8 +300,9 @@ impl Doing<'_> {
         };
         let live = || sales().filter(|order| !order.sells_at_market() && !order.aside);
         let mut claimed: i64 = live().map(|order| order.size).sum();
+        // An order by hand can have the coins of these too, also of one that comes back here.
         let left_over = live().filter(|order| order.sells_what_is_left());
-        let left_over: i64 = left_over.map(|order| order.size).sum();
+        let mut left_over: i64 = left_over.map(|order| order.size).sum();
         let [by_hand, by_strategy] = [false, true].map(|strategy| -> i64 {
             let waits = |order: &&Order| order.sells_at_market() && order.name.strategy == strategy;
             sales().filter(waits).map(|order| order.size).sum()
@@ -327,6 +328,9 @@ impl Doing<'_> {
                 order.fresh = true;
                 order.after = order.after.max(after);
                 claimed += size;
+                if order.sells_what_is_left() {
+                    left_over += size;
+                }
             }
         }
     }
@@ -334,7 +338,6 @@ impl Doing<'_> {
     /// Refuses the `row` that asks for an order called `name`.
     pub(super) fn refuse(&mut self, name: Name, row: &Row, reason: Reason) {
         let known = |number: Option<f64>| number.filter(|number| number.is_finite());
-        let asked = known(row.quantity);
         // What it was to replace says what it would have been.
         let old = row.replaces.and_then(|time| {
             let old = Name { time, ..name };
@@ -342,11 +345,9 @@ impl Doing<'_> {
             let mut known = self.account.resting.iter().chain(expired);
             known.find(|order| order.name == old)
         });
-        let of = old.and_then(|old| old.of);
-        let is_sale = asked.is_some_and(f64::is_sign_negative);
-        let closes = old.map_or(row.closes || is_sale, |old| old.side == Side::Sell);
+        let (closes, of) = row.refused(old.map(|old| (old.side == Side::Sell, old.of)));
         let answer = Answer {
-            asked,
+            asked: known(row.quantity),
             limit: known(row.limit),
             stop: known(row.stop),
             closes,
