@@ -117,16 +117,20 @@
 //! - At most one stop and one target rest on a claim. A limit order in the place of a stop is none of
 //!   them, and shares the claim all the same.
 //! - A row that moves one of them was decided on at its time. If the other sold since then, the moved
-//!   one gets no more than both would still sell. The account knows its last 20 such sales.
+//!   one gets no more than both would still sell. The account knows its last 20 such sales. A row that
+//!   could be from before an older one is refused as late, so the order it names stays, whose size is
+//!   right.
 //!
 //! The market says how many of a stop and a target an order may carry, and one with more is refused
 //! as invalid. That is 1 on Kraken, where an order has room for one, and 2 if the source doesn't say
 //! it. A stop with a `take_profit` counts as both.
 //!
-//! # By hand first
+//! # Which goes first
 //!
 //! At each price the orders by hand trade before those of a strategy, whichever came first (engine ADR
-//! 0105):
+//! 0105). Of each of the two the sales at the market and for one bar go first, then the others in the
+//! order they came, and targets last, as in the engine's `BacktestBroker`. One that took the place of
+//! another came when its own row did. Between orders by hand and a strategy's more holds:
 //!
 //! - A strategy's sale at the market or for one bar claims nothing against an order by hand while it
 //!   waits for its price. When it trades, it sells what orders by hand leave, or ends if that is
@@ -163,8 +167,12 @@
 //!
 //! At most 200 orders rest besides replacements of them, 50 more if they sell, and 50 more again if
 //! they sell at the market, so the user can always get out. A buy with a stop and a target counts as
-//! the two it leaves. An input can place 200 orders at one time. With that a saved account stays
-//! under the 64 KiB the store takes in one call.
+//! the two it leaves. With that a saved account stays under the 64 KiB the store takes in one call.
+//!
+//! An input can use 200 names at one time, and the next row of that time is refused, also one that
+//! sells. The stops and targets that its orders leave have names of that time too. So a strategy that
+//! places 67 buys with both in one bar can send nothing more in that bar once they filled, not even a
+//! sale of everything. A cancel is always taken in.
 //!
 //! # Saving
 //!
@@ -172,7 +180,7 @@
 //! an answer out only once it is stored. The store has the account and the newest part of the
 //! history in one value, and the older parts in pages of 128 orders that are never changed, so a
 //! history of any length is read page by page. Each value begins with a version and a checksum. One
-//! that is damaged, from a newer version, of another market or with another id gives an error and no
+//! that is damaged, from another version, of another market or with another id gives an error and no
 //! account, so nothing writes over it. In a full store the oldest page gives way to the account.
 //!
 //! What was saved goes on as after a gap: the price from before counts as seen.
@@ -193,7 +201,8 @@
 //! | Cash | No limit | A buy needs it |
 //! | Sales | Can go below 0, unless `closes` is set | Cut down to what is held |
 //! | Fee and slippage | None | Both |
-//! | The stop of an order | Refuses the order | As in engine ADR 0105 |
+//! | A row from before more sales than the last 20 | Counts all of them | Refused |
+//! | Many orders at once | No limit | See "Limits" |
 //! | A row dated before the last one | Taken in, as history | Refused |
 
 mod account;
