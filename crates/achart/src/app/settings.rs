@@ -10,7 +10,6 @@ use achart_desktop::{
 };
 use achart_draw::input::{Input, TextEvent};
 use achart_draw::theme::Mode;
-use achart_host::LayerValues;
 use achart_host::settings_schema::{Field, FieldKind, SettingsSchema, ToSchema};
 
 use super::palette::series_style;
@@ -392,14 +391,15 @@ impl AChart {
             scope: TargetScope::Defaults,
             variant: to.clone(),
         };
-        let held = value_in(host, &target, field);
+        let in_file = in_preferences(host, &target, field);
         let before = self.content_revision(host);
         host.graph_mut().begin_group_with_label(label);
         let made = edit_and_feed(host, |host| {
             set_in_layer(host, &target, field, Some(value.clone()))?;
             set_in_layer(host, from, field, None).inspect_err(|_| {
-                // Taking the group back doesn't take back the preferences file.
-                if let Err(error) = set_in_layer(host, &target, field, held) {
+                // Taking the group back doesn't take back the preferences file. If it is what
+                // failed, it keeps the value it has now.
+                if let Err(error) = set_in_layer(host, &target, field, in_file) {
                     report(&format!("couldn't put `{field}` back: {error}"));
                 }
             })
@@ -488,12 +488,19 @@ impl AChart {
     }
 }
 
-/// The value `field` has in the layer `target`, if it holds one.
-fn value_in(host: &Host, target: &LayerTarget, field: &str) -> Option<Setting> {
-    match host.settings_layer(target) {
-        Ok(Some(LayerValues::Applied(values))) => values.get(field).cloned(),
-        Ok(Some(LayerValues::Newer(_) | LayerValues::Unreadable) | None) | Err(_) => None,
-    }
+/// The value of `field` that the preferences file holds in your defaults for the variant of
+/// `target`. The workspace's copy may hold another.
+fn in_preferences(host: &Host, target: &LayerTarget, field: &str) -> Option<Setting> {
+    let file = charts::your_defaults(host, &target.plugin);
+    let values = if target.variant == Variant::All {
+        Some(&file.values)
+    } else {
+        let mut rules = file.variants.iter();
+        rules
+            .find(|(rule, _)| *rule == target.variant)
+            .map(|(_, values)| values)
+    };
+    values?.get(field).cloned()
 }
 
 /// Sets `field` in the layer `target` to `value`, or takes it out with `None`. Your defaults, for

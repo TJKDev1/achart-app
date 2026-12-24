@@ -297,6 +297,8 @@ pub(super) fn track_end(theme: &Theme, switch: Rect, button: Rect) -> Vec<Comman
     let mut triangles = rounded
         .first()
         .map_or_else(Vec::new, |&from| shadow::fan(from, &rounded));
+    // The points go clockwise from the top left corner, as many on each corner's arc, so the arcs
+    // at the switch's right end are the second and the third.
     let round = shadow::rounded_outline(switch, radius);
     let arc = round.len() / 4;
     let (top, foot) = (switch.y, switch.y + switch.height);

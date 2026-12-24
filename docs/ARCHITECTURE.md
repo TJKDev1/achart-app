@@ -1080,17 +1080,25 @@ where the value was set, the value, the next one it covers, the default, and wha
 it. Reset takes the value out of the layer that set it. "Use on all charts" and "Only BTC charts"
 send an `Action::Move`. `AChart` sets the value in your defaults, or in their rule for the chart's
 symbol or its symbol and timeframe, then takes it out of the layer that had it, in one undo group.
-If either fails, it writes the file's old value back and abandons the group, so the steps to undo
-and redo stay as they were. After a move out of the All charts page, the page goes on to the rule.
+If either fails, it writes the value the file had back and abandons the group, so the steps to undo
+and redo stay as they were. Only the file can be left half done, if it can't be written any more
+after the first of the two: the engine has no call yet that makes both in one write. After a move
+out of the All charts page, the page goes on to the rule.
 
-`origin.rs` offers a place only if the move changes nothing else. The place has to be one of the
-layers this chart resolves from, so a source that several charts read and a plugin that isn't drawn
-on charts have none. No rule may lose a value of its own, and no other value may cover the moved one
-here. A line's column stays, since it is one of what the line draws. The card is drawn last and
-takes every event while it is open, so Escape or a press outside closes the card and not Settings.
-While the picker or a list of the form is open, the form likewise hears of each input first. A
-colour in Search opens the same picker, an `achart_desktop::ColourPicker` that the screen holds and
-draws last, and every place that names a colour uses the form's `colour_label`.
+`origin.rs` offers a place only if this chart reads it, no layer between the two holds a value, and
+no rule of your defaults loses by the move. The first means that a source several charts read and a
+plugin that isn't drawn on charts have none. This chart's own value may still cover a default that
+goes from all charts to a rule. A rule may lose neither its value nor its charts: a rule for a
+symbol goes before one for a timeframe, so "Only BTC charts" isn't offered while any timeframe's
+rule holds a value. A default for all charts goes to a rule only if no other rule holds one for the
+same charts. The checks read both places a move writes: the preferences file, which another
+workspace may have changed, and this workspace's copy. The engine doesn't list the copy's rules, so
+of those `Rules` asks for each timeframe an open chart or the file names. A line's column stays,
+since it is one of what the line draws. The card is drawn last and takes every event while it is
+open, so Escape or a press outside closes the card and not Settings. While the picker or a list of
+the form is open, the form likewise hears of each input first. A colour in Search opens the same
+picker, an `achart_desktop::ColourPicker` that the screen holds and draws last, and every place that
+names a colour uses the form's `colour_label`.
 
 **The preview.** The page of a plugin that draws on the chart, or of one of its objects, has a
 small chart on its right, which shows what an edit does while the dialog covers the window's own.

@@ -1,13 +1,15 @@
 //! The card a changed value's dot opens: where the value was set, what it covers, Reset, and the
 //! charts it can be moved to (`docs/SETTINGS.md` §6).
 
+use std::collections::BTreeSet;
+
 use achart_core::{ChartId, Owner, Setting};
 use achart_desktop::{FormWithoutNode, Host, LayerTarget, Subject, TargetScope, Variant};
 use achart_draw::text::Measure;
 use achart_draw::theme::{LengthToken, Lengths, Theme};
 use achart_draw::{Command, Paint, Rect};
 use achart_host::settings_schema::{Field, FieldKind};
-use achart_host::{FormEntry, Resolved, Source, View};
+use achart_host::{FormEntry, LayerValues, Resolved, Source, View};
 use achart_ui::{Card, CardPlace};
 
 use super::EditTarget;
@@ -175,22 +177,17 @@ impl Layers<'_> {
             .position(|layer| layer.scope == TargetScope::Defaults && layer.variant == *variant)
     }
 
-    /// Whether a value of `field` can go from the layer at `from` to your defaults for `to` with
-    /// nothing else changing: no rule loses a value of its own, and no other value covers the moved
-    /// one on this chart.
+    /// Whether a value of `field` can go from the layer at `from` to your defaults for `to`, as far
+    /// as this chart goes: it reads the place, and no layer between the two holds a value, which
+    /// would cover the moved one. Your default for all charts may be there already and is replaced,
+    /// as "Use on all charts" says. What the rules of your defaults lose is for [`Rules`].
     fn can_move(&self, field: &Field, from: usize, to: &Variant) -> bool {
         if self.stack.get(from).is_some_and(is_yours_for_all) {
             return self.can_narrow(field, to);
         }
-        let Some(place) = self.place_of(to) else {
-            return false;
-        };
-        let is_in_the_way = |setter: usize| {
-            // Only your default for all charts may give way, as "Use on all charts" says.
-            (place < setter && setter < from) || (setter == place && self.is_rule(place))
-        };
         let mut setters = self.resolved.setters(&field.name).iter().copied();
-        !setters.any(is_in_the_way)
+        self.place_of(to)
+            .is_some_and(|place| !setters.any(|setter| place < setter && setter < from))
     }
 
     /// As [`can_move`](Self::can_move), for your default for all charts and the rule `to`. A rule
@@ -204,6 +201,81 @@ impl Layers<'_> {
         self.stack.get(index).is_some_and(|layer| {
             layer.scope == TargetScope::Defaults && layer.variant != Variant::All
         })
+    }
+}
+
+/// Your defaults for a plugin that hold a value of one field, in the two places a move writes: the
+/// preferences file and this workspace's copy of it. They differ once another workspace changed the
+/// file.
+struct Rules {
+    /// The file's value for all charts.
+    in_file_for_all: Option<Setting>,
+    /// The rules with a value, in either place.
+    held: Vec<Variant>,
+}
+
+impl Rules {
+    /// The rules of `plugin` that hold a value of `field`. The engine lists those of the file but
+    /// not those of the copy, so of the copy these are the rules for a timeframe that the file or an
+    /// open chart names. What the copy holds for this chart is in its [`Layers`].
+    fn of(host: &Host, plugin: &str, field: &str) -> Self {
+        let file = crate::charts::your_defaults(host, plugin);
+        let in_file = file.variants.iter();
+        let mut held: Vec<Variant> = in_file
+            .filter(|(_, values)| values.get(field).is_some())
+            .map(|(rule, _)| rule.clone())
+            .collect();
+        let shown = host.graph().charts().map(|(_, chart)| &chart.timeframe);
+        let named = file.variants.iter().filter_map(|(rule, _)| match rule {
+            Variant::Timeframe(timeframe) => Some(timeframe),
+            Variant::All | Variant::Symbol(_) | Variant::Both { .. } => None,
+        });
+        let timeframes: BTreeSet<&String> = shown.chain(named).collect();
+        let in_copy = timeframes
+            .into_iter()
+            .filter(|timeframe| !timeframe.is_empty());
+        held.extend(in_copy.cloned().map(Variant::Timeframe).filter(|rule| {
+            let layer = LayerTarget {
+                variant: rule.clone(),
+                ..your_defaults(plugin)
+            };
+            value_in(host, &layer, field).is_some()
+        }));
+        Self {
+            in_file_for_all: file.values.get(field).cloned(),
+            held,
+        }
+    }
+
+    /// Whether a value of a chart can go to `to` with every rule keeping its value and its charts. A
+    /// rule for a symbol goes before every rule for a timeframe, so it would take charts from them.
+    fn let_in(&self, to: &Variant) -> bool {
+        !self.held.iter().any(|rule| {
+            rule == to || matches!((rule, to), (Variant::Timeframe(_), Variant::Symbol(_)))
+        })
+    }
+
+    /// As [`let_in`](Self::let_in), for `value`, your default for all charts, which the rule `to`
+    /// gets. The file has to have the same default, or it would lose another, and no rule may show
+    /// on the charts of `to` in its place.
+    fn let_narrow(&self, value: &Setting, to: &Variant) -> bool {
+        let is_the_files = self.in_file_for_all.as_ref().is_none_or(|own| own == value);
+        let shows_there = |rule: &Variant| {
+            let Variant::Both { symbol, timeframe } = to else {
+                return false;
+            };
+            *rule == Variant::Symbol(symbol.clone())
+                || *rule == Variant::Timeframe(timeframe.clone())
+        };
+        is_the_files && self.let_in(to) && !self.held.iter().any(shows_there)
+    }
+}
+
+/// The value the layer `target` holds for `field`.
+fn value_in(host: &Host, target: &LayerTarget, field: &str) -> Option<Setting> {
+    match host.settings_layer(target) {
+        Ok(Some(LayerValues::Applied(values))) => values.get(field).cloned(),
+        Ok(Some(LayerValues::Newer(_) | LayerValues::Unreadable) | None) | Err(_) => None,
     }
 }
 
@@ -264,9 +336,10 @@ fn narrowed(
         stack: &form.stack,
         resolved: &form.resolved,
     };
-    let rules = rules_on(host, Some(chart), plugin).into_iter();
-    rules
-        .filter(|to| layers.can_narrow(field, to))
+    let rules = Rules::of(host, plugin, &field.name);
+    rules_on(host, Some(chart), plugin)
+        .into_iter()
+        .filter(|to| layers.can_narrow(field, to) && rules.let_narrow(value, to))
         .map(|to| Move {
             from: from.clone(),
             to,
@@ -293,10 +366,10 @@ pub(super) struct ObjectPage<'a> {
 pub(super) fn of_subject(page: ObjectPage<'_>, entry: &FormEntry<'_>) -> Option<Origin> {
     let ObjectPage {
         host,
-        chart,
         subject,
         stack,
         target,
+        ..
     } = page;
     let index = match entry.source {
         _ if entry.own => target,
@@ -318,20 +391,7 @@ pub(super) fn of_subject(page: ObjectPage<'_>, entry: &FormEntry<'_>) -> Option<
     }
     values.push(OriginValue::new("Default", field, &field.default_value()));
     let label = labels.get(index)?;
-    let layers = Layers {
-        stack,
-        resolved: &resolved,
-    };
-    let moves = places_for(layer, field, rules_on(host, chart, &layer.plugin))
-        .into_iter()
-        .filter(|to| layers.can_move(field, index, to))
-        .map(|to| Move {
-            from: layer.clone(),
-            to,
-            field: field.name.clone(),
-            value: value.clone(),
-        })
-        .collect();
+    let moves = moves_from(page, index, &resolved, (field, &value));
     Some(Origin {
         set: match layer.scope {
             TargetScope::Defaults => set_for(label),
@@ -350,6 +410,41 @@ pub(super) fn of_subject(page: ObjectPage<'_>, entry: &FormEntry<'_>) -> Option<
         reset: layer_reset(layer, field),
         moves,
     })
+}
+
+/// The moves of `value`, which the layer at `index` of `page`'s stack sets for `field`, to your
+/// defaults.
+fn moves_from(
+    page: ObjectPage<'_>,
+    index: usize,
+    resolved: &Resolved,
+    (field, value): (&Field, &Setting),
+) -> Vec<Move> {
+    let ObjectPage {
+        host, chart, stack, ..
+    } = page;
+    let Some(layer) = stack.get(index) else {
+        return Vec::new();
+    };
+    let layers = Layers { stack, resolved };
+    let rules = Rules::of(host, &layer.plugin, &field.name);
+    let is_let_in = |to: &Variant| {
+        if is_yours_for_all(layer) {
+            rules.let_narrow(value, to)
+        } else {
+            rules.let_in(to)
+        }
+    };
+    places_for(layer, field, rules_on(host, chart, &layer.plugin))
+        .into_iter()
+        .filter(|to| layers.can_move(field, index, to) && is_let_in(to))
+        .map(|to| Move {
+            from: layer.clone(),
+            to,
+            field: field.name.clone(),
+            value: value.clone(),
+        })
+        .collect()
 }
 
 /// Which of your defaults the card offers for a value of `field` set in `layer`, where `rules` are

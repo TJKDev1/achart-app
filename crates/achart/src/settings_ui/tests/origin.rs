@@ -1,6 +1,6 @@
 //! Tests of the card a changed value's dot opens.
 
-use achart_core::Setting;
+use achart_core::{Setting, Settings};
 use achart_desktop::{Host, LayerTarget, MultiWindowApp, PresetId, Subject, TargetScope, Variant};
 use achart_draw::input::{NamedKey, TextEvent};
 use achart_draw::theme::{ColorToken, LengthToken, Lengths, Mode, Theme, ThemeFile};
@@ -429,13 +429,16 @@ fn a_value_moves_only_where_it_changes_nothing_else() {
     let theme = Theme::new(Mode::Dark);
     let (all, btc_charts, both) = ("Use on all charts", "Only BTC charts", "Only BTC 1h charts");
     let hourly = Variant::Timeframe("1h".into());
+    let four_hours = Variant::Timeframe("4h".into());
     // The rule that holds 9, then where the average's own 50 and the 100 for all charts may go.
-    let cases: [(Option<Variant>, &[&str], &[&str]); 4] = [
+    let cases: [(Option<Variant>, &[&str], &[&str]); 5] = [
         (None, &[all, btc_charts, both], &[btc_charts, both]),
         // It would cover a 50 for all charts here, and lose its 9 to another for BTC.
         (Some(btc()), &[both], &[]),
         (Some(btc_1h()), &[], &[]),
-        (Some(hourly), &[btc_charts, both], &[]),
+        // One for BTC would take this chart, or its 4h charts, from the timeframe's rule.
+        (Some(hourly), &[both], &[]),
+        (Some(four_hours), &[all, both], &[both]),
     ];
     for (held, own, everywhere) in cases {
         if let Some(variant) = &held {
@@ -462,6 +465,70 @@ fn a_value_moves_only_where_it_changes_nothing_else() {
             rule(&mut fx, variant, None);
         }
     }
+}
+
+/// Sets the length in this workspace's copy of your defaults for `variant`, or empties it, and leaves
+/// the preferences file as another workspace saved it.
+fn in_copy(fx: &mut Fixture, variant: Variant, length: Option<i64>) {
+    let values = length.map_or_else(Settings::new, |length| {
+        Settings::new().with("length", length)
+    });
+    let copy = defaults_of(MOVING_AVERAGE, variant);
+    fx.host.set_settings_layer(&copy, &values).unwrap();
+}
+
+#[test]
+fn a_value_moves_only_where_it_replaces_nothing_another_workspace_saved() {
+    let (mut fx, node, _) = with_average("origin-other-workspace");
+    fx.host.set_chart_timeframe(fx.chart, "1h".into()).unwrap();
+    set_for_all(&mut fx.host, MOVING_AVERAGE, "length", Setting::Int(100));
+    let theme = Theme::new(Mode::Dark);
+    // Where the average's own 50, and the 100 for all charts on its page, may go.
+    let offered = |fx: &Fixture| {
+        let mut ui = average_page(fx, node);
+        let own = labels(&moves(&mut ui, fx.env(&theme), "length"));
+        let change = ChromeMessage::ChangeFor {
+            subject: Subject::Node(node),
+            target: defaults_of(MOVING_AVERAGE, Variant::All),
+        };
+        send(&mut ui, &fx.host, vec![change]);
+        (own, labels(&moves(&mut ui, fx.env(&theme), "length")))
+    };
+    let (all, btc_charts, both) = ("Use on all charts", "Only BTC charts", "Only BTC 1h charts");
+    let nowhere: [&str; 0] = [];
+    assert_eq!(offered(&fx).1, [btc_charts, both]);
+
+    // Rules only the file has.
+    rule(&mut fx, &btc(), Some(9));
+    in_copy(&mut fx, btc(), None);
+    let (own, everywhere) = offered(&fx);
+    assert_eq!((own, everywhere), (vec![all.into(), both.into()], vec![]));
+    rule(&mut fx, &btc(), None);
+    rule(&mut fx, &btc_1h(), Some(9));
+    in_copy(&mut fx, btc_1h(), None);
+    let (own, everywhere) = offered(&fx);
+    assert_eq!(own, [all, btc_charts]);
+    assert_eq!(everywhere, [btc_charts]);
+    rule(&mut fx, &btc_1h(), None);
+    let hourly = Variant::Timeframe("1h".into());
+    rule(&mut fx, &hourly, Some(9));
+    in_copy(&mut fx, hourly.clone(), None);
+    let (own, everywhere) = offered(&fx);
+    assert_eq!(own, [all, both]);
+    assert_eq!(everywhere, nowhere);
+    rule(&mut fx, &hourly, None);
+    // One only the copy has, for the timeframe of this chart.
+    in_copy(&mut fx, hourly.clone(), Some(9));
+    let (own, everywhere) = offered(&fx);
+    assert_eq!(own, [both]);
+    assert_eq!(everywhere, nowhere);
+    in_copy(&mut fx, hourly, None);
+    // Another default for all charts, which narrowing this one would take out of the file.
+    set_for_all(&mut fx.host, MOVING_AVERAGE, "length", Setting::Int(120));
+    in_copy(&mut fx, Variant::All, Some(100));
+    let (own, everywhere) = offered(&fx);
+    assert_eq!(own, [all, btc_charts, both]);
+    assert_eq!(everywhere, nowhere);
 }
 
 #[test]
@@ -537,11 +604,11 @@ fn a_rule_reaches_only_what_belongs_to_a_chart() {
     assert_eq!(on(&fx, CANDLES), []);
 }
 
-/// Moves the average's length to your defaults for all charts, from the layer `from`.
-fn move_length(fx: &mut Fixture, from: LayerTarget) {
+/// Moves the average's length to your defaults for `to`, from the layer `from`.
+fn move_length(fx: &mut Fixture, from: LayerTarget, to: Variant) {
     let moved = Action::Move(Move {
         from,
-        to: Variant::All,
+        to,
         field: "length".into(),
         value: Setting::Int(50),
     });
@@ -549,8 +616,8 @@ fn move_length(fx: &mut Fixture, from: LayerTarget) {
         .apply_settings_actions(&mut fx.host, fx.window, vec![moved]);
 }
 
-/// What a failed move must leave as it was: the steps to undo and redo, and the length in the
-/// average's own layer and in your defaults.
+/// What a failed move must leave as it was: the steps to undo and redo, what the earlier step did
+/// to the chart, and the length in the average's own layer and in your defaults.
 fn around_a_move(
     fx: &Fixture,
     node: achart_core::NodeId,
@@ -560,23 +627,38 @@ fn around_a_move(
     (
         graph.undo_label().map(str::to_owned),
         graph.redo_label().map(str::to_owned),
+        symbol(fx),
         held(&fx.host, &own_layer(node), "length"),
         held(&fx.host, &everywhere, "length"),
-        held(&fx.host, &defaults_of(CANDLES, Variant::All), "hollow"),
     )
 }
 
-/// Makes a step that isn't the move's, and one after it that is undone.
+/// The chart's symbol.
+fn symbol(fx: &Fixture) -> String {
+    fx.host.graph().chart(fx.chart).unwrap().symbol.clone()
+}
+
+/// Changes the chart's symbol in a step that isn't the move's, and again in one that is undone.
+/// Neither is in the preferences file, so nothing but the history holds them.
 fn earlier_steps(fx: &mut Fixture) {
-    for label in ["Earlier", "Undone"] {
+    for (label, symbol) in [("Earlier", "ETH"), ("Undone", "SOL")] {
         fx.host.graph_mut().begin_group_with_label(label);
-        let on = Setting::Bool(label == "Earlier");
-        set_for_all(&mut fx.host, CANDLES, "hollow", on);
+        fx.host.set_chart_symbol(fx.chart, symbol.into()).unwrap();
         fx.host.graph_mut().end_group();
     }
     drop(fx.host.undo_with_preferences().unwrap());
+    assert_eq!(symbol(fx), "ETH");
     assert_eq!(fx.host.graph().undo_label(), Some("Earlier"));
     assert_eq!(fx.host.graph().redo_label(), Some("Undone"));
+}
+
+/// Asserts that the [`earlier_steps`] are still there to redo and to undo.
+fn assert_earlier_steps_walk(fx: &mut Fixture) {
+    drop(fx.host.redo_with_preferences().unwrap());
+    assert_eq!(symbol(fx), "SOL");
+    drop(fx.host.undo_with_preferences().unwrap());
+    drop(fx.host.undo_with_preferences().unwrap());
+    assert_eq!(symbol(fx), "BTC");
 }
 
 #[test]
@@ -586,16 +668,21 @@ fn a_move_that_cant_write_the_file_leaves_earlier_steps_alone() {
     let before = around_a_move(&fx, node);
     let broken = "this isn't = = TOML";
     std::fs::write(fx.preferences().path(), broken).unwrap();
-    move_length(&mut fx, own_layer(node));
+    move_length(&mut fx, own_layer(node), Variant::All);
     assert_eq!(around_a_move(&fx, node), before);
     assert_eq!(file(&fx), broken);
     assert!(!toast_shows(&mut fx, "Now on all charts"));
+    assert_earlier_steps_walk(&mut fx);
 }
 
 #[test]
 fn a_move_that_fails_halfway_is_taken_back_whole() {
     let (mut fx, node, _) = with_average("origin-halfway");
-    set_for_all(&mut fx.host, MOVING_AVERAGE, "length", Setting::Int(100));
+    // Another workspace saved 120, and 9 for BTC, since this one took its copy.
+    set_for_all(&mut fx.host, MOVING_AVERAGE, "length", Setting::Int(120));
+    in_copy(&mut fx, Variant::All, Some(100));
+    rule(&mut fx, &btc(), Some(9));
+    in_copy(&mut fx, btc(), None);
     earlier_steps(&mut fx);
     let (before, saved) = (around_a_move(&fx, node), file(&fx));
     // A preset's copy can't be edited, so the value can't be taken from there.
@@ -604,15 +691,19 @@ fn a_move_that_fails_halfway_is_taken_back_whole() {
         scope: TargetScope::Preset(node, Box::new(preset)),
         ..own_layer(node)
     };
-    move_length(&mut fx, from);
-    assert_eq!(around_a_move(&fx, node), before);
-    assert_eq!(file(&fx), saved, "your default is the 100 it was");
+    for to in [Variant::All, btc()] {
+        move_length(&mut fx, from.clone(), to);
+        assert_eq!(around_a_move(&fx, node), before);
+        assert_eq!(file(&fx), saved, "the 120 and the 9 it had");
+    }
     assert!(!toast_shows(&mut fx, "Now on all charts"));
+    assert_earlier_steps_walk(&mut fx);
 }
 
 #[test]
 fn a_failed_move_leaves_an_app_setting_the_step_to_undo() {
     let (mut fx, node, _) = with_average("origin-app-undo");
+    fx.host.set_chart_symbol(fx.chart, "ETH".into()).unwrap();
     let mode = EditTarget::App {
         field: achart_desktop::MODE_SETTING.into(),
     };
@@ -626,11 +717,17 @@ fn a_failed_move_leaves_an_app_setting_the_step_to_undo() {
     assert_eq!(fx.app.theme.mode(), Mode::Light);
     let whole = file(&fx);
     std::fs::write(fx.preferences().path(), "= broken").unwrap();
-    move_length(&mut fx, own_layer(node));
+    move_length(&mut fx, own_layer(node), Variant::All);
+    assert_eq!(symbol(&fx), "ETH", "the step before it stays");
     std::fs::write(fx.preferences().path(), whole).unwrap();
     let undo = super::undo_key();
-    assert!(fx.app.input(&mut fx.host, fx.window, &undo, SIZE).unwrap());
-    assert_eq!(fx.app.theme.mode(), Mode::Dark);
+    for (mode, expected) in [(Mode::Dark, "ETH"), (Mode::Dark, "BTC")] {
+        assert!(fx.app.input(&mut fx.host, fx.window, &undo, SIZE).unwrap());
+        assert_eq!(
+            (fx.app.theme.mode(), symbol(&fx).as_str()),
+            (mode, expected)
+        );
+    }
 }
 
 #[test]

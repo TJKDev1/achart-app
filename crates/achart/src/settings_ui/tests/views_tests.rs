@@ -1,5 +1,5 @@
 use achart_core::{ChartId, Setting};
-use achart_desktop::{Host, LayerTarget, TargetScope, Variant};
+use achart_desktop::{Host, LayerTarget, LogicalSize, TargetScope, Variant};
 use achart_draw::Paint;
 use achart_draw::theme::{ColorToken, Lengths, Mode, Theme, ThemeFile};
 use achart_host::settings_schema::{Choice, FieldKind};
@@ -12,6 +12,7 @@ use super::super::appearance::{AppChoices, app_fields};
 use super::super::catalog::{
     ChangedGroup, ChangedGroups, ChangedIn, ChangedRow, WhyEntry, WhySource,
 };
+use super::super::layout::{Layout, Shape};
 use super::super::pages::Scopes;
 use super::super::search::{Destination, SearchHit, SearchResults};
 use super::super::views::{
@@ -679,6 +680,25 @@ fn a_long_rule_is_cut_once_nothing_else_can_go() {
         lengths.windows(2).all(|pair| pair[1] + 1 == pair[0]),
         "{lengths:?}"
     );
+}
+
+#[test]
+fn a_chosen_rule_fits_the_smallest_window_settings_is_useful_in() {
+    // `docs/SETTINGS.md` §3 names it.
+    const SMALLEST: u32 = 560;
+    let host = Fixture::new("scopes-smallest").host;
+    let theme = Theme::new(Mode::Dark);
+    let layout = Layout::compute(&theme, LogicalSize::new(SMALLEST, 600), Shape::Full);
+    let row = layout.scopes.width;
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a row's width is a small whole number"
+    )]
+    let widths = row as u16..row as u16 + 1;
+    let seen = words_by_width(&host, &on_rule("1000PEPEUSDT 15m charts"), widths);
+    assert_eq!(seen.len(), 1);
+    assert!(seen[0][2].starts_with("1000PEPE") && seen[0].contains(&"Reset".to_owned()));
 }
 
 #[test]

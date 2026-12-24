@@ -343,24 +343,30 @@ struct Tight {
 }
 
 impl Tight {
-    /// The fewest characters of a rule's name that still tell it from another.
+    /// The fewest characters of a rule's name to show. They only say that a rule is chosen, and the
+    /// list has its whole name.
     const LEAST_RULE: usize = 3;
 
     /// Every way to draw the row of `scopes`, from the widest to the tightest.
     fn steps(scopes: &Scopes) -> impl Iterator<Item = Self> {
         let whole = scopes.rule.as_ref().map_or(0, |rule| rule.chars().count());
-        let step = move |names_reset, has_lead| Self {
-            names_reset,
-            has_lead,
+        let everything = Self {
+            names_reset: true,
+            has_lead: true,
             rule: whole,
         };
-        let words = [step(true, true), step(false, true), step(false, false)];
-        let cuts = (Self::LEAST_RULE..whole).rev().map(|rule| Self {
+        let short_reset = Self {
             names_reset: false,
+            ..everything
+        };
+        let no_lead = Self {
             has_lead: false,
-            rule,
-        });
-        words.into_iter().chain(cuts)
+            ..short_reset
+        };
+        let cuts = (Self::LEAST_RULE..whole)
+            .rev()
+            .map(move |rule| Self { rule, ..no_lead });
+        [everything, short_reset, no_lead].into_iter().chain(cuts)
     }
 
     /// `rule`, the name of a chosen one, cut to the characters that show.
