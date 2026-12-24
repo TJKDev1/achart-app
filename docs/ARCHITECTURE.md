@@ -609,7 +609,8 @@ first. `AppIntents::removals` gives them all: each indicator of the focused char
 one row for every one of them. A phrase can only run a command the search has, and the search
 matches every command it has with the text. So the app adds the commands for these rows only while
 the text starts with a removal word (`AChart::offer_removals`), with ids and titles that no text
-matches.
+matches. "Remove from watchlist" comes and goes with them, after the indicators' rows, and also shows
+for a text that names the watchlist, where Watchlist comes first.
 
 While any chart has an indicator, the menu of a chart has Remove indicator, which gives that chart
 the focus and opens the search on `remove `. One that the search only shows doesn't count. In a

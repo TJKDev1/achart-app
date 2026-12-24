@@ -36,7 +36,7 @@ use achart_palette::{
 
 use self::intents::AppIntents;
 use super::indicators::NO_INDICATORS;
-use super::{AChart, PALETTE_PIN, installed_commands, user_commands};
+use super::{AChart, PALETTE_PIN, WATCHLIST_REMOVE, installed_commands, user_commands};
 use crate::bundled::{self, Bundled, LINE, MOVING_AVERAGE, OSCILLATOR, RSI};
 use crate::indicators::{self, Indicator};
 use crate::installed;
@@ -154,6 +154,8 @@ pub(crate) struct RowInputs {
     pub(crate) indicators: Vec<Indicator>,
     /// What tells that chart from the others in the window, if there are others.
     pub(crate) removals_from: Option<String>,
+    /// The command that takes the chart's symbol off the watchlist, which only some texts find.
+    unlist: Option<AppCommand>,
 }
 
 impl RowInputs {
@@ -228,6 +230,7 @@ impl AppPalette {
                 overlays: Vec::new(),
                 indicators: Vec::new(),
                 removals_from: None,
+                unlist: None,
             },
             plans: PlanSources::default(),
             taken_at: None,
@@ -499,6 +502,8 @@ impl AChart {
         let mut sources = palette_sources(host, &self.keymap, origins);
         rows::add_settings(&mut sources, host, &self.app_choices, chart);
         rows::choose_add_columns(&mut sources, host, chart);
+        let unlists = |listed: &mut AppCommand| listed.command.id == WATCHLIST_REMOVE;
+        self.palette.inputs.unlist = sources.app_commands.extract_if(.., unlists).next();
         self.palette.inputs.commands = sources;
         self.list_removals(host, window);
         self.offer_removals();
@@ -521,6 +526,10 @@ impl AChart {
     /// has with the text and lists them all in `>`. So they come this late, and nothing in their
     /// ids or titles matches a text: the only rows are the phrase's. TJKDev1/achartengine#1076 is
     /// for a command that only a phrase runs, which would need none of this.
+    ///
+    /// The command that takes the chart's symbol off the watchlist comes with them, and with a text
+    /// that names the watchlist. Otherwise its title, which starts with `Re`, would be the row Enter
+    /// runs for `r` and `re`.
     fn offer_removals(&mut self) -> bool {
         let query = self.palette.layer.palette().query();
         let offers = self.palette.layer.is_open() && intents::starts_removal(query);
@@ -530,16 +539,25 @@ impl AChart {
             .chain([indicators::REMOVE_LISTED.to_owned()])
             .filter(|_| offers)
             .collect();
+        let names_watchlist = query.to_lowercase().contains("watch");
+        let unlist = inputs.unlist.clone().filter(|_| offers || names_watchlist);
         let (old, mut commands): (Vec<_>, Vec<_>) =
             std::mem::take(&mut inputs.commands.app_commands)
                 .into_iter()
-                .partition(|listed| listed.command.id.starts_with(indicators::REMOVE_LISTED));
-        let changed = !old.iter().map(|listed| &listed.command.id).eq(&wanted);
+                .partition(|listed| {
+                    let id = &listed.command.id;
+                    id.starts_with(indicators::REMOVE_LISTED) || id == WATCHLIST_REMOVE
+                });
+        let new = wanted
+            .iter()
+            .chain(unlist.iter().map(|listed| &listed.command.id));
+        let changed = !old.iter().map(|listed| &listed.command.id).eq(new);
         commands.extend(wanted.into_iter().map(|id| AppCommand {
             command: achart_host::Command::new(id.clone(), id),
             shortcut: None,
             toggled_on: None,
         }));
+        commands.extend(unlist);
         inputs.commands.app_commands = commands;
         changed
     }
