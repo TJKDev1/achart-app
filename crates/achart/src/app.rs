@@ -158,6 +158,9 @@ pub(crate) fn build_theme(
     theme
 }
 
+/// How high a chart's time axis is, in pixels. The engine's chart keeps this room and doesn't say so.
+const TIME_AXIS_HEIGHT: f32 = 24.0;
+
 /// The app's command that opens the plugin manager.
 pub(crate) const PLUGINS: &str = "plugins";
 /// The app's command that opens the source picker.
@@ -971,15 +974,28 @@ impl AChart {
                 .is_some_and(|lookup| lookup.picked.window == window)
     }
 
-    /// How far above the foot of `window` its toast goes: clear of the status bar and of its
-    /// notice, if it shows them (docs/SETTINGS.md: toasts sit above the status bar).
+    /// How far above the foot of `window` its toast goes: clear of the chart's dates, the status bar
+    /// and its notice, if it shows them (docs/SETTINGS.md: toasts sit above the status bar).
     pub(crate) fn toast_above(&self, host: &Host, window: WindowKey) -> f32 {
         let notice = if self.loading_in(window) || self.notices.shows(window) {
             foot::height(&self.theme) + self.theme.length(LengthToken::SmallSpace)
         } else {
             0.0
         };
-        self.status_bar_height(host, window) + notice
+        // Settings covers the dates, and the toast sits in its dialog.
+        let below = if self.settings_in(window) {
+            self.status_bar_height(host, window)
+        } else {
+            self.clear_of_chart(host, window)
+        };
+        below + notice
+    }
+
+    /// How far above the foot of `window` something covers neither the status bar nor the dates on
+    /// a chart's time axis.
+    fn clear_of_chart(&self, host: &Host, window: WindowKey) -> f32 {
+        let is_dated = !self.windows.shown_charts(window).is_empty();
+        self.status_bar_height(host, window) + if is_dated { TIME_AXIS_HEIGHT } else { 0.0 }
     }
 
     /// The height of the status bar `shell.default` draws along the foot of `window` while it
@@ -1636,7 +1652,7 @@ impl MultiWindowApp for AChart {
         };
         let foot = Foot {
             surface,
-            above: self.status_bar_height(host, window),
+            above: self.clear_of_chart(host, window),
             measure: host.measurer(),
         };
         commands.extend(if self.loading_in(window) {

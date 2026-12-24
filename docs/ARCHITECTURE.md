@@ -638,7 +638,8 @@ tools" command with the Command availability call. The right dock hides while no
 status bar along the window's foot, under a window with a chart, names the active chart's source,
 how its connection stands as the source last reported it (Connected, Connecting, Reconnecting,
 Offline or Failed, the last two in `color.warning`), and the View's time zone as its city and a
-short offset, such as `New York UTC−5`. The app keeps its toasts and notices above the status bar.
+short offset, such as `New York UTC−5`. The app keeps its toasts and notices above the status bar and
+the chart's dates.
 Over a single chart the shell draws a top-left price readout and moves the chart's legend below it
 through the Charts item; split views have no readout, since `WindowView` gives no per-pane
 rectangles. The readout writes the symbol, the source's name and the timeframe, then the price,
@@ -876,7 +877,7 @@ a Redo button, and after a redo "Redone: …" with Undo; the button walks the ot
 the colon are the step's name in the graph's history, or what the toast of an app setting said. A
 step without a name shows "Undone" alone. A toast covers the chart, so the crosshair goes while the
 pointer is over it, but a drag that started on the chart goes on. One toast shows at a
-time, centred above the window's foot and above a series problem's notice, and goes after 6
+time, centred above the chart's dates and above a series problem's notice, and goes after 6
 seconds of the pointer being elsewhere. A walk that fails shows "Couldn't undo" or "Couldn't
 redo" and reports the error in full. The toast keeps the graph's revision after its walk and
 goes as soon as the revision moves on, so its button never walks back an edit made after it.
