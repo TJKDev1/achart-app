@@ -1655,8 +1655,9 @@ position is what filling at its price would bring, after the fee of both sides. 
 row of the fills once, as it arrives, because an order's end only makes sense with what rested
 before and whether it was cut down. It keeps the newest 1,000 that aren't about resting. Our words
 for the engine's reasons are in `reason.rs` of `account-view`. An order that never rested was
-refused, and one that had rested ended. An exchange's own message is shown as plain text on one
-line.
+refused, and one that had rested ended. A stop or a target that the broker makes is never refused:
+it has an id from 2^32 up and, in `of`, its own time. An exchange's own message is shown as plain
+text on one line.
 
 **How it looks.** One `achart-ui` tree lays the tabs and the table out, scrolls, sorts and takes the
 input, and `draw.rs` draws them in the rectangles of its semantic tree, as in the watchlist, because
