@@ -220,6 +220,22 @@ enum Region {
     DialogPadding,
 }
 
+impl Region {
+    /// The part of the dialog it is, if it's one.
+    fn part(self) -> Option<Focus> {
+        match self {
+            Self::Bar(_) => Some(Focus::Bar),
+            Self::Sidebar(_) => Some(Focus::Sidebar),
+            Self::Header(_) => Some(Focus::Header),
+            Self::Scopes(_) => Some(Focus::Scopes),
+            Self::More(_) => Some(Focus::More),
+            Self::FormBody => Some(Focus::Form),
+            Self::ViewBody(_) => Some(Focus::Pane),
+            Self::DialogPadding => None,
+        }
+    }
+}
+
 /// The open Settings screen in one window.
 #[derive(Debug)]
 pub(crate) struct SettingsUi {
@@ -268,6 +284,8 @@ pub(crate) struct SettingsUi {
     scopes_list: Option<Rect>,
     /// Where the button that shows the advanced fields was last drawn, under a form that has any.
     more_at: Option<Rect>,
+    /// The part of the dialog the pointer is on.
+    pointed: Option<Focus>,
     /// Whether the last input was a key rather than a press. The bar, the navigation, the header,
     /// the row of scopes and More settings show their focus ring only then: they already show what
     /// a press did. The form, and the pages without one, show theirs after a press too.
@@ -339,6 +357,7 @@ impl SettingsUi {
             popover: None,
             scopes_list: None,
             more_at: None,
+            pointed: None,
             by_key: false,
             form_composing: false,
         }
@@ -1084,16 +1103,9 @@ impl SettingsUi {
     fn pointed_input(&mut self, env: SettingsEnv<'_>, input: &Input, point: Point) -> Outcome {
         let region = self.region_at(env, point);
         if is_primary_press(input) {
-            self.focus = match region {
-                Region::FormBody => Focus::Form,
-                Region::Scopes(_) => Focus::Scopes,
-                Region::More(_) => Focus::More,
-                Region::ViewBody(_) => Focus::Pane,
-                Region::Bar(_) => Focus::Bar,
-                Region::Header(_) => Focus::Header,
-                Region::Sidebar(_) | Region::DialogPadding => Focus::Sidebar,
-            };
+            self.focus = region.part().unwrap_or(Focus::Sidebar);
         }
+        let was_left = self.point_at(env, region.part());
         let left = if is_primary_press(input) && region != Region::FormBody {
             self.leave_form(env)
         } else {
@@ -1101,8 +1113,20 @@ impl SettingsUi {
         };
         let mut outcome = self.drive_region(env, input, region);
         outcome.actions.splice(0..0, left.actions);
-        outcome.redraw |= left.redraw;
+        outcome.redraw |= left.redraw || was_left;
         outcome
+    }
+
+    /// Tells the part that the pointer was on that it left, once it is on another, and returns
+    /// whether that part draws again. Each part hears only of the pointer over it, and would show
+    /// it for good.
+    fn point_at(&mut self, env: SettingsEnv<'_>, part: Option<Focus>) -> bool {
+        let before = std::mem::replace(&mut self.pointed, part);
+        let left = before.filter(|_| before != part);
+        left.is_some_and(|left| {
+            let input = tab::elsewhere(PointerAction::Left);
+            self.drive_part(env, &input, left).redraw
+        })
     }
 
     fn drive_region(&mut self, env: SettingsEnv<'_>, input: &Input, region: Region) -> Outcome {

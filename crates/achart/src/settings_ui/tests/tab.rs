@@ -647,6 +647,36 @@ fn only_the_head_of_a_page_with_views_has_small_buttons() {
 }
 
 #[test]
+fn a_part_shows_no_hover_once_the_pointer_is_on_another() {
+    let (fx, average, _) = with_average("tab-hover-left");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
+    ui.open_destination(&fx.host, Destination::Subject(Subject::Node(average)));
+    let at_rest = ui.draw(env, SIZE);
+    let dialog = ui.layout.dialog;
+    let corner = Point::new(
+        dialog.x + dialog.width - 2.0,
+        dialog.y + dialog.height - 2.0,
+    );
+    let mut hover = |point: Point| {
+        let moved = Input::Pointer(PointerEvent {
+            action: PointerAction::Moved,
+            point,
+            modifiers: Modifiers::default(),
+        });
+        drop(ui.input(env, &moved, SIZE));
+        ui.draw(env, SIZE)
+    };
+    for text in ["Remove", "All charts", "Candles", "SMA"] {
+        let at = find_text_origin(&at_rest, text).unwrap();
+        let hovered = hover(Point::new(at.x + 4.0, at.y - 4.0));
+        assert_ne!(hovered, at_rest, "{text} says the pointer is on it");
+        assert_eq!(hover(corner), at_rest, "{text} doesn't any more");
+    }
+}
+
+#[test]
 fn remove_is_quiet_until_the_pointer_or_the_focus_is_on_it() {
     let (mut fx, average, _) = with_average("tab-remove");
     fx.app.open_settings_full(&mut fx.host, fx.window);
