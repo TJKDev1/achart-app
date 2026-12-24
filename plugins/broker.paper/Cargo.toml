@@ -27,5 +27,7 @@ achart-sdk.workspace = true
 achart-trading.workspace = true
 
 [dev-dependencies]
+# The table of what must come of stops and targets, which every broker runs.
+achart-trading = { workspace = true, features = ["testing"] }
 achart-host.workspace = true
 achart-host-wasmtime = { workspace = true, features = ["testing"] }
