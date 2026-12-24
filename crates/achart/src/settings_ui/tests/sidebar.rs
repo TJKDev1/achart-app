@@ -405,6 +405,28 @@ fn an_averages_line_is_apart_from_a_line_of_prices() {
 }
 
 #[test]
+fn escape_on_a_result_goes_back_to_the_field() {
+    let fx = Fixture::new("sidebar-escape-result");
+    let theme = Theme::new(Mode::Dark);
+    let env = fx.env(&theme);
+    let mut ui = SettingsUi::open_full(fx.window, Some(fx.chart));
+    drop(ui.input(env, &f_with(primary()), SIZE));
+    drop(ui.text(env, &TextEvent::Commit("hollow".into())));
+    let mut to_result = (0..20).map(|_| {
+        drop(ui.draw(env, SIZE));
+        drop(ui.input(env, &named(NamedKey::Tab), SIZE));
+        ui.focus == Focus::Pane && ui.pane_ui.focus().is_some()
+    });
+    assert!(to_result.any(|is_there| is_there));
+    assert_eq!(ui.input(env, &escape(), SIZE).actions, []);
+    assert_eq!(rings(&theme, &ui.draw(env, SIZE)).len(), 1);
+    assert_eq!(
+        (ui.focus, ui.sidebar_ui.focus()),
+        (Focus::Sidebar, Some(SEARCH_FIELD))
+    );
+}
+
+#[test]
 fn escape_leaves_the_focus_on_a_page_of_the_navigation() {
     let fx = Fixture::new("sidebar-escape-page");
     let theme = Theme::new(Mode::Dark);

@@ -239,11 +239,12 @@ impl SettingsUi {
         self.layout.sidebar.is_some() && is_find(input, Platform::current())
     }
 
-    /// Ends the search on Escape. The button that ends it goes with it, and leaves the focus in the
-    /// field as a press on it does.
+    /// Ends the search on Escape. Its results and the button that ends it go with it, and leave the
+    /// focus in the field as a press on the button does.
     pub(super) fn escape_search(&mut self) {
         self.query.clear();
-        if self.focus == Focus::Sidebar && self.sidebar_ui.focus() == Some(CLEAR_FIELD) {
+        let on_clear = self.sidebar_ui.focus() == Some(CLEAR_FIELD);
+        if self.focus == Focus::Pane || (self.focus == Focus::Sidebar && on_clear) {
             self.focus_search();
         }
     }
