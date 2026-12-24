@@ -13,14 +13,16 @@ use achart_host::MenuContext;
 use achart_view::{Beside, Direction, Place};
 
 use super::rsi::{added, app_with_rsi, panes, rsi_node};
-use super::{SIZE, add, chart_of, draws_text};
-use crate::app::tests::press;
+use super::{SIZE, add, chart_of, draws_text, rest_on_row};
+use crate::app::tests::{press, primary_key};
 use crate::app::{AChart, PALETTE, installed_commands};
 use crate::bundled::{MOVING_AVERAGE, RSI};
 use crate::indicators::{self, Indicator, REMOVE};
 use crate::settings_ui::search::Destination;
 use crate::settings_ui::{Action, Page};
-use crate::test_support::{empty_folder, find_text_origin, full_app, named_key_press, redo, undo};
+use crate::test_support::{
+    add_plugin_node, empty_folder, find_text_origin, full_app, named_key_press, redo, undo,
+};
 use crate::workspace;
 
 /// The indicators on the focused chart of `window`.
@@ -144,8 +146,7 @@ fn an_indicator_says_what_reads_it_and_takes_that_along() {
     ];
     assert_eq!(labels(&app, &host, window), expected);
 
-    let node = nodes[1].index().to_string();
-    assert!(app.remove_indicators(&mut host, window, &node));
+    search(&mut app, &mut host, window, "remove sma 9");
     assert_eq!(labels(&app, &host, window), ["Remove EMA 20"]);
     assert_eq!(host.graph().undo_label(), Some("2 indicators removed"));
     undo(&mut host, &mut app.windows);
@@ -203,7 +204,7 @@ fn another_chart_keeps_what_it_shows() {
 
     let nodes = [average];
     let label = "EMA 20 removed";
-    indicators::remove(&mut host, &mut app.windows, (first, &nodes), label);
+    indicators::remove(&mut host, &mut app.windows, (first, &nodes), label).unwrap();
     assert_eq!(indicators::on(&host, first), []);
     assert!(host.graph().series(drawn).is_some());
     let names: Vec<_> = indicators::on(&host, other)
@@ -375,27 +376,23 @@ fn a_charts_menu_is_about_the_chart_it_opened_on() {
         let entry = Point::new(entry.x + 4.0, entry.y - 4.0);
         press_at(app, host, window, (entry, Button::Primary));
     };
+    // The menu gives the chart it's of the focus, so what is added next goes there too.
     choose(&mut app, &mut host, (left, at_left), at_right);
     assert!(!app.palette.layer.is_open());
-    let commands = app.draw(&mut host, window, SIZE).unwrap();
-    assert!(find_text_origin(&commands, "No indicators").is_some());
-
-    // The search has the pressed chart's indicators, whichever has the focus.
-    press_at(&mut app, &mut host, window, (at_right, Button::Primary));
+    assert!(draws_text(&mut app, &mut host, window, "No indicators"));
     assert_eq!(chart_of(&app, window), right);
-    assert!(app.search_removals(&mut host, window, Some(left)));
-    assert_eq!(chart_of(&app, window), right);
-    let row = app.palette.layer.palette().selected_row().unwrap();
-    assert_eq!(row.title, "Remove EMA 20");
-    app.close_palette(&mut host);
 
     choose(&mut app, &mut host, (right, at_right), at_left);
+    assert_eq!(chart_of(&app, window), left);
     let row = app.palette.layer.palette().selected_row().unwrap();
     assert_eq!(row.title, "Remove EMA 20");
+    assert_eq!(row.hint, "SAMPLE 1h · 1", "the split shows the same");
     let enter = named_key_press(NamedKey::Enter);
     press(&mut app, &mut host, window, &enter);
     assert_eq!(indicators::on(&host, left), []);
-    assert_eq!(host.graph().undo_label(), Some("EMA 20 removed"));
+    let step = "EMA 20 removed from SAMPLE 1h · 1";
+    assert_eq!(host.graph().undo_label(), Some(step));
+    assert!(draws_text(&mut app, &mut host, window, step));
 }
 
 #[test]
@@ -412,7 +409,7 @@ fn the_rows_are_in_the_order_the_indicators_were_added() {
     {
         add(&mut app, &mut host, window, "ema 5");
     }
-    app.remove_indicators(&mut host, window, "all.0");
+    search(&mut app, &mut host, window, "remove all");
     add(&mut app, &mut host, window, "rsi 14");
     add(&mut app, &mut host, window, "ema 20");
     let numbers: Vec<_> = listed(&app, &host, window)
@@ -458,4 +455,346 @@ fn the_rows_are_in_the_order_the_indicators_were_added() {
     search(&mut app, &mut host, window, "delete the rsi");
     assert_eq!(app.palette.inputs.history, before);
     assert_eq!(listed(&app, &host, window), []);
+}
+
+/// Every row the search has for `query`, the row Enter runs first. It closes the search.
+fn found(app: &mut AChart, host: &mut Host, window: WindowKey, query: &str) -> Vec<String> {
+    assert!(app.run_command(host, window, PALETTE));
+    app.text(host, window, TextEvent::Commit(query.into()))
+        .unwrap();
+    let palette = app.palette.layer.palette();
+    let first = palette.selected_row().map(|row| row.title.clone());
+    let rows = palette.rows().iter().map(|row| row.title.clone());
+    let rows = first.into_iter().chain(rows).collect();
+    app.close_palette(host);
+    rows
+}
+
+#[test]
+fn only_a_removal_word_finds_a_removal() {
+    let folder = empty_folder("removals-ordinary-search");
+    let (mut app, mut host, window) = full_app(&folder);
+    for query in ["ema 20", "ema 50", "rsi 14"] {
+        add(&mut app, &mut host, window, query);
+    }
+    let ordinary = [
+        "indicators",
+        "ind",
+        "rsi",
+        "ema 20",
+        "ema",
+        "3",
+        "20",
+        "-",
+        "restore rsi",
+        "removed",
+        "e",
+        ">",
+        ">ind",
+    ];
+    let request = |request: fn(String) -> ManagerRequest| request(RSI.into());
+    for removed in [false, true] {
+        if removed {
+            app.change_bundled(&mut host, window, request(ManagerRequest::RemoveBundled));
+        }
+        for query in ordinary {
+            let rows = found(&mut app, &mut host, window, query);
+            let removes = rows.iter().find(|row| row.starts_with("Remove "));
+            assert_eq!(removes, None, "{query}, removed: {removed}");
+            assert!(!rows.iter().any(|row| row.starts_with('-')), "{query}");
+        }
+        let every = [
+            "Remove EMA 20",
+            "Remove EMA 20",
+            "Remove EMA 50",
+            "Remove RSI 14",
+            "Remove 3 indicators",
+        ];
+        for query in ["remove", "remove ", ">remove", "remove ind"] {
+            let mut rows = found(&mut app, &mut host, window, query);
+            rows.truncate(5);
+            assert_eq!(rows, every, "{query}, removed: {removed}");
+        }
+        let rows = found(&mut app, &mut host, window, "remove e");
+        assert_eq!(rows[..3], every[..3], "removed: {removed}");
+        assert!(!rows.contains(&every[3].to_owned()));
+    }
+}
+
+#[test]
+fn only_clear_takes_the_chart_for_every_indicator() {
+    let folder = empty_folder("removals-chart-words");
+    let (mut app, mut host, window) = app_with_rsi(&folder);
+    add(&mut app, &mut host, window, "ema 20");
+    add(&mut app, &mut host, window, "ema 50");
+    let every = "Remove 2 indicators".to_owned();
+    for query in [
+        "delete chart",
+        "remove chart",
+        "drop the chart",
+        "take off chart",
+    ] {
+        let rows = found(&mut app, &mut host, window, query);
+        assert!(!rows.contains(&every), "{query}: {rows:?}");
+    }
+    for query in ["clear chart", "clear the chart", "delete all"] {
+        assert_eq!(
+            found(&mut app, &mut host, window, query)[0],
+            every,
+            "{query}"
+        );
+    }
+}
+
+#[test]
+fn opening_the_search_ends_no_indicators() {
+    let folder = empty_folder("removals-notice");
+    let (mut app, mut host, window) = app_with_rsi(&folder);
+    assert!(app.run_command(&mut host, window, REMOVE));
+    assert!(draws_text(&mut app, &mut host, window, "No indicators"));
+    assert!(app.run_command(&mut host, window, PALETTE));
+    assert!(!draws_text(&mut app, &mut host, window, "No indicators"));
+    app.close_palette(&mut host);
+
+    // Another notice stays.
+    app.notices.show_passing(window, "Not saved");
+    assert!(app.run_command(&mut host, window, PALETTE));
+    assert!(draws_text(&mut app, &mut host, window, "Not saved"));
+}
+
+#[test]
+fn a_reader_added_first_goes_with_what_it_reads() {
+    let folder = empty_folder("removals-reader-first");
+    let (mut app, mut host, window) = app_with_rsi(&folder);
+    add(&mut app, &mut host, window, "ema 20");
+    add(&mut app, &mut host, window, "ma sma 9");
+    let listed = listed(&app, &host, window);
+    reads(&mut host, listed[0].node, listed[1].node);
+    let expected = ["Remove EMA 20", "Remove SMA 9 with EMA 20"];
+    assert_eq!(labels(&app, &host, window), expected);
+    search(&mut app, &mut host, window, "remove sma 9");
+    assert_eq!(labels(&app, &host, window), [""; 0]);
+    for one in listed {
+        assert!(host.graph().description(one.node).is_none(), "{one:?}");
+    }
+    undo(&mut host, &mut app.windows);
+    assert_eq!(labels(&app, &host, window), expected);
+}
+
+#[test]
+fn a_preview_tells_the_shell_nothing() {
+    let folder = empty_folder("removals-preview");
+    let (mut app, mut host, window) = app_with_rsi(&folder);
+    assert!(app.run_command(&mut host, window, PALETTE));
+    app.text(&mut host, window, TextEvent::Commit("ema 20".into()))
+        .unwrap();
+    rest_on_row(&mut app, &mut host, 1);
+    assert!(app.palette.layer.is_previewing());
+    app.before_step(&mut host, achart_core::Timestamp(7_000_000_000))
+        .unwrap();
+    assert!(app.palette.layer.is_previewing());
+    assert!(!app.told.has_indicators, "it may go again");
+    let enter = named_key_press(NamedKey::Enter);
+    press(&mut app, &mut host, window, &enter);
+    app.before_step(&mut host, achart_core::Timestamp(8_000_000_000))
+        .unwrap();
+    assert!(app.told.has_indicators);
+}
+
+#[test]
+fn a_removal_takes_back_what_a_row_showed() {
+    let folder = empty_folder("removals-over-preview");
+    let (mut app, mut host, window) = app_with_rsi(&folder);
+    add(&mut app, &mut host, window, "ema 20");
+    add(&mut app, &mut host, window, "rsi 14");
+    let before = (added(&app, &host, window), host.graph().undo_label());
+    let before = (before.0, before.1.map(str::to_owned));
+    let shows = |app: &mut AChart, host: &mut Host, from: i64| {
+        assert!(app.run_command(host, window, PALETTE));
+        app.text(host, window, TextEvent::Commit("ema 50".into()))
+            .unwrap();
+        rest_on_row(app, host, from);
+        assert!(app.palette.layer.is_previewing());
+    };
+
+    // The same box, whose text now names a removal.
+    shows(&mut app, &mut host, 1);
+    let all = primary_key("a", false);
+    press(&mut app, &mut host, window, &all);
+    app.text(&mut host, window, TextEvent::Commit("remove rsi".into()))
+        .unwrap();
+    press(
+        &mut app,
+        &mut host,
+        window,
+        &named_key_press(NamedKey::Enter),
+    );
+    assert_eq!(labels(&app, &host, window), ["Remove EMA 20"]);
+    undo(&mut host, &mut app.windows);
+    assert_eq!(added(&app, &host, window), before.0);
+    assert_eq!(host.graph().undo_label(), before.1.as_deref());
+
+    // The page of an indicator, with the box still open.
+    let rsi = rsi_node(&app, &host, window);
+    app.open_settings_full(&mut host, window);
+    shows(&mut app, &mut host, 100);
+    app.apply_settings_actions(&mut host, window, vec![Action::RemoveIndicator(rsi)]);
+    assert!(!app.palette.layer.is_previewing());
+    assert_eq!(labels(&app, &host, window), ["Remove EMA 20"]);
+    undo(&mut host, &mut app.windows);
+    assert_eq!(added(&app, &host, window), before.0);
+    assert_eq!(host.graph().undo_label(), before.1.as_deref());
+}
+
+#[test]
+fn all_of_them_are_those_the_search_listed() {
+    let folder = empty_folder("removals-listed");
+    let (mut app, mut host, window) = app_with_rsi(&folder);
+    for query in ["ema 20", "ema 50", "rsi 14"] {
+        add(&mut app, &mut host, window, query);
+    }
+    assert!(app.run_command(&mut host, window, PALETTE));
+    let text = TextEvent::Commit("clear chart".into());
+    app.text(&mut host, window, text).unwrap();
+    // One goes and one comes before the next step.
+    let first = listed(&app, &host, window)[0].node;
+    let wires = host.graph().connections(first);
+    let bars = wires
+        .iter()
+        .find(|wire| wire.to.node == first)
+        .unwrap()
+        .from;
+    let chart = chart_of(&app, window);
+    indicators::remove(&mut host, &mut app.windows, (chart, &[first]), "gone").unwrap();
+    let late = add_plugin_node(&mut host, MOVING_AVERAGE);
+    let graph = host.graph_mut();
+    graph.set_owner(late, Some(Owner::Chart(chart))).unwrap();
+    graph.connect(bars, late.input(0)).unwrap();
+    assert_eq!(listed(&app, &host, window).len(), 3);
+    press(
+        &mut app,
+        &mut host,
+        window,
+        &named_key_press(NamedKey::Enter),
+    );
+    let left: Vec<_> = listed(&app, &host, window)
+        .iter()
+        .map(|one| one.node)
+        .collect();
+    assert_eq!(left, [late], "the row didn't list it");
+    assert_eq!(host.graph().undo_label(), Some("2 indicators removed"));
+}
+
+/// Presses the text `text` in `window`, the one drawn over the others.
+fn press_text(app: &mut AChart, host: &mut Host, window: WindowKey, text: &str) {
+    let commands = app.draw(host, window, SIZE).unwrap();
+    let mut last_first = commands.iter().rev();
+    let at = last_first.find_map(|command| find_text_origin(std::slice::from_ref(command), text));
+    let at = at.expect(text);
+    let at = Point::new(at.x + 4.0, at.y - 4.0);
+    press_at(app, host, window, (at, Button::Primary));
+}
+
+#[test]
+fn removing_from_its_page_first_sets_what_was_being_typed() {
+    let folder = empty_folder("removals-half-typed");
+    let (mut app, mut host, window) = app_with_rsi(&folder);
+    add(&mut app, &mut host, window, "ema 20");
+    let node = listed(&app, &host, window)[0].node;
+    app.open_settings_full(&mut host, window);
+    let page = Destination::Subject(Subject::Node(node));
+    app.settings.as_mut().unwrap().open_destination(&host, page);
+    press_text(&mut app, &mut host, window, "20");
+    press(&mut app, &mut host, window, &primary_key("a", false));
+    app.text(&mut host, window, TextEvent::Commit("50".into()))
+        .unwrap();
+    assert_eq!(labels(&app, &host, window), ["Remove EMA 20"], "typing");
+    press_text(&mut app, &mut host, window, "Remove");
+    assert_eq!(labels(&app, &host, window), [""; 0]);
+    assert_eq!(host.graph().undo_label(), Some("EMA 50 removed"));
+    undo(&mut host, &mut app.windows);
+    assert_eq!(labels(&app, &host, window), ["Remove EMA 50"]);
+    undo(&mut host, &mut app.windows);
+    assert_eq!(labels(&app, &host, window), ["Remove EMA 20"]);
+}
+
+#[test]
+fn a_removal_that_cant_finish_changes_nothing_and_says_so() {
+    let folder = empty_folder("removals-fail");
+    let (mut app, mut host, window) = full_app(&folder);
+    add(&mut app, &mut host, window, "ema 20");
+    add(&mut app, &mut host, window, "rsi 14");
+    let request = ManagerRequest::RemoveBundled(MOVING_AVERAGE.into());
+    app.change_bundled(&mut host, window, request);
+    let module = app.trust.modules().join(format!("{MOVING_AVERAGE}.wasm"));
+    std::fs::remove_file(module).unwrap();
+    let names = labels(&app, &host, window);
+    let step = host.graph().undo_label().map(str::to_owned);
+    let (drawn, shown) = (added(&app, &host, window), panes(&app, window));
+    for (query, couldnt) in [
+        ("remove all", "Couldn't remove 2 indicators"),
+        ("remove ema 20", "Couldn't remove EMA 20"),
+    ] {
+        search(&mut app, &mut host, window, query);
+        assert_eq!(labels(&app, &host, window), names, "{query}");
+        assert_eq!(added(&app, &host, window), drawn);
+        assert_eq!(panes(&app, window), shown);
+        assert_eq!(host.graph().undo_label().map(str::to_owned), step);
+        assert!(draws_text(&mut app, &mut host, window, couldnt), "{query}");
+        for label in ["2 indicators removed", "EMA 20 removed"] {
+            assert!(!draws_text(&mut app, &mut host, window, label), "{query}");
+        }
+    }
+    search(&mut app, &mut host, window, "remove rsi 14");
+    assert_eq!(labels(&app, &host, window), names[..1], "without it");
+}
+
+#[test]
+fn a_box_left_open_lists_what_is_left() {
+    let folder = empty_folder("removals-keep-open");
+    let (mut app, mut host, window) = app_with_rsi(&folder);
+    for query in ["ema 20", "ema 50", "rsi 14"] {
+        add(&mut app, &mut host, window, query);
+    }
+    assert!(app.run_command(&mut host, window, REMOVE));
+    let titles = |app: &AChart| -> Vec<String> {
+        let rows = app.palette.layer.palette().rows().iter();
+        let rows = rows.filter(|row| row.group == achart_palette::RowGroup::BestMatch);
+        rows.map(|row| row.title.clone()).collect()
+    };
+    assert_eq!(titles(&app).len(), 4);
+    let first = listed(&app, &host, window)[0].node;
+    let chart = chart_of(&app, window);
+    indicators::remove(&mut host, &mut app.windows, (chart, &[first]), "gone").unwrap();
+    app.before_step(&mut host, achart_core::Timestamp(1))
+        .unwrap();
+    let left = ["Remove EMA 50", "Remove RSI 14", "Remove 2 indicators"];
+    assert_eq!(titles(&app), left);
+}
+
+#[test]
+fn a_split_names_its_charts_as_their_tabs_do() {
+    let folder = empty_folder("removals-chart-names");
+    let (mut app, mut host, window) = app_with_rsi(&folder);
+    let left = chart_of(&app, window);
+    let name = |app: &AChart, host: &Host, chart| {
+        let name = crate::charts::name_among(host, &app.windows, window, chart);
+        name.unwrap_or_default()
+    };
+    assert_eq!(name(&app, &host, left), "", "one needs no name");
+    let right = split(&mut app, &mut host, window);
+    let named = |app: &AChart, host: &Host| [left, right].map(|chart| name(app, host, chart));
+    assert_eq!(named(&app, &host), ["SAMPLE 1h · 1", "SAMPLE 1h · 2"]);
+    let mut show = |symbol: &str, timeframe: &str| {
+        host.set_chart_symbol(right, symbol.into()).unwrap();
+        let set = host.set_chart_timeframe(right, timeframe.into());
+        set.unwrap();
+        named(&app, &host)
+    };
+    assert_eq!(show("BTC/USD", "1h"), ["SAMPLE 1h", "BTC/USD 1h"]);
+    assert_eq!(show("SAMPLE", "4h"), ["SAMPLE 1h", "SAMPLE 4h"]);
+    assert_eq!(show("SAMPLE", "1d")[1], "SAMPLE 1D");
+    assert_eq!(show("SAMPLE", "2w")[1], "SAMPLE 2W");
+    assert_eq!(show("SAMPLE", "")[1], "SAMPLE");
+    assert_eq!(show("", "1h"), ["SAMPLE 1h", "Chart 2"]);
 }

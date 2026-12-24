@@ -30,11 +30,12 @@ use achart_draw::theme::Theme;
 use achart_draw::{Command, Rect};
 use achart_host::palette::{PanePlace, PlanStep};
 use achart_palette::{
-    CatalogEntry, ChartNodeSnapshot, ChartSnapshot, CheckedStep, InputAlias, KeyEdit, KeyFeedback,
-    SymbolQuote, SymbolSource, Workspace,
+    AppCommand, CatalogEntry, ChartNodeSnapshot, ChartSnapshot, CheckedStep, InputAlias, KeyEdit,
+    KeyFeedback, SymbolQuote, SymbolSource, Workspace,
 };
 
 use self::intents::AppIntents;
+use super::indicators::NO_INDICATORS;
 use super::{AChart, PALETTE_PIN, installed_commands, user_commands};
 use crate::bundled::{self, Bundled, LINE, MOVING_AVERAGE, OSCILLATOR, RSI};
 use crate::indicators::{self, Indicator};
@@ -149,11 +150,10 @@ pub(crate) struct RowInputs {
     pub(crate) workspaces: Vec<Workspace>,
     /// The overlays a phrase lies on the theme or takes off, by their file names.
     pub(crate) overlays: Vec<String>,
-    /// The indicators a phrase takes off the chart [`removals_of`](Self::removals_of).
+    /// The indicators on the chart the palette is over, which a phrase takes off it.
     pub(crate) indicators: Vec<Indicator>,
-    /// The chart whose indicators the rows remove: the focused one, or the one whose menu opened
-    /// the search.
-    pub(crate) removals_of: Option<ChartId>,
+    /// What tells that chart from the others in the window, if there are others.
+    pub(crate) removals_from: Option<String>,
 }
 
 impl RowInputs {
@@ -180,7 +180,7 @@ impl RowInputs {
             sources: &sources,
             overlays: &self.overlays,
             indicators: &self.indicators,
-            removals_of: self.removals_of,
+            removals_from: self.removals_from.as_deref(),
         };
         f(&QueryContext {
             sources: &sources,
@@ -227,7 +227,7 @@ impl AppPalette {
                 workspaces: Vec::new(),
                 overlays: Vec::new(),
                 indicators: Vec::new(),
-                removals_of: None,
+                removals_from: None,
             },
             plans: PlanSources::default(),
             taken_at: None,
@@ -464,6 +464,7 @@ impl AChart {
     ) -> bool {
         // The picker and the palette's symbols run the same catalogs.
         self.close_picker(host);
+        self.notices.end_passing(window, NO_INDICATORS);
         self.follow_catalogs(host, window);
         let origins = self.origins();
         self.app_choices = AppChoices::read(host, &self.theme_files);
@@ -481,7 +482,7 @@ impl AChart {
         }
         mark_providers(&mut self.palette.inputs.providers, &origins);
         self.palette.taken_at = None;
-        self.follow_chart(host, window);
+        let _new = self.follow_chart(host, window);
         let inputs = &self.palette.inputs;
         let layer = &mut self.palette.layer;
         let effects = inputs.query(inputs.now, |rows| layer.open(window, scope, anchor, rows));
@@ -499,26 +500,54 @@ impl AChart {
         rows::add_settings(&mut sources, host, &self.app_choices, chart);
         rows::choose_add_columns(&mut sources, host, chart);
         self.palette.inputs.commands = sources;
-        self.list_removals(host, chart);
+        self.list_removals(host, window);
+        self.offer_removals();
     }
 
-    /// Lists the commands that take an indicator off `chart`, in place of another chart's.
-    pub(super) fn list_removals(&mut self, host: &Host, chart: Option<ChartId>) {
-        let listed = chart.map(|chart| (chart, indicators::on(host, chart)));
-        let (commands, indicators) = listed.map_or_else(Default::default, |(chart, indicators)| {
-            (indicators::commands(chart, &indicators), indicators)
-        });
-        let removals = achart_host::Commands {
-            commands,
-            ..achart_host::Commands::default()
-        };
-        let removals = PaletteSources::commands(host, &removals, &self.keymap, Platform::current());
+    /// Lists the indicators that a phrase in `window` can take off the chart it focuses.
+    fn list_removals(&mut self, host: &Host, window: WindowKey) {
+        let chart = self.windows.window(window).and_then(ChartWindow::focus);
         let inputs = &mut self.palette.inputs;
-        let listed = &mut inputs.commands.app_commands;
-        listed.retain(|command| !command.command.id.starts_with(indicators::REMOVE_ONE));
-        listed.extend(removals.app_commands);
-        inputs.indicators = indicators;
-        inputs.removals_of = chart;
+        inputs.indicators = chart.map_or_else(Vec::new, |chart| indicators::on(host, chart));
+        inputs.removals_from =
+            chart.and_then(|chart| charts::name_among(host, &self.windows, window, chart));
+    }
+
+    /// Gives the search the commands that remove what [`list_removals`](Self::list_removals)
+    /// listed while its text starts as a phrase for it, and takes them away otherwise. Returns
+    /// whether that changed them.
+    ///
+    /// A phrase can only run a command the search has, and the search also matches each command it
+    /// has with the text and lists them all in `>`. So they come this late, and nothing in their
+    /// ids or titles matches a text: the only rows are the phrase's.
+    fn offer_removals(&mut self) -> bool {
+        let query = self.palette.layer.palette().query();
+        let offers = self.palette.layer.is_open() && intents::starts_removal(query);
+        let inputs = &mut self.palette.inputs;
+        let one_by_one = inputs.indicators.iter().map(Indicator::command);
+        let wanted: Vec<String> = one_by_one
+            .chain([indicators::REMOVE_LISTED.to_owned()])
+            .filter(|_| offers)
+            .collect();
+        let (old, mut commands): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut inputs.commands.app_commands)
+                .into_iter()
+                .partition(|listed| listed.command.id.starts_with(indicators::REMOVE_LISTED));
+        let changed = !old.iter().map(|listed| &listed.command.id).eq(&wanted);
+        commands.extend(wanted.into_iter().map(|id| AppCommand {
+            command: achart_host::Command::new(id.clone(), id),
+            shortcut: None,
+            toggled_on: None,
+        }));
+        inputs.commands.app_commands = commands;
+        changed
+    }
+
+    /// Builds the open palette's rows again from what it has now.
+    fn refresh_rows(&mut self) {
+        let inputs = &self.palette.inputs;
+        let palette = self.palette.layer.palette_mut();
+        inputs.query(inputs.now, |rows| palette.refresh(rows));
     }
 
     /// Keys owns conflict, save and Undo feedback. Publish the new bindings before the next key.
@@ -560,17 +589,18 @@ impl AChart {
     }
 
     /// Takes the chart `window` focuses as the one the palette is over, for Ask and plans, if
-    /// the graph or the chart changed since it last did.
-    fn follow_chart(&mut self, host: &Host, window: WindowKey) {
+    /// the graph or the chart changed since it last did. Returns whether it did.
+    fn follow_chart(&mut self, host: &Host, window: WindowKey) -> bool {
         let chart = self.windows.window(window).and_then(ChartWindow::focus);
         // A preview's node is gone once a question about the chart is sent, so it isn't taken.
         let now = Some((self.content_revision(host), chart));
         if self.palette.taken_at == now {
-            return;
+            return false;
         }
         self.palette.taken_at = now;
         self.palette.inputs.chart = chart_snapshot(host, &self.windows, window);
         self.palette.plans = PlanSources::gather(host, &installed_commands(host), chart);
+        true
     }
 
     /// Closes the palette if it's open, taking back its preview. A trust screen opening
@@ -684,6 +714,9 @@ impl AChart {
         if !response.used {
             return None;
         }
+        if self.offer_removals() {
+            self.refresh_rows();
+        }
         let ran = self.apply_palette_effects(host, window, response.effects);
         Some(response.redraw || ran)
     }
@@ -715,7 +748,15 @@ impl AChart {
         let Some(window) = self.palette.layer.window() else {
             return;
         };
-        self.follow_chart(host, window);
+        if self.follow_chart(host, window) {
+            // A row that ran may have left the box open, and an undo reaches it too.
+            self.list_removals(host, window);
+            let changed = self.offer_removals();
+            if changed || intents::starts_removal(self.palette.layer.palette().query()) {
+                self.refresh_rows();
+                self.palette.redraw = true;
+            }
+        }
         self.palette.remember_selected();
         let layer = &mut self.palette.layer;
         let waited = self.palette.inputs.query(now, |rows| layer.tick(rows));
@@ -984,7 +1025,7 @@ impl AChart {
     /// another indicator by the same number.
     fn record_pick(&mut self, action: &PaletteAction) {
         let is_removal = matches!(action, PaletteAction::RunAppCommand { command, .. }
-            if command.starts_with(indicators::REMOVE_ONE));
+            if command.starts_with(indicators::REMOVE_LISTED));
         let Some(row) = self
             .palette
             .picked
@@ -1034,10 +1075,14 @@ impl AChart {
         match ran {
             Some(Ok(CommandRun::App)) => {
                 // Only an app command's row runs the app's command.
-                if let PaletteAction::RunAppCommand { command, .. } = action {
-                    return self.run_command(host, window, command);
+                let PaletteAction::RunAppCommand { command, .. } = action else {
+                    return false;
+                };
+                if let Some(which) = command.strip_prefix(indicators::REMOVE_LISTED) {
+                    self.remove_listed(host, window, which)
+                } else {
+                    self.run_command(host, window, command)
                 }
-                false
             }
             Some(Ok(CommandRun::Shell { redraw })) => {
                 let effects = self.handle_shell_effects(host);

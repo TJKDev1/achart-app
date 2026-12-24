@@ -9,18 +9,17 @@ use achart_core::{
     ChartId, Connection, NodeDescription, NodeId, Owner, PaneId, SeriesId, Settings,
 };
 use achart_desktop::{ChartWindow, Host, WindowKey, Windows};
-use achart_host::{Command, SettingsCodec as _};
+use achart_host::SettingsCodec as _;
 
-use crate::report;
+use crate::charts;
 use crate::settings_ui::catalog::indicator_name;
 
 /// The app's command that lists the indicators to remove, in the search and in a chart's menu.
 pub(crate) const REMOVE: &str = "indicators.remove";
-/// What the ids of the commands that remove an indicator start with. The node's number follows, or
-/// [`ALL`].
-pub(crate) const REMOVE_ONE: &str = "indicators.remove.";
-/// What follows [`REMOVE_ONE`] to remove every one of a chart, before the chart's number.
-pub(crate) const ALL: &str = "all.";
+/// What the ids of the commands the search removes indicators with start with: the node's number
+/// follows, or nothing to remove every one it lists. The search finds a command by its id too, so
+/// this has no letter, and no text finds one that isn't a phrase for it.
+pub(crate) const REMOVE_LISTED: &str = "-";
 
 /// An indicator on a chart.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,10 +34,9 @@ pub(crate) struct Indicator {
 }
 
 impl Indicator {
-    /// The id of the command that removes it. The search orders rows that fit alike by their ids, as
-    /// text, so the number is as long for every node and they come in the order they were added.
+    /// The id of the command that removes it.
     pub(crate) fn command(&self) -> String {
-        format!("{REMOVE_ONE}{:020}", self.node.index())
+        format!("{REMOVE_LISTED}{}", self.node.index())
     }
 
     /// What removes it, with what else goes: `Remove EMA 20` or `Remove RSI 14 with EMA 9`.
@@ -60,29 +58,13 @@ impl Indicator {
         }
     }
 
-    /// The undo step that removed it, which its toast shows: `EMA 20 removed`.
+    /// The undo step that removes it, which its toast shows: `EMA 20 removed`.
     pub(crate) fn removed_label(&self) -> String {
         match &self.readers[..] {
             [] => format!("{} removed", self.name),
             readers => removed_label(readers.len() + 1),
         }
     }
-}
-
-/// The commands that remove one of `indicators`, those on `chart`, and all of them if there are
-/// several.
-pub(crate) fn commands(chart: ChartId, indicators: &[Indicator]) -> Vec<Command> {
-    let mut commands: Vec<Command> = indicators
-        .iter()
-        .map(|indicator| Command::new(indicator.command(), indicator.remove_label()))
-        .collect();
-    if indicators.len() > 1 {
-        commands.push(Command::new(
-            format!("{REMOVE_ONE}{ALL}{}", chart.0),
-            remove_all_label(indicators.len()),
-        ));
-    }
-    commands
 }
 
 /// What removes all `count` indicators, at least two.
@@ -116,22 +98,6 @@ pub(crate) fn on(host: &Host, chart: ChartId) -> Vec<Indicator> {
         .collect()
 }
 
-/// The chart and the indicators on it that `which` names, what follows [`REMOVE_ONE`] in a command's
-/// id: one, or each on the chart. `None` if they are gone.
-pub(crate) fn named(host: &Host, which: &str) -> Option<(ChartId, Vec<Indicator>)> {
-    let mut charts = host.graph().charts().map(|(chart, _)| chart);
-    if let Some(number) = which.strip_prefix(ALL) {
-        let chart = charts.find(|chart| chart.0.to_string() == number)?;
-        return Some((chart, on(host, chart)));
-    }
-    let number: usize = which.parse().ok()?;
-    charts.find_map(|chart| {
-        let mut indicators = on(host, chart).into_iter();
-        let one = indicators.find(|one| one.node.index() == number)?;
-        Some((chart, vec![one]))
-    })
-}
-
 /// Whether any chart has an indicator.
 pub(crate) fn any(host: &Host) -> bool {
     let wires = wires(host);
@@ -144,32 +110,50 @@ pub(crate) fn any(host: &Host) -> bool {
 /// built for it ([`crate::app::AChart::with_kept`]).
 ///
 /// A node that another chart still draws or reads goes to that chart.
+///
+/// # Errors
+///
+/// What didn't go. Then all of it is as it was, with no step.
 pub(crate) fn remove(
     host: &mut Host,
     windows: &mut Windows,
     (chart, nodes): (ChartId, &[NodeId]),
     label: &str,
-) {
+) -> Result<(), String> {
+    host.graph_mut().begin_group_with_label(label);
+    if let Err(error) = take_off(host, windows, chart, nodes) {
+        charts::try_abandon(host, windows)
+            .map_err(|undo| format!("{error}, and what went stays gone: {undo}"))?;
+        return Err(error);
+    }
+    host.graph_mut().end_group();
+    Ok(())
+}
+
+/// The edits of [`remove`], in the group it has open.
+fn take_off(
+    host: &mut Host,
+    windows: &mut Windows,
+    chart: ChartId,
+    nodes: &[NodeId],
+) -> Result<(), String> {
     let wires = wires(host);
     let gone = with_readers(&wires, &nodes_on(host, chart, &wires), nodes);
     let (series, panes) = drawn_by(host, chart, &gone);
-    host.graph_mut().begin_group_with_label(label);
     for id in series {
         drop(host.graph_mut().remove_series(id));
     }
-    // The last added first, so a reader goes before what it reads.
+    // The last added first, so an undo adds them in their order.
     for &node in gone.iter().rev() {
-        match reader_elsewhere(host, node) {
-            Some(other) => {
-                let _owned = host.graph_mut().set_owner(node, Some(Owner::Chart(other)));
-            }
-            None => {
-                let _removed = host.graph_mut().remove(node);
-            }
+        if let Some(other) = reader_elsewhere(host, node, &gone) {
+            let owner = Some(Owner::Chart(other));
+            let given = host.graph_mut().set_owner(node, owner);
+            given.map_err(|error| format!("{node} stays: {error}"))?;
+        } else if !host.graph_mut().remove(node) {
+            return Err(format!("{node} isn't there to remove"));
         }
     }
-    close_empty(host, windows, chart, &panes);
-    host.graph_mut().end_group();
+    close_empty(host, windows, chart, &panes)
 }
 
 /// Every wire, those `host` keeps for the nodes of a removed plugin too.
@@ -244,8 +228,8 @@ fn drawn_by(host: &Host, chart: ChartId, nodes: &[NodeId]) -> (Vec<SeriesId>, BT
     (ids, panes)
 }
 
-/// The chart of a series or a node that still reads `node`.
-fn reader_elsewhere(host: &Host, node: NodeId) -> Option<ChartId> {
+/// The chart of a series or a node that still reads `node` once `gone` are gone.
+fn reader_elsewhere(host: &Host, node: NodeId, gone: &[NodeId]) -> Option<ChartId> {
     let graph = host.graph();
     let chart_of = |owner: Option<Owner>| match owner {
         Some(Owner::Chart(chart)) => Some(chart),
@@ -257,24 +241,30 @@ fn reader_elsewhere(host: &Host, node: NodeId) -> Option<ChartId> {
         .find_map(|(_, series)| chart_of(series.owner));
     drawn.or_else(|| {
         let wires = graph.connections(node);
-        let mut readers = wires.iter().filter(|wire| wire.from.node == node);
+        let mut readers = wires
+            .iter()
+            .filter(|wire| wire.from.node == node && !gone.contains(&wire.to.node));
         readers.find_map(|wire| chart_of(graph.owner(wire.to.node)))
     })
 }
 
-/// Closes those of `panes` that no series of `chart` is in any more. The last pane stays. One that
-/// can't close is reported and stays empty.
-fn close_empty(host: &mut Host, windows: &mut Windows, chart: ChartId, panes: &BTreeSet<PaneId>) {
+/// Closes those of `panes` that no series of `chart` is in any more. The last pane stays.
+fn close_empty(
+    host: &mut Host,
+    windows: &mut Windows,
+    chart: ChartId,
+    panes: &BTreeSet<PaneId>,
+) -> Result<(), String> {
     let Some(window) = host
         .graph()
         .chart(chart)
         .map(|state| WindowKey(state.window.0))
     else {
-        return;
+        return Ok(());
     };
     let layout = windows.window(window).and_then(ChartWindow::layout);
     let Some(mut left) = layout.and_then(|layout| Some(layout.chart(chart)?.panes.clone())) else {
-        return;
+        return Ok(());
     };
     for &pane in panes {
         if host.graph().series_in_pane(chart, pane).next().is_none() {
@@ -282,11 +272,10 @@ fn close_empty(host: &mut Host, windows: &mut Windows, chart: ChartId, panes: &B
             let _index = left.remove_pane(pane);
         }
     }
-    if let Err(error) = windows.set_panes(host, window, chart, left) {
-        report(&format!(
-            "couldn't close the empty panes of {chart}: {error}"
-        ));
-    }
+    windows
+        .set_panes(host, window, chart, left)
+        .map_err(|error| format!("the empty panes of {chart} stay: {error}"))?;
+    Ok(())
 }
 
 /// What `node`, built or kept for a restore, goes by.

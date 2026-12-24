@@ -596,16 +596,22 @@ its node and the panes that leaves empty, in one undo step named after it, as in
 An indicator that reads it goes along, and the label says so first: `Remove EMA 20 with SMA 9`. If a
 series or a node of another chart still reads the node, it goes to that chart. The nodes of a
 removed plugin are built for the edit alone (`AChart::with_kept`), so a restore doesn't bring them
-back.
+back. If any part can't go, such as a node whose plugin's file is missing, all of it stays, and the
+window says `Couldn't remove EMA 20`.
 
-The app lists a command for each indicator of the focused chart, `indicators.remove.<node>`, and one
-for all of them, so the search finds them by name. `AppIntents::removals` reads the phrases whose
-words the titles lack, such as `delete the ema 20` or `clear chart`. While any chart has an
-indicator, the menu of a chart has Remove indicator, which opens the search on `remove ` with the
-indicators of the chart that was pressed, whichever has the focus. The shell isn't told of the
-commands for one indicator, since its menu can't tell charts apart. An indicator's settings page has
-Remove too, and goes on to its plugin's page. Hiding one, and buttons on the legend, need the
-engine.
+Only a phrase that starts with a removal word finds a Remove row, so no other search can put one
+first. `AppIntents::removals` gives them all: each indicator of the focused chart for `remove `, and
+one row for every one of them. A phrase can only run a command the search has, and the search
+matches every command it has with the text. So the app adds the commands for these rows only while
+the text starts with a removal word (`AChart::offer_removals`), with ids and titles that no text
+matches.
+
+While any chart has an indicator, the menu of a chart has Remove indicator, which gives that chart
+the focus and opens the search on `remove `. One that the search only shows doesn't count. In a
+window with several charts the rows and the toast name the chart as its tab does
+(`charts::name_among`): `BTC/USD 1h`, or `BTC/USD 1h · 2` if another reads the same. An indicator's
+settings page has Remove too, and goes on to its plugin's page. Hiding one, and buttons on the
+legend, need the engine.
 
 **Reconnecting.** The engine drops the wire into a node whose column its source doesn't have, and
 nothing in it wires the node again. `charts::feed_readers` does: it feeds the bars a chart's candles
@@ -1385,7 +1391,8 @@ the card, and the window draws again when one does. No provider is bundled;
 
 **Memory only.** The palette's rows, its history and its providers' answers live in memory and
 go with the run. The history keeps each row the user ran, other than a sensitive command's or a
-provider's, Ask's or a plan's, for Recent and the ranking. The choices the providers' rows
+provider's, Ask's or a plan's, for Recent and the ranking. Nor does it keep a Remove row: all
+workspaces share the history, and another has another indicator by the same number. The choices the providers' rows
 offer, such as "search as you type", are app settings in a schema no screen shows, which the
 engine keeps in `preferences.toml`.
 
@@ -1393,6 +1400,9 @@ engine keeps in `preferences.toml`.
 phrase into the Best match row, against the same rows the user could pick, which the palette
 checks again. They are tried in order, and the first that reads wins:
 
+- a removal: `delete the ema 20`, `take off rsi`, `remove all` or `clear chart`, with a row for each
+  indicator it names (§11). After `remove` the start of a name will do, and with no name it lists
+  them all. `chart` means every indicator only after `clear`;
 - a setting to a value: `mode dark`, `turn off live bars`, `enable live bars`, and `make it
   dark` for the one setting with that choice; an app setting or a node's. A phrase two settings
   could take reads as nothing;

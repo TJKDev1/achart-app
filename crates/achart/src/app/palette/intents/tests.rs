@@ -1,4 +1,4 @@
-use achart_core::{ChartId, NodeId, Settings, Timestamp};
+use achart_core::{NodeId, Settings, Timestamp};
 use achart_desktop::{MODE_SETTING, OVERLAYS_SETTING};
 use achart_host::catalog::{TimeUnit, Timeframe};
 use achart_host::manifest::{Manifest, Role};
@@ -59,6 +59,7 @@ struct Fixture {
     workspaces: Vec<Workspace>,
     overlays: Vec<String>,
     indicators: Vec<Indicator>,
+    removals_from: Option<&'static str>,
 }
 
 fn manifest(id: &str, role: Role) -> Manifest {
@@ -176,6 +177,7 @@ impl Fixture {
             workspaces: vec![workspace("default", true), workspace("Long term", false)],
             overlays: vec!["red-up".into(), "clear-signal".into()],
             indicators: Vec::new(),
+            removals_from: None,
         }
     }
 
@@ -192,7 +194,7 @@ impl Fixture {
             sources: &sources,
             overlays: &self.overlays,
             indicators: &self.indicators,
-            removals_of: Some(ChartId(1)),
+            removals_from: self.removals_from,
         };
         intents.parse(IntentContext {
             scope,
@@ -608,13 +610,10 @@ fn a_phrase_takes_the_indicators_it_names_off_the_chart() {
         ("clear the chart", &[everything]),
         ("remove all", &[everything]),
         ("delete all indicators", &[everything]),
-        // The commands' own rows match these.
-        ("remove", &[]),
-        ("remove ema", &[]),
-        ("remove ema 20", &[]),
-        ("remove 3 indicators", &[]),
-        // With a word between, they don't.
         ("remove the ema 20", &["Remove EMA 20"]),
+        ("delete the chart", &[]),
+        ("drop chart", &[]),
+        ("delete e", &[]),
         ("delete ema 30", &[]),
         ("delete macd", &[]),
         ("delete", &[]),
@@ -623,7 +622,7 @@ fn a_phrase_takes_the_indicators_it_names_off_the_chart() {
     }
     let row = fixture.one("delete ema 50");
     let command = IntentAction::RunAppCommand {
-        command: "indicators.remove.00000000000000000006".into(),
+        command: "-6".into(),
         arguments: None,
     };
     assert_eq!(row.action, command);
@@ -634,6 +633,54 @@ fn a_phrase_takes_the_indicators_it_names_off_the_chart() {
     );
     fixture.indicators.truncate(1);
     assert_eq!(fixture.one("clear chart").title, "Remove EMA 20");
+    assert_eq!(fixture.one("remove").title, "Remove EMA 20", "once");
+    assert_eq!(fixture.one("remove").hint, "On chart");
+    fixture.removals_from = Some("BTC/USD 1h");
+    assert_eq!(fixture.one("remove").hint, "BTC/USD 1h");
     fixture.indicators.clear();
-    assert!(fixture.none("clear chart"));
+    assert!(fixture.none("clear chart") && fixture.none("remove"));
+}
+
+#[test]
+fn after_remove_the_start_of_a_name_will_do() {
+    let mut fixture = Fixture::new();
+    let rsi = fixture.add_plugins[0].plugin_id.clone();
+    fixture.indicators =
+        indicators(&[("ind.ma", "EMA 20"), ("ind.ma", "EMA 50"), (&rsi, "RSI 14")]);
+    let everything = "Remove 3 indicators";
+    let list = [
+        "Remove EMA 20",
+        "Remove EMA 50",
+        "Remove RSI 14",
+        everything,
+    ];
+    for (query, expected) in [
+        // With no name it's the whole list.
+        ("remove", &list[..]),
+        ("remove the", &list),
+        ("remove ind", &list),
+        ("remove indicators", &[everything]),
+        ("remove r", &["Remove RSI 14"]),
+        ("remove e", &["Remove EMA 20", "Remove EMA 50"]),
+        ("remove ema", &["Remove EMA 20", "Remove EMA 50"]),
+        ("remove 5", &["Remove EMA 50"]),
+        ("remove relative strength 1", &["Remove RSI 14"]),
+        ("remove 3", &[everything]),
+        ("remove 3 indicators", &[everything]),
+        ("remove macd", &[]),
+        ("remove chart", &[]),
+    ] {
+        let rows = fixture.parse(None, query);
+        let titles: Vec<_> = rows.iter().map(|row| row.title.as_str()).collect();
+        assert_eq!(titles, expected, "{query}");
+    }
+}
+
+#[test]
+fn the_name_as_typed_comes_before_the_one_it_starts() {
+    let mut fixture = Fixture::new();
+    fixture.indicators = indicators(&[("ind.ma", "EMA 200"), ("ind.ma", "EMA 20")]);
+    let rows = fixture.parse(None, "remove ema 20");
+    let titles: Vec<_> = rows.iter().map(|row| row.title.as_str()).collect();
+    assert_eq!(titles, ["Remove EMA 20", "Remove EMA 200"]);
 }

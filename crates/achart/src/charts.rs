@@ -727,6 +727,54 @@ pub(crate) fn try_abandon(host: &mut Host, windows: &mut Windows) -> Result<(), 
     Ok(())
 }
 
+/// What tells `chart` from the others of `window`, if there are others: its symbol and timeframe as
+/// the shell shows them, such as `BTC/USD 1h`, or `Chart 2` for an empty one, as its tab says. Two
+/// that would read the same have their places among the tabs too, such as `BTC/USD 1h · 2`.
+pub(crate) fn name_among(
+    host: &Host,
+    windows: &Windows,
+    window: WindowKey,
+    chart: ChartId,
+) -> Option<String> {
+    let charts = windows.window(window)?.layout()?.charts();
+    if charts.len() < 2 {
+        return None;
+    }
+    let reads = |id: ChartId| {
+        let state = host.graph().chart(id)?;
+        let is_empty = state.symbol.is_empty();
+        (!is_empty).then(|| {
+            let timeframe = timeframe_label(&state.timeframe);
+            format!("{} {timeframe}", state.symbol)
+                .trim_end()
+                .to_owned()
+        })
+    };
+    let place = charts.iter().position(|&(id, _)| id == chart)? + 1;
+    let Some(name) = reads(chart) else {
+        return Some(format!("Chart {place}"));
+    };
+    let alike = charts
+        .iter()
+        .filter(|&&(id, _)| reads(id).as_ref() == Some(&name));
+    Some(if alike.count() > 1 {
+        format!("{name} · {place}")
+    } else {
+        name
+    })
+}
+
+/// How the shell writes a timeframe: days and weeks in upper case, as `1D`, and the others as they
+/// are.
+fn timeframe_label(timeframe: &str) -> String {
+    let count = timeframe.strip_suffix(['d', 'w']);
+    if count.is_some_and(|count| !count.is_empty()) {
+        timeframe.to_ascii_uppercase()
+    } else {
+        timeframe.to_owned()
+    }
+}
+
 /// An entry the user picked in a source's catalog, to open on a chart.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Picked {

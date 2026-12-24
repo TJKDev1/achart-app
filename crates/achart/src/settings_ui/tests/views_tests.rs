@@ -16,9 +16,9 @@ use super::super::layout::{Layout, Shape};
 use super::super::pages::Scopes;
 use super::super::search::{Destination, SearchHit, SearchResults};
 use super::super::views::{
-    ChromeMessage, HeaderMode, NavItem, NavSection, RESET_PAGE, SCOPE_MENU, VIEW_SWITCH, WHY,
-    app_tree, bar_tree, changed_tree, header_tree, more_tree, scopes_tree, search_tree,
-    sidebar_tree, why_tree,
+    ChromeMessage, HeaderMode, NavItem, NavSection, REMOVE_BUTTON, RESET_PAGE, SCOPE_MENU,
+    VIEW_SWITCH, WHY, app_tree, bar_tree, changed_tree, header_tree, more_tree, scopes_tree,
+    search_tree, sidebar_tree, why_tree,
 };
 use super::super::{Action, EditTarget};
 use super::{Fixture, drawn_text, field};
@@ -501,7 +501,7 @@ fn an_indicators_header_keeps_its_title_whole_and_gives_way_beside_it() {
         let mode = HeaderMode::Views {
             views: views.to_vec(),
             shown: 0,
-            remove: Some(indicator),
+            remove: Some((indicator, false)),
         };
         let header = header_tree(title, mode, width, (&lengths, host.measurer()));
         let area = Area {
@@ -510,11 +510,16 @@ fn an_indicators_header_keeps_its_title_whole_and_gives_way_beside_it() {
             focused: false,
         };
         let mut ui = Ui::new();
+        ui.set_compact(true);
         let commands = ui.view(&header, area, &lengths, host.measurer()).commands;
         let drawn = drawn_text(&commands);
         let views = ui.rect_of(&header, VIEW_SWITCH, &lengths, host.measurer());
         let views = views.unwrap();
         assert!(views.x + views.width <= width, "{drawn:?} in {width}");
+        if let Some(remove) = ui.rect_of(&header, REMOVE_BUTTON, &lengths, host.measurer()) {
+            let clear = views.x - (remove.x + remove.width);
+            assert!(clear >= 16.0, "{clear} in {width}");
+        }
         drawn
     };
     let whole = ["EMA 10000", "Remove", "Form", "Line", WHY];
@@ -548,18 +553,22 @@ fn an_indicators_header_removes_it_and_says_what_goes_along() {
         name: "EMA 20".into(),
         readers: vec!["SMA 9".into()],
     };
-    let mode = HeaderMode::Views {
-        views: vec![("Form".to_owned(), ChromeMessage::ClearSearch)],
-        shown: 0,
-        remove: Some(average),
-    };
-    let removable = header_tree("EMA 20", mode, 600.0, (&lengths, host.measurer()));
-    let [_, _, Widget::Button(remove), Widget::Segmented(_)] = cells(&removable) else {
-        panic!("expected Remove and the views: {removable:?}");
-    };
-    assert_eq!(remove.label, "Remove with SMA 9");
-    let removes = Action::RemoveIndicator(NodeId::from_index(3));
-    assert_eq!(remove.on_press, Some(ChromeMessage::Act(removes)));
+    // It has an outline only while the pointer or the focus is on it.
+    for (is_on, kind) in [(false, ButtonKind::Quiet), (true, ButtonKind::Secondary)] {
+        let mode = HeaderMode::Views {
+            views: vec![("Form".to_owned(), ChromeMessage::ClearSearch)],
+            shown: 0,
+            remove: Some((average.clone(), is_on)),
+        };
+        let removable = header_tree("EMA 20", mode, 600.0, (&lengths, host.measurer()));
+        let [Widget::Button(remove), Widget::Segmented(_)] = cells(&cells(&removable)[2]) else {
+            panic!("expected Remove and the views: {removable:?}");
+        };
+        assert_eq!(remove.label, "Remove with SMA 9");
+        assert_eq!(remove.kind, kind);
+        let removes = Action::RemoveIndicator(NodeId::from_index(3));
+        assert_eq!(remove.on_press, Some(ChromeMessage::Act(removes)));
+    }
 }
 
 #[test]

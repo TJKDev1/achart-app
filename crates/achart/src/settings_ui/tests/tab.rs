@@ -6,15 +6,15 @@ use achart_draw::input::{
     Input, KeyState, Modifiers, NamedKey, PointerAction, PointerEvent, TextEvent, TouchEvent,
     TouchPhase,
 };
-use achart_draw::theme::{LengthToken, Mode, Theme};
-use achart_draw::{Point, Rect};
+use achart_draw::theme::{ColorToken, LengthToken, Mode, Theme};
+use achart_draw::{Command, Paint, Point, Rect};
 use achart_host::View;
 
 use super::super::catalog::default_target;
 use super::super::layout::contains;
 use super::super::search::Destination;
 use super::super::tab::direction;
-use super::super::views::{ChromeMessage, RESET_PAGE, SCOPE_SWITCH, SEARCH_FIELD};
+use super::super::views::{ChromeMessage, REMOVE_BUTTON, RESET_PAGE, SCOPE_SWITCH, SEARCH_FIELD};
 use super::super::{Action, Change, Focus, Page, SettingsEnv, SettingsUi, SubjectOpen};
 use super::interactions::{draws_ring, named, rings};
 use super::pages::{candles, with_average};
@@ -598,4 +598,77 @@ fn a_reset_by_key_leaves_the_focus_beside_it() {
     );
     assert_eq!(focused(&fx), (Focus::Scopes, Some(SCOPE_SWITCH)));
     assert_eq!(rings(&fx.app.theme, &commands).len(), 1);
+}
+
+/// The colour of the text `text` in `commands`, the one drawn over the others.
+fn color_of(commands: &[Command], text: &str) -> Option<Paint> {
+    commands.iter().rev().find_map(|command| {
+        if let Command::Clip { commands, .. } = command {
+            color_of(commands, text)
+        } else if let Command::Text { content, color, .. } = command {
+            (content == text).then_some(*color)
+        } else {
+            None
+        }
+    })
+}
+
+#[test]
+fn remove_is_quiet_until_the_pointer_or_the_focus_is_on_it() {
+    let (mut fx, average, _) = with_average("tab-remove");
+    fx.app.open_settings_full(&mut fx.host, fx.window);
+    let page = Destination::Subject(Subject::Node(average));
+    let settings = fx.app.settings.as_mut().unwrap();
+    settings.open_destination(&fx.host, page);
+    settings.focus = Focus::Bar;
+    let input = |fx: &mut Fixture, input: &Input| {
+        drop(fx.app.input(&mut fx.host, fx.window, input, SIZE));
+        fx.app.draw(&mut fx.host, fx.window, SIZE).unwrap()
+    };
+    let at_rest = fx.app.draw(&mut fx.host, fx.window, SIZE).unwrap();
+    let [muted, text] = [ColorToken::TextMuted, ColorToken::Text]
+        .map(|token| Some(Paint::Color(fx.app.theme.color(token))));
+    assert_eq!(color_of(&at_rest, "Remove"), muted);
+    let at = find_text_origin(&at_rest, "Remove").unwrap();
+    let moved = |point| {
+        Input::Pointer(PointerEvent {
+            action: PointerAction::Moved,
+            point,
+            modifiers: Modifiers::default(),
+        })
+    };
+    let hovered = input(&mut fx, &moved(Point::new(at.x + 4.0, at.y - 4.0)));
+    assert_eq!(color_of(&hovered, "Remove"), text);
+    let place = find_text_origin(&hovered, "Remove");
+    assert_eq!(place, Some(at), "its place never changes");
+    let away = input(&mut fx, &moved(Point::new(at.x - 60.0, at.y)));
+    assert_eq!(color_of(&away, "Remove"), muted);
+
+    let mut focused = away;
+    for _ in 0..12 {
+        let ui = fx.app.settings.as_ref().unwrap();
+        if ui.focus == Focus::Header {
+            break;
+        }
+        focused = input(&mut fx, &named(NamedKey::Tab));
+    }
+    let ui = fx.app.settings.as_ref().unwrap();
+    assert_eq!(ui.header_ui.focus(), Some(REMOVE_BUTTON));
+    assert_eq!(color_of(&focused, "Remove"), text);
+
+    // The next page doesn't have it, so the next key goes to that page's form.
+    drop(input(&mut fx, &named(NamedKey::Enter)));
+    assert!(fx.host.graph().description(average).is_none());
+    let ui = fx.app.settings.as_ref().unwrap();
+    assert_eq!(ui.page(), &Page::Plugin(MOVING_AVERAGE.into()));
+    let first = input(&mut fx, &named(NamedKey::Tab));
+    let ui = fx.app.settings.as_ref().unwrap();
+    assert_eq!(ui.focus, Focus::Form);
+    let [ring] = rings(&fx.app.theme, &first)[..] else {
+        panic!("one ring");
+    };
+    assert!(contains(
+        ui.form_area(fx.env(&fx.app.theme)),
+        Point::new(ring.x, ring.y)
+    ));
 }

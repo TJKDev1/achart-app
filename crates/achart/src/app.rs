@@ -782,13 +782,7 @@ impl AChart {
                 self.restore_bundled(host, window, &[plugin.to_owned()]);
                 true
             }
-            crate::indicators::REMOVE => {
-                let chart = self.windows.window(window).and_then(ChartWindow::focus);
-                self.search_removals(host, window, chart)
-            }
-            _ if let Some(which) = command.strip_prefix(crate::indicators::REMOVE_ONE) => {
-                self.remove_indicators(host, window, which)
-            }
+            crate::indicators::REMOVE => self.search_removals(host, window),
             _ => match palette_command(command) {
                 Some(palette) => self.open_palette(host, window, palette.scope, None),
                 // The picker takes its window's keys, so `pin` reaches it there.
