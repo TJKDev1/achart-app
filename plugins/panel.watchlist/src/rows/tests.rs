@@ -11,7 +11,7 @@ fn data(name: &str, text: &str) -> AppData {
 
 #[test]
 fn each_line_is_a_row() {
-    let text = "auh\tBTC/USD\t96,631.9\t+1.92%\nod\tETH/USD\t3,412.55\t\u{2212}2.10%\n\tAAPL\t\t\n";
+    let text = "auh\tBTC/USD\t96,631.9\t+1.92%\t\nd\tETH/USD\t3,412.55\t\u{2212}2.10%\tReconnecting\n\tAAPL\t\t\t\n";
     let rows = read(&data(ROWS, text)).unwrap().unwrap();
     let row = |symbol: &str, price: &str, change: &str| Row {
         symbol: symbol.into(),
@@ -20,7 +20,7 @@ fn each_line_is_a_row() {
         trend: Trend::Flat,
         is_over_a_day: false,
         is_active: false,
-        is_old: false,
+        lost: String::new(),
     };
     assert_eq!(
         rows,
@@ -33,7 +33,7 @@ fn each_line_is_a_row() {
             },
             Row {
                 trend: Trend::Down,
-                is_old: true,
+                lost: "Reconnecting".into(),
                 ..row("ETH/USD", "3,412.55", "\u{2212}2.10%")
             },
             row("AAPL", "", ""),
@@ -43,12 +43,16 @@ fn each_line_is_a_row() {
 
 #[test]
 fn what_a_later_app_adds_is_skipped() {
-    let rows = read(&data(ROWS, "zu\tA\t1\t+1.00%\tmore\ntoo\tshort\n"))
+    let rows = read(&data(ROWS, "zu\tA\t1\t+1.00%\t\tmore\ntoo\tshort\t1\n"))
         .unwrap()
         .unwrap();
     assert_eq!(rows.len(), 1, "a line without its fields is no row");
     assert_eq!((rows[0].symbol.as_str(), rows[0].trend), ("A", Trend::Up));
-    assert_eq!(read(&data("news.1", "u\tA\t1\t2")), Ok(None), "other data");
+    assert_eq!(
+        read(&data("news.1", "u\tA\t1\t2\t")),
+        Ok(None),
+        "other data"
+    );
     assert_eq!(read(&data(ROWS, "")), Ok(Some(Vec::new())), "an empty list");
     let not_text = AppData {
         name: ROWS.into(),

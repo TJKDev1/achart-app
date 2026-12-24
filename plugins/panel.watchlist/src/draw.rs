@@ -180,7 +180,7 @@ impl Text<'_> {
 pub(crate) fn change_width(rows: &[Row], width: f32, text: Text<'_>) -> Option<f32> {
     let widest = rows
         .iter()
-        .map(|row| text.advance(row.change_or_offline()))
+        .map(|row| text.advance(row.change_or_lost()))
         .fold(0.0, f32::max);
     let beside = |column: f32| width - column - text.gap();
     let wide = widest.max(text.ems(CHANGE_WIDTH));
@@ -323,7 +323,7 @@ fn draw_texts(row: &Row, ground: Rect, change: Option<f32>, text: Text<'_>) -> V
     let left = ground.x + text.gap();
     let mut right = ground.x + ground.width - text.gap();
     if let Some(width) = change {
-        let change = row.change_or_offline();
+        let change = row.change_or_lost();
         if !change.is_empty() {
             commands.push(text.ending(change, right, ground, change_color(row)));
         }
@@ -351,7 +351,7 @@ fn draw_texts(row: &Row, ground: Rect, change: Option<f32>, text: Text<'_>) -> V
 fn price_color(row: &Row) -> ColorToken {
     if row.is_active {
         ColorToken::SelectedRowText
-    } else if row.is_old || row.price.is_empty() {
+    } else if row.is_old() || row.price.is_empty() {
         ColorToken::TextMuted
     } else {
         ColorToken::Text
@@ -359,7 +359,7 @@ fn price_color(row: &Row) -> ColorToken {
 }
 
 fn change_color(row: &Row) -> ColorToken {
-    let trend = if row.is_old { Trend::Flat } else { row.trend };
+    let trend = if row.is_old() { Trend::Flat } else { row.trend };
     match (trend, row.is_active) {
         (Trend::Up, false) => ColorToken::UpText,
         (Trend::Up, true) => ColorToken::SelectedRowUp,

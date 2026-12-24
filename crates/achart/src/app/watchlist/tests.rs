@@ -217,27 +217,85 @@ fn prices_reach_the_panel_only_while_it_is_open_and_make_no_step() {
     assert!(matches!(status(&host), QuotesStatus::Running(Some(_))));
 }
 
+/// The catalog's entry whose price is 100 and the number of the source's updates, one a second.
+const TICKING: &str = "SYM010";
+
+/// Whether `window` draws `text`.
+fn reads(app: &mut AChart, host: &mut Host, window: WindowKey, text: &str) -> bool {
+    let drawn = draw(app, host, window);
+    find_text_origin(&drawn, text).is_some()
+}
+
+/// Shows `symbol` on the active chart of `window`, which gives the panel its rows at once.
+fn mark(app: &AChart, host: &mut Host, window: WindowKey, symbol: &str) {
+    let chart = focus(app, window);
+    host.set_chart_symbol(chart, symbol.into()).unwrap();
+}
+
+/// An app after its step at a second, which brought the price 102.0 only 100 ms after the panel got
+/// its rows with 101.0.
+fn ticking(folder: &str) -> (AChart, Host, WindowKey) {
+    let (mut app, mut host, window) = watching(&empty_folder(folder));
+    list(&mut host, TICKING);
+    step(&mut app, &mut host, 0);
+    mark(&app, &mut host, window, "SYM001");
+    step(&mut app, &mut host, millis(900));
+    step(&mut app, &mut host, millis(1_000));
+    assert!(reads(&mut app, &mut host, window, "101.0"));
+    (app, host, window)
+}
+
 #[test]
-fn prices_show_a_few_times_a_second_and_an_edit_at_once() {
-    let folder = empty_folder("watchlist-rate");
-    let (mut app, mut host, _) = watching(&folder);
-    list(&mut host, "SYM012");
-    assert!(step(&mut app, &mut host, 0));
-    // The set changes in the step, so its new answers come after the rows of the edit.
-    list(&mut host, "SYM014");
-    let shown = |app: &AChart| (app.watchlist.shown_at.0, app.watchlist.has_new_prices);
+fn a_new_price_waits_200_ms_after_the_last_rows_and_an_edit_does_not() {
+    let (mut app, mut host, window) = ticking("watchlist-rate");
+    assert!(!step(&mut app, &mut host, millis(1_099)), "it waits");
+    assert!(reads(&mut app, &mut host, window, "101.0"));
+    assert!(step(&mut app, &mut host, millis(1_100)), "and shows");
+    assert!(reads(&mut app, &mut host, window, "102.0"));
+
+    mark(&app, &mut host, window, TICKING);
+    step(&mut app, &mut host, millis(1_950));
+    assert!(!step(&mut app, &mut host, millis(2_000)), "it waits again");
+    mark(&app, &mut host, window, "SYM001");
+    assert!(step(&mut app, &mut host, millis(2_001)), "an edit doesn't");
     assert!(
-        step(&mut app, &mut host, millis(300)),
-        "a row and its price"
+        reads(&mut app, &mut host, window, "103.0"),
+        "and it takes the price along"
     );
-    assert_eq!(shown(&app), (millis(300), false));
-    app.watchlist.has_new_prices = true;
-    step(&mut app, &mut host, millis(499));
-    assert_eq!(shown(&app), (millis(300), true), "a price waits");
-    step(&mut app, &mut host, millis(500));
-    assert_eq!(shown(&app), (millis(500), false), "for the next set");
-    list(&mut host, "SYM016");
-    assert!(step(&mut app, &mut host, millis(501)), "a new row doesn't");
+}
+
+/// Whether the prices of `app`'s watchlist come in, after a step at `now`.
+fn is_quoted(app: &mut AChart, host: &mut Host, now: i64) -> bool {
+    step(app, host, now);
+    matches!(host.quotes_status(CATALOG_ID), QuotesStatus::Running(_))
+}
+
+#[test]
+fn prices_stop_behind_another_panel_and_the_shortcut_brings_the_watchlist_forward() {
+    let (mut app, mut host, window) = watching(&empty_folder("watchlist-behind"));
+    list(&mut host, "SYM012");
+    assert!(is_quoted(&mut app, &mut host, 0));
+    // The app bundles no other panel, so a second watchlist, which the shell never opens, is one.
+    super::open_panel(&mut host, &mut app.windows, window).unwrap();
+    draw(&mut app, &mut host, window);
+    assert!(!is_quoted(&mut app, &mut host, millis(250)), "behind it");
+
+    let revision = host.graph().revision();
+    app.run_command(&mut host, window, SHOW_WATCHLIST);
+    draw(&mut app, &mut host, window);
+    assert!(is_quoted(&mut app, &mut host, millis(500)), "in front");
+    assert_eq!(host.graph().revision(), revision, "and no step to undo");
+}
+
+#[test]
+fn prices_stop_in_a_window_too_narrow_for_the_watchlist() {
+    let (mut app, mut host, window) = watching(&empty_folder("watchlist-no-room"));
+    list(&mut host, "SYM012");
+    assert!(is_quoted(&mut app, &mut host, 0));
+    app.draw(&mut host, window, NARROW).unwrap();
+    assert!(!is_quoted(&mut app, &mut host, millis(250)));
+    draw(&mut app, &mut host, window);
+    assert!(is_quoted(&mut app, &mut host, millis(500)), "wide again");
 }
 
 #[test]
@@ -447,57 +505,89 @@ fn the_panels_wishes_read_as_edits() {
 }
 
 #[test]
-fn a_watchlist_the_shell_leaves_out_gets_no_prices_and_the_shortcut_shows_it() {
+fn the_shortcut_shows_the_watchlist_of_a_hidden_dock_without_a_step() {
     let (mut app, mut host, window) = watching(&empty_folder("watchlist-left-out"));
     list(&mut host, "SYM012");
-    step(&mut app, &mut host, 0);
-    let quoted = |host: &Host| matches!(host.quotes_status(CATALOG_ID), QuotesStatus::Running(_));
-    assert!(quoted(&host));
+    assert!(is_quoted(&mut app, &mut host, 0));
+    let panel = app.watchlist_in(host.graph(), window);
     app.windows
         .shell_command(&mut host, window, "toggle-panels");
-    let _hidden = draw(&mut app, &mut host, window);
-    step(&mut app, &mut host, millis(250));
-    assert!(!quoted(&host), "nobody sees them");
+    draw(&mut app, &mut host, window);
+    assert!(!is_quoted(&mut app, &mut host, millis(250)), "hidden");
     assert_eq!(host.command_state(None, SHOW_WATCHLIST), Some(false));
-    assert!(
-        app.watchlist_in(host.graph(), window).is_some(),
-        "it's open"
-    );
 
-    app.run_command(&mut host, window, SHOW_WATCHLIST);
-    let _shown = draw(&mut app, &mut host, window);
-    step(&mut app, &mut host, millis(500));
-    assert!(quoted(&host));
+    let revision = host.graph().revision();
+    assert!(app.run_command(&mut host, window, SHOW_WATCHLIST));
+    draw(&mut app, &mut host, window);
+    assert!(is_quoted(&mut app, &mut host, millis(500)), "shown");
     assert_eq!(host.command_state(None, SHOW_WATCHLIST), Some(true));
-    assert_eq!(app.watchlists(host.graph()).len(), 1, "in place of the old");
+    assert_eq!(app.watchlist_in(host.graph(), window), panel, "the same");
     assert!(!app.notices.shows(window));
+    assert_eq!(host.graph().revision(), revision);
+    press(&mut app, &mut host, window, &primary_key("z", false));
+    assert!(names(&host).is_empty(), "Undo reaches the edit before it");
+
     app.run_command(&mut host, window, SHOW_WATCHLIST);
     assert!(app.watchlist_in(host.graph(), window).is_none());
 }
 
+/// The size of a window with no room for the dock.
+const NARROW: LogicalSize<u32> = LogicalSize::new(240, 700);
+
 #[test]
-fn a_window_with_no_room_for_the_watchlist_says_so_once() {
+fn in_a_window_too_narrow_the_command_says_so_and_changes_nothing() {
     let (mut app, mut host, window) = watching(&empty_folder("watchlist-narrow"));
+    for is_open in [true, false] {
+        assert_eq!(app.watchlist_in(host.graph(), window).is_some(), is_open);
+        list(&mut host, "SYM001");
+        let _walked = host.undo().unwrap();
+        app.draw(&mut host, window, NARROW).unwrap();
+        let revision = host.graph().revision();
+        assert!(app.run_command(&mut host, window, SHOW_WATCHLIST));
+        assert!(app.notices.shows(window), "open: {is_open}");
+        app.notices.close(window);
+        assert_eq!(host.graph().revision(), revision, "open: {is_open}");
+        assert!(host.graph().can_redo(), "open: {is_open}");
+
+        draw(&mut app, &mut host, window);
+        app.run_command(&mut host, window, SHOW_WATCHLIST);
+        assert!(!app.notices.shows(window), "it has the room again");
+    }
+}
+
+#[test]
+fn a_shell_that_leaves_the_watchlist_out_makes_it_unavailable() {
+    let (mut app, mut host) = app(&empty_folder("watchlist-no-shell"));
+    load_watchlist(&mut host);
+    let window = app.windows.keys()[0];
     app.run_command(&mut host, window, SHOW_WATCHLIST);
-    app.run_command(&mut host, window, SHOW_WATCHLIST);
-    let narrow = LogicalSize::new(240, 700);
-    app.draw(&mut host, window, narrow).unwrap();
+    assert!(
+        app.watchlist_in(host.graph(), window).is_some(),
+        "another shell may show it"
+    );
+    assert_eq!(host.graph().undo_label(), Some("Watchlist shown"));
+    assert!(!app.notices.shows(window));
+
+    draw(&mut app, &mut host, window);
+    let revision = host.graph().revision();
+    assert!(app.run_command(&mut host, window, SHOW_WATCHLIST));
     assert!(app.notices.shows(window));
-    app.notices.close(window);
-    app.draw(&mut host, window, narrow).unwrap();
-    assert!(!app.notices.shows(window), "only after the command");
+    assert_eq!(host.graph().revision(), revision, "it stays open");
 }
 
 #[test]
 fn prices_keep_coming_after_the_clock_went_back() {
-    let folder = empty_folder("watchlist-clock");
-    let (mut app, mut host, _) = watching(&folder);
-    list(&mut host, "SYM012");
-    step(&mut app, &mut host, millis(1_000));
-    app.watchlist.has_new_prices = true;
-    // What the engine steps at while the clock is behind the last step.
-    step(&mut app, &mut host, millis(1_000) + 1);
-    assert!(!app.watchlist.has_new_prices, "they reached the panel");
+    // The network wakes steps between two of the timer, each a nanosecond after the one before.
+    for (woken, shows) in [(0, true), (3, true), (998, true), (999, false)] {
+        let (mut app, mut host, window) = ticking(&format!("watchlist-clock-{woken}"));
+        for step in 1..=woken {
+            host.step(Timestamp(millis(1_000) + step)).unwrap();
+            assert!(!app.delivered(&mut host).unwrap(), "it waits");
+        }
+        step(&mut app, &mut host, millis(1_000) + woken + 1);
+        let shown = reads(&mut app, &mut host, window, "102.0");
+        assert_eq!(shown, shows, "after {woken} steps the network woke");
+    }
 }
 
 #[test]

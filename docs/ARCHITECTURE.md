@@ -1449,31 +1449,32 @@ the same checks as git hooks. Mutation tests and the slowest checks run locally.
 
 ## 19. The watchlist
 
-`panel.watchlist` lists symbols in the shell's right dock, each with its last price and its change over
-a day, or a dash without a price ([ADR 0006](adr/0006-watchlist-list-and-prices.md)). `watchlist.rs`
-edits the list, `watchlist/saved.rs` keeps it in the workspace, `watchlist/rows.rs` makes the panel's
-rows, and `app/watchlist.rs` has the commands and the panel's messages.
+`panel.watchlist` lists symbols in the shell's right dock, each with its last price and its change
+over a day, or a dash without a price ([ADR 0006](adr/0006-watchlist-list-and-prices.md)).
+`watchlist.rs` edits the list, `watchlist/saved.rs` keeps it in the workspace, `watchlist/rows.rs`
+makes the panel's rows, and `app/watchlist.rs` has the commands and the panel's messages.
 
 **The list** belongs to the workspace, as a state of the app's own (engine ADR 0097) that holds each
 symbol's plugin and catalog entry. It reads whole or not at all, and one that doesn't read is never
-written over. An add, a remove or a move is one undo step. A new workspace
-starts with none. If the panel's plugin is missing, the workspace opens without it and the list stays.
+written over. An add, a remove or a move is one undo step. A new workspace starts with none. If the
+panel's plugin is missing, the workspace opens without it and the list stays.
 
 **Prices** come from the sources that provide `source.quotes` (engine ADR 0102), outside the graph.
 Before each step the app gives the host every listed symbol while a window has the panel on screen
-(`Windows::hidden_privileged_panels`), and none otherwise, which closes the connections. After the step it hands each open panel its rows with
-`Host::set_panel_data`: at once if the list or the active chart changed, and at most every 200 ms if a
-price did. `src.kraken` quotes over one WebSocket for all its pairs. A price whose source lost its
-connection is muted, with "Offline" in place of its change.
+(`Windows::hidden_privileged_panels`), and none otherwise, which closes the connections. After the
+step it hands each open panel its rows with `Host::set_panel_data`: at once if the list or the
+active chart changed, and at most every 200 ms if a price did. `src.kraken` quotes over one
+WebSocket for all its pairs. A price whose source lost its connection is muted, with the status
+bar's word for it, such as "Reconnecting", in place of its change.
 
-**In the panel** the symbol of the window's active chart is marked. A click opens a symbol on
-that chart and the charts linked to it, in the chart's own timeframe where the source has it. The arrow
+**In the panel** the symbol of the window's active chart is marked. A click opens a symbol on that
+chart and the charts linked to it, in the chart's own timeframe where the source has it. The arrow
 keys move a ring of their own, Enter opens the row it's on, Delete removes it, and Alt with an arrow
-moves it. A row's menu
-adds, moves and removes. Adding opens the source picker (§12), whose next entry joins the list.
+moves it. A row's menu adds, moves and removes. Adding opens the source picker (§12), whose next
+entry joins the list.
 
 | Command | Chord | Does |
 |---|---|---|
-| `panel.watchlist` | Ctrl+Shift+L (⇧⌘L) | Shows the panel in the window, or hides it if it's on screen |
+| `panel.watchlist` | Ctrl+Shift+L (⇧⌘L) | Opens the panel in the window, brings it forward if the shell left it out, or closes it if it's on screen |
 | `panel.watchlist.add` | none | Opens the picker to add a symbol |
 | `panel.watchlist.remove` | none | Removes the active chart's symbol |

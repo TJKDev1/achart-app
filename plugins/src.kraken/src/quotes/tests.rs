@@ -489,19 +489,22 @@ fn a_backlog_is_read_over_several_updates() {
     live.update(0);
     live.open(0);
     live.update(1);
-    for price in 0..9_000 {
-        live.text(0, &ticker_of("BTC/USD", &format!("{}.5", price + 1)));
+    let size = u32::try_from(EVENTS_PER_UPDATE).unwrap();
+    // As long as Kraken's messages are, so they use as much fuel.
+    let ticker = |price: u32| {
+        let priced = UPDATE.replace(r#""last":1517.26"#, &format!(r#""last":{price}.5"#));
+        priced.replace("ETH/USD", "BTC/USD")
+    };
+    for price in 1..=3 * size {
+        live.text(0, &ticker(price));
     }
     live.update(2);
-    let read =
-        |updates: u32| Some(f64::from(updates * u32::try_from(EVENTS_PER_UPDATE).unwrap()) + 0.5);
+    let read = |updates: u32| Some(f64::from(updates * size) + 0.5);
     assert_eq!(live.price("BTC/USD"), read(1), "within one update's fuel");
     live.update(3);
     assert_eq!(live.price("BTC/USD"), read(2), "with nothing new to read");
-    for now in 4..60 {
-        live.update(now);
-    }
-    assert_eq!(live.price("BTC/USD"), Some(9_000.5), "in the end all of it");
+    live.update(4);
+    assert_eq!(live.price("BTC/USD"), read(3), "in the end all of it");
 }
 
 #[test]

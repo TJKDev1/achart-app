@@ -2,7 +2,7 @@ use achart_core::{Licence, LicenceRule, NodeError, Timestamp};
 use achart_desktop::{Host, QuotesStatus};
 use achart_host::quotes::{Quote, QuoteChange, QuoteSince};
 
-use super::{ROWS, change_of, data, is_live};
+use super::{ROWS, change_of, data, lost_connection};
 use crate::test_support::{CATALOG_ID, empty_folder, host_with_catalog};
 use crate::watchlist::tests::entry;
 use crate::watchlist::{ListedSymbol, add, symbols};
@@ -38,11 +38,11 @@ fn each_row_holds_its_price_and_change_or_nothing() {
     assert_eq!(
         rows,
         [
-            "uh\tSYM012\t112.5\t+1.35%",
-            "adh\tSYM001\t101.5\t\u{2212}1.46%",
-            "\tSYM007\t\t",
-            "\tSYM008\t\t",
-            "\tGONE\t\t",
+            "uh\tSYM012\t112.5\t+1.35%\t",
+            "adh\tSYM001\t101.5\t\u{2212}1.46%\t",
+            "\tSYM007\t\t\t",
+            "\tSYM008\t\t\t",
+            "\tGONE\t\t\t",
         ],
         "one unknown, one without an answer and one without its plugin"
     );
@@ -52,26 +52,27 @@ fn each_row_holds_its_price_and_change_or_nothing() {
 }
 
 #[test]
-fn prices_are_old_while_the_source_reconnects() {
+fn old_prices_say_what_became_of_the_connection() {
     let host = quoted(&["SYM012", "SYM009"]);
     let (rows, _) = rows(&host, "");
-    assert_eq!(rows[0], "uho\tSYM012\t112.5\t+1.35%");
+    assert_eq!(rows[0], "uh\tSYM012\t112.5\t+1.35%\tReconnecting");
 }
 
 #[test]
-fn prices_of_a_source_that_reports_no_connection_are_of_now() {
-    assert!(is_live(&QuotesStatus::Running(None)));
-    for status in [
-        QuotesStatus::Unsupported,
-        QuotesStatus::Idle,
-        QuotesStatus::Failed {
-            error: NodeError {
-                message: "it trapped".into(),
-            },
-            retry_at: Timestamp(0),
+fn a_source_without_a_connection_to_report_has_prices_of_now() {
+    assert_eq!(lost_connection(&QuotesStatus::Running(None)), "");
+    let failed = QuotesStatus::Failed {
+        error: NodeError {
+            message: "it trapped".into(),
         },
+        retry_at: Timestamp(0),
+    };
+    for (status, word) in [
+        (QuotesStatus::Unsupported, "Offline"),
+        (QuotesStatus::Idle, "Offline"),
+        (failed, "Failed"),
     ] {
-        assert!(!is_live(&status), "{status:?}");
+        assert_eq!(lost_connection(&status), word, "{status:?}");
     }
 }
 

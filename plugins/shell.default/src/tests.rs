@@ -21,7 +21,6 @@ use achart_sdk::shell::{
 use achart_sdk::view::{Direction, LinkGroup, Place, Readout};
 
 use self::details::installed_command;
-use crate::Zone;
 use crate::chrome::{Message, Tab};
 use crate::layout::{Geometry, Metrics, READOUT_SIZE_TOKEN, READOUT_WEIGHT, Wanted};
 use crate::state::{LayoutState, StateError};
@@ -935,29 +934,64 @@ fn a_touch_on_the_dock_header_shows_its_buttons_and_the_next_presses_one() {
 }
 
 #[test]
-fn a_touch_anywhere_else_in_the_chrome_acts_at_once() {
+fn a_touch_elsewhere_in_the_chrome_acts_at_once() {
     let mut shell = shell_with_watchlist();
-    let bar = shell.windows[&WindowId(0)].geometry.top_bar.rect;
-    let on_bar = Point::new(bar.x + 1.0, bar.y + 1.0);
-    for (point, zone, phase, reveals) in [
-        (on_bar, Zone::TopBar, TouchPhase::Started, false),
-        (
-            dock_button(&shell, 0),
-            Zone::DockHeader,
-            TouchPhase::Ended,
-            false,
+    let chrome = &shell.windows[&WindowId(0)];
+    let bar = chrome.geometry.top_bar.origin;
+    let half = chrome.metrics.control / 2.0;
+    let symbol = Point::new(bar.x + half, bar.y + half);
+    let touch = |shell: &mut Workstation<Recorder>, phase, point| {
+        let touch = TouchEvent {
+            phase,
+            finger: 1,
+            point,
+        };
+        send(shell, Event::Input(Input::Touch(touch)), &Lengths::base());
+    };
+    touch(&mut shell, TouchPhase::Started, symbol);
+    touch(&mut shell, TouchPhase::Ended, symbol);
+    assert!(
+        matches!(
+            shell.actions.calls.as_slice(),
+            [Recorded::OpenPalette { .. }]
         ),
-        (
-            dock_button(&shell, 0),
-            Zone::DockHeader,
-            TouchPhase::Started,
-            true,
-        ),
-    ] {
-        assert_eq!(shell.zone_at(WindowId(0), point), Some(zone));
-        let revealed = shell.reveals_dock_buttons(WindowId(0), Some(zone), phase);
-        assert_eq!(revealed, reveals, "{zone:?} {phase:?}");
-    }
+        "the first touch: {:?}",
+        shell.actions.calls
+    );
+
+    touch(&mut shell, TouchPhase::Started, Point::new(400.0, 400.0));
+    let in_header = dock_button(&shell, 0);
+    touch(&mut shell, TouchPhase::Ended, in_header);
+    assert_eq!(header_lines(&mut shell), 0, "it only ended there");
+}
+
+#[test]
+fn show_panel_brings_a_panel_to_the_front_of_the_dock() {
+    let lengths = Lengths::base();
+    let mut shell: Workstation<Recorder> = Workstation::default();
+    let view = two_chart_view();
+    let docked = |shell: &mut Workstation<Recorder>, view: &WindowView| {
+        let viewed = shell.view(view, &lengths, &FixedMeasure).unwrap();
+        viewed.items.iter().find_map(|item| match item {
+            Item::Panel { node, .. } => Some(*node),
+            Item::Drawing { .. } | Item::Charts { .. } => None,
+        })
+    };
+    assert_eq!(docked(&mut shell, &view), Some(11));
+    run_cmd(&mut shell, "toggle-panels").unwrap();
+    assert_eq!(docked(&mut shell, &view), None);
+    run_cmd(&mut shell, "show-panel.panel.unknown").unwrap();
+    assert_eq!(docked(&mut shell, &view), None, "the window has none");
+    run_cmd(&mut shell, "show-panel.panel.alerts").unwrap();
+    assert_eq!(docked(&mut shell, &view), Some(12));
+    assert_eq!(shell.actions.calls, [], "it asks the host for nothing");
+
+    let mut narrow = view.clone();
+    narrow.content.width = 240.0;
+    run_cmd(&mut shell, "toggle-panels").unwrap();
+    assert_eq!(docked(&mut shell, &narrow), None);
+    run_cmd(&mut shell, "show-panel.panel.alerts").unwrap_err();
+    assert_eq!(docked(&mut shell, &view), None, "nothing changed");
 }
 
 #[test]

@@ -1,17 +1,18 @@
 //! The rows the app hands the panel, whose layout is the app's own (engine ADR 0102).
 //!
 //! The data named [`ROWS`] is UTF-8 text with a line for each row, in the list's order. A line
-//! holds four fields with a tab between them:
+//! holds these fields with a tab between them, of which the last may be missing:
 //!
 //! 1. letters for what is true of the row, in any order: `a` it's the active chart's symbol, `u` the
-//!    price rose or `d` it fell, `h` the change is over 24 hours, and `o` the price is old, since its
-//!    source lost its connection;
+//!    price rose or `d` it fell, and `h` the change is over 24 hours;
 //! 2. the symbol;
 //! 3. the last price as the row shows it, such as `96,631.9`, or nothing without one;
-//! 4. the change in percent, such as `+1.92%`, or nothing without one.
+//! 4. the change in percent, such as `+1.92%`, or nothing without one;
+//! 5. what became of the source's connection, such as `Reconnecting`, if the price is old because of
+//!    it, or nothing.
 //!
-//! The numbers are already formatted, so the panel draws them unchanged.
-//! A reader skips letters it doesn't know, and the fields after the fourth.
+//! The panel draws the texts unchanged. A reader skips letters it doesn't know, and the fields after
+//! the fifth.
 
 use achart_sdk::panel::AppData;
 use achart_ui::Key;
@@ -21,8 +22,6 @@ pub(crate) const ROWS: &str = "watchlist.rows.1";
 
 /// What stands for a price there is none of.
 const NONE: &str = "\u{2013}";
-/// What an old row says in place of its change. The shell's status bar has the same word.
-const OFFLINE: &str = "Offline";
 
 /// Which way a price went.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,8 +44,8 @@ pub(crate) struct Row {
     pub(crate) is_over_a_day: bool,
     /// Whether it's the active chart's symbol.
     pub(crate) is_active: bool,
-    /// Whether the price stopped coming, so it's muted.
-    pub(crate) is_old: bool,
+    /// What became of the source's connection while the price is old, or empty.
+    pub(crate) lost: String,
 }
 
 impl Row {
@@ -59,9 +58,18 @@ impl Row {
         }
     }
 
+    /// Whether the price stopped coming, so it's muted.
+    pub(crate) const fn is_old(&self) -> bool {
+        !self.lost.is_empty()
+    }
+
     /// The change, or for an old price the word that says why it stands still.
-    pub(crate) fn change_or_offline(&self) -> &str {
-        if self.is_old { OFFLINE } else { &self.change }
+    pub(crate) fn change_or_lost(&self) -> &str {
+        if self.is_old() {
+            &self.lost
+        } else {
+            &self.change
+        }
     }
 }
 
@@ -92,6 +100,7 @@ fn read_row(line: &str) -> Option<Row> {
         symbol: field()?,
         price: field()?,
         change: field()?,
+        lost: field().unwrap_or_default(),
         trend: if letters.contains('u') {
             Trend::Up
         } else if letters.contains('d') {
@@ -101,7 +110,6 @@ fn read_row(line: &str) -> Option<Row> {
         },
         is_over_a_day: letters.contains('h'),
         is_active: letters.contains('a'),
-        is_old: letters.contains('o'),
     })
 }
 

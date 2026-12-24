@@ -8,7 +8,7 @@ use achart_host::topics::{SymbolChange, TopicMessage as _};
 use achart_host::{Listener, SettingsCodec as _};
 
 use super::AChart;
-use crate::bundled::{WATCHLIST, WATCHLIST_EDIT_TOPIC};
+use crate::bundled::{SHELL_DEFAULT, WATCHLIST, WATCHLIST_EDIT_TOPIC};
 use crate::charts::{self, Picked};
 use crate::report;
 use crate::watchlist::{self, Direction, ListedSymbol, NotEdited};
@@ -17,6 +17,14 @@ use crate::watchlist::{self, Direction, ListedSymbol, NotEdited};
 /// ([`crate::STEP_EVERY`]), so a tick that comes early still shows them. Prices come many times a
 /// second on a long list, faster than anyone reads, and each set draws the whole window again.
 const PRICES_EVERY: i64 = 200_000_000;
+
+/// Two steps of the timer less than this apart mean that the computer's clock went back. Until it
+/// catches up, the engine puts every step a nanosecond after the one before it, those the network
+/// wakes too, which come between the timer's and which the app isn't told of.
+const CLOCK_IS_BEHIND: i64 = 1_000;
+
+/// The bundled shell's command that brings the watchlist to the front of a window's dock.
+const SHOW_PANEL: &str = "show-panel.panel.watchlist";
 
 /// What the source picker's next entry is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,8 +51,6 @@ pub(crate) struct WatchlistState {
     /// The time of the last step of the timer. A step that the network wakes shares it, so the
     /// prices of several of those can go to the panels together.
     now: Timestamp,
-    /// The window whose watchlist a command just showed, until it draws.
-    showing_in: Option<WindowKey>,
 }
 
 /// The list as the graph held it at `revision`.
@@ -79,15 +85,15 @@ impl WatchlistState {
             shown_at: Timestamp(i64::MIN),
             has_new_prices: false,
             now: Timestamp(0),
-            showing_in: None,
         }
     }
 
-    /// Notes the time of a step. The engine steps a nanosecond on when the clock went back, until
-    /// the clock catches up ([`achart_desktop::step_time`]). The wait for the next prices would last
-    /// as long, so they're due at once.
+    /// Notes the time of a step of the timer. While the clock is behind, the steps' time almost
+    /// stands still ([`achart_desktop::step_time`]), so the wait for the next prices would last until
+    /// it caught up. Each step of the timer shows them instead. This can go once the app builds on an
+    /// engine with achartengine#1057, whose steps go on at their own pace.
     fn step(&mut self, now: Timestamp) {
-        if now.0 == self.now.0.saturating_add(1) {
+        if now.0.saturating_sub(self.now.0) < CLOCK_IS_BEHIND {
             self.shown_at = Timestamp(i64::MIN);
         }
         self.now = now;
@@ -220,12 +226,29 @@ impl AChart {
         changed
     }
 
-    /// Shows the watchlist in `window`, or hides it if it's on screen, as one undo step, and says
-    /// whether the windows draw again.
+    /// Shows the watchlist in `window`, or hides it if it's on screen, and says whether the windows
+    /// draw again. Opening the panel and closing it are undo steps. One the shell left out only
+    /// comes back to the dock, which is a choice of view like "Toggle panels" and no step.
     pub(super) fn toggle_watchlist(&mut self, host: &mut Host, window: WindowKey) -> bool {
+        let hides = self.has_watchlist_on_screen(host, window);
+        if !hides {
+            let is_shown = self.windows.shell_command(host, window, SHOW_PANEL);
+            let is_open = self.watchlist_in(host.graph(), window).is_some();
+            if !is_shown && has_bundled_shell(host) {
+                // It refuses only for want of room.
+                self.notices.show_passing(window, "Window too narrow");
+                return true;
+            }
+            if is_open {
+                if !is_shown {
+                    self.notices.show_passing(window, "Watchlist unavailable");
+                }
+                return true;
+            }
+        }
         self.before_outside_edit(host);
         let before = self.windows.keys();
-        if let Err(error) = self.show_or_hide(host, window) {
+        if let Err(error) = self.open_or_close(host, window) {
             report(&format!("couldn't show or hide the watchlist: {error}"));
             self.notices.show_passing(window, "Watchlist unavailable");
         }
@@ -234,45 +257,24 @@ impl AChart {
         true
     }
 
-    fn show_or_hide(&mut self, host: &mut Host, window: WindowKey) -> Result<(), String> {
-        let hides = self.has_watchlist_on_screen(host, window);
+    /// Closes the watchlist open in `window`, or opens one, as one undo step.
+    fn open_or_close(&mut self, host: &mut Host, window: WindowKey) -> Result<(), String> {
         let open = self.watchlist_in(host.graph(), window);
-        let label = if hides {
+        let label = if open.is_some() {
             "Watchlist hidden"
         } else {
             "Watchlist shown"
         };
         host.graph_mut().begin_group_with_label(label);
-        // The shell brings a panel it doesn't know to the front, so one it left out opens again.
-        // The new one comes first: a window left with nothing closes.
-        let opened = if hides {
-            Ok(())
-        } else {
-            open_panel(host, &mut self.windows, window)
-        };
-        let made = opened.and_then(|()| {
-            open.map_or(Ok(()), |panel| {
+        let made = match open {
+            Some(panel) => {
                 let closed = self.windows.close_panel(host, window, panel);
                 closed.map(drop).map_err(|error| error.to_string())
-            })
-        });
+            }
+            None => open_panel(host, &mut self.windows, window),
+        };
         host.graph_mut().end_group();
-        if made.is_ok() && !hides {
-            self.watchlist.showing_in = Some(window);
-        }
         made
-    }
-
-    /// Says in `window`, once it drew after a command showed its watchlist, that there's no room for
-    /// it if the shell left it out.
-    pub(super) fn notice_unseen_watchlist(&mut self, host: &Host, window: WindowKey) {
-        if self.watchlist.showing_in != Some(window) {
-            return;
-        }
-        self.watchlist.showing_in = None;
-        if !self.has_watchlist_on_screen(host, window) {
-            self.notices.show_passing(window, "Window too narrow");
-        }
     }
 
     /// Whether the window with the keyboard shows the watchlist, for the menus to mark.
@@ -407,6 +409,11 @@ impl AChart {
         };
         self.open_picked(host, &picked)
     }
+}
+
+/// Whether `shell.default` runs, whose commands the app knows.
+fn has_bundled_shell(host: &Host) -> bool {
+    host.shell() == Some(SHELL_DEFAULT) && host.shell_failure().is_none()
 }
 
 /// Opens a watchlist in `window`.

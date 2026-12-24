@@ -18,7 +18,8 @@ pub(crate) enum Trend {
     Flat,
 }
 
-/// `value` with `decimals` decimals, or as many as it needs: `67,412.50`.
+/// `value` with `decimals` decimals, such as `67,412.50`, or without a fixed number, with up to seven
+/// digits that count: 1234567.25 is `1,234,567`.
 pub(crate) fn price(value: f64, decimals: Option<u8>) -> String {
     let precision = decimals.map_or(Precision::Auto, Precision::Decimals);
     number(value, precision, Unit::None)

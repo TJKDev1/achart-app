@@ -14,7 +14,7 @@ use crate::numbers::{self, Trend};
 const CLOSE: &str = "close";
 
 /// A chart's latest price: the source plugin and symbol it shows, with the last two closes of
-/// its bars and the decimals their column shows, or `None` for as many as each needs.
+/// its bars and the decimals their column shows, or `None` if it fixes no number of them.
 #[derive(Debug, PartialEq)]
 struct ChartPrice {
     plugin: String,

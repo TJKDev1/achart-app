@@ -79,6 +79,9 @@ const OPEN_COMMAND: &str = "open";
 /// The shell's command that shows or hides the drawing tools' rail, titled "Toggle tools".
 /// The id is still `toggle-toolbar`, so keymaps saved with it keep working.
 pub(crate) const TOGGLE_TOOLS_COMMAND: &str = "toggle-toolbar";
+/// The start of the command that shows the dock with the panel of the plugin whose id follows it. The
+/// app sends it for a command of its own, so it isn't declared, and no menu has it.
+const SHOW_PANEL_COMMAND: &str = "show-panel.";
 
 /// Commands declared by `shell.default` and exposed in the keymap and command palette.
 const COMMANDS: Commands = Commands {
@@ -489,13 +492,7 @@ impl<A: Actions> Workstation<A> {
     /// Opens a panel of `plugin` in `window`, or shows the one the window has: a second would show
     /// the same.
     fn open_panel(&mut self, window: WindowId, plugin: &str) {
-        let open = self.windows.get(&window).and_then(|chrome| {
-            let mut panels = chrome.view.panels.iter();
-            Some(panels.find(|panel| panel.plugin == plugin)?.node)
-        });
-        if let Some(node) = open {
-            self.state.show_panels = true;
-            self.state.active_panel.insert(window, node);
+        if self.show_open_panel(window, plugin) {
             return;
         }
         if let Ok(ShellCallAnswer::Node(node)) = self.call(ShellCall::OpenPanel { window, plugin })
@@ -503,6 +500,34 @@ impl<A: Actions> Workstation<A> {
             self.state.show_panels = true;
             self.state.active_panel.insert(window, node);
         }
+    }
+
+    /// Shows the dock on the panel of `plugin` that `window` has, and says whether it has one.
+    fn show_open_panel(&mut self, window: WindowId, plugin: &str) -> bool {
+        let open = self.windows.get(&window).and_then(|chrome| {
+            let mut panels = chrome.view.panels.iter();
+            Some(panels.find(|panel| panel.plugin == plugin)?.node)
+        });
+        if let Some(node) = open {
+            self.state.show_panels = true;
+            self.state.active_panel.insert(window, node);
+        }
+        open.is_some()
+    }
+
+    /// Shows the dock in `window` on the panel of `plugin`, if the window has one, and does nothing
+    /// else otherwise: the panel may be about to open.
+    ///
+    /// # Errors
+    ///
+    /// If the window has no room for the dock.
+    fn show_panel(&mut self, window: WindowId, plugin: &str) -> Result<(), String> {
+        let chrome = self.windows.get(&window);
+        if chrome.is_some_and(|chrome| !chrome.geometry.fits_dock) {
+            return Err("the window has no room for its panels".into());
+        }
+        let _is_open = self.show_open_panel(window, plugin);
+        Ok(())
     }
 
     /// Shows the dock, on the new panel, when `view` has one the window hadn't, such as one the app
@@ -1120,6 +1145,9 @@ impl<A: Actions> Shell for Workstation<A> {
     }
 
     fn command(&mut self, command: &ShellCommand) -> Result<(), String> {
+        if let Some(plugin) = command.command.strip_prefix(SHOW_PANEL_COMMAND) {
+            return self.show_panel(command.window, plugin);
+        }
         match command.command.as_str() {
             "new-window" => self.apply_message(command.window, Message::NewWindow),
             "split-right" => self.apply_message(command.window, Message::SplitRight),

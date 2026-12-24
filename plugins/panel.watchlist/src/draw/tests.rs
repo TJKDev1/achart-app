@@ -18,7 +18,7 @@ fn row(price: &str, change: &str) -> Row {
         trend: Trend::Up,
         is_over_a_day: true,
         is_active: false,
-        is_old: false,
+        lost: String::new(),
     }
 }
 
@@ -118,7 +118,7 @@ fn a_change_takes_the_colour_of_its_way_and_its_ground() {
         assert_eq!(change_color(&active(row)), charted, "{trend:?}, charted");
     }
     let old = Row {
-        is_old: true,
+        lost: "Offline".into(),
         ..row("1", "+1.00%")
     };
     assert_eq!(change_color(&old), ColorToken::TextMuted);

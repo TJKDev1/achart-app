@@ -276,11 +276,17 @@ fn symbols(_settings: &Settings) -> Result<Symbols, String> {
     Ok(Symbols { serving })
 }
 
-/// The quotes, which answer each set as it arrives.
+/// The quotes, which answer each set as it arrives, and [`TICKING`] at each update.
 #[derive(Debug)]
 struct Prices {
     entries: Option<QuotedEntries>,
+    /// The ids of the newest set.
+    ids: Vec<String>,
+    updates: u32,
 }
+
+/// The entry whose price is a hundred and the number of updates so far.
+const TICKING: &str = "SYM010";
 
 /// A feed that may be shown and saved, but not passed on.
 const LICENCE: Licence = Licence {
@@ -302,10 +308,15 @@ impl Node for Prices {
         _context: &mut Context<'_>,
         _inputs: &[Input<'_>],
     ) -> Result<Vec<Vec<Change>>, NodeError> {
+        self.updates += 1;
         let Some(ids) = self.entries.as_mut().and_then(QuotedEntries::newest) else {
+            if self.ids.iter().any(|id| id == TICKING) {
+                quotes::report(LICENCE, &[self.ticking()]).map_err(node_error)?;
+            }
             return Ok(Vec::new());
         };
-        let ids = ids.map_err(node_error)?;
+        self.ids = ids.map_err(node_error)?;
+        let ids = &self.ids;
         let state = if ids.iter().any(|id| id == "SYM009") {
             ConnectionState::Reconnecting
         } else {
@@ -314,10 +325,26 @@ impl Node for Prices {
         set_connection_state(state).map_err(node_error)?;
         let answers: Vec<EntryAnswer> = ids
             .iter()
-            .filter_map(|id| Some(EntryAnswer::new(id, quote(id)?)))
+            .filter_map(|id| match id.as_str() {
+                TICKING => Some(self.ticking()),
+                id => Some(EntryAnswer::new(id, quote(id)?)),
+            })
             .collect();
         quotes::report(LICENCE, &answers).map_err(node_error)?;
         Ok(Vec::new())
+    }
+}
+
+impl Prices {
+    /// The answer for [`TICKING`].
+    fn ticking(&self) -> EntryAnswer {
+        let quote = Quote {
+            price: 100.0 + f64::from(self.updates),
+            decimals: 1,
+            change: None,
+            traded_at: None,
+        };
+        EntryAnswer::new(TICKING, QuoteAnswer::Quote(quote))
     }
 }
 
@@ -350,6 +377,8 @@ fn prices(_settings: &Settings) -> Result<Prices, String> {
     // Natively there's no host, so the instance runs without entries.
     Ok(Prices {
         entries: quotes::entries().ok(),
+        ids: Vec::new(),
+        updates: 0,
     })
 }
 

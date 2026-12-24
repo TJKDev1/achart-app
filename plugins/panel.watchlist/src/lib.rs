@@ -11,7 +11,8 @@
 //!   moves it.
 //!
 //! The active chart's symbol keeps the selected row's look. The keyboard has a row of its own, with
-//! the focus ring, which the arrow keys move without opening anything. The panel reads no network and no store, and its look comes from theme tokens alone.
+//! the focus ring, which the arrow keys move without opening anything. The panel reads no network and
+//! no store, and its look comes from theme tokens alone.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -122,7 +123,7 @@ impl Rows for Spoken<'_> {
 
     fn row(&self, index: usize) -> Cow<'_, str> {
         self.0.get(index).map_or(Cow::Borrowed(""), |row| {
-            let texts = [&row.symbol, row.price_or_dash(), row.change_or_offline()];
+            let texts = [&row.symbol, row.price_or_dash(), row.change_or_lost()];
             Cow::Owned(texts.join(" ").trim_end().to_owned())
         })
     }
@@ -186,7 +187,7 @@ impl Watchlist {
         rows_shown: usize,
     ) -> Widget<'a, Message> {
         if spoken.is_empty() {
-            // Nothing before the app says that the list is empty.
+            // No button until the app handed over its rows, which may not be empty.
             let button = Widget::Button(Button {
                 key: ADD_BUTTON,
                 label: Cow::Borrowed("Add symbol"),

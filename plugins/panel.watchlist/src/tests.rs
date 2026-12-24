@@ -188,7 +188,7 @@ fn each_row_shows_its_price_and_change_in_columns_and_a_dash_without_one() {
         "u\tUP\t101.5\t+1.50%",
         "\tNONE\t\t",
         "d\tDOWN\t1,900\t\u{2212}5.00%",
-        "ou\tOLD\t7\t+2.00%",
+        "u\tOLD\t7\t+2.00%\tReconnecting",
     ]);
     let viewed = view(&mut panel, &VIEW);
     assert_eq!(viewed.title, "Watchlist");
@@ -203,7 +203,11 @@ fn each_row_shows_its_price_and_change_in_columns_and_a_dash_without_one() {
     assert_eq!(color("\u{2212}5.00%"), ColorToken::DownText.into());
     assert_eq!(color("\u{2013}"), ColorToken::TextMuted.into());
     assert_eq!(color("7"), ColorToken::TextMuted.into(), "an old price");
-    assert_eq!(color("Offline"), ColorToken::TextMuted.into(), "and why");
+    assert_eq!(
+        color("Reconnecting"),
+        ColorToken::TextMuted.into(),
+        "and why"
+    );
 
     let half = Lengths::base().length(LengthToken::TextSm) / 2.0;
     let right = |text: &str| {
@@ -851,8 +855,8 @@ fn a_screen_reader_hears_the_whole_row() {
     let spoken = Spoken(panel.listed());
     assert_eq!(spoken.row(0), "A 1.5 +1.00%");
     assert_eq!(spoken.row(1), "B \u{2013}");
-    let old = native(&["uo\tA\t1.5\t+1.00%"]);
-    assert_eq!(Spoken(old.listed()).row(0), "A 1.5 Offline");
+    let old = native(&["u\tA\t1.5\t+1.00%\tReconnecting"]);
+    assert_eq!(Spoken(old.listed()).row(0), "A 1.5 Reconnecting");
     assert_eq!(spoken.row(2), "");
 }
 

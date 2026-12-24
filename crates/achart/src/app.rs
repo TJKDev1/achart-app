@@ -1798,7 +1798,6 @@ impl MultiWindowApp for AChart {
         size: LogicalSize<u32>,
     ) -> Result<Vec<Command>, DesktopError> {
         let mut commands = self.windows.draw_window(host, window, size, &self.theme)?;
-        self.notice_unseen_watchlist(host, window);
         let mut problems = host.series_mut().take_problems();
         problems.retain(|problem| !is_removal(host, problem));
         self.notices.add(host.graph(), window, &problems);

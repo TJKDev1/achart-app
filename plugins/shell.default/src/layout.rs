@@ -231,6 +231,8 @@ pub(crate) struct Geometry {
     pub(crate) top_bar: Strip,
     pub(crate) rail: Option<Strip>,
     pub(crate) dock: Option<DockGeometry>,
+    /// Whether the window has room for the dock, shown or not.
+    pub(crate) fits_dock: bool,
     /// The status bar along the window's foot, below the rail, the charts and the dock.
     pub(crate) status: Option<Rect>,
     pub(crate) charts: Rect,
@@ -258,7 +260,9 @@ impl Geometry {
             width: (body.width - rail_used).max(0.0),
             height: body.height,
         };
-        let dock = compute_dock(remaining, metrics, wanted.dock);
+        let dock = compute_dock(remaining, metrics);
+        let fits_dock = dock.is_some();
+        let dock = dock.filter(|_| wanted.dock);
         let dock_used = dock.map_or(0.0, |dock| dock.frame.width);
         let charts = Rect {
             x: remaining.x,
@@ -271,6 +275,7 @@ impl Geometry {
             top_bar,
             rail,
             dock,
+            fits_dock,
             status,
             charts,
         }
@@ -330,8 +335,9 @@ fn compute_rail(body: Rect, metrics: &Metrics, enabled: bool) -> Option<Strip> {
     )
 }
 
-fn compute_dock(area: Rect, metrics: &Metrics, enabled: bool) -> Option<DockGeometry> {
-    if !enabled || area.height <= metrics.dock_header_h {
+/// The dock at the right of `area`, if it has room for one beside the charts.
+fn compute_dock(area: Rect, metrics: &Metrics) -> Option<DockGeometry> {
+    if area.height <= metrics.dock_header_h {
         return None;
     }
     let dock_w = metrics.dock_w.min(area.width / 3.0);
