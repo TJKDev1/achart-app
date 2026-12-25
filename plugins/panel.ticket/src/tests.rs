@@ -15,8 +15,14 @@ use screen::{PAPER, Screen, VIEW};
 
 mod account;
 mod against;
+#[path = "../../account-view/src/tests/broken.rs"]
+mod broken;
 mod calls;
+mod costs;
 mod form;
+#[expect(dead_code, reason = "the positions panel's tests need more of it")]
+#[path = "../../account-view/src/tests/full.rs"]
+mod full;
 #[path = "../../account-view/src/tests/half_em.rs"]
 mod half_em;
 mod holding;
@@ -31,6 +37,7 @@ mod press;
 mod random;
 mod screen;
 mod typing;
+mod whatever;
 mod words;
 mod world;
 

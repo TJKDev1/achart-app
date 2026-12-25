@@ -1796,11 +1796,23 @@ decimals never round a number, since a source picks them for a legend.
 **What it works out.** A position's profit or loss is before fees. That of an order that closes the
 position is what filling at its price would bring, after the fee of both sides. History reads every
 row of the fills once, as it arrives, because an order's end only makes sense with what rested
-before and whether it was cut down. It keeps the newest 1,000 that aren't about resting. How we put
-the engine's reasons is in `reason.rs` of `account-view`, by the constants of `achart-trading`. An order that never rested was
+before and whether it was cut down. It keeps the newest 500 that aren't about resting, and the first
+300 letters of an exchange's message. How we put the engine's reasons is in `reason.rs` of `account-view`, by the constants of `achart-trading`. An order that never rested was
 refused, and one that had rested ended. A stop or a target that the broker makes is never refused:
 it has an id from 2^32 up and, in `of`, its own time. An exchange's own message is shown as plain
 text on one line.
+
+**It never fails.** A panel that runs out of its instructions, or whose code panics, is gone, and the
+engine leaves the last picture of one whose update fails on show. Both trading panels keep out of
+that: whatever rows, names and settings they are handed, an update ends without an error, and what
+can't be read shows as "Account unreadable", with the ticket shut. A number no market has (2^53 and
+more, infinite, or not a number) reads as missing. The tests in `whatever.rs` feed the built panels
+random damaged rows. No message may cost more than a quarter of the 100 million instructions the app
+gives each, since that is time on the window's thread too. The tests in `costs.rs` hold that with the
+fullest account: 2,048 rows of fills, 250 orders at rest and long names. So a cell of the table is
+written only where it shows, and of the cells whose widths differ only by how great their numbers are,
+only the widest is written to find its column's width. Each row read adds about 8,000 instructions, so
+a panel that starts with some 12,000 rows of fills in one input still runs out.
 
 **How it looks.** One `achart-ui` tree lays the tabs and the table out, scrolls, sorts and takes the
 input, and `draw.rs` draws them in the rectangles of its semantic tree, as in the watchlist, because

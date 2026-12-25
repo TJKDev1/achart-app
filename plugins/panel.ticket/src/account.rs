@@ -26,6 +26,7 @@
 //! account loads, and it counts with no row at all.
 
 use achart_plugin_account_view::market::{self, Broker};
+use achart_plugin_account_view::numbers;
 use achart_sdk::panel::AppData;
 
 use crate::Kind;
@@ -104,7 +105,7 @@ impl Account {
                 }
                 Some("most") => {
                     let most = next().parse().ok();
-                    let most = most.filter(|most: &f64| most.is_finite());
+                    let most = most.and_then(numbers::read);
                     account.most_value = Some(most.ok_or("no maximum")?);
                 }
                 _ => {}
@@ -229,11 +230,13 @@ impl Gate {
             press,
             is_form_open: false,
         };
-        // For the moment before the account is known, nothing flashes by.
-        let Some(account) = account else {
-            return shut(None, Press::Gone);
-        };
         let quiet = |head| Some(Note::new(Edge::Quiet, head, ""));
+        let Some(account) = account else {
+            let is_damaged = matches!(broker, Broker::Unreadable);
+            let note = quiet("Account unreadable").filter(|_| is_damaged);
+            // For the moment before the account is known, nothing flashes by.
+            return shut(note, Press::Gone);
+        };
         let market = match broker {
             Broker::Unknown => return shut(None, Press::Gone),
             Broker::Missing => return shut(quiet("No broker"), Press::Gone),

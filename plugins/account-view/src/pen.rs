@@ -173,9 +173,19 @@ impl Pen<'_> {
         content: &str,
         left: f32,
         place: Rect,
+        ink: (Style, ColorToken),
+    ) -> Command {
+        Self::write_measured((content, self.size(content, ink.0)), left, place, ink)
+    }
+
+    /// The same for a text of which the size is known.
+    #[must_use]
+    pub fn write_measured(
+        (content, size): (&str, Size),
+        left: f32,
+        place: Rect,
         (style, color): (Style, ColorToken),
     ) -> Command {
-        let size = self.size(content, style);
         let top = place.y + (place.height - size.height) / 2.0;
         Command::Text {
             origin: Point::new(left, top + size.ascent),

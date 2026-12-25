@@ -34,6 +34,7 @@ use achart_sdk::panel::AppData;
 use achart_sdk::view::{OffsetChange, ZoneOffsets};
 
 use crate::books::{Books, Name, Order, Prices};
+use crate::numbers;
 
 /// The name of the data, which ends in the version of its layout.
 pub const MARKET: &str = "positions.market.1";
@@ -170,10 +171,7 @@ fn read_offset<'a>(mut fields: impl Iterator<Item = &'a str>) -> Option<OffsetCh
 fn read_unknown<'a>(mut fields: impl Iterator<Item = &'a str>) -> Option<Order> {
     let time = fields.next()?.parse().ok()?;
     let id = Some(fields.next()?.parse().ok()?);
-    let mut number = || {
-        let number: f64 = fields.next()?.parse().ok()?;
-        number.is_finite().then_some(number)
-    };
+    let mut number = || numbers::read(fields.next()?.parse().ok()?);
     let remaining = Some(number()?);
     let prices = Prices {
         limit: number(),

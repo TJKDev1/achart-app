@@ -73,10 +73,33 @@ struct Positions {
     ui: Ui,
 }
 
-/// A table as the widgets read it: the columns on show, and what a screen reader says of each cell.
+/// A table as the widgets read it, with the columns on show.
 struct Spoken<'a> {
     table: &'a Table,
     places: &'a [Place],
+}
+
+impl Spoken<'_> {
+    /// Puts what a screen reader says of each cell into `root`, the widgets' tree.
+    fn say(&self, root: &mut semantic::Node) {
+        if root.role != Role::Table {
+            for child in &mut root.children {
+                self.say(child);
+            }
+            return;
+        }
+        for row in &mut root.children {
+            let mut lines = self.table.lines.iter();
+            let Some(line) = lines.find(|line| line.key.0 == row.id) else {
+                continue;
+            };
+            for (node, place) in row.children.iter_mut().zip(self.places) {
+                if let Some(cell) = line.cells.get(place.column) {
+                    node.value.clone_from(&cell.written().spoken);
+                }
+            }
+        }
+    }
 }
 
 impl TableRows for Spoken<'_> {
@@ -84,13 +107,9 @@ impl TableRows for Spoken<'_> {
         self.table.lines.len()
     }
 
-    fn cell(&self, row: usize, column: usize) -> Cow<'_, str> {
-        let place = self.places.get(column);
-        let line = self.table.lines.get(row);
-        let cell = place
-            .zip(line)
-            .and_then(|(place, line)| line.cells.get(place.column));
-        cell.map_or(Cow::Borrowed(""), |cell| Cow::Owned(cell.spoken()))
+    /// Nothing: the panel draws the cells itself, so the widgets would only measure and cut each.
+    fn cell(&self, _row: usize, _column: usize) -> Cow<'_, str> {
+        Cow::Borrowed("")
     }
 
     fn key(&self, index: usize) -> Option<Key> {
@@ -289,7 +308,8 @@ impl Positions {
         self.held.clear();
         drop(tree);
         let mut commands = Vec::new();
-        if let Some(root) = root {
+        if let Some(mut root) = root {
+            spoken.say(&mut root);
             commands = self.draw_all(&root, &spoken, view, pen);
             self.last_view = Some((*view, root));
         }
@@ -562,7 +582,7 @@ impl Node for Positions {
         let was_ready = self.is_ready();
         let keeps_table = match self.books.read(inputs, start) {
             Changed::Nothing => true,
-            // With its thousand rows it isn't made again with every trade.
+            // With its many rows it isn't made again with every trade.
             Changed::Standing => self.tab == Tab::History,
             Changed::History => false,
         };
@@ -579,7 +599,7 @@ impl Panel for Positions {
             Ok(None) => return Ok(()),
             Ok(Some(broker)) => (broker, Ok(())),
             // It may name another account than the one whose rows are here.
-            Err(error) => (Broker::Unknown, Err(error)),
+            Err(error) => (Broker::Unreadable, Err(error)),
         };
         self.broker = broker;
         self.renew();

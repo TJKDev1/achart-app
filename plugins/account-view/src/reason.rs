@@ -59,9 +59,9 @@ pub fn is_cut(word: &str) -> bool {
 #[must_use]
 pub fn is_refusal(news: &News) -> bool {
     let word = news.reason.as_deref();
-    let ended = known(word).is_some_and(|(what, _)| what == What::Ended);
     let was_told = word.is_some() || news.cut.is_some();
-    news.outcome == Outcome::EndedAtOnce && was_told && !ended && !news.by_broker
+    let has_ended = || known(word).is_some_and(|(what, _)| what == What::Ended);
+    news.outcome == Outcome::EndedAtOnce && was_told && !news.by_broker && !has_ended()
 }
 
 /// Whether `news` is about a new order that came to nothing, so that the size it never filled is the
@@ -92,10 +92,18 @@ pub fn one_line(text: &str) -> String {
                 | '\u{e0000}'..='\u{e007f}'
         )
     };
-    let plain: String = text
-        .chars()
-        .map(|letter| if letter.is_control() { ' ' } else { letter })
-        .filter(|&letter| !is_mark(letter))
-        .collect();
-    plain.split_whitespace().collect::<Vec<_>>().join(" ")
+    let mut line = String::new();
+    let mut is_apart = false;
+    for letter in text.chars().filter(|&letter| !is_mark(letter)) {
+        if letter.is_control() || letter.is_whitespace() {
+            is_apart = !line.is_empty();
+            continue;
+        }
+        if is_apart {
+            line.push(' ');
+        }
+        is_apart = false;
+        line.push(letter);
+    }
+    line
 }

@@ -8,16 +8,19 @@
 use std::collections::BTreeMap;
 
 use achart_sdk::core::{
-    Change, ColumnSpec, ColumnType, ColumnValues, Dataset, Input, Precision, Schema, Timestamp,
+    Change, Column, ColumnSpec, ColumnType, ColumnValues, Dataset, Input, Precision, Schema,
+    Timestamp,
 };
 
-use crate::numbers::needed_decimals;
+use crate::numbers::{self, needed_decimals};
 use crate::reason;
 
 /// The ids that the broker gives the stops and the targets it makes start here (engine ADR 0105).
 const BROKERS_IDS: i64 = 1 << 32;
 /// How much news the history keeps, the newest.
-const HISTORY: usize = 1_000;
+const HISTORY: usize = 500;
+/// How much is kept of the exchange's own words, more than a panel has room for.
+const LETTERS: usize = 300;
 
 /// The names of the columns, in one place.
 mod name {
@@ -157,7 +160,7 @@ pub enum Outcome {
 /// News about one order: a fill, or its end.
 #[derive(Clone, Debug, PartialEq)]
 pub struct News {
-    /// Which one it is of those that say the same, counted from the oldest.
+    /// Which one it is of those that say the same, counted from the oldest that is kept.
     pub copy: u64,
     /// The time and the id of the order it is about, if the row has both.
     pub order: Option<(i64, i64)>,
@@ -192,11 +195,32 @@ impl News {
     /// What tells it from other news, but for a copy: its input, its order, its time and what it says
     /// of it.
     #[must_use]
-    pub fn identity(&self) -> impl PartialEq + std::fmt::Debug + use<> {
-        let bits = |value: Option<f64>| value.map(f64::to_bits);
-        let what = [self.size, self.remaining, self.price].map(bits);
-        (self.by_hand, self.order, self.time.0, what)
+    pub fn identity(&self) -> u64 {
+        let (time, id) = self.order.unwrap_or_default();
+        let has = |value: Option<f64>| u64::from(value.is_some());
+        let bits = |value: Option<f64>| value.unwrap_or_default().to_bits();
+        mixed([
+            u64::from(self.by_hand),
+            u64::from(self.order.is_some()),
+            time.cast_unsigned(),
+            id.cast_unsigned(),
+            self.time.0.cast_unsigned(),
+            has(self.size),
+            bits(self.size),
+            has(self.remaining),
+            bits(self.remaining),
+            has(self.price),
+            bits(self.price),
+        ])
     }
+}
+
+/// A number that hardly ever comes from other `words`.
+#[must_use]
+pub fn mixed(words: impl IntoIterator<Item = u64>) -> u64 {
+    // The multiplier of the 64-bit FNV hash. It carries only upwards, so each turn moves the top down.
+    let mix = |all: u64, word: u64| (all ^ word).wrapping_mul(0x100_0000_01b3).rotate_left(29);
+    words.into_iter().fold(0xcbf2_9ce4_8422_2325, mix)
 }
 
 /// What a broker's outputs say of its account.
@@ -500,7 +524,15 @@ fn newest(one: &[News], other: &[News]) -> Vec<News> {
     news.reverse();
     news.sort_by_key(|one| std::cmp::Reverse(one.time));
     news.truncate(HISTORY);
-    news.into_iter().cloned().collect()
+    let mut news: Vec<News> = news.into_iter().cloned().collect();
+    // A broker that lacks a column may give two rows that look the same, and are two.
+    let mut same = BTreeMap::new();
+    for one in news.iter_mut().rev() {
+        let copies = same.entry(one.identity()).or_default();
+        one.copy = *copies;
+        *copies += 1;
+    }
+    news
 }
 
 /// What one input of fills has said so far. It reads each row once, since an order's end only makes
@@ -537,8 +569,9 @@ impl Ledger {
             *self = Self::default();
             0
         };
+        let columns = Columns::of(input.dataset);
         for row in first..count {
-            self.add(Row(input.dataset, row), by_hand);
+            self.add(&columns, row, by_hand);
             if self.news.len() >= 2 * HISTORY {
                 self.news.drain(..HISTORY);
             }
@@ -546,27 +579,27 @@ impl Ledger {
     }
 
     /// Takes in one row. One that only says that an order rests is no news.
-    fn add(&mut self, row: Row<'_>, by_hand: bool) {
-        let Some(time) = row.time(name::TIME) else {
+    fn add(&mut self, columns: &Columns<'_>, row: usize, by_hand: bool) {
+        let Some(time) = time_in(columns.time, row) else {
             return;
         };
-        let order = row.time(name::ORDER).map(|time| time.0);
-        let order = order.zip(row.i64(name::ID));
+        let order = time_in(columns.order, row).map(|time| time.0);
+        let order = order.zip(i64_in(columns.id, row));
         // The id alone doesn't tell: one that takes the place of such a stop keeps it, and can be
         // refused. It has a time of its own.
-        let of = row.time(name::OF).map(|time| time.0);
+        let of = time_in(columns.of, row).map(|time| time.0);
         let by_broker = order.is_some_and(|(time, id)| id >= BROKERS_IDS && of == Some(time));
         let before = order.and_then(|order| self.resting.remove(&order));
-        let quantity = row.f64(name::QUANTITY);
-        let remaining = row.f64(name::REMAINING);
-        let word = row.text(name::REASON);
+        let quantity = f64_in(columns.quantity, row);
+        let remaining = f64_in(columns.remaining, row);
+        let word = text_in(columns.reason, row);
         let (now_cut, reason) = match word {
-            Some(word) if reason::is_cut(&word) => (Some(word), None),
+            Some(word) if reason::is_cut(word) => (Some(word.to_owned()), None),
             word => (None, word),
         };
         let earlier = before.clone().unwrap_or_default();
         let cut = now_cut.or(earlier.cut);
-        let asked = row.f64(name::ASKED).filter(|&size| size != 0.0);
+        let asked = f64_in(columns.asked, row).filter(|&size| size != 0.0);
         let asked = asked.or(earlier.asked);
         let rests = remaining.filter(|&size| size != 0.0);
         if let Some((order, size)) = order.zip(rests) {
@@ -583,7 +616,7 @@ impl Ledger {
             _ => Outcome::Untold,
         };
         let filled = quantity.filter(|&size| size != 0.0);
-        let mut one = News {
+        self.news.push(News {
             copy: 0,
             order,
             by_hand,
@@ -592,22 +625,13 @@ impl Ledger {
             outcome,
             size: filled.or(before.map(|before| before.size)),
             asked,
-            price: row.f64(name::PRICE),
+            price: f64_in(columns.price, row),
             remaining,
-            prices: row.prices(),
-            reason,
+            prices: prices_in(columns.limit, columns.stop, row),
+            reason: reason.map(str::to_owned),
             cut,
-            message: row.text(name::MESSAGE),
-        };
-        // A broker that lacks a column may give two rows that look the same, and are two.
-        let mut same_time = self
-            .news
-            .iter()
-            .rev()
-            .take_while(|other| other.time == time);
-        let last_copy = same_time.find(|other| other.identity() == one.identity());
-        one.copy = last_copy.map_or(0, |other| other.copy + 1);
-        self.news.push(one);
+            message: text_in(columns.message, row).map(|text| up_to(text, LETTERS).to_owned()),
+        });
     }
 }
 
@@ -616,74 +640,132 @@ fn last_row(dataset: &Dataset) -> Option<Row<'_>> {
     Some(Row(dataset, row))
 }
 
+/// The columns of a broker's fills. Each is looked for once, and not in every row.
+struct Columns<'a> {
+    time: Option<&'a Column>,
+    order: Option<&'a Column>,
+    id: Option<&'a Column>,
+    of: Option<&'a Column>,
+    quantity: Option<&'a Column>,
+    remaining: Option<&'a Column>,
+    asked: Option<&'a Column>,
+    price: Option<&'a Column>,
+    limit: Option<&'a Column>,
+    stop: Option<&'a Column>,
+    reason: Option<&'a Column>,
+    message: Option<&'a Column>,
+}
+
+impl<'a> Columns<'a> {
+    fn of(fills: &'a Dataset) -> Self {
+        Self {
+            time: fills.column(name::TIME),
+            order: fills.column(name::ORDER),
+            id: fills.column(name::ID),
+            of: fills.column(name::OF),
+            quantity: fills.column(name::QUANTITY),
+            remaining: fills.column(name::REMAINING),
+            asked: fills.column(name::ASKED),
+            price: fills.column(name::PRICE),
+            limit: fills.column(name::LIMIT),
+            stop: fills.column(name::STOP),
+            reason: fills.column(name::REASON),
+            message: fills.column(name::MESSAGE),
+        }
+    }
+}
+
 /// One row of a dataset. A column that isn't there reads as one without a value.
 #[derive(Clone, Copy)]
 struct Row<'a>(&'a Dataset, usize);
 
 impl Row<'_> {
-    fn values(&self, name: &str) -> Option<&ColumnValues> {
-        let column = self.0.column(name)?;
-        column.is_valid(self.1).then_some(&column.values)
-    }
-
     fn f64(&self, name: &str) -> Option<f64> {
-        let ColumnValues::F64(values) = self.values(name)? else {
-            return None;
-        };
-        values
-            .get(self.1)
-            .copied()
-            .filter(|value| value.is_finite())
+        f64_in(self.0.column(name), self.1)
     }
 
     fn i64(&self, name: &str) -> Option<i64> {
-        let ColumnValues::I64(values) = self.values(name)? else {
-            return None;
-        };
-        values.get(self.1).copied()
+        i64_in(self.0.column(name), self.1)
     }
 
     fn time(&self, name: &str) -> Option<Timestamp> {
-        let ColumnValues::Timestamp(values) = self.values(name)? else {
-            return None;
-        };
-        values.get(self.1).copied()
+        time_in(self.0.column(name), self.1)
     }
 
     fn bool(&self, name: &str) -> Option<bool> {
-        let ColumnValues::Bool(values) = self.values(name)? else {
+        let ColumnValues::Bool(values) = values_in(self.0.column(name), self.1)? else {
             return None;
         };
         values.get(self.1).copied()
     }
 
-    /// A text that isn't empty.
-    fn text(&self, name: &str) -> Option<String> {
-        let ColumnValues::Str(values) = self.values(name)? else {
-            return None;
-        };
-        let text = values.get(self.1).filter(|text| !text.is_empty())?;
-        Some(text.to_owned())
-    }
-
-    /// The prices of an order, or `None` if the row doesn't tell them both: without one, a stop could
-    /// pass for a market order.
     fn prices(&self) -> Option<Prices> {
-        Some(Prices {
-            limit: self.price(name::LIMIT)?,
-            stop: self.price(name::STOP)?,
-        })
+        let [limit, stop] = [name::LIMIT, name::STOP].map(|name| self.0.column(name));
+        prices_in(limit, stop, self.1)
     }
+}
 
-    /// The price in the column `name`, where an empty cell says that there is none. `None` if the
-    /// column is missing or its value can't be read.
-    #[expect(
-        clippy::option_option,
-        reason = "that there is no price isn't that nobody knows it"
-    )]
-    fn price(&self, name: &str) -> Option<Option<f64>> {
-        let is_empty = !self.0.column(name)?.is_valid(self.1);
-        let price = self.f64(name);
-        (is_empty || price.is_some()).then_some(price)
+/// The values of `column` if it has one at `row`.
+fn values_in(column: Option<&Column>, row: usize) -> Option<&ColumnValues> {
+    let column = column.filter(|column| column.is_valid(row))?;
+    Some(&column.values)
+}
+
+fn f64_in(column: Option<&Column>, row: usize) -> Option<f64> {
+    let ColumnValues::F64(values) = values_in(column, row)? else {
+        return None;
+    };
+    values.get(row).copied().and_then(numbers::read)
+}
+
+fn i64_in(column: Option<&Column>, row: usize) -> Option<i64> {
+    let ColumnValues::I64(values) = values_in(column, row)? else {
+        return None;
+    };
+    values.get(row).copied()
+}
+
+fn time_in(column: Option<&Column>, row: usize) -> Option<Timestamp> {
+    let ColumnValues::Timestamp(values) = values_in(column, row)? else {
+        return None;
+    };
+    values.get(row).copied()
+}
+
+/// A text that isn't empty.
+fn text_in(column: Option<&Column>, row: usize) -> Option<&str> {
+    let ColumnValues::Str(values) = values_in(column, row)? else {
+        return None;
+    };
+    values.get(row).filter(|text| !text.is_empty())
+}
+
+/// The first of `text`, up to so many `letters`.
+fn up_to(text: &str, letters: usize) -> &str {
+    if text.len() <= letters {
+        return text;
     }
+    let end = text.char_indices().nth(letters).map(|(end, _)| end);
+    end.and_then(|end| text.get(..end)).unwrap_or(text)
+}
+
+/// The prices of an order, or `None` if the row doesn't tell them both: without one, a stop could pass
+/// for a market order.
+fn prices_in(limit: Option<&Column>, stop: Option<&Column>, row: usize) -> Option<Prices> {
+    Some(Prices {
+        limit: price_in(limit, row)?,
+        stop: price_in(stop, row)?,
+    })
+}
+
+/// The price in `column`, where an empty cell says that there is none. `None` if there is no such column
+/// or its value can't be read.
+#[expect(
+    clippy::option_option,
+    reason = "that there is no price isn't that nobody knows it"
+)]
+fn price_in(column: Option<&Column>, row: usize) -> Option<Option<f64>> {
+    let is_empty = !column?.is_valid(row);
+    let price = f64_in(column, row);
+    (is_empty || price.is_some()).then_some(price)
 }

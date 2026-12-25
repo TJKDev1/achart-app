@@ -175,7 +175,6 @@ impl Text {
         let text = write(typed);
         let has_sign = !self.is_own && self.has_unsure_sign();
         let is_unsure = has_sign || self.may_be_thousands(counts, &text);
-        // One past 10^15 is written with an exponent, which no field reads.
         let Typed::Number(written) = Typed::read(&text, counts) else {
             return is_unsure;
         };
