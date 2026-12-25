@@ -13,6 +13,7 @@ use achart_sdk::core::{
     Validity,
 };
 use achart_sdk::host::ErrorKind;
+use achart_sdk::host::source::ConnectionState;
 use achart_sdk::settings_schema::ToSchema as _;
 use achart_sdk::{Settings, SettingsCodec as _};
 use achart_trading::{hand_orders_schema, orders_schema, reason};
@@ -84,8 +85,9 @@ struct Run {
     sources: Vec<(NodeId, Queue)>,
     store: Shared,
     now: Time,
-    /// Has the host of the built module answer what that claims.
-    settle_claims: Option<Box<dyn Fn(NodeId)>>,
+    /// Has the host of the built module answer what that claims, and gives what the module last told it
+    /// of its account.
+    settle_claims: Option<Box<dyn Fn(NodeId) -> Option<ConnectionState>>>,
 }
 
 fn described() -> NodeDescription {
@@ -214,10 +216,11 @@ impl Run {
         self.settle_claims();
     }
 
-    fn settle_claims(&self) {
-        if let Some(settle) = &self.settle_claims {
-            settle(self.broker);
-        }
+    /// Has the host answer the claims of a built module, and gives how far that says its account is.
+    fn settle_claims(&self) -> Option<ConnectionState> {
+        self.settle_claims
+            .as_ref()
+            .and_then(|settle| settle(self.broker))
     }
 
     /// The built module in `host`.
@@ -230,6 +233,7 @@ impl Run {
         Self {
             settle_claims: Some(Box::new(move |broker| {
                 host.settle_claims([(broker, &link)]);
+                link.connection()
             })),
             ..Self::of(node, clock)
         }
@@ -1064,6 +1068,8 @@ fn the_module_keeps_its_account_in_the_hosts_store() {
     run.tick(0, 110.0);
     run.settle();
     assert_eq!(run.position(), 2.0);
+    // The app reads this of the node to say how far the account is.
+    assert_eq!(run.settle_claims(), Some(ConnectionState::Connected));
 
     // Another copy of the app has it for a moment.
     let name = ("broker.paper".to_owned(), crate::Ledger::claim("paper"));
@@ -1073,6 +1079,7 @@ fn the_module_keeps_its_account_in_the_hosts_store() {
     let mut run = Run::module(&host, &clock);
     run.bar(1, 120.0);
     run.settle();
+    assert_eq!(run.settle_claims(), Some(ConnectionState::Offline));
     run.order(HAND_ORDERS, order(1.0));
     run.settle();
     assert_eq!(run.told(HAND_FILLS), [(0.0, reason::IN_USE.to_owned())]);
