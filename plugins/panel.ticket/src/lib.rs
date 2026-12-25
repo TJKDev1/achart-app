@@ -9,7 +9,7 @@
 //! A value that the broker doesn't give is missing here too. The ticket never fills one in, since the
 //! user decides with it.
 
-use achart_sdk::{Permission, Settings};
+use achart_sdk::{Orders, Permission, Settings};
 
 mod account;
 mod cash;
@@ -45,8 +45,8 @@ achart_sdk::panel_plugin!(
     order_ticket,
     id = "panel.ticket",
     name = "Order ticket",
-    // To copy a number out of a field.
-    permissions = [Permission::Clipboard]
+    // To copy a number out of a field, and to ask for an order when the user presses the button.
+    permissions = [Permission::Clipboard, Permission::Orders(Orders::Paper)]
 );
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 //! When an order goes: once for a press, and only as the user has seen it.
 
+use achart_sdk::core::Timestamp;
 use achart_sdk::draw::Point;
 use achart_sdk::draw::input::{Button, KeyState, Modifiers, NamedKey, PointerAction, TextEvent};
 use achart_sdk::draw::theme::ColorToken;
@@ -272,7 +273,7 @@ fn answered(orders: &[&str], fills: &[&str]) -> Screen {
     screen.hear(News::Sent(name));
     assert!(screen.sent().is_some());
     screen.hear(News::Answered(name));
-    assert!(screen.shows("Sending\u{2026}"), "the rows aren't there yet");
+    assert!(screen.shows("Outcome unknown"), "no row says so");
     let mut account = paper();
     account.orders = data(ORDERS, orders);
     account.hand_fills = data(FILLS, fills);
@@ -297,7 +298,7 @@ fn an_order_is_placed_once_the_brokers_rows_say_so() {
     }
     // Another order's row says nothing of it.
     let other = answered(&["9/13:03 8 0.05 0 95400 - - -"], &[]);
-    assert!(other.shows("Sending\u{2026}"));
+    assert!(other.shows("Outcome unknown") && !other.shows("Sending\u{2026}"));
 }
 
 #[test]
@@ -306,11 +307,77 @@ fn an_answer_can_be_a_refusal() {
     let mut screen = answered(&[], &[refused]);
     assert!(screen.shows("Paper refused") && !screen.shows("Sending\u{2026}"));
     assert_eq!(screen.text(Field::Amount), "0.0500", "the order stays");
+    // The broker starts over and has forgotten it, and the user goes away and comes back.
+    let later = Timestamp(time("9/13:04").0);
+    paper().give_at(later, &mut screen.ticket, true);
+    screen.look();
+    assert!(screen.shows("Paper refused"));
+    screen.switch(&["account|other", "paper"], &LIVE);
+    assert!(!screen.shows("Paper refused"));
+    screen.switch(&PAPER, &LIVE);
+    assert!(screen.shows("Paper refused") && !screen.shows("Sending\u{2026}"));
     // The note goes with the first change.
     screen.fill(Field::Amount, "0.04");
     assert!(!screen.shows("Paper refused"));
     screen.press(SEND);
     assert_eq!(screen.sent().map(|order| order.size), Some(0.04));
+}
+
+#[test]
+fn a_refused_order_that_the_broker_lists_after_all_is_placed_for_good() {
+    let refused = "9/13:03 9/13:03 7 0 0 0.05 - 95400 - no-cash -";
+    let rests = "9/13:03 7 0.05 0 95400 - - -";
+    let start_over = |screen: &mut Screen, minute: &str, orders: &[&str], fills: &[&str]| {
+        let mut account = paper();
+        account.orders = data(ORDERS, orders);
+        account.hand_fills = data(FILLS, fills);
+        account.give_at(Timestamp(time(minute).0), &mut screen.ticket, true);
+        screen.look();
+    };
+    // A broker forgets the refusal, or keeps its row as history.
+    for history in [&[][..], &[refused]] {
+        let mut screen = answered(&[], &[refused]);
+        start_over(&mut screen, "9/13:04", &[], history);
+        assert!(screen.shows("Paper refused"));
+        start_over(&mut screen, "9/13:05", &[rests], history);
+        assert!(!screen.shows("Paper refused"));
+        assert_eq!(screen.text(Field::Amount), "", "it isn't sent again");
+        screen.press(SEND);
+        assert_eq!(screen.sent(), None);
+        // It fills or ends, and its row goes.
+        start_over(&mut screen, "9/13:06", &[], history);
+        assert!(!screen.shows("Paper refused"));
+        assert_eq!(screen.ticket.sending, Sending::Nothing);
+    }
+    // The ticket reads both rows in one step.
+    let mut screen = answered(&[rests], &[refused]);
+    assert!(!screen.shows("Paper refused"));
+    assert_eq!(screen.text(Field::Amount), "");
+    screen.press(SEND);
+    assert_eq!(screen.sent(), None);
+}
+
+#[test]
+fn a_refusal_in_the_rows_of_another_account_isnt_kept() {
+    let mut screen = Screen::with_buy();
+    screen.press(SEND);
+    let name = (time("9/13:03").0, 7);
+    screen.hear(News::Answered(name));
+    // The app has connected this account anew, and the rows are still those of another one, which has
+    // an order of the same name.
+    let later = Timestamp(time("9/13:04").0);
+    screen.since = later.0;
+    screen.switch(&PAPER, &LIVE);
+    let mut other = paper();
+    let refused = "9/13:03 9/13:03 7 0 0 0.05 - 95400 - no-cash -";
+    other.hand_fills = data(FILLS, &[refused]);
+    other.give(&mut screen.ticket);
+    screen.look();
+    assert_eq!(screen.ticket.sending, Sending::Unknown(name));
+    // Its own rows come, and none of them names it.
+    paper().give_at(later, &mut screen.ticket, true);
+    screen.look();
+    assert!(screen.shows("Outcome unknown") && !screen.shows("Paper refused"));
 }
 
 #[test]

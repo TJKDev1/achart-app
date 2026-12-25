@@ -1779,8 +1779,8 @@ the ones on show, those stay in place.
 
 ## 22. The order ticket
 
-`panel.ticket` takes an order from the user and says what it comes to. The app doesn't bundle it yet,
-and it sends nothing: the engine's call for that (engine #1019) and the app's data come first (#201).
+`panel.ticket` takes an order from the user, says what it comes to and asks the host for it. The app
+doesn't bundle it yet: its data and the connection to a broker come first (#201, #202).
 `Draft` is what the user typed and chose, and `Sums` is what that comes to on an account. It reads the
 account like the positions panel (§21), and the app tells it the rest as app data named
 `ticket.account.1`. A panel holds one piece of data, so this has what the positions panel's says of
@@ -1790,22 +1790,45 @@ maximum, and when another order may start beside one nobody knows about. `accoun
 Data that doesn't say which kind of account it is, is refused, and shuts the form.
 
 **When an order goes.** `Ticket::send` is the one place. A press sends the order that the last View
-showed, and only if that is still the one the user has: after any other input the ticket has to be drawn
-first. An order that went leaves nothing on show to send, so a double click or a held Enter makes one.
-A press that makes a field write its number out sends nothing, and it doesn't matter whether that was
-Enter in the field or a click on the button, which leaves the field before it is pressed. That press
-stays spent until every finger and button is up. A press that ends what an input method composes sends
-nothing either. "Placed" is never taken from an answer alone, but from the broker's rows.
+showed, and only if that is still the one the user has: after any other input the ticket has to be
+drawn first. An order that went leaves nothing on show to send, so a double click or a held Enter
+makes one. A press that makes a field write its number out sends nothing, and it doesn't matter
+whether that was Enter in the field or a click on the button, which leaves the field before it is
+pressed. That press stays spent until every finger and button is up. The second press of a double
+click can send a number right after the first one wrote it out. That is enough on paper, and with
+real money a confirmation always comes, with the number in it. A press that ends what an input
+method composes sends nothing either. "Placed" is never taken from an answer alone, but from the
+broker's rows.
 
 While the button is held down the form keeps its numbers, and the release sends what the button said
 when it went down. If anything but the price changed in between, or the account doesn't take that order
-any more, nothing goes. The host may say that it saw no press, as for the click that brings the window
-to the front. Then the form stays as it was.
+any more, nothing goes. The host may take no order from a press, as from the click that brings the
+window to the front. It doesn't say why, so the form stays as it was.
 
 A press counts from where it began. One that went down on a button that was grey or said "Sending…"
 sends nothing, whatever the button says by the time it ends. The host doesn't tell how every press ends:
 once the pointer has left the panel, the mouse's presses are over, and once the window loses the
 keyboard, all are.
+
+**How it goes.** The ticket has the permission for orders on paper and asks with the SDK's
+`request_order`, which names no broker: that is the one the app connected the panel to. The host takes
+one request for each press. While `can_order` says that no broker is connected, the button is shut and
+the form stays open. The host answers that only for a View and an input, so the ticket keeps the last
+answer for the steps between them. An order with a price has no end (`UNTIL_CANCELLED`), as without one
+it would last for one bar. Each step reads all the news of every call. "Not sent" shows only when the
+host says that the order never went out.
+
+"Sending…" shows until the broker has answered, or started over before it did. From then on only the
+broker's rows say what became of the order, and one that no row names is "Outcome unknown". That an
+order was refused or ended stays once a row has said it, since the broker doesn't save the refusals
+it makes itself and may start over without them, until a row shows the order as placed after all. An
+order in the list of open orders is placed, whatever an older row says of it. If the news fail
+before the host gave the order a name, no row can be known as its own. Then only the app can settle
+it: the ticket takes the name of an order the app lists as `unknown`, if that has the same side,
+size and prices.
+
+A test in the app presses the button of the real module, in the real host, until the order is in the
+list of the real paper broker (`app/trade/tests/ticket.rs`).
 
 **Whose order it is.** Another account or another market empties the draft and the fields' undo. Each
 call to the host keeps the account and the market it was made for, so its news change that order and no

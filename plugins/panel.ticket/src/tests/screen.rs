@@ -1,6 +1,9 @@
 //! The panel as the user has it: what they press and type, and what they see after it.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::iter;
+use std::rc::Rc;
 
 use achart_sdk::draw::input::{
     Button, Input as InputEvent, Key as KeyName, KeyEvent, KeyState, Modifiers, NamedKey,
@@ -8,6 +11,8 @@ use achart_sdk::draw::input::{
 };
 use achart_sdk::draw::theme::Lengths;
 use achart_sdk::draw::{Command, Length, Paint, Point, Rect, Weight};
+use achart_sdk::host::order::OrderNews;
+use achart_sdk::host::{ErrorKind, HostError};
 use achart_sdk::panel::{AppData, Event, Handled, View, Viewed};
 use achart_sdk::{Panel as _, Settings};
 use achart_ui::Key;
@@ -16,7 +21,7 @@ use super::half_em::HalfEm;
 use super::made::{Account, LIVE};
 use super::paper;
 use crate::account::ACCOUNT;
-use crate::order::{Asked, Host, News, Order, Sending};
+use crate::order::{Asked, Host, Line, News, Order, Sending};
 use crate::ticket::{Ticket, key_of};
 use crate::{Field, Kind, Side};
 
@@ -91,12 +96,50 @@ pub(super) fn texts(commands: &[Command]) -> Vec<Drawn> {
 thread_local! {
     /// The last order that the ticket asked for.
     static LAST: RefCell<Option<Order>> = const { RefCell::new(None) };
+    /// The line of each order it asked for, in their order.
+    static LINES: RefCell<Vec<Told>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The host's end of a line for the news of an order.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Told(Rc<RefCell<VecDeque<Result<OrderNews, HostError>>>>);
+
+impl Told {
+    pub(super) fn say(&self, news: OrderNews) {
+        self.0.borrow_mut().push_back(Ok(news));
+    }
+
+    /// The news stop with an error of the host's.
+    pub(super) fn fail(&self) {
+        self.0.borrow_mut().push_back(Err(HostError {
+            kind: ErrorKind::Failed,
+            message: "gone".to_owned(),
+        }));
+    }
+
+    /// The ticket's end.
+    pub(super) fn line(&self) -> Box<dyn Line> {
+        let news = Rc::clone(&self.0);
+        Box::new(iter::from_fn(move || news.borrow_mut().pop_front()))
+    }
+
+    /// Whether the ticket still has its end. The test has one, and so has the list of all lines.
+    pub(super) fn is_held(&self) -> bool {
+        Rc::strong_count(&self.0) > 2
+    }
+}
+
+/// The line of the order that the ticket asked for after so many others.
+pub(super) fn line(at: usize) -> Told {
+    LINES.with_borrow(|lines| lines[at].clone())
 }
 
 /// A host that takes every order.
 pub(super) fn take(order: &Order) -> Asked {
     LAST.set(Some(order.clone()));
-    Asked::Taken
+    let line = Told::default();
+    LINES.with_borrow_mut(|lines| lines.push(line.clone()));
+    Asked::Taken(line.line())
 }
 
 /// A ticket and its last View.
@@ -115,8 +158,12 @@ pub(super) struct Screen {
 impl Screen {
     /// The ticket on `books`, with what the app says of the market and of the account.
     pub(super) fn of(books: &Account, lines: &[&str], app: &[&str]) -> Self {
+        LINES.take();
         let mut ticket = crate::order_ticket(&Settings::new()).unwrap();
-        ticket.host = Host(take);
+        ticket.host = Host {
+            ask: take,
+            can_order: || true,
+        };
         books.give(&mut ticket);
         let mut screen = Self {
             ticket,

@@ -122,7 +122,11 @@ fn the_wasm_panel_shows_the_ticket() {
     wasm.panel.app_data(data, Licence::default()).unwrap();
     paper().give(&mut wasm.node);
     let viewed = wasm.panel.view(VIEW).unwrap();
-    let native = Screen::on_paper().viewed;
+    // The host of this test connects it to no broker.
+    let mut native = Screen::on_paper();
+    native.ticket.host.can_order = || false;
+    native.look();
+    let native = native.viewed;
     assert_eq!(viewed.commands, native.commands);
     assert_eq!(viewed.title, "Order");
 }

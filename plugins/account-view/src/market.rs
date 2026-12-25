@@ -9,6 +9,7 @@
 //!   this account to the panel, as `before_step` has it. With several steps it is the last one's;
 //! - `key-needed`, if the broker has no key yet, so nothing is known of its account;
 //! - `unreadable`, if the broker can't read its saved account;
+//! - `in-use`, if another window or another running copy of the app has it;
 //! - `loading`, while the broker is still reading it, and then `long` once that takes longer than about
 //!   half a second. A panel has no clock, so the app keeps the time;
 //! - `connected`, if the source of the prices is;
@@ -71,6 +72,8 @@ pub enum Broker {
     Loading,
     /// The account can't be read.
     Unreadable,
+    /// Another window or another running copy of the app has it.
+    InUse,
     /// Its account is read.
     Ready(Market),
 }
@@ -86,7 +89,8 @@ impl Broker {
             | Self::Missing
             | Self::KeyNeeded
             | Self::Loading
-            | Self::Unreadable => self,
+            | Self::Unreadable
+            | Self::InUse => self,
         }
     }
 }
@@ -124,6 +128,7 @@ pub fn read_lines(text: &str) -> Result<Broker, String> {
             Some("since") => since = fields.next().and_then(|time| time.parse().ok()),
             Some("key-needed") => nothing = Some(Broker::KeyNeeded),
             Some("unreadable") => nothing = Some(Broker::Unreadable),
+            Some("in-use") => nothing = Some(Broker::InUse),
             Some("loading") if fields.next() == Some("long") => nothing = Some(Broker::Loading),
             Some("loading") => nothing = Some(Broker::Unknown),
             Some("connected") => is_connected = true,

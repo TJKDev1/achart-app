@@ -124,6 +124,7 @@ fn without_an_open_account_there_is_no_button() {
             Broker::Unreadable,
             note(Edge::Quiet, "Account unreadable", ""),
         ),
+        (Broker::InUse, note(Edge::Quiet, "Account in use", "")),
     ];
     let locked = the_account(&["account|k", "live", "broker|Kraken", "locked"]);
     for (broker, note) in brokers {

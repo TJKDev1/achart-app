@@ -14,7 +14,7 @@ use achart_ui::Key;
 use super::against::{Dice, exact};
 use super::made::time;
 use super::screen::{Screen, key, pointer};
-use super::world::{Fate, Made, Place, asked, cost, host, set_sees, steps};
+use super::world::{Fate, Made, Place, asked, connects, cost, host, set_connects, set_sees, steps};
 use crate::account::Press;
 use crate::order::{Host, News, Order};
 use crate::ticket::{EXIT, KIND, NEW_ORDER, SEND, SIDE, UNIT, key_of};
@@ -122,8 +122,12 @@ impl World {
     fn new(seed: u64) -> Self {
         let places = Place::all();
         let mut screen = Screen::on_paper();
-        screen.ticket.host = Host(host);
+        screen.ticket.host = Host {
+            ask: host,
+            can_order: connects,
+        };
         set_sees(true);
+        set_connects(true);
         drop(asked());
         let start = time("9/13:03").0;
         let mut world = Self {
@@ -419,6 +423,7 @@ impl World {
     fn is_allowed(&self, face: &Face, order: &Order) {
         let place = &self.places[self.at];
         assert_eq!(self.rows_of, None, "on the rows of another place");
+        assert!(connects(), "without a broker");
         assert!(!place.is_locked && (place.is_connected || face.kind != Kind::Market));
         let in_the_way = place.made.iter().find(|made| made.is_in_the_way());
         assert!(in_the_way.is_none(), "beside {in_the_way:?}");
@@ -730,15 +735,23 @@ impl World {
     }
 
     fn change_rules(&mut self) {
-        let (what, yes) = (self.dice.below(4), self.dice.below(3) > 0);
+        let (what, yes) = (self.dice.below(5), self.dice.below(3) > 0);
         let most = self.dice.one_of(&[None, None, Some(500), Some(5_000)]);
         match what {
             0 => set_sees(yes),
             1 => {
+                set_connects(yes);
+                // The host asks for a View, and an input can come before that.
+                self.is_drawn = false;
+                if self.dice.below(2) == 0 {
+                    self.look();
+                }
+            }
+            2 => {
                 self.place().is_connected = yes;
                 self.tell(Place::tell_market);
             }
-            2 => {
+            3 => {
                 self.place().is_locked = !yes;
                 self.tell(Place::tell_account);
             }
@@ -919,6 +932,7 @@ impl World {
     fn settle_all(&mut self) {
         self.take_hands_off();
         set_sees(true);
+        set_connects(true);
         for at in 0..self.places.len() {
             self.log.push(format!("settle {at}"));
             let place = &mut self.places[at];

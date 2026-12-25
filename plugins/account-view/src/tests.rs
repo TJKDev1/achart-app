@@ -581,6 +581,7 @@ fn the_app_says_whether_the_account_is_read() {
     let read = |line: &str| markets::read(&market(&[LIVE[0], line])).unwrap().unwrap();
     assert_eq!(read("key-needed"), Broker::KeyNeeded);
     assert_eq!(read("unreadable"), Broker::Unreadable);
+    assert_eq!(read("in-use"), Broker::InUse);
     assert_eq!(read("loading|long"), Broker::Loading);
     assert_eq!(read("loading"), Broker::Unknown);
     assert_eq!(Broker::default(), Broker::Unknown);

@@ -16,11 +16,12 @@ use achart_sdk::draw::input::{
 };
 use achart_sdk::draw::text::Measure;
 use achart_sdk::draw::theme::Lengths;
+use achart_sdk::host::order::OrderNews;
 use achart_sdk::panel::{self, AppData, Cursor, Handled, View, Viewed};
 use achart_ui::{Key, Response, Ui};
 
 use crate::account::{self, Account, Before, Gate, NewOrder, Press};
-use crate::order::{Answer, Asked, Host, News, Order, OrderName, Sending};
+use crate::order::{Answer, Asked, Host, Line, News, Order, OrderName, Sending};
 use crate::parts::Parts;
 use crate::sums::unlisted;
 use crate::words::About;
@@ -165,6 +166,15 @@ struct Down {
     held: Option<Shown>,
 }
 
+/// Whether an order could reach a broker.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Way {
+    /// The ticket may not order, or no broker is connected to it.
+    #[default]
+    Closed,
+    Open,
+}
+
 /// How the ticket looks, but for what the widgets and the app say.
 #[derive(Debug, PartialEq)]
 struct Looks {
@@ -204,6 +214,10 @@ pub(crate) struct Ticket {
     /// The orders beside which the user started another.
     let_go: Vec<LetGo>,
     pub(crate) host: Host,
+    /// Where the news of each call come from, until the last of them.
+    lines: Vec<(u64, Box<dyn Line>)>,
+    /// As the host said for the last View or input. In between it says nothing.
+    way: Way,
     /// Whether the user tried to send the draft, so that an empty field is a mistake.
     pub(crate) was_tried: bool,
     /// What the draft is for, and the last market the app named.
@@ -242,7 +256,8 @@ impl Ticket {
             | Broker::Missing
             | Broker::KeyNeeded
             | Broker::Loading
-            | Broker::Unreadable => None,
+            | Broker::Unreadable
+            | Broker::InUse => None,
         }
     }
 
@@ -350,11 +365,11 @@ impl Ticket {
         };
         let account = self.account.as_ref();
         let broker = self.broker.with(&self.rows);
-        Now {
-            sums,
-            last,
-            gate: Gate::of(broker, account, &before, self.draft.kind),
+        let mut gate = Gate::of(broker, account, &before, self.draft.kind);
+        if gate.press == Press::Open && self.way == Way::Closed {
+            gate.press = Press::Shut;
         }
+        Now { sums, last, gate }
     }
 
     /// What the words of `now` are about, if there is a market.
@@ -479,12 +494,37 @@ impl Ticket {
         }
     }
 
-    /// Takes in what became of the order that the `call` was for, wherever the user is by now. Nothing
-    /// calls it before the engine's call for a panel's order is there (TJKDev1/achartengine#1019).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the ticket can't ask yet (#201)")
-    )]
+    /// Asks the host whether an order could reach a broker, which it only says for a View and an input.
+    /// A press that is down while none could sends nothing, also if one could again before it ends.
+    fn look_for_a_broker(&mut self) {
+        self.way = if (self.host.can_order)() {
+            Way::Open
+        } else {
+            Way::Closed
+        };
+        self.check_presses();
+    }
+
+    /// Takes in what the host has said since the last time about the orders that went out.
+    fn hear_host(&mut self) {
+        let mut lines = std::mem::take(&mut self.lines);
+        lines.retain_mut(|(call, line)| {
+            for news in line.by_ref() {
+                // An order whose outcome is unknown may still be answered.
+                let is_last = news.as_ref().map_or(true, OrderNews::is_last);
+                if let Some(news) = News::of(news) {
+                    self.hear(*call, news);
+                }
+                if is_last {
+                    return false;
+                }
+            }
+            true
+        });
+        self.lines = lines;
+    }
+
+    /// Takes in what became of the order that the `call` was for, wherever the user is by now.
     pub(crate) fn hear(&mut self, call: u64, news: News) {
         if call == self.call && self.sending != Sending::Nothing {
             self.sending.hear(news);
@@ -501,6 +541,9 @@ impl Ticket {
     /// Only a View and an input do this. The host hands over the app's data before those, and rows that
     /// come before it may be another account's, with an order of the same name.
     fn follow(&mut self) {
+        if let Some(told) = self.sending.told(self.books()) {
+            self.sending = told;
+        }
         if self.sending.answer(self.books()) != Some(Answer::Placed) {
             return;
         }
@@ -577,6 +620,23 @@ impl Ticket {
         listed.any(|order| order.name.is(Name::by_hand(name)))
     }
 
+    /// Finds an order that went out without a name among those the app lists: the one with its side, its
+    /// size and its prices.
+    fn find_lost(&mut self) {
+        let Some(order) = self
+            .order
+            .as_ref()
+            .filter(|_| self.sending == Sending::Lost)
+        else {
+            return;
+        };
+        let listed = self.unsettled().find(|listed| order.is_like(listed));
+        let name = listed.and_then(|listed| Some((listed.name.time, listed.name.id?)));
+        if let Some(name) = name {
+            self.sending = Sending::Unknown(name);
+        }
+    }
+
     /// Counts these orders as the ones that the app lists.
     fn count(&mut self, orders: impl IntoIterator<Item = Row>) {
         if let Broker::Ready(market) = &mut self.broker {
@@ -649,17 +709,19 @@ impl Ticket {
             self.say_why();
             return;
         };
-        let Host(ask) = self.host;
-        match ask(&order) {
-            // Another press does it. There is nothing to say until then.
-            Asked::NoPress => return,
-            Asked::Taken => {}
-        }
+        let (sending, line) = match (self.host.ask)(&order) {
+            // Another press may do it, and the button is shut while none can. So there is nothing to
+            // say.
+            Asked::Denied => return,
+            Asked::Refused => (Sending::NotSent(String::new()), None),
+            Asked::Taken(line) => (Sending::Waiting(None), Some(line)),
+        };
         self.hide();
         self.was_tried = false;
         self.call_count += 1;
         self.call = self.call_count;
-        self.sending = Sending::Waiting(None);
+        self.lines.extend(line.map(|line| (self.call, line)));
+        self.sending = sending;
         self.order = Some(order);
     }
 
@@ -1063,6 +1125,7 @@ impl Node for Ticket {
         if let Some(bars) = inputs.last() {
             self.range = average_range(bars.dataset);
         }
+        self.hear_host();
         self.check_presses();
         Ok(Vec::new())
     }
@@ -1086,6 +1149,7 @@ impl Panel for Ticket {
         let symbol = self.market().map(|market| market.symbol.clone());
         self.symbol = symbol.or(self.symbol.take());
         self.go_home();
+        self.find_lost();
         self.count_let_go();
         self.check_presses();
         Ok(())
@@ -1097,6 +1161,7 @@ impl Panel for Ticket {
         lengths: &Lengths,
         measure: &dyn Measure,
     ) -> Result<Viewed, String> {
+        self.look_for_a_broker();
         self.follow();
         Ok(self.draw(view, lengths, measure))
     }
@@ -1107,6 +1172,7 @@ impl Panel for Ticket {
         lengths: &Lengths,
         measure: &dyn Measure,
     ) -> Result<Handled, String> {
+        self.look_for_a_broker();
         self.follow();
         let before = self.looks();
         if let panel::Event::Input(input) = event {

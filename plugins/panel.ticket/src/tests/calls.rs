@@ -5,13 +5,15 @@ use achart_sdk::core::Timestamp;
 use achart_sdk::draw::input::{
     Button, Input, Key, KeyState, Modifiers, NamedKey, PointerAction, TextEvent,
 };
+use achart_sdk::host::order::{OrderName as HostName, OrderNews};
 use achart_sdk::panel::Event;
 
 use super::made::{FILLS, LIVE, ORDERS, data, time};
 use super::paper;
 use super::press::the_buy;
-use super::screen::{PAPER, REAL, Screen, account, key, pointer, take};
-use crate::order::{Asked, Host, News, OrderName, Sending};
+use super::screen::{PAPER, REAL, Screen, account, key, line, pointer, take};
+use crate::account::Press;
+use crate::order::{Asked, News, OrderName, Sending};
 use crate::ticket::{NEW_ORDER, SEND};
 use crate::{Field, Kind, Side};
 
@@ -205,7 +207,8 @@ fn sending_ends_with_the_apps_word_if_no_news_come() {
         }
         let lines = listing("7|0.05|95400|");
         switch(&mut screen, &PAPER.map(str::to_owned), &lines);
-        assert!(screen.shows("Sending\u{2026}") && !screen.shows(NOTE));
+        assert_eq!(screen.shows("Sending\u{2026}"), !answer);
+        assert_eq!(screen.shows(NOTE), answer);
         switch(&mut screen, &may_start(), &lines);
         assert!(screen.shows(NOTE) && screen.shows("New order"));
         assert!(screen.shows("Free $31,540.21"), "it is the one on show");
@@ -253,7 +256,7 @@ fn a_late_press_on_new_order_changes_nothing() {
 fn a_press_the_host_didnt_see_leaves_the_form_as_it_was() {
     let mut screen = Screen::with_buy();
     let before = screen.shown();
-    screen.ticket.host = Host(|_| Asked::NoPress);
+    screen.ticket.host.ask = |_| Asked::Denied;
     for _ in 0..2 {
         screen.press(SEND);
         assert_eq!(screen.sent(), None);
@@ -263,10 +266,10 @@ fn a_press_the_host_didnt_see_leaves_the_form_as_it_was() {
     let after = screen.shown();
     assert_eq!(after.last(), before.last());
     assert_eq!(after.len(), before.len(), "no note: {after:?}");
-    screen.ticket.host = Host(|order| {
+    screen.ticket.host.ask = |order| {
         assert_eq!(order, &the_buy());
         take(order)
-    });
+    };
     screen.press(SEND);
     assert_eq!(screen.sent(), Some(the_buy()));
 }
@@ -594,4 +597,178 @@ fn a_sale_that_is_let_go_keeps_its_coins() {
     screen.press(NEW_ORDER);
     screen.choose(Side::Sell, Kind::Market);
     assert!(screen.shows("Max 0.2000 BTC"), "{:?}", screen.shown());
+}
+
+#[test]
+fn a_host_that_takes_no_orders_says_not_sent() {
+    let mut screen = Screen::with_buy();
+    screen.ticket.host.ask = |_| Asked::Refused;
+    screen.press(SEND);
+    assert_eq!(screen.sent(), None);
+    assert!(screen.shows("Not sent"));
+    // Nothing is on its way, so the next press may try again.
+    screen.ticket.host.ask = take;
+    screen.press(SEND);
+    assert_eq!(screen.sent(), Some(the_buy()));
+}
+
+/// Whether the button takes a press.
+fn is_live(screen: &Screen) -> bool {
+    screen.ticket.now().gate.press == Press::Open
+}
+
+#[test]
+fn without_a_broker_the_button_is_shut_and_the_form_stays() {
+    let mut screen = Screen::with_buy();
+    screen.fill(Field::Amount, "0.0500");
+    assert!(is_live(&screen));
+    screen.ticket.host.can_order = || false;
+    screen.look();
+    assert!(!is_live(&screen));
+    let before = screen.shown();
+    screen.press(SEND);
+    screen.key(NamedKey::Enter);
+    assert_eq!(screen.sent(), None);
+    assert_eq!(screen.shown(), before, "it says nothing");
+    screen.fill(Field::Amount, "0.06");
+    assert_eq!(screen.text(Field::Amount), "0.06");
+    screen.ticket.host.can_order = || true;
+    screen.look();
+    screen.press(SEND);
+    assert_eq!(screen.sent().map(|order| order.size), Some(0.06));
+}
+
+#[test]
+fn a_press_that_was_down_without_a_broker_sends_nothing() {
+    let mut screen = Screen::with_buy();
+    let point = screen.middle(SEND);
+    screen.pointer(PointerAction::Pressed(Button::Primary), point);
+    screen.ticket.host.can_order = || false;
+    screen.look();
+    screen.ticket.host.can_order = || true;
+    screen.look();
+    screen.pointer(PointerAction::Released(Button::Primary), point);
+    assert_eq!(screen.sent(), None, "the user may have had another in view");
+    screen.press(SEND);
+    assert_eq!(screen.sent(), Some(the_buy()));
+}
+
+#[test]
+fn an_order_without_a_name_keeps_the_form_shut_until_the_app_names_it() {
+    let mut screen = Screen::with_buy();
+    screen.press(SEND);
+    screen.hear(News::Lost);
+    assert!(screen.shows(NOTE) && !screen.shows("Not sent"));
+    screen.key(NamedKey::Enter);
+    assert_eq!(screen.ticket.sending, Sending::Lost, "nothing goes again");
+    // Orders of another side, size or price are others. The user may let them go, and this one stays.
+    let others = [
+        "7|-0.05|95400|",
+        "7|0.0501|95400|",
+        "7|0.05|95400.1|",
+        "7|0.05||95400",
+        "7|0.05||",
+        "7|0.05|95400|95400",
+    ];
+    for other in others {
+        let mut screen = Screen::with_buy();
+        screen.press(SEND);
+        screen.hear(News::Lost);
+        switch(&mut screen, &may_start(), &listing(other));
+        assert_eq!(screen.ticket.sending, Sending::Lost, "{other}");
+        assert!(screen.shows("New order"));
+        screen.press(NEW_ORDER);
+        assert_eq!(screen.ticket.sending, Sending::Lost, "{other}");
+        assert!(screen.shows(NOTE) && !screen.shows("New order"));
+        assert_eq!(screen.text(Field::Amount), "0.0500");
+    }
+    let lines = listing("7|0.05|95400|");
+    switch(&mut screen, &PAPER.map(str::to_owned), &lines);
+    assert_eq!(screen.ticket.sending, Sending::Unknown(name()));
+    switch(&mut screen, &may_start(), &lines);
+    screen.press(NEW_ORDER);
+    assert_eq!(screen.ticket.sending, Sending::Nothing);
+    assert_eq!(screen.text(Field::Amount), "");
+    // It counts once, as the app has it.
+    assert!(screen.shows("Free $26,751.13"));
+}
+
+/// The name of an order as the engine gives it.
+fn named((time, id): OrderName) -> HostName {
+    HostName {
+        strategy: false,
+        time: Timestamp(time),
+        id,
+    }
+}
+
+#[test]
+fn each_update_reads_all_the_news_of_every_order() {
+    let mut screen = Screen::with_buy();
+    screen.press(SEND);
+    let line = line(0);
+    line.say(OrderNews::Sent(named(name())));
+    line.say(OrderNews::NotSent("late".to_owned()));
+    paper().give(&mut screen.ticket);
+    screen.look();
+    assert!(screen.shows("Not sent") && screen.shows("Too late"));
+    assert!(!line.is_held(), "both are read");
+}
+
+#[test]
+fn an_order_is_heard_of_until_the_last_news() {
+    let mut screen = Screen::with_buy();
+    screen.press(SEND);
+    let line = line(0);
+    let news = [
+        OrderNews::Sent(named(name())),
+        OrderNews::Unknown(named(name())),
+    ];
+    for news in news {
+        line.say(news);
+        paper().give(&mut screen.ticket);
+        assert!(line.is_held(), "more may come");
+    }
+    line.say(OrderNews::Answered(named(name())));
+    paper().give(&mut screen.ticket);
+    assert!(!line.is_held());
+}
+
+#[test]
+fn news_that_fail_are_the_last() {
+    let mut screen = Screen::with_buy();
+    screen.press(SEND);
+    let line = line(0);
+    line.say(OrderNews::Asking);
+    paper().give(&mut screen.ticket);
+    assert!(line.is_held() && screen.ticket.sending == Sending::Waiting(None));
+    line.fail();
+    paper().give(&mut screen.ticket);
+    assert!(!line.is_held());
+    assert_eq!(screen.ticket.sending, Sending::Lost);
+}
+
+#[test]
+fn the_news_of_two_markets_change_their_own_order() {
+    // Whichever of the two is on show, and whichever hears first.
+    for (is_first_on_show, told) in [(true, 0), (true, 1), (false, 0), (false, 1)] {
+        let mut screen = Screen::with_buy();
+        screen.press(SEND);
+        screen.switch(&PAPER, &ETHER);
+        screen.choose(Side::Buy, Kind::Limit);
+        screen.fill(Field::Price, "3400");
+        screen.fill(Field::Amount, "1");
+        screen.press(SEND);
+        if is_first_on_show {
+            screen.switch(&PAPER, &LIVE);
+        }
+        line(told).say(OrderNews::NotSent("late".to_owned()));
+        paper().give(&mut screen.ticket);
+        for (at, lines) in [(0, &LIVE), (1, &ETHER)] {
+            screen.switch(&PAPER, lines);
+            let is_told = at == told;
+            assert_eq!(screen.shows("Not sent"), is_told, "{at} of {told}");
+            assert_eq!(screen.shows("Sending\u{2026}"), !is_told, "{at} of {told}");
+        }
+    }
 }
