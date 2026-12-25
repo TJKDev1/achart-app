@@ -257,10 +257,6 @@ impl Toasts {
 
     /// Shows `toast` in `window` for `key`, or puts it in the place of what the toast of `key` says,
     /// whose time starts again. An edit of the graph doesn't take it down.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the desk for orders comes with #202")
-    )]
     pub(crate) fn tell(&mut self, window: WindowKey, key: &str, toast: OrderToast) {
         let OrderToast {
             text,
@@ -291,10 +287,6 @@ impl Toasts {
     }
 
     /// Takes down the toast of `key`, if there is one.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the desk for orders comes with #202")
-    )]
     pub(crate) fn take_down(&mut self, key: &str) {
         self.take_out(|shown| shown.key() == Some(key));
     }

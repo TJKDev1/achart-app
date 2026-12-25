@@ -23,11 +23,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use achart_core::{ChartId, Graph, Licence, NodeId, OutputPort, RunError, Timestamp};
-use achart_desktop::{BrokerChoice, ConnectionState, DesktopError, Host, WindowKey, Windows};
+use achart_desktop::{
+    BrokerChoice, ConnectionState, DesktopError, Host, PanelOrder, WindowKey, Windows,
+};
 use achart_draw::input::{Input, KeyState, PointerAction, TouchPhase};
 use achart_host::StopSlot;
 use achart_host::panel::AppData;
 
+use super::orders::Orders;
 use super::{AChart, PANELS, TICKET};
 use crate::broker::price::{LastBar, LivePrice};
 use crate::installed::is_bundled;
@@ -40,7 +43,7 @@ const FOR_POSITIONS: &str = "positions.market.1";
 /// How many inputs a panel for trading has.
 const INPUTS: usize = 6;
 /// How long an account may load before the panels say so.
-const LONG: i64 = 500_000_000;
+pub(super) const LONG: i64 = 500_000_000;
 
 /// What the app knows of the panels for trading and of the accounts they show.
 #[derive(Debug)]
@@ -55,6 +58,7 @@ pub(crate) struct Desk {
     prices: BTreeMap<NodeId, LivePrice<LastBar>>,
     /// Since when each broker has been loading its account.
     loading: BTreeMap<NodeId, Timestamp>,
+    pub(super) orders: Orders,
 }
 
 /// The plugin that a panel runs.
@@ -101,6 +105,7 @@ impl Desk {
             failed: BTreeSet::new(),
             prices: BTreeMap::new(),
             loading: BTreeMap::new(),
+            orders: Orders::default(),
         }
     }
 
@@ -113,6 +118,20 @@ impl Desk {
         self.chosen.extend(loaded);
         self.panels
             .retain(|panel, shown| shown.choice.is_some() || !panels.contains(panel));
+    }
+
+    /// The time of the last step.
+    pub(super) fn now(&self) -> Timestamp {
+        self.now
+    }
+
+    /// Since when `panel` shows the account of `broker`, if it does.
+    pub(super) fn shown_since(&self, panel: NodeId, broker: NodeId) -> Option<Timestamp> {
+        let shown = self.panels.get(&panel)?;
+        let is_shown = shown.broker == Some(broker) && !shown.is_broken;
+        shown
+            .since
+            .filter(|_| is_shown && !self.failed.contains(&panel))
     }
 
     /// Forgets what is gone from the graph, and looks at the prices that the last step brought.
@@ -421,6 +440,13 @@ impl AChart {
         let told = panels.into_iter().map(|panel| self.tell(host, panel));
         // Each of them, and not only up to the first that changed.
         told.filter(|told| *told == Ok(true)).count() > 0
+    }
+
+    /// Whether the panel of `order` is a ticket that runs, and the user sees it. A window still has a
+    /// panel that the user hid.
+    pub(super) fn shows_as_ticket(&self, host: &Host, order: &PanelOrder) -> bool {
+        let is_seen = self.windows.panel_anchor(order).is_some();
+        is_seen && is_ticket(host.graph(), order.panel) && !has_stopped(host, order.panel)
     }
 
     /// The panels for trading, each with the broker of the market on the chart in use in its window, if

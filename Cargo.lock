@@ -6,6 +6,7 @@ version = 4
 name = "achart"
 version = "0.0.0"
 dependencies = [
+ "achart-abi",
  "achart-chart",
  "achart-core",
  "achart-desktop",
@@ -336,6 +337,14 @@ dependencies = [
  "achart-core",
  "achart-draw",
  "achart-view",
+]
+
+[[package]]
+name = "achart-test-plugin-asker"
+version = "0.0.0"
+dependencies = [
+ "achart-plugin-account-view",
+ "achart-sdk",
 ]
 
 [[package]]

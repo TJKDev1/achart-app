@@ -1791,6 +1791,25 @@ fails, it shows the account and can't order.
   changed. The first change after the source connected doesn't count, since it may be its history.
   Without a live price the ticket gets the age of the last one, and takes no order at the market.
 
+**What becomes of an order** (`app/trade/orders.rs`, the words in `orders/words.rs`). A panel only
+requests an order. The app carries the requests out after each input and each step
+(`Host::carry_out_panel_orders`), before anything else can end the panel's connection. It follows each
+order until its end is known, and no order ends without a word:
+
+- What was bought, sold, placed, moved or cancelled gets a toast, with Cancel while the order rests or
+  waits. So does an order that hasn't been answered after half a second.
+- What went wrong, as in "Not sent", a refusal or "No answer", stands in the ticket that sent the order.
+  The toast says it if that ticket doesn't: it is hidden, its window was closed, it shows another
+  account, or the order was placed before, since the ticket forgets it then. An order of any other panel
+  always gets the toast, as that may be somebody else's plugin.
+- "No answer" stays until the user closes it. Nothing is sent again.
+- A close waits for the orders that could still change the position. If some hold it up, the toast names
+  them, and its Cancel cancels them.
+- To the host a broker with another setting is another broker, and it never settles what it sent to the
+  one before. The app knows an account by its name and market. If those are the same, it takes the word
+  of the account's rows.
+- Nothing asks yet whether a stop may go, so whatever would remove one is refused with "Stop stays".
+
 An undo can go back past the step that added an account. Its orders wait then until a redo or the user
 adds it again, so the toast says how many: "Undone: trade mode · 2 orders paused". If one of the accounts
 hasn't said yet what rests there, it gives no number. The plugin manager
