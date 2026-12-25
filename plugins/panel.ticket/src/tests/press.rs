@@ -324,6 +324,52 @@ fn an_answer_can_be_a_refusal() {
 }
 
 #[test]
+fn a_refused_order_that_the_broker_lists_after_all_is_placed_for_good() {
+    let refused = "9/13:03 9/13:03 7 0 0 0.05 - 95400 - no-cash -";
+    let mut screen = answered(&[], &[refused]);
+    let start_over = |screen: &mut Screen, minute: &str, orders: &[&str]| {
+        let mut account = paper();
+        account.orders = data(ORDERS, orders);
+        account.give_at(Timestamp(time(minute).0), &mut screen.ticket, true);
+        screen.look();
+    };
+    start_over(&mut screen, "9/13:04", &[]);
+    assert!(screen.shows("Paper refused"));
+    start_over(&mut screen, "9/13:05", &["9/13:03 7 0.05 0 95400 - - -"]);
+    assert!(!screen.shows("Paper refused"));
+    assert_eq!(screen.text(Field::Amount), "", "it isn't sent again");
+    screen.press(SEND);
+    assert_eq!(screen.sent(), None);
+    // It fills or ends, and its row goes.
+    start_over(&mut screen, "9/13:06", &[]);
+    assert!(!screen.shows("Paper refused"));
+    assert_eq!(screen.ticket.sending, Sending::Nothing);
+}
+
+#[test]
+fn a_refusal_in_the_rows_of_another_account_isnt_kept() {
+    let mut screen = Screen::with_buy();
+    screen.press(SEND);
+    let name = (time("9/13:03").0, 7);
+    screen.hear(News::Answered(name));
+    // The app has connected this account anew, and the rows are still those of another one, which has
+    // an order of the same name.
+    let later = Timestamp(time("9/13:04").0);
+    screen.since = later.0;
+    screen.switch(&PAPER, &LIVE);
+    let mut other = paper();
+    let refused = "9/13:03 9/13:03 7 0 0 0.05 - 95400 - no-cash -";
+    other.hand_fills = data(FILLS, &[refused]);
+    other.give(&mut screen.ticket);
+    screen.look();
+    assert_eq!(screen.ticket.sending, Sending::Unknown(name));
+    // Its own rows come, and none of them names it.
+    paper().give_at(later, &mut screen.ticket, true);
+    screen.look();
+    assert!(screen.shows("Outcome unknown") && !screen.shows("Paper refused"));
+}
+
+#[test]
 fn while_nobody_knows_nothing_can_be_sent() {
     let mut screen = Screen::with_buy();
     screen.press(SEND);

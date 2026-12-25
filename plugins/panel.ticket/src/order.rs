@@ -208,7 +208,7 @@ pub(crate) enum Sending {
     /// It went out, and no row of the broker's has said yet what became of it.
     Unknown(OrderName),
     /// A row said this of it. The broker may start over without that row, since it doesn't save the
-    /// refusals it makes itself.
+    /// refusals it makes itself. Only a row that shows the order as placed says more.
     Told(OrderName, Answer),
     /// It may have gone out, and nobody said under which name. Only the app can tell.
     Lost,
@@ -287,7 +287,15 @@ impl Sending {
             Self::Waiting(_) => Some(Answer::Sending),
             Self::Lost => Some(Answer::Unknown),
             Self::NotSent(word) => Some(Answer::NotSent(why_not_sent(word).to_owned())),
-            Self::Told(_, told) => Some(told.clone()),
+            // A broker can list an order after all that it called refused, as after no answer in time.
+            Self::Told(name, told) => {
+                let is_placed = found(*name, books) == Some(Answer::Placed);
+                Some(if is_placed {
+                    Answer::Placed
+                } else {
+                    told.clone()
+                })
+            }
             // The rows come before the answer, so one that no row names stays unknown.
             Self::Unknown(name) => Some(found(*name, books).unwrap_or(Answer::Unknown)),
         }

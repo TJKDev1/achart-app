@@ -362,8 +362,10 @@ fn an_order_without_an_answer_is_unknown_until_the_broker_lists_it() {
     desk.step();
     assert!(matches!(state(&desk), Some(HandOrderState::Answered(_))));
     assert_eq!(desk.open_orders(), [(2.0, 50.0)]);
-    // The row says that it rests, so the form is empty for the next one.
+    // The row says that it rests, so the form is ready for the next one, at the same price. A ticket
+    // that was built anew would have none.
     assert!(!desk.shows("Outcome unknown") && !desk.shows("2.0000"));
+    assert!(desk.shows("50.00"));
 }
 
 /// The broker lists an order at the market until the next price, and then its row is on another output.
