@@ -145,6 +145,7 @@ fn a_cancel_says_how_the_order_ended() {
         (Became::Sent, "Cancelling buy limit"),
         (Became::Ended(CANCELLED), "Buy limit cancelled"),
         (Became::Filled(0.05), "Already filled"),
+        (Became::Ended(REPLACED), "Already changed"),
         (Became::Ended("Expired"), "Already ended"),
         (Became::Ended(""), "Already ended"),
         (Became::Refused("Too small"), "Already ended"),

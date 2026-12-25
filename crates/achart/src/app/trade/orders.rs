@@ -17,8 +17,9 @@ use achart_abi::orders::OrderRequest;
 use achart_core::{NodeId, Timestamp};
 use achart_desktop::{
     HandOrder, HandOrderError, HandOrderRequest, HandOrderState, Host, NewOrder, OrderName,
-    PanelOrder, PanelOrderOutcome, StopKept, WindowKey,
+    PanelOrder, PanelOrderOutcome, StopKept, WindowKey, WindowPresses,
 };
+use achart_host::OrderRefusal;
 
 use super::AChart;
 use super::desk::{Desk, LONG};
@@ -147,6 +148,11 @@ impl Orders {
         });
         one.last = None;
     }
+
+    /// Has the last order be one of another account than the broker's, whose rows may still name it.
+    pub(super) fn leave_account(&mut self) {
+        self.followed.last_mut().unwrap().account = None;
+    }
 }
 
 impl Orders {
@@ -228,18 +234,12 @@ impl Orders {
     }
 }
 
-/// Whether an order that `became` that has ended, and no other took its place.
+/// Whether an order that `became` that has ended.
 fn is_end(became: Became) -> bool {
-    match became {
-        Became::Filled(_) | Became::Refused(_) => true,
-        Became::Ended(why) => why != words::REPLACED,
-        Became::Waits
-        | Became::Sent
-        | Became::Rests(_)
-        | Became::Unknown
-        | Became::NotSent(_)
-        | Became::TakenBack => false,
-    }
+    matches!(
+        became,
+        Became::Filled(_) | Became::Refused(_) | Became::Ended(_)
+    )
 }
 
 impl Followed {
@@ -308,7 +308,7 @@ impl Followed {
             Some(Became::Ended(words::CANCELLED | words::REPLACED)) if !is_cancel => None,
             Some(became) => Some(became),
             // What took the account away says so, and the order went with it.
-            None if !has_account && told.is_some() => None,
+            None if !has_account && told.is_some_and(|it| it != Became::Unknown) => None,
             None if !has_account => Some(Became::Unknown),
             // A cancel is answered once nothing of its order rests any more.
             None if is_cancel => told.or(Some(Became::Ended(""))),
@@ -462,6 +462,28 @@ impl AChart {
     pub(in crate::app) fn carry_out_orders(&mut self, host: &mut Host) {
         for order in host.carry_out_panel_orders() {
             self.take_order(host, &order);
+        }
+    }
+
+    /// Has a toast say why a press ordered nothing if the system never tells which window is in front. The
+    /// engine lets no press order then, and the panel hears nothing of the reason.
+    pub(in crate::app) fn tell_of_refusals(&mut self, host: &mut Host) {
+        let panels: Vec<_> = self.desk.panels().collect();
+        for panel in panels {
+            let refused = host.take_refused_panel_orders(panel);
+            let Some(window) = self.window_of(panel) else {
+                continue;
+            };
+            let is_about_window =
+                refused.is_some_and(|it| it.latest == OrderRefusal::WindowNotInFront);
+            if is_about_window && host.presses_in(window) == WindowPresses::NeverCount {
+                let toast = OrderToast {
+                    text: "Not sent · Window has no focus".to_owned(),
+                    button: None,
+                    stays: false,
+                };
+                self.toasts.tell(window, "window focus", toast);
+            }
         }
     }
 

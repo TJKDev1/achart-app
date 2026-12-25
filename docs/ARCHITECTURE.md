@@ -1817,6 +1817,8 @@ order until its end is known, and no order ends without a word:
 - A press orders nothing while a panel in its window shows another account than on the screen, so from
   the step that changed the account until the window has drawn again. Nor does one that was held during
   that step.
+- On a system that never says which window is in front, the engine lets no press order, and the toast
+  says "Not sent · Window has no focus".
 - Nothing asks yet whether a stop may go, so whatever would remove one is refused with "Stop stays".
 
 An undo can go back past the step that added an account. Its orders wait then until a redo or the user

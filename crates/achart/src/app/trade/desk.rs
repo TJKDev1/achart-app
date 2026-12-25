@@ -131,6 +131,11 @@ impl Desk {
         self.now
     }
 
+    /// The panels for trading that show an account, or that there is none.
+    pub(super) fn panels(&self) -> impl Iterator<Item = NodeId> {
+        self.panels.keys().copied()
+    }
+
     /// Since when `panel` shows the account of `broker`, if it does, or since it was built anew there.
     pub(super) fn shown_since(&self, panel: NodeId, broker: NodeId) -> Option<Timestamp> {
         let shown = self.panels.get(&panel)?;
@@ -481,7 +486,7 @@ impl AChart {
     /// Hands the panels for trading what the app says of their accounts. Returns whether one looks
     /// different, so the windows draw again.
     pub(in crate::app) fn show_accounts(&mut self, host: &mut Host) -> bool {
-        let panels: Vec<_> = self.desk.panels.keys().copied().collect();
+        let panels: Vec<_> = self.desk.panels().collect();
         let told = panels.into_iter().map(|panel| self.tell(host, panel));
         // Each of them, and not only up to the first that changed.
         told.filter(|told| *told == Ok(true)).count() > 0

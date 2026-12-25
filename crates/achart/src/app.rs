@@ -1948,6 +1948,7 @@ impl MultiWindowApp for AChart {
         self.carry_out_orders(host);
         self.hold_failed(host);
         self.tell_of_orders(host);
+        self.tell_of_refusals(host);
         self.drop_failed_preview(host);
         let received = self.receive(host);
         let heard = self.hear_watchlist(host);

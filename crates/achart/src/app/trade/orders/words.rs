@@ -199,6 +199,7 @@ fn say_of_cancel(name: &str, became: Became) -> Said {
     match became {
         Became::Waits | Became::Sent | Became::Rests(_) => Said::new(format!("Cancelling {name}")),
         Became::Ended(CANCELLED) => Said::new(format!("{head} cancelled")),
+        Became::Ended(REPLACED) => Said::new("Already changed".to_owned()),
         Became::Filled(_) => Said::new("Already filled".to_owned()),
         Became::Ended(_) | Became::Refused(_) => Said::new("Already ended".to_owned()),
         Became::Unknown => Said {

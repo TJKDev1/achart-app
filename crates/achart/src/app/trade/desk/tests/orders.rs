@@ -16,11 +16,18 @@ struct User {
 }
 
 impl User {
-    fn at(mut trading: Trading) -> Self {
+    fn at(trading: Trading) -> Self {
+        let mut user = Self::without_focus(trading);
+        let window = user.trading.window;
+        user.trading.host.note_window_active(window, true);
+        user
+    }
+
+    /// The same where the system never says that the window is in front, so no press orders.
+    fn without_focus(mut trading: Trading) -> Self {
         let clock = Rc::new(Cell::new(0));
         let shared = Rc::clone(&clock);
         trading.host = trading.host.with_press_clock(Rc::new(move || shared.get()));
-        trading.host.note_window_active(trading.window, true);
         Self { trading, clock }
     }
 
@@ -403,7 +410,9 @@ fn an_order_that_rests_leaves_the_toast_with_its_account() {
     user.reads("Paper: buy limit placed");
     user.set_up_with("account", "other");
     assert_eq!(user.resting(), Some(0));
-    assert!(!user.trading.says("Cancel"), "{:?}", user.toasts());
+    for text in ["Cancel", "Buy limit · No answer"] {
+        assert!(!user.trading.says(text), "{:?}", user.toasts());
+    }
 }
 
 /// The ticket has forgotten it by then.
@@ -434,6 +443,18 @@ fn a_close_that_two_orders_hold_up_can_cancel_both() {
     assert_eq!(user.resting(), Some(0));
     user.next_price();
     assert!(!user.holds());
+}
+
+#[test]
+fn a_limit_that_rests_holds_no_close_up() {
+    let mut user = User::asking("orders-rests-beside", TICKET);
+    for word in ["Ask limit", "Ask buy"] {
+        user.press(word);
+        user.trading.steps(4);
+    }
+    user.press("Ask close");
+    user.trading.steps(1);
+    user.reads("Not closed · Buy 1.0000 ONE still waits");
 }
 
 /// Neither those of another market nor those of an account that the broker had before.
@@ -746,6 +767,65 @@ fn two_equal_orders_without_an_answer_are_both_listed_at_once() {
     assert_eq!((positions.len(), ticket.len()), (2, 3), "{ticket:?}");
     assert_eq!(positions[..], ticket[..2]);
     assert!(!user.trading.says("Paper buy 2.0000 ONE"));
+}
+
+/// Another account may have an order of the same name.
+#[test]
+fn the_rows_of_another_account_say_nothing_of_an_order() {
+    // The host has no answer yet, it has one, or the account said that the order waits for a price.
+    for (word, steps, name) in [
+        ("Ask limit", 0, "Buy limit"),
+        ("Ask limit", 1, "Buy limit"),
+        ("Ask buy", 4, "Buy market"),
+    ] {
+        let mut user = User::asking(&format!("orders-not-its-rows-{word}-{steps}"), TICKET);
+        user.press(word);
+        go_out(&mut user);
+        if steps == 4 {
+            user.trading.steps(steps);
+        }
+        user.trading.app.desk.orders.leave_account();
+        if steps == 1 {
+            go_out(&mut user);
+        } else {
+            user.trading.app.delivered(&mut user.trading.host).unwrap();
+        }
+        user.reads(&format!("{name} · No answer"));
+        user.trading.steps(4);
+        assert_eq!(user.resting(), Some(1), "the rows have it");
+        user.reads(&format!("{name} · No answer"));
+    }
+}
+
+/// As on some systems without a window manager. The form stays as it was, so the user can't know.
+#[test]
+fn a_press_in_a_window_that_never_gets_the_focus_says_so() {
+    let why = "Not sent · Window has no focus";
+    let mut user = User::without_focus(Trading::open("orders-no-focus"));
+    user.fill_in();
+    assert!(!user.trading.says(why));
+    user.press("Paper buy 2");
+    user.reads(why);
+    user.trading.steps(4);
+    assert_eq!(user.resting(), Some(0));
+
+    // The first press after the window came to the front is for the window, as everywhere.
+    let mut user = User::at(Trading::open("orders-focus-now"));
+    user.fill_in();
+    let button = user.trading.find("Paper buy 2");
+    let window = user.trading.window;
+    user.trading.host.note_window_active(window, false);
+    user.clock.set(user.clock.get() + 1_000_000_000);
+    user.trading.host.note_window_active(window, true);
+    let (trading, clock) = (&mut user.trading, Cell::new(0));
+    trading.press_at(button, &clock);
+    trading.app.delivered(&mut trading.host).unwrap();
+    assert!(!user.trading.says(why));
+    user.trading.steps(4);
+    assert_eq!(user.resting(), Some(0));
+    user.press("Paper buy 2");
+    user.trading.steps(4);
+    assert_eq!(user.resting(), Some(1));
 }
 
 /// The orders that rest at each account, `ONE` first.
