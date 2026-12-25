@@ -10,12 +10,16 @@ use achart_host::settings_schema::ToSchema;
 
 use super::{Subject, Usage, bundled_rows, confirm, count, effects, kind, name_of};
 use crate::app::tests::app;
-use crate::bundled::{self, CANDLES, KRAKEN_SOURCE, LINE, SAMPLE_SOURCE, SHELL_DEFAULT};
-use crate::charts::{candles_of, open_window};
+use crate::broker;
+use crate::bundled::{
+    self, CANDLES, KRAKEN_SOURCE, LINE, PAPER_BROKER, SAMPLE_SOURCE, SHELL_DEFAULT,
+};
+use crate::charts::{candles_of, open_window, show_bars};
 use crate::preferences;
 use crate::removal::{CONFIRM, add_removed};
 use crate::test_support::{
-    PROVIDER_ID, bundled_folder, empty_folder, empty_host, full_app, provider_wasm, user_wasm,
+    PROVIDER_ID, add_kraken, add_plugin_node, bundled_folder, empty_folder, empty_host, full_app,
+    load_paper, provider_wasm, user_wasm,
 };
 use crate::workspace;
 
@@ -287,6 +291,41 @@ fn a_removed_plugin_keeps_its_row_and_says_if_it_wasnt_used() {
             .all(|row| row.id != KRAKEN_SOURCE),
         "one that isn't loaded and wasn't removed isn't listed"
     );
+}
+
+#[test]
+fn an_account_counts_for_its_broker_and_for_the_source_of_its_prices() {
+    let folder = empty_folder("rows-accounts");
+    let (app, mut host, window) = full_app(&folder);
+    load_paper(&mut host);
+    let chart = app.windows.window(window).unwrap().focus().unwrap();
+    let kraken = add_kraken(&mut host);
+    let layout = workspace::new_chart();
+    show_bars(host.graph_mut(), &app.bars, chart, &layout, kraken).unwrap();
+    host.set_chart_symbol(chart, "BTC/USD".into()).unwrap();
+    broker::set_up(&mut host, chart).unwrap().unwrap();
+    let broker = Usage::of(&host, PAPER_BROKER);
+    assert_eq!((broker.accounts, broker.is_used()), (1, true));
+    assert_eq!(broker.words(), "1 account");
+    let said = |host: &Host| {
+        let listed = rows(host, &folder);
+        let row = row(&listed, KRAKEN_SOURCE);
+        (row.usage.clone(), row.effects.clone(), row.confirm)
+    };
+    let effects = |all: &[&str]| all.iter().map(|&line| line.to_owned()).collect::<Vec<_>>();
+    let both = effects(&[
+        "1 chart goes empty",
+        "1 paper account paused",
+        "Kraken leaves search",
+    ]);
+    assert_eq!(said(&host), ("1 chart".to_owned(), both, ConfirmLevel::Ask));
+
+    // The account goes on once the chart shows another source.
+    let sample = add_plugin_node(&mut host, SAMPLE_SOURCE);
+    show_bars(host.graph_mut(), &app.bars, chart, &layout, sample).unwrap();
+    let alone = effects(&["1 paper account paused", "Kraken leaves search"]);
+    let used = ("1 account".to_owned(), alone, ConfirmLevel::Ask);
+    assert_eq!(said(&host), used);
 }
 
 #[test]

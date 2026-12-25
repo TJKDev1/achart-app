@@ -175,16 +175,14 @@ fn prepare(reports: &mut Vec<String>) -> Result<Launch, Box<dyn Error>> {
     let mut dialogs = Dialogs::new();
     let (started, mut windows, as_saved) = start(&mut host, &mut opening, &bars, &mut dialogs)?;
     dialogs::startup_reports(&mut dialogs, reports);
-    let opened_theme = open_theme(
-        preferences::of(&host),
-        &bundled::themes_beside(&exe),
-        theme_folder(&started, &opening.folder),
-        &mut windows,
-    );
+    let (themes, folder) = (bundled::themes_beside(&exe), &opening.folder);
+    let folder = theme_folder(&started, folder);
+    let opened_theme = open_theme(preferences::of(&host), &themes, folder, &mut windows);
     let notices = start_notices(&started);
     let saver = saver_for(started, as_saved, &opening, &mut host, &windows);
     add_recent(&mut recent, saver.as_ref());
     let app = AChart {
+        desk: app::Desk::opened(),
         bars,
         dialogs,
         notices,

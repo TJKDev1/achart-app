@@ -1748,8 +1748,49 @@ whichever panels open with it. The shell says so with `trade.open`, `trade.open-
 else does that by itself, so a user who only looks at another symbol gets no account there. The
 command "Add paper" (`trade.add-paper`) adds one in one step. It is there only while the ticket and
 the broker are installed and the chart in use shows a market without an account. If an account can't
-be added, the panels open without it, and the log says why. A workspace from before the host's node for orders by hand gets that node when it
-opens.
+be added, the panels open without it, and the log says why. The app can run 16 accounts at a time,
+since a plugin can claim only so many names (`broker::MOST_ACCOUNTS`). One more isn't added, and the
+window says "Too many paper accounts". A workspace from before the host's node for orders by hand gets
+that node when it opens.
+
+**What the panels show** (`app/trade/desk.rs`). Before each step the app compares the market of the
+chart in use in each window with what the window's ticket and positions panel show. A panel gets an
+account in three ways, and all three change in one call: the wires to its inputs, the app data with the
+names, and the broker its orders go to. Its orders are disconnected first and connected last. So
+whichever of these fails, an order never goes to another account than that of the rows beside it. If the
+wires or the names fail, the panel says "Account unreadable" and the log says why. If only the last one
+fails, it shows the account and can't order.
+
+- The wires are view wires (engine ADR 0108). They are no step of the history and aren't saved, so an
+  undo neither makes nor moves one, and a click on another chart loses no redo. One of the user's edits
+  can take one away, so the app looks at them before each step, and only there. Between two steps the
+  screen shows the account of before, and an order goes there. If the user's own wire goes into an
+  input, the panel says "Account unreadable".
+- A panel starts over each time it turns to an account, and the line `since` is the time of that step. It
+  shows nothing of the account from before it. On a market without an account all its wires go.
+- A panel shows its account at once and can't order before the user chose. They do that for one panel by
+  opening it, and for all of a window by choosing Trade, picking a symbol, adding an account, or a press
+  that puts another chart in use there. The workspace may come from somebody else, and an undo can bring
+  back a panel that it had. A market that changes its name isn't enough, since a source can call it what
+  it likes, nor is another chart in use by itself, as when the one before closes. The app keeps the
+  choice until the workspace closes, for the version of the plugin that the panel had then. Another
+  version starts without one, unless the plugin ships with the app.
+- A panel that stopped or left its window orders nowhere, and gets everything again once it is back. The
+  others of its plugin go on.
+- A panel whose update failed goes on drawing the rows it had. So its orders are disconnected right after
+  that step, and it is told "Account unreadable", until an update works again. The engine doesn't do that
+  itself yet (TJKDev1/achartengine#1176).
+- How far an account is comes from the broker's report. A broker that stopped keeps its last one, so the
+  app asks for that first. "Loading" shows after half a second.
+- A price counts as live (`broker/price.rs`) if the broker's own source says that it is connected, a
+  price came since it did, and the last one is less than 15 minutes old. A price came if the last bar
+  changed. The first change after the source connected doesn't count, since it may be its history.
+  Without a live price the ticket gets the age of the last one, and takes no order at the market.
+
+An undo can go back past the step that added an account. Its orders wait then until a redo or the user
+adds it again, so the toast says how many: "Undone: trade mode · 2 orders paused". If one of the accounts
+hasn't said yet what rests there, it gives no number. The plugin manager
+counts an account as a use of the broker and of the plugin that gives its prices.
 
 ## 21. The positions panel
 

@@ -223,6 +223,63 @@ const fn panel_named(id: &'static str, name: &'static str) -> StaticManifest {
     }
 }
 
+/// Loads the order ticket and the positions panel themselves. The ticket gets the permission to order,
+/// which it asks for once it can send.
+pub(crate) fn load_trading_panels(host: &mut Host) {
+    load_ticket(host, false);
+    let positions = achart_host_wasmtime::build_plugin!("achart-plugin-panel-positions").unwrap();
+    host.load_plugin(&positions, &[]).unwrap();
+}
+
+/// Loads the order ticket itself, or a `newer` version of it.
+pub(crate) fn load_ticket(host: &mut Host, newer: bool) {
+    const TICKET: StaticManifest = StaticManifest {
+        permissions: &[
+            StaticPermission::Clipboard,
+            StaticPermission::Orders(Orders::Paper),
+        ],
+        ..panel_named(TICKET_ID, "Order")
+    };
+    const NEWER: StaticManifest = StaticManifest {
+        version: "1.0.1",
+        ..TICKET
+    };
+    const LEN: usize = TICKET.encoded_len();
+    let ticket = achart_host_wasmtime::build_plugin!("achart-plugin-panel-ticket").unwrap();
+    let manifest = if newer { NEWER } else { TICKET };
+    let manifest = manifest.encode::<LEN>().unwrap().to_vec();
+    let ticket = with_sections(&ticket, &[(manifest::SECTION, manifest)]);
+    let grants = [Permission::Clipboard, Permission::Orders(Orders::Paper)];
+    host.load_plugin(&ticket, &grants).unwrap();
+}
+
+/// The wasm build of `test-plugins/faulty`, which fails when a test needs it to, in the place of the
+/// ticket, the paper broker or [`FEED_ID`]. It may order on paper.
+pub(crate) fn faulty_wasm(id: &str) -> Vec<u8> {
+    const fn faulty(id: &'static str) -> StaticManifest {
+        StaticManifest {
+            permissions: &[StaticPermission::Orders(Orders::Paper)],
+            ..panel_named(id, "Faulty")
+        }
+    }
+    const TICKET: StaticManifest = faulty(TICKET_ID);
+    const BROKER: StaticManifest = faulty(crate::bundled::PAPER_BROKER);
+    const FEED: StaticManifest = faulty(FEED_ID);
+    let manifest = match id {
+        TICKET_ID => TICKET
+            .encode::<{ TICKET.encoded_len() }>()
+            .unwrap()
+            .to_vec(),
+        crate::bundled::PAPER_BROKER => BROKER
+            .encode::<{ BROKER.encoded_len() }>()
+            .unwrap()
+            .to_vec(),
+        _ => FEED.encode::<{ FEED.encoded_len() }>().unwrap().to_vec(),
+    };
+    let wasm = achart_host_wasmtime::build_plugin!("achart-test-plugin-faulty").unwrap();
+    with_sections(&wasm, &[(manifest::SECTION, manifest)])
+}
+
 /// Loads the paper broker, which the app doesn't bundle yet, with what it will be granted: orders on
 /// paper, never any others, and a store.
 pub(crate) fn load_paper(host: &mut Host) {

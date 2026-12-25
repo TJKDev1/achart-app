@@ -97,13 +97,16 @@ impl AChart {
             return true;
         };
         self.before_outside_edit(host);
-        host.graph_mut().begin_group();
+        host.graph_mut().begin_group_with_label(broker::STEP);
         match broker::set_up(host, chart) {
-            Ok(_) => host.graph_mut().end_group(),
+            Ok(_) => {
+                host.graph_mut().end_group();
+                self.choose_account(host, window);
+            }
             Err(error) => {
                 charts::abandon(host, &mut self.windows);
                 report(&format!("couldn't add a paper account: {error}"));
-                self.notices.show_passing(window, "Couldn't add paper");
+                self.notices.show_passing(window, error.notice());
             }
         }
         true
@@ -130,7 +133,7 @@ impl AChart {
         let wanted = loaded(host).filter(|plugin| plugins.contains(plugin));
         let missing: Vec<&str> = wanted.filter(|plugin| !has(plugin)).collect();
         let label = if missing.is_empty() {
-            "Paper account"
+            broker::STEP
         } else {
             "Trade mode"
         };
@@ -139,8 +142,9 @@ impl AChart {
         if let Some(chart) = chart.filter(|_| host.manifest(PAPER_BROKER).is_some())
             && let Err(error) = broker::set_up(host, chart)
         {
-            // The panels open without it. Why is only in the log.
+            // The panels open without it.
             report(&format!("couldn't add a paper account: {error}"));
+            self.notices.show_passing(window, error.notice());
             charts::abandon(host, &mut self.windows);
             host.graph_mut().begin_group_with_label(label);
         }
@@ -150,7 +154,15 @@ impl AChart {
             }
         }
         host.graph_mut().end_group();
+        self.choose_account(host, window);
         true
+    }
+
+    /// Lets the panels in `window` order at the account of its market, which the user just chose.
+    pub(super) fn choose_account(&mut self, host: &Host, window: WindowKey) {
+        if let Some(open) = self.windows.window(window) {
+            self.desk.choose(host, open.panels());
+        }
     }
 
     /// Adds a panel of `plugin` to `window` as the engine does when a shell opens one: with the user's
@@ -178,5 +190,8 @@ impl AChart {
     }
 }
 
+mod desk;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use desk::Desk;

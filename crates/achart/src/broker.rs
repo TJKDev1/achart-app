@@ -25,13 +25,15 @@
 //! up again goes on with what it had. The account's id has the market in it, but nothing reads that:
 //! the broker saves the market beside it.
 
+use std::fmt;
+
 use achart_core::{
-    ChartId, ColumnType, ColumnValues, Graph, NodeId, OutputPort, Owner, Schema, Settings,
+    ChartId, ColumnType, ColumnValues, Dataset, Graph, NodeId, OutputPort, Owner, Schema, Settings,
 };
 use achart_desktop::{Host, LayerTarget, Subject, TargetScope, Variant};
-use achart_host::SettingsCodec as _;
 use achart_host::catalog::TimeUnit;
 use achart_host::settings_schema::{Field, FieldKind};
+use achart_host::{MAX_CLAIMS_PER_PLUGIN, SettingsCodec as _};
 
 use crate::bundled::{PAPER_BROKER, SAMPLE_SOURCE};
 use crate::settings_ui::catalog::plugin_schema;
@@ -45,6 +47,42 @@ const CURRENCY: &str = "currency";
 /// The places of the broker's inputs.
 const BARS_INPUT: usize = 0;
 const TERMS_INPUT: usize = 3;
+
+/// How many paper accounts there can be. Each broker claims its account by a name, and the engine lets
+/// the nodes of one plugin hold only so many in the whole app. One more would find that its account
+/// can't be claimed. The app has one workspace open at a time, so all of them are in its graph.
+pub(crate) const MOST_ACCOUNTS: usize = MAX_CLAIMS_PER_PLUGIN;
+
+/// The name of the step that adds an account.
+pub(crate) const STEP: &str = "Paper account";
+
+/// Why a market got no account.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum NoAccount {
+    /// There are as many as there can be.
+    TooMany,
+    /// What went wrong, for the log.
+    Failed(String),
+}
+
+impl NoAccount {
+    /// What the window says.
+    pub(crate) fn notice(&self) -> &'static str {
+        match self {
+            Self::TooMany => "Too many paper accounts",
+            Self::Failed(_) => "Couldn't add paper",
+        }
+    }
+}
+
+impl fmt::Display for NoAccount {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TooMany => write!(f, "there are {MOST_ACCOUNTS} already"),
+            Self::Failed(why) => f.write_str(why),
+        }
+    }
+}
 
 /// The settings that say which account a broker keeps.
 mod setting {
@@ -107,6 +145,88 @@ pub(crate) fn brokers(host: &Host) -> impl Iterator<Item = NodeId> + '_ {
         .map(|(node, _)| node)
 }
 
+/// The brokers of the workspace, each with how many orders rest there, or `None` before it says so.
+pub(crate) fn resting(host: &Host) -> Vec<(NodeId, Option<usize>)> {
+    let count = |broker| {
+        let ports = host.broker_ports(broker).ok()?;
+        host.graph()
+            .output(ports.open_orders)
+            .map(Dataset::row_count)
+    };
+    let brokers = brokers(host);
+    brokers.map(|broker| (broker, count(broker))).collect()
+}
+
+/// What a walk through the history says: `label`, the name of its step, and that an account of the
+/// `before` ones is paused, if the step took one away. Its orders wait until it is added again.
+pub(crate) fn walked(
+    host: &Host,
+    label: Option<String>,
+    before: &[(NodeId, Option<usize>)],
+) -> Option<String> {
+    let graph = host.graph();
+    let is_gone = |(broker, _): &&(NodeId, Option<usize>)| graph.description(*broker).is_none();
+    let mut gone = before.iter().filter(is_gone).peekable();
+    if gone.peek().is_none() {
+        return label;
+    }
+    // A number would be wrong as soon as one of them hasn't said its own.
+    let orders: Option<usize> = gone.map(|&(_, orders)| orders).sum();
+    let paused = match orders {
+        None | Some(0) if label.as_deref() == Some(STEP) => return label,
+        None | Some(0) => "account paused".to_owned(),
+        Some(1) => "1 order paused".to_owned(),
+        Some(orders) => format!("{orders} orders paused"),
+    };
+    Some(match label {
+        Some(label) => format!("{label} · {paused}"),
+        None => paused,
+    })
+}
+
+/// What the panels say of an account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Names {
+    /// What tells it from every other.
+    pub(crate) account: String,
+    /// The market's symbol, such as `BTC/USD`, and its two currencies.
+    pub(crate) symbol: String,
+    pub(crate) base: String,
+    pub(crate) quote: String,
+}
+
+impl Names {
+    /// Those of the account that `broker` keeps. `None` if one is empty or has a tab or a line break
+    /// in it. What a panel gets about the account has a line for each fact, so the name of a market,
+    /// which its source gives, could add some of its own.
+    pub(crate) fn of(host: &Host, broker: NodeId) -> Option<Self> {
+        let settings = &host.graph().description(broker)?.settings;
+        let settings = Settings::decode(settings).ok()?;
+        let name = |key| {
+            let name = settings.str(key).ok();
+            name.filter(|it| !it.is_empty() && !it.contains(char::is_control))
+        };
+        let (account, market) = (name(setting::ACCOUNT)?, name(setting::MARKET)?);
+        let symbol = market.split_once(':').map_or(market, |(_, symbol)| symbol);
+        let (base, quote) = symbol.split_once('/').unwrap_or((symbol, ""));
+        Some(Self {
+            account: account.to_owned(),
+            symbol: symbol.to_owned(),
+            base: base.to_owned(),
+            quote: quote.to_owned(),
+        })
+    }
+}
+
+/// The bars that `broker` counts with, from its own source.
+pub(crate) fn source_of(graph: &Graph, broker: NodeId) -> Option<OutputPort> {
+    let wires = graph.connections(broker);
+    let bars = wires
+        .iter()
+        .find(|wire| wire.to == broker.input(BARS_INPUT));
+    bars.map(|wire| wire.from)
+}
+
 /// Lets each broker of a workspace take orders placed by hand, which one from an earlier version
 /// doesn't, and returns how many it changed.
 pub(crate) fn connect_all(host: &mut Host) -> usize {
@@ -128,7 +248,7 @@ pub(crate) fn connect_all(host: &mut Host) -> usize {
 /// # Errors
 ///
 /// Why the market has none. The caller takes back what was done until then.
-pub(crate) fn set_up(host: &mut Host, chart: ChartId) -> Result<Option<NodeId>, String> {
+pub(crate) fn set_up(host: &mut Host, chart: ChartId) -> Result<Option<NodeId>, NoAccount> {
     let shown = charts::bars_of(host.graph(), chart);
     let Some((shown, market)) = shown.zip(market_of(host, chart)) else {
         return Ok(None);
@@ -136,10 +256,13 @@ pub(crate) fn set_up(host: &mut Host, chart: ChartId) -> Result<Option<NodeId>, 
     if let Some(broker) = broker_of(host, &market) {
         return Ok(Some(broker));
     }
-    host.graph_mut().begin_group_with_label("Paper account");
+    if brokers(host).count() >= MOST_ACCOUNTS {
+        return Err(NoAccount::TooMany);
+    }
+    host.graph_mut().begin_group_with_label(STEP);
     let added = add(host, shown.node, &market);
     host.graph_mut().end_group();
-    added.map(Some)
+    added.map(Some).map_err(NoAccount::Failed)
 }
 
 /// Adds a broker for `market` with a copy of `source`.
@@ -170,6 +293,11 @@ fn add(host: &mut Host, source: NodeId, market: &str) -> Result<NodeId, String> 
         .map_err(|error| error.to_string())?;
     hold_settings(host, own)?;
     hold_settings(host, broker)?;
+    if Names::of(host, broker).is_none() {
+        // The host drops a text that is too long, so the account would be one of no market. And one
+        // with a line break can't be shown.
+        return Err("the broker can't keep the market's name".to_owned());
+    }
     Ok(broker)
 }
 
@@ -234,5 +362,6 @@ fn nearest_timeframe(field: &Field) -> Option<&str> {
         .map(|(_, timeframe)| timeframe)
 }
 
+pub(crate) mod price;
 #[cfg(test)]
 mod tests;

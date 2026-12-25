@@ -1,0 +1,25 @@
+[package]
+name = "achart-test-plugin-faulty"
+description = "A panel for trading whose update fails when a test needs it to."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT OR Apache-2.0"
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+authors.workspace = true
+# Only the app's tests load it.
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# For the inputs that a panel for trading has.
+achart-plugin-account-view = { path = "../../plugins/account-view" }
+achart-sdk.workspace = true

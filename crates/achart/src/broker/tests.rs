@@ -207,6 +207,17 @@ fn a_chart_of_the_sample_or_without_a_symbol_has_no_market() {
     assert_eq!(added, 2, "only the two sources of this test");
 }
 
+/// The host keeps only so much of a node's settings, and drops the rest without a word.
+#[test]
+fn a_market_whose_name_a_panel_cant_show_gets_no_account() {
+    for name in [&"T".repeat(70_000), "ONE\nconnected", "ONE\tUSD"] {
+        let mut setup = Setup::new("broker-odd-name");
+        setup.show(FEED_ID, name);
+        let added = set_up(&mut setup.host, setup.chart);
+        assert!(matches!(added, Err(NoAccount::Failed(_))), "{added:?}");
+    }
+}
+
 #[test]
 fn the_nearest_timeframe_is_the_shorter_of_two_as_near() {
     let field = |options: &[&str]| {
@@ -249,6 +260,14 @@ fn standing(host: &Host, broker: NodeId, column: &str) -> Option<f64> {
         panic!("{column:?} has no numbers");
     };
     values.last().copied()
+}
+
+#[test]
+fn the_log_says_why_a_market_got_no_account() {
+    let most = format!("there are {MOST_ACCOUNTS} already");
+    assert_eq!(NoAccount::TooMany.to_string(), most);
+    let failed = NoAccount::Failed("no such chart".into());
+    assert_eq!(failed.to_string(), "no such chart");
 }
 
 /// The way from Trade to an order that is still there after the app was closed.

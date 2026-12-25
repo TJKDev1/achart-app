@@ -58,6 +58,7 @@ use crate::workspace;
 use tools::POINTER;
 
 pub(crate) use palette::AppPalette;
+pub(crate) use trade::Desk;
 pub(crate) use watchlist::{PickFor, WatchlistState, open_panel as open_watchlist};
 
 /// The title of every AChart window.
@@ -124,6 +125,8 @@ pub(crate) struct AChart {
     pub(crate) pref_undo: Option<PrefUndo>,
     /// What the app knows of the watchlist panels.
     pub(crate) watchlist: WatchlistState,
+    /// What the panels for trading show.
+    pub(crate) desk: Desk,
     /// The notice each window shows: a series problem, or one of the app's own.
     pub(crate) notices: Notices,
     /// The toast after an undo or a redo.
@@ -442,6 +445,7 @@ impl AChart {
         let mut recent = crate::open_recent(data.join(crate::recent::RECENT_FILE));
         crate::add_recent(&mut recent, saver.as_ref());
         let app = Self {
+            desk: Desk::opened(),
             bars,
             dialogs,
             windows,
@@ -677,11 +681,13 @@ impl AChart {
                     view,
                 },
             ),
-            // A panel shows what its own plugin draws, so the app has nothing to add to it, and the
-            // in-app install flow isn't wired yet.
-            ShellEffect::PanelOpened { .. }
-            | ShellEffect::PanelClosed { .. }
-            | ShellEffect::Install => false,
+            // A panel shows what its own plugin draws, so the app has nothing to add to it.
+            ShellEffect::PanelOpened { node, .. } => {
+                self.desk.choose(host, &[node]);
+                false
+            }
+            // The in-app install flow isn't wired yet.
+            ShellEffect::PanelClosed { .. } | ShellEffect::Install => false,
         }
     }
 
@@ -963,6 +969,7 @@ impl AChart {
             return true;
         }
         let before = self.windows.keys();
+        let accounts = broker::resting(host);
         let (steps, label) = match self.walk_users_step(host, walk) {
             Ok((0, _)) => return false,
             Ok(walked) => walked,
@@ -989,6 +996,7 @@ impl AChart {
         };
         if let Some(shown_in) = shown_in {
             let revision = self.content_revision(host);
+            let label = broker::walked(host, label, &accounts);
             self.toasts
                 .walked(shown_in, walk, label.as_deref(), revision);
             let can_walk_back = match walk {
@@ -1018,7 +1026,10 @@ impl AChart {
         walk: Walk,
     ) -> Result<(usize, Option<String>), String> {
         let mut steps = 0;
+        let mut label;
         loop {
+            // A redo ends with the tidying after the step, and an undo with the step itself.
+            label = users_label(host.graph());
             let walked = match self.walk_with_tidying(host, walk) {
                 Ok(walked) if walked.steps > 0 => walked,
                 none => {
@@ -1031,7 +1042,9 @@ impl AChart {
                 break;
             }
         }
-        let label = walked_step(host.graph(), walk).map(str::to_owned);
+        if walk == Walk::Undo {
+            label = users_label(host.graph());
+        }
         let mut names = 0;
         while !charts::misnamed(host).is_empty() {
             let walked = self.walk_with_tidying(host, walk).unwrap_or_default();
@@ -1692,6 +1705,15 @@ impl AChart {
             }
         };
         self.close_picker(host);
+        // Another chart may have been clicked while the source was asked.
+        if self
+            .windows
+            .window(picked.window)
+            .and_then(ChartWindow::focus)
+            == Some(picked.chart)
+        {
+            self.choose_account(host, picked.window);
+        }
         if edited {
             self.show_undo_toast(host, picked.window);
         }
@@ -1708,13 +1730,11 @@ struct UsersStep {
     only_names: bool,
 }
 
-/// The name of the step that `walk` just went through, unless the app made it to tidy up.
-fn walked_step(graph: &Graph, walk: Walk) -> Option<&str> {
-    let label = match walk {
-        Walk::Undo => graph.redo_label(),
-        Walk::Redo => graph.undo_label(),
-    };
-    label.filter(|&label| label != sources::TIDY)
+/// The name of the step that a redo would make now, unless the app made it to tidy up. After an undo
+/// that is the step it took back.
+fn users_label(graph: &Graph) -> Option<String> {
+    let label = graph.redo_label().filter(|&label| label != sources::TIDY);
+    label.map(str::to_owned)
 }
 
 impl MultiWindowApp for AChart {
@@ -1744,6 +1764,7 @@ impl MultiWindowApp for AChart {
         self.sync_indicators(host);
         self.sync_chart_type(host);
         self.sync_paper(host);
+        self.follow_market(host, now);
         self.notices.step(now, host.graph(), host.series());
         let revision = self.content_revision(host);
         self.toasts.step(now, revision);
@@ -1836,10 +1857,12 @@ impl MultiWindowApp for AChart {
         // only when none of them used the key.
         self.latest_input = Some((window, size));
         let drawings = tools::drawing_count(host);
+        let chart = self.windows.window(window).and_then(ChartWindow::focus);
         let routed = self.keep_closed(host, |app, host| {
             app.windows.input(host, window, input, size)
         })?;
         self.offer_drawing_back(host, window, input, drawings);
+        self.see_press(host, window, input, chart);
         let shell_redraw = self.handle_shell_effects(host);
         let key_redraw = match input {
             Input::Key(key) if !routed.used => {
@@ -1937,10 +1960,12 @@ impl MultiWindowApp for AChart {
 
     fn delivered(&mut self, host: &mut Host) -> Result<bool, DesktopError> {
         self.failures.delivered();
+        self.hold_failed(host);
         self.drop_failed_preview(host);
         let received = self.receive(host);
         let heard = self.hear_watchlist(host);
         let quoted = self.show_quotes(host);
+        let accounts = self.show_accounts(host);
         let shell_changed = self.windows.follow_shell(host);
         let picked = self.picker.as_mut().is_some_and(Picker::take_changed);
         let noticed = self.notices.take_changed();
@@ -1950,6 +1975,7 @@ impl MultiWindowApp for AChart {
         Ok(received
             || heard
             || quoted
+            || accounts
             || shell_changed
             || picked
             || noticed
@@ -2123,6 +2149,7 @@ impl MultiWindowApp for AChart {
         if let Some(message) = self.failures.failed(error.to_string()) {
             report(&message);
         }
+        self.note_failed(&error);
         self.palette.stepped = Err(error);
         Ok(())
     }
