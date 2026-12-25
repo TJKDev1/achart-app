@@ -318,6 +318,17 @@ impl Cell {
             .then_with(|| self.message.cmp(&other.message))
     }
 
+    /// The same if an exchange had said `message` about it.
+    fn with_message(&self, message: &str) -> Self {
+        Self {
+            words: self.words.clone(),
+            asked: self.asked.clone(),
+            message: message.to_owned(),
+            written: OnceCell::new(),
+            ..*self
+        }
+    }
+
     fn numbers(&self) -> impl Iterator<Item = &Number> {
         let own = match &self.words {
             Words::Said(_) | Words::Own(_) | Words::Time(_) => [].as_slice(),
@@ -344,9 +355,8 @@ impl Cell {
             Words::Said(_) | Words::Own(_) | Words::Number(_) | Words::Both(_) => 0,
         };
         let [said, reason] = [self.said(), self.reason].map(place);
-        let message = letters(&self.message);
         let has_bar = u64::from(self.bar.is_some());
-        let own = mixed([self.ink as u64, has_bar, time, said, reason, message]);
+        let own = mixed([self.ink as u64, has_bar, time, said, reason]);
         let numbers = self.numbers().map(Number::likeness);
         numbers.fold(own, |all, number| mixed([all, number]))
     }
@@ -472,15 +482,31 @@ impl Shape {
     }
 }
 
+/// How many of a column's messages of an exchange are measured, those with the most letters. Each may
+/// be another one and long, which costs much, and one may be cut where these are narrower.
+const MESSAGES: usize = 8;
+
 /// The shapes of the widest of `cells`. Of those that are [alike](Cell::likeness) the one with the
 /// greatest number is the widest, so that only this one is written.
 fn shapes<'a>(cells: impl Iterator<Item = &'a Cell>) -> BTreeSet<Shape> {
+    let by_letters = |cell: &'a Cell| (cell.message.chars().count(), cell.message.as_str());
+    let cells: Vec<_> = cells.map(|cell| (cell, by_letters(cell))).collect();
+    let mut longest = BTreeSet::new();
+    let told = cells.iter().map(|(_, message)| *message);
+    for message in told.filter(|(_, text)| !text.is_empty()) {
+        longest.insert(message);
+        if longest.len() > MESSAGES {
+            longest.pop_first();
+        }
+    }
+    let least = longest.pop_first();
     let mut widest: BTreeMap<u64, Cell> = BTreeMap::new();
-    for cell in cells {
-        let entry = widest.entry(cell.likeness());
+    for (cell, message) in cells {
+        let message = if Some(message) < least { "" } else { message.1 };
+        let entry = widest.entry(mixed([cell.likeness(), letters(message)]));
         entry
             .and_modify(|widest| widest.widen(cell))
-            .or_insert_with(|| cell.clone());
+            .or_insert_with(|| cell.with_message(message));
     }
     widest.values().map(Shape::of).collect()
 }

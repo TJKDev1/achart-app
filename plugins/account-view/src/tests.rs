@@ -852,6 +852,10 @@ fn a_stop_that_the_broker_made_ended_and_was_never_refused() {
 #[test]
 fn the_exchanges_own_words_are_plain_text_on_one_line() {
     assert_eq!(one_line(" a\u{7}b \n\t c "), "a b c");
+    assert_eq!(
+        one_line("\u{e4}\u{a0}\u{4fdd}\u{8a3c}!"),
+        "\u{e4} \u{4fdd}\u{8a3c}!"
+    );
     let marks = "\u{ad}\u{34f}\u{61c}\u{180e}\u{200b}\u{200f}\u{202a}\u{202e}\u{2060}\u{206f}\u{feff}\u{fff9}\u{fffb}\u{e0000}\u{e007f}";
     assert_eq!(one_line(&format!("a{marks}b")), "ab");
 }
@@ -933,15 +937,15 @@ fn a_number_that_no_market_has_reads_as_none() {
 }
 
 #[test]
-fn the_exchanges_own_words_end_after_three_hundred_letters() {
+fn the_exchanges_own_words_end_after_two_hundred_letters() {
     let message = |text: &str| {
         let row = format!("9/13:02 9 1 0.1 0 0.1 5 - - - {text}");
         news(&[&row]).remove(0).message.unwrap()
     };
-    let [whole, longer] = [300, 301].map(|letters| "\u{20ac}".repeat(letters));
+    let [whole, longer] = [200, 201].map(|letters| "\u{20ac}".repeat(letters));
     assert_eq!(message(&whole), whole);
     assert_eq!(message(&longer), whole);
-    assert_eq!(message(&"a".repeat(301)), "a".repeat(300));
+    assert_eq!(message(&"a".repeat(201)), "a".repeat(200));
 }
 
 #[test]

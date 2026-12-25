@@ -90,11 +90,16 @@ fn a_column_has_the_shape_of_the_greatest_of_its_like_numbers() {
         time(LATE - 2 * day, false),
         time(LATE + day, false),
         time(LATE, true),
+        // The same day of May, whose name has another width.
+        time(LATE - 214 * day, false),
     ];
-    assert_eq!(
-        shape(&cells),
-        ["0 Dec 0000 00:00", "0 Dec 00:00", "00 Dec 00:00"]
-    );
+    let shapes = [
+        "0 Dec 0000 00:00",
+        "0 Dec 00:00",
+        "0 May 00:00",
+        "00 Dec 00:00",
+    ];
+    assert_eq!(shape(&cells), shapes);
 }
 
 #[test]
@@ -127,6 +132,28 @@ fn what_follows_a_text_counts_for_its_columns_width() {
         .iter()
         .map(|shape| (shape.text.as_str(), shape.has_bar));
     assert_eq!(shapes.collect::<Vec<_>>(), [("00", false), ("000", true)]);
+}
+
+#[test]
+fn only_the_longest_messages_count_for_a_columns_width() {
+    // Messages of 1 to 10 letters. The one with 2 has as many bytes as the one with 6.
+    let cells: Vec<Cell> = (1..=10)
+        .map(|letters| Cell {
+            reason: "Cut",
+            asked: Some(Number::plain(if letters == 2 { 12.0 } else { 5.0 }, 0)),
+            message: if letters == 2 { "\u{20ac}" } else { "a" }.repeat(letters),
+            ..Cell::text("Filled")
+        })
+        .collect();
+    let shapes = shapes(cells.iter());
+    let follows: Vec<_> = shapes.iter().map(|shape| shape.follows.clone()).collect();
+    // Without their messages the first two are alike, and the one with 12 is the wider.
+    let mut wanted = vec![" \u{b7} Cut, of 12".to_owned()];
+    wanted.extend(
+        (3..=10).map(|letters| format!(" \u{b7} Cut, of 5 \u{b7} {}", "a".repeat(letters))),
+    );
+    wanted.sort();
+    assert_eq!(follows, wanted);
 }
 
 /// A cell of any kind.

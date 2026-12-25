@@ -5,7 +5,7 @@ use achart_sdk::panel::Event;
 use achart_ui::Key;
 
 use super::TERMS;
-use super::full::{Metered, full, full_at_once, long_names};
+use super::full::{Metered, full, full_at_once, full_of_messages, long_names};
 use super::made::{Account, data};
 use super::screen::{PAPER, Screen, VIEW, account, key, pointer};
 use crate::ticket::{HAS_STOP, HAS_TARGET, KIND, SEND, SIDE, key_of};
@@ -61,6 +61,8 @@ fn no_message_costs_more_than_a_quarter_of_what_the_app_gives() {
     };
     both.panel.tell(app.clone());
     both.panel.give(&full_at_once(), "all rows at one time");
+    both.panel.give(&full_of_messages(), "long messages");
+    both.panel.look("long messages");
     both.panel.give(&books, "all rows");
     both.panel.look("all rows");
     for side in [Side::Buy, Side::Sell] {

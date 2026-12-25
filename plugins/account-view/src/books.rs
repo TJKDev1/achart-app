@@ -20,7 +20,7 @@ const BROKERS_IDS: i64 = 1 << 32;
 /// How much news the history keeps, the newest.
 const HISTORY: usize = 500;
 /// How much is kept of the exchange's own words, more than a panel has room for.
-const LETTERS: usize = 300;
+const LETTERS: usize = 200;
 
 /// The names of the columns, in one place.
 mod name {

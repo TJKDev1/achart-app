@@ -77,25 +77,27 @@ pub fn is_new_order(news: &News) -> bool {
 /// outside.
 #[must_use]
 pub fn one_line(text: &str) -> String {
+    // Most letters are ASCII, and to look them up costs a plugin much more.
     let is_mark = |letter: char| {
-        matches!(
-            letter,
-            '\u{ad}'
-                | '\u{34f}'
-                | '\u{61c}'
-                | '\u{180e}'
-                | '\u{200b}'..='\u{200f}'
-                | '\u{202a}'..='\u{202e}'
-                | '\u{2060}'..='\u{206f}'
-                | '\u{feff}'
-                | '\u{fff9}'..='\u{fffb}'
-                | '\u{e0000}'..='\u{e007f}'
-        )
+        !letter.is_ascii()
+            && matches!(
+                letter,
+                '\u{ad}'
+                    | '\u{34f}'
+                    | '\u{61c}'
+                    | '\u{180e}'
+                    | '\u{200b}'..='\u{200f}'
+                    | '\u{202a}'..='\u{202e}'
+                    | '\u{2060}'..='\u{206f}'
+                    | '\u{feff}'
+                    | '\u{fff9}'..='\u{fffb}'
+                    | '\u{e0000}'..='\u{e007f}'
+            )
     };
     let mut line = String::new();
     let mut is_apart = false;
     for letter in text.chars().filter(|&letter| !is_mark(letter)) {
-        if letter.is_control() || letter.is_whitespace() {
+        if !letter.is_ascii_graphic() && (letter.is_control() || letter.is_whitespace()) {
             is_apart = !line.is_empty();
             continue;
         }

@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use achart_host_wasmtime::testing::{TestHost, TestPanel, plugin_panel_in};
-use achart_sdk::core::Licence;
+use achart_sdk::core::{Dataset, Licence};
 use achart_sdk::panel::{AppData, Event, View, Viewed};
 use achart_sdk::{Settings, SettingsCodec as _};
 
@@ -18,9 +18,11 @@ pub(crate) const MOST_FUEL: u64 = 25_000_000;
 /// The fills that the paper account's store keeps.
 const FILLED: usize = 2_048;
 const RESTING: usize = 250;
-/// As long as an exchange's own words are.
-const MESSAGE: &str =
-    "EOrder:Insufficient_initial_margin_for_this_order_on_the_account_of_the_user";
+/// How many letters an exchange's message about an order has, and how many of them a panel keeps.
+const SHORT: usize = 75;
+const LONG: usize = 200;
+/// How much news the history keeps.
+const HISTORY: usize = 500;
 const STANDING: &str =
     "9/13:02 1234567.12345678 95060.1234 234567.12345678 36342123.18 31540123.21";
 
@@ -32,6 +34,24 @@ pub(crate) fn full() -> Account {
 /// The same with all of its fills at one time.
 pub(crate) fn full_at_once() -> Account {
     filled(|_| "8/09:00".to_owned())
+}
+
+/// The same with a history that is full of messages as long as a panel shows them. More of them cost too
+/// much to read: the SDK checks each letter of a column's texts.
+pub(crate) fn full_of_messages() -> Account {
+    let rows = (0..HISTORY).map(|row| {
+        let message = message(row, LONG);
+        format!(
+            "9/{:02}:{:02} 8/00:00 {row} 0 0 {row}.12345678 - 9{row:04}.1234 - exchange {message}",
+            row / 60,
+            row % 60
+        )
+    });
+    let rows: Vec<_> = rows.collect();
+    Account {
+        hand_fills: table(FILLS, &rows),
+        ..full()
+    }
 }
 
 /// The same with fills at the times that `time` says.
@@ -54,15 +74,13 @@ fn filled(time: impl Fn(usize) -> String) -> Account {
         } else {
             format!("9{row:04}.1234")
         };
+        let message = message(row, SHORT);
         format!(
             "{time} 8/00:00 {id} {row}.12345678 {left} 9{row:04}.12345678 {price} \
-             9{row:04}.1234 9{row:04}.5678 cut-to-free {MESSAGE}"
+             9{row:04}.1234 9{row:04}.5678 cut-to-free {message}"
         )
     });
     let [orders, fills] = [orders.collect::<Vec<_>>(), fills.collect()];
-    let table = |names: &str, rows: &[String]| {
-        data(names, &rows.iter().map(String::as_str).collect::<Vec<_>>())
-    };
     let paper = Account::paper();
     Account {
         positions: data("time position average free cash free_cash", &[STANDING]),
@@ -70,6 +88,23 @@ fn filled(time: impl Fn(usize) -> String) -> Account {
         hand_fills: table(FILLS, &fills),
         ..paper
     }
+}
+
+fn table(names: &str, rows: &[String]) -> Dataset {
+    data(names, &rows.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+/// What an exchange says about the order in `row`, in about so many `letters`. It says something else
+/// about each, and some of it not in Latin letters.
+fn message(row: usize, letters: usize) -> String {
+    let words = if row.is_multiple_of(16) {
+        "\u{4fdd}\u{8a3c}\u{91d1}\u{304c}\u{4e0d}\u{8db3}_"
+    } else {
+        "Insufficient_initial_margin_for_this_order_"
+    };
+    let own = format!("EOrder:{row}:");
+    let all = own.chars().chain(words.chars().cycle());
+    all.take(letters - row % 7).collect()
 }
 
 /// What the app says of its market, with orders whose outcome nobody knows.

@@ -7,7 +7,7 @@ use achart_sdk::draw::input::{
 };
 use achart_sdk::panel::{Event as PanelEvent, View};
 
-use super::full::{Metered, full, full_at_once, long_market};
+use super::full::{Metered, full, full_at_once, full_of_messages, long_market};
 use super::{Tab, VIEW, pointer, texts};
 
 /// The panel as large as the window, so that it shows as many rows as it may.
@@ -66,6 +66,16 @@ fn no_message_costs_more_than_a_quarter_of_what_the_app_gives() {
     }
     panel.give(&full_at_once(), "all rows at one time");
     panel.look("all rows at one time");
+    panel.give(&full_of_messages(), "long messages");
+    for width in [2_560.0, 1_400.0, 900.0, 624.0] {
+        panel.size.width = width;
+        panel.look(&format!("long messages in {width} px"));
+    }
+    panel.size = LARGE;
+    for _ in 0..2 {
+        press(&mut panel, "Result");
+        panel.look("long messages by their result");
+    }
     panel.give(&account, "all rows again");
     // The newest rows of the history, sorted up and down by each kind of cell.
     for title in ["Time", "Symbol", "Price", "Size", "Value", "Result"] {
