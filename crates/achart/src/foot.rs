@@ -36,7 +36,7 @@ impl Foot<'_> {
         let margin = theme.length(LengthToken::LargeSpace);
         let lowest = Rect {
             x: (area.x + (area.width - width) / 2.0).round(),
-            y: (area.y + area.height - height - margin).round(),
+            y: self.lowest(),
             width,
             height,
         };
@@ -51,6 +51,30 @@ impl Foot<'_> {
             .flat_map(|y| [lowest.x, left].map(|x| Rect { x, y, ..lowest }));
         let mut free = places.filter(|place| self.is_free(*place));
         free.next().unwrap_or(lowest)
+    }
+
+    /// Where the top of a panel at the foot is.
+    fn lowest(self) -> f32 {
+        let margin = self.theme.length(LengthToken::LargeSpace);
+        (self.area.y + self.area.height - height(self.theme) - margin).round()
+    }
+
+    /// The foot of the toast in `row`, counted from the lowest one, which is row 0. The rows are whole
+    /// pixels apart, so each is as far from the next.
+    pub(crate) fn raised(self, row: u16) -> Self {
+        let apart = (height(self.theme) + self.apart()).ceil().max(1.0);
+        let area = Rect {
+            height: self.area.height - f32::from(row) * apart,
+            ..self.area
+        };
+        Self { area, ..self }
+    }
+
+    /// How many rows of toasts fit in the area, and one in an area that is too low for any.
+    pub(crate) fn rows(self) -> u16 {
+        let mut over = 1..u16::MAX;
+        over.find(|&row| self.raised(row).lowest() < self.area.y)
+            .unwrap_or(1)
     }
 
     /// The space a panel keeps to what it avoids: as much as a toast has over its button.

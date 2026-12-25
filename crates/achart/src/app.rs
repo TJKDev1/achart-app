@@ -891,7 +891,7 @@ impl AChart {
                 avoid: &[],
                 measure: host.measurer(),
             };
-            commands.extend(self.toasts.draw(window, foot));
+            commands.extend(self.toasts.draw_over_manager(window, foot));
         }
         commands
     }
@@ -1214,6 +1214,8 @@ impl AChart {
             Pointed::Pressed(walk) => {
                 self.walk(host, window, walk);
             }
+            // Nothing shows one yet. What its button does comes with the desk for orders (#202).
+            Pointed::Order(_key) => {}
         }
         // The window redraws anyway; drain the flag so the next input doesn't redraw it again.
         let _changed = self.toasts.take_changed();
@@ -2010,6 +2012,7 @@ impl MultiWindowApp for AChart {
             avoid: &[],
             measure: host.measurer(),
         };
+        self.toasts.arrange(window, foot.rows());
         commands.extend(self.toasts.draw(window, foot));
         commands.extend(self.draw_palette(host, window, size));
         commands.extend(

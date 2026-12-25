@@ -4,7 +4,7 @@ use achart_draw::input::{Button, Modifiers, PointerAction, PointerEvent};
 use achart_draw::theme::{ColorToken, Mode, Theme};
 use achart_draw::{Command, Point, Rect};
 
-use super::{Pointed, TOAST_FOR, Toasts, Walk};
+use super::{OrderToast, Pointed, TOAST_FOR, Toasts, Walk};
 use crate::foot::Foot;
 use crate::test_support::{HalfEm, panel_of, token_of};
 
@@ -360,4 +360,271 @@ fn a_drag_of_the_chart_goes_on_over_the_toast() {
     assert_eq!(pointer(&mut toasts, press, label), Pointed::Taken);
     let over = pointer(&mut toasts, PointerAction::Moved, label);
     assert_eq!(over, Pointed::Over, "a press on the toast drags nothing");
+}
+
+/// What a toast with a Cancel button says.
+fn cancellable(text: &str) -> OrderToast {
+    OrderToast {
+        text: text.to_owned(),
+        button: Some("Cancel"),
+        stays: false,
+    }
+}
+
+/// What a toast without a button says.
+fn plain(text: &str, stays: bool) -> OrderToast {
+    OrderToast {
+        text: text.to_owned(),
+        button: None,
+        stays,
+    }
+}
+
+/// The top of the toast that says `text`, if it shows.
+fn top(toasts: &Toasts, text: &str) -> Option<f32> {
+    let found = texts(toasts, WINDOW).into_iter();
+    let mut found = found.filter(|(said, _)| said == text);
+    // The text's baseline is 23.6 under the toast's top.
+    found.next().map(|(_, origin)| (origin.y - 23.6).round())
+}
+
+/// Where to press the button of the toast that says `text`.
+fn button_of(toasts: &Toasts, text: &str) -> Point {
+    let drawn = texts(toasts, WINDOW);
+    let label = drawn.iter().position(|(said, _)| said == text).unwrap();
+    let (_, at) = drawn[label + 1];
+    Point::new(at.x + 1.0, at.y - 2.0)
+}
+
+const PRESS: PointerAction = PointerAction::Pressed(Button::Primary);
+const RELEASE: PointerAction = PointerAction::Released(Button::Primary);
+
+#[test]
+fn toasts_of_orders_stand_above_each_other_and_each_keeps_its_row() {
+    let mut toasts = Toasts::default();
+    for key in ["a", "b", "c"] {
+        toasts.tell(WINDOW, key, cancellable(key));
+    }
+    // 600 less 16 and 40, and 46 for each row.
+    let tops = |toasts: &Toasts| ["a", "b", "c", "d"].map(|key| top(toasts, key));
+    assert_eq!(tops(&toasts), [Some(544.0), Some(498.0), Some(452.0), None]);
+    toasts.take_down("b");
+    assert_eq!(tops(&toasts), [Some(544.0), None, Some(452.0), None]);
+}
+
+/// A press meant for the order that was there must not cancel another.
+#[test]
+fn a_row_rests_for_a_second_before_another_toast_has_it() {
+    let mut toasts = Toasts::default();
+    toasts.tell(WINDOW, "a", cancellable("a"));
+    toasts.take_down("a");
+    toasts.tell(WINDOW, "b", cancellable("b"));
+    assert_eq!(top(&toasts, "b"), Some(498.0), "above the empty row");
+    toasts.tell(WindowKey(4), "other", cancellable("other"));
+    let other = texts(&toasts, WindowKey(4))[0].1.y - 23.6;
+    assert!((other - 544.0).abs() < 0.01, "no matter for another window");
+
+    toasts.step(seconds(10), REVISION);
+    toasts.step(Timestamp(seconds(11).0 - 1), REVISION);
+    toasts.tell(WINDOW, "c", cancellable("c"));
+    assert_eq!(top(&toasts, "c"), Some(452.0), "still at rest");
+    toasts.step(seconds(11), REVISION);
+    toasts.tell(WINDOW, "d", cancellable("d"));
+    assert_eq!(top(&toasts, "d"), Some(544.0), "a second after");
+}
+
+#[test]
+fn a_press_counts_once_it_ends_on_the_button_where_it_began() {
+    let mut toasts = Toasts::default();
+    for key in ["a", "b"] {
+        toasts.tell(WINDOW, key, cancellable(key));
+    }
+    let [a, b] = ["a", "b"].map(|key| button_of(&toasts, key));
+    let mut send = |action, at| pointer(&mut toasts, action, at);
+    assert_eq!(send(PRESS, a), Pointed::Taken, "not yet");
+    assert_eq!(send(RELEASE, a), Pointed::Order("a".to_owned()));
+    assert_eq!(send(RELEASE, a), Pointed::Passed, "once");
+    assert_eq!(send(PRESS, b), Pointed::Taken);
+    assert_eq!(send(RELEASE, a), Pointed::Passed, "on another button");
+    assert_eq!(send(RELEASE, b), Pointed::Passed, "which ended it");
+    let beside = Point::new(a.x - 40.0, a.y);
+    assert_eq!(send(PRESS, a), Pointed::Taken);
+    assert_eq!(send(RELEASE, beside), Pointed::Passed, "beside the button");
+    assert_eq!(send(PRESS, beside), Pointed::Taken);
+    assert_eq!(send(RELEASE, a), Pointed::Passed, "began beside it");
+    assert_eq!(send(PRESS, a), Pointed::Taken);
+    let other = PointerAction::Released(Button::Secondary);
+    assert_eq!(send(other, a), Pointed::Passed, "another button");
+}
+
+#[test]
+fn a_press_that_began_before_the_button_changed_does_nothing() {
+    let mut toasts = Toasts::default();
+    toasts.tell(WINDOW, "a", cancellable("Sent"));
+    let mut press_then = |change: &dyn Fn(&mut Toasts)| {
+        let at = button_of(&toasts, "Sent");
+        assert_eq!(pointer(&mut toasts, PRESS, at), Pointed::Taken);
+        change(&mut toasts);
+        let ended = pointer(&mut toasts, RELEASE, at);
+        toasts.tell(WINDOW, "a", cancellable("Sent"));
+        ended
+    };
+    let pressed = Pointed::Order("a".to_owned());
+    let another = || OrderToast {
+        button: Some("Cancer"),
+        ..cancellable("Sent")
+    };
+    assert_eq!(press_then(&|_| {}), pressed);
+    let change = |toasts: &mut Toasts| toasts.tell(WINDOW, "a", another());
+    assert_eq!(press_then(&change), Pointed::Passed, "another word");
+    let and_back = |toasts: &mut Toasts| {
+        toasts.tell(WINDOW, "a", another());
+        toasts.tell(WINDOW, "a", cancellable("Sent"));
+    };
+    assert_eq!(press_then(&and_back), Pointed::Passed, "and back");
+    let same = |toasts: &mut Toasts| toasts.tell(WINDOW, "a", cancellable("Rest"));
+    assert_eq!(press_then(&same), pressed, "the same word");
+    let elsewhere = |toasts: &mut Toasts| toasts.tell(WINDOW, "b", another());
+    assert_eq!(press_then(&elsewhere), pressed, "another toast");
+    let again = |toasts: &mut Toasts| {
+        toasts.take_down("a");
+        toasts.step(seconds(1), REVISION);
+        toasts.step(seconds(2), REVISION);
+        toasts.tell(WINDOW, "a", cancellable("Sent"));
+    };
+    assert_eq!(press_then(&again), Pointed::Passed, "another toast there");
+}
+
+#[test]
+fn a_new_word_for_a_key_takes_the_place_of_the_old_one() {
+    let mut toasts = Toasts::default();
+    toasts.tell(WINDOW, "a", cancellable("Buy placed"));
+    toasts.tell(WINDOW, "b", cancellable("Sell placed"));
+    toasts.step(seconds(0), REVISION);
+    toasts.step(seconds(5), REVISION);
+    toasts.take_changed();
+    toasts.tell(WINDOW, "a", plain("Cancelled", false));
+    assert!(toasts.take_changed());
+    assert_eq!(
+        labels(&toasts, WINDOW),
+        ["Cancelled", "Sell placed", "Cancel"]
+    );
+    assert_eq!(top(&toasts, "Cancelled"), Some(544.0), "in its row");
+    toasts.step(seconds(6), REVISION);
+    assert_eq!(
+        labels(&toasts, WINDOW),
+        ["Cancelled"],
+        "its time starts again"
+    );
+    toasts.step(seconds(11), REVISION);
+    assert_eq!(labels(&toasts, WINDOW), ["Cancelled"]);
+    toasts.step(seconds(12), REVISION);
+    assert!(labels(&toasts, WINDOW).is_empty());
+
+    toasts.tell(WINDOW, "a", plain("No answer", true));
+    toasts.tell(WindowKey(4), "a", plain("Cancelled", false));
+    assert!(labels(&toasts, WINDOW).is_empty(), "one for each key");
+    assert_eq!(labels(&toasts, WindowKey(4)), ["Cancelled"]);
+}
+
+#[test]
+fn a_toast_of_an_order_outlives_an_edit_and_no_answer_stays() {
+    let mut toasts = Toasts::default();
+    toasts.tell(WINDOW, "a", plain("No answer", true));
+    toasts.tell(WINDOW, "b", cancellable("Buy placed"));
+    toasts.walked(WINDOW, Walk::Undo, None, REVISION);
+    toasts.follow(REVISION + 1);
+    assert_eq!(
+        labels(&toasts, WINDOW),
+        ["No answer", "Buy placed", "Cancel"]
+    );
+    toasts.step(seconds(0), REVISION);
+    toasts.step(seconds(6), REVISION);
+    assert_eq!(labels(&toasts, WINDOW), ["No answer"]);
+    toasts.step(seconds(600), REVISION);
+    assert_eq!(labels(&toasts, WINDOW), ["No answer"]);
+    toasts.take_changed();
+    toasts.take_down("b");
+    assert!(!toasts.take_changed(), "it went already");
+    toasts.take_down("a");
+    assert!(labels(&toasts, WINDOW).is_empty());
+    assert!(toasts.take_changed());
+}
+
+#[test]
+fn an_undo_toast_takes_the_place_of_the_last_one_alone() {
+    let mut toasts = Toasts::default();
+    toasts.tell(WINDOW, "a", cancellable("Buy placed"));
+    toasts.walked(WINDOW, Walk::Undo, None, REVISION);
+    toasts.walked(WINDOW, Walk::Redo, None, REVISION);
+    assert_eq!(
+        labels(&toasts, WINDOW),
+        ["Buy placed", "Cancel", "Redone", "Undo"]
+    );
+    assert_eq!(top(&toasts, "Redone"), Some(498.0), "at once in its row");
+    toasts.drop_button();
+    assert_eq!(labels(&toasts, WINDOW), ["Buy placed", "Cancel", "Redone"]);
+    toasts.close(WINDOW);
+    assert!(labels(&toasts, WINDOW).is_empty());
+    toasts.tell(WINDOW, "b", cancellable("b"));
+    assert_eq!(top(&toasts, "b"), Some(544.0), "a window opened anew");
+}
+
+/// With two rows: the oldest toast without a button goes for a new one, and one with a button or that
+/// stays never does.
+#[test]
+fn toasts_that_have_no_row_wait_for_one() {
+    let mut toasts = Toasts::default();
+    toasts.tell(WINDOW, "a", plain("Bought", false));
+    toasts.tell(WINDOW, "b", plain("Sold", false));
+    toasts.tell(WINDOW, "c", cancellable("Buy placed"));
+    toasts.arrange(WINDOW, 2);
+    assert_eq!(labels(&toasts, WINDOW), ["Sold"], "the oldest went");
+    toasts.arrange(WINDOW, 2);
+    assert_eq!(labels(&toasts, WINDOW), ["Sold"], "and only that one");
+    toasts.step(seconds(0), REVISION);
+    toasts.take_changed();
+    toasts.step(seconds(1), REVISION);
+    assert!(toasts.take_changed(), "its row is free");
+    toasts.arrange(WINDOW, 2);
+    assert_eq!(top(&toasts, "Buy placed"), Some(544.0));
+
+    toasts.tell(WINDOW, "b", plain("No answer", true));
+    toasts.tell(WINDOW, "d", cancellable("Sell placed"));
+    toasts.arrange(WINDOW, 2);
+    let full = ["Buy placed", "Cancel", "No answer"];
+    assert_eq!(labels(&toasts, WINDOW), full, "it waits");
+    toasts.step(seconds(2), REVISION);
+    toasts.step(seconds(6), REVISION);
+    toasts.arrange(WINDOW, 2);
+    assert_eq!(labels(&toasts, WINDOW), full);
+    toasts.step(seconds(7), REVISION);
+    toasts.arrange(WINDOW, 2);
+    assert_eq!(labels(&toasts, WINDOW), ["No answer"]);
+    toasts.step(seconds(8), REVISION);
+    toasts.step(seconds(9), REVISION);
+    toasts.arrange(WINDOW, 2);
+    assert_eq!(
+        labels(&toasts, WINDOW),
+        ["Sell placed", "Cancel", "No answer"]
+    );
+    toasts.step(seconds(10), REVISION);
+    toasts.step(seconds(15), REVISION);
+    assert_eq!(labels(&toasts, WINDOW).len(), 3, "its time began just now");
+}
+
+#[test]
+fn a_lower_chart_keeps_the_lowest_toasts() {
+    let mut toasts = Toasts::default();
+    for key in ["a", "b", "c"] {
+        toasts.tell(WINDOW, key, cancellable(key));
+    }
+    toasts.tell(WindowKey(4), "d", cancellable("d"));
+    toasts.arrange(WindowKey(4), 1);
+    assert_eq!(top(&toasts, "c"), Some(452.0), "another window's");
+    toasts.arrange(WINDOW, 1);
+    assert_eq!(labels(&toasts, WINDOW), ["a", "Cancel"]);
+    toasts.arrange(WINDOW, 3);
+    assert_eq!(top(&toasts, "b"), Some(498.0));
+    assert_eq!(top(&toasts, "c"), Some(452.0));
 }
