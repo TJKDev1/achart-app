@@ -10,6 +10,7 @@ use achart_host::manifest::{Manifest, Role};
 use achart_host::settings_schema::ToSchema;
 
 use super::{CONFIRM, module_of, removed_ids};
+use crate::broker;
 use crate::bundled::{self, Bundled, LINE, OSCILLATOR, granted, is_loaded};
 use crate::picker;
 use crate::settings_ui::catalog::humanize_id;
@@ -27,6 +28,8 @@ pub(crate) struct Usage {
     pub(crate) drawings: usize,
     /// How many windows show a panel of it.
     pub(crate) windows: usize,
+    /// How many paper accounts it keeps, or gives their prices.
+    pub(crate) accounts: usize,
     /// Whether it is the running shell.
     pub(crate) shell: bool,
 }
@@ -43,6 +46,11 @@ impl Usage {
             drawings: graph
                 .drawings()
                 .filter(|(_, drawing)| drawing.tool == id)
+                .count(),
+            accounts: broker::brokers(host)
+                .filter(|&broker| {
+                    is_kind(graph, broker, id) || owns(graph, Owner::Node(broker), id)
+                })
                 .count(),
             shell: host.shell() == Some(id),
             ..Self::default()
@@ -68,7 +76,7 @@ impl Usage {
 
     /// Whether the workspace uses the plugin.
     pub(crate) fn is_used(self) -> bool {
-        self.shell || self.charts > 0 || self.windows > 0 || self.drawings > 0
+        self.shell || self.charts > 0 || self.windows > 0 || self.accounts > 0 || self.drawings > 0
     }
 
     /// The usage in a few words, such as "4 charts".
@@ -79,6 +87,8 @@ impl Usage {
             count(self.windows, "window")
         } else if self.charts > 0 {
             count(self.charts, "chart")
+        } else if self.accounts > 0 {
+            count(self.accounts, "account")
         } else if self.drawings > 0 {
             count(self.drawings, "drawing")
         } else {
@@ -212,6 +222,9 @@ fn effects(subject: Subject<'_>) -> Vec<String> {
         if kept > 0 {
             lines.push(format!("{name} leaves {}", count(kept, "chart")));
         }
+    }
+    if usage.accounts > 0 {
+        lines.push(format!("{} paused", count(usage.accounts, "paper account")));
     }
     if usage.drawings > 0 {
         let hide = if usage.drawings == 1 { "hides" } else { "hide" };
