@@ -1145,6 +1145,7 @@ impl Panel for Ticket {
             Err(error) => {
                 // It may be about another account, so nothing goes until the app says which.
                 self.account = None;
+                self.broker = Broker::Unreadable;
                 self.check_presses();
                 return Err(error);
             }

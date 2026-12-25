@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::rc::Rc;
 
 use achart_host_wasmtime::testing::{TestHost, plugin_panel_in};
@@ -17,6 +18,11 @@ use super::{MOST_ROWS, Positions, Spoken, Tab, positions, rows_that_fit};
 use half_em::HalfEm;
 use made::{Account, FILLS, LIVE, ORDERS, STANDING, data, market, time};
 
+#[path = "../../account-view/src/tests/broken.rs"]
+mod broken;
+mod costs;
+#[path = "../../account-view/src/tests/full.rs"]
+mod full;
 #[path = "../../account-view/src/tests/half_em.rs"]
 mod half_em;
 mod looks;
@@ -24,6 +30,7 @@ mod looks;
 mod made;
 mod numbers;
 mod rows;
+mod whatever;
 
 /// The strip in a window as wide as the design's, with room for three rows and half of a fourth.
 const VIEW: View = View {
@@ -387,7 +394,7 @@ fn data_that_cant_be_read_leaves_no_rows_on_show() {
         ..market(&LIVE)
     };
     assert!(panel.app_data(&damaged).is_err());
-    assert_eq!(shown(&mut panel, &VIEW), [names, ""]);
+    assert_eq!(shown(&mut panel, &VIEW), [names, "Account unreadable"]);
     panel.app_data(&market(&LIVE)).unwrap();
     assert_eq!(shown(&mut panel, &VIEW), before);
 }
@@ -847,7 +854,9 @@ fn a_screen_reader_hears_every_cell_whole() {
         table: panel.table.as_ref().unwrap(),
         places: &[],
     };
-    assert_eq!((spoken.len(), spoken.cell(0, 0).as_ref()), (1, ""));
+    assert_eq!(spoken.len(), 1);
+    // The widgets are drawn over, so they get nothing to measure.
+    assert!(matches!(spoken.cell(0, 0), Cow::Borrowed("")));
 }
 
 #[test]

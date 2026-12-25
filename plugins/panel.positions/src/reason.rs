@@ -1,7 +1,7 @@
 //! What the history says of a fill or an order's end.
 
 use achart_plugin_account_view::books::{News, Outcome};
-use achart_plugin_account_view::reason::{What, is_refusal, known, one_line};
+use achart_plugin_account_view::reason::{What, is_refusal, known};
 
 use crate::table::{Cell, Ink, NONE};
 
@@ -25,6 +25,6 @@ pub(crate) fn result(news: &News) -> Cell {
     } else {
         why
     };
-    cell.message = news.message.as_deref().map(one_line).unwrap_or_default();
+    cell.message = news.message.clone().unwrap_or_default();
     cell
 }

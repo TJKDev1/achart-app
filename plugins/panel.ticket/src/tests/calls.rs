@@ -593,6 +593,9 @@ fn nothing_goes_after_data_that_cant_be_read() {
     screen.key(NamedKey::Enter);
     assert_eq!(screen.sent(), None);
     assert!(!screen.shows("Paper buy 0.0500 BTC"));
+    // It could be about another account, whose money this isn't.
+    assert!(screen.shows("Account unreadable"));
+    assert_eq!(screen.shown()[0], "Order | Free \u{2013}");
     screen.switch(&PAPER, &LIVE);
     assert_eq!(screen.text(Field::Amount), "0.0500");
     assert!(screen.shows("Paper buy 0.0500 BTC"));

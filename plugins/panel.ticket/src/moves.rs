@@ -1,5 +1,6 @@
 //! How far a key moves a number, and where an order's price and its exits start.
 
+use achart_plugin_account_view::numbers::read;
 use achart_sdk::core::{ColumnValues, Dataset};
 
 use crate::{Kind, Side, Step};
@@ -43,7 +44,7 @@ pub fn average_range(bars: &Dataset) -> Option<f64> {
             return None;
         };
         let price = values.get(row).copied();
-        price.filter(|price| column.is_valid(row) && price.is_finite())
+        price.filter(|_| column.is_valid(row)).and_then(read)
     };
     let mut ranges = Vec::new();
     for row in last {

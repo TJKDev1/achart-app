@@ -1,15 +1,17 @@
+use std::str::FromStr as _;
+
 use achart_sdk::core::{
     Change, Column, ColumnMeta, ColumnValues, Context, Dataset, Input, Node, NodeError, Precision,
-    Schema, Timestamp,
+    Rng, Schema, Timestamp, Unit,
 };
 use achart_sdk::panel::AppData;
-use achart_sdk::view::ZoneOffsets;
+use achart_sdk::view::{Notation, NumberFormat, ZoneOffsets};
 
-use crate::books::{self, Books, Changed, Name, News, Order, Outcome, Prices, Terms};
+use crate::books::{self, Books, Changed, Name, News, Order, Outcome, Prices, Terms, mixed};
 use crate::market::{self as markets, Broker, MARKET, Market};
 use crate::numbers::{
-    add, amount, exact, is_zero, locale, money, needed_decimals, percentage, sure_decimals,
-    with_decimals, with_sign,
+    self, add, amount, exact, is_zero, locale, money, needed_decimals, number, percentage,
+    sure_decimals, with_decimals, with_sign,
 };
 use crate::reason::{What, is_cut, is_new_order, is_refusal, known, one_line};
 use made::{Account, FILLS, LIVE, STANDING, TERMS, data, market, time};
@@ -391,18 +393,18 @@ fn news_say_what_became_of_an_order_with_what_came_before() {
 }
 
 #[test]
-fn news_are_the_newest_thousand_however_many_rows_there_are() {
+fn news_are_the_newest_five_hundred_however_many_rows_there_are() {
     let mut rows = vec!["7/09:00 7 5000 0 0.3 0.3 - 9 - - -".to_owned()];
-    rows.extend((0..2_500).map(|id| {
+    rows.extend((0..1_250).map(|id| {
         let (hour, minute) = (id / 120, id / 2 % 60);
         format!("8/{hour:02}:{minute:02} 7 {id} 0.01 0 0.01 9 9 - - -")
     }));
     rows.push("9/13:00 7 5000 0 0 0.3 - 9 - cancelled -".to_owned());
     let found = news(&rows.iter().map(String::as_str).collect::<Vec<_>>());
-    assert_eq!(found.len(), 1_000);
+    assert_eq!(found.len(), 500);
     assert_eq!(sizes(&found)[0], (Some(0.3), Some(0.3), Outcome::Ended));
     let ids = |index: usize| found[index].order.unwrap().1;
-    assert_eq!((ids(1), ids(999)), (2_499, 1_501));
+    assert_eq!((ids(1), ids(499)), (1_249, 751));
 }
 
 #[test]
@@ -850,6 +852,107 @@ fn a_stop_that_the_broker_made_ended_and_was_never_refused() {
 #[test]
 fn the_exchanges_own_words_are_plain_text_on_one_line() {
     assert_eq!(one_line(" a\u{7}b \n\t c "), "a b c");
+    assert_eq!(
+        one_line("\u{e4}\u{a0}\u{4fdd}\u{8a3c}!"),
+        "\u{e4} \u{4fdd}\u{8a3c}!"
+    );
     let marks = "\u{ad}\u{34f}\u{61c}\u{180e}\u{200b}\u{200f}\u{202a}\u{202e}\u{2060}\u{206f}\u{feff}\u{fff9}\u{fffb}\u{e0000}\u{e007f}";
     assert_eq!(one_line(&format!("a{marks}b")), "ab");
+}
+
+#[test]
+fn a_number_is_written_as_the_app_writes_it() {
+    let mut rng = Rng::new(3);
+    let mut values = vec![
+        0.125, 0.375, 2.5, 0.5, 1.005, 24_157.975, -0.004, -0.0, 999.995, 1e14,
+    ];
+    for _ in 0..10_000 {
+        let size = f64::from_str(&format!("1e{}", rng.next_u64() % 28)).unwrap() / 1e13;
+        let value = (rng.next_f64() - 0.5) * size;
+        // An `f64` has 15 digits for sure. What it has after them the two may read in another way.
+        values.extend(
+            [format!("{value:.14e}"), format!("{:.4}", value % 1e9)]
+                .map(|text| f64::from_str(&text).unwrap()),
+        );
+    }
+    for value in values {
+        for decimals in [0, 1, 2, 5, 8, 9] {
+            let format = NumberFormat {
+                precision: Precision::Decimals(decimals),
+                unit: Unit::None,
+                notation: Notation::Standard,
+                min_decimals: 0,
+            };
+            let app = locale().number(Some(value), &format);
+            assert_eq!(number(value, decimals), app, "{value:e} {decimals}");
+        }
+    }
+}
+
+#[test]
+fn a_half_goes_up_and_a_number_gets_its_zeros_and_commas() {
+    let written = [
+        (0.125, 2),
+        (-0.375, 2),
+        (24_157.975, 2),
+        (999.5, 0),
+        (1e6, 0),
+        (123_456.0, 1),
+        (0.049, 1),
+        (1e18, 0),
+    ];
+    assert_eq!(
+        written.map(|(value, decimals)| number(value, decimals)),
+        [
+            "0.13",
+            "\u{2212}0.38",
+            "24,157.97",
+            "1,000",
+            "1,000,000",
+            "123,456.0",
+            "0.0",
+            "1,000,000,000,000,000,000"
+        ]
+    );
+    assert_eq!(number(f64::NAN, 2), locale().missing);
+    // Past the 15th digit nothing is sure, and nothing is lost.
+    assert_eq!(needed_decimals(1e-14), 14);
+    assert_eq!(needed_decimals(8.99e30), 0);
+}
+
+#[test]
+fn a_number_that_no_market_has_reads_as_none() {
+    let read = |value: f64| numbers::read(value);
+    let most = 9_007_199_254_740_992_f64;
+    assert_eq!(
+        [most, -most, f64::INFINITY, f64::NAN, 1e300].map(read),
+        [None; 5]
+    );
+    assert_eq!(
+        [-most.next_down(), 0.25].map(read),
+        [Some(-most.next_down()), Some(0.25)]
+    );
+    assert_eq!([1e-18, -1e-18].map(read), [Some(1e-18), Some(-1e-18)]);
+    assert_eq!([9.9e-19, -5e-324, 0.0].map(read), [Some(0.0); 3]);
+}
+
+#[test]
+fn the_exchanges_own_words_end_after_two_hundred_letters() {
+    let message = |text: &str| {
+        let row = format!("9/13:02 9 1 0.1 0 0.1 5 - - - {text}");
+        news(&[&row]).remove(0).message.unwrap()
+    };
+    let [whole, longer] = [200, 201].map(|letters| "\u{20ac}".repeat(letters));
+    assert_eq!(message(&whole), whole);
+    assert_eq!(message(&longer), whole);
+    assert_eq!(message(&"a".repeat(201)), "a".repeat(200));
+}
+
+#[test]
+fn numbers_mix_into_one_that_tells_them_apart() {
+    assert_eq!(mixed([]), 0xcbf2_9ce4_8422_2325);
+    assert_eq!(mixed([1, 2]), 0xb819_e426_3c62_9397);
+    let all = (0..100).flat_map(|one| (0..100).map(move |other| mixed([one, other])));
+    let all: std::collections::BTreeSet<u64> = all.collect();
+    assert_eq!(all.len(), 10_000);
 }

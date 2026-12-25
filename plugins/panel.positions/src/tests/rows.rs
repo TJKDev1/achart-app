@@ -12,7 +12,7 @@ fn first(tab: Tab, account: &Account, lines: &[&str], column: usize) -> (String,
     let mut panel = panel(tab, account, lines);
     view(&mut panel, &VIEW);
     let cell = &panel.table.unwrap().lines[0].cells[column];
-    (cell.text.clone(), cell.ink)
+    (cell.written().text.clone(), cell.ink)
 }
 
 #[test]
@@ -197,8 +197,8 @@ fn the_history_starts_with_the_newest_and_says_what_became_of_each_order() {
 }
 
 #[test]
-fn the_history_keeps_the_newest_thousand() {
-    let rows = (0..1_005).map(|id| {
+fn the_history_keeps_the_newest_five_hundred() {
+    let rows = (0..505).map(|id| {
         let (hour, minute) = (id / 60, id % 60);
         format!("8/{hour:02}:{minute:02} 7 {id} 0.01 0 0.01 95000 - - - -")
     });
@@ -208,11 +208,11 @@ fn the_history_keeps_the_newest_thousand() {
     let mut panel = panel(Tab::History, &account, &LIVE);
     view(&mut panel, &VIEW);
     let lines = panel.table.unwrap().lines;
-    assert_eq!(lines.len(), 1_000);
-    let texts = |line: usize| lines[line].cells[0].text.clone();
+    assert_eq!(lines.len(), 500);
+    let texts = |line: usize| lines[line].cells[0].written().text.clone();
     assert_eq!(texts(0), "9 Dec 13:02");
     // Three of the hand's are newer than the oldest of these.
-    assert_eq!(texts(999), "8 Dec 00:08");
+    assert_eq!(texts(499), "8 Dec 00:08");
 
     // A row keeps its key when one joins and the oldest goes, so the keyboard stays on it.
     let mut more = account.clone();
@@ -221,10 +221,12 @@ fn the_history_keeps_the_newest_thousand() {
     view(&mut panel, &VIEW);
     let after = panel.table.unwrap().lines;
     let of = |lines: &[Line], time: &str| {
-        let line = lines.iter().find(|line| line.cells[0].text == time);
+        let line = lines
+            .iter()
+            .find(|line| line.cells[0].written().text == time);
         line.unwrap().key
     };
-    assert_eq!(of(&after, "8 Dec 12:00"), of(&lines, "8 Dec 12:00"));
+    assert_eq!(of(&after, "8 Dec 04:00"), of(&lines, "8 Dec 04:00"));
 }
 
 #[test]
@@ -329,7 +331,7 @@ fn result(rested: bool, row: &str) -> (String, Ink) {
     let mut panel = panel(Tab::History, &account, &LIVE);
     view(&mut panel, &VIEW);
     let cell = &panel.table.unwrap().lines[0].cells[7];
-    (cell.spoken(), cell.ink)
+    (cell.written().spoken.clone(), cell.ink)
 }
 
 #[test]
@@ -401,8 +403,16 @@ fn an_order_that_got_less_says_of_how_much() {
         let mut panel = panel(Tab::History, &account, &LIVE);
         view(&mut panel, &VIEW);
         let cells = &panel.table.unwrap().lines[0].cells;
-        assert_eq!(cells[4].spoken(), cells[4].text, "the size alone");
-        format!("{}: {}", cells[4].text, cells[7].spoken())
+        assert_eq!(
+            cells[4].written().spoken.clone(),
+            cells[4].written().text,
+            "the size alone"
+        );
+        format!(
+            "{}: {}",
+            cells[4].written().text,
+            cells[7].written().spoken.clone()
+        )
     };
     assert_eq!(
         said("8 7 1 -0.042 0 -0.05 1 - - cut-to-free -"),
@@ -431,8 +441,11 @@ fn a_stop_limits_two_prices_are_told_apart_when_spoken() {
     let mut panel = panel(Tab::Orders, &account, &LIVE);
     view(&mut panel, &VIEW);
     let cell = &panel.table.unwrap().lines[0].cells[5];
-    assert_eq!(cell.text, "96,000.0 → 95,900.0");
-    assert_eq!(cell.spoken(), "stop 96,000.0, limit 95,900.0");
+    assert_eq!(cell.written().text, "96,000.0 → 95,900.0");
+    assert_eq!(
+        cell.written().spoken.clone(),
+        "stop 96,000.0, limit 95,900.0"
+    );
 }
 
 #[test]
@@ -478,7 +491,10 @@ fn a_table_sorts_numbers_then_texts_and_dashes_last() {
     let mut assets = |column, descends| {
         let mut table = panel.table();
         table.sort(Sorted { column, descends });
-        let assets = table.lines.iter().map(|line| line.cells[0].text.clone());
+        let assets = table
+            .lines
+            .iter()
+            .map(|line| line.cells[0].written().text.clone());
         panel.table = None;
         assets.collect::<Vec<_>>().join(" ")
     };
@@ -614,7 +630,7 @@ fn numbers_and_times_sort_by_what_they_are() {
         let cells = table
             .lines
             .iter()
-            .map(|line| line.cells[column].text.clone());
+            .map(|line| line.cells[column].written().text.clone());
         cells.collect::<Vec<_>>().join(" ")
     };
     assert_eq!(sorted(Tab::Orders, 5, false), "9,000.0 98,000.0 100,000.0");
@@ -622,6 +638,34 @@ fn numbers_and_times_sort_by_what_they_are() {
     // An order that closes nothing has no profit or loss, and stays last.
     assert_eq!(sorted(Tab::Orders, 8, true), "+$415.98 +$216.78 ");
     assert_eq!(sorted(Tab::Orders, 8, false), "+$216.78 +$415.98 ");
+}
+
+#[test]
+fn an_order_with_two_prices_sorts_by_its_stop() {
+    let mut account = Account::paper();
+    // The stop alone puts it between the others: by its limit it would come first, and as a text or as
+    // nothing it would come last.
+    account.orders = data(
+        ORDERS,
+        &[
+            "9/13:02 1 0.1 0 100000 - - -",
+            "9/13:03 2 0.1 0 8000 98000 - -",
+            "9/13:04 3 0.1 0 9000 - - -",
+        ],
+    );
+    let sorted = |descends| {
+        let mut table = panel(Tab::Orders, &account, &LIVE).table();
+        let column = 5;
+        table.sort(Sorted { column, descends });
+        let cells = table
+            .lines
+            .iter()
+            .map(|line| line.cells[column].written().text.clone());
+        cells.collect::<Vec<_>>().join(", ")
+    };
+    let both = "98,000.0 \u{2192} 8,000.0";
+    assert_eq!(sorted(false), format!("9,000.0, {both}, 100,000.0"));
+    assert_eq!(sorted(true), format!("100,000.0, {both}, 9,000.0"));
 }
 
 #[test]
@@ -642,7 +686,7 @@ fn what_says_nothing_sorts_last_either_way() {
         let cells = table
             .lines
             .iter()
-            .map(|line| line.cells[column].text.clone());
+            .map(|line| line.cells[column].written().text.clone());
         cells.collect::<Vec<_>>().join(",")
     };
     assert_eq!(sorted(Tab::History, 2, false), "Buy,Sell,\u{2013}");
@@ -750,7 +794,7 @@ fn sizes(tab: Tab, account: &Account, step: &str, columns: &[usize]) -> Vec<Stri
     let lines = panel.table.unwrap().lines;
     let rows = lines.iter().map(|line| {
         let cells = columns.iter().map(|&column| &line.cells[column]);
-        let texts = cells.map(|cell| format!("{}{}", cell.text, cell.follows()));
+        let texts = cells.map(|cell| format!("{}{}", cell.written().text, cell.written().follows));
         texts.collect::<Vec<_>>().join(" ")
     });
     rows.collect()

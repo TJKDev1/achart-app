@@ -1,19 +1,28 @@
 //! The four tables: which columns each has, and what stands in their cells.
 
+use std::cell::OnceCell;
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
-use achart_plugin_account_view::books::{Books, News, Order, Outcome, Prices, Standing};
+use achart_plugin_account_view::books::{
+    Books, Name, News, Order, Outcome, Prices, Standing, mixed,
+};
 use achart_plugin_account_view::market::Market;
 use achart_plugin_account_view::numbers::{
-    add, amount, exact, is_zero, locale, money, needed_decimals, number, percentage, with_sign,
+    add, is_zero, locale, money, money_decimals, needed_decimals, number, percentage, with_sign,
 };
-use achart_plugin_account_view::reason::{is_new_order, is_refusal};
+use achart_plugin_account_view::reason::{is_new_order, is_refusal, one_line};
 use achart_sdk::core::Timestamp;
-use achart_sdk::view::{ClockPrecision, TimeParts};
+use achart_sdk::core::calendar::{Date, date_from_days};
+use achart_sdk::view::{ClockPrecision, TimeParts, ZoneOffsets};
 use achart_ui::Key;
 
 use crate::reason;
+
+#[cfg(test)]
+#[path = "tests/table.rs"]
+mod tests;
 
 /// What stands where a value isn't known.
 pub(crate) const NONE: &str = "\u{2013}";
@@ -63,28 +72,164 @@ pub(crate) enum Ink {
     Warning,
 }
 
+/// What a number is of, which says how it is written.
+#[derive(Clone, Debug, PartialEq)]
+enum Unit {
+    /// Nothing that shows, with so many decimals.
+    Plain(u8),
+    Percent,
+    /// This currency, with its sign.
+    Money(Rc<str>),
+}
+
+/// A number in a cell. It is written only where it shows, since a history has thousands of them.
+#[derive(Clone, Debug, PartialEq)]
+struct Number {
+    value: f64,
+    unit: Unit,
+    /// Whether it has a plus above 0.
+    has_plus: bool,
+}
+
+impl Number {
+    const fn plain(value: f64, decimals: u8) -> Self {
+        Self {
+            value,
+            unit: Unit::Plain(decimals),
+            has_plus: false,
+        }
+    }
+
+    fn write(&self) -> String {
+        let text = match &self.unit {
+            Unit::Plain(decimals) => number(self.value, *decimals),
+            Unit::Percent => percentage(self.value),
+            Unit::Money(currency) => money(self.value, currency),
+        };
+        if self.has_plus {
+            with_sign(self.value, text)
+        } else {
+            text
+        }
+    }
+
+    /// The same for numbers whose widths differ only by how great they are. A table has one currency.
+    fn likeness(&self) -> u64 {
+        let unit = match self.unit {
+            Unit::Plain(decimals) => u64::from(decimals),
+            Unit::Percent => 300,
+            Unit::Money(_) => 301,
+        };
+        mixed([unit, u64::from(self.value.is_sign_negative())])
+    }
+
+    /// Whether it is written as 0.
+    fn shows_zero(&self) -> bool {
+        is_zero(&self.write())
+    }
+}
+
+/// When something happened, in the user's zone.
+#[derive(Clone, Debug, PartialEq)]
+struct Time {
+    at: Timestamp,
+    date: Date,
+    zone: Rc<ZoneOffsets>,
+    /// Whether the year shows.
+    has_year: bool,
+}
+
+impl Time {
+    /// As in `9 Dec 13:02`, or `9 Dec 2024 13:02`.
+    fn write(&self) -> String {
+        let part = |parts| locale().time(self.at, &self.zone, parts);
+        let day = part(TimeParts::MonthAndDay);
+        let clock = part(TimeParts::Clock(ClockPrecision::Minute));
+        if self.has_year {
+            format!("{day} {} {clock}", part(TimeParts::Year))
+        } else {
+            format!("{day} {clock}")
+        }
+    }
+
+    /// The same for times that are as wide: with one month's name and as many digits.
+    fn likeness(&self) -> u64 {
+        let has_two_digits = self.date.day > 9;
+        mixed([
+            self.date.month.cast_unsigned(),
+            u64::from(has_two_digits),
+            u64::from(self.has_year),
+        ])
+    }
+}
+
+/// The date of `at` in `zone`.
+fn date_in(zone: &ZoneOffsets, at: Timestamp) -> Date {
+    const SECOND: i64 = 1_000_000_000;
+    const DAY: i64 = 86_400 * SECOND;
+    let of_day = at.0.rem_euclid(DAY) + i64::from(zone.offset_seconds_at(at)) * SECOND;
+    date_from_days(at.0.div_euclid(DAY) + of_day.div_euclid(DAY))
+}
+
+/// The text of a cell, or what it is written from.
+#[derive(Clone, Debug, PartialEq)]
+enum Words {
+    Said(&'static str),
+    /// A text of the account's own.
+    Own(Rc<str>),
+    Time(Time),
+    Number(Number),
+    /// The price an order starts at, and its limit.
+    Both([Number; 2]),
+}
+
+impl Default for Words {
+    fn default() -> Self {
+        Self::Said("")
+    }
+}
+
 /// What stands in one place of a table.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Cell {
-    pub(crate) text: String,
+    words: Words,
     pub(crate) ink: Ink,
     /// What the table is sorted by when it isn't the text.
     value: Option<f64>,
     /// How much of the bar before the text is filled, from 0 to 1.
     pub(crate) bar: Option<f32>,
     /// What follows the text where there is room: why it is so, in our words, the size that was asked
-    /// for, and what the exchange said.
+    /// for, and what the exchange said, in its own.
     pub(crate) reason: &'static str,
-    pub(crate) asked: String,
+    asked: Option<Number>,
     pub(crate) message: String,
-    /// What a screen reader hears in place of the text.
-    said: Option<String>,
+    /// All of it as it shows, once it is.
+    written: OnceCell<Written>,
+}
+
+/// The texts of a cell.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Written {
+    pub(crate) text: String,
+    /// What follows it, with the dots between the parts.
+    pub(crate) follows: String,
+    /// The same where not all of it fits. It lacks the size, which mustn't be cut.
+    pub(crate) follows_in_short: String,
+    /// The whole text, as a screen reader hears it.
+    pub(crate) spoken: String,
 }
 
 impl Cell {
-    pub(crate) fn text(text: impl Into<String>) -> Self {
+    pub(crate) fn text(text: &'static str) -> Self {
         Self {
-            text: text.into(),
+            words: Words::Said(text),
+            ..Self::default()
+        }
+    }
+
+    fn own(text: impl Into<Rc<str>>) -> Self {
+        Self {
+            words: Words::Own(text.into()),
             ..Self::default()
         }
     }
@@ -93,64 +238,171 @@ impl Cell {
         Self { ink, ..self }
     }
 
-    /// The number `value` as `text` writes it, or a dash without one.
-    fn number(value: Option<f64>, text: impl Fn(f64) -> String) -> Self {
-        match value {
-            Some(value) => Self {
-                text: text(value),
-                value: Some(value),
+    /// A number, or a dash without one.
+    fn number(number: Option<Number>) -> Self {
+        match number {
+            Some(number) => Self {
+                value: Some(number.value),
+                words: Words::Number(number),
                 ..Self::default()
             },
             None => Self::text(NONE).inked(Ink::Muted),
         }
     }
 
-    /// What follows its text, with the dots between the parts.
-    pub(crate) fn follows(&self) -> String {
-        let reason = match (self.reason, self.asked.as_str()) {
-            (reason, "") => reason.to_owned(),
-            ("", asked) => asked.to_owned(),
-            (reason, asked) => format!("{reason}, {asked}"),
+    /// Its texts, which it writes once.
+    pub(crate) fn written(&self) -> &Written {
+        self.written.get_or_init(|| self.write())
+    }
+
+    fn write(&self) -> Written {
+        let (text, said) = match &self.words {
+            Words::Said(_) | Words::Own(_) => (self.said().to_owned(), None),
+            Words::Time(time) => (time.write(), None),
+            Words::Number(number) => (number.write(), None),
+            Words::Both(both) => {
+                let [stop, limit] = both.each_ref().map(Number::write);
+                let said = format!("stop {stop}, limit {limit}");
+                (format!("{stop} → {limit}"), Some(said))
+            }
         };
-        format!("{}{}", dotted(&reason), dotted(&self.message))
+        let spoken = said.unwrap_or_else(|| text.clone());
+        if self.reason.is_empty() && self.asked.is_none() && self.message.is_empty() {
+            return Written {
+                text,
+                spoken,
+                ..Written::default()
+            };
+        }
+        let asked = self.asked.as_ref();
+        let asked = asked.map_or_else(String::new, |asked| format!("of {}", asked.write()));
+        let message = one_line(&self.message);
+        let whole = listed(&[self.reason, &asked]);
+        Written {
+            spoken: listed(&[&spoken, &whole, &message]),
+            follows: dotted(&[&whole, &message]),
+            follows_in_short: dotted(&[self.reason, &message]),
+            text,
+        }
     }
 
-    /// What follows its text where not all of it fits. It lacks the size, which mustn't be cut.
-    pub(crate) fn follows_in_short(&self) -> String {
-        format!("{}{}", dotted(self.reason), dotted(&self.message))
-    }
-
-    /// The whole text, as a screen reader hears it.
-    pub(crate) fn spoken(&self) -> String {
-        let text = self.said.as_ref().unwrap_or(&self.text);
-        let parts = [text, self.reason, &self.asked, &self.message];
-        let parts = parts.into_iter().filter(|part| !part.is_empty());
-        parts.collect::<Vec<_>>().join(", ")
+    /// Its text if it isn't written from numbers.
+    fn said(&self) -> &str {
+        match &self.words {
+            Words::Said(text) => text,
+            Words::Own(text) => text,
+            Words::Time(_) | Words::Number(_) | Words::Both(_) => "",
+        }
     }
 
     /// Where it stands among others of its column: numbers, then texts, then what says nothing. Only
     /// within those does the order turn around if it `descends`.
     fn compare(&self, other: &Self, descends: bool) -> Ordering {
-        let rank = |cell: &Self| {
-            let says_nothing = cell.text.is_empty() || cell.text == NONE;
-            (cell.value.is_none(), says_nothing)
+        let turned = |order: Ordering| if descends { order.reverse() } else { order };
+        let says_nothing = |cell: &Self| matches!(cell.said(), "" | NONE);
+        match (self.value, other.value) {
+            (Some(one), Some(another)) => turned(one.total_cmp(&another)),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => says_nothing(self)
+                .cmp(&says_nothing(other))
+                .then_with(|| turned(self.compare_texts(other))),
+        }
+    }
+
+    fn compare_texts(&self, other: &Self) -> Ordering {
+        let asked = |cell: &Self| cell.asked.as_ref().map_or(0.0, |asked| asked.value);
+        (self.said(), self.reason)
+            .cmp(&(other.said(), other.reason))
+            .then_with(|| asked(self).total_cmp(&asked(other)))
+            .then_with(|| self.message.cmp(&other.message))
+    }
+
+    /// The same if an exchange had said `message` about it.
+    fn with_message(&self, message: &str) -> Self {
+        Self {
+            words: self.words.clone(),
+            asked: self.asked.clone(),
+            message: message.to_owned(),
+            written: OnceCell::new(),
+            ..*self
+        }
+    }
+
+    fn numbers(&self) -> impl Iterator<Item = &Number> {
+        let own = match &self.words {
+            Words::Said(_) | Words::Own(_) | Words::Time(_) => [].as_slice(),
+            Words::Number(number) => std::slice::from_ref(number),
+            Words::Both(both) => both,
         };
-        let order = match (self.value, other.value) {
-            (Some(one), Some(another)) => one.total_cmp(&another),
-            _ => self.spoken().cmp(&other.spoken()),
+        own.iter().chain(&self.asked)
+    }
+
+    fn numbers_mut(&mut self) -> impl Iterator<Item = &mut Number> {
+        let own = match &mut self.words {
+            Words::Said(_) | Words::Own(_) | Words::Time(_) => [].as_mut_slice(),
+            Words::Number(number) => std::slice::from_mut(number),
+            Words::Both(both) => both,
         };
-        let order = if descends { order.reverse() } else { order };
-        rank(self).cmp(&rank(other)).then(order)
+        own.iter_mut().chain(&mut self.asked)
+    }
+
+    /// The same for cells whose widths differ only by how great their numbers are. It is one number,
+    /// since a table compares it for each of its cells, and in a plugin texts compare letter by letter.
+    fn likeness(&self) -> u64 {
+        let time = match &self.words {
+            Words::Time(time) => time.likeness(),
+            Words::Said(_) | Words::Own(_) | Words::Number(_) | Words::Both(_) => 0,
+        };
+        let [said, reason] = [self.said(), self.reason].map(place);
+        let has_bar = u64::from(self.bar.is_some());
+        let own = mixed([self.ink as u64, has_bar, time, said, reason]);
+        let numbers = self.numbers().map(Number::likeness);
+        numbers.fold(own, |all, number| mixed([all, number]))
+    }
+
+    /// Makes its numbers as great as those of `other`, a cell [like](Self::likeness) it, so that it is as
+    /// wide as the wider of the two.
+    fn widen(&mut self, other: &Self) {
+        for (one, other) in self.numbers_mut().zip(other.numbers()) {
+            let sizes = [&*one, other].map(|number| number.value.abs());
+            if sizes[0].total_cmp(&sizes[1]).is_lt() {
+                one.value = other.value;
+            }
+        }
     }
 }
 
-/// `text` behind another, with the dot that parts them.
-fn dotted(text: &str) -> String {
-    if text.is_empty() {
-        String::new()
-    } else {
-        format!(" · {text}")
-    }
+/// A number for `text` that no other has. The same text in another place has another one, which a
+/// table's own words and its symbol hardly are.
+fn place(text: &str) -> u64 {
+    mixed([text.as_ptr().addr() as u64, text.len() as u64])
+}
+
+/// A number that hardly ever comes from another text.
+fn letters(text: &str) -> u64 {
+    let (words, rest) = text.as_bytes().as_chunks();
+    let words = words.iter().map(|&word| u64::from_le_bytes(word));
+    let rest = rest.iter().map(|&byte| u64::from(byte));
+    mixed(words.chain(rest).chain([text.len() as u64]))
+}
+
+/// `text` with a 0 for every digit.
+fn without_digits(text: &str) -> String {
+    let zero = |letter: char| if letter.is_ascii_digit() { '0' } else { letter };
+    text.chars().map(zero).collect()
+}
+
+/// Those of `parts` that say something, with commas between them.
+fn listed(parts: &[&str]) -> String {
+    let parts = parts.iter().copied().filter(|part| !part.is_empty());
+    parts.collect::<Vec<_>>().join(", ")
+}
+
+/// Those of `parts` that say something, each with a dot before it, as they follow a text.
+fn dotted(parts: &[&str]) -> String {
+    let parts = parts.iter().filter(|part| !part.is_empty());
+    parts.flat_map(|part| [" · ", part]).collect()
 }
 
 /// A column of a table.
@@ -208,8 +460,7 @@ pub(crate) struct Line {
     pub(crate) cells: Vec<Cell>,
 }
 
-/// What a cell's width comes from. Digits are all as wide, so the many cells of a long table have few
-/// shapes to measure.
+/// What a cell's width comes from. Digits are all as wide, so a table has few shapes to measure.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Shape {
     /// The text, with a 0 for every digit.
@@ -221,14 +472,43 @@ pub(crate) struct Shape {
 
 impl Shape {
     fn of(cell: &Cell) -> Self {
-        let zero = |letter: char| if letter.is_ascii_digit() { '0' } else { letter };
+        let written = cell.written();
         Self {
-            text: cell.text.chars().map(zero).collect(),
+            text: without_digits(&written.text),
             ink: cell.ink,
             has_bar: cell.bar.is_some(),
-            follows: cell.follows(),
+            follows: written.follows.clone(),
         }
     }
+}
+
+/// How many of a column's messages of an exchange are measured, those with the most letters. Each may
+/// be another one and long, which costs much, and one may be cut where these are narrower.
+const MESSAGES: usize = 8;
+
+/// The shapes of the widest of `cells`. Of those that are [alike](Cell::likeness) the one with the
+/// greatest number is the widest, so that only this one is written.
+fn shapes<'a>(cells: impl Iterator<Item = &'a Cell>) -> BTreeSet<Shape> {
+    let by_letters = |cell: &'a Cell| (cell.message.chars().count(), cell.message.as_str());
+    let cells: Vec<_> = cells.map(|cell| (cell, by_letters(cell))).collect();
+    let mut longest = BTreeSet::new();
+    let told = cells.iter().map(|(_, message)| *message);
+    for message in told.filter(|(_, text)| !text.is_empty()) {
+        longest.insert(message);
+        if longest.len() > MESSAGES {
+            longest.pop_first();
+        }
+    }
+    let least = longest.pop_first();
+    let mut widest: BTreeMap<u64, Cell> = BTreeMap::new();
+    for (cell, message) in cells {
+        let message = if Some(message) < least { "" } else { message.1 };
+        let entry = widest.entry(mixed([cell.likeness(), letters(message)]));
+        entry
+            .and_modify(|widest| widest.widen(cell))
+            .or_insert_with(|| cell.with_message(message));
+    }
+    widest.values().map(Shape::of).collect()
 }
 
 /// One of the tables with its rows.
@@ -238,10 +518,11 @@ pub(crate) struct Table {
     pub(crate) lines: Vec<Line>,
 }
 
-/// A column with the shapes of its cells.
+/// A column of a table's rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Column {
     pub(crate) head: Head,
+    /// Those of its widest cells.
     pub(crate) shapes: BTreeSet<Shape>,
 }
 
@@ -256,7 +537,13 @@ impl Table {
     /// The table `tab` of the account `books` in `market`. The orders are in the broker's order, with
     /// the unknown ones first, and the history starts with the newest.
     pub(crate) fn of(tab: Tab, books: &Books, market: &Market) -> Self {
-        let write = Write { books, market };
+        let write = Write {
+            books,
+            market,
+            quote: market.quote.as_str().into(),
+            symbol: market.symbol.as_str().into(),
+            zone: Rc::new(market.zone.clone()),
+        };
         let (heads, lines) = match tab {
             Tab::Positions => write.positions(),
             Tab::Orders => write.orders(),
@@ -267,7 +554,7 @@ impl Table {
             let cells = lines.iter().filter_map(|line| line.cells.get(column));
             Column {
                 head,
-                shapes: cells.map(Shape::of).collect(),
+                shapes: shapes(cells),
             }
         });
         Self {
@@ -318,10 +605,18 @@ fn percent(price: f64, base: f64) -> Option<f64> {
     (base > 0.0).then(|| (price / base - 1.0) * 100.0)
 }
 
+/// What the keys of the orders and of the news come from.
+const ORDERS: Key = Key::named("order");
+const NEWS: Key = Key::named("news");
+
 /// Writes an account's tables.
 struct Write<'a> {
     books: &'a Books,
     market: &'a Market,
+    /// The market's quote currency.
+    quote: Rc<str>,
+    symbol: Rc<str>,
+    zone: Rc<ZoneOffsets>,
 }
 
 impl Write<'_> {
@@ -349,13 +644,13 @@ impl Write<'_> {
         let share = both.and_then(|(last, average)| percent(last, average));
         let share = share.zip(gain).map(|(share, gain)| share.copysign(gain));
         let cells = vec![
-            Cell::text(&self.market.symbol),
+            self.symbol(),
             size(Some(held), self.decimals([Some(held)])),
             self.average(average),
             self.price(last),
             self.money(last.map(|last| last * held)),
             self.live(self.gain(gain)),
-            self.live(signed(share, percentage)),
+            self.live(signed(share, Unit::Percent)),
             self.exits(true),
             self.exits(false),
         ];
@@ -388,7 +683,7 @@ impl Write<'_> {
         match (exits.next(), exits.count()) {
             (None, _) => Cell::text("None").inked(Ink::Muted),
             (Some(order), 0) => self.price(order.prices.and_then(Prices::first)),
-            (Some(_), more) => Cell::text(format!("{} {name}", more + 1)),
+            (Some(_), more) => Cell::own(format!("{} {name}", more + 1)),
         }
     }
 
@@ -416,20 +711,30 @@ impl Write<'_> {
             .iter()
             .flat_map(|order| [order_size(order), order.filled]);
         let decimals = self.decimals(sizes);
-        let lines = orders.iter().enumerate().map(|(index, order)| {
+        let mut names = BTreeMap::new();
+        let lines = orders.iter().map(|order| {
             let mut cells = self.order(order, decimals);
             if has_unknown {
                 let state = if order.is_unknown { "Unknown" } else { "" };
                 cells.push(Cell::text(state).inked(Ink::Warning));
             }
             // Two can have one name if the broker doesn't say which one a strategy placed.
-            let above = orders.iter().take(index);
-            let copy = above
-                .filter(|other| other.name == order.name)
-                .map(|_| 1)
-                .sum();
+            let Name {
+                by_strategy,
+                time,
+                id,
+            } = order.name;
+            let copies = names.entry((by_strategy, time, id)).or_insert(0);
+            let copy = *copies;
+            *copies += 1;
+            let name = [
+                by_strategy.map_or(2, u64::from),
+                time.cast_unsigned(),
+                u64::from(id.is_some()),
+                id.unwrap_or_default().cast_unsigned(),
+            ];
             Line {
-                key: Key::named(&format!("{:?}", order.name)).child(copy),
+                key: ORDERS.child(mixed(name)).child(copy),
                 cells,
             }
         });
@@ -457,13 +762,17 @@ impl Write<'_> {
             }
         };
         vec![
-            Cell::text(&self.market.symbol),
+            self.symbol(),
             side(order.remaining),
             self.kind(order),
             size(order_size(order), decimals),
             filled_cell,
             self.order_price(order.prices),
-            Cell::number(from_last, |share| with_sign(share, percentage(share))),
+            Cell::number(from_last.map(|value| Number {
+                value,
+                unit: Unit::Percent,
+                has_plus: true,
+            })),
             self.money(price.zip(left).map(|(price, left)| price * left)),
             self.exit_gain(order, price),
         ]
@@ -503,13 +812,15 @@ impl Write<'_> {
         let told = |value: fn(Standing) -> Option<f64>| standing.and_then(value);
         let line = |asset: &str, cells: [Cell; 4]| Line {
             key: Key::named(asset),
-            cells: [Cell::text(asset)].into_iter().chain(cells).collect(),
+            cells: [Cell::own(asset)].into_iter().chain(cells).collect(),
         };
         let claimed = |total: Option<f64>, free: Option<f64>| {
             let both = total.zip(free);
             both.map(|(total, free)| add(total, -free))
         };
-        let amount = |value| Cell::number(value, |value| amount(value, &self.market.quote));
+        let decimals = money_decimals(&self.quote);
+        let amount =
+            |value: Option<f64>| Cell::number(value.map(|value| Number::plain(value, decimals)));
         let cash = told(|standing| standing.cash);
         let free_cash = told(|standing| standing.free_cash);
         let mut lines = vec![line(
@@ -551,21 +862,22 @@ impl Write<'_> {
             Head::right("Value").goes(0),
             Head::right("Result"),
         ];
-        let newest = self.books.news.first().map(|one| one.time);
+        let newest = self.books.news.first();
+        let newest = newest.map(|one| date_in(&self.zone, one.time).year);
         let news = self.books.news.iter();
         let sizes = news
             .clone()
             .flat_map(|one| [news_size(one), asked_for(one)]);
         let decimals = self.decimals(sizes);
         let lines = news.map(|one| Line {
-            key: Key::named(&format!("{:?}", one.identity())).child(one.copy),
+            key: NEWS.child(one.identity()).child(one.copy),
             cells: self.news(one, newest, decimals),
         });
         (heads, lines.collect())
     }
 
     /// The cells of `one`, whose sizes have so many `decimals`.
-    fn news(&self, one: &News, newest: Option<Timestamp>, decimals: u8) -> Vec<Cell> {
+    fn news(&self, one: &News, newest: Option<i64>, decimals: u8) -> Vec<Cell> {
         // Without a fill the price is the one the order waited for.
         let (price, shown) = match one.price {
             Some(price) => (Some(price), self.price(Some(price))),
@@ -581,16 +893,16 @@ impl Write<'_> {
                 reason = "times that differ by less sort as the same"
             )]
             value: Some(one.time.0 as f64),
-            ..Cell::text(self.time(one.time, newest))
+            words: Words::Time(self.time(one.time, newest)),
+            ..Cell::default()
         };
-        let asked = asked_for(one).map(|asked| exact(asked, decimals));
         let result = Cell {
-            asked: asked.map_or_else(String::new, |asked| format!("of {asked}")),
+            asked: asked_for(one).map(|asked| Number::plain(asked, decimals)),
             ..reason::result(one)
         };
         vec![
             time.inked(Ink::Muted),
-            Cell::text(&self.market.symbol),
+            self.symbol(),
             side(one.size.or(one.asked)),
             kind(one.prices),
             size(quantity, decimals),
@@ -624,21 +936,27 @@ impl Write<'_> {
         }
     }
 
-    fn price(&self, value: Option<f64>) -> Cell {
-        Cell::number(value, |value| self.write_price(value))
+    fn symbol(&self) -> Cell {
+        Cell::own(Rc::clone(&self.symbol))
     }
 
-    fn write_price(&self, value: f64) -> String {
+    fn price(&self, value: Option<f64>) -> Cell {
+        Cell::number(value.map(|value| self.whole_price(value)))
+    }
+
+    /// A price with all of its decimals.
+    fn whole_price(&self, value: f64) -> Number {
         let decimals = self.books.decimals;
-        exact(value, decimals.price.or(decimals.bars).unwrap_or_default())
+        let least = decimals.price.or(decimals.bars).unwrap_or_default();
+        Number::plain(value, needed_decimals(value).max(least))
     }
 
     /// What a unit cost on average, which mostly lies between two steps.
     fn average(&self, value: Option<f64>) -> Cell {
-        Cell::number(value, |value| match self.books.decimals.price {
-            Some(decimals) => number(value, decimals),
-            None => self.write_price(value),
-        })
+        Cell::number(value.map(|value| match self.books.decimals.price {
+            Some(decimals) => Number::plain(value, decimals),
+            None => self.whole_price(value),
+        }))
     }
 
     /// The price an order waits for: the stop, the limit, or the first and then the second of one that
@@ -648,10 +966,10 @@ impl Write<'_> {
         let (Some(stop), Some(limit)) = (prices.stop, prices.limit) else {
             return self.price(prices.first());
         };
-        let [first, second] = [stop, limit].map(|price| self.write_price(price));
         Cell {
-            said: Some(format!("stop {first}, limit {second}")),
-            ..Cell::number(Some(stop), |_| format!("{first} → {second}"))
+            words: Words::Both([stop, limit].map(|price| self.whole_price(price))),
+            value: Some(stop),
+            ..Cell::default()
         }
     }
 
@@ -664,11 +982,15 @@ impl Write<'_> {
     }
 
     fn money(&self, value: Option<f64>) -> Cell {
-        Cell::number(value, |value| money(value, &self.market.quote))
+        Cell::number(value.map(|value| Number {
+            value,
+            unit: Unit::Money(Rc::clone(&self.quote)),
+            has_plus: false,
+        }))
     }
 
     fn gain(&self, value: Option<f64>) -> Cell {
-        signed(value, |value| money(value, &self.market.quote))
+        signed(value, Unit::Money(Rc::clone(&self.quote)))
     }
 
     /// `cell` in grey while the price it is worked out from isn't a live one.
@@ -680,26 +1002,21 @@ impl Write<'_> {
         }
     }
 
-    /// `time` in the user's zone, as in `9 Dec 13:02`, with the year if it isn't that of the `newest`.
-    fn time(&self, time: Timestamp, newest: Option<Timestamp>) -> String {
-        let zone = &self.market.zone;
-        let locale = locale();
-        let part = |time, parts| locale.time(time, zone, parts);
-        let year = part(time, TimeParts::Year);
-        let has_year = newest.is_some_and(|newest| part(newest, TimeParts::Year) != year);
-        let day = part(time, TimeParts::MonthAndDay);
-        let clock = part(time, TimeParts::Clock(ClockPrecision::Minute));
-        if has_year {
-            format!("{day} {year} {clock}")
-        } else {
-            format!("{day} {clock}")
+    /// The time `at`, with its year if that isn't the `newest`.
+    fn time(&self, at: Timestamp, newest: Option<i64>) -> Time {
+        let date = date_in(&self.zone, at);
+        Time {
+            at,
+            date,
+            zone: Rc::clone(&self.zone),
+            has_year: newest.is_some_and(|newest| newest != date.year),
         }
     }
 }
 
 /// A cell with the size `value`, with the `decimals` that [`Write::decimals`] gives all beside it.
 fn size(value: Option<f64>, decimals: u8) -> Cell {
-    Cell::number(value, |value| exact(value, decimals))
+    Cell::number(value.map(|value| Number::plain(value, decimals)))
 }
 
 /// The size `order` was placed with. What is left is the least it had, if the broker doesn't say what
@@ -712,8 +1029,8 @@ fn order_size(order: &Order) -> Option<f64> {
 /// The size that `one` is about. An order that ended without a row about what rested leaves that
 /// unknown.
 fn news_size(one: &News) -> Option<f64> {
-    let never_filled = one.asked.filter(|_| is_new_order(one));
-    one.size.or(never_filled).map(f64::abs)
+    let never_filled = || one.asked.filter(|_| is_new_order(one));
+    one.size.or_else(never_filled).map(f64::abs)
 }
 
 /// The size that was asked for, where the order got less than that.
@@ -723,12 +1040,16 @@ fn asked_for(one: &News) -> Option<f64> {
     one.asked.filter(|_| is_shown).map(f64::abs)
 }
 
-/// `value` as `text` writes it, with a plus above 0, in the colour of a gain or a loss.
-fn signed(value: Option<f64>, text: impl Fn(f64) -> String) -> Cell {
-    let cell = Cell::number(value, |value| with_sign(value, text(value)));
-    let ink = match value {
-        Some(value) if !is_zero(&cell.text) => {
-            if value.is_sign_positive() {
+/// `value` of `unit` with a plus above 0, in the colour of a gain or a loss.
+fn signed(value: Option<f64>, unit: Unit) -> Cell {
+    let number = value.map(|value| Number {
+        value,
+        unit,
+        has_plus: true,
+    });
+    let ink = match &number {
+        Some(number) if !number.shows_zero() => {
+            if number.value.is_sign_positive() {
                 Ink::Up
             } else {
                 Ink::Down
@@ -736,7 +1057,7 @@ fn signed(value: Option<f64>, text: impl Fn(f64) -> String) -> Cell {
         }
         _ => Ink::Muted,
     };
-    cell.inked(ink)
+    Cell::number(number).inked(ink)
 }
 
 /// The side of an order of `size`.

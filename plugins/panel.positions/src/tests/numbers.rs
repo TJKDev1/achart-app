@@ -367,7 +367,7 @@ fn the_historys_numbers_are_those_of_each_order() {
         }
         case.account.fills = data(FILLS, &rows.iter().map(String::as_str).collect::<Vec<_>>());
         expected.reverse();
-        expected.truncate(1_000);
+        expected.truncate(500);
 
         let rows = cells(Tab::History, &case.account);
         // The table is on show as far as the view is high.

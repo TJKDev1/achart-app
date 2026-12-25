@@ -4,13 +4,15 @@
 //! The panel draws them itself, since the library's table can't look like the design: its cells are
 //! all at the left and in one colour, and nothing in a cell but text.
 
-use achart_plugin_account_view::pen::{Pen, Style, chosen_ground, fill, fill_round, focus_ring};
+use achart_plugin_account_view::pen::{
+    Pen, Size, Style, chosen_ground, fill, fill_round, focus_ring,
+};
 use achart_sdk::draw::semantic::{Node, Role};
 use achart_sdk::draw::theme::{ColorToken, LengthToken, WeightToken};
 use achart_sdk::draw::{Command, Dash, Length, Point, Rect, Stroke};
 use achart_ui::Key;
 
-use crate::table::{Cell, Head, Ink, Shape, Sorted, Table};
+use crate::table::{Cell, Head, Ink, Shape, Sorted, Table, Written};
 
 /// The width of a bar in a cell and its height, in sizes of its text: 44 by 4 px for 12 px.
 const BAR_WIDTH: f32 = 44.0 / 12.0;
@@ -333,16 +335,12 @@ fn draw_cell(cell: &Cell, head: Head, at: (Place, Rect, bool), pen: Pen<'_>) -> 
     let share = cell.bar.filter(|_| place.has_bars);
     let style = style_of(cell.ink);
     let muted = (TABLE, ColorToken::TextMuted);
-    let own = pen.advance(&cell.text, style);
-    let before = bar_room(share.is_some(), pen) + own;
-    let room = place.width - before;
-    let whole = cell.follows();
-    let follows = if pen.fits(&whole, TABLE, room) {
-        whole
-    } else {
-        pen.fitted(&cell.follows_in_short(), TABLE, room)
-    };
-    let width = before + pen.advance(&follows, TABLE);
+    let written = cell.written();
+    let own = pen.size(&written.text, style);
+    let before = bar_room(share.is_some(), pen) + own.advance;
+    let follows = follows(written, place.width - before, pen);
+    let after = follows.as_ref().map_or(0.0, |(_, size)| size.advance);
+    let width = before + after;
     let mut left = if head.is_right {
         place.left + place.width - width
     } else {
@@ -360,11 +358,27 @@ fn draw_cell(cell: &Cell, head: Head, at: (Place, Rect, bool), pen: Pen<'_>) -> 
         commands.extend([fill(whole, empty), fill(filled, ColorToken::Text)]);
     }
     left += bar_room(share.is_some(), pen);
-    commands.push(pen.write(&cell.text, left, ground, (style, ink)));
-    if !follows.is_empty() {
-        commands.push(pen.write(&follows, left + own, ground, muted));
+    let text = (written.text.as_str(), own);
+    commands.push(Pen::write_measured(text, left, ground, (style, ink)));
+    if let Some((text, size)) = &follows {
+        let left = left + own.advance;
+        commands.push(Pen::write_measured((text, *size), left, ground, muted));
     }
     commands
+}
+
+/// What follows the text of a cell as far as it fits in `room`, if anything does.
+fn follows(written: &Written, room: f32, pen: Pen<'_>) -> Option<(String, Size)> {
+    if written.follows.is_empty() {
+        return None;
+    }
+    let text = if pen.fits(&written.follows, TABLE, room) {
+        written.follows.clone()
+    } else {
+        pen.fitted(&written.follows_in_short, TABLE, room)
+    };
+    let size = pen.size(&text, TABLE);
+    (!text.is_empty()).then_some((text, size))
 }
 
 /// A bar at `left`, and the `share` of it that is filled.
