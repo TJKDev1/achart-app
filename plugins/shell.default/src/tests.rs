@@ -246,6 +246,7 @@ fn sample_view(
         },
         title_bar: None,
         active: charts.first().map(|chart| chart.id),
+        hovered: None,
         charts,
         panels,
         keyboard,

@@ -306,6 +306,8 @@ pub(crate) struct Told {
     pub(crate) has_indicators: bool,
     /// Whether the chart in use could get a paper account.
     pub(crate) offers_paper: bool,
+    /// The windows whose pointer goes to something of the app's that lies over them.
+    pub(crate) covered: Vec<WindowKey>,
 }
 
 /// Every command the app offers with the plugins loaded in `host`: its own [`commands`], one for
@@ -513,6 +515,40 @@ impl AChart {
     fn trust_in(&self, window: WindowKey) -> bool {
         self.trust.is_open() && self.trust_window() == Some(window)
     }
+
+    /// Whether something of the app's lies over `window` and takes its pointer, so that
+    /// [`input`](MultiWindowApp::input) gives the window none of it.
+    fn covers(&self, window: WindowKey) -> bool {
+        self.trust.is_open()
+            || self.dialogs.is_open()
+            || self.palette.layer.window() == Some(window)
+            || self.settings_in(window)
+            || self.picker_in(window)
+    }
+
+    /// Takes the pointer off `window`, of `size`, once something [lies over it](Self::covers).
+    /// Otherwise its last chart would stay marked and keep its crosshair. Each draw checks it, since
+    /// all of that starts with one, whatever opened it.
+    fn leave_covered(
+        &mut self,
+        host: &mut Host,
+        window: WindowKey,
+        size: LogicalSize<u32>,
+    ) -> Result<(), DesktopError> {
+        let is_covered = self.covers(window);
+        if is_covered == self.told.covered.contains(&window) {
+            return Ok(());
+        }
+        if is_covered {
+            self.told.covered.push(window);
+            // The window draws right after this.
+            let _redraw = self.windows.leave_pointer(host, window, size)?;
+        } else {
+            self.told.covered.retain(|&covered| covered != window);
+        }
+        Ok(())
+    }
+
     /// Whether the source picker is open in `window`.
     fn picker_in(&self, window: WindowKey) -> bool {
         self.picker
@@ -1928,6 +1964,7 @@ impl MultiWindowApp for AChart {
         window: WindowKey,
         size: LogicalSize<u32>,
     ) -> Result<Vec<Command>, DesktopError> {
+        self.leave_covered(host, window, size)?;
         let mut commands = self.windows.draw_window(host, window, size, &self.theme)?;
         if self.settle_keyboard(host, window) {
             commands = self.windows.draw_window(host, window, size, &self.theme)?;

@@ -21,6 +21,7 @@ use crate::workspace::{self, Location};
 
 mod changes;
 mod claim;
+mod strategy;
 
 const MILLISECOND: i64 = 1_000_000;
 const MINUTE: i64 = 60_000_000_000;

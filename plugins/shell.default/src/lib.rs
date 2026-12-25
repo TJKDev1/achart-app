@@ -365,6 +365,7 @@ impl<A> Workstation<A> {
             chart: isolated.map(|chart| chart.id),
             legend: readout.as_ref().map(|readout| readout.legend),
             header_width,
+            by_chart: Vec::new(),
         }];
         items.extend(readout.map(|readout| readout.item));
         items
