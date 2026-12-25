@@ -2,7 +2,7 @@
 //! becomes of one. The app never bundles it, and a test loads it as one of the panels for trading, whose
 //! inputs it has.
 //!
-//! Each word is a line of its own, and a press on it requests what [`WORDS`] says. What goes to an order
+//! Each word is a line of its own, and a press on it requests what `WORDS` says. What goes to an order
 //! goes to the last one that rests. The panel checks nothing and never says what became of a request, so
 //! the words that a test finds are the app's.
 
