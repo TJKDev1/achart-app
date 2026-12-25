@@ -34,7 +34,11 @@ struct Desk {
 }
 
 /// Every text of `commands` with where it starts.
-fn texts(commands: &[Command], offset: Point, found: &mut Vec<(String, Point)>) {
+pub(in crate::app::trade) fn texts(
+    commands: &[Command],
+    offset: Point,
+    found: &mut Vec<(String, Point)>,
+) {
     for command in commands {
         let at = |point: Point| Point::new(point.x + offset.x, point.y + offset.y);
         if let Command::Text {

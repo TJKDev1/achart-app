@@ -6,10 +6,10 @@
 //! fails, the panel says that the account can't be read. If the last one does, it shows the account and
 //! can't order.
 //!
-//! The inputs are wires of the graph, so a change of them is a step in the history. It goes with the
-//! step before it ([`TIDY`]), and drops what could be redone (TJKDev1/achartengine#1147). So nothing is
-//! changed while the market stays the same, whatever chart the user clicks. On the way to a market
-//! without an account the wires stay as they are, and coming back costs no step either.
+//! The inputs are view wires, which the history doesn't know and a workspace doesn't save (engine ADR
+//! 0108). An undo makes none and leaves them alone, but one of the user's edits can take one away. So
+//! they are looked at before each step, and only there: between two steps nothing on the screen changes
+//! to another account.
 //!
 //! A panel whose update failed goes on drawing the rows it had, which may be another account's. So it
 //! can't order until an update works again ([`AChart::hold_failed`]).
@@ -29,13 +29,14 @@ use achart_host::panel::AppData;
 use super::{AChart, PANELS, TICKET};
 use crate::broker::price::{LastBar, LivePrice};
 use crate::bundled::PAPER_BROKER;
-use crate::removal::sources::TIDY;
-use crate::{broker, charts, report};
+use crate::{broker, report};
 
 /// The names of the panels' data, each with the version of its layout. The plugins document the lines:
 /// `account.rs` of the ticket, and `market.rs` of `account-view`.
 const FOR_TICKET: &str = "ticket.account.1";
 const FOR_POSITIONS: &str = "positions.market.1";
+/// How many inputs a panel for trading has.
+const INPUTS: usize = 6;
 /// How long an account may load before the panels say so.
 const LONG: i64 = 500_000_000;
 
@@ -51,8 +52,6 @@ pub(crate) struct Desk {
     panels: BTreeMap<NodeId, Shown>,
     /// The panels whose last update failed.
     failed: BTreeSet<NodeId>,
-    /// The broker each panel's inputs are connected to, and the time of the step in which they were.
-    wired: BTreeMap<NodeId, (NodeId, Timestamp)>,
     prices: BTreeMap<NodeId, LivePrice<LastBar>>,
     /// Since when each broker has been loading its account.
     loading: BTreeMap<NodeId, Timestamp>,
@@ -63,7 +62,8 @@ pub(crate) struct Desk {
 struct Shown {
     /// The broker of the market on the chart in use, if that has one.
     broker: Option<NodeId>,
-    /// From when on the panel's rows are that broker's. Without it the panel says that it loads.
+    /// The step from which on the panel's rows are that broker's. Without it the panel says that it
+    /// loads.
     since: Option<Timestamp>,
     /// What connects its orders to the broker.
     choice: Option<BrokerChoice>,
@@ -84,7 +84,6 @@ impl Desk {
             charts: charts.collect(),
             panels: BTreeMap::new(),
             failed: BTreeSet::new(),
-            wired: BTreeMap::new(),
             prices: BTreeMap::new(),
             loading: BTreeMap::new(),
         }
@@ -106,7 +105,6 @@ impl Desk {
         let is_there = |node: &NodeId| graph.description(*node).is_some();
         // A panel that is started again has nothing of what it was given.
         self.panels.retain(|panel, _| !has_stopped(host, *panel));
-        self.wired.retain(|panel, _| is_there(panel));
         self.prices.retain(|broker, _| is_there(broker));
         self.loading.retain(|broker, _| is_there(broker));
         for broker in broker::brokers(host) {
@@ -231,7 +229,7 @@ fn may_order(host: &Host, panel: NodeId) -> bool {
 
 /// The outputs that a panel for trading reads for `broker`, in the order of its inputs
 /// (`books::inputs` of `account-view`).
-fn outputs_of(host: &Host, broker: NodeId) -> Result<[OutputPort; 6], String> {
+fn outputs_of(host: &Host, broker: NodeId) -> Result<[OutputPort; INPUTS], String> {
     let graph = host.graph();
     let ports = host
         .broker_ports(broker)
@@ -280,9 +278,27 @@ fn panels_in(graph: &Graph, windows: &Windows) -> Vec<(NodeId, Option<ChartId>)>
     panels.collect()
 }
 
-fn reads_broker(host: &Host, panel: NodeId, broker: Option<NodeId>) -> bool {
-    let outputs = broker.and_then(|broker| outputs_of(host, broker).ok());
-    outputs.is_some_and(|outputs| reads(host.graph(), panel, &outputs))
+fn reads_broker(host: &Host, panel: NodeId, broker: NodeId) -> bool {
+    let outputs = outputs_of(host, broker);
+    outputs.is_ok_and(|outputs| reads(host.graph(), panel, &outputs))
+}
+
+/// Connects the inputs of `panel` to `broker`. If they are already, nothing changes. After an error some
+/// of them may be. An input that the user's own wire goes into can't be connected.
+fn wire(host: &mut Host, panel: NodeId, broker: NodeId) -> Result<(), String> {
+    let outputs = outputs_of(host, broker)?;
+    let graph = host.graph_mut();
+    let mut wires = outputs.into_iter().enumerate();
+    wires
+        .try_for_each(|(place, from)| graph.connect_view(from, panel.input(place)))
+        .map_err(|error| error.to_string())
+}
+
+/// Takes from `panel` everything that [`wire`] gave it. The next step empties it.
+fn unwire(host: &mut Host, panel: NodeId) {
+    for place in 0..INPUTS {
+        host.graph_mut().disconnect_view(panel.input(place));
+    }
 }
 
 impl AChart {
@@ -290,7 +306,7 @@ impl AChart {
     /// at `now`.
     pub(in crate::app) fn follow_market(&mut self, host: &mut Host, now: Timestamp) {
         self.desk.look(host, now);
-        // The market of a preview may be gone with it, and an edit would become a part of it.
+        // The market of a preview may be gone with it.
         if self.palette.layer.is_previewing() {
             return;
         }
@@ -298,9 +314,10 @@ impl AChart {
         for (panel, broker) in self.panels_and_brokers(host) {
             let known = self.desk.panels.get(&panel);
             if let Some(known) = known.filter(|known| known.broker == broker) {
-                let is_right = broker.is_none()
-                    || known.is_broken
-                    || (known.since.is_some() && reads_broker(host, panel, broker));
+                let is_right = known.is_broken
+                    || broker.is_none_or(|broker| {
+                        reads_broker(host, panel, broker) && wire(host, panel, broker).is_ok()
+                    });
                 if is_right {
                     self.keep_connected(host, panel);
                     continue;
@@ -392,9 +409,11 @@ impl AChart {
     /// Has `panel` show the account of `broker`, or none, and order there if it `may_order`.
     ///
     /// The orders are disconnected first and connected last. So whichever of these fails, the panel
-    /// never orders at one broker beside the rows of another.
+    /// never orders at one broker beside the rows of another. The panel starts over either way, which is
+    /// how it knows that its rows are this account's.
     fn turn_to(&mut self, host: &mut Host, panel: NodeId, broker: Option<NodeId>, may_order: bool) {
         host.disconnect_panel(panel);
+        unwire(host, panel);
         let shown = |since, is_broken| Shown {
             broker,
             since,
@@ -406,12 +425,15 @@ impl AChart {
             let _told = self.tell(host, panel);
             return;
         };
-        let told = self.wire(host, panel, broker).and_then(|since| {
-            self.desk.panels.insert(panel, shown(Some(since), false));
+        let told = wire(host, panel, broker).and_then(|()| {
+            broker::Names::of(host, broker).ok_or("its names can't be shown")?;
+            let now = self.desk.now;
+            self.desk.panels.insert(panel, shown(Some(now), false));
             self.tell(host, panel)
         });
         if let Err(error) = told {
             report(&format!("a panel can't show its account: {error}"));
+            unwire(host, panel);
             // Without the names, which may be what is wrong. The old ones never stay.
             self.desk.panels.insert(panel, shown(None, true));
             let _told = self.tell(host, panel);
@@ -429,43 +451,6 @@ impl AChart {
             }
             Err(error) => report(&format!("a panel can't order: {error}")),
         }
-    }
-
-    /// Connects the inputs of `panel` to `broker`, as a step that goes with the one before, unless they
-    /// are already. Returns the time of the step from which on the panel's rows are that broker's.
-    fn wire(
-        &mut self,
-        host: &mut Host,
-        panel: NodeId,
-        broker: NodeId,
-    ) -> Result<Timestamp, String> {
-        let now = self.desk.now;
-        broker::Names::of(host, broker).ok_or("its names can't be shown")?;
-        let outputs = outputs_of(host, broker)?;
-        if reads(host.graph(), panel, &outputs) {
-            // One that the workspace opened with, or that an undo brought back, starts in this step.
-            let wired = self.desk.wired.get(&panel);
-            let since = wired.filter(|(of, _)| *of == broker).map_or(now, |it| it.1);
-            self.desk.wired.insert(panel, (broker, since));
-            return Ok(since);
-        }
-        let graph = host.graph_mut();
-        graph.begin_group_with_label(TIDY);
-        let connected = outputs
-            .into_iter()
-            .enumerate()
-            .try_for_each(|(place, from)| {
-                let input = panel.input(place);
-                let _old = graph.disconnect(input);
-                graph.connect(from, input)
-            });
-        if let Err(error) = connected {
-            charts::abandon(host, &mut self.windows);
-            return Err(error.to_string());
-        }
-        host.graph_mut().end_group();
-        self.desk.wired.insert(panel, (broker, now));
-        Ok(now)
     }
 
     /// Hands `panel` its data, and returns whether that is different from before.

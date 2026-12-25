@@ -3,9 +3,9 @@
 //!
 //! It says that it is connected, as a source or the paper broker does. Then
 //!
-//! - it has the inputs of a panel for trading, and the first time that it starts over it answers with an
-//!   error, once. That is when such a panel goes to another account;
-//! - with the setting `traps`, it has no inputs and its second update traps, so the host stops it.
+//! - the first time that it starts over it answers with an error, once. That is when a panel for trading,
+//!   whose inputs it has, goes to another account;
+//! - with the setting `traps`, its second update traps, so the host stops it.
 
 use achart_plugin_account_view::books;
 use achart_sdk::core::{Change, Context, Input, Node, NodeError, Schema};
@@ -24,11 +24,11 @@ struct Faulty {
 
 impl Node for Faulty {
     fn inputs(&self) -> Vec<Schema> {
-        if self.traps {
-            Vec::new()
-        } else {
-            books::inputs()
-        }
+        books::inputs()
+    }
+
+    fn input_is_optional(&self, _port: usize) -> bool {
+        true
     }
 
     fn outputs(&self) -> Vec<Schema> {

@@ -262,6 +262,14 @@ fn standing(host: &Host, broker: NodeId, column: &str) -> Option<f64> {
     values.last().copied()
 }
 
+#[test]
+fn the_log_says_why_a_market_got_no_account() {
+    let most = format!("there are {MOST_ACCOUNTS} already");
+    assert_eq!(NoAccount::TooMany.to_string(), most);
+    let failed = NoAccount::Failed("no such chart".into());
+    assert_eq!(failed.to_string(), "no such chart");
+}
+
 /// The way from Trade to an order that is still there after the app was closed.
 #[test]
 fn an_order_by_hand_fills_and_the_position_is_there_after_a_restart() {

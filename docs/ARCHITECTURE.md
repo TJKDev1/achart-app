@@ -1761,21 +1761,29 @@ whichever of these fails, an order never goes to another account than that of th
 wires or the names fail, the panel says "Account unreadable" and the log says why. If only the last one
 fails, it shows the account and can't order.
 
-- The wires are a step of the history that goes with the user's step before it (`sources::TIDY`). It
-  drops what could be redone (engine #1147). So nothing changes while the market stays the same, and on
-  a market without an account the old wires stay, though the panel says that it has no broker.
-- The line `since` is the time of the step in which the wires were made. The panel shows nothing of the
-  account before it started over at that time.
-- A panel that was there when the workspace opened shows its account and can't order until the user goes
-  to another market or opens Trade anew. The workspace may come from somebody else.
+- The wires are view wires (engine ADR 0108). They are no step of the history and aren't saved, so an
+  undo neither makes nor moves one, and a click on another chart loses no redo. One of the user's edits
+  can take one away, so the app looks at them before each step, and only there. Between two steps the
+  screen shows the account of before, and an order goes there. If the user's own wire goes into an
+  input, the panel says "Account unreadable".
+- A panel starts over each time it turns to an account, and the line `since` is the time of that step. It
+  shows nothing of the account from before it. On a market without an account all its wires go.
+- A panel that was there when the workspace opened shows its account and can't order until the user
+  clicks another chart, picks a symbol, adds an account or chooses Trade. The workspace may come from
+  somebody else, and its source can call its market what it likes, so another market alone isn't enough.
+- A panel whose update failed goes on drawing the rows it had. So its orders are disconnected right after
+  that step, and it is told "Account unreadable", until an update works again. The engine doesn't do that
+  itself yet (TJKDev1/achartengine#1176).
 - How far an account is comes from the broker's report. A plugin that stopped keeps its last one, so the
   app asks for that first. "Loading" shows after half a second.
 - A price counts as live (`broker/price.rs`) if the broker's own source says that it is connected, a
-  price came since it did, and the last one is less than 15 minutes old. Otherwise the ticket gets its
-  age, and takes no order at the market.
+  price came since it did, and the last one is less than 15 minutes old. A price came if the last bar
+  changed. The first change after the source connected doesn't count, since it may be its history.
+  Without a live price the ticket gets the age of the last one, and takes no order at the market.
 
 An undo can go back past the step that added an account. Its orders wait then until a redo or the user
-adds it again, so the toast says how many: "Undone: trade mode · 2 orders paused". The plugin manager
+adds it again, so the toast says how many: "Undone: trade mode · 2 orders paused". If one of the accounts
+hasn't said yet what rests there, it gives no number. The plugin manager
 counts an account as a use of the broker and of the plugin that gives its prices.
 
 ## 21. The positions panel
