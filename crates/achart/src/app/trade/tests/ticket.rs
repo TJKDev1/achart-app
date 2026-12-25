@@ -231,6 +231,17 @@ impl Desk {
         requests.collect()
     }
 
+    /// Whether the account holds so much now.
+    fn holds(&self, size: f64) -> bool {
+        let port = self.host.broker_ports(self.broker).unwrap().positions;
+        let rows = self.host.graph().output(port.unwrap());
+        let position = rows.and_then(|rows| rows.column("position"));
+        let Some(ColumnValues::F64(values)) = position.map(|position| &position.values) else {
+            return false;
+        };
+        values.last().is_some_and(|held| (held - size).abs() < 1e-9)
+    }
+
     /// The sizes and the limits in the broker's list of open orders.
     fn open_orders(&self) -> Vec<(f64, f64)> {
         let port = self.host.broker_ports(self.broker).unwrap().open_orders;
@@ -353,4 +364,38 @@ fn an_order_without_an_answer_is_unknown_until_the_broker_lists_it() {
     assert_eq!(desk.open_orders(), [(2.0, 50.0)]);
     // The row says that it rests, so the form is empty for the next one.
     assert!(!desk.shows("Outcome unknown") && !desk.shows("2.0000"));
+}
+
+/// The broker lists an order at the market until the next price, and then its row is on another output.
+/// With a new bar in each step that is just when the ticket hears the answer.
+#[test]
+fn an_order_at_the_market_fills_without_a_word_of_doubt() {
+    for (name, step) in [
+        ("ticket-market-slow", 60 * SECOND),
+        ("ticket-market-fast", 3_600 * SECOND),
+    ] {
+        let mut desk = Desk::new(name);
+        desk.connect();
+        desk.step();
+        let market = desk.find("Market");
+        desk.click(market);
+        desk.fill("Size", "2");
+        desk.key(NamedKey::Tab);
+        let button = desk.find("Paper buy 2");
+        desk.click(button);
+        let requests = desk.requests();
+        assert_eq!(requests.len(), 1);
+        let mut steps = 0;
+        while !desk.holds(2.0) || desk.shows(SENDING) {
+            assert!(!desk.shows("Not sent") && !desk.shows("Outcome unknown"));
+            desk.step_by(step);
+            steps += 1;
+            assert!(steps < 90, "{:?}", desk.host.hand_order_state(requests[0]));
+        }
+        assert!(!desk.shows("Not sent") && !desk.shows("Outcome unknown"));
+        let state = desk.host.hand_order_state(requests[0]);
+        assert!(matches!(state, Some(HandOrderState::Answered(_))));
+        assert_eq!(desk.open_orders(), []);
+        assert!(!desk.shows("2.0000"), "the form is empty for the next one");
+    }
 }
