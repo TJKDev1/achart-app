@@ -1616,7 +1616,17 @@ end, so a row that arrives a moment late still moves the stop. When a part of wh
 at the market, the orders that would sell it too are cut in the order of engine ADR 0105: first
 those of the input that sold, of each input those without a stop price first, and then the newest.
 At each price the orders by hand trade before a strategy's, and a strategy's sale sells only what
-they leave.
+they leave. Of each of the two the sales at the market and for one bar go first, then the others as
+they came, and targets last. The engine's `BacktestBroker` has that order too, but there only the
+sales at the market and for one bar go by hand first.
+
+An order can have a target too, a limit order that sells at a gain. A stop and its target count on
+the same coins, so the two are one claim (`account/claims.rs`), as large as the larger of them:
+whatever adds up what is on sale adds up claims. What one of them sells comes off the other, and if
+one bar reaches both, the stop sells. A row that moves a stop can move its target or give it one. If
+the target sold after that row was decided on, the moved stop is smaller by that much, for which the
+account remembers its last 20 such sales. A row that could be from before an older one gets no more
+than what the old stop has left. The market says how many of the two an order may carry.
 
 `Ledger` is the account with the history of its orders: the fill, the end or the refusal of each. It
 turns both into values for the plugin's store, and gives an answer out only once the save that has it
@@ -1625,7 +1635,7 @@ opens the account again, as after a restart. One value has the account and the n
 history, and pages of 128 orders have the older parts and never change. A save gives the new pages
 first and the account last, so a crash between two writes leaves the account as it was before. A full
 store can make room by giving up the oldest page. Each value begins with a version and a checksum.
-The account's also has its name and its market. One that is damaged, from a newer version or of
+The account's also has its name and its market. One that is damaged, from another version or of
 another market is an error without an account, so nothing writes over it. An account that starts over
 has pages of its own and an empty history, so its first save fits where the old one did. The orders
 that end with it are told, but not again after a restart. The old pages can be deleted once it is
@@ -1636,7 +1646,7 @@ the currency 20. An account with longer ones never begins, and the log says so.
 A test runs random orders and prices, sometimes with a restart in between, and works out the cash,
 the coins and their average cost a second time from the fills alone after every step. It also keeps
 its own list of the sales that rest, and checks for each that ends or gets smaller that one of these
-reasons holds, and that orders by hand trade first. Another runs the engine's own table of what must
+reasons holds, and that the orders trade in the right order. Another runs the engine's own table of what must
 come of stops and targets (`achart-trading`), which every broker has to pass.
 
 **The node** has four inputs, the bars, a strategy's `orders`, the user's `hand_orders` and the
@@ -1665,7 +1675,9 @@ market's terms, and the outputs of engine ADR 0105: `fills`, `hand_fills`, `open
   finer than 12 decimals or can't be, none begins and the log says so. A saved one keeps those it
   began with. If the source says that it has another market than the account's, the account
   takes no price and refuses new orders, and the log says so. Cancels still work.
-- *Targets* come with #207. Until then an order with a `take_profit` is refused.
+- *Exits.* `terms` says how many of a stop and a target an order may carry, as the source of the
+  prices does in a column `exits`, and an order with more is refused as invalid. `src.kraken` says 1,
+  since an order there has room for one. With a source that doesn't say it, it is 2.
 - *Starting over.* A strategy that starts over loses its buys that rest and keeps its stops. When the
   broker itself starts over, as after a restart or with a new wire, no order ends.
 - *What is saved of an account* holds its id, its market, the currency of its cash, what it started
@@ -1673,7 +1685,7 @@ market's terms, and the outputs of engine ADR 0105: `fills`, `hand_fills`, `open
   keys (#227). The user never sees the id.
 
 **The market's terms** come from `src.kraken`'s second output, one row with the market's name, the
-currency, the smallest order and the steps. The name and the currency are there from the first
+currency, the smallest order, the steps and how many exits an order may carry. The name and the currency are there from the first
 update, and the numbers follow from one more request after the history, which is tried again until it
 succeeds and never holds up the chart. An account keeps the steps for good, so an answer about
 another pair, or with a step that can't be one, counts as a failed one. Charts don't read that output.

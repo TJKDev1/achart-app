@@ -1,8 +1,9 @@
 //! What the prices do to the orders that rest, and how an order ends.
 
+use super::claims::claimed;
 use super::{Answer, Doing, Reason};
 use crate::amounts::{Market, Side, part_of, value};
-use crate::orders::{Expired, Life, Name, Order, Row};
+use crate::orders::{Expired, Kind, Life, Name, OWN_IDS, Order, Row};
 use crate::prices::{Bar, Prices, Shown, Trade, trade};
 use crate::{Time, UNTIL_CANCELLED};
 
@@ -84,17 +85,15 @@ impl Doing<'_> {
     }
 
     /// Lets the orders trade at `bar` if it `counts`, those by hand before those of a strategy
-    /// (engine ADR 0105).
+    /// (engine ADR 0105) and each input's by their [turn](Order::turn).
     fn trade_all(&mut self, bar: &Bar, counts: bool) {
         // An order placed meanwhile, such as a stop, waits for the next price.
-        let mut names: Vec<_> = self
-            .account
-            .resting
-            .iter()
-            .map(|order| order.name)
-            .collect();
-        names.sort_by_key(|name| name.strategy);
-        for name in names {
+        let resting = self.account.resting.iter();
+        let mut turns: Vec<_> = resting.map(|order| (order.turn(), order.name)).collect();
+        // Those with one turn stay in the order they came.
+        turns.sort_by_key(|&(turn, name)| (name.strategy, turn));
+        let mut kept_back = Vec::new();
+        for (_, name) in turns {
             let Some(at) = self.account.position_of(name) else {
                 continue;
             };
@@ -102,9 +101,22 @@ impl Doing<'_> {
             let Some(order) = self.account.resting.get_mut(at) else {
                 continue;
             };
-            if counts && let Some(price) = price_for(order, bar, market) {
+            let claim = order.claim();
+            if !counts || (order.is_target() && kept_back.contains(&claim)) {
+                continue;
+            }
+            let was_reached = order.reached;
+            if let Some(price) = price_for(order, bar, market) {
                 self.fill(at, price, bar);
                 self.settle(Time::MIN);
+            } else if order.is_stop() && order.reached != was_reached {
+                // The bar can't tell whether the price was at the target before the stop, so the
+                // target goes on with the next closing price.
+                kept_back.push(claim);
+                let resting = self.account.resting.iter_mut();
+                for order in resting.filter(|order| order.is_target() && order.is_on(claim)) {
+                    order.after = order.after.max(bar.time);
+                }
             }
         }
     }
@@ -152,12 +164,13 @@ impl Doing<'_> {
             ..self.about_order(&order)
         };
         self.answers.push(answer);
-        if order.side == Side::Sell && self.account.held > 0 {
-            self.cut_sales(order.name.strategy);
+        if order.side == Side::Sell {
+            self.sold_beside(&order, size);
+            if self.account.held > 0 {
+                self.cut_sales(order.name.strategy);
+            }
         }
-        if let Some(price) = order.stop_loss {
-            self.place_stop(&order, size, (price, bar));
-        }
+        self.place_exits(&order, size, bar);
     }
 
     /// What `sale` may sell now. One by hand has its coins. A strategy's that ends at once
@@ -167,96 +180,136 @@ impl Doing<'_> {
         let is_last = sale.sells_what_is_left();
         let others = self.account.resting.iter();
         let kept = others.filter(|other| {
-            other.side == Side::Sell
+            !other.is_on(sale.claim())
                 && if other.name.strategy {
                     is_last && other.is_stop() && other.is_market()
                 } else {
                     is_last || other.sells_at_market()
                 }
         });
-        self.account.held - kept.map(|other| other.size).sum::<i64>()
+        self.account.held - claimed(kept)
     }
 
     /// Cuts the sales that rest down to what is held, after one from the input `strategy` names sold
     /// a part of it. Those that are set aside are cut too, so all have their coins once they are
     /// taken back.
     fn cut_sales(&mut self, strategy: bool) {
-        for (name, size) in self.sales_to_cut(strategy) {
+        for claim in self.claims_to_cut(strategy) {
             // What a strategy sells at once may count on the same coins as an order by hand, which
             // isn't cut for it.
-            let claims = self.account.alive(self.at).filter(|order| {
+            let sales = self.account.alive(self.at).filter(|order| {
                 // A sale at the market is cut when it trades.
-                let is_claim = order.side == Side::Sell && !order.sells_at_market();
-                is_claim && (name.strategy || !order.sells_what_is_left())
+                !order.sells_at_market() && (claim.of.strategy || !order.sells_what_is_left())
             });
-            let claimed: i64 = claims.map(|order| order.size).sum();
-            if claimed <= self.account.held {
-                continue;
-            }
-            let left = size - (claimed - self.account.held);
-            if left < self.account.market.smallest() {
-                self.end(name, Reason::NothingFree);
-            } else if let Some(order) = self.account.order_mut(name) {
-                order.size = left;
-                let order = order.clone();
-                self.say_resting(&order, Some(Reason::CutToFree));
+            let excess = claimed(sales) - self.account.held;
+            for name in self.sales_on(claim.of, |order| order.gives_way(strategy)) {
+                self.cut(name, claim.size - excess, Reason::NothingFree);
             }
         }
     }
 
-    /// The sales that give way to one at the market from the input `strategy` names, with their
-    /// sizes and in that order (engine ADR 0105): first those of the same input, since what it sells
-    /// is most likely its own. Of each input a stop goes after the others, so what is left keeps
-    /// it, and the newest goes first.
-    pub(super) fn sales_to_cut(&self, strategy: bool) -> Vec<(Name, i64)> {
-        let resting = self.account.alive(self.at).rev();
-        let mut sales: Vec<_> = resting.filter(|order| order.gives_way(strategy)).collect();
-        // It keeps the order of those that are equal.
-        sales.sort_by_key(|order| (order.name.strategy != strategy, order.is_stop()));
-        let sales = sales.into_iter().map(|order| (order.name, order.size));
-        sales.collect()
-    }
-
-    /// Places the stop at `price` for the `size` that `entry` bought in `bar`. It counts as placed
-    /// then, so it waits for the next closing price.
-    ///
-    /// If the price is past the stop already, it closes at the market.
-    fn place_stop(&mut self, entry: &Order, size: i64, (price, bar): (i64, &Bar)) {
-        let seen = self.account.seen(entry.name.strategy);
-        let Some(id) = entry.stop_id.or_else(|| seen.stop_id(entry.name)) else {
+    /// Cuts the order called `name` down to `left`, or ends it for `reason` if that is too small.
+    pub(super) fn cut(&mut self, name: Name, left: i64, reason: Reason) {
+        let smallest = self.account.market.smallest();
+        let order = self.account.order_mut(name);
+        let Some(order) = order.filter(|order| order.size > left) else {
             return;
         };
-        let name = Name { id, ..entry.name };
-        seen.names.insert(name);
-        let stop = self.account.market.price(price);
-        // Nor does it see a bar from before its order by hand (see `place`).
-        let newest = self.account.newest_time();
-        let after = if name.strategy {
-            newest
+        if left < smallest {
+            self.end(name, reason);
         } else {
-            newest.max(entry.after)
-        };
-        let order = Order {
-            name,
-            age: self.account.next_age(),
+            order.size = left;
+            let order = order.clone();
+            self.say_resting(&order, Some(Reason::CutToFree));
+        }
+    }
+
+    /// Places the stop and the target that `entry` asks for, for the `size` it bought in `bar`. They
+    /// count as placed then, so they wait for the next closing price.
+    ///
+    /// If the price is past the stop already, that closes at the market.
+    fn place_exits(&mut self, entry: &Order, size: i64, bar: &Bar) {
+        // Nor do they see a bar from before their order by hand (see `place`).
+        let newest = self.account.newest_time();
+        let exit = Order {
             side: Side::Sell,
             size,
             asked: size,
             limit: None,
-            stop: Some(price),
-            reached: bar.close.is_some_and(|close| close <= stop),
+            reached: false,
             life: Life::Until(UNTIL_CANCELLED),
             stop_loss: None,
             stop_id: None,
+            take_profit: None,
             worst: 1,
             costs: self.account.costs,
-            after,
+            after: if entry.name.strategy {
+                newest
+            } else {
+                newest.max(entry.after)
+            },
             fresh: true,
-            aside: false,
             of: Some(entry.name.time),
+            ..entry.clone()
         };
+        if let Some(price) = entry.stop_loss {
+            let stop = self.account.market.price(price);
+            let reached = bar.close.is_some_and(|close| close <= stop);
+            let stop = Order {
+                stop: Some(price),
+                reached,
+                ..exit.clone()
+            };
+            self.place_stop(stop, entry.stop_id);
+        }
+        if let Some(price) = entry.take_profit {
+            self.place_target(price, &exit);
+        }
+    }
+
+    /// Places `stop`, which came with an order and still has the name of that one. Its own has `id` if
+    /// that is known.
+    fn place_stop(&mut self, mut stop: Order, id: Option<i64>) {
+        let entry = stop.name;
+        let seen = self.account.seen_mut(entry.strategy);
+        if let Some(id) = id.or_else(|| seen.stop_id(entry)) {
+            stop.name = Name { id, ..entry };
+            seen.names.insert(stop.name);
+            self.place_exit(stop);
+        }
+    }
+
+    /// Places a target at `price` on the claim of `like`, and as that one otherwise.
+    pub(super) fn place_target(&mut self, price: i64, like: &Order) {
+        let entry = like.claim();
+        let seen = self.account.seen_mut(entry.strategy);
+        let Some(id) = seen.target_id(entry, like.target_id) else {
+            return;
+        };
+        let name = Name { id, ..entry };
+        seen.names.insert(name);
+        self.place_exit(Order {
+            name,
+            // What it was made for, which can be less than the stop was placed with.
+            asked: like.size,
+            limit: Some(price),
+            stop: None,
+            kind: Kind::Target,
+            ..like.clone()
+        });
+        // While a row of its time can come, its name is known without this.
+        let expired = self.account.expired.iter_mut();
+        let expired = expired.map(|expired| &mut expired.order);
+        let known = self.account.resting.iter_mut().chain(expired);
+        for order in known.filter(|order| order.is_on(entry) && order.target_id.is_some()) {
+            order.target_id = Some(id + 2 * OWN_IDS);
+        }
+    }
+
+    fn place_exit(&mut self, mut order: Order) {
+        order.age = self.account.next_age();
         self.say_resting(&order, None);
-        self.account.rest(order);
+        self.account.resting.push(order);
     }
 
     /// Ends the order called `name`, if it rests. If its time is over, that is why (engine ADR 0105).
@@ -290,46 +343,29 @@ impl Doing<'_> {
             self.end_all(Reason::Closed, |order| order.side == Side::Sell);
             self.account.expired.clear();
         }
-        let account = &*self.account;
-        if !account.resting.iter().any(|order| order.aside) {
+        if !self.account.resting.iter().any(|order| order.aside) {
             return;
         }
-        let sales = || {
-            let alive = account.alive(self.at);
-            alive.filter(|order| order.side == Side::Sell)
-        };
-        let live = || sales().filter(|order| !order.sells_at_market() && !order.aside);
-        let mut claimed: i64 = live().map(|order| order.size).sum();
-        // An order by hand can have the coins of these too, also of one that comes back here.
-        let left_over = live().filter(|order| order.sells_what_is_left());
-        let mut left_over: i64 = left_over.map(|order| order.size).sum();
-        let [by_hand, by_strategy] = [false, true].map(|strategy| -> i64 {
-            let waits = |order: &&Order| order.sells_at_market() && order.name.strategy == strategy;
-            sales().filter(waits).map(|order| order.size).sum()
-        });
-        let after = account.newest_time().max(since);
+        let after = self.account.newest_time().max(since);
         // The one that would be cut last comes back first.
-        for (name, size) in self.sales_to_cut(false).into_iter().rev() {
-            // An order by hand never gives way to a strategy's.
-            let waiting = by_hand
-                + if name.strategy {
-                    by_strategy
-                } else {
-                    -left_over
-                };
-            if claimed + waiting + size > self.account.held {
+        for claim in self.claims_to_cut(false).into_iter().rev() {
+            let strategy = claim.of.strategy;
+            // It needs its coins beside the others that count on theirs. An order by hand never gives
+            // way to a strategy's, and can have the coins of one that sells what is left.
+            let counts = |order: &&Order| {
+                order.is_on(claim.of)
+                    || (!order.aside
+                        && (strategy || !order.name.strategy || !order.sells_what_is_left()))
+            };
+            if claimed(self.account.alive(self.at).filter(counts)) > self.account.held {
                 continue;
             }
-            if let Some(order) = self.account.order_mut(name)
-                && order.aside
-            {
-                order.aside = false;
-                // That counts as placing it, so it waits for the next closing price.
-                order.fresh = true;
-                order.after = order.after.max(after);
-                claimed += size;
-                if order.sells_what_is_left() {
-                    left_over += size;
+            for name in self.sales_on(claim.of, |order| order.aside) {
+                if let Some(order) = self.account.order_mut(name) {
+                    order.aside = false;
+                    // That counts as placing it, so it waits for the next closing price.
+                    order.fresh = true;
+                    order.after = order.after.max(after);
                 }
             }
         }
@@ -395,7 +431,7 @@ impl Doing<'_> {
     fn about(&mut self, name: Name) -> Answer {
         let bar = self.account.bar;
         let date = if name.strategy { bar } else { Some(self.now) };
-        let seen = self.account.seen(name.strategy);
+        let seen = self.account.seen_mut(name.strategy);
         seen.last_answer = seen.last_answer.max(date.unwrap_or(name.time));
         Answer {
             name,

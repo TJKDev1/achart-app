@@ -3,6 +3,9 @@
 use crate::Time;
 use crate::amounts::{Costs, Market, Round, Side, value};
 
+/// The ids a strategy may choose from, and how far the ids the broker makes are apart.
+pub(crate) const OWN_IDS: i64 = 1 << 32;
+
 /// What names an order: the input it came from, the time it was placed and its id among the orders
 /// of that time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -51,8 +54,8 @@ pub struct Row {
     pub closes: bool,
     /// The price at which what it buys is sold again.
     pub stop_loss: Option<f64>,
-    /// The price at which what it buys is sold at a profit. There are no such orders yet, so a row
-    /// that has one is refused: an order that rests without it would be a promise nobody keeps.
+    /// The price at which what it buys is sold at a gain. In a row that places or moves a stop, the
+    /// price of the target beside that one.
     pub take_profit: Option<f64>,
     /// Whether the order that a row by hand cancels came from `orders`.
     pub strategy: bool,
@@ -87,12 +90,32 @@ pub(crate) enum Life {
     Until(Time),
 }
 
+/// What an order was made as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// A target, or what took the place of one.
+    Target,
+    /// Any other, such as a limit order in the place of a stop.
+    Other,
+}
+
+/// When an order trades among those of its input that one bar reaches, as in the engine's
+/// `BacktestBroker`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Turn {
+    /// A sale that ends at once, which the others leave their coins.
+    AtOnce,
+    AsItCame,
+    /// A target, so a bar that reaches the stop beside it too sells at the stop.
+    Last,
+}
+
 /// An order that rests.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Order {
     pub(crate) name: Name,
-    /// Its place among the orders, above that of any older one. One that takes the place of another
-    /// is as old as that one, also if that one had expired.
+    /// Above that of any older one. One that takes the place of another is as old as that one, also if
+    /// that one had expired.
     pub(crate) age: i64,
     pub(crate) side: Side,
     /// In steps. It fills whole or ends, so this is also what is left of it.
@@ -108,6 +131,10 @@ pub(crate) struct Order {
     pub(crate) stop_loss: Option<i64>,
     /// The id of that stop, once no row can take it any more.
     pub(crate) stop_id: Option<i64>,
+    /// The price of the target it gets once it fills, in steps.
+    pub(crate) take_profit: Option<i64>,
+    /// The id of the next target on its claim, once no row can take it any more.
+    pub(crate) target_id: Option<i64>,
     /// The price its claim counts with.
     pub(crate) worst: i64,
     pub(crate) costs: Costs,
@@ -117,8 +144,29 @@ pub(crate) struct Order {
     pub(crate) fresh: bool,
     /// Whether it is set aside for an order that closes at the market.
     pub(crate) aside: bool,
-    /// The time of the order it came with as a stop, or of the one whose place it took.
+    /// The time of the order it came with as a stop or a target, or of the one whose place it took.
     pub(crate) of: Option<Time>,
+    pub(crate) kind: Kind,
+}
+
+/// A sale of coins that another one on its claim was there for too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Sold {
+    /// The [claim](Order::claim) of both.
+    pub(crate) of: Name,
+    /// When, as the rows of its input are dated.
+    pub(crate) time: Time,
+    /// The coins that those beside it would have sold until then.
+    pub(crate) claimed: i64,
+    pub(crate) size: i64,
+}
+
+impl Sold {
+    /// What is left of an order for `size`, once this is off. It gets no more than both would still
+    /// sell.
+    pub(crate) fn left_of(&self, size: i64) -> i64 {
+        size.min(self.claimed.max(size) - self.size).max(0)
+    }
 }
 
 impl Order {
@@ -146,36 +194,83 @@ impl Order {
         self.side == Side::Sell && self.stop.is_some()
     }
 
+    /// Whether it is a target: a sale with only a limit that came with an order or a stop, or that
+    /// took the place of one.
+    pub(crate) fn is_target(&self) -> bool {
+        self.kind == Kind::Target && self.stop.is_none() && self.limit.is_some()
+    }
+
+    /// The order that a sale came with, whose name no other claim has. A stop, its target and all that
+    /// takes their places have the same. It is the sale's own if it came with none.
+    pub(crate) fn claim(&self) -> Name {
+        Name {
+            time: self.of.unwrap_or(self.name.time),
+            id: self.name.id % OWN_IDS,
+            ..self.name
+        }
+    }
+
+    /// Whether it is a sale on the claim `of`.
+    pub(crate) fn is_on(&self, of: Name) -> bool {
+        self.side == Side::Sell && self.claim() == of
+    }
+
     /// Whether it is a sale placed at the market, which takes coins from the others. A stop that was
     /// reached only sells its own.
     pub(crate) fn sells_at_market(&self) -> bool {
         self.side == Side::Sell && self.limit.is_none() && self.stop.is_none()
     }
 
+    /// Whether it is a sale that trades or ends in the first bar it can.
+    fn ends_at_once(&self) -> bool {
+        self.sells_at_market()
+            || (self.side == Side::Sell && matches!(self.life, Life::OneBar { .. }))
+    }
+
+    /// When it trades among the orders of its input.
+    pub(crate) fn turn(&self) -> Turn {
+        if self.ends_at_once() {
+            Turn::AtOnce
+        } else if self.is_target() {
+            Turn::Last
+        } else {
+            Turn::AsItCame
+        }
+    }
+
     /// Whether it is a strategy's sale that ends at once. It may wait for a price until then, and an
     /// order by hand can count on the same coins, since what those claim is taken off when it trades
     /// (engine ADR 0105).
     pub(crate) fn sells_what_is_left(&self) -> bool {
-        let ends_at_once = self.sells_at_market() || matches!(self.life, Life::OneBar { .. });
-        self.name.strategy && self.side == Side::Sell && ends_at_once
+        self.name.strategy && self.ends_at_once()
     }
 
-    /// Whether it gives way to a sale at the market from the input `strategy` names. An order by hand
-    /// never does to a strategy's, and one that was reached only does as a strategy's to one by hand,
-    /// which trades first.
-    pub(crate) fn gives_way(&self, strategy: bool) -> bool {
-        let is_first = if self.name.strategy == strategy {
+    /// Whether a sale at the market from the input `strategy` names leaves it its coins. An order by
+    /// hand keeps them from a strategy's. Of one input, so does one that waits for the same price.
+    pub(crate) fn is_before_a_sale(&self, strategy: bool) -> bool {
+        if self.name.strategy == strategy {
             self.is_market()
         } else {
             strategy
-        };
-        self.side == Side::Sell && !self.sells_at_market() && !is_first
+        }
+    }
+
+    /// Whether it gives way to a sale at the market from the input `strategy` names. One that was
+    /// reached only does as a strategy's to one by hand, which trades first.
+    pub(crate) fn gives_way(&self, strategy: bool) -> bool {
+        self.side == Side::Sell && !self.sells_at_market() && !self.is_before_a_sale(strategy)
     }
 
     /// Whether a row dated `time` can still replace it once its time is over: only a sale, and only
     /// if it could fill then.
     pub(crate) fn can_be_replaced(&self, time: Time) -> bool {
         self.side == Side::Sell && !self.is_over(time)
+    }
+
+    /// How many orders rest because of it, now or once it filled. A buy with a stop and a target
+    /// becomes two.
+    pub(crate) fn places(&self) -> usize {
+        1 + usize::from(self.stop_loss.is_some() && self.take_profit.is_some())
     }
 
     /// What `size` steps at `price` cost with the fee.
@@ -210,14 +305,17 @@ pub(crate) struct Asked {
     pub(crate) limit: Option<i64>,
     pub(crate) stop: Option<i64>,
     pub(crate) stop_loss: Option<i64>,
+    pub(crate) take_profit: Option<i64>,
 }
 
 impl Asked {
-    /// What `row` asks for, or `None` if a number of it can't be or it wants a target.
+    /// What `row` asks for, or `None` if a number of it can't be.
     ///
-    /// A price between two steps goes to the one that is no worse than asked: a limit to the better
-    /// price for the user, and a stop to the later one. Only a buy has a stop-loss, and that is
-    /// below the price the order counts with, which for one at the market is the `last`.
+    /// A price between two steps goes to the one that is no worse than asked: a limit and a target to
+    /// the better price for the user, and a stop to the later one. Only a buy has a stop-loss, and
+    /// that is below the price the order counts with, which for one at the market is the `last`. Its
+    /// target is above that. A stop can have a target too, above it and not yet reached by the
+    /// `last`. No order has more exits than the market takes.
     pub(crate) fn read(
         row: &Row,
         quantity: f64,
@@ -228,7 +326,7 @@ impl Asked {
         } else {
             Side::Sell
         };
-        if side == Side::Buy && row.closes || row.take_profit.is_some() {
+        if side == Side::Buy && row.closes {
             return None;
         }
         let (better, later) = match side {
@@ -246,12 +344,29 @@ impl Asked {
         if stop_loss.is_some() && !(side == Side::Buy && is_below(limit.or(stop).or(last))) {
             return None;
         }
+        let take_profit = steps(row.take_profit, Round::Up)?;
+        let is_above = |price: Option<i64>| take_profit > price;
+        let may_have_target = match side {
+            Side::Buy => is_above(limit.or(stop).or(last)) && is_above(stop_loss),
+            Side::Sell => stop.is_some() && is_above(stop) && is_above(last),
+        };
+        if take_profit.is_some() && !may_have_target {
+            return None;
+        }
+        // The stop of a sale is one of the exits of what is held.
+        let is_exit = stop.is_some() && side == Side::Sell;
+        let exits = [is_exit, stop_loss.is_some(), take_profit.is_some()];
+        let exits = exits.into_iter().filter(|&is_there| is_there).count();
+        if exits > market.exits().max(usize::from(is_exit)) {
+            return None;
+        }
         Some(Self {
             side,
             size: market.size_steps(quantity.abs())?,
             limit,
             stop,
             stop_loss,
+            take_profit,
         })
     }
 }

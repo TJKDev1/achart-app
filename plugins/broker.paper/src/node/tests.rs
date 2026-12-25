@@ -925,7 +925,7 @@ fn the_terms_say_what_the_settings_and_the_bars_do() {
     assert_eq!(term("price_step"), Some(0.01));
     assert_eq!(term("size_step"), Some(1e-8));
     assert_eq!(term("min_value"), None);
-    assert_eq!(run.ids(OWN_TERMS, "exits"), [1], "a stop, and no target");
+    assert_eq!(run.ids(OWN_TERMS, "exits"), [2], "a stop and a target");
 }
 
 #[test]
@@ -937,30 +937,31 @@ fn a_buy_that_rests_claims_its_cash() {
     assert_eq!(run.numbers(POSITIONS, "free_cash"), [Some(9_850.0)]);
 }
 
-/// A position without the target that the user asked for would be one they don't know of.
+/// The stop and the target of an order, as the outputs have them.
 #[test]
-fn an_order_with_a_target_is_refused_while_there_are_none() {
+fn an_order_brings_its_stop_and_its_target() {
     let mut run = Run::opened(&Shared::default());
-    run.connect(ORDERS);
-    run.settle();
-    let with_target = Row {
-        stop_loss: Some(90.0),
+    let with_both = |row| Row {
+        stop_loss: Some(40.0),
         take_profit: Some(120.0),
-        ..order(1.0)
+        ..row
     };
-    run.order(HAND_ORDERS, with_target);
-    let by_strategy = Row {
-        time: START + MINUTE,
-        ..with_target
-    };
-    run.order(ORDERS, by_strategy);
+    run.order(HAND_ORDERS, with_both(limit(1.0, 50.0)));
+    run.settle();
+    assert_eq!(run.numbers(OPEN_ORDERS, "take_profit"), [Some(120.0)]);
+    run.order(HAND_ORDERS, with_both(order(1.0)));
+    run.settle();
     run.bar(2, 100.0);
     run.settle();
-    for port in [FILLS, HAND_FILLS] {
-        assert_eq!(run.told(port), [(0.0, reason::INVALID.to_owned())]);
-    }
+    let prices = |run: &Run, name| run.numbers(OPEN_ORDERS, name);
+    assert_eq!(prices(&run, "stop"), [None, Some(40.0), None]);
+    assert_eq!(prices(&run, "limit"), [Some(50.0), None, Some(120.0)]);
+    assert_eq!(prices(&run, "take_profit"), [Some(120.0), None, None]);
+    run.bar(3, 125.0);
+    run.settle();
+    let told = run.told(HAND_FILLS);
+    assert_eq!(told.last(), Some(&(0.0, reason::PARTNER_FILLED.to_owned())));
     assert_eq!(run.position(), 0.0);
-    assert_eq!(run.output(OPEN_ORDERS).unwrap().row_count(), 0);
 }
 
 #[test]

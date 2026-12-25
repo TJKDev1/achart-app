@@ -1,11 +1,11 @@
 //! Tests of the account as bytes.
 
 use crate::account::{
-    Account, Answer, MAX_AT_ONE_TIME, MAX_EXPIRED, MAX_RESTING, OWN_IDS, ROOM_TO_SELL, Reason,
+    Account, Answer, MAX_AT_ONE_TIME, MAX_EXPIRED, MAX_RESTING, MAX_SOLD, ROOM_TO_SELL, Reason,
 };
 use crate::amounts::{Costs, Market, Side};
 use crate::ledger::{Ledger, MAX_CURRENCY, MAX_NAME, PAGE, Reader, Title, Unreadable, Writer};
-use crate::orders::{Expired, Life, Name, Order};
+use crate::orders::{Expired, Kind, Life, Name, OWN_IDS, Order, Sold};
 
 /// An account in which everything has a value of its own, with an order for each of `ids`.
 fn full(ids: std::ops::Range<i64>) -> Account {
@@ -26,6 +26,15 @@ fn full(ids: std::ops::Range<i64>) -> Account {
             last: 25 + id,
         })
         .collect();
+    let sold = (0..).take(MAX_SOLD);
+    account.sold = sold
+        .map(|id| Sold {
+            of: order(id).name,
+            time: 300 + id,
+            claimed: 27,
+            size: 28,
+        })
+        .collect();
     for (strategy, seen) in [
         (false, &mut account.by_hand),
         (true, &mut account.by_strategy),
@@ -34,8 +43,8 @@ fn full(ids: std::ops::Range<i64>) -> Account {
         seen.last_answer = 200 + i64::from(strategy);
         let resting = account.resting.iter().map(|order| order.name);
         seen.names = resting.filter(|name| name.strategy == strategy).collect();
-        // As many as the rows of one time can bring, each with a stop.
-        let rows = 0..2 * i64::try_from(MAX_AT_ONE_TIME).unwrap();
+        // As many as the rows of one time can bring, each with a stop and a target.
+        let rows = 0..3 * i64::try_from(MAX_AT_ONE_TIME).unwrap();
         seen.names.extend(rows.map(|id| Name {
             strategy,
             time: seen.last_row,
@@ -66,16 +75,23 @@ fn order(id: i64) -> Order {
         },
         stop_loss: Some(16),
         stop_id: Some(id + OWN_IDS),
+        take_profit: Some(22),
+        target_id: Some(id + 2 * OWN_IDS),
         worst: 17,
         costs: Costs::new(18, 19).unwrap(),
         after: 20,
         fresh: false,
         aside: id % 7 == 0,
         of: Some(21),
+        kind: if id % 11 == 0 {
+            Kind::Target
+        } else {
+            Kind::Other
+        },
     }
 }
 
-fn read_back(account: &Account) -> Account {
+pub(crate) fn read_back(account: &Account) -> Account {
     let mut to = Writer::new();
     account.write(&mut to);
     let bytes = to.finish();
@@ -97,12 +113,77 @@ fn an_account_is_read_as_it_was_written() {
         life: Life::Until(21),
         stop_loss: None,
         stop_id: None,
+        take_profit: None,
+        target_id: None,
         ..order(0)
     };
     (bare.bar, bare.close, bare.newest) = (None, None, Some((9, None)));
     assert_eq!(read_back(&bare), bare);
     bare.newest = None;
     assert_eq!(read_back(&bare), bare);
+}
+
+/// Each mark by itself, since a wrong place for one could hide behind another.
+#[test]
+fn an_order_is_read_with_each_of_its_marks() {
+    let bare = Order {
+        side: Side::Sell,
+        reached: false,
+        aside: false,
+        kind: Kind::Other,
+        limit: None,
+        stop: None,
+        life: Life::Until(21),
+        stop_loss: None,
+        stop_id: None,
+        take_profit: None,
+        target_id: None,
+        of: None,
+        ..order(1)
+    };
+    let one_bar = |bar| Life::OneBar { placed: 14, bar };
+    let changes: [fn(&mut Order); 12] = [
+        |order| order.name.strategy = true,
+        |order| order.side = Side::Buy,
+        |order| order.reached = true,
+        |order| order.aside = true,
+        |order| order.kind = Kind::Target,
+        |order| order.limit = Some(1),
+        |order| order.stop = Some(2),
+        |order| order.stop_loss = Some(3),
+        |order| order.stop_id = Some(4),
+        |order| order.take_profit = Some(5),
+        |order| order.target_id = Some(6),
+        |order| order.of = Some(7),
+    ];
+    let mut orders: Vec<_> = changes
+        .into_iter()
+        .map(|change| {
+            let mut order = bare.clone();
+            change(&mut order);
+            order
+        })
+        .collect();
+    orders.extend([None, Some(8)].map(|bar| Order {
+        life: one_bar(bar),
+        ..bare.clone()
+    }));
+    orders.push(bare);
+    for order in orders {
+        let mut to = Writer::new();
+        order.write(&mut to);
+        let bytes = to.finish();
+        let mut from = Reader::new(&bytes).unwrap();
+        assert_eq!(Order::read(&mut from).unwrap(), order);
+        assert_eq!(from.finish(), Ok(()));
+    }
+    // A mark this version doesn't know.
+    let mut to = Writer::new();
+    to.put((1_u16 << 14).to_le_bytes());
+    (0..9).for_each(|_| to.int(0));
+    let bytes = to.finish();
+    let read = Order::read(&mut Reader::new(&bytes).unwrap());
+    assert_eq!(read, Err(Unreadable::Damaged));
 }
 
 #[test]
@@ -120,9 +201,25 @@ const MOST: usize = 65_000;
 #[test]
 fn the_fullest_account_fits_one_call_to_the_store() {
     let most = i64::try_from(MAX_RESTING + 2 * ROOM_TO_SELL).unwrap();
-    let account = full(0..most);
+    let mut account = full(0..most);
+    // A buy has no claim, and one with both exits counts twice. A sale has no exits of its own.
+    let fullest = |order: &mut Order, buys| {
+        order.side = if buys { Side::Buy } else { Side::Sell };
+        order.take_profit = None;
+        if buys {
+            order.of = None;
+        } else {
+            (order.stop_loss, order.stop_id) = (None, None);
+        }
+    };
+    for (place, order) in account.resting.iter_mut().enumerate() {
+        fullest(order, place < MAX_RESTING);
+    }
+    for expired in &mut account.expired {
+        fullest(&mut expired.order, false);
+    }
     let names = account.by_hand.names.len() + account.by_strategy.names.len();
-    assert_eq!(names, 4 * MAX_AT_ONE_TIME + 300);
+    assert_eq!(names, 6 * MAX_AT_ONE_TIME + 300);
     // With as many orders as are kept outside of the pages.
     let last = Answer {
         name: account.resting[0].name,
@@ -199,7 +296,7 @@ fn every_reason_is_read_as_it_was_written() {
     to.flag(false);
     to.int(0);
     (0..5).for_each(|_| to.flag(false));
-    to.maybe(Some([16]), Writer::put);
+    to.maybe(Some([17]), Writer::put);
     let bytes = to.finish();
     let read = Answer::read(&mut Reader::new(&bytes).unwrap());
     assert_eq!(read, Err(Unreadable::Damaged));
@@ -224,6 +321,7 @@ fn every_reason_has_the_word_that_all_brokers_write() {
         "reset",
         "expired",
         "flat",
+        "partner-filled",
     ];
     assert_eq!(Reason::ALL.map(Reason::word), words);
 }

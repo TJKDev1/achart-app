@@ -146,7 +146,10 @@ pub(crate) fn market(bars: &Dataset, terms: &Dataset, has_terms: bool) -> Known 
         },
     };
     let steps = price.zip(decimals_of(size));
-    Known::of(steps.and_then(|(price, size)| Market::new(price, size, said("min_size"))))
+    let market = steps.and_then(|(price, size)| Market::new(price, size, said("min_size")));
+    // An older source doesn't say it, and this account can hold both.
+    let exits = int_at(terms, "exits", row).and_then(|exits| u8::try_from(exits.max(0)).ok());
+    Known::of(market.map(|market| exits.map_or(market, |exits| market.with_exits(exits))))
 }
 
 /// What the source calls its market, and the currency of its prices, if it says so.
@@ -338,7 +341,7 @@ pub(crate) fn open_orders(orders: &[OpenOrder]) -> Result<Dataset, NodeError> {
         times("until", orders.iter().map(|order| order.until)),
         flags("closes", orders.iter().map(|order| order.closes)),
         maybe("stop_loss", |order| order.stop_loss),
-        maybe("take_profit", |_| None),
+        maybe("take_profit", |order| order.take_profit),
         times("of", orders.iter().map(|order| order.of)),
         // The broker holds them itself, and nothing happens to them while the app isn't running.
         flags("kept", orders.iter().map(|_| true)),
@@ -377,8 +380,7 @@ pub(crate) fn terms(market: Market, costs: Costs, now: Time) -> Result<Dataset, 
         one("min_value", None),
         one("size_step", Some(size_step)),
         one("price_step", Some(price_step)),
-        // A stop. A target comes with #207.
-        ints("exits", [1].into_iter()),
+        ints("exits", i64::try_from(market.exits()).into_iter()),
     ])
 }
 

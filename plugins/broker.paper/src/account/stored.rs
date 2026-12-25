@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use super::{Account, Answer, Reason, Seen};
 use crate::amounts::{Costs, Market, Side};
 use crate::ledger::{Reader, Unreadable, Writer};
-use crate::orders::{Expired, Life, Name, Order};
+use crate::orders::{Expired, Kind, Life, Name, Order, Sold};
 
 impl Account {
     pub(crate) fn write(&self, to: &mut Writer) {
@@ -21,9 +21,16 @@ impl Account {
             expired.order.write(to);
             to.int(expired.last);
         });
+        to.list(&self.sold, |to, sold| {
+            sold.of.write(to);
+            to.int(sold.time);
+            to.int(sold.claimed);
+            to.int(sold.size);
+        });
         for seen in [&self.by_hand, &self.by_strategy] {
             to.int(seen.last_row);
             to.int(seen.last_answer);
+            to.int(seen.forgotten);
             // The others are those of the resting orders. All of these have the time of the last row.
             let ended = seen
                 .names
@@ -55,6 +62,14 @@ impl Account {
                 last: from.int()?,
             })
         })?;
+        let sold = from.list(|from| {
+            Ok(Sold {
+                of: Name::read(from)?,
+                time: from.int()?,
+                claimed: from.int()?,
+                size: from.int()?,
+            })
+        })?;
         let by_hand = Seen::read(from, false, &resting)?;
         let by_strategy = Seen::read(from, true, &resting)?;
         Ok(Self {
@@ -66,6 +81,7 @@ impl Account {
             paid,
             resting,
             expired,
+            sold,
             by_hand,
             by_strategy,
             bar: from.maybe(Reader::int)?,
@@ -80,6 +96,7 @@ impl Seen {
     fn read(from: &mut Reader<'_>, strategy: bool, resting: &[Order]) -> Result<Self, Unreadable> {
         let last_row = from.int()?;
         let last_answer = from.int()?;
+        let forgotten = from.int()?;
         let ended = from.list(Reader::int)?.into_iter().map(|id| Name {
             strategy,
             time: last_row,
@@ -93,68 +110,149 @@ impl Seen {
         Ok(Self {
             last_row,
             last_answer,
+            forgotten,
             names,
         })
     }
 }
 
+/// The marks of an order in two bytes, since most of what a full account takes is its orders.
+#[derive(Default)]
+struct Marks {
+    bits: u16,
+    count: u32,
+}
+
+impl Marks {
+    fn add(&mut self, is_set: bool) {
+        self.bits |= u16::from(is_set) << self.count;
+        self.count += 1;
+    }
+
+    /// The next one, in the order they were added.
+    fn next(&mut self) -> bool {
+        let is_set = self.bits & 1 == 1;
+        self.bits >>= 1;
+        is_set
+    }
+}
+
 impl Order {
+    /// The numbers it may lack.
+    fn maybe(&self) -> [Option<i64>; 8] {
+        let its = match self.life {
+            Life::OneBar { bar, .. } => bar,
+            Life::Until(_) => None,
+        };
+        [
+            self.limit,
+            self.stop,
+            self.stop_loss,
+            self.stop_id,
+            self.take_profit,
+            self.target_id,
+            self.of,
+            its,
+        ]
+    }
+
     fn write(&self, to: &mut Writer) {
-        self.name.write(to);
-        to.int(self.age);
-        to.flag(self.side == Side::Buy);
-        to.int(self.size);
-        to.int(self.asked);
-        to.maybe(self.limit, Writer::int);
-        to.maybe(self.stop, Writer::int);
-        to.flag(self.reached);
-        match self.life {
-            Life::OneBar { placed, bar } => {
-                to.flag(true);
-                to.int(placed);
-                to.maybe(bar, Writer::int);
-            }
-            Life::Until(until) => {
-                to.flag(false);
-                to.int(until);
-            }
+        let (is_one_bar, last) = match self.life {
+            Life::OneBar { placed, .. } => (true, placed),
+            Life::Until(until) => (false, until),
+        };
+        let maybe = self.maybe();
+        let mut marks = Marks::default();
+        for is_set in [
+            self.name.strategy,
+            self.side == Side::Buy,
+            self.reached,
+            self.aside,
+            self.kind == Kind::Target,
+            is_one_bar,
+        ]
+        .into_iter()
+        .chain(maybe.iter().map(Option::is_some))
+        {
+            marks.add(is_set);
         }
-        to.maybe(self.stop_loss, Writer::int);
-        to.maybe(self.stop_id, Writer::int);
-        to.int(self.worst);
+        to.put(marks.bits.to_le_bytes());
+        let numbers = [
+            self.name.time,
+            self.name.id,
+            self.age,
+            self.size,
+            self.asked,
+            last,
+            self.worst,
+            self.after,
+        ];
+        for number in numbers.into_iter().chain(maybe.into_iter().flatten()) {
+            to.int(number);
+        }
         self.costs.write(to);
-        to.int(self.after);
-        to.flag(self.aside);
-        to.maybe(self.of, Writer::int);
     }
 
     fn read(from: &mut Reader<'_>) -> Result<Self, Unreadable> {
+        let mut marks = Marks {
+            bits: from.take().map(u16::from_le_bytes)?,
+            count: 0,
+        };
+        let [strategy, is_buy, reached, aside, is_target, is_one_bar] =
+            std::array::from_fn(|_| marks.next());
+        let mut numbers = [0; 8];
+        for number in &mut numbers {
+            *number = from.int()?;
+        }
+        let [time, id, age, size, asked, last, worst, after] = numbers;
+        let mut maybe = [None; 8];
+        for number in &mut maybe {
+            if marks.next() {
+                *number = Some(from.int()?);
+            }
+        }
+        if marks.bits != 0 {
+            return Err(Unreadable::Damaged);
+        }
+        let [
+            limit,
+            stop,
+            stop_loss,
+            stop_id,
+            take_profit,
+            target_id,
+            of,
+            its,
+        ] = maybe;
         Ok(Self {
-            name: Name::read(from)?,
-            age: from.int()?,
-            side: if from.flag()? { Side::Buy } else { Side::Sell },
-            size: from.int()?,
-            asked: from.int()?,
-            limit: from.maybe(Reader::int)?,
-            stop: from.maybe(Reader::int)?,
-            reached: from.flag()?,
-            life: if from.flag()? {
+            name: Name { strategy, time, id },
+            age,
+            side: if is_buy { Side::Buy } else { Side::Sell },
+            size,
+            asked,
+            limit,
+            stop,
+            reached,
+            life: if is_one_bar {
                 Life::OneBar {
-                    placed: from.int()?,
-                    bar: from.maybe(Reader::int)?,
+                    placed: last,
+                    bar: its,
                 }
             } else {
-                Life::Until(from.int()?)
+                Life::Until(last)
             },
-            stop_loss: from.maybe(Reader::int)?,
-            stop_id: from.maybe(Reader::int)?,
-            worst: from.int()?,
+            stop_loss,
+            stop_id,
+            take_profit,
+            target_id,
+            worst,
             costs: Costs::read(from)?,
-            after: from.int()?,
+            after,
             // It is in the step that placed it only, and a save comes after that.
             fresh: false,
-            aside: from.flag()?,
-            of: from.maybe(Reader::int)?,
+            aside,
+            of,
+            kind: if is_target { Kind::Target } else { Kind::Other },
         })
     }
 }
@@ -222,4 +320,4 @@ impl Name {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

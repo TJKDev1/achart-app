@@ -40,14 +40,14 @@ fn a_change_to_any_byte_is_noticed() {
 #[test]
 fn a_newer_version_is_told_from_a_damaged_one() {
     let mut bytes = written();
-    bytes[0] = 2;
+    bytes[0] = 3;
     let newer = [&bytes[..], &bytes[..4]];
     assert!(
         newer
             .iter()
             .all(|bytes| Reader::new(bytes).err() == Some(Unreadable::Newer))
     );
-    bytes[0] = 0;
+    bytes[0] = 1;
     let damaged = [&bytes[..], &[]];
     assert!(
         damaged
@@ -65,4 +65,12 @@ fn what_does_not_fit_what_is_read_is_damaged() {
     assert_eq!(read().flag(), Err(Unreadable::Damaged));
     assert_eq!(read().int(), Err(Unreadable::Damaged));
     assert_eq!(read().finish(), Err(Unreadable::Damaged));
+}
+
+/// Its checksum is right, so only the version tells.
+#[test]
+fn an_older_version_is_not_read() {
+    let mut to = Writer::new();
+    to.0[0] = 1;
+    assert_eq!(Reader::new(&to.finish()).err(), Some(Unreadable::Damaged));
 }

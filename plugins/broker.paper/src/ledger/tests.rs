@@ -722,7 +722,9 @@ fn a_damaged_or_newer_account_is_an_error() {
     let account = Ledger::key("main");
     let (newer, damaged) = (Some(Unreadable::Newer), Some(Unreadable::Damaged));
     assert_eq!(change(&account, 0, 9), (newer, None));
-    assert_eq!(change(&account, 0, 1), (None, None));
+    // One of the form from before says nothing of what this version needs to know.
+    assert_eq!(change(&account, 0, 1), (damaged, None));
+    assert_eq!(change(&account, 0, 2), (None, None));
     assert_eq!(change(&account, 60, 255), (damaged, None));
     assert_eq!(change(&page, 60, 255), (damaged, damaged));
     assert_eq!(change(&page, 0, 9), (damaged, newer));
@@ -782,7 +784,7 @@ fn what_is_saved_says_which_account_it_is_and_what_it_began_with() {
     buy(&mut ledger, 2, 1);
     let save = ledger.save();
     let (_, value) = save.values.last().unwrap();
-    assert_eq!(value[..4], 1_u32.to_le_bytes(), "the version");
+    assert_eq!(value[..4], 2_u32.to_le_bytes(), "the version");
     let mut from = Reader::new(value).unwrap();
     let texts = [(); 3].map(|()| from.text().unwrap());
     assert_eq!(texts, ["main", MARKET, "USD"]);

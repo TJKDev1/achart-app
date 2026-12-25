@@ -48,6 +48,9 @@ fn the_market_is_named_at_once_and_its_terms_follow() {
     assert_eq!(text(row, "market"), "src.kraken:ETH/BTC");
     assert_eq!(text(row, "currency"), "BTC");
     assert_eq!(NUMBERS.map(|name| number(row, name)), [None; 4]);
+    // It is the same for every pair, so there is nothing to ask.
+    let exits = &row.column("exits").unwrap().values;
+    assert_eq!(exits, &ColumnValues::I64(vec![1]));
     let columns = row.columns().iter().map(|column| column.name.as_str());
     let schema = market_schema();
     assert!(columns.eq(schema.columns.iter().map(|column| column.name.as_str())));
