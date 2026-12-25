@@ -1,8 +1,9 @@
 //! Where the parts of the ticket stand.
 //!
 //! The rows of the order hang from the top, and the sums and the button stand at the foot, so choosing
-//! something or getting a note moves neither a field nor the button. In a low panel the rows move
-//! closer. All of it is in the theme's lengths.
+//! something or getting a note moves neither a field nor the button. In a panel too low for all that
+//! can come, the button still stays, and the rows move closer once what shows has no room. All of it is
+//! in the theme's lengths.
 
 use achart_sdk::draw::Rect;
 use achart_sdk::draw::theme::{LengthToken, Lengths};
@@ -125,17 +126,47 @@ impl Sizes {
         self.control + 3.0 * self.small
     }
 
-    /// The height of the rows without the spaces between them, and how many of these there are. It is
-    /// for as many exits as an order may carry, whether this one does or not, and for a sale too, so
-    /// that a choice moves nothing.
-    fn rows(self, most_exits: usize) -> (f32, f32) {
+    /// The height of the rows with the spaces between them, for as many exits as an order may carry,
+    /// whether this one does or not, and for a sale too, so that a choice doesn't move the button.
+    fn most_rows(self, most_exits: usize) -> f32 {
         let fields = 2.0 * self.control + 2.0 * self.row();
-        match most_exits {
+        let (rows, gaps) = match most_exits {
             // A sale has its line there, and one more of its sums.
             0 => (fields + self.caption() + self.line + self.between, 4.0),
             1 => (fields + self.control + self.row(), 5.0),
             _ => (fields + self.control + 2.0 * self.row(), 6.0),
+        };
+        rows + gaps * self.medium
+    }
+
+    /// The height of the rows that show, without the spaces under them, and how many of these there
+    /// are.
+    fn rows(self, shape: Shape) -> (f32, f32) {
+        let fields = 2.0 * self.control + 2.0 * self.row();
+        if shape.is_sale {
+            return (fields + self.caption(), 5.0);
         }
+        let mut all = (fields, 4.0);
+        if shape.has_exits {
+            all = (all.0 + self.control, all.1 + 1.0);
+        }
+        for _ in shape.exits.iter().filter(|is_on| **is_on) {
+            all = (all.0 + self.row(), all.1 + 1.0);
+        }
+        all
+    }
+
+    /// The space under each row if they reach down to `end`, no more than the theme's and never none.
+    /// `None` if they have no room even with the least.
+    fn gap(self, shape: Shape, end: f32) -> Option<f32> {
+        let (rows, gaps) = self.rows(shape);
+        let gap = (end - self.top() - rows) / gaps;
+        (gap >= self.least_gap()).then_some(gap.min(self.medium))
+    }
+
+    /// The space between two rows in a panel that is too low.
+    fn least_gap(self) -> f32 {
+        self.small / 2.0
     }
 
     /// The height from the last row to the panel's foot, with two sums, a note of two lines and the
@@ -202,14 +233,27 @@ impl Places {
 
     pub(crate) fn of(shape: Shape, lengths: &Lengths) -> Self {
         let sizes = Sizes::of(lengths);
-        let (rows, gaps) = sizes.rows(shape.most_exits);
-        let most = sizes.top() + rows + gaps * sizes.medium + sizes.foot();
+        let most = sizes.top() + sizes.most_rows(shape.most_exits) + sizes.foot();
         let bottom = shape.height.min(most);
-        let spare = bottom - (sizes.top() + rows + sizes.foot());
+        let (note, button) = foot(shape, sizes, bottom);
+        let above = if shape.note_lines > 0 {
+            note.y - sizes.medium
+        } else {
+            // Without a note its space above the button stays.
+            button.map_or(bottom, |button| button.y) - 2.0 * sizes.medium
+        };
+        let mut sums = sums(shape, sizes, above);
+        let rule = sums.first().map_or(above, |first| first.y - sizes.medium);
+        let gap = sizes.gap(shape, rule).unwrap_or_else(|| {
+            // The rows need the room of the sums.
+            sums.clear();
+            let gap = sizes.gap(shape, above);
+            gap.unwrap_or(sizes.least_gap())
+        });
         let width = (shape.width - 2.0 * sizes.margin()).max(0.0);
         let mut column = Column {
             y: sizes.top(),
-            gap: (spare / gaps).min(sizes.medium).max(0.0),
+            gap,
             x: sizes.margin(),
             width,
         };
@@ -233,18 +277,6 @@ impl Places {
             let fields = fields.filter(|(_, is_on)| *is_on);
             rows.extend(fields.map(|(field, _)| column.row(field, sizes)));
         }
-        let last = if shape.is_sale {
-            changes.y + changes.height
-        } else {
-            column.y - column.gap
-        };
-        let (note, button) = foot(shape, sizes, bottom);
-        let above = if shape.note_lines > 0 {
-            note.y - sizes.medium
-        } else {
-            // Without a note its space above the button stays.
-            button.map_or(bottom, |button| button.y) - 2.0 * sizes.medium
-        };
         Self {
             heading: sizes.heading(width),
             side,
@@ -252,7 +284,7 @@ impl Places {
             rows,
             exit,
             changes,
-            sums: sums(shape, sizes, (last, above)),
+            sums,
             note,
             button,
         }
@@ -276,9 +308,8 @@ fn foot(shape: Shape, sizes: Sizes, bottom: f32) -> (Rect, Option<Rect>) {
     (foot(under, sizes.note(shape.note_lines)), button)
 }
 
-/// The lines of the sums, down to `above` and under what ends at `last`. In a panel too low for them
-/// there are none.
-fn sums(shape: Shape, sizes: Sizes, (last, above): (f32, f32)) -> Vec<Rect> {
+/// The lines of the sums, down to `above`.
+fn sums(shape: Shape, sizes: Sizes, above: f32) -> Vec<Rect> {
     let count = if shape.is_sale { 3 } else { 2 };
     let mut y = above + sizes.between;
     let mut lines = Vec::new();
@@ -290,9 +321,6 @@ fn sums(shape: Shape, sizes: Sizes, (last, above): (f32, f32)) -> Vec<Rect> {
             width: (shape.width - 2.0 * sizes.margin()).max(0.0),
             height: sizes.line,
         });
-    }
-    if y - sizes.medium < last {
-        return Vec::new();
     }
     lines.reverse();
     lines
