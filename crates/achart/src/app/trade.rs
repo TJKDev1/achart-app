@@ -101,7 +101,7 @@ impl AChart {
         match broker::set_up(host, chart) {
             Ok(_) => {
                 host.graph_mut().end_group();
-                self.choose_account(window);
+                self.choose_account(host, window);
             }
             Err(error) => {
                 charts::abandon(host, &mut self.windows);
@@ -154,14 +154,14 @@ impl AChart {
             }
         }
         host.graph_mut().end_group();
-        self.choose_account(window);
+        self.choose_account(host, window);
         true
     }
 
     /// Lets the panels in `window` order at the account of its market, which the user just chose.
-    pub(super) fn choose_account(&mut self, window: WindowKey) {
+    pub(super) fn choose_account(&mut self, host: &Host, window: WindowKey) {
         if let Some(open) = self.windows.window(window) {
-            self.desk.choose(open.panels());
+            self.desk.choose(host, open.panels());
         }
     }
 

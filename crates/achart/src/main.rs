@@ -182,7 +182,7 @@ fn prepare(reports: &mut Vec<String>) -> Result<Launch, Box<dyn Error>> {
     let saver = saver_for(started, as_saved, &opening, &mut host, &windows);
     add_recent(&mut recent, saver.as_ref());
     let app = AChart {
-        desk: app::Desk::opened(host.graph(), &windows),
+        desk: app::Desk::opened(),
         bars,
         dialogs,
         notices,

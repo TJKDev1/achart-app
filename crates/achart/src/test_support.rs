@@ -226,6 +226,13 @@ const fn panel_named(id: &'static str, name: &'static str) -> StaticManifest {
 /// Loads the order ticket and the positions panel themselves. The ticket gets the permission to order,
 /// which it asks for once it can send.
 pub(crate) fn load_trading_panels(host: &mut Host) {
+    load_ticket(host, false);
+    let positions = achart_host_wasmtime::build_plugin!("achart-plugin-panel-positions").unwrap();
+    host.load_plugin(&positions, &[]).unwrap();
+}
+
+/// Loads the order ticket itself, or a `newer` version of it.
+pub(crate) fn load_ticket(host: &mut Host, newer: bool) {
     const TICKET: StaticManifest = StaticManifest {
         permissions: &[
             StaticPermission::Clipboard,
@@ -233,14 +240,17 @@ pub(crate) fn load_trading_panels(host: &mut Host) {
         ],
         ..panel_named(TICKET_ID, "Order")
     };
+    const NEWER: StaticManifest = StaticManifest {
+        version: "1.0.1",
+        ..TICKET
+    };
     const LEN: usize = TICKET.encoded_len();
     let ticket = achart_host_wasmtime::build_plugin!("achart-plugin-panel-ticket").unwrap();
-    let manifest = TICKET.encode::<LEN>().unwrap().to_vec();
+    let manifest = if newer { NEWER } else { TICKET };
+    let manifest = manifest.encode::<LEN>().unwrap().to_vec();
     let ticket = with_sections(&ticket, &[(manifest::SECTION, manifest)]);
     let grants = [Permission::Clipboard, Permission::Orders(Orders::Paper)];
     host.load_plugin(&ticket, &grants).unwrap();
-    let positions = achart_host_wasmtime::build_plugin!("achart-plugin-panel-positions").unwrap();
-    host.load_plugin(&positions, &[]).unwrap();
 }
 
 /// The wasm build of `test-plugins/faulty`, which fails when a test needs it to, in the place of the

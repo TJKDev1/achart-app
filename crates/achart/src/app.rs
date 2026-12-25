@@ -445,7 +445,7 @@ impl AChart {
         let mut recent = crate::open_recent(data.join(crate::recent::RECENT_FILE));
         crate::add_recent(&mut recent, saver.as_ref());
         let app = Self {
-            desk: Desk::opened(host.graph(), &windows),
+            desk: Desk::opened(),
             bars,
             dialogs,
             windows,
@@ -681,11 +681,13 @@ impl AChart {
                     view,
                 },
             ),
-            // A panel shows what its own plugin draws, so the app has nothing to add to it, and the
-            // in-app install flow isn't wired yet.
-            ShellEffect::PanelOpened { .. }
-            | ShellEffect::PanelClosed { .. }
-            | ShellEffect::Install => false,
+            // A panel shows what its own plugin draws, so the app has nothing to add to it.
+            ShellEffect::PanelOpened { node, .. } => {
+                self.desk.choose(host, &[node]);
+                false
+            }
+            // The in-app install flow isn't wired yet.
+            ShellEffect::PanelClosed { .. } | ShellEffect::Install => false,
         }
     }
 
@@ -1710,7 +1712,7 @@ impl AChart {
             .and_then(ChartWindow::focus)
             == Some(picked.chart)
         {
-            self.choose_account(picked.window);
+            self.choose_account(host, picked.window);
         }
         if edited {
             self.show_undo_toast(host, picked.window);
@@ -1855,10 +1857,12 @@ impl MultiWindowApp for AChart {
         // only when none of them used the key.
         self.latest_input = Some((window, size));
         let drawings = tools::drawing_count(host);
+        let chart = self.windows.window(window).and_then(ChartWindow::focus);
         let routed = self.keep_closed(host, |app, host| {
             app.windows.input(host, window, input, size)
         })?;
         self.offer_drawing_back(host, window, input, drawings);
+        self.see_press(host, window, input, chart);
         let shell_redraw = self.handle_shell_effects(host);
         let key_redraw = match input {
             Input::Key(key) if !routed.used => {

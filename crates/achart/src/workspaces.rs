@@ -665,7 +665,7 @@ impl AChart {
         self.windows = windows;
         self.told.keyboard.clear();
         self.watchlist = WatchlistState::new(host);
-        self.desk = Desk::opened(host.graph(), &self.windows);
+        self.desk = Desk::opened();
         // The old windows' keys may come back for the new ones.
         self.trust.forget_windows();
         self.notices = crate::start_notices(&started);

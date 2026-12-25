@@ -1768,13 +1768,19 @@ fails, it shows the account and can't order.
   input, the panel says "Account unreadable".
 - A panel starts over each time it turns to an account, and the line `since` is the time of that step. It
   shows nothing of the account from before it. On a market without an account all its wires go.
-- A panel that was there when the workspace opened shows its account and can't order until the user
-  clicks another chart, picks a symbol, adds an account or chooses Trade. The workspace may come from
-  somebody else, and its source can call its market what it likes, so another market alone isn't enough.
+- A panel shows its account at once and can't order before the user chose. They do that for one panel by
+  opening it, and for all of a window by choosing Trade, picking a symbol, adding an account, or a press
+  that puts another chart in use there. The workspace may come from somebody else, and an undo can bring
+  back a panel that it had. A market that changes its name isn't enough, since a source can call it what
+  it likes, nor is another chart in use by itself, as when the one before closes. The app keeps the
+  choice until the workspace closes, for the version of the plugin that the panel had then. Another
+  version starts without one, unless the plugin ships with the app.
+- A panel that stopped or left its window orders nowhere, and gets everything again once it is back. The
+  others of its plugin go on.
 - A panel whose update failed goes on drawing the rows it had. So its orders are disconnected right after
   that step, and it is told "Account unreadable", until an update works again. The engine doesn't do that
   itself yet (TJKDev1/achartengine#1176).
-- How far an account is comes from the broker's report. A plugin that stopped keeps its last one, so the
+- How far an account is comes from the broker's report. A broker that stopped keeps its last one, so the
   app asks for that first. "Loading" shows after half a second.
 - A price counts as live (`broker/price.rs`) if the broker's own source says that it is connected, a
   price came since it did, and the last one is less than 15 minutes old. A price came if the last bar

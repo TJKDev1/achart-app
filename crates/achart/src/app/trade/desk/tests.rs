@@ -6,10 +6,12 @@ use std::path::Path;
 use std::rc::Rc;
 
 use achart_core::Settings;
-use achart_desktop::{HandOrder, LogicalSize, MultiWindowApp as _, NewOrder, YourDefaults};
+use achart_desktop::{
+    HandOrder, LogicalSize, MultiWindowApp as _, NewOrder, ShellEffect, YourDefaults,
+};
 use achart_draw::Point;
 use achart_draw::input::{
-    Button, Input, Modifiers, NamedKey, PointerAction, PointerEvent, TextEvent,
+    Button, Input, Modifiers, NamedKey, PointerAction, PointerEvent, TextEvent, TouchEvent,
 };
 use achart_host::SettingsCodec as _;
 use achart_host::catalog::{Entry, EntryKind};
@@ -20,11 +22,14 @@ use crate::app::PALETTE_ADD;
 use crate::app::tests::{app_with_shell, open_other, press, primary_key};
 use crate::app::trade::ADD_PAPER;
 use crate::app::trade::tests::ticket::texts;
+use crate::bundled::{Bundled, PAPER_BROKER};
 use crate::charts;
 use crate::test_support::{
     FEED_ID, PROVIDER_ID, add_plugin_node, empty_folder, faulty_wasm, feed_wasm, find_text_origin,
-    line_wasm, load_paper, load_trading_panels, named_key_press, positions_wasm, provider_wasm,
+    line_wasm, load_paper, load_ticket, load_trading_panels, named_key_press, positions_wasm,
+    provider_wasm,
 };
+use crate::trust::Trust;
 
 const SIZE: LogicalSize<u32> = LogicalSize::new(1200, 800);
 const MODE: &str = "toggle-trade";
@@ -71,6 +76,38 @@ impl Trading {
         trading.run(MODE);
         trading.steps(6);
         trading
+    }
+
+    /// The same with a ticket that a test can [`stop`](Self::stop).
+    fn faulty(name: &str) -> Self {
+        let (mut app, mut host) = app_with_shell(&empty_folder(name));
+        load_paper(&mut host);
+        load_trading_panels(&mut host);
+        host.unload_plugin(TICKET).unwrap();
+        let grants = [Permission::Orders(Orders::Paper)];
+        host.load_plugin(&faulty_wasm(TICKET), &grants).unwrap();
+        host.load_plugin(&feed_wasm(), &[]).unwrap();
+        app.rebuild_keymap(&mut host);
+        let mut trading = Self::on(app, host);
+        trading.run(MODE);
+        trading.steps(6);
+        trading
+    }
+
+    /// Has `ticket` stop with an error.
+    fn stop(&mut self, ticket: NodeId) {
+        let mut traps = self.host.graph().description(ticket).unwrap().clone();
+        traps.settings = Settings::new().with("traps", true).encode().unwrap();
+        self.host.replace(ticket, traps).unwrap();
+        self.may_fail = true;
+        self.step();
+        self.host.graph_mut().wake(ticket);
+        self.steps(2);
+    }
+
+    /// Where the orders of the ticket go.
+    fn orders_at(&self) -> Option<NodeId> {
+        self.host.panel_broker(self.panels()[0])
     }
 
     fn chart(&self) -> ChartId {
@@ -127,10 +164,7 @@ impl Trading {
                 point: Point::new(x, 300.0),
                 modifiers: Modifiers::default(),
             });
-            let windows = &mut self.app.windows;
-            windows
-                .input(&mut self.host, self.window, &input, SIZE)
-                .unwrap();
+            self.send(&input);
         }
     }
 
@@ -235,6 +269,30 @@ impl Trading {
                 modifiers: Modifiers::NONE,
             }));
         }
+    }
+
+    /// Fills in the ticket for two at 50, below the made-up prices, in a window whose presses count.
+    /// Also returns the clock of the presses and where the button is.
+    fn filled_in(mut self) -> (Self, Rc<Cell<u64>>, Point) {
+        let clock = Rc::new(Cell::new(0));
+        let shared = Rc::clone(&clock);
+        self.host = self.host.with_press_clock(Rc::new(move || shared.get()));
+        self.host.note_window_active(self.window, true);
+        let limit = self.find("Limit");
+        self.press_at(limit, &clock);
+        for (label, typed) in [("Price", "50"), ("Size", "2")] {
+            let field = self.find(label);
+            self.press_at(Point::new(field.x + 90.0, field.y), &clock);
+            self.send(&named_key_press(NamedKey::End));
+            for _ in 0..20 {
+                self.send(&named_key_press(NamedKey::Backspace));
+            }
+            let text = TextEvent::Commit(typed.into());
+            self.app.text(&mut self.host, self.window, text).unwrap();
+        }
+        self.send(&named_key_press(NamedKey::Tab));
+        let button = self.find("Paper buy 2");
+        (self, clock, button)
     }
 
     /// Puts two charts side by side: `ONE`, which is in use, and `TWO`, each with an account.
@@ -570,7 +628,7 @@ fn a_market_that_is_known_late_is_no_choice_of_the_user() {
     let (chart, one) = (trading.chart(), trading.broker("ONE"));
     let ticket = trading.panels()[0];
     trading.host.set_chart_symbol(chart, String::new()).unwrap();
-    trading.app.desk = Desk::opened(trading.host.graph(), &trading.app.windows);
+    trading.app.desk = Desk::opened();
     trading.step();
     assert_eq!(trading.app.desk.panels[&ticket].broker, None);
     trading.host.set_chart_symbol(chart, "ONE".into()).unwrap();
@@ -856,17 +914,7 @@ fn the_brokers_report_says_how_far_the_account_is() {
 #[test]
 fn a_panel_whose_update_failed_cant_order_before_one_works() {
     for is_network in [false, true] {
-        let (mut app, mut host) = app_with_shell(&empty_folder("desk-failed-update"));
-        load_paper(&mut host);
-        load_trading_panels(&mut host);
-        host.unload_plugin(TICKET).unwrap();
-        let grants = [Permission::Orders(Orders::Paper)];
-        host.load_plugin(&faulty_wasm(TICKET), &grants).unwrap();
-        host.load_plugin(&feed_wasm(), &[]).unwrap();
-        app.rebuild_keymap(&mut host);
-        let mut trading = Trading::on(app, host);
-        trading.run(MODE);
-        trading.steps(6);
+        let mut trading = Trading::faulty("desk-failed-update");
         trading.show_account("ONE");
 
         trading.show("TWO");
@@ -921,6 +969,7 @@ fn a_broker_and_a_source_that_stopped_dont_count_as_running() {
             values: &Settings::new(),
             variants: &[],
         };
+        let other = host.add_node(id, settings.clone(), defaults).unwrap();
         let node = host.add_node(id, settings, defaults).unwrap();
         assert!(!is_connected(&host, node), "it hasn't run");
         host.step(Timestamp(1)).unwrap();
@@ -933,17 +982,10 @@ fn a_broker_and_a_source_that_stopped_dont_count_as_running() {
         assert_eq!(reported, Some(ConnectionState::Connected), "as it was");
         assert!(!is_connected(&host, node));
         assert!(has_stopped(&host, node));
-        let is_broker = id == PAPER_BROKER;
-        let state = if is_broker {
-            State::Unreadable
-        } else {
-            State::Ready
-        };
-        assert_eq!(
-            state_of(&host, node),
-            state,
-            "that asks for the broker alone"
-        );
+        assert_eq!(state_of(&host, node), State::Unreadable);
+        // Another one of the same plugin runs on.
+        assert!(!has_stopped(&host, other) && is_connected(&host, other));
+        assert_eq!(state_of(&host, other), State::Ready);
     }
 }
 
@@ -1071,6 +1113,7 @@ fn a_wire_of_the_users_makes_the_account_unreadable() {
     let from = outputs_of(&trading.host, one).unwrap()[2];
     let to = ticket.input(3);
     trading.host.graph_mut().connect(from, to).unwrap();
+    assert!(!reads_broker(&trading.host, ticket, one));
     trading.steps(2);
     assert!(trading.draws("Account unreadable"));
     assert_eq!(trading.host.panel_broker(ticket), None);
@@ -1107,28 +1150,8 @@ fn a_wire_of_the_users_makes_the_account_unreadable() {
 fn a_press_right_after_a_click_on_the_other_chart_never_orders_there() {
     let mut trading = Trading::open("desk-same-turn");
     trading.beside_two();
-    let clock = Rc::new(Cell::new(0));
-    let shared = Rc::clone(&clock);
-    trading.host = trading.host.with_press_clock(Rc::new(move || shared.get()));
-    trading.host.note_window_active(trading.window, true);
+    let (mut trading, clock, button) = trading.filled_in();
     let ([ticket, _], one) = (trading.panels(), trading.broker("ONE"));
-    let limit = trading.find("Limit");
-    trading.press_at(limit, &clock);
-    for (label, typed) in [("Price", "50"), ("Size", "2")] {
-        let field = trading.find(label);
-        trading.press_at(Point::new(field.x + 90.0, field.y), &clock);
-        trading.send(&named_key_press(NamedKey::End));
-        for _ in 0..20 {
-            trading.send(&named_key_press(NamedKey::Backspace));
-        }
-        let text = TextEvent::Commit(typed.into());
-        trading
-            .app
-            .text(&mut trading.host, trading.window, text)
-            .unwrap();
-    }
-    trading.send(&named_key_press(NamedKey::Tab));
-    let button = trading.find("Paper buy 2");
 
     trading.press_at(Point::new(600.0, 300.0), &clock);
     let focus = trading.chart();
@@ -1173,28 +1196,11 @@ fn the_panels_stay_where_they_are_during_a_preview() {
 /// Such a panel says itself that it stopped, and the app has nothing to add.
 #[test]
 fn a_panel_that_stopped_isnt_followed_and_starts_with_everything_again() {
-    let (mut app, mut host) = app_with_shell(&empty_folder("desk-panel-stopped"));
-    load_paper(&mut host);
-    load_trading_panels(&mut host);
-    host.unload_plugin(TICKET).unwrap();
-    let grants = [Permission::Orders(Orders::Paper)];
-    host.load_plugin(&faulty_wasm(TICKET), &grants).unwrap();
-    host.load_plugin(&feed_wasm(), &[]).unwrap();
-    app.rebuild_keymap(&mut host);
-    let mut trading = Trading::on(app, host);
-    trading.run(MODE);
-    trading.steps(6);
+    let mut trading = Trading::faulty("desk-panel-stopped");
     trading.show_account("ONE");
     let ticket = trading.panels()[0];
     let working = trading.host.graph().description(ticket).unwrap().clone();
-    let settings = Settings::new().with("traps", true).encode().unwrap();
-    let mut traps = working.clone();
-    traps.settings = settings;
-    trading.host.replace(ticket, traps).unwrap();
-    trading.may_fail = true;
-    trading.step();
-    trading.host.graph_mut().wake(ticket);
-    trading.steps(2);
+    trading.stop(ticket);
     assert!(has_stopped(&trading.host, ticket));
     let desk = &trading.app.desk;
     assert!(!desk.panels.contains_key(&ticket));
@@ -1219,4 +1225,241 @@ fn every_panel_is_told_what_changed() {
     for panel in panels {
         assert_eq!(app.tell(host, panel), Ok(false));
     }
+}
+
+/// Two windows have the same plugin, and only one of its panels stops.
+#[test]
+fn a_ticket_that_stops_leaves_the_others_alone() {
+    let mut trading = Trading::faulty("desk-one-stops");
+    trading.show("TWO");
+    trading.add_paper();
+    trading.show("ONE");
+    trading.steps(6);
+    let (first, healthy) = (trading.window, trading.panels()[0]);
+    trading.window = open_other(&mut trading.app, &mut trading.host);
+    trading.show("ONE");
+    trading.run(MODE);
+    trading.steps(6);
+    trading.show_account("ONE");
+    let stops = trading.panels()[0];
+    trading.stop(stops);
+    assert!(has_stopped(&trading.host, stops) && !has_stopped(&trading.host, healthy));
+    assert_eq!(trading.host.panel_broker(stops), None);
+    assert!(!trading.app.desk.panels.contains_key(&stops));
+
+    trading.window = first;
+    trading.show_account("ONE");
+    trading.pick("TWO");
+    trading.step();
+    // Its first update there fails, which the app still notices.
+    assert!(trading.app.desk.failed.contains(&healthy));
+    assert_eq!(trading.host.panel_broker(healthy), None);
+    trading.host.graph_mut().wake(healthy);
+    trading.steps(2);
+    trading.show_account("TWO");
+}
+
+/// The panel isn't among those that the workspace opened with.
+#[test]
+fn a_ticket_that_an_undo_brings_back_into_an_opened_workspace_cant_order() {
+    let mut trading = Trading::open("desk-undo-opened");
+    trading.reopen();
+    let ticket = trading.panels()[0];
+    let windows = &mut trading.app.windows;
+    windows
+        .close_panel(&mut trading.host, trading.window, ticket)
+        .unwrap();
+    trading.steps(2);
+    trading.undo();
+    trading.steps(2);
+    let one = trading.broker("ONE");
+    assert_eq!(trading.panels()[0], ticket);
+    assert!(reads_broker(&trading.host, ticket, one));
+    assert_eq!(trading.orders_at(), None);
+}
+
+/// Only the user's own press on another chart chooses its account.
+#[test]
+fn another_chart_that_comes_into_use_by_itself_is_no_choice() {
+    let mut trading = Trading::open("desk-focus");
+    trading.beside_two();
+    trading.reopen();
+    assert_eq!(trading.orders_at(), None);
+    let pointer = |action| {
+        Input::Pointer(PointerEvent {
+            action,
+            point: Point::new(100.0, 20.0),
+            modifiers: Modifiers::NONE,
+        })
+    };
+    let press = pointer(PointerAction::Pressed(Button::Primary));
+    let closed = trading.chart();
+    // As if a shell did that while the pointer moved.
+    let is_other = |&(chart, _): &(ChartId, _)| chart != closed;
+    let (other, _) = trading.host.graph().charts().find(is_other).unwrap();
+    let (window, moved) = (trading.window, pointer(PointerAction::Moved));
+    trading
+        .app
+        .see_press(&trading.host, window, &moved, Some(other));
+    trading.steps(2);
+    assert_eq!(trading.orders_at(), None);
+
+    trading.run("close-chart");
+    trading.steps(2);
+    let two = trading.broker("TWO");
+    assert_ne!(trading.chart(), closed);
+    assert!(reads_broker(&trading.host, trading.panels()[0], two));
+    assert_eq!(trading.orders_at(), None);
+    // Also if a press on the shell closed it.
+    for before in [Some(closed), None, Some(trading.chart())] {
+        trading.app.see_press(&trading.host, window, &press, before);
+        trading.steps(2);
+        assert_eq!(trading.orders_at(), None);
+    }
+}
+
+#[test]
+fn only_a_press_is_one() {
+    let pointer = |action| {
+        Input::Pointer(PointerEvent {
+            action,
+            point: Point::new(0.0, 0.0),
+            modifiers: Modifiers::NONE,
+        })
+    };
+    let touch = |phase| {
+        Input::Touch(TouchEvent {
+            finger: 0,
+            phase,
+            point: Point::new(0.0, 0.0),
+        })
+    };
+    let key = named_key_press(NamedKey::Enter);
+    let mut held = key.clone();
+    if let Input::Key(event) = &mut held {
+        event.state = KeyState::Repeated;
+    }
+    for (input, is_one) in [
+        (pointer(PointerAction::Pressed(Button::Primary)), true),
+        (pointer(PointerAction::Released(Button::Primary)), true),
+        (pointer(PointerAction::Moved), false),
+        (pointer(PointerAction::Left), false),
+        (touch(TouchPhase::Started), true),
+        (touch(TouchPhase::Ended), true),
+        (touch(TouchPhase::Moved), false),
+        (key, true),
+        (held, false),
+    ] {
+        assert_eq!(is_press(&input), is_one, "{input:?}");
+    }
+}
+
+#[test]
+fn another_version_of_the_ticket_orders_only_once_the_user_chooses_again() {
+    let mut trading = Trading::open("desk-version");
+    for is_seen in [false, true] {
+        for (newer, name) in [(true, "newer"), (false, "older")] {
+            trading.host.unload_plugin_keeping(TICKET).unwrap();
+            if is_seen {
+                trading.steps(2);
+            }
+            load_ticket(&mut trading.host, newer);
+            trading.steps(4);
+            assert_eq!(trading.orders_at(), None, "{name} {is_seen}");
+            trading
+                .app
+                .open_trade(&mut trading.host, trading.window, &[]);
+            trading.steps(4);
+            trading.show_account("ONE");
+        }
+    }
+}
+
+/// Those come with an update of the app, which the user made.
+#[test]
+fn another_version_of_a_ticket_that_ships_with_the_app_goes_on() {
+    let mut trading = Trading::open("desk-version-bundled");
+    let ships = Bundled {
+        id: TICKET,
+        grants: Vec::new(),
+        required: false,
+    };
+    let folder = crate::installed::folder_in(&trading.app.folder);
+    trading.app.trust = Trust::new(folder, vec![ships]);
+    trading.host.unload_plugin_keeping(TICKET).unwrap();
+    trading.steps(2);
+    load_ticket(&mut trading.host, true);
+    trading.steps(4);
+    trading.show_account("ONE");
+    // Another plugin in its place is none of the app's.
+    let ticket = trading.panels()[0];
+    assert!(trading.app.is_chosen(&trading.host, ticket));
+    let chosen = trading.app.desk.chosen.get_mut(&ticket).unwrap();
+    chosen.plugin = "other.ticket".to_owned();
+    assert!(!trading.app.is_chosen(&trading.host, ticket));
+    // Nor does it make a choice of its own.
+    trading.reopen();
+    assert_eq!(trading.orders_at(), None);
+}
+
+/// The shell opens one itself while there is no broker.
+#[test]
+fn a_panel_that_the_shell_opens_for_the_user_can_order() {
+    let mut trading = Trading::open("desk-shell-opens");
+    trading.reopen();
+    assert_eq!(trading.orders_at(), None);
+    let opened = ShellEffect::PanelOpened {
+        window: trading.window,
+        node: trading.panels()[0],
+        plugin: TICKET.to_owned(),
+    };
+    assert!(!trading.app.apply_shell_effect(&mut trading.host, opened));
+    trading.steps(2);
+    trading.show_account("ONE");
+}
+
+/// An order that is on its way would end if the panel were connected anew.
+#[test]
+fn an_order_that_waits_still_goes_out_after_the_user_chooses_trade() {
+    let (mut trading, clock, button) = Trading::open("desk-trade-waits").filled_in();
+    trading.press_at(button, &clock);
+    assert_eq!(trading.host.carry_out_panel_orders().len(), 1);
+    let (app, window) = (&mut trading.app, trading.window);
+    app.open_trade(&mut trading.host, window, &[]);
+    trading.steps(6);
+    let one = trading.broker("ONE");
+    assert_eq!(broker::resting(&trading.host), [(one, Some(1))]);
+}
+
+/// Each press counts for the panels that the window has then, also in a window that opened later.
+#[test]
+fn a_ticket_that_moves_into_a_window_can_order_after_a_click_there() {
+    let mut trading = Trading::open("desk-moved");
+    trading.reopen();
+    let (first, ticket) = (trading.window, trading.panels()[0]);
+    trading.window = open_other(&mut trading.app, &mut trading.host);
+    trading.show("TWO");
+    trading.add_paper();
+    trading.run("split-right");
+    trading.click(900.0);
+    trading.show("ONE");
+    trading.steps(6);
+    // The user has clicked both of its charts before.
+    for x in [100.0, 900.0, 100.0] {
+        trading.click(x);
+        trading.steps(2);
+    }
+    let windows = &mut trading.app.windows;
+    windows
+        .move_panel(&mut trading.host, ticket, trading.window)
+        .unwrap();
+    trading.steps(2);
+    let two = trading.broker("TWO");
+    assert!(reads_broker(&trading.host, ticket, two));
+    assert_eq!(trading.host.panel_broker(ticket), None);
+    assert_ne!(trading.window, first);
+    trading.click(900.0);
+    trading.steps(2);
+    let one = trading.broker("ONE");
+    assert_eq!(trading.host.panel_broker(ticket), Some(one));
 }

@@ -14,21 +14,23 @@
 //! A panel whose update failed goes on drawing the rows it had, which may be another account's. So it
 //! can't order until an update works again ([`AChart::hold_failed`]).
 //!
-//! A panel that was there when the workspace opened shows its account, but can't order until the user
-//! clicks another chart, picks a symbol, adds an account or chooses Trade: a workspace may come from
-//! somebody else. Another market alone doesn't count, as a source can call itself what it likes.
+//! A panel shows its account at once, but can't order before the user chose that: they opened the panel
+//! or chose Trade, clicked another chart, picked a symbol or added an account. A workspace may come from
+//! somebody else, and an undo can bring back a panel that it had. Another market or another chart in use
+//! alone doesn't count, as a source can call itself what it likes and a shell can change the chart. A
+//! new version of the panel's plugin starts without a choice too.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use achart_core::{ChartId, Graph, Licence, NodeId, OutputPort, RunError, Timestamp};
-use achart_desktop::{
-    BrokerChoice, ChartWindow, ConnectionState, DesktopError, Host, WindowKey, Windows,
-};
+use achart_desktop::{BrokerChoice, ConnectionState, DesktopError, Host, WindowKey, Windows};
+use achart_draw::input::{Input, KeyState, PointerAction, TouchPhase};
+use achart_host::StopSlot;
 use achart_host::panel::AppData;
 
 use super::{AChart, PANELS, TICKET};
 use crate::broker::price::{LastBar, LivePrice};
-use crate::bundled::PAPER_BROKER;
+use crate::installed::is_bundled;
 use crate::{broker, report};
 
 /// The names of the panels' data, each with the version of its layout. The plugins document the lines:
@@ -45,16 +47,21 @@ const LONG: i64 = 500_000_000;
 pub(crate) struct Desk {
     /// The time of the last step.
     now: Timestamp,
-    /// The panels that the workspace opened with, which can't order yet.
-    found: Vec<NodeId>,
-    /// The chart that was in use then in each window.
-    charts: BTreeMap<WindowKey, Option<ChartId>>,
+    /// The panels that the user let order since the workspace opened, each as it was then.
+    chosen: BTreeMap<NodeId, Build>,
     panels: BTreeMap<NodeId, Shown>,
     /// The panels whose last update failed.
     failed: BTreeSet<NodeId>,
     prices: BTreeMap<NodeId, LivePrice<LastBar>>,
     /// Since when each broker has been loading its account.
     loading: BTreeMap<NodeId, Timestamp>,
+}
+
+/// The plugin that a panel runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Build {
+    plugin: String,
+    version: String,
 }
 
 /// What a panel shows.
@@ -72,16 +79,24 @@ struct Shown {
     is_broken: bool,
 }
 
+impl Build {
+    /// That of `panel`, if its plugin is loaded.
+    fn of(host: &Host, panel: NodeId) -> Option<Self> {
+        let plugin = &host.graph().description(panel)?.kind;
+        let manifest = host.manifest(plugin)?;
+        Some(Self {
+            plugin: plugin.clone(),
+            version: manifest.version.clone(),
+        })
+    }
+}
+
 impl Desk {
-    /// The desk of a workspace that has just opened, with `windows`.
-    pub(crate) fn opened(graph: &Graph, windows: &Windows) -> Self {
-        let found = panels_in(graph, windows);
-        let keys = windows.keys().into_iter();
-        let charts = keys.map(|key| (key, windows.window(key).and_then(ChartWindow::focus)));
+    /// The desk of a workspace that has just opened.
+    pub(crate) fn opened() -> Self {
         Self {
             now: Timestamp(0),
-            found: found.into_iter().map(|(panel, _)| panel).collect(),
-            charts: charts.collect(),
+            chosen: BTreeMap::new(),
             panels: BTreeMap::new(),
             failed: BTreeSet::new(),
             prices: BTreeMap::new(),
@@ -92,8 +107,10 @@ impl Desk {
     /// Lets the `panels` order, as the user chose the account of their market. The next step gives each
     /// that can't yet everything again, also one whose account couldn't be shown. One that can stays
     /// connected, or an order that is on its way would end.
-    pub(super) fn choose(&mut self, panels: &[NodeId]) {
-        self.found.retain(|found| !panels.contains(found));
+    pub(in crate::app) fn choose(&mut self, host: &Host, panels: &[NodeId]) {
+        let builds = panels.iter().map(|&panel| (panel, Build::of(host, panel)));
+        let loaded = builds.filter_map(|(panel, build)| Some((panel, build?)));
+        self.chosen.extend(loaded);
         self.panels
             .retain(|panel, shown| shown.choice.is_some() || !panels.contains(panel));
     }
@@ -103,8 +120,6 @@ impl Desk {
         self.now = now;
         let graph = host.graph();
         let is_there = |node: &NodeId| graph.description(*node).is_some();
-        // A panel that is started again has nothing of what it was given.
-        self.panels.retain(|panel, _| !has_stopped(host, *panel));
         self.prices.retain(|broker, _| is_there(broker));
         self.loading.retain(|broker, _| is_there(broker));
         for broker in broker::brokers(host) {
@@ -179,14 +194,11 @@ enum State {
     Unreadable,
 }
 
-/// How far the account of `broker` is, a node of [`PAPER_BROKER`]. That one reports it as a source
-/// reports its connection, which is an agreement with this app alone. A plugin that stopped keeps its
+/// How far the account of `broker` is, a node of the paper broker. That one reports it as a source
+/// reports its connection, which is an agreement with this app alone. A broker that stopped keeps its
 /// last report, and its rows would look as if they were current.
 fn state_of(host: &Host, broker: NodeId) -> State {
-    State::of(
-        host.logs().stopped(PAPER_BROKER).is_some(),
-        host.connection_state(broker),
-    )
+    State::of(has_stopped(host, broker), host.connection_state(broker))
 }
 
 impl State {
@@ -203,15 +215,15 @@ impl State {
     }
 }
 
-/// Whether `source` says that it is connected, and its plugin still runs.
+/// Whether `source` says that it is connected, and still runs.
 fn is_connected(host: &Host, source: NodeId) -> bool {
     !has_stopped(host, source) && host.connection_state(source) == Some(ConnectionState::Connected)
 }
 
-/// Whether `node` is gone or its plugin stopped.
+/// Whether `node` has stopped. Another node of its plugin may still run.
 fn has_stopped(host: &Host, node: NodeId) -> bool {
-    let plugin = host.graph().description(node).map(|it| it.kind.as_str());
-    plugin.is_none_or(|plugin| host.logs().stopped(plugin).is_some())
+    let mut stops = host.logs().stops().into_iter();
+    stops.any(|it| it.slot == StopSlot::Node(node))
 }
 
 /// Whether `panel` is an order ticket.
@@ -225,6 +237,19 @@ fn may_order(host: &Host, panel: NodeId) -> bool {
     let description = host.graph().description(panel);
     let grants = description.and_then(|it| host.grants(&it.kind));
     grants.is_some_and(|grants| grants.orders().is_some())
+}
+
+/// Whether the user pressed or let go of something, and didn't only move or turn the wheel.
+fn is_press(input: &Input) -> bool {
+    match input {
+        Input::Pointer(event) => matches!(
+            event.action,
+            PointerAction::Pressed(_) | PointerAction::Released(_)
+        ),
+        Input::Touch(event) => matches!(event.phase, TouchPhase::Started | TouchPhase::Ended),
+        Input::Key(event) => event.state == KeyState::Pressed,
+        Input::Wheel(_) => false,
+    }
 }
 
 /// The outputs that a panel for trading reads for `broker`, in the order of its inputs
@@ -306,11 +331,11 @@ impl AChart {
     /// at `now`.
     pub(in crate::app) fn follow_market(&mut self, host: &mut Host, now: Timestamp) {
         self.desk.look(host, now);
+        self.leave_gone(host);
         // The market of a preview may be gone with it.
         if self.palette.layer.is_previewing() {
             return;
         }
-        self.see_clicks();
         for (panel, broker) in self.panels_and_brokers(host) {
             let known = self.desk.panels.get(&panel);
             if let Some(known) = known.filter(|known| known.broker == broker) {
@@ -323,23 +348,45 @@ impl AChart {
                     continue;
                 }
             }
-            let may_order = !self.desk.found.contains(&panel) && may_order(host, panel);
+            let may_order = self.is_chosen(host, panel) && may_order(host, panel);
             self.turn_to(host, panel, broker, may_order);
         }
     }
 
-    /// Lets the panels of a window order once another chart is in use there than when the workspace
-    /// opened. Only the user does that.
-    fn see_clicks(&mut self) {
-        let is_other = |(key, chart): &(&WindowKey, &Option<ChartId>)| {
-            let window = self.windows.window(**key);
-            window.is_some_and(|window| window.focus() != **chart)
-        };
-        let clicked = self.desk.charts.iter().filter(is_other);
-        let keys: Vec<_> = clicked.map(|(&key, _)| key).collect();
-        for key in keys {
-            self.desk.charts.remove(&key);
-            self.choose_account(key);
+    /// Forgets each panel that stopped or that no window has any more. Once it is back it gets everything
+    /// again. The host has ended its orders.
+    fn leave_gone(&mut self, host: &Host) {
+        let mut followed = BTreeSet::new();
+        followed.extend(self.panels_and_brokers(host).into_iter().map(|it| it.0));
+        self.desk.panels.retain(|panel, _| followed.contains(panel));
+    }
+
+    /// Whether the user let `panel` order with the plugin that it runs now. A new version of one that
+    /// ships with the app is the app's own.
+    fn is_chosen(&self, host: &Host, panel: NodeId) -> bool {
+        let chosen = self.desk.chosen.get(&panel);
+        chosen.zip(Build::of(host, panel)).is_some_and(|(was, is)| {
+            let ships = is_bundled(&is.plugin, self.trust.bundled());
+            is.plugin == was.plugin && (is.version == was.version || ships)
+        })
+    }
+
+    /// Lets the panels in `window` order if the user's `input` put another chart in use there than the
+    /// one `before`. A chart that comes into use as that one closes is nobody's choice.
+    pub(in crate::app) fn see_press(
+        &mut self,
+        host: &Host,
+        window: WindowKey,
+        input: &Input,
+        before: Option<ChartId>,
+    ) {
+        let is_other = self.windows.window(window).is_some_and(|open| {
+            let is_open = |chart| open.view(chart).is_some();
+            let is_other = open.focus().is_some_and(|chart| Some(chart) != before);
+            is_other && before.is_some_and(is_open)
+        });
+        if is_press(input) && is_other {
+            self.choose_account(host, window);
         }
     }
 
