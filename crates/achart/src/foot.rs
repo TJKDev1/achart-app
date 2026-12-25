@@ -1,54 +1,82 @@
-//! The foot of a window, where a toast or a notice floats over the chart: how wide one may be,
-//! where it goes, and the line of text in it, which is measured rather than guessed.
+//! The foot of the charts, where a toast or a notice floats over them: how wide one may be, where it
+//! goes, and the line of text in it, which is measured rather than guessed.
 
 use achart_draw::text::{Measure, Metrics, Run};
 use achart_draw::theme::{ColorToken, FontToken, LengthToken, Theme, WeightToken};
 use achart_draw::{Command, Length, Paint, Point, Rect};
-
-use crate::picker::draw::Surface;
 
 /// The widest a toast or a notice gets, as in the design.
 const MAX_WIDTH: f32 = 640.0;
 /// What stands for the end of a line that is cut.
 const ELLIPSIS: char = '\u{2026}';
 
-/// The foot of a window.
+/// Where a toast or a notice floats: at the lower edge of `area`.
 #[derive(Clone, Copy)]
 pub(crate) struct Foot<'w> {
-    pub(crate) surface: Surface<'w>,
-    /// How far above the window's own foot it is, to clear what is drawn there.
-    pub(crate) above: f32,
+    pub(crate) theme: &'w Theme,
+    /// The part of the window it stands in, clear of what is under that.
+    pub(crate) area: Rect,
+    /// What it never covers, such as something on the chart to press.
+    pub(crate) avoid: &'w [Rect],
     pub(crate) measure: &'w dyn Measure,
 }
 
 impl Foot<'_> {
     /// The widest a panel gets here.
     pub(crate) fn widest(self) -> f32 {
-        let margin = self.surface.theme.length(LengthToken::LargeSpace);
-        // Window sizes are far below where `f32` loses whole pixels.
-        #[expect(clippy::cast_precision_loss, reason = "window sizes fit in f32")]
-        let window = self.surface.size.width as f32;
-        (window - 2.0 * margin).clamp(0.0, MAX_WIDTH)
+        let margin = self.theme.length(LengthToken::LargeSpace);
+        (self.area.width - 2.0 * margin).clamp(0.0, MAX_WIDTH)
     }
 
-    /// Where a panel of `width` goes: in the middle, its corner on a whole pixel.
+    /// Where a panel of `width` goes, its corner on a whole pixel: in the lowest free place, in the
+    /// middle or else at the left. Without a free one it goes to the foot, in the middle.
     pub(crate) fn place(self, width: f32) -> Rect {
-        let Surface { theme, size } = self.surface;
+        let Self { theme, area, .. } = self;
         let height = height(theme);
         let margin = theme.length(LengthToken::LargeSpace);
-        #[expect(clippy::cast_precision_loss, reason = "window sizes fit in f32")]
-        let (window_width, window_height) = (size.width as f32, size.height as f32);
-        Rect {
-            x: ((window_width - width) / 2.0).round(),
-            y: (window_height - height - margin - self.above).round(),
+        let lowest = Rect {
+            x: (area.x + (area.width - width) / 2.0).round(),
+            y: (area.y + area.height - height - margin).round(),
             width,
             height,
-        }
+        };
+        let left = (area.x + margin).round();
+        // The places just above each thing to avoid.
+        let raised = self.avoid.iter().map(|busy| self.above(*busy).floor());
+        let raised = raised.map(|y| y.min(lowest.y)).filter(|&y| y >= area.y);
+        let mut tops: Vec<f32> = raised.chain([lowest.y]).collect();
+        tops.sort_by(|a, b| b.total_cmp(a));
+        let places = tops
+            .into_iter()
+            .flat_map(|y| [lowest.x, left].map(|x| Rect { x, y, ..lowest }));
+        let mut free = places.filter(|place| self.is_free(*place));
+        free.next().unwrap_or(lowest)
+    }
+
+    /// The space a panel keeps to what it avoids: as much as a toast has over its button.
+    fn apart(self) -> f32 {
+        1.5 * self.theme.length(LengthToken::SmallSpace)
+    }
+
+    /// Where a panel just above `busy` has its top.
+    fn above(self, busy: Rect) -> f32 {
+        busy.y - self.apart() - height(self.theme)
+    }
+
+    /// Whether a panel at `place` keeps its space to all it avoids.
+    fn is_free(self, place: Rect) -> bool {
+        let apart = self.apart();
+        !self.avoid.iter().any(|&busy| {
+            place.x < busy.x + busy.width + apart
+                && place.x + place.width > busy.x - apart
+                && place.y < busy.y + busy.height + apart
+                && place.y > self.above(busy)
+        })
     }
 
     /// `text` at `size.text-md`, cut to end in an ellipsis if it is wider than `room`.
     pub(crate) fn line(self, text: &str, weight: WeightToken, room: f32) -> Line {
-        let size = self.surface.theme.length(LengthToken::TextMd);
+        let size = self.theme.length(LengthToken::TextMd);
         let measured = |text: &str| {
             self.measure.measure(&Run {
                 content: text,

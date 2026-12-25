@@ -1,5 +1,5 @@
 //! The toast after an undo or a redo: a few words and the button that walks the other way, at
-//! the foot of the window where the user pressed the key (SETTINGS.md §6, §10).
+//! the foot of the charts in the window where the user pressed the key (SETTINGS.md §6, §10).
 //!
 //! One shows at a time, for [`TOAST_FOR`] of the time the pointer isn't over it. A new toast
 //! takes the place of the one before, in whichever window. It goes as soon as the graph's
@@ -255,7 +255,7 @@ impl Toasts {
         let Some(shown) = self.shown.as_ref().filter(|shown| shown.window == window) else {
             return Vec::new();
         };
-        let theme = foot.surface.theme;
+        let theme = foot.theme;
         let Place {
             toast,
             label: (label_x, label),
@@ -299,7 +299,7 @@ struct Place {
 impl Place {
     /// Where `shown` goes at `foot`. The label may be cut, but the button always shows whole.
     fn new(shown: &Shown, foot: Foot<'_>) -> Self {
-        let theme = foot.surface.theme;
+        let theme = foot.theme;
         let padding = theme.length(LengthToken::LargeSpace);
         let button_padding = 1.5 * theme.length(LengthToken::MediumSpace);
         let button_height = theme.length(LengthToken::ControlHeight);

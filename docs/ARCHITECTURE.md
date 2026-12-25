@@ -811,8 +811,8 @@ runs the app's command named after the panel's plugin, which says "Window too na
 bar along the window's foot, under a window with a chart, names the active chart's source, how its
 connection stands as the source last reported it (Connected, Connecting, Reconnecting, Offline or
 Failed, the last two in `color.warning`), and the View's time zone as its city and a short offset,
-such as `New York UTC−5`. The app keeps its toasts and notices above the status bar and the chart's
-dates. Over a single chart the shell draws a top-left price readout and moves the chart's legend
+such as `New York UTC−5`. The app keeps its toasts and notices at the foot of the charts, above their
+dates (§14). Over a single chart the shell draws a top-left price readout and moves the chart's legend
 below it through the Charts item. The charts of a split have no readouts yet (#214). The readout
 writes the symbol, the source's name and the timeframe, then the price, which is the close of
 candles (engine ADR 0065), and its change and change in percent in `color.up-text`,
@@ -1048,15 +1048,19 @@ notice and its toast. `Windows::walked` opens it again as a new window, though: 
 every bar, since viewports stay out of the history, and its theme layer and its charts' are gone
 (engine ADR 0066).
 
-**The toast.** After an undo the window where the key was pressed shows "Undone: symbol changed" with
-a Redo button, and after a redo "Redone: …" with Undo; the button walks the other way. The words after
-the colon are the step's name in the graph's history, or what the toast of an app setting said. A
-step without a name shows "Undone" alone. A toast covers the chart, so the crosshair goes while the
-pointer is over it, but a drag that started on the chart goes on. One toast shows at a
-time, centred above the chart's dates and above a series problem's notice, and goes after 6
-seconds of the pointer being elsewhere. A walk that fails shows "Couldn't undo" or "Couldn't
-redo" and reports the error in full. The toast keeps the graph's revision after its walk and
-goes as soon as the revision moves on, so its button never walks back an edit made after it.
+**The toast.** After an undo the window where the key was pressed shows "Undone: symbol changed"
+with a Redo button, and after a redo "Redone: …" with Undo; the button walks the other way. The
+words after the colon are the step's name in the graph's history, or what the toast of an app
+setting said. A step without a name shows "Undone" alone. A toast covers the chart, so the crosshair
+goes while the pointer is over it, but a drag that started on the chart goes on. One toast shows at
+a time, and goes after 6 seconds of the pointer being elsewhere. It stands in the middle of the
+charts' lower edge, above their dates and above a series problem's notice, so it covers none of the
+panels around them, where orders are placed, changed and cancelled (#202). Where something on the
+chart must stay free, it goes left or up to the lowest free place. While Settings or the plugin
+manager is open, it stands at the foot of the window, above the status bar. A walk that fails shows
+"Couldn't undo" or "Couldn't redo" and reports the error in full. The toast keeps the graph's
+revision after its walk and goes as soon as the revision moves on, so its button never walks back an
+edit made after it.
 
 Two of SETTINGS.md §10's toast rules wait: it pauses while focused, but the app has no keyboard
 focus outside the picker yet, and its button has no pressed state, since a press acts at once.
