@@ -21,7 +21,7 @@ use achart_desktop::{
 };
 
 use super::AChart;
-use super::desk::LONG;
+use super::desk::{Desk, LONG};
 use crate::broker::Names;
 use crate::toast::OrderToast;
 use books::Books;
@@ -32,6 +32,8 @@ mod words;
 
 /// The word on the button of a toast that cancels an order.
 const CANCEL: &str = "Cancel";
+/// How long an order may go without news before the user may send another one beside it.
+const NEWS_WAIT: i64 = 30_000_000_000;
 /// How many orders the app remembers that can still be cancelled from their toast.
 const MOST_KEPT: usize = 64;
 
@@ -57,8 +59,12 @@ struct Followed {
     window: Option<WindowKey>,
     market: Market,
     what: What,
+    /// What it is for, or the order that it cancels. It has no size if nobody could say it.
+    size: NewOrder,
     place: Place,
     requested: Timestamp,
+    /// When the app last heard something new of it.
+    heard: Timestamp,
     /// What the toast says instead of what became of the order, or beside it.
     instead: Option<Said>,
     beside: Option<String>,
@@ -66,8 +72,9 @@ struct Followed {
     others: Vec<Target>,
     /// What last became of it.
     last: Option<Became>,
-    /// Whether the broker has listed it, from when on the ticket has forgotten it.
-    has_rested: bool,
+    /// Whether the ticket has forgotten it, or may have: the broker has listed it, or nobody knew of it
+    /// for a while.
+    is_forgotten: bool,
     /// What the toast says now.
     said: Option<Said>,
     /// Whether nothing more becomes of it.
@@ -86,11 +93,60 @@ enum Place {
     NotSent(HandOrderError),
 }
 
+/// An order whose outcome nobody knows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Unknown {
+    name: OrderName,
+    order: NewOrder,
+    /// Whether the user may send another one beside it.
+    is_due: bool,
+}
+
+impl Unknown {
+    /// The line that tells a panel of it (`market.rs` of `account-view`).
+    fn line(&self) -> String {
+        let OrderName { strategy, time, id } = self.name;
+        let price = |price: Option<f64>| price.map_or_else(String::new, |price| price.to_string());
+        let mut line = format!(
+            "unknown\t{}\t{id}\t{}\t{}\t{}",
+            time.0,
+            self.order.quantity,
+            price(self.order.limit),
+            price(self.order.stop)
+        );
+        if strategy {
+            line.push_str("\tstrategy");
+        }
+        line
+    }
+
+    /// The line that lets the ticket start another order beside it (`account.rs` of the ticket). An app
+    /// can't ask a paper broker again, so there is nothing to say of that.
+    fn line_for_another(&self) -> String {
+        format!("new-order\t{}\t{}\t", self.name.time.0, self.name.id)
+    }
+}
+
 /// An order to cancel, with what the app calls it.
 #[derive(Clone, Debug, PartialEq)]
 enum Target {
     Request(HandOrderRequest, String),
     Named(OrderName, String),
+}
+
+#[cfg(test)]
+impl Orders {
+    /// Has the last order be one that the broker answered and has no row of, as a refusal of its own that
+    /// it forgot when it started over.
+    pub(super) fn lose_last(&mut self) {
+        let one = self.followed.last_mut().unwrap();
+        one.place = Place::Broker(OrderName {
+            strategy: false,
+            time: one.requested,
+            id: 7,
+        });
+        one.last = None;
+    }
 }
 
 impl Orders {
@@ -129,6 +185,46 @@ impl Orders {
             }
         }
         unsettled
+    }
+
+    /// The lines for `panel` on the orders at `broker` whose outcome nobody knows at `now`. The ticket
+    /// also hears beside which ones it may start another.
+    ///
+    /// A ticket that was built anew since it sent an order knows nothing of that one, and would show an
+    /// empty form beside it. So it hears of such an order too while that is on its way.
+    pub(super) fn lines(
+        &self,
+        host: &Host,
+        (panel, broker): (NodeId, NodeId),
+        desk: &Desk,
+        is_ticket: bool,
+    ) -> Vec<String> {
+        let started = desk.shown_since(panel, broker);
+        let mut unknown: Vec<Unknown> = Vec::new();
+        let of_account = |one: &&Followed| one.order.broker == broker && one.has_account(host);
+        for one in self.followed.iter().filter(of_account) {
+            let is_new_to_it = one.order.panel == panel && one.since != started;
+            let mut now = one.clone();
+            let is_unknown = match now.became(host) {
+                Some(Became::Unknown) => true,
+                Some(Became::Sent) => is_new_to_it,
+                _ => false,
+            };
+            let Some(name) = now.name(host).filter(|_| is_unknown) else {
+                continue;
+            };
+            // The cancel of an order has that one's name.
+            if unknown.iter().all(|it| it.name != name) {
+                unknown.push(Unknown {
+                    name,
+                    order: one.size,
+                    is_due: desk.now().0.saturating_sub(one.heard.0) >= NEWS_WAIT,
+                });
+            }
+        }
+        let due = unknown.iter().filter(|it| is_ticket && it.is_due);
+        let due: Vec<_> = due.map(Unknown::line_for_another).collect();
+        unknown.iter().map(Unknown::line).chain(due).collect()
     }
 }
 
@@ -204,7 +300,7 @@ impl Followed {
             .last
             .filter(|last| !matches!(last, Became::Waits | Became::Sent));
         let became = rows(name);
-        self.has_rested |= matches!(became, Some(Became::Rests(_)));
+        self.is_forgotten |= matches!(became, Some(Became::Rests(_)));
         match became {
             // At the market it only waits for a price.
             Some(Became::Rests(_)) if self.is_at_market() => Some(Became::Waits),
@@ -327,6 +423,22 @@ fn what_of(host: &Host, broker: NodeId, request: OrderRequest) -> What {
     }
 }
 
+/// What `request` is for, or the order that it cancels.
+fn size_of(host: &Host, broker: NodeId, request: OrderRequest) -> NewOrder {
+    match request {
+        OrderRequest::Place(order) | OrderRequest::Replace { with: order, .. } => order,
+        OrderRequest::Close => {
+            let held = books::last_number(host, broker, "position");
+            NewOrder::market(-held.unwrap_or_default())
+        }
+        OrderRequest::Cancel(name) => {
+            let mut open = Books::of(host, broker).open();
+            let order = open.find(|order| order.name == name);
+            order.map_or_else(|| NewOrder::market(0.0), |order| order.as_new())
+        }
+    }
+}
+
 /// What a close says that the `unsettled` orders hold up.
 fn held_up(unsettled: &[(String, Option<Target>)]) -> Option<Said> {
     let has_cancel = unsettled.iter().any(|(_, target)| target.is_some());
@@ -381,8 +493,9 @@ impl AChart {
             Vec::new()
         };
         let is_held_up = place == Place::NotSent(HandOrderError::PositionUnsure);
+        // The host's own word for that (`after_unknown`) ends once the broker gets another setting.
         let unknown = unsettled.iter().find(|(_, target)| target.is_none());
-        let unknown = unknown.filter(|_| order.after_unknown && !is_held_up);
+        let unknown = unknown.filter(|_| !is_held_up);
         let one = Followed {
             number,
             order: order.clone(),
@@ -392,7 +505,9 @@ impl AChart {
             market: market_of(host, broker),
             what: what_of(host, broker, order.request),
             place,
+            size: size_of(host, broker, order.request),
             requested: self.desk.now(),
+            heard: self.desk.now(),
             instead: held_up(&unsettled).filter(|_| is_held_up),
             beside: unknown.map(|(order, _)| format!("{order} has no answer")),
             others: if is_held_up {
@@ -401,7 +516,7 @@ impl AChart {
                 Vec::new()
             },
             last: None,
-            has_rested: false,
+            is_forgotten: false,
             said: None,
             is_over: false,
         };
@@ -442,6 +557,10 @@ impl AChart {
             self.toasts.take_down(&one.key());
             return false;
         };
+        if one.last != Some(became) {
+            one.heard = self.desk.now();
+            one.is_forgotten |= one.last == Some(Became::Unknown);
+        }
         one.last = Some(became);
         let waited = self.desk.now().0.saturating_sub(one.requested.0);
         let is_cancel = matches!(one.what, What::Cancel(_));
@@ -484,17 +603,19 @@ impl AChart {
         !one.is_over || has_cancel
     }
 
-    /// Whether the ticket says itself that `one` `became` that. It only says so of its last order, and of
-    /// every one whose outcome is unknown, while it shows their account and until the broker has them.
+    /// Whether the ticket says itself that `one` `became` that. It hears of each order whose outcome
+    /// nobody knows as long as it shows the account. Of the others it only says it of its last one, if it
+    /// still knows that.
     fn ticket_tells(&self, host: &Host, one: &Followed, became: Became) -> bool {
-        let newest = self.desk.orders.newest.get(&one.order.panel);
-        let is_newest = newest == Some(&one.number) || became == Became::Unknown;
+        let PanelOrder { panel, broker, .. } = one.order;
+        let started = self.desk.shown_since(panel, broker);
+        let is_last = self.desk.orders.newest.get(&panel) == Some(&one.number);
+        let is_known = is_last && !one.is_forgotten && started == one.since;
         matches!(one.what, What::New(_))
-            && is_newest
-            && !one.has_rested
+            && started.is_some()
             && one.has_account(host)
-            && one.since.is_some()
-            && self.desk.shown_since(one.order.panel, one.order.broker) == one.since
+            && self.desk.is_readable(host, broker)
+            && (is_known || became == Became::Unknown)
             && self.shows_as_ticket(host, &one.order)
     }
 
@@ -517,17 +638,46 @@ impl AChart {
             self.desk.orders.followed.push(Followed {
                 number,
                 what: What::Cancel(word),
+                heard: self.desk.now(),
                 place,
                 instead: None,
                 beside: None,
                 others: Vec::new(),
                 last: None,
-                has_rested: false,
+                is_forgotten: false,
                 said: None,
                 is_over: false,
                 ..one.clone()
             });
         }
         self.tell_of_orders(host);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The broker counts a strategy's orders for themselves, so the same name can mean two.
+    #[test]
+    fn the_line_of_a_strategys_order_says_so() {
+        let order = NewOrder {
+            stop: Some(20.5),
+            ..NewOrder::market(-1.5)
+        };
+        let name = OrderName {
+            strategy: true,
+            time: Timestamp(12),
+            id: 3,
+        };
+        let mut unknown = Unknown {
+            name,
+            order,
+            is_due: true,
+        };
+        assert_eq!(unknown.line(), "unknown\t12\t3\t-1.5\t\t20.5\tstrategy");
+        unknown.name.strategy = false;
+        assert_eq!(unknown.line(), "unknown\t12\t3\t-1.5\t\t20.5");
+        assert_eq!(unknown.line_for_another(), "new-order\t12\t3\t");
     }
 }

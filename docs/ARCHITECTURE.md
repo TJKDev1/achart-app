@@ -1800,14 +1800,20 @@ order until its end is known, and no order ends without a word:
   waits. So does an order that hasn't been answered after half a second.
 - What went wrong, as in "Not sent", a refusal or "No answer", stands in the ticket that sent the order.
   The toast says it if that ticket doesn't: it is hidden, its window was closed, it shows another
-  account, or the order was placed before, since the ticket forgets it then. An order of any other panel
+  account or can't read it, or the order was placed before, since the ticket forgets it then. An order of any other panel
   always gets the toast, as that may be somebody else's plugin.
 - "No answer" stays until the user closes it. Nothing is sent again.
 - A close waits for the orders that could still change the position. If some hold it up, the toast names
-  them, and its Cancel cancels them.
+  them, and its Cancel cancels them. A close that goes out beside an order without an answer says so.
 - To the host a broker with another setting is another broker, and it never settles what it sent to the
   one before. The app knows an account by its name and market. If those are the same, it takes the word
   of the account's rows.
+- Both panels get a line `unknown` for each order whose outcome nobody knows, with its name, size and
+  prices. That is also one that the broker answered and has no row of. A ticket that was built anew
+  hears of its own order while that is on its way too, or it would show an empty form beside it. The line comes in the
+  step in which the outcome becomes unknown.
+- 30 seconds after the last news of such an order the ticket also gets a line `new-order` for it, the
+  oldest first, and lets the user start another one. The first one still counts as if it went through.
 - Nothing asks yet whether a stop may go, so whatever would remove one is refused with "Stop stays".
 
 An undo can go back past the step that added an account. Its orders wait then until a redo or the user

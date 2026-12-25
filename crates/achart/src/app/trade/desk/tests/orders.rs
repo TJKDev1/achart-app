@@ -112,6 +112,21 @@ impl User {
         trading.steps(6);
     }
 
+    /// The lines `unknown` and `new-order` that both panels got, those of the ticket last.
+    fn unknown(&self) -> [Vec<String>; 2] {
+        let [ticket, positions] = self.trading.panels();
+        [positions, ticket].map(|panel| {
+            let lines = self.trading.lines(panel).into_iter();
+            let is_it =
+                |line: &String| line.starts_with("unknown") || line.starts_with("new-order");
+            lines.filter(is_it).collect()
+        })
+    }
+
+    fn count_unknown(&self) -> [usize; 2] {
+        self.unknown().map(|lines| lines.len())
+    }
+
     fn resting(&self) -> Option<usize> {
         let resting = broker::resting(&self.trading.host);
         let one = self.trading.broker("ONE");
@@ -478,4 +493,257 @@ fn an_order_of_an_earlier_workspace_is_not_talked_about() {
         trading.app.tell_of_orders(&trading.host);
         assert_eq!(trading.says(text), is_told);
     }
+}
+
+/// As the engine's own steps go, which don't ask the app before.
+fn go_out(user: &mut User) {
+    let trading = &mut user.trading;
+    trading.host.step(Timestamp(trading.now + 1)).unwrap();
+    trading.app.delivered(&mut trading.host).unwrap();
+}
+
+/// The ticket hears of it in the same step, or it would open its form for a moment.
+#[test]
+fn an_order_without_an_outcome_keeps_the_ticket_shut_until_it_turns_up() {
+    let mut user = User::at(Trading::open("orders-unknown"));
+    user.fill_in();
+    user.press("Paper buy 2");
+    lose_answers(&mut user, 0.1);
+    assert_eq!(user.count_unknown(), [0, 0]);
+    go_out(&mut user);
+    let [positions, ticket] = user.unknown();
+    assert_eq!(positions, ticket);
+    let [line] = &ticket[..] else {
+        panic!("{ticket:?}");
+    };
+    let fields: Vec<_> = line.split('\t').collect();
+    assert_eq!(fields[0], "unknown");
+    assert_eq!(fields[3..], ["2", "50", ""]);
+    assert!(
+        !user.trading.says("Paper buy 2.0000 ONE"),
+        "the account loads"
+    );
+    assert!(!user.trading.says("Buy limit · No answer"));
+    user.trading.steps(4);
+    assert_eq!(user.count_unknown(), [0, 0]);
+    user.reads("Paper: buy limit placed");
+}
+
+/// Without a word of the app's the ticket would wait for a row that never comes.
+#[test]
+fn an_answer_that_the_broker_lost_lets_the_user_go_on_after_a_while() {
+    let mut user = User::at(Trading::open("orders-lost"));
+    user.fill_in();
+    user.press("Paper buy 2");
+    user.trading.steps(1);
+    user.trading.app.desk.orders.lose_last();
+    user.trading.steps(2);
+    let [positions, ticket] = user.unknown();
+    assert_eq!((positions.len(), ticket.len()), (1, 1));
+    assert!(user.trading.says("Outcome unknown"), "{:?}", user.toasts());
+    assert!(!user.trading.says("New order"));
+
+    user.trading.now += 29_000_000_000;
+    user.trading.step();
+    assert!(!user.trading.says("New order"));
+    user.trading.now += 1_000_000_000;
+    user.trading.steps(2);
+    let [positions, ticket] = user.unknown();
+    assert_eq!(positions.len(), 1, "it has no form");
+    let [unknown, another] = &ticket[..] else {
+        panic!("{ticket:?}");
+    };
+    let name = |line: &str| {
+        line.split('\t')
+            .skip(1)
+            .take(2)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    assert_eq!(name(unknown), name(another));
+    user.press("New order");
+    user.trading.steps(2);
+    // Its cash and that of the order that rests aren't free.
+    assert!(!user.trading.says("Outcome unknown"));
+    assert!(
+        user.trading.says("Free 9,799.20000000 "),
+        "{:?}",
+        user.toasts()
+    );
+    assert_eq!(user.count_unknown(), [1, 2]);
+}
+
+/// The ticket says that the account can't be read, and nothing of the order.
+#[test]
+fn no_answer_is_in_the_toast_while_the_ticket_cant_read_the_account() {
+    let mut user = User::at(Trading::open("orders-unreadable"));
+    user.fill_in();
+    user.press("Paper buy 2");
+    user.trading.steps(1);
+    user.trading.app.desk.orders.lose_last();
+    user.trading.steps(1);
+    assert!(!user.trading.says("Buy limit · No answer"));
+    // The broker is built anew, and doesn't get to run.
+    let one = user.trading.broker("ONE");
+    let same = user.trading.host.graph().description(one).unwrap().clone();
+    user.trading.host.replace(one, same).unwrap();
+    let start = user.trading.now;
+    for (waited, is_readable) in [(1, true), (LONG + 1, true), (LONG + 2, false)] {
+        let trading = &mut user.trading;
+        let now = Timestamp(start + waited);
+        trading.app.before_step(&mut trading.host, now).unwrap();
+        trading.app.delivered(&mut trading.host).unwrap();
+        assert_eq!(state_of(&trading.host, one), State::Loading);
+        assert_eq!(
+            trading.app.desk.is_readable(&trading.host, one),
+            is_readable
+        );
+        assert_eq!(trading.says("Buy limit · No answer"), !is_readable);
+    }
+}
+
+/// It would show an empty form beside an order that is on its way.
+#[test]
+fn a_ticket_that_is_built_anew_hears_of_an_order_that_is_on_its_way() {
+    let mut user = User::at(Trading::open("orders-rebuilt"));
+    user.fill_in();
+    user.press("Paper buy 2");
+    go_out(&mut user);
+    assert_eq!(user.count_unknown(), [0, 0]);
+    let ticket = user.trading.panels()[0];
+    let same = user
+        .trading
+        .host
+        .graph()
+        .description(ticket)
+        .unwrap()
+        .clone();
+    user.trading.host.replace(ticket, same).unwrap();
+    let now = Timestamp(user.trading.now + 2);
+    user.trading
+        .app
+        .before_step(&mut user.trading.host, now)
+        .unwrap();
+    let [positions, ticket] = user.unknown();
+    assert_eq!((positions.len(), ticket.len()), (0, 1));
+    user.trading.steps(4);
+    assert_eq!(user.count_unknown(), [0, 0]);
+    user.reads("Paper: buy limit placed");
+}
+
+/// Has the host never hear what became of what is on its way, as the broker gets another `fee`.
+fn lose_answers(user: &mut User, fee: f64) {
+    go_out(user);
+    let one = user.trading.broker("ONE");
+    let mut other = user.trading.host.graph().description(one).unwrap().clone();
+    let settings = Settings::decode(&other.settings).unwrap();
+    other.settings = settings.with("fee", fee).encode().unwrap();
+    user.trading.host.replace(one, other).unwrap();
+}
+
+/// Leaves Trade and comes back, as the panels order at a broker with other settings only then.
+fn choose_again(user: &mut User) {
+    user.trading.steps(6);
+    user.trading.run(MODE);
+    user.trading.run(MODE);
+    user.trading.steps(2);
+}
+
+/// What follows the name in the only line `unknown` of the ticket.
+fn sizes(user: &User) -> String {
+    let [_, ticket] = user.unknown();
+    let [line] = &ticket[..] else {
+        panic!("{ticket:?}");
+    };
+    let fields: Vec<_> = line.split('\t').skip(3).collect();
+    fields.join(" ")
+}
+
+#[test]
+fn a_cancel_and_a_close_without_an_answer_are_listed_with_what_they_are_about() {
+    let mut user = User::asking("orders-unknown-cancel", TICKET);
+    user.press("Ask buy");
+    user.next_price();
+    user.press("Ask close");
+    user.trading.steps(1);
+    user.trading.app.desk.orders.lose_last();
+    user.trading.steps(1);
+    assert_eq!(sizes(&user), "-1  ");
+    user.reads("Close · No answer");
+
+    let mut user = User::asking("orders-unknown-close", TICKET);
+    user.press("Ask limit");
+    user.trading.steps(4);
+    user.press("Ask cancel");
+    lose_answers(&mut user, 0.1);
+    go_out(&mut user);
+    assert_eq!(sizes(&user), "2 50 ");
+    user.trading.steps(6);
+    // The broker had it, and says so once it has started over.
+    assert_eq!(user.resting(), Some(0));
+    assert_eq!(user.count_unknown(), [0, 0]);
+    user.reads("Buy limit cancelled");
+}
+
+/// The ticket has forgotten it by then, whatever it is.
+#[test]
+fn a_refusal_that_turns_up_late_is_in_the_toast() {
+    let mut user = User::asking("orders-late-refusal", TICKET);
+    user.press("Ask too much");
+    lose_answers(&mut user, 0.1);
+    go_out(&mut user);
+    assert_eq!(user.count_unknown(), [1, 1]);
+    user.trading.steps(4);
+    assert_eq!(user.count_unknown(), [0, 0]);
+    user.reads("Paper refused sell market · Nothing free");
+}
+
+/// The account may hold more than the close takes, so the user has to know.
+#[test]
+fn a_close_beside_an_order_without_an_answer_says_so() {
+    let mut user = User::asking("orders-close-beside", TICKET);
+    user.press("Ask buy");
+    user.next_price();
+    user.press("Ask limit");
+    lose_answers(&mut user, 0.1);
+    choose_again(&mut user);
+    // The host still doesn't know of it. The account does.
+    user.press("Ask close");
+    user.next_price();
+    user.reads("Paper: sold 1.0000 ONE");
+
+    user.press("Ask buy");
+    user.next_price();
+    user.press("Ask limit");
+    lose_answers(&mut user, 0.2);
+    user.trading.steps(1);
+    user.trading.app.desk.orders.lose_last();
+    choose_again(&mut user);
+    user.press("Ask close");
+    user.next_price();
+    user.reads("Paper: sold 1.0000 ONE · buy limit 2.0000 ONE has no answer");
+}
+
+/// The ticket takes the one that is listed for its own as long as its own isn't.
+#[test]
+fn two_equal_orders_without_an_answer_are_both_listed_at_once() {
+    let mut user = User::at(Trading::open("orders-equal"));
+    user.fill_in();
+    user.press("Paper buy 2");
+    user.trading.steps(1);
+    user.trading.app.desk.orders.lose_last();
+    user.trading.steps(1);
+    user.trading.now += 30_000_000_000;
+    user.trading.steps(3);
+    user.press("New order");
+    user.trading.steps(1);
+    user.fill_in();
+    user.press("Paper buy 2");
+    lose_answers(&mut user, 0.1);
+    assert_eq!(user.count_unknown(), [1, 2], "the first one, and its form");
+    go_out(&mut user);
+    let [positions, ticket] = user.unknown();
+    assert_eq!((positions.len(), ticket.len()), (2, 3), "{ticket:?}");
+    assert_eq!(positions[..], ticket[..2]);
+    assert!(!user.trading.says("Paper buy 2.0000 ONE"));
 }

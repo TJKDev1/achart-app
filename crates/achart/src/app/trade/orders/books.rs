@@ -1,7 +1,7 @@
 //! What a paper broker's rows say of an order.
 
 use achart_core::{ColumnValues, Dataset, NodeId, Timestamp};
-use achart_desktop::{Host, OrderName};
+use achart_desktop::{Host, NewOrder, OrderName};
 
 use super::words::{Became, known, name_of};
 
@@ -27,6 +27,16 @@ pub(super) struct Resting {
 }
 
 impl Resting {
+    /// What it is for, as the user would place it.
+    pub(super) fn as_new(&self) -> NewOrder {
+        NewOrder {
+            limit: self.limit,
+            stop: self.stop,
+            closes: self.closes,
+            ..NewOrder::market(self.size)
+        }
+    }
+
     /// What the app calls it: `stop` or `target` if it came with another order, or as [`name_of`].
     pub(super) fn word(&self) -> String {
         match (self.is_exit, self.stop) {

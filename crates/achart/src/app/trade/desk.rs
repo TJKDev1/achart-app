@@ -76,6 +76,9 @@ struct Shown {
     /// The step from which on the panel's rows are that broker's. Without it the panel says that it
     /// loads.
     since: Option<Timestamp>,
+    /// Since when the panel knows what it asked for there: that step, or a later one in which it was built
+    /// anew.
+    started: Option<Timestamp>,
     /// What connects its orders to the broker.
     choice: Option<BrokerChoice>,
     /// Whether the panel couldn't be given the account, which isn't tried again before the user goes to
@@ -125,13 +128,30 @@ impl Desk {
         self.now
     }
 
-    /// Since when `panel` shows the account of `broker`, if it does.
+    /// Since when `panel` shows the account of `broker`, if it does, or since it was built anew there.
     pub(super) fn shown_since(&self, panel: NodeId, broker: NodeId) -> Option<Timestamp> {
         let shown = self.panels.get(&panel)?;
         let is_shown = shown.broker == Some(broker) && !shown.is_broken;
         shown
-            .since
+            .started
             .filter(|_| is_shown && !self.failed.contains(&panel))
+    }
+
+    /// Whether `broker` has been loading its account for so long that the panels say so.
+    fn loads_long(&self, broker: NodeId) -> bool {
+        let is_long = |since: &Timestamp| self.now.0.saturating_sub(since.0) > LONG;
+        self.loading.get(&broker).is_some_and(is_long)
+    }
+
+    /// Whether a panel can say what became of an order at `broker`. While the account can't be read it
+    /// says that instead. The moment that an account takes to load is too short for the user to miss a
+    /// word.
+    pub(super) fn is_readable(&self, host: &Host, broker: NodeId) -> bool {
+        match state_of(host, broker) {
+            State::Ready => true,
+            State::Loading => !self.loads_long(broker),
+            State::InUse | State::Unreadable => false,
+        }
     }
 
     /// Forgets what is gone from the graph, and looks at the prices that the last step brought.
@@ -184,9 +204,8 @@ impl Desk {
         ));
         let since = shown.and_then(|it| it.since);
         lines.extend(since.map(|since| format!("since\t{}", since.0)));
-        let is_long = |since: &Timestamp| self.now.0.saturating_sub(since.0) > LONG;
         match state_of(host, broker) {
-            State::Loading if self.loading.get(&broker).is_some_and(is_long) => {
+            State::Loading if self.loads_long(broker) => {
                 lines.push("loading\tlong".to_owned());
             }
             State::Loading => lines.push("loading".to_owned()),
@@ -194,6 +213,7 @@ impl Desk {
             State::Unreadable => lines.push("unreadable".to_owned()),
             State::Ready => {}
         }
+        lines.extend(self.orders.lines(host, (panel, broker), self, is_ticket));
         let price = self.prices.get(&broker).copied().unwrap_or_default();
         if price.is_live(self.now) {
             lines.push("connected".to_owned());
@@ -470,12 +490,19 @@ impl AChart {
         let Some(shown) = self.desk.panels.get_mut(&panel) else {
             return;
         };
-        if let Some(choice) = &shown.choice
-            && let Err(error) = host.connect_panel_to_broker(choice)
-        {
-            // The host connected it to none.
-            report(&format!("a panel can't order: {error}"));
-            shown.choice = None;
+        let Some(choice) = &shown.choice else {
+            return;
+        };
+        let has_ended = host.panel_broker(panel) != shown.broker;
+        match host.connect_panel_to_broker(choice) {
+            // Nothing has changed at the broker, so it is the panel that is another one now.
+            Ok(_) if has_ended => shown.started = Some(self.desk.now),
+            Ok(_) => {}
+            Err(error) => {
+                // The host connected it to none.
+                report(&format!("a panel can't order: {error}"));
+                shown.choice = None;
+            }
         }
     }
 
@@ -490,6 +517,7 @@ impl AChart {
         let shown = |since, is_broken| Shown {
             broker,
             since,
+            started: since,
             choice: None,
             is_broken,
         };
