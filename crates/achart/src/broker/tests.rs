@@ -22,6 +22,7 @@ use crate::workspace::{self, Location};
 mod changes;
 mod claim;
 
+const MILLISECOND: i64 = 1_000_000;
 const MINUTE: i64 = 60_000_000_000;
 /// A whole hour.
 const START: i64 = 1_766_592_000_000_000_000;
@@ -94,6 +95,10 @@ fn step(host: &mut Host, now: i64) {
         host.graph_mut().wake(source);
     }
     host.step(Timestamp(now)).unwrap();
+    // The host's answers to a claim or a save come in a step of their own, long before the next price.
+    for answered in 1..=2 {
+        host.step(Timestamp(now + answered * MILLISECOND)).unwrap();
+    }
 }
 
 /// The node that feeds the input at `place` of `broker`.
