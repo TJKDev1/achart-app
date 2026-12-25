@@ -1667,11 +1667,18 @@ market's terms, and the outputs of engine ADR 0105: `fills`, `hand_fills`, `open
   node claims its account when it is built (`storage::claim`) and reads it only once the answer is
   yes. A read before that could find nothing while the other node is about to save. After a no, orders
   are refused as `in-use`, cancels are dropped, since they would end what the other node placed, and it
-  claims again when something new comes, at most every 5 seconds. A claim that fails, as on a share
-  where nothing can be locked, is no account and not one in use. An open account is claimed again every
-  10 seconds at most, as another process can get it after a save-as whose lock failed (engine ADR
-  0021). Nothing is saved until the answer is there. After a no, what wasn't saved is refused, and the
-  account is read anew once the node gets it back.
+  claims again when something new comes, at most every 5 seconds. What came with that waits for the
+  answer, as the other node may be gone by then. A claim that fails, as on a share where nothing can be
+  locked, is no account and not one in use.
+- *An account that is lost.* An open account is claimed again every 10 seconds at most, as another
+  process can get it after a save-as whose lock failed (engine ADR 0021). Nothing is saved until the
+  answer is there. After a no, what wasn't saved is refused, and the account is read anew once the node
+  gets it back. That doesn't find every loss, nor at once. On a live market the node notices one about
+  ten seconds after the host knows of it, and later with a slow store, and until then both write. The
+  host may know of it much later itself, as it looks for a lost lock ever more rarely. Without an
+  update the node checks nothing. And if the other process closes again before the next check, the
+  answer is yes, and the node writes over what that process saved. That takes a lock that failed and
+  two processes one after the other, and it ends once the host holds the account (engine ADR 0107).
 - *Its state.* The outputs say nothing before there is an account, so the node reports how far it is
   with the call that a source reports its connection with: `Connecting` while it claims or reads,
   `Connected` with an account, `Offline` while another node has it, and `Error` if it can't be read or
@@ -1679,7 +1686,9 @@ market's terms, and the outputs of engine ADR 0105: `fills`, `hand_fills`, `open
   `Host::connection_state`. That is an agreement between `broker.paper` and this app alone, and it goes
   once the host holds the account (engine ADR 0107).
 - *Saving.* An answer is told only once it is saved. A save that the store refuses three times drops
-  the account and reads it again, and what was saved says which orders arrived. The refusals that the
+  the account and reads it again, and what was saved says which orders arrived: one of them in the
+  account is enough, since a save arrives whole. A new account takes no order before it is saved
+  itself, since pages without an account look like one that was lost. The refusals that the
   node gives itself, without an account or for another market, aren't saved.
 - *Old pages.* A reset leaves the pages of the account before behind. Once the new one is saved, and
   after each start, the node looks for them and deletes four in each update, or all at once if the

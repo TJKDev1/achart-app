@@ -532,9 +532,11 @@ fn an_account_that_another_node_has_is_neither_read_nor_written() {
     second.settle();
     assert_eq!(store.asked(Ask::Claim), 1);
     second.wait(BETWEEN_READS);
-    // It only asks again, so the other one still has it.
-    assert_eq!(second.send(&[order(3.0)]).in_use.len(), 1);
-    assert!(second.settle().is_silent());
+    // The other one still has it, which is known once the answer is there.
+    let mut told = second.send(&[order(3.0)]);
+    assert!(told.is_silent());
+    told.add(second.settle());
+    assert_eq!((told.in_use.len(), told.refused.len()), (1, 0));
     assert_eq!(store.0.borrow().values, kept);
 
     // The other one is gone. What it had is read, and isn't taken for a new account.
@@ -543,6 +545,46 @@ fn an_account_that_another_node_has_is_neither_read_nor_written() {
     second.price(100.0);
     let opened = second.settle().opened.unwrap();
     assert_eq!(opened.standing.position, 1.0);
+}
+
+/// The other window closed, and the next that happens is that the user cancels what rests.
+#[test]
+fn a_cancel_that_brings_the_next_claim_waits_for_its_answer() {
+    let store = Shared::default();
+    let mut run = Run::opened(&store);
+    run.send(&[limit(1.0, 50.0)]);
+    let name = run.now;
+    run.settle();
+    let cancel = Row {
+        id: Some(0),
+        cancels: Some(name),
+        ..Row::default()
+    };
+    for has_closed in [false, true] {
+        store.another_has("main", true);
+        let mut run = Run::new(&store);
+        run.settle();
+        assert_eq!(run.keeper.reported, Some(ConnectionState::Offline));
+        store.another_has("main", !has_closed);
+        run.wait(BETWEEN_READS);
+        let mut told = run.send(&[order(2.0), cancel]);
+        assert!(told.is_silent());
+        told.add(run.settle());
+        if has_closed {
+            assert!(told.in_use.is_empty() && told.refused.is_empty());
+            assert_eq!(told.opened.unwrap().open_orders.len(), 1);
+            assert_eq!(
+                told.news.last().unwrap().open_orders.len(),
+                1,
+                "the new one"
+            );
+        } else {
+            assert_eq!(told.in_use.len(), 1);
+            assert_eq!(run.ledger().unwrap().account().open_orders().len(), 1);
+        }
+        let open = run.ledger().unwrap().account().open_orders();
+        assert_eq!(open[0].name.time == name, !has_closed);
+    }
 }
 
 /// Each market's account is claimed by a name of its own.
@@ -718,6 +760,75 @@ fn what_was_in_doubt_ends_no_order_once_another_node_had_the_account() {
     let told = run.settle();
     assert_eq!(told.opened.unwrap().open_orders.len(), 3);
     assert!(told.news.is_empty());
+}
+
+/// The save arrived although the store said no, and another node went on with the account after that.
+#[test]
+fn an_order_in_doubt_that_the_account_has_after_all_isnt_refused() {
+    // One rests, and one ended at once. The last is in a page by the time the account is read.
+    for (doubted, resting, others) in [
+        (limit(1.0, 0.5), 1, 1),
+        (order(0.001), 0, 1),
+        (order(0.001), 0, PAGE),
+    ] {
+        let store = Shared::default();
+        let mut run = Run::opened(&store);
+        store.wrong(Ask::Set, Fault::Lies, WRITES);
+        let mut told = run.send(&[doubted]);
+        // This one comes after the save, which never had it.
+        store.be_slow(true);
+        told.add(run.send(&[order(2.0)]));
+        store.be_slow(false);
+        told.add(run.settle());
+        assert_eq!(run.keeper.reported, Some(ConnectionState::Error));
+        assert!(told.is_silent(), "nobody knows yet: {told:?}");
+
+        let mut other = Run::new(&store);
+        other.settle();
+        other.buy(others);
+
+        run.wait(BETWEEN_READS);
+        run.price(100.0);
+        let told = run.settle();
+        let refused: Vec<_> = told.refused.iter().map(|sent| sent.row.quantity).collect();
+        assert_eq!(refused, [Some(2.0)]);
+        let opened = told.opened.unwrap();
+        assert_eq!(opened.open_orders.len(), resting);
+        let stored = run.ledger().unwrap();
+        assert_eq!(opened.standing, stored.account().standing());
+        assert!(opened.standing.position > 0.0);
+    }
+}
+
+/// The other node may have deleted them, or have pages of the same name.
+#[test]
+fn old_pages_from_before_a_loss_are_looked_for_again() {
+    let store = Shared::default();
+    let started_over = || Wanted {
+        resets: 1,
+        ..wanted()
+    };
+    Run::with(&store, started_over()).settle();
+    let pages = (0..12).map(|page| (format!("orders:0:{page}:main"), Vec::new()));
+    store.0.borrow_mut().values.extend(pages);
+    let mut run = Run::with(&store, started_over());
+    run.open(|| ());
+    run.answers();
+    assert_eq!(store.asked(Ask::Delete), DELETES);
+    store.another_has("main", true);
+    run.wait(BETWEEN_CHECKS);
+    run.price(100.0);
+    run.settle();
+    store
+        .0
+        .borrow_mut()
+        .values
+        .retain(|key, _| !key.starts_with("orders:"));
+    store.another_has("main", false);
+    run.wait(BETWEEN_READS);
+    run.price(100.0);
+    assert!(run.settle().opened.is_some());
+    assert_eq!(store.asked(Ask::Delete), 0);
 }
 
 /// They may be the other node's by the time the answer is there.
@@ -1350,24 +1461,33 @@ fn a_full_store_loses_the_pages_from_before_a_reset_first() {
 /// Its pages would come first, and without an account they look like one that was lost.
 #[test]
 fn a_new_account_is_saved_before_its_first_orders() {
-    let store = Shared::default();
-    let mut run = Run::new(&store);
-    // These end at once, more than a page of them, and came before the account did.
-    let mut told = run.send(&vec![order(0.001); 130]);
-    for _ in 0..8 {
-        told.add(run.answers());
-        let keys = store.keys_now();
-        assert!(
-            keys.is_empty() || keys[0] == Ledger::key("main"),
-            "{keys:?}"
-        );
-        // It opens after an end of the app at any moment.
-        if !keys.is_empty() {
-            assert!(run.ledger().is_some());
+    // The orders come at any moment of the way. An account that waited for its market for so long is
+    // claimed again just when it opens.
+    for (waited, before) in [0, BETWEEN_CHECKS]
+        .into_iter()
+        .flat_map(|waited| (0..6).map(move |before| (waited, before)))
+    {
+        let store = Shared::default();
+        let mut run = Run::new(&store);
+        run.market = None;
+        run.settle();
+        run.wait(waited);
+        run.market = Some(market());
+        let mut told = Told::default();
+        for _ in 0..before {
+            told.add(run.answers());
         }
+        // These end at once, more than a page of them.
+        told.add(run.send(&vec![order(0.001); 130]));
+        for _ in 0..8 {
+            told.add(run.answers());
+            let keys = store.keys_now();
+            // It opens after an end of the app at any moment.
+            assert_eq!(run.ledger().is_some(), !keys.is_empty(), "{keys:?}");
+        }
+        assert_eq!(told.sums().1.len(), 130, "{waited} and {before}");
+        assert_eq!(run.ledger().unwrap().page_keys().count(), 1);
     }
-    assert_eq!(told.sums().1.len(), 130);
-    assert_eq!(run.ledger().unwrap().page_keys().count(), 1);
 }
 
 /// Two hundred orders end with it, which would take a page, and the old ones can't go yet.
