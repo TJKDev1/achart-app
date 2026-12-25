@@ -391,7 +391,6 @@ impl AChart {
             self.desk.wired.insert(panel, (broker, since));
             return Ok(since);
         }
-        self.desk.wired.remove(&panel);
         let graph = host.graph_mut();
         graph.begin_group_with_label(TIDY);
         let connected = outputs

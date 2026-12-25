@@ -350,6 +350,14 @@ fn whatever_fails_an_order_and_the_rows_beside_it_are_of_one_account() {
         trading.steps(3);
         // Nothing is tried again and again.
         assert_eq!(trading.host.graph().revision(), revision, "{fault:?}");
+        if let Fault::NoPrices = fault {
+            // Nor once it would work, before the user goes to another market.
+            let source = broker::source_of(trading.host.graph(), trading.broker("ONE")).unwrap();
+            let graph = trading.host.graph_mut();
+            graph.connect(source, broker.input(0)).unwrap();
+            trading.steps(2);
+            assert!(trading.draws("Account unreadable"));
+        }
 
         trading.show("ONE");
         trading.step();
@@ -381,6 +389,59 @@ fn a_panel_with_other_inputs_says_that_it_cant_show_the_account() {
     let revision = trading.host.graph().revision();
     trading.steps(3);
     assert_eq!(trading.host.graph().revision(), revision);
+}
+
+#[test]
+fn a_panel_that_lost_a_wire_or_was_built_anew_gets_its_account_again() {
+    let mut trading = Trading::open("desk-again");
+    let since = trading.show_account("ONE");
+    let ([ticket, positions], one) = (trading.panels(), trading.broker("ONE"));
+    let graph = trading.host.graph_mut();
+    graph.disconnect(ticket.input(1)).expect("a wire");
+    trading.step();
+    // Only this panel starts over.
+    let since_of = |panel| trading.app.desk.panels[&panel].since;
+    assert_eq!(since_of(ticket), Some(Timestamp(trading.now)));
+    assert_eq!(since_of(positions), Some(since));
+    assert!(reads_broker(&trading.host, ticket, Some(one)));
+    assert_eq!(trading.host.panel_broker(ticket), Some(one));
+
+    let description = trading.host.graph().description(ticket).unwrap().clone();
+    trading.host.replace(ticket, description).unwrap();
+    assert_eq!(trading.host.panel_broker(ticket), None);
+    trading.step();
+    assert_eq!(trading.host.panel_broker(ticket), Some(one));
+}
+
+/// As of a source that says its market only once it ran.
+#[test]
+fn a_market_that_is_known_late_is_no_choice_of_the_user() {
+    let mut trading = Trading::open("desk-late");
+    let (chart, one) = (trading.chart(), trading.broker("ONE"));
+    let ticket = trading.panels()[0];
+    trading.host.set_chart_symbol(chart, String::new()).unwrap();
+    trading.app.desk = Desk::opened(trading.host.graph(), &trading.app.windows);
+    trading.step();
+    assert_eq!(trading.app.desk.panels[&ticket].broker, None);
+    trading.host.set_chart_symbol(chart, "ONE".into()).unwrap();
+    trading.steps(2);
+    assert_eq!(trading.app.desk.panels[&ticket].broker, Some(one));
+    assert_eq!(trading.host.panel_broker(ticket), None);
+}
+
+#[test]
+fn the_panels_say_that_an_account_loads_only_after_a_while() {
+    let mut trading = Trading::new(&empty_folder("desk-loading"));
+    trading.run(MODE);
+    trading.step();
+    let ticket = trading.panels()[0];
+    let says = |trading: &Trading, line: &str| trading.lines(ticket).iter().any(|it| it == line);
+    assert!(says(&trading, "loading"));
+    trading.now += LONG;
+    trading.step();
+    assert!(says(&trading, "loading\tlong"));
+    trading.steps(6);
+    assert!(!says(&trading, "loading") && !says(&trading, "loading\tlong"));
 }
 
 /// A workspace may come from somebody else, with an account that isn't what its name says.
@@ -441,7 +502,7 @@ fn an_undo_brings_the_panels_back_with_their_market() {
     let source = charts::bars_of(trading.host.graph(), chart).unwrap().node;
     trading.show("TWO");
     trading.steps(2);
-    trading.show_account("TWO");
+    let second = trading.show_account("TWO");
     // Each of these is a step of its own here: the symbol, the bars and their source.
     for _ in 0..3 {
         trading.undo();
@@ -450,7 +511,8 @@ fn an_undo_brings_the_panels_back_with_their_market() {
     assert_eq!(trading.window, window);
     let shown = charts::bars_of(trading.host.graph(), chart).unwrap().node;
     assert_eq!(shown, source);
-    trading.show_account("ONE");
+    // The undo brought the wires back, and the rows start over with them.
+    assert!(trading.show_account("ONE") > second);
     assert!(trading.host.graph().can_redo(), "the undo changed no wire");
     for _ in 0..3 {
         trading.redo();
