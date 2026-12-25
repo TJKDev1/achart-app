@@ -149,7 +149,7 @@ impl Ledger {
     }
 
     /// The name that a node claims the account with this [id](Title::id) by. The host takes at most
-    /// [`MAX_CLAIM`] bytes, and an id can be longer. So this has the start of it, to be read in a log,
+    /// 64 bytes, and an id can be longer. So this has the start of it, to be read in a log,
     /// and a sum of all of it. Any letter will do, as the host writes the name in hex where it is a
     /// file's.
     #[must_use]

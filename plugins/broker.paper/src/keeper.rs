@@ -16,9 +16,9 @@
 //!
 //! # Reading
 //!
-//! The account is read at the first update after that. Nothing is there to tell until then, so the orders wait.
-//! With it come the pages that its last save wrote, since that save may have had answers that were
-//! never told.
+//! The account is read at the first update after that. Nothing is there to tell until then, so the
+//! orders wait. With it come the pages that its last save wrote, since that save may have had answers
+//! that were never told.
 //!
 //! If the store says that nothing is saved, and has no pages of such an account either, a new one
 //! begins, as soon as the steps of its market are known. The store lists its keys right before that,
