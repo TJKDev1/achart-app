@@ -158,8 +158,8 @@ impl AChart {
         true
     }
 
-    /// Lets the panels in `window` order at the account of its market, which the user just asked for.
-    fn choose_account(&mut self, window: WindowKey) {
+    /// Lets the panels in `window` order at the account of its market, which the user just chose.
+    pub(super) fn choose_account(&mut self, window: WindowKey) {
         if let Some(open) = self.windows.window(window) {
             self.desk.choose(open.panels());
         }

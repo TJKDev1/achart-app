@@ -11,17 +11,23 @@
 //! changed while the market stays the same, whatever chart the user clicks. On the way to a market
 //! without an account the wires stay as they are, and coming back costs no step either.
 //!
+//! A panel whose update failed goes on drawing the rows it had, which may be another account's. So it
+//! can't order until an update works again ([`AChart::hold_failed`]).
+//!
 //! A panel that was there when the workspace opened shows its account, but can't order until the user
-//! goes to another market, adds an account or chooses Trade: a workspace may come from somebody else.
+//! clicks another chart, picks a symbol, adds an account or chooses Trade: a workspace may come from
+//! somebody else. Another market alone doesn't count, as a source can call itself what it likes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use achart_core::{ChartId, Graph, Licence, NodeId, OutputPort, OutputVersion, Timestamp};
-use achart_desktop::{BrokerChoice, ConnectionState, Host, Windows};
+use achart_core::{ChartId, Graph, Licence, NodeId, OutputPort, RunError, Timestamp};
+use achart_desktop::{
+    BrokerChoice, ChartWindow, ConnectionState, DesktopError, Host, WindowKey, Windows,
+};
 use achart_host::panel::AppData;
 
 use super::{AChart, PANELS, TICKET};
-use crate::broker::price::LivePrice;
+use crate::broker::price::{LastBar, LivePrice};
 use crate::bundled::PAPER_BROKER;
 use crate::removal::sources::TIDY;
 use crate::{broker, charts, report};
@@ -40,10 +46,14 @@ pub(crate) struct Desk {
     now: Timestamp,
     /// The panels that the workspace opened with, which can't order yet.
     found: Vec<NodeId>,
+    /// The chart that was in use then in each window.
+    charts: BTreeMap<WindowKey, Option<ChartId>>,
     panels: BTreeMap<NodeId, Shown>,
+    /// The panels whose last update failed.
+    failed: BTreeSet<NodeId>,
     /// The broker each panel's inputs are connected to, and the time of the step in which they were.
     wired: BTreeMap<NodeId, (NodeId, Timestamp)>,
-    prices: BTreeMap<NodeId, LivePrice<OutputVersion>>,
+    prices: BTreeMap<NodeId, LivePrice<LastBar>>,
     /// Since when each broker has been loading its account.
     loading: BTreeMap<NodeId, Timestamp>,
 }
@@ -66,23 +76,27 @@ impl Desk {
     /// The desk of a workspace that has just opened, with `windows`.
     pub(crate) fn opened(graph: &Graph, windows: &Windows) -> Self {
         let found = panels_in(graph, windows);
+        let keys = windows.keys().into_iter();
+        let charts = keys.map(|key| (key, windows.window(key).and_then(ChartWindow::focus)));
         Self {
             now: Timestamp(0),
             found: found.into_iter().map(|(panel, _)| panel).collect(),
+            charts: charts.collect(),
             panels: BTreeMap::new(),
+            failed: BTreeSet::new(),
             wired: BTreeMap::new(),
             prices: BTreeMap::new(),
             loading: BTreeMap::new(),
         }
     }
 
-    /// Lets each of the `panels` that the workspace opened with order, as the user chose their account.
+    /// Lets the `panels` order, as the user chose the account of their market. The next step gives each
+    /// that can't yet everything again, also one whose account couldn't be shown. One that can stays
+    /// connected, or an order that is on its way would end.
     pub(super) fn choose(&mut self, panels: &[NodeId]) {
-        let chosen = self.found.extract_if(.., |found| panels.contains(found));
-        for panel in chosen {
-            // The next step gives it everything again.
-            self.panels.remove(&panel);
-        }
+        self.found.retain(|found| !panels.contains(found));
+        self.panels
+            .retain(|panel, shown| shown.choice.is_some() || !panels.contains(panel));
     }
 
     /// Forgets what is gone from the graph, and looks at the prices that the last step brought.
@@ -97,16 +111,12 @@ impl Desk {
         self.loading.retain(|broker, _| is_there(broker));
         for broker in broker::brokers(host) {
             let source = broker::source_of(graph, broker);
-            let bars = source.filter(|&port| {
-                let rows = graph
-                    .output(port)
-                    .map_or(0, achart_core::Dataset::row_count);
-                rows > 0
-            });
-            let bars = bars.and_then(|port| graph.output_version(port));
+            let bar = source
+                .and_then(|port| graph.output(port))
+                .and_then(LastBar::of);
             let is_connected = source.is_some_and(|port| is_connected(host, port.node));
             let price = self.prices.entry(broker).or_default();
-            price.see(bars, is_connected, now);
+            price.see(bar, is_connected, now);
             if state_of(host, broker) == State::Loading {
                 self.loading.entry(broker).or_insert(now);
             } else {
@@ -116,9 +126,12 @@ impl Desk {
     }
 
     /// What the app tells `panel`, a line for each thing.
-    fn lines(&self, host: &Host, panel: &Shown, is_ticket: bool) -> String {
+    fn lines(&self, host: &Host, panel: NodeId, is_ticket: bool) -> String {
         let mut lines = Vec::new();
-        let broker = panel.broker.filter(|_| !panel.is_broken);
+        let is_broken = |shown: &&Shown| shown.is_broken || self.failed.contains(&panel);
+        let shown = self.panels.get(&panel);
+        let is_broken = shown.is_some_and(|shown| is_broken(&shown));
+        let broker = shown.and_then(|it| it.broker).filter(|_| !is_broken);
         let names = broker.and_then(|it| broker::Names::of(host, it));
         if is_ticket {
             // A ticket takes no data without an account's name, also to hear that there is none.
@@ -126,7 +139,7 @@ impl Desk {
             lines.push(format!("account\t{account}"));
             lines.extend(["paper".to_owned(), "broker\tPaper".to_owned()]);
         }
-        if panel.is_broken {
+        if is_broken {
             // Without a market there would be no broker.
             lines.extend(["symbol".to_owned(), "unreadable".to_owned()]);
         }
@@ -137,7 +150,8 @@ impl Desk {
             "symbol\t{}\t{}\t{}",
             names.symbol, names.base, names.quote
         ));
-        lines.extend(panel.since.map(|since| format!("since\t{}", since.0)));
+        let since = shown.and_then(|it| it.since);
+        lines.extend(since.map(|since| format!("since\t{}", since.0)));
         let is_long = |since: &Timestamp| self.now.0.saturating_sub(since.0) > LONG;
         match state_of(host, broker) {
             State::Loading if self.loading.get(&broker).is_some_and(is_long) => {
@@ -208,6 +222,13 @@ fn is_ticket(graph: &Graph, panel: NodeId) -> bool {
     description.is_some_and(|description| description.kind == TICKET)
 }
 
+/// Whether the user lets the plugin of `panel` order.
+fn may_order(host: &Host, panel: NodeId) -> bool {
+    let description = host.graph().description(panel);
+    let grants = description.and_then(|it| host.grants(&it.kind));
+    grants.is_some_and(|grants| grants.orders().is_some())
+}
+
 /// The outputs that a panel for trading reads for `broker`, in the order of its inputs
 /// (`books::inputs` of `account-view`).
 fn outputs_of(host: &Host, broker: NodeId) -> Result<[OutputPort; 6], String> {
@@ -273,6 +294,7 @@ impl AChart {
         if self.palette.layer.is_previewing() {
             return;
         }
+        self.see_clicks();
         for (panel, broker) in self.panels_and_brokers(host) {
             let known = self.desk.panels.get(&panel);
             if let Some(known) = known.filter(|known| known.broker == broker) {
@@ -284,12 +306,47 @@ impl AChart {
                     continue;
                 }
             }
-            // At first the market of a chart may not be known yet, which is no choice of the user's.
-            if known.is_some_and(|known| known.broker.is_some()) {
-                self.desk.found.retain(|&found| found != panel);
-            }
-            let may_order = !self.desk.found.contains(&panel);
+            let may_order = !self.desk.found.contains(&panel) && may_order(host, panel);
             self.turn_to(host, panel, broker, may_order);
+        }
+    }
+
+    /// Lets the panels of a window order once another chart is in use there than when the workspace
+    /// opened. Only the user does that.
+    fn see_clicks(&mut self) {
+        let is_other = |(key, chart): &(&WindowKey, &Option<ChartId>)| {
+            let window = self.windows.window(**key);
+            window.is_some_and(|window| window.focus() != **chart)
+        };
+        let clicked = self.desk.charts.iter().filter(is_other);
+        let keys: Vec<_> = clicked.map(|(&key, _)| key).collect();
+        for key in keys {
+            self.desk.charts.remove(&key);
+            self.choose_account(key);
+        }
+    }
+
+    /// Notes which panels for trading `error` names, whose update failed.
+    pub(in crate::app) fn note_failed(&mut self, error: &DesktopError) {
+        if let DesktopError::Step(errors) = error {
+            let failed = errors.iter().map(RunError::node);
+            let desk = &mut self.desk;
+            let is_ours = |panel: &NodeId| desk.panels.contains_key(panel);
+            desk.failed.extend(failed.filter(is_ours));
+        }
+    }
+
+    /// Ends the orders of each panel whose update failed, for as long as none has worked since. The app
+    /// calls it after every step, before anything the panel requested goes out.
+    ///
+    /// The engine doesn't do that itself. This can go once it does (TJKDev1/achartengine#1176).
+    pub(in crate::app) fn hold_failed(&mut self, host: &mut Host) {
+        // The graph starts a node over until an update has worked.
+        let graph = host.graph();
+        let failed = &mut self.desk.failed;
+        failed.retain(|&panel| graph.will_start_over(panel) == Some(true));
+        for &panel in &self.desk.failed {
+            host.disconnect_panel(panel);
         }
     }
 
@@ -314,8 +371,12 @@ impl AChart {
         with_broker.collect()
     }
 
-    /// Connects the orders of `panel` again if that ended by itself, as when the panel was built anew.
+    /// Connects the orders of `panel` to the broker that was chosen for it, also after that ended by
+    /// itself, as when the panel was built anew.
     fn keep_connected(&mut self, host: &mut Host, panel: NodeId) {
+        if self.desk.failed.contains(&panel) {
+            return;
+        }
         let Some(shown) = self.desk.panels.get_mut(&panel) else {
             return;
         };
@@ -323,7 +384,7 @@ impl AChart {
             && let Err(error) = host.connect_panel_to_broker(choice)
         {
             // The host connected it to none.
-            report(&format!("a panel can't order any more: {error}"));
+            report(&format!("a panel can't order: {error}"));
             shown.choice = None;
         }
     }
@@ -359,15 +420,12 @@ impl AChart {
         if !may_order {
             return;
         }
-        let connected = host.choose_broker(panel, broker).and_then(|choice| {
-            host.connect_panel_to_broker(&choice)?;
-            Ok(choice)
-        });
-        match connected {
+        match host.choose_broker(panel, broker) {
             Ok(choice) => {
                 if let Some(shown) = self.desk.panels.get_mut(&panel) {
                     shown.choice = Some(choice);
                 }
+                self.keep_connected(host, panel);
             }
             Err(error) => report(&format!("a panel can't order: {error}")),
         }
@@ -412,11 +470,8 @@ impl AChart {
 
     /// Hands `panel` its data, and returns whether that is different from before.
     fn tell(&self, host: &mut Host, panel: NodeId) -> Result<bool, String> {
-        let Some(shown) = self.desk.panels.get(&panel) else {
-            return Ok(false);
-        };
         let is_ticket = is_ticket(host.graph(), panel);
-        let lines = self.desk.lines(host, shown, is_ticket);
+        let lines = self.desk.lines(host, panel, is_ticket);
         let name = if is_ticket { FOR_TICKET } else { FOR_POSITIONS };
         let data = AppData {
             name: name.to_owned(),

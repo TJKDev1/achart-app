@@ -1703,6 +1703,15 @@ impl AChart {
             }
         };
         self.close_picker(host);
+        // Another chart may have been clicked while the source was asked.
+        if self
+            .windows
+            .window(picked.window)
+            .and_then(ChartWindow::focus)
+            == Some(picked.chart)
+        {
+            self.choose_account(picked.window);
+        }
         if edited {
             self.show_undo_toast(host, picked.window);
         }
@@ -1947,6 +1956,7 @@ impl MultiWindowApp for AChart {
 
     fn delivered(&mut self, host: &mut Host) -> Result<bool, DesktopError> {
         self.failures.delivered();
+        self.hold_failed(host);
         self.drop_failed_preview(host);
         let received = self.receive(host);
         let heard = self.hear_watchlist(host);
@@ -2135,6 +2145,7 @@ impl MultiWindowApp for AChart {
         if let Some(message) = self.failures.failed(error.to_string()) {
             report(&message);
         }
+        self.note_failed(&error);
         self.palette.stepped = Err(error);
         Ok(())
     }

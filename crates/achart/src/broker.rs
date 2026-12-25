@@ -145,8 +145,8 @@ pub(crate) fn brokers(host: &Host) -> impl Iterator<Item = NodeId> + '_ {
         .map(|(node, _)| node)
 }
 
-/// The brokers of the workspace, each with how many orders rest there, as far as it says so.
-pub(crate) fn resting(host: &Host) -> Vec<(NodeId, usize)> {
+/// The brokers of the workspace, each with how many orders rest there, or `None` before it says so.
+pub(crate) fn resting(host: &Host) -> Vec<(NodeId, Option<usize>)> {
     let count = |broker| {
         let ports = host.broker_ports(broker).ok()?;
         host.graph()
@@ -154,9 +154,7 @@ pub(crate) fn resting(host: &Host) -> Vec<(NodeId, usize)> {
             .map(Dataset::row_count)
     };
     let brokers = brokers(host);
-    brokers
-        .map(|broker| (broker, count(broker).unwrap_or_default()))
-        .collect()
+    brokers.map(|broker| (broker, count(broker))).collect()
 }
 
 /// What a walk through the history says: `label`, the name of its step, and that an account of the
@@ -164,19 +162,21 @@ pub(crate) fn resting(host: &Host) -> Vec<(NodeId, usize)> {
 pub(crate) fn walked(
     host: &Host,
     label: Option<String>,
-    before: &[(NodeId, usize)],
+    before: &[(NodeId, Option<usize>)],
 ) -> Option<String> {
     let graph = host.graph();
-    let is_gone = |(broker, _): &&(NodeId, usize)| graph.description(*broker).is_none();
+    let is_gone = |(broker, _): &&(NodeId, Option<usize>)| graph.description(*broker).is_none();
     let mut gone = before.iter().filter(is_gone).peekable();
     if gone.peek().is_none() {
         return label;
     }
-    let paused = match gone.map(|(_, orders)| orders).sum() {
-        0 if label.as_deref() == Some(STEP) => return label,
-        0 => "account paused".to_owned(),
-        1 => "1 order paused".to_owned(),
-        orders => format!("{orders} orders paused"),
+    // A number would be wrong as soon as one of them hasn't said its own.
+    let orders: Option<usize> = gone.map(|&(_, orders)| orders).sum();
+    let paused = match orders {
+        None | Some(0) if label.as_deref() == Some(STEP) => return label,
+        None | Some(0) => "account paused".to_owned(),
+        Some(1) => "1 order paused".to_owned(),
+        Some(orders) => format!("{orders} orders paused"),
     };
     Some(match label {
         Some(label) => format!("{label} · {paused}"),
