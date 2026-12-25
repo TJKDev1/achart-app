@@ -967,6 +967,7 @@ impl AChart {
             return true;
         }
         let before = self.windows.keys();
+        let accounts = broker::resting(host);
         let (steps, label) = match self.walk_users_step(host, walk) {
             Ok((0, _)) => return false,
             Ok(walked) => walked,
@@ -993,6 +994,7 @@ impl AChart {
         };
         if let Some(shown_in) = shown_in {
             let revision = self.content_revision(host);
+            let label = broker::walked(host, label, &accounts);
             self.toasts
                 .walked(shown_in, walk, label.as_deref(), revision);
             let can_walk_back = match walk {
@@ -1022,7 +1024,10 @@ impl AChart {
         walk: Walk,
     ) -> Result<(usize, Option<String>), String> {
         let mut steps = 0;
+        let mut label;
         loop {
+            // A redo ends with the tidying after the step, and an undo with the step itself.
+            label = users_label(host.graph());
             let walked = match self.walk_with_tidying(host, walk) {
                 Ok(walked) if walked.steps > 0 => walked,
                 none => {
@@ -1035,7 +1040,9 @@ impl AChart {
                 break;
             }
         }
-        let label = walked_step(host.graph(), walk).map(str::to_owned);
+        if walk == Walk::Undo {
+            label = users_label(host.graph());
+        }
         let mut names = 0;
         while !charts::misnamed(host).is_empty() {
             let walked = self.walk_with_tidying(host, walk).unwrap_or_default();
@@ -1712,13 +1719,11 @@ struct UsersStep {
     only_names: bool,
 }
 
-/// The name of the step that `walk` just went through, unless the app made it to tidy up.
-fn walked_step(graph: &Graph, walk: Walk) -> Option<&str> {
-    let label = match walk {
-        Walk::Undo => graph.redo_label(),
-        Walk::Redo => graph.undo_label(),
-    };
-    label.filter(|&label| label != sources::TIDY)
+/// The name of the step that a redo would make now, unless the app made it to tidy up. After an undo
+/// that is the step it took back.
+fn users_label(graph: &Graph) -> Option<String> {
+    let label = graph.redo_label().filter(|&label| label != sources::TIDY);
+    label.map(str::to_owned)
 }
 
 impl MultiWindowApp for AChart {

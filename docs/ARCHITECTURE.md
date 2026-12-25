@@ -1774,6 +1774,10 @@ fails, it shows the account and can't order.
   price came since it did, and the last one is less than 15 minutes old. Otherwise the ticket gets its
   age, and takes no order at the market.
 
+An undo can go back past the step that added an account. Its orders wait then until a redo or the user
+adds it again, so the toast says how many: "Undone: trade mode · 2 orders paused". The plugin manager
+counts an account as a use of the broker and of the plugin that gives its prices.
+
 ## 21. The positions panel
 
 `panel.positions` shows an account in four tables: its positions, its orders, its balances, and a

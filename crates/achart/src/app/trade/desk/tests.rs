@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use achart_core::Settings;
-use achart_desktop::{LogicalSize, MultiWindowApp as _, WindowKey};
+use achart_desktop::{HandOrder, LogicalSize, MultiWindowApp as _, NewOrder, WindowKey};
 use achart_host::SettingsCodec as _;
 
 use super::*;
@@ -457,6 +457,60 @@ fn an_undo_brings_the_panels_back_with_their_market() {
         trading.step();
     }
     trading.show_account("TWO");
+}
+
+#[test]
+fn an_undo_says_that_an_account_is_paused_and_how_many_orders_rest() {
+    let mut trading = Trading::open("desk-undo-says");
+    let nodes = |trading: &Trading| trading.host.graph().descriptions().count();
+    let all = nodes(&trading);
+    trading.undo();
+    assert!(trading.says("Undone: trade mode · account paused"));
+    trading.redo();
+    assert_eq!(nodes(&trading), all);
+    assert!(trading.says("Redone: trade mode"));
+    trading.steps(6);
+    for (limit, said) in [
+        (1.0, "Undone: trade mode · 1 order paused"),
+        (1.5, "Undone: trade mode · 2 orders paused"),
+    ] {
+        let order = HandOrder::Place(resting_at(limit));
+        let broker = trading.broker("ONE");
+        trading.host.order_by_hand(broker, order).unwrap();
+        trading.steps(6);
+        trading.undo();
+        assert!(trading.says(said), "{said}");
+        // All of them are there again with the account.
+        trading.redo();
+        trading.steps(8);
+    }
+    assert_eq!(broker::resting(&trading.host), [(trading.broker("ONE"), 2)]);
+
+    // A step that only adds an account says it by its name.
+    trading.show("TWO");
+    trading.add_paper();
+    trading.undo();
+    assert!(trading.says("Undone: paper account"));
+    assert!(!trading.says("paused"));
+    trading.redo();
+    trading.steps(6);
+    let broker = trading.broker("TWO");
+    for limit in [1.0, 1.5] {
+        let order = HandOrder::Place(resting_at(limit));
+        trading.host.order_by_hand(broker, order).unwrap();
+    }
+    trading.steps(6);
+    trading.undo();
+    assert!(trading.says("Undone: paper account · 2 orders paused"));
+}
+
+/// An order to buy one below the made-up prices, which rests.
+fn resting_at(limit: f64) -> NewOrder {
+    NewOrder {
+        limit: Some(limit),
+        until: Some(NewOrder::UNTIL_CANCELLED),
+        ..NewOrder::market(1.0)
+    }
 }
 
 /// Each account is claimed by a name, and a plugin holds only so many in the whole app. A second
