@@ -302,15 +302,15 @@ pub(crate) fn count(tab: Tab, books: &Books, market: &Market) -> Option<usize> {
     (count > 0).then_some(count)
 }
 
-/// What stands in place of the rows of `tab` where there are none. "No orders" is a promise, so it
-/// takes a broker that says which ones there are.
+/// What stands in place of the rows of `tab` where there are none. "No history" is a promise, so it
+/// takes a broker that says what became of the orders. An account is [ready](Books::are_told) only
+/// once it says the rest.
 pub(crate) fn empty(tab: Tab, books: &Books) -> &'static str {
-    let is_known = match tab {
-        Tab::Positions | Tab::Balances => books.standing.is_some(),
-        Tab::Orders => books.knows_orders,
-        Tab::History => books.knows_news,
-    };
-    if is_known { tab.empty() } else { NONE }
+    if tab == Tab::History && !books.knows_news {
+        NONE
+    } else {
+        tab.empty()
+    }
 }
 
 /// The profit or loss in percent of `price` against `base`.
@@ -337,27 +337,23 @@ impl Write<'_> {
             Head::right("Stop").goes(6),
             Head::right("Target").goes(5),
         ];
-        let standing = self.books.standing;
-        let held = standing.map(|standing| standing.position);
-        // Without a row about it, nobody knows that there is none.
-        if held == Some(0.0) {
+        let holds = |standing: &Standing| standing.position != 0.0;
+        let Some(standing) = self.books.standing.filter(holds) else {
             return (heads, Vec::new());
-        }
-        let average = standing.and_then(|standing| standing.average);
+        };
+        let (held, average) = (standing.position, standing.average);
         let last = self.books.last;
         let both = last.zip(average);
-        let gain = both
-            .zip(held)
-            .map(|((last, average), size)| (last - average) * size);
+        let gain = both.map(|(last, average)| (last - average) * held);
         // A short position gains what the price loses.
         let share = both.and_then(|(last, average)| percent(last, average));
         let share = share.zip(gain).map(|(share, gain)| share.copysign(gain));
         let cells = vec![
             Cell::text(&self.market.symbol),
-            size(held, self.decimals([held])),
+            size(Some(held), self.decimals([Some(held)])),
             self.average(average),
             self.price(last),
-            self.money(last.zip(held).map(|(last, size)| last * size)),
+            self.money(last.map(|last| last * held)),
             self.live(self.gain(gain)),
             self.live(signed(share, percentage)),
             self.exits(true),
@@ -384,8 +380,7 @@ impl Write<'_> {
             let is_sure = self.closes(order).is_some() && !order.is_unknown;
             order.prices.is_none() || !is_sure && is_one(&order)
         };
-        let is_told = self.books.knows_orders && self.books.standing.is_some();
-        if !is_told || closing().any(is_doubtful) {
+        if closing().any(is_doubtful) {
             return self.price(None);
         }
         let mut exits = closing().filter(is_one);

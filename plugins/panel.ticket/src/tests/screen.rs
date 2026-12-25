@@ -235,7 +235,7 @@ impl Screen {
         self.click(self.middle(key));
     }
 
-    fn click(&mut self, point: Point) {
+    pub(super) fn click(&mut self, point: Point) {
         self.pointer(PointerAction::Moved, point);
         self.pointer(PointerAction::Pressed(Button::Primary), point);
         self.pointer(PointerAction::Released(Button::Primary), point);

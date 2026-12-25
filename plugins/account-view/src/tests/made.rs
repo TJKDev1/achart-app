@@ -131,6 +131,26 @@ impl Account {
         }
     }
 
+    /// What a node gets of a broker that hasn't said anything yet.
+    pub(crate) fn unsaid() -> Self {
+        (0..6).fold(Self::empty(), |account, index| account.without(index))
+    }
+
+    /// The same, but for the output at `index`, which has nothing yet.
+    pub(crate) fn without(&self, index: usize) -> Self {
+        let mut account = self.clone();
+        let sets = [
+            &mut account.positions,
+            &mut account.orders,
+            &mut account.fills,
+            &mut account.hand_fills,
+            &mut account.terms,
+            &mut account.bars,
+        ];
+        *sets.into_iter().nth(index).unwrap() = Dataset::new(Vec::new(), None).unwrap();
+        account
+    }
+
     /// Hands all of it to `node`, as after a start.
     pub(crate) fn give(&self, node: &mut dyn Node) {
         self.give_at(time("9/13:02"), node, true);

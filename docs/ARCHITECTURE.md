@@ -1744,8 +1744,12 @@ layout.
 The rows and the app's data reach the panel on two ways, and after a switch either can come first. So
 the data also has the time of the step in which the app connected this account and this market. Rows
 from a start of the panel before that are the last account's, and until it starts over it says
-"Loading". Without the time it stays so. The engine starts a panel over only once every input has
-something, and a step's time never goes back, so nothing old passes for new.
+"Loading". Without the time it stays so. A step's time never goes back, so nothing old passes for new.
+
+None of the inputs is required, in the ticket too. So a panel that moves to another account starts over
+at once with empty inputs, and keeps nothing of the last one while the new broker reads its store. It
+says "Loading" until the broker has said what the account holds, which orders rest and what an order
+costs and may be (`Books::are_told`). The history and the price can be missing without that.
 
 The panel only shows: it has no permission, and sends no order.
 

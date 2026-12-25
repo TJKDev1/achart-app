@@ -631,6 +631,25 @@ fn rows_from_before_the_market_was_connected_are_of_another() {
 }
 
 #[test]
+fn an_account_is_ready_once_it_says_what_is_held_what_rests_and_what_an_order_may_be() {
+    let broker = Broker::Ready(ready(&LIVE));
+    let is_ready = |account: &Account| {
+        let mut reader = Reader::default();
+        account.give(&mut reader);
+        *broker.with(&reader.0) == broker
+    };
+    let whole = Account::paper();
+    let without: [bool; 6] = std::array::from_fn(|index| is_ready(&whole.without(index)));
+    assert_eq!(without, [false, false, true, true, false, true]);
+    assert!(is_ready(&whole) && !is_ready(&Account::unsaid()));
+    let mut untold = Account::paper();
+    untold.terms = data(TERMS, &[]);
+    assert!(!is_ready(&untold), "there is no row of it");
+    untold.terms = data("time taker_fee", &["1 -"]);
+    assert!(is_ready(&untold), "it says that it doesn't know");
+}
+
+#[test]
 fn the_app_says_the_time_zone_and_the_orders_without_an_answer() {
     let zone = ready(&[
         LIVE[0],

@@ -260,7 +260,7 @@ fn a_column_a_broker_lacks_shows_as_a_dash() {
         "time order id quantity remaining",
         &["7/13:02 7 1 0 0", "9/13:02 9 1 0.25 0"],
     );
-    account.terms = data("time taker_fee", &[]);
+    account.terms = data("time taker_fee", &["1 -"]);
     account.bars = data("time close volume", &[]);
     let rows = |tab| {
         rows_of(tab, &account, &LIVE)
@@ -468,8 +468,6 @@ fn a_position_has_no_exit_only_where_that_is_sure() {
     assert!(exits(&account), "it may be either");
     account.orders = data("time id remaining", &["9/13:02 1 0.1"]);
     assert!(!exits(&account), "it buys");
-    account.orders = data("time id", &["9/13:02 1"]);
-    assert!(exits(&account), "the broker doesn't say what rests");
 }
 
 #[test]
@@ -1122,24 +1120,6 @@ fn rows_that_join_are_read_with_what_came_before() {
 #[test]
 fn what_cant_be_read_is_a_dash_and_never_nothing() {
     let mut account = Account::paper();
-    let positions = [
-        data(STANDING, &[]),
-        data(STANDING, &["9/13:02 - 95060 - 7 7"]),
-    ];
-    for position in positions {
-        account.positions = position;
-        let dashes = ["\u{2013}"; 2].join(" | ");
-        let row = rows_of(Tab::Positions, &account, &LIVE)[0].clone();
-        assert!(
-            row.starts_with("BTC/USD | \u{2013} |") && row.ends_with(&dashes),
-            "{row}"
-        );
-        let rows = rows_of(Tab::Balances, &account, &LIVE).join("\n");
-        assert!(
-            rows.starts_with("USD | ") && rows.contains("\nBTC | \u{2013} |"),
-            "{rows}"
-        );
-    }
     account.orders = data(
         ORDERS,
         &["9/13:02 - - 0 95800 - - -", "9/13:02 - 0.1 0 95700 - - -"],
@@ -1155,13 +1135,10 @@ fn what_cant_be_read_is_a_dash_and_never_nothing() {
     let row = "9 Dec 13:02 | BTC/USD | Buy | Limit | \u{2013} | 95,000.0 | \u{2013} | \u{2013}";
     assert_eq!(rows, [row]);
 
-    account.orders = data("time id", &[]);
     account.fills = data("time order id", &[]);
     account.hand_fills = data("time order id", &[]);
-    for tab in [Tab::Orders, Tab::History] {
-        let mut panel = panel(tab, &account, &LIVE);
-        assert_eq!(super::shown(&mut panel, &VIEW)[1], "\u{2013}", "{tab:?}");
-    }
+    let mut panel = panel(Tab::History, &account, &LIVE);
+    assert_eq!(super::shown(&mut panel, &VIEW)[1], "\u{2013}");
 }
 
 #[test]

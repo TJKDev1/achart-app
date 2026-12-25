@@ -1111,6 +1111,12 @@ impl Node for Ticket {
         books::inputs()
     }
 
+    /// None of them is needed, so moving the panel to another account empties it at once and doesn't
+    /// leave the last one's rows until the new broker has filled them all.
+    fn input_is_optional(&self, _port: usize) -> bool {
+        true
+    }
+
     fn outputs(&self) -> Vec<Schema> {
         Vec::new()
     }
