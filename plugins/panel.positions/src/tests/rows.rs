@@ -641,6 +641,34 @@ fn numbers_and_times_sort_by_what_they_are() {
 }
 
 #[test]
+fn an_order_with_two_prices_sorts_by_its_stop() {
+    let mut account = Account::paper();
+    // The stop alone puts it between the others: by its limit it would come first, and as a text or as
+    // nothing it would come last.
+    account.orders = data(
+        ORDERS,
+        &[
+            "9/13:02 1 0.1 0 100000 - - -",
+            "9/13:03 2 0.1 0 8000 98000 - -",
+            "9/13:04 3 0.1 0 9000 - - -",
+        ],
+    );
+    let sorted = |descends| {
+        let mut table = panel(Tab::Orders, &account, &LIVE).table();
+        let column = 5;
+        table.sort(Sorted { column, descends });
+        let cells = table
+            .lines
+            .iter()
+            .map(|line| line.cells[column].written().text.clone());
+        cells.collect::<Vec<_>>().join(", ")
+    };
+    let both = "98,000.0 \u{2192} 8,000.0";
+    assert_eq!(sorted(false), format!("9,000.0, {both}, 100,000.0"));
+    assert_eq!(sorted(true), format!("100,000.0, {both}, 9,000.0"));
+}
+
+#[test]
 fn what_says_nothing_sorts_last_either_way() {
     let mut account = Account::paper();
     account.hand_fills = data(
