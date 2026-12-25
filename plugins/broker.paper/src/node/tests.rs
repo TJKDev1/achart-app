@@ -13,6 +13,7 @@ use achart_sdk::core::{
     Validity,
 };
 use achart_sdk::host::ErrorKind;
+use achart_sdk::host::source::ConnectionState;
 use achart_sdk::settings_schema::ToSchema as _;
 use achart_sdk::{Settings, SettingsCodec as _};
 use achart_trading::{hand_orders_schema, orders_schema, reason};
@@ -84,6 +85,9 @@ struct Run {
     sources: Vec<(NodeId, Queue)>,
     store: Shared,
     now: Time,
+    /// Has the host of the built module answer what that claims, and gives what the module last told it
+    /// of its account.
+    settle_claims: Option<Box<dyn Fn(NodeId) -> Option<ConnectionState>>>,
 }
 
 fn described() -> NodeDescription {
@@ -175,6 +179,7 @@ impl Run {
             sources: sources.into(),
             store: store.clone(),
             now: START.max(store.0.borrow().now),
+            settle_claims: None,
         };
         run.connect(BARS);
         run.connect(HAND_ORDERS);
@@ -206,7 +211,32 @@ impl Run {
             self.graph.wake(*source);
         }
         self.graph.wake(self.broker);
+        self.settle_claims();
         self.graph.step(Timestamp(self.now)).unwrap();
+        self.settle_claims();
+    }
+
+    /// Has the host answer the claims of a built module, and gives how far that says its account is.
+    fn settle_claims(&self) -> Option<ConnectionState> {
+        self.settle_claims
+            .as_ref()
+            .and_then(|settle| settle(self.broker))
+    }
+
+    /// The built module in `host`.
+    fn module(host: &TestHost, clock: &Shared) -> Self {
+        const FUEL: u64 = 100_000_000;
+        let wasm = achart_host_wasmtime::build_plugin!().unwrap();
+        let settings = free().encode().unwrap();
+        let (node, link) = plugin_node_in(host, &wasm, &settings, FUEL).unwrap();
+        let host = host.clone();
+        Self {
+            settle_claims: Some(Box::new(move |broker| {
+                host.settle_claims([(broker, &link)]);
+                link.connection()
+            })),
+            ..Self::of(node, clock)
+        }
     }
 
     /// Steps until the store has nothing to say any more.
@@ -430,6 +460,22 @@ fn nothing_but_an_empty_list_of_fills_is_said_until_the_account_is_read() {
     assert_eq!(run.output(OPEN_ORDERS).unwrap().row_count(), 1);
     assert_eq!(run.numbers(POSITIONS, "cash"), [Some(10_000.0)]);
     assert_eq!(run.numbers(OWN_TERMS, "min_size"), [Some(1e-8)]);
+}
+
+#[test]
+fn an_order_for_an_account_that_another_node_has_is_refused_with_that_word() {
+    let store = Shared::default();
+    store.another_has("paper", true);
+    let mut run = Run::new(&store, &free());
+    run.bar(0, 100.0);
+    run.settle();
+    run.order(HAND_ORDERS, order(1.0));
+    run.settle();
+    assert_eq!(run.told(HAND_FILLS), [(0.0, reason::IN_USE.to_owned())]);
+    // Any row here would say that nothing rests.
+    for port in [OPEN_ORDERS, POSITIONS, OWN_TERMS] {
+        assert!(run.output(port).is_none(), "{port}");
+    }
 }
 
 #[test]
@@ -891,6 +937,10 @@ fn a_new_account_never_begins_in_another_market() {
     run.settle();
     assert!(run.output(OPEN_ORDERS).is_none());
     assert!(store.keys_now().is_empty());
+    assert_eq!(
+        store.0.borrow().reports,
+        [ConnectionState::Connecting, ConnectionState::Error]
+    );
 }
 
 /// A price counts only once the source said whose it is.
@@ -979,6 +1029,16 @@ fn an_order_is_refused_while_the_markets_steps_cant_be_used() {
     run.tick(0, 100.0);
     assert_eq!(run.told(HAND_FILLS), [(0.0, reason::NO_ACCOUNT.into())]);
     assert!(store.keys_now().is_empty());
+    // The panels would say for ever that it loads.
+    assert_eq!(
+        store.0.borrow().reports,
+        [ConnectionState::Connecting, ConnectionState::Error]
+    );
+    let right = told_of(MARKET, Some([0.001, 0.001, 0.01]));
+    run.send(TERMS, Change::Reset(right));
+    run.settle();
+    let states = store.0.borrow().reports.clone();
+    assert_eq!(states.last(), Some(&ConnectionState::Connected));
 }
 
 #[test]
@@ -1008,15 +1068,8 @@ fn an_account_that_is_read_again_says_nothing_twice() {
 
 #[test]
 fn the_module_keeps_its_account_in_the_hosts_store() {
-    const FUEL: u64 = 100_000_000;
-    let wasm = achart_host_wasmtime::build_plugin!().unwrap();
     let (host, clock) = (TestHost::default(), Shared::default());
-    let start = || {
-        let settings = free().encode().unwrap();
-        let (node, _link) = plugin_node_in(&host, &wasm, &settings, FUEL).unwrap();
-        Run::of(node, &clock)
-    };
-    let mut run = start();
+    let mut run = Run::module(&host, &clock);
     run.bar(0, 100.0);
     run.settle();
     run.order(
@@ -1029,8 +1082,24 @@ fn the_module_keeps_its_account_in_the_hosts_store() {
     run.tick(0, 110.0);
     run.settle();
     assert_eq!(run.position(), 2.0);
+    // The app reads this of the node to say how far the account is.
+    assert_eq!(run.settle_claims(), Some(ConnectionState::Connected));
 
-    let mut run = start();
+    // Another copy of the app has it for a moment.
+    let name = ("broker.paper".to_owned(), crate::Ledger::claim("paper"));
+    host.claimed_elsewhere.borrow_mut().insert(name.clone());
+    let freed = std::mem::take(&mut *host.claims.borrow_mut());
+    drop(freed);
+    let mut run = Run::module(&host, &clock);
+    run.bar(1, 120.0);
+    run.settle();
+    assert_eq!(run.settle_claims(), Some(ConnectionState::Offline));
+    run.order(HAND_ORDERS, order(1.0));
+    run.settle();
+    assert_eq!(run.told(HAND_FILLS), [(0.0, reason::IN_USE.to_owned())]);
+    host.claimed_elsewhere.borrow_mut().remove(&name);
+
+    let mut run = Run::module(&host, &clock);
     run.bar(1, 120.0);
     run.settle();
     assert_eq!(run.position(), 2.0);
@@ -1044,14 +1113,10 @@ fn the_module_keeps_its_account_in_the_hosts_store() {
 
 /// What a broker logs whose source says `told`, after an earlier one whose source said `before`.
 fn logged(before: Option<Dataset>, told: Dataset) -> Vec<String> {
-    const FUEL: u64 = 100_000_000;
-    let wasm = achart_host_wasmtime::build_plugin!().unwrap();
     let (host, clock) = (TestHost::default(), Shared::default());
-    let settings = free().encode().unwrap();
     for told in before.into_iter().chain([told]) {
         drop(host.logs.take());
-        let (node, _link) = plugin_node_in(&host, &wasm, &settings, FUEL).unwrap();
-        let mut run = Run::of(node, &clock);
+        let mut run = Run::module(&host, &clock);
         run.connect(TERMS);
         run.send(TERMS, Change::Append(told));
         run.bar(0, 100.0);

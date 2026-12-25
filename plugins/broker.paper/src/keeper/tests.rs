@@ -3,8 +3,11 @@
 #![expect(clippy::float_cmp, reason = "amounts on a step are exact")]
 
 use achart_sdk::host::ErrorKind;
+use achart_sdk::host::source::ConnectionState;
 
-use super::{BETWEEN_READS, DELETES, Keeper, LONGEST_WAIT, Told, Update, WRITES, Wanted};
+use super::{
+    BETWEEN_CHECKS, BETWEEN_READS, DELETES, Keeper, LONGEST_WAIT, Told, Update, WRITES, Wanted,
+};
 use crate::ledger::{MAX_PAGES, PAGE};
 use crate::store::Pending;
 use crate::store::fake::{Ask, Fault, Shared};
@@ -152,6 +155,7 @@ impl Told {
         self.opened = self.opened.take().or(other.opened);
         self.news.extend(other.news);
         self.refused.extend(other.refused);
+        self.in_use.extend(other.in_use);
     }
 
     /// The sizes that filled and the reasons that were given.
@@ -165,7 +169,8 @@ impl Told {
     }
 
     fn is_silent(&self) -> bool {
-        self.opened.is_none() && self.news.is_empty() && self.refused.is_empty()
+        let refused = self.refused.is_empty() && self.in_use.is_empty();
+        self.opened.is_none() && self.news.is_empty() && refused
     }
 }
 
@@ -349,6 +354,8 @@ fn an_order_that_waited_for_ten_seconds_is_late_and_a_cancel_never_is() {
         };
 
         let mut run = Run::new(&store);
+        // The account is claimed, and only the read is on its way.
+        run.answers();
         store.be_slow(true);
         run.send(&[cancel, limit(2.0, 50.0)]);
         store.be_slow(false);
@@ -481,6 +488,558 @@ fn a_read_that_fails_writes_nothing_refuses_orders_and_is_tried_again() {
         let held = if ask == Ask::Get { 1.0 } else { 0.0 };
         assert_eq!(opened.standing.position, held);
     }
+}
+
+/// As with the workspace open in two windows, or in two running copies of the app.
+#[test]
+fn an_account_that_another_node_has_is_neither_read_nor_written() {
+    let store = Shared::default();
+    let mut first = Run::opened(&store);
+    first.send(&[order(1.0)]);
+    first.price(100.0);
+    first.settle();
+    let kept = store.0.borrow().values.clone();
+
+    store.another_has("main", true);
+    let mut second = Run::new(&store);
+    let mut told = second.settle();
+    let cancel = Row {
+        cancels: Some(5),
+        ..Row::default()
+    };
+    told.add(second.send(&[order(2.0), cancel]));
+    let refused: Vec<_> = told.in_use.iter().map(|sent| sent.row.quantity).collect();
+    assert_eq!(refused, [Some(2.0)]);
+    assert!(told.refused.is_empty() && told.opened.is_none());
+
+    // Five seconds after the no it asks again, and not before.
+    let mut third = Run::new(&store);
+    third.answers();
+    store.asked(Ask::Claim);
+    third.wait(BETWEEN_READS - 2 * STEP);
+    third.price(100.0);
+    assert_eq!(store.asked(Ask::Claim), 0);
+    third.price(100.0);
+    assert_eq!(store.asked(Ask::Claim), 1);
+
+    // It asks again after some seconds, and not because of an answer.
+    store.asked(Ask::Claim);
+    second.price(100.0);
+    second.wait(BETWEEN_READS);
+    second.settle();
+    assert_eq!(store.asked(Ask::Claim), 0);
+    second.price(100.0);
+    second.settle();
+    assert_eq!(store.asked(Ask::Claim), 1);
+    second.wait(BETWEEN_READS);
+    // The other one still has it, which is known once the answer is there.
+    let mut told = second.send(&[order(3.0)]);
+    assert!(told.is_silent());
+    told.add(second.settle());
+    assert_eq!((told.in_use.len(), told.refused.len()), (1, 0));
+    assert_eq!(store.0.borrow().values, kept);
+
+    // The other one is gone. What it had is read, and isn't taken for a new account.
+    store.another_has("main", false);
+    second.wait(BETWEEN_READS);
+    second.price(100.0);
+    let opened = second.settle().opened.unwrap();
+    assert_eq!(opened.standing.position, 1.0);
+}
+
+/// The other window closed, and the next that happens is that the user cancels what rests.
+#[test]
+fn a_cancel_that_brings_the_next_claim_waits_for_its_answer() {
+    let store = Shared::default();
+    let mut run = Run::opened(&store);
+    run.send(&[limit(1.0, 50.0)]);
+    let name = run.now;
+    run.settle();
+    let cancel = Row {
+        id: Some(0),
+        cancels: Some(name),
+        ..Row::default()
+    };
+    for has_closed in [false, true] {
+        store.another_has("main", true);
+        let mut run = Run::new(&store);
+        run.settle();
+        assert_eq!(run.keeper.reported, Some(ConnectionState::Offline));
+        store.another_has("main", !has_closed);
+        run.wait(BETWEEN_READS);
+        let mut told = run.send(&[order(2.0), cancel]);
+        assert!(told.is_silent());
+        told.add(run.settle());
+        if has_closed {
+            assert!(told.in_use.is_empty() && told.refused.is_empty());
+            assert_eq!(told.opened.unwrap().open_orders.len(), 1);
+            assert_eq!(
+                told.news.last().unwrap().open_orders.len(),
+                1,
+                "the new one"
+            );
+        } else {
+            assert_eq!(told.in_use.len(), 1);
+            assert_eq!(run.ledger().unwrap().account().open_orders().len(), 1);
+        }
+        let open = run.ledger().unwrap().account().open_orders();
+        assert_eq!(open[0].name.time == name, !has_closed);
+    }
+}
+
+/// Each market's account is claimed by a name of its own.
+#[test]
+fn an_account_opens_while_another_node_has_the_one_of_another_market() {
+    let store = Shared::default();
+    store.another_has("other", true);
+    Run::opened(&store).buy(1);
+    let other = Wanted {
+        id: "other".into(),
+        ..wanted()
+    };
+    assert!(Run::with(&store, other).settle().opened.is_none());
+}
+
+/// The host says yes each time while the name is the node's own.
+#[test]
+fn an_open_account_is_claimed_again_now_and_then() {
+    let store = Shared::default();
+    let mut run = Run::opened(&store);
+    let start = store.0.borrow().now;
+    store.asked(Ask::Claim);
+    store.0.borrow_mut().reports.clear();
+    let until = |run: &mut Run, time| run.now = time - STEP;
+    // The account was claimed before the first update, and that heard it.
+    let heard = 1_001 * STEP;
+    assert!(start > heard);
+    until(&mut run, heard + BETWEEN_CHECKS - STEP);
+    run.price(100.0);
+    assert_eq!(store.asked(Ask::Claim), 0);
+    // The order that comes in the same update is saved once the answer is there.
+    store.asked(Ask::Set);
+    let told = run.send(&[order(1.0)]);
+    assert_eq!((store.asked(Ask::Claim), store.asked(Ask::Set)), (1, 0));
+    assert!(told.is_silent());
+    run.price(100.0);
+    assert_eq!(run.settle().sums().0, 1.0);
+    assert_eq!(run.held(), 1.0);
+    assert_eq!(store.asked(Ask::Claim), 0);
+
+    // Ten seconds after the last answer it goes on, also if the clock was set back.
+    run.wait(BETWEEN_CHECKS);
+    run.settle();
+    assert_eq!(store.asked(Ask::Claim), 1);
+    run.wait(-3 * BETWEEN_CHECKS);
+    run.settle();
+    assert_eq!(store.asked(Ask::Claim), 1);
+    assert_eq!(store.0.borrow().reports, [], "it was there all the time");
+}
+
+/// What another node has of the account: 0.03 bought, and a buy that rests.
+fn of_another() -> Vec<(String, Vec<u8>)> {
+    let store = Shared::default();
+    let mut other = Run::opened(&store);
+    other.buy(3);
+    other.update(Update {
+        has_cause: true,
+        strategy_rows: vec![Row {
+            time: 7,
+            id: Some(7),
+            ..limit(1.0, 0.5)
+        }],
+        ..Update::default()
+    });
+    other.settle();
+    store.0.borrow().values.clone().into_iter().collect()
+}
+
+/// It can go to another process after a save-as whose lock failed (engine ADR 0021).
+#[test]
+fn an_open_account_that_another_node_got_is_given_up_with_what_wasnt_saved() {
+    use ConnectionState::{Connected, Connecting, Offline};
+    let store = Shared::default();
+    let mut run = Run::opened(&store);
+    run.buy(1);
+    store.0.borrow_mut().reports.clear();
+    store.another_has("main", true);
+    store.0.borrow_mut().values.extend(of_another());
+    let kept = store.0.borrow().values.clone();
+    run.wait(BETWEEN_CHECKS);
+    store.be_slow(true);
+    // Neither what came before the answer nor what comes with it is ever saved.
+    let mut told = run.send(&[order(1.0)]);
+    told.add(run.price(1.0));
+    assert!(told.is_silent());
+    store.be_slow(false);
+    let cancel = Row {
+        id: Some(7),
+        cancels: Some(7),
+        strategy: true,
+        ..Row::default()
+    };
+    let told = run.send(&[order(2.0), cancel]);
+    let sizes: Vec<_> = told.in_use.iter().map(|sent| sent.row.quantity).collect();
+    assert_eq!(sizes, [Some(1.0), Some(2.0)]);
+    assert!(told.refused.is_empty() && told.news.is_empty());
+    assert_eq!(store.0.borrow().reports, [Offline]);
+
+    // It goes on asking, and what the user and the strategy want meanwhile comes to nothing.
+    for _ in 0..3 {
+        run.wait(BETWEEN_READS);
+        let mut told = run.send(&[order(3.0), cancel]);
+        told.add(run.update(Update {
+            has_cause: true,
+            strategy_reset: true,
+            ..Update::default()
+        }));
+        told.add(run.settle());
+        assert_eq!((told.in_use.len(), told.news.len()), (1, 0));
+    }
+    assert!(store.asked(Ask::Claim) >= 3);
+    assert_eq!(store.0.borrow().values, kept);
+
+    store.another_has("main", false);
+    run.wait(BETWEEN_READS);
+    run.price(1.0);
+    let opened = run.settle().opened.unwrap();
+    assert_eq!(opened.standing.position, 0.03, "it is read anew");
+    let open: Vec<_> = opened.open_orders.iter().map(|it| it.name.id).collect();
+    assert_eq!(open, [7], "the order of the other node still rests");
+    assert_eq!(store.0.borrow().values, kept);
+    let reports = std::mem::take(&mut store.0.borrow_mut().reports);
+    assert_eq!(reports, [Offline, Connecting, Connected]);
+    run.buy(1);
+    assert_eq!(run.held(), 0.04);
+}
+
+/// Its save failed, so nobody knew what the store had when another node got the account.
+#[test]
+fn what_was_in_doubt_ends_no_order_once_another_node_had_the_account() {
+    let store = Shared::default();
+    let mut run = Run::opened(&store);
+    let time = run.now + STEP;
+    let strategy_rows = vec![Row {
+        time,
+        id: Some(7),
+        ..limit(0.01, 0.5)
+    }];
+    run.update(Update {
+        has_cause: true,
+        strategy_rows,
+        ..Update::default()
+    });
+    let by_hand = run.now + STEP;
+    run.send(&[limit(0.01, 0.5), limit(0.01, 0.6)]);
+    run.settle();
+    let cancel = |id| Row {
+        id: Some(id),
+        cancels: Some(by_hand),
+        ..Row::default()
+    };
+    store.be_slow(true);
+    store.wrong(Ask::Set, Fault::Later(ErrorKind::Failed), WRITES);
+    run.update(Update {
+        has_cause: true,
+        strategy_reset: true,
+        hand_rows: vec![cancel(0)],
+        ..Update::default()
+    });
+    // This one comes while that save is on its way.
+    run.send(&[cancel(1)]);
+    store.be_slow(false);
+    run.settle();
+    assert_eq!(run.keeper.reported, Some(ConnectionState::Error));
+    store.another_has("main", true);
+    run.wait(BETWEEN_READS);
+    run.price(100.0);
+    run.settle();
+    assert_eq!(run.keeper.reported, Some(ConnectionState::Offline));
+    store.another_has("main", false);
+    run.wait(BETWEEN_READS);
+    run.price(100.0);
+    let told = run.settle();
+    assert_eq!(told.opened.unwrap().open_orders.len(), 3);
+    assert!(told.news.is_empty());
+}
+
+/// The save arrived although the store said no, and another node went on with the account after that.
+#[test]
+fn an_order_in_doubt_that_the_account_has_after_all_isnt_refused() {
+    // One rests, and one ended at once. The last is in a page by the time the account is read.
+    for (doubted, resting, others) in [
+        (limit(1.0, 0.5), 1, 1),
+        (order(0.001), 0, 1),
+        (order(0.001), 0, PAGE),
+    ] {
+        let store = Shared::default();
+        let mut run = Run::opened(&store);
+        store.wrong(Ask::Set, Fault::Lies, WRITES);
+        let mut told = run.send(&[doubted]);
+        // This one comes after the save, which never had it.
+        store.be_slow(true);
+        told.add(run.send(&[order(2.0)]));
+        store.be_slow(false);
+        told.add(run.settle());
+        assert_eq!(run.keeper.reported, Some(ConnectionState::Error));
+        assert!(told.is_silent(), "nobody knows yet: {told:?}");
+
+        let mut other = Run::new(&store);
+        other.settle();
+        other.buy(others);
+
+        run.wait(BETWEEN_READS);
+        run.price(100.0);
+        let told = run.settle();
+        let refused: Vec<_> = told.refused.iter().map(|sent| sent.row.quantity).collect();
+        assert_eq!(refused, [Some(2.0)]);
+        let opened = told.opened.unwrap();
+        assert_eq!(opened.open_orders.len(), resting);
+        let stored = run.ledger().unwrap();
+        assert_eq!(opened.standing, stored.account().standing());
+        assert!(opened.standing.position > 0.0);
+    }
+}
+
+/// The other node may have deleted them, or have pages of the same name.
+#[test]
+fn old_pages_from_before_a_loss_are_looked_for_again() {
+    let store = Shared::default();
+    let started_over = || Wanted {
+        resets: 1,
+        ..wanted()
+    };
+    Run::with(&store, started_over()).settle();
+    let pages = (0..12).map(|page| (format!("orders:0:{page}:main"), Vec::new()));
+    store.0.borrow_mut().values.extend(pages);
+    let mut run = Run::with(&store, started_over());
+    run.open(|| ());
+    run.answers();
+    assert_eq!(store.asked(Ask::Delete), DELETES);
+    store.another_has("main", true);
+    run.wait(BETWEEN_CHECKS);
+    run.price(100.0);
+    run.settle();
+    store
+        .0
+        .borrow_mut()
+        .values
+        .retain(|key, _| !key.starts_with("orders:"));
+    store.another_has("main", false);
+    run.wait(BETWEEN_READS);
+    run.price(100.0);
+    assert!(run.settle().opened.is_some());
+    assert_eq!(store.asked(Ask::Delete), 0);
+}
+
+/// They may be the other node's by the time the answer is there.
+#[test]
+fn no_old_page_is_deleted_before_the_answer_to_a_claim() {
+    let store = Shared::default();
+    let started_over = || Wanted {
+        resets: 1,
+        ..wanted()
+    };
+    Run::with(&store, started_over()).settle();
+    let pages = (0..12).map(|page| (format!("orders:0:{page}:main"), Vec::new()));
+    store.0.borrow_mut().values.extend(pages);
+    let mut run = Run::with(&store, started_over());
+    run.open(|| ());
+    run.answers();
+    assert_eq!(store.asked(Ask::Delete), DELETES);
+    run.wait(BETWEEN_CHECKS);
+    run.price(100.0);
+    assert_eq!(store.asked(Ask::Delete), 0);
+    run.answers();
+    assert_eq!(store.asked(Ask::Delete), DELETES);
+}
+
+/// A new account can wait for its market for hours after it was claimed.
+#[test]
+fn a_new_account_isnt_saved_where_another_node_has_it_by_then() {
+    let store = Shared::default();
+    let mut run = Run::new(&store);
+    run.market = None;
+    run.settle();
+    store.another_has("main", true);
+    run.wait(BETWEEN_CHECKS);
+    run.market = Some(market());
+    let told = run.settle();
+    assert!(told.opened.is_none());
+    assert_eq!(run.send(&[order(1.0)]).in_use.len(), 1);
+    assert_eq!(store.asked(Ask::Set), 0);
+    store.another_has("main", false);
+    run.wait(BETWEEN_READS);
+    run.price(100.0);
+    assert!(run.settle().opened.is_some());
+}
+
+/// Nobody can say whose it is then, so the node doesn't go on writing it.
+#[test]
+fn an_open_account_that_cant_be_claimed_again_is_read_anew() {
+    use ConnectionState::{Connected, Error};
+    for fault in [
+        Fault::AtOnce(ErrorKind::Failed),
+        Fault::Later(ErrorKind::Failed),
+    ] {
+        let store = Shared::default();
+        let mut run = Run::opened(&store);
+        run.buy(1);
+        let rests = run.now + STEP;
+        run.send(&[limit(0.01, 0.5)]);
+        run.settle();
+        store.0.borrow_mut().reports.clear();
+        store.wrong(Ask::Claim, fault, 1);
+        run.wait(BETWEEN_CHECKS);
+        let cancel = Row {
+            cancels: Some(rests),
+            ..Row::default()
+        };
+        store.asked(Ask::Set);
+        let mut told = run.send(&[cancel, order(1.0)]);
+        told.add(run.settle());
+        assert_eq!((told.refused.len(), told.in_use.len()), (1, 0));
+        assert_eq!(store.asked(Ask::Set), 0);
+        run.wait(BETWEEN_READS);
+        run.price(1.0);
+        let told = run.settle();
+        assert_eq!(told.opened.unwrap().open_orders.len(), 1);
+        // Nobody else is said to have it, so the cancel holds.
+        assert_eq!(told.news.last().unwrap().open_orders, []);
+        assert_eq!(run.held(), 0.01);
+        assert_eq!(store.0.borrow().reports, [Error, Connected], "{fault:?}");
+    }
+}
+
+/// Else nobody would know whether it arrived.
+#[test]
+fn a_save_on_its_way_is_waited_for_before_the_next_claim() {
+    let store = Shared::default();
+    let mut run = Run::opened(&store);
+    store.asked(Ask::Claim);
+    store.be_slow(true);
+    run.send(&[limit(0.01, 0.5)]);
+    store.another_has("main", true);
+    run.wait(BETWEEN_CHECKS);
+    run.settle();
+    assert_eq!(store.asked(Ask::Claim), 0);
+    store.be_slow(false);
+    let told = run.settle();
+    assert_eq!(told.news.len(), 1, "it was saved before");
+    assert_eq!(store.asked(Ask::Claim), 1);
+    assert_eq!(run.send(&[order(1.0)]).in_use.len(), 1);
+}
+
+/// Nothing says then that another node has it, so it is no account and not one in use.
+#[test]
+fn a_claim_that_fails_leaves_no_account_and_is_tried_again() {
+    for (fault, times) in [
+        // The first of these is over before there was any input, so the next one follows at once.
+        (Fault::AtOnce(ErrorKind::Failed), 3),
+        (Fault::Later(ErrorKind::Failed), 2),
+        (Fault::Lies, 2),
+    ] {
+        let store = Shared::default();
+        store.wrong(Ask::Claim, fault, times);
+        let mut run = Run::new(&store);
+        run.settle();
+        for _ in 0..2 {
+            let told = run.send(&[order(1.0)]);
+            let told = [told, run.settle()];
+            assert!(told.iter().all(|told| told.in_use.is_empty()));
+            assert_eq!(
+                told[0].refused.len() + told[1].refused.len(),
+                1,
+                "{fault:?}"
+            );
+            run.wait(BETWEEN_READS);
+        }
+        run.price(100.0);
+        assert!(run.settle().opened.is_some(), "{fault:?}");
+    }
+}
+
+/// The panels say it before the user sends anything, and don't change with each new try.
+#[test]
+fn the_broker_says_how_far_its_account_is() {
+    use ConnectionState::{Connected, Connecting, Error, Offline};
+    let store = Shared::default();
+    let said = |store: &Shared| std::mem::take(&mut store.0.borrow_mut().reports);
+    let mut run = Run::new(&store);
+    assert_eq!(said(&store), []);
+    run.market = None;
+    run.settle();
+    run.market = Some(market());
+    // The store lists its keys, and the new account begins and is on its way to it.
+    run.price(100.0);
+    run.price(100.0);
+    store.be_slow(true);
+    run.price(100.0);
+    assert_eq!(said(&store), [Connecting], "it isn't saved yet");
+    store.be_slow(false);
+    run.settle();
+    run.price(101.0);
+    assert_eq!(said(&store), [Connected]);
+
+    store.another_has("main", true);
+    let mut run = Run::new(&store);
+    let again = |run: &mut Run| {
+        run.wait(BETWEEN_READS);
+        run.price(100.0);
+        run.settle();
+        said(&store)
+    };
+    assert_eq!(again(&mut run), [Offline]);
+    assert_eq!(again(&mut run), []);
+    store.another_has("main", false);
+    store.wrong(Ask::Get, Fault::Later(ErrorKind::Failed), 2);
+    // From here on it can only be a matter of reading it.
+    assert_eq!(again(&mut run), [Connecting, Error]);
+    assert_eq!(again(&mut run), []);
+    assert_eq!(again(&mut run), [Connected]);
+
+    // None is there, and it waits for its market. That is no error any more.
+    let store = Shared::default();
+    store.wrong(Ask::Get, Fault::Later(ErrorKind::Failed), 1);
+    let mut run = Run::new(&store);
+    run.market = None;
+    run.settle();
+    assert_eq!(said(&store), [Connecting, Error]);
+    run.wait(BETWEEN_READS);
+    run.price(100.0);
+    run.settle();
+    assert_eq!(said(&store), [Connecting]);
+}
+
+/// What it said before holds only while it tries again, and never for an account that it had.
+#[test]
+fn an_account_that_is_lost_is_said_to_be_at_once() {
+    let store = Shared::default();
+    let said = |store: &Shared| std::mem::take(&mut store.0.borrow_mut().reports);
+    let mut run = Run::opened(&store);
+    run.settle();
+    assert_eq!(said(&store).last(), Some(&ConnectionState::Connected));
+    store.wrong(Ask::Set, Fault::AtOnce(ErrorKind::Failed), WRITES);
+    // The save of this order fails, so nobody knows what the store has.
+    run.send(&[order(1.0)]);
+    assert_eq!(said(&store), [ConnectionState::Error], "in the same update");
+    run.wait(BETWEEN_READS);
+    run.price(100.0);
+    assert_eq!(said(&store), [], "it isn't back while it is only read");
+    run.settle();
+    assert_eq!(said(&store), [ConnectionState::Connected]);
+}
+
+#[test]
+fn a_claim_that_isnt_allowed_is_made_once() {
+    let store = Shared::default();
+    store.wrong(Ask::Claim, Fault::Later(ErrorKind::Denied), 1);
+    let mut run = Run::new(&store);
+    run.settle();
+    for _ in 0..3 {
+        run.wait(BETWEEN_READS);
+        assert_eq!(run.send(&[order(1.0)]).refused.len(), 1);
+    }
+    assert_eq!(store.asked(Ask::Claim), 1);
 }
 
 #[test]
@@ -902,24 +1461,33 @@ fn a_full_store_loses_the_pages_from_before_a_reset_first() {
 /// Its pages would come first, and without an account they look like one that was lost.
 #[test]
 fn a_new_account_is_saved_before_its_first_orders() {
-    let store = Shared::default();
-    let mut run = Run::new(&store);
-    // These end at once, more than a page of them, and came before the account did.
-    let mut told = run.send(&vec![order(0.001); 130]);
-    for _ in 0..8 {
-        told.add(run.answers());
-        let keys = store.keys_now();
-        assert!(
-            keys.is_empty() || keys[0] == Ledger::key("main"),
-            "{keys:?}"
-        );
-        // It opens after an end of the app at any moment.
-        if !keys.is_empty() {
-            assert!(run.ledger().is_some());
+    // The orders come at any moment of the way. An account that waited for its market for so long is
+    // claimed again just when it opens.
+    for (waited, before) in [0, BETWEEN_CHECKS]
+        .into_iter()
+        .flat_map(|waited| (0..6).map(move |before| (waited, before)))
+    {
+        let store = Shared::default();
+        let mut run = Run::new(&store);
+        run.market = None;
+        run.settle();
+        run.wait(waited);
+        run.market = Some(market());
+        let mut told = Told::default();
+        for _ in 0..before {
+            told.add(run.answers());
         }
+        // These end at once, more than a page of them.
+        told.add(run.send(&vec![order(0.001); 130]));
+        for _ in 0..8 {
+            told.add(run.answers());
+            let keys = store.keys_now();
+            // It opens after an end of the app at any moment.
+            assert_eq!(run.ledger().is_some(), !keys.is_empty(), "{keys:?}");
+        }
+        assert_eq!(told.sums().1.len(), 130, "{waited} and {before}");
+        assert_eq!(run.ledger().unwrap().page_keys().count(), 1);
     }
-    assert_eq!(told.sums().1.len(), 130);
-    assert_eq!(run.ledger().unwrap().page_keys().count(), 1);
 }
 
 /// Two hundred orders end with it, which would take a page, and the old ones can't go yet.

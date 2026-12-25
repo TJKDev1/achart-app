@@ -8,15 +8,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use achart_sdk::host::ErrorKind;
+use achart_sdk::host::source::ConnectionState;
 
-use super::{Run, STEP, Told, Update, limit, order, wanted};
-use crate::keeper::{BETWEEN_READS, LONGEST_WAIT, Wanted};
+use super::{Run, STEP, Told, Update, limit, market, order, wanted};
+use crate::keeper::{BETWEEN_CHECKS, BETWEEN_READS, LONGEST_WAIT, Wanted};
 use crate::ledger::read_page;
 use crate::store::fake::{Ask, Fault, Shared};
 use crate::{Answer, Ledger, Name, Reason, Row};
 
-/// How many runs there are, each with its own seed, and how many steps each has.
-const RUNS: u64 = 200;
+/// How many runs of each kind there are, each with its own seed, and how many steps each has.
+const RUNS: u64 = 100;
 const STEPS: usize = 120;
 
 /// What was sent, and what the host heard of it, since the last reset.
@@ -67,10 +68,19 @@ impl Heard {
             // It was saved before the app ended or the store said no, and is only read now.
             self.before.clear();
         }
-        for sent in &told.refused {
+        for sent in told.refused.iter().chain(&told.in_use) {
             let name = name(&sent.row, sent.strategy);
             assert!(self.refused.insert(name), "refused twice: {name:?}");
         }
+    }
+
+    /// Whether another node has the account. What that one has isn't this one's to cancel then.
+    fn is_lost(&mut self, run: &Run) -> bool {
+        let is_lost = run.keeper.reported == Some(ConnectionState::Offline);
+        if is_lost {
+            self.cancelled.clear();
+        }
+        is_lost
     }
 
     fn fates(&self, name: &Name) -> usize {
@@ -165,20 +175,25 @@ fn name(row: &Row, strategy: bool) -> Name {
     }
 }
 
-/// Goes on with a store that works until all is told.
+/// Goes on with a store that works until all is told. The account is open then, whatever happened.
 fn recover(run: &mut Run, heard: &mut Heard) {
+    run.market = Some(market());
     let mut shelf = run.store.0.borrow_mut();
     (shelf.is_slow, shelf.room) = (false, None);
+    shelf.taken.clear();
     shelf.faults.clear();
     drop(shelf);
     for _ in 0..3 {
         for _ in 0..3 {
             heard.add(&run.settle());
+            // It can hear only now that another node had it.
+            heard.is_lost(run);
         }
         run.wait(BETWEEN_READS);
         heard.add(&run.price(1.0));
         heard.add(&run.settle());
     }
+    assert_eq!(run.keeper.reported, Some(ConnectionState::Connected));
 }
 
 /// Random numbers that are the same for the same seed (xorshift64).
@@ -201,12 +216,32 @@ impl Dice {
     }
 }
 
-/// Lets something go wrong with `store`, or go well again. It `can_be_full` only in some runs.
-fn trouble(store: &Shared, dice: &mut Dice, can_be_full: bool) {
-    match dice.below(if can_be_full { 3 } else { 2 }) {
-        0 => store.be_slow(dice.one_in(2)),
+/// What a random run is like.
+#[derive(Clone, Copy)]
+struct Kind {
+    /// Whether the store may have no room.
+    can_be_full: bool,
+    /// Whether nobody else ever has the account.
+    is_alone: bool,
+}
+
+/// Lets something go wrong with `store`, or go well again.
+fn trouble(store: &Shared, dice: &mut Dice, kind: Kind) {
+    match dice.below(if kind.can_be_full { 3 } else { 2 }) {
+        0 => {
+            store.be_slow(dice.one_in(2));
+            // One that starts then finds the account in use, and the one that has it loses it.
+            store.another_has("main", !kind.is_alone && dice.one_in(3));
+        }
         1 => {
-            let ask = dice.pick(&[Ask::Get, Ask::Keys, Ask::Set, Ask::Set, Ask::Delete]);
+            let ask = dice.pick(&[
+                Ask::Claim,
+                Ask::Get,
+                Ask::Keys,
+                Ask::Set,
+                Ask::Set,
+                Ask::Delete,
+            ]);
             let fault = dice.pick(&[
                 Fault::Later(ErrorKind::Failed),
                 Fault::AtOnce(ErrorKind::Failed),
@@ -227,8 +262,10 @@ fn send(run: &mut Run, dice: &mut Dice, heard: &mut Heard) -> Told {
     let time = run.now + STEP;
     let mut rows = |most: u64| -> Vec<Row> {
         let count = if dice.one_in(4) { most } else { dice.below(20) };
+        // Sometimes all of them end at once, which fills a page.
+        let is_end = dice.one_in(6);
         let row = |id: u64| {
-            let row = match dice.below(12) {
+            let row = match if is_end { 3 } else { dice.below(12) } {
                 0 => limit(0.01, 0.5),
                 1 => limit(-0.01, 2.0),
                 2 => order(-0.01),
@@ -280,60 +317,109 @@ fn strategy_starts_over(run: &mut Run, heard: &mut Heard) -> Told {
     })
 }
 
+/// How much happened in some runs.
+#[derive(Default)]
+struct Counts {
+    pages: usize,
+    resets: u64,
+    /// In how many steps another node had the account.
+    lost: u32,
+}
+
+/// Whether the next start would open the account if the app ended now. Pages without one look as if it
+/// was lost.
+fn opens_next_time(store: &Shared) -> bool {
+    let keys = store.keys_now();
+    keys.is_empty() || keys.contains(&Ledger::key("main"))
+}
+
+/// Does a random run and checks it. Then the app starts once more and finds the same.
+fn go(seed: u64, kind: Kind, counts: &mut Counts) {
+    let mut dice = Dice(seed);
+    let store = Shared::default();
+    let start = |resets, dice: &mut Dice| {
+        let mut run = Run::with(&store, Wanted { resets, ..wanted() });
+        // Its steps may come after a while, and a new account waits for them.
+        run.market = run.market.filter(|_| !kind.is_alone || dice.one_in(2));
+        run
+    };
+    let (mut run, mut heard, mut resets) = (start(0, &mut dice), Heard::default(), 0);
+    for _ in 0..STEPS {
+        if run.market.is_none() && dice.one_in(8) {
+            run.market = Some(market());
+            run.wait(dice.pick(&[0, BETWEEN_CHECKS]));
+        }
+        let told = match dice.below(17) {
+            0..4 => send(&mut run, &mut dice, &mut heard),
+            4..8 => run.price(1.0),
+            8 => {
+                run.wait(dice.pick(&[BETWEEN_READS, LONGEST_WAIT]));
+                run.answers()
+            }
+            9..12 => {
+                trouble(&store, &mut dice, kind);
+                run.answers()
+            }
+            12 => {
+                heard.app_ends();
+                run = start(resets, &mut dice);
+                run.answers()
+            }
+            13 if dice.one_in(8) => {
+                recover(&mut run, &mut heard);
+                heard.check(&run, resets);
+                resets += 1;
+                run = start(resets, &mut dice);
+                // What the old account had goes with it.
+                heard = Heard {
+                    before: heard.resting,
+                    ..Heard::default()
+                };
+                trouble(&store, &mut dice, kind);
+                run.answers()
+            }
+            14 if dice.one_in(4) => strategy_starts_over(&mut run, &mut heard),
+            _ => run.answers(),
+        };
+        assert!(opens_next_time(&store), "{:?}", store.keys_now());
+        heard.add(&told);
+        counts.lost += u32::from(heard.is_lost(&run));
+        heard.was_full |= store.0.borrow().room.is_some();
+    }
+    recover(&mut run, &mut heard);
+    heard.check(&run, resets);
+    heard.app_ends();
+    run = start(resets, &mut dice);
+    recover(&mut run, &mut heard);
+    heard.check(&run, resets);
+    counts.pages += heard.check_pages(&run);
+    counts.resets += resets;
+}
+
+fn runs(is_alone: bool) -> Counts {
+    let mut counts = Counts::default();
+    for seed in 1..=RUNS {
+        let can_be_full = seed % 2 == 0;
+        let kind = Kind {
+            can_be_full,
+            is_alone,
+        };
+        go(seed, kind, &mut counts);
+    }
+    let Counts { pages, resets, .. } = counts;
+    assert!(pages > 150, "too few orders: {pages} pages");
+    assert!(resets > 50, "too few resets: {resets}");
+    counts
+}
+
 #[test]
 fn every_order_has_one_fate_whatever_the_store_does() {
-    let (mut pages, mut resets_done) = (0, 0);
-    for seed in 1..=RUNS {
-        let (mut dice, can_be_full) = (Dice(seed), seed % 2 == 0);
-        let store = Shared::default();
-        let start = |resets| Run::with(&store, Wanted { resets, ..wanted() });
-        let (mut run, mut heard, mut resets) = (start(0), Heard::default(), 0);
-        for _ in 0..STEPS {
-            let told = match dice.below(17) {
-                0..4 => send(&mut run, &mut dice, &mut heard),
-                4..8 => run.price(1.0),
-                8 => {
-                    run.wait(dice.pick(&[BETWEEN_READS, LONGEST_WAIT]));
-                    run.answers()
-                }
-                9..12 => {
-                    trouble(&store, &mut dice, can_be_full);
-                    run.answers()
-                }
-                12 => {
-                    heard.app_ends();
-                    run = start(resets);
-                    run.answers()
-                }
-                13 if dice.one_in(8) => {
-                    recover(&mut run, &mut heard);
-                    heard.check(&run, resets);
-                    resets += 1;
-                    run = start(resets);
-                    // What the old account had goes with it.
-                    heard = Heard {
-                        before: heard.resting,
-                        ..Heard::default()
-                    };
-                    trouble(&store, &mut dice, can_be_full);
-                    run.answers()
-                }
-                14 if dice.one_in(4) => strategy_starts_over(&mut run, &mut heard),
-                _ => run.answers(),
-            };
-            heard.add(&told);
-            heard.was_full |= store.0.borrow().room.is_some();
-        }
-        recover(&mut run, &mut heard);
-        heard.check(&run, resets);
-        // The next start finds the same.
-        heard.app_ends();
-        run = start(resets);
-        recover(&mut run, &mut heard);
-        heard.check(&run, resets);
-        pages += heard.check_pages(&run);
-        resets_done += resets;
-    }
-    assert!(pages > 300, "too few orders: {pages} pages");
-    assert!(resets_done > 100, "too few resets: {resets_done}");
+    let lost = runs(false).lost;
+    assert!(lost > 50, "it was seldom another node's: {lost}");
+}
+
+/// Then nothing ever keeps the account from its node, however late its market's steps come.
+#[test]
+fn every_order_of_a_node_alone_has_one_fate_whatever_the_store_does() {
+    assert_eq!(runs(true).lost, 0);
 }

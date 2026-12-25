@@ -162,6 +162,9 @@ impl<S: Store> Paper<S> {
         for sent in &told.refused {
             self.refuse(sent, now, reason::NO_ACCOUNT);
         }
+        for sent in &told.in_use {
+            self.refuse(sent, now, reason::IN_USE);
+        }
         for news in told.news {
             for answer in &news.answers {
                 self.log(answer.into());
@@ -323,6 +326,8 @@ impl<S: Store> Node for Paper<S> {
         };
         let told = self.keeper.update(Update {
             now,
+            // The prices of another market never become the ones it waits for either.
+            is_unusable: known == Known::Unusable || whose == Whose::Other,
             has_cause: inputs.iter().any(|input| !input.changes.is_empty()),
             market: match known {
                 Known::Market(market) => Some(market),

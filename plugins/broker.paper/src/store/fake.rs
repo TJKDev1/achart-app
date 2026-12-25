@@ -1,17 +1,19 @@
 //! A store for tests, which answers when the test says and fails as it says.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use achart_sdk::host::source::ConnectionState;
 use achart_sdk::host::{ErrorKind, HostError};
 
 use super::{Answered, Pending, Store};
-use crate::Time;
+use crate::{Ledger, Time};
 
 /// What the store was asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Ask {
+    Claim,
     Get,
     Keys,
     Set,
@@ -43,6 +45,13 @@ pub(crate) struct Shelf {
     pub(crate) is_slow: bool,
     /// The most bytes it takes.
     pub(crate) room: Option<usize>,
+    /// The names that another node has.
+    pub(crate) taken: BTreeSet<String>,
+    /// Whether the node that claimed last has heard that the account is its own. It may do nothing
+    /// else with the store before that.
+    is_claimed: bool,
+    /// What it was told of the account.
+    pub(crate) reports: Vec<ConnectionState>,
 }
 
 impl Shelf {
@@ -78,6 +87,10 @@ impl Shared {
         run: impl FnOnce(&mut Shelf) -> Answered<T>,
     ) -> Answered<Pending<T>> {
         let held = &mut *self.0.borrow_mut();
+        assert!(
+            ask == Ask::Claim || held.is_claimed,
+            "{ask:?} before the claim"
+        );
         let answer = match held.fault(ask) {
             Some(Fault::AtOnce(kind)) => return Err(error(kind)),
             Some(Fault::Later(kind)) => Err(error(kind)),
@@ -94,6 +107,16 @@ impl Shared {
     pub(crate) fn wrong(&self, ask: Ask, fault: Fault, times: u32) {
         let faults = (0..times).map(|_| (ask, fault));
         self.0.borrow_mut().faults.extend(faults);
+    }
+
+    /// Has another node have the account `id`, or none.
+    pub(crate) fn another_has(&self, id: &str, has: bool) {
+        let taken = &mut self.0.borrow_mut().taken;
+        if has {
+            taken.insert(Ledger::claim(id));
+        } else {
+            taken.remove(&Ledger::claim(id));
+        }
     }
 
     pub(crate) fn be_slow(&self, is_slow: bool) {
@@ -114,6 +137,17 @@ impl Shared {
 }
 
 impl Store for Shared {
+    fn claim(&mut self, name: &str) -> Answered<Pending<bool>> {
+        self.0.borrow_mut().is_claimed = false;
+        let mut answer = self.call(Ask::Claim, |shelf| Ok(!shelf.taken.contains(name)))?;
+        let later = Rc::clone(&self.0);
+        Ok(Pending::new(move || {
+            let answer = answer.take();
+            later.borrow_mut().is_claimed |= matches!(answer, Some(Ok(true)));
+            answer
+        }))
+    }
+
     fn get(&mut self, key: &str) -> Answered<Pending<Option<Vec<u8>>>> {
         let key = key.to_owned();
         self.call(Ask::Get, |shelf| Ok(shelf.values.get(&key).cloned()))
@@ -141,5 +175,9 @@ impl Store for Shared {
         self.call(Ask::Keys, |shelf| {
             Ok(shelf.values.keys().cloned().collect())
         })
+    }
+
+    fn report(&mut self, state: ConnectionState) {
+        self.0.borrow_mut().reports.push(state);
     }
 }

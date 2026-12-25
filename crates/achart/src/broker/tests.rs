@@ -20,7 +20,9 @@ use crate::test_support::{
 use crate::workspace::{self, Location};
 
 mod changes;
+mod claim;
 
+const MILLISECOND: i64 = 1_000_000;
 const MINUTE: i64 = 60_000_000_000;
 /// A whole hour.
 const START: i64 = 1_766_592_000_000_000_000;
@@ -93,6 +95,10 @@ fn step(host: &mut Host, now: i64) {
         host.graph_mut().wake(source);
     }
     host.step(Timestamp(now)).unwrap();
+    // The host's answers to a claim or a save come in a step of their own, long before the next price.
+    for answered in 1..=2 {
+        host.step(Timestamp(now + answered * MILLISECOND)).unwrap();
+    }
 }
 
 /// The node that feeds the input at `place` of `broker`.
@@ -273,13 +279,16 @@ fn an_order_by_hand_fills_and_the_position_is_there_after_a_restart() {
         .save_workspace(&folder, &setup.windows.saved())
         .unwrap();
 
+    let mut now = setup.now;
+    // Its account is its own as long as it runs.
+    drop(setup);
     let mut again = host(&folder);
     again.open_workspace(&folder).unwrap();
     assert_eq!(connect_all(&mut again), 0, "it is connected");
     assert_eq!(brokers(&again).collect::<Vec<_>>(), [broker]);
     for _ in 0..4 {
-        setup.now += MINUTE;
-        step(&mut again, setup.now);
+        now += MINUTE;
+        step(&mut again, now);
     }
     assert_eq!(standing(&again, broker, "position"), Some(2.0));
     assert_eq!(standing(&again, broker, "cash"), Some(cash));

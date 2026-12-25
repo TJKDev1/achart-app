@@ -19,6 +19,8 @@ pub(crate) const MAX_PAGES: u64 = 16;
 /// The most bytes of an account's id and of its market's name, and those of its currency. With longer
 /// ones the fullest account is more than the store takes in one call.
 pub(crate) const MAX_NAME: usize = 200;
+/// The most bytes of a name that a node may claim, as the engine has it (its `MAX_CLAIM_BYTES`).
+const MAX_CLAIM: usize = 64;
 pub(crate) const MAX_CURRENCY: usize = 20;
 
 /// Why a stored value can't be read. The value stays as it is.
@@ -144,6 +146,20 @@ impl Ledger {
     #[must_use]
     pub fn key(id: &str) -> String {
         format!("account:{id}")
+    }
+
+    /// The name that a node claims the account with this [id](Title::id) by. The host takes at most
+    /// 64 bytes, and an id can be longer. So this has the start of it, to be read in a log,
+    /// and a sum of all of it. Any letter will do, as the host writes the name in hex where it is a
+    /// file's.
+    #[must_use]
+    pub fn claim(id: &str) -> String {
+        let sum = format!(":{:016x}", bytes::sum(id.as_bytes().iter()));
+        let mut name = Self::key(id);
+        let end = name.floor_char_boundary(MAX_CLAIM - sum.len());
+        name.truncate(end);
+        name.push_str(&sum);
+        name
     }
 
     /// The account with this id in this [market](Title::market) from what the store answered for its

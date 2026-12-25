@@ -1,16 +1,46 @@
 //! Keeps the account in the store: reads it, takes in orders once it is there, and tells nothing
 //! that isn't saved.
 //!
+//! # The claim
+//!
+//! Another window or another running copy of the app can have the workspace open too, with a node for
+//! the same account. So the node claims the account when it is built, and only reads it once the host
+//! says that it is its own. Only a read after that says for sure whether there is an account: before
+//! it, the other node could still save one.
+//!
+//! While another node has it, nothing is read or written, orders are refused as `in-use`, and cancels
+//! are dropped, since what rests by the time the node gets it is the other one's. It is claimed again
+//! in an update that something else caused, at most every few seconds. What came with that update waits
+//! for the answer, as the other node may be gone. If the host can't say whose it
+//! is, as on a network share where nothing can be locked, there is no account, as after a read that
+//! failed, and it is claimed again just as rarely.
+//!
+//! Once it is the node's own, it stays so until the node goes, and to claim it once more changes
+//! nothing. There is one exception: after a save-as whose lock failed, another process can get it, and
+//! the node only hears of that when it claims again. So it also claims an open account, every
+//! [`BETWEEN_CHECKS`] at most, and saves nothing until the answer is there. If the account is another
+//! node's by then, it is dropped with all that wasn't saved, and read anew once the node gets it back.
+//!
+//! That doesn't find every loss, nor at once:
+//!
+//! - On a live market the node notices one about ten seconds after the host knows of it, and later with
+//!   a slow store. Until then both nodes write.
+//! - The host may know of it much later itself, as it looks for a lost lock ever more rarely.
+//! - Without an update the node checks nothing.
+//! - If the other process closes again before the next check, the answer is yes, and the node writes its
+//!   own account over what that process saved. It takes a lock that failed and two processes one after
+//!   the other, and it ends once the host itself holds the account (engine ADR 0107).
+//!
 //! # Reading
 //!
-//! The account is read at the first update. Nothing is there to tell until then, so the orders wait.
-//! With it come the pages that its last save wrote, since that save may have had answers that were
-//! never told.
+//! The account is read at the first update after that. Nothing is there to tell until then, so the
+//! orders wait. With it come the pages that its last save wrote, since that save may have had answers
+//! that were never told.
 //!
 //! If the store says that nothing is saved, and has no pages of such an account either, a new one
 //! begins, as soon as the steps of its market are known. The store lists its keys right before that,
 //! so an account that another node saved meanwhile is found and read. The new one is saved before it
-//! takes its first order, and told once it is. So is one that starts over.
+//! takes its first order or price, and told once it is. So is one that starts over.
 //!
 //! An order that waited for ten seconds and still has no account is refused, however long the steps
 //! or an answer of the store take.
@@ -36,20 +66,23 @@
 //! or after the next start, a few in each update. If the store is full, all of them go at once, and
 //! a save waits until it is known which there are.
 
-use achart_sdk::host::{ErrorKind, LogLevel, log};
+use achart_sdk::host::source::ConnectionState;
+use achart_sdk::host::{ErrorKind, HostError, LogLevel, log};
 
 use crate::ledger::{News, Save, Unreadable, read_page};
 use crate::store::{Answered, Pending, Store};
 use crate::{
-    Account, Answer, Bar, Costs, Ledger, Market, OpenOrder, Prices, Row, Standing, Step, Time,
-    Title,
+    Account, Answer, Bar, Costs, Ledger, Market, Name, OpenOrder, Prices, Row, Standing, Step,
+    Time, Title,
 };
 
 /// How long an order waits for the account at most, in nanoseconds. The price it was meant for may be
 /// long gone after that.
 const LONGEST_WAIT: Time = 10_000_000_000;
-/// The least time between a read that failed and the next, in nanoseconds.
+/// The least time between a read or a claim that failed and the next, in nanoseconds.
 const BETWEEN_READS: Time = 5_000_000_000;
+/// The least time between two claims of an open account, in nanoseconds.
+const BETWEEN_CHECKS: Time = 10_000_000_000;
 /// How often a value is written before the account is dropped.
 const WRITES: u32 = 3;
 /// How many saves an update begins at most. Another follows only if a full store refused the one before
@@ -89,6 +122,8 @@ pub(crate) struct Update {
     pub(crate) has_cause: bool,
     /// The market, once its steps are known.
     pub(crate) market: Option<Market>,
+    /// Whether no account can begin with what the source says of its market.
+    pub(crate) is_unusable: bool,
     /// The currency of its prices, if the source says it.
     pub(crate) currency: Option<String>,
     /// See [`Step`].
@@ -109,6 +144,8 @@ pub(crate) struct Told {
     pub(crate) news: Vec<News>,
     /// The orders refused because there is no account.
     pub(crate) refused: Vec<Sent>,
+    /// Those refused because another node has it.
+    pub(crate) in_use: Vec<Sent>,
 }
 
 /// An account as it was saved.
@@ -124,7 +161,11 @@ pub(crate) struct Opened {
 /// How far the account is.
 #[derive(Debug)]
 enum State {
-    /// It isn't read. It is read again once this time has come, or never if there is none.
+    /// Whether it is this node's own is on its way.
+    Claiming(Pending<bool>),
+    /// Another node has it. It is claimed again once this time has come.
+    Taken(Time),
+    /// It isn't read. It is claimed and read again once this time has come, or never if there is none.
     Unread(Option<Time>),
     /// The read is on its way.
     Reading(Pending<Option<Vec<u8>>>),
@@ -151,6 +192,8 @@ struct Paging {
 struct Open {
     ledger: Ledger,
     saving: Option<Saving>,
+    /// Whether it has seen no price since it was read or began.
+    is_fresh: bool,
 }
 
 /// A save on its way.
@@ -192,8 +235,6 @@ impl Taken {
 /// What a save that went wrong was about.
 #[derive(Debug)]
 struct Doubt {
-    /// The account as that save would have left it. If the store has it, the save arrived.
-    value: Vec<u8>,
     /// What it had, and what came after it.
     saved: Taken,
     since: Taken,
@@ -205,6 +246,12 @@ pub(crate) struct Keeper<S> {
     wanted: Wanted,
     store: S,
     state: State,
+    /// When the host last said that the account is this node's own, and its answer on the way for an
+    /// open one.
+    claimed: Time,
+    checking: Option<Pending<bool>>,
+    /// What was last said of the account.
+    reported: Option<ConnectionState>,
     /// What waits for the account.
     waiting: Taken,
     /// What the account took in that the save on its way has, and what since.
@@ -219,11 +266,16 @@ pub(crate) struct Keeper<S> {
 }
 
 impl<S: Store> Keeper<S> {
+    /// The way to the account that is `wanted`, which it claims. Make it in Init, or a node that is
+    /// built again loses the name it held.
     pub(crate) fn new(wanted: Wanted, store: S) -> Self {
-        Self {
+        let mut keeper = Self {
             wanted,
             store,
-            state: State::Unread(Some(Time::MIN)),
+            state: State::Unread(None),
+            claimed: Time::MIN,
+            checking: None,
+            reported: None,
             waiting: Taken::default(),
             saving: Taken::default(),
             unsaved: Taken::default(),
@@ -231,7 +283,95 @@ impl<S: Store> Keeper<S> {
             is_new: false,
             looking: None,
             left_over: Vec::new(),
+        };
+        keeper.state = if keeper.wanted.title("").fits() {
+            keeper
+                .claim(Time::MIN)
+                .map_or_else(|without| without, State::Claiming)
+        } else {
+            too_long()
+        };
+        keeper
+    }
+
+    /// Claims the account at the time `now`, or gives the state without it.
+    fn claim(&mut self, now: Time) -> Result<Pending<bool>, State> {
+        let answer = self.store.claim(&Ledger::claim(&self.wanted.id));
+        answer.map_err(|error| unclaimed(&error, now))
+    }
+
+    /// Claims the account if it is time for that, and asks for it once it is this node's own.
+    fn go_on_claiming(&mut self, update: &Update) {
+        let again = match self.state {
+            State::Taken(again) => Some(again),
+            State::Unread(again) => again,
+            State::Claiming(_)
+            | State::Reading(_)
+            | State::Paging(_)
+            | State::New
+            | State::Listing(_)
+            | State::Open(_) => None,
+        };
+        if update.has_cause && again.is_some_and(|again| update.now >= again) {
+            let claiming = self.claim(update.now);
+            self.state = claiming.map_or_else(|without| without, State::Claiming);
         }
+        if let State::Claiming(answer) = &mut self.state
+            && let Some(answer) = answer.take()
+        {
+            self.state = match self.hear_claim(answer, update.now) {
+                Ok(()) => match self.store.get(&Ledger::key(&self.wanted.id)) {
+                    Ok(answer) => State::Reading(answer),
+                    Err(error) => failed(error.kind, update.now),
+                },
+                Err(without) => without,
+            };
+        }
+    }
+
+    /// Takes the host's `answer` to a claim, and gives the state without the account if it isn't this
+    /// node's own.
+    fn hear_claim(&mut self, answer: Answered<bool>, now: Time) -> Result<(), State> {
+        match answer {
+            Ok(true) => {
+                self.claimed = now;
+                Ok(())
+            }
+            Ok(false) => Err(State::Taken(now.saturating_add(BETWEEN_READS))),
+            Err(error) => Err(unclaimed(&error, now)),
+        }
+    }
+
+    /// Claims an open account again if it is time for that, and gives it up if it isn't this node's own
+    /// any more. That waits for a save on its way, and the next save for the answer. So it is known of
+    /// everything that the account took in whether the store has it.
+    fn check_claim(&mut self, now: Time) {
+        let State::Open(open) = &self.state else {
+            return;
+        };
+        // The clock can also go back.
+        let is_due = now.abs_diff(self.claimed) >= BETWEEN_CHECKS.unsigned_abs();
+        if self.checking.is_none() && open.saving.is_none() && is_due {
+            match self.claim(now) {
+                Ok(answer) => self.checking = Some(answer),
+                Err(without) => self.lose(without),
+            }
+        }
+        if let Some(answer) = self.checking.as_mut().and_then(Pending::take) {
+            self.checking = None;
+            if let Err(without) = self.hear_claim(answer, now) {
+                self.lose(without);
+            }
+        }
+    }
+
+    /// Drops the open account for the state `without` it. What it took in and didn't save waits again,
+    /// as if it had come now.
+    fn lose(&mut self, without: State) {
+        self.state = without;
+        let mut lost = std::mem::take(&mut self.unsaved);
+        lost.add(std::mem::take(&mut self.waiting));
+        self.waiting = lost;
     }
 
     /// Takes in what `update` brought, and gives what may be told.
@@ -240,16 +380,19 @@ impl<S: Store> Keeper<S> {
         self.note_rows(&update);
         self.take_keys();
         self.settle(update.now, &mut told);
-        let was_open = matches!(self.state, State::Open(_));
-        if !was_open {
+        if !matches!(self.state, State::Open(_)) {
             self.read(&update, &mut told);
-            // A new one is saved before it takes its first row.
+        }
+        self.check_claim(update.now);
+        if self.is_new {
             self.save(update.now, &mut told);
         }
         match &mut self.state {
-            State::Open(open) => {
-                // An account that was just read has seen no price yet.
-                let newest = update.newest.filter(|_| !was_open).map(Prices::Jump);
+            // A new one takes nothing in before the store has it. A page of its history would come first
+            // otherwise, and without an account that looks like one that was lost.
+            State::Open(open) if !self.is_new => {
+                let is_fresh = std::mem::take(&mut open.is_fresh);
+                let newest = update.newest.filter(|_| is_fresh).map(Prices::Jump);
                 let taken = std::mem::take(&mut self.waiting);
                 open.ledger
                     .step(&taken.step(update.now, newest.unwrap_or(update.prices)));
@@ -258,12 +401,59 @@ impl<S: Store> Keeper<S> {
                 self.clean_up();
             }
             State::Unread(_) => told.refused.extend(self.waiting.take_orders(|_| true)),
-            State::Reading(_) | State::Paging(_) | State::New | State::Listing(_) => {
+            State::Taken(_) => self.refuse_in_use(&mut told),
+            // Also if another node had it, as it may be gone. A cancel then waits for the answer.
+            State::Open(_)
+            | State::Claiming(_)
+            | State::Reading(_)
+            | State::Paging(_)
+            | State::New
+            | State::Listing(_) => {
                 let late = self.waiting.take_orders(|sent| sent.is_late(update.now));
                 told.refused.extend(late);
             }
         }
+        self.report(update.is_unusable);
         told
+    }
+
+    /// Refuses the orders that wait, as another node has the account, and drops the rest: a cancel or a
+    /// strategy that starts over would end what that node placed, once this one gets the account.
+    fn refuse_in_use(&mut self, told: &mut Told) {
+        let mut waiting = std::mem::take(&mut self.waiting);
+        told.in_use.extend(waiting.take_orders(|_| true));
+        if let Some(doubt) = &mut self.doubt {
+            doubt.saved.keep_orders();
+            doubt.since.keep_orders();
+        }
+    }
+
+    /// Says how far the account is, if that changed. While it is claimed or read once more, what was
+    /// said before still holds, or the panels would show something else every few seconds. A new one
+    /// that can't begin, as its market `is_unusable`, isn't on its way.
+    fn report(&mut self, is_unusable: bool) {
+        let before = self.reported.unwrap_or(ConnectionState::Connecting);
+        let state = match self.state {
+            State::Open(_) if !self.is_new => ConnectionState::Connected,
+            State::Taken(_) => ConnectionState::Offline,
+            State::Unread(_) => ConnectionState::Error,
+            State::New if is_unusable => ConnectionState::Error,
+            State::New => ConnectionState::Connecting,
+            State::Reading(_) | State::Paging(_) | State::Listing(_) | State::Open(_)
+                if before == ConnectionState::Offline =>
+            {
+                ConnectionState::Connecting
+            }
+            State::Claiming(_)
+            | State::Reading(_)
+            | State::Paging(_)
+            | State::Listing(_)
+            | State::Open(_) => before,
+        };
+        if self.reported != Some(state) {
+            self.reported = Some(state);
+            self.store.report(state);
+        }
     }
 
     /// Whether a new account waits for the steps of its market.
@@ -285,28 +475,13 @@ impl<S: Store> Keeper<S> {
         self.waiting.rows.extend(sent);
     }
 
-    /// Goes on with the read as far as the store's answers allow.
+    /// Goes on with the read as far as the store's answers allow, once the account is this node's.
     fn read(&mut self, update: &Update, told: &mut Told) {
-        if let State::Unread(Some(again)) = self.state
-            && update.now >= again
-            && (update.has_cause || again == Time::MIN)
-        {
-            // The account is claimed here, before it is read, once the engine can (its #1118). If
-            // another node has it, nothing is read or written and orders are refused as `in-use`.
-            let key = Ledger::key(&self.wanted.id);
-            self.state = if self.wanted.title("").fits() {
-                match self.store.get(&key) {
-                    Ok(answer) => State::Reading(answer),
-                    Err(error) => failed(error.kind, update.now),
-                }
-            } else {
-                too_long()
-            };
-        }
+        self.go_on_claiming(update);
         if let State::Reading(answer) = &mut self.state
             && let Some(answer) = answer.take()
         {
-            self.take_account(answer, update, told);
+            self.take_account(&answer, update, told);
         }
         self.read_pages(update.now, told);
         let Some(market) = update.market else {
@@ -369,19 +544,18 @@ impl<S: Store> Keeper<S> {
     /// Opens the account that the store answered with, or asks whether there is really none.
     fn take_account(
         &mut self,
-        answer: Answered<Option<Vec<u8>>>,
+        answer: &Answered<Option<Vec<u8>>>,
         update: &Update,
         told: &mut Told,
     ) {
         let kind = answer.as_ref().err().map(|error| error.kind);
         let Wanted { id, market, .. } = &self.wanted;
-        let opened = match &answer {
+        let opened = match answer {
             Ok(value) => Ledger::open(id, market, Ok::<_, ErrorKind>(value.as_deref())),
             Err(error) => Ledger::open(id, market, Err(error.kind)),
         };
         match opened {
             Ok(Some(ledger)) => {
-                self.settle_doubt(answer.ok().flatten(), told);
                 let mut keys = ledger.newest_page_keys();
                 match keys.next().map(|key| self.store.get(&key)) {
                     None => self.open(ledger, &[], (update.now, told)),
@@ -397,20 +571,25 @@ impl<S: Store> Keeper<S> {
                 }
             }
             Ok(None) => {
-                self.settle_doubt(None, told);
+                self.settle_doubt(&[], told);
                 self.state = State::New;
             }
             Err(_) => self.state = failed(kind.unwrap_or(ErrorKind::Failed), update.now),
         }
     }
 
-    /// Says what became of the rows of a save that went wrong, now that the store has `value`.
-    fn settle_doubt(&mut self, value: Option<Vec<u8>>, told: &mut Told) {
+    /// Says what became of the rows of a save that went wrong, now that the account is read and `known`
+    /// has the names of its orders.
+    ///
+    /// The save may have arrived and the account have changed since, as when another node had it. So one
+    /// of its orders is enough to tell, as a save arrives whole. One that has only cancels is done again,
+    /// which changes nothing if it did arrive.
+    fn settle_doubt(&mut self, known: &[Name], told: &mut Told) {
         let Some(doubt) = self.doubt.take() else {
             return;
         };
-        let arrived = value.is_some_and(|value| value == doubt.value);
-        let mut lost = if arrived {
+        let mut names = doubt.saved.rows.iter().filter_map(Sent::name);
+        let mut lost = if names.any(|name| known.contains(&name)) {
             Taken::default()
         } else {
             doubt.saved
@@ -425,6 +604,15 @@ impl<S: Store> Keeper<S> {
     /// Goes on with the account in `ledger`, or with a new one if the user reset it. `pages` is the part
     /// of its history before what it has itself.
     fn open(&mut self, mut ledger: Ledger, pages: &[Answer], (now, told): (Time, &mut Told)) {
+        let ended = pages
+            .iter()
+            .chain(ledger.recent())
+            .map(|answer| answer.name);
+        let rests = ledger.account().open_orders().into_iter();
+        let known: Vec<_> = ended.chain(rests.map(|order| order.name)).collect();
+        self.settle_doubt(&known, told);
+        // Those are of the account that was open before.
+        self.left_over.clear();
         ledger.set_costs(self.wanted.costs);
         let market = ledger.account().market();
         if self.wanted.resets > ledger.run()
@@ -448,6 +636,7 @@ impl<S: Store> Keeper<S> {
         self.state = State::Open(Box::new(Open {
             ledger,
             saving: None,
+            is_fresh: true,
         }));
     }
 
@@ -471,6 +660,9 @@ impl<S: Store> Keeper<S> {
 
     /// Deletes some of those pages.
     fn clean_up(&mut self) {
+        if self.checking.is_some() {
+            return;
+        }
         let kept = self.left_over.len().saturating_sub(DELETES);
         for page in self.left_over.drain(kept..) {
             let _deleted = self.store.delete(&page);
@@ -488,6 +680,9 @@ impl<S: Store> Keeper<S> {
             }
             if !open.ledger.needs_save() {
                 self.unsaved = Taken::default();
+                return;
+            }
+            if self.checking.is_some() {
                 return;
             }
             open.saving = Some(Saving::new(open.ledger.save(), &mut self.store));
@@ -528,9 +723,7 @@ impl<S: Store> Keeper<S> {
         };
         let mut taken = std::mem::take(&mut self.saving);
         if room.is_empty() {
-            let value = saving.save.values.pop().map(|(_, value)| value);
             self.doubt = Some(Doubt {
-                value: value.unwrap_or_default(),
                 saved: taken,
                 since: std::mem::take(&mut self.unsaved),
             });
@@ -594,6 +787,15 @@ impl Sent {
         }
     }
 
+    /// The name of the order. No order has that of a cancel, whose time is its own.
+    fn name(&self) -> Option<Name> {
+        Some(Name {
+            strategy: self.strategy,
+            time: self.row.time,
+            id: self.row.id?,
+        })
+    }
+
     fn cancels(&self) -> bool {
         self.row.cancels.is_some()
     }
@@ -614,6 +816,12 @@ impl Taken {
     fn take_orders(&mut self, is_meant: impl Fn(&Sent) -> bool) -> impl Iterator<Item = Sent> {
         self.rows
             .extract_if(.., move |sent| !sent.cancels() && is_meant(sent))
+    }
+
+    /// Drops all but the orders.
+    fn keep_orders(&mut self) {
+        self.rows.retain(|sent| !sent.cancels());
+        self.strategy_reset = false;
     }
 
     /// The step in which the account takes it in.
@@ -700,6 +908,16 @@ fn too_long() -> State {
         "The account's id, its market's name or its currency is too long to be saved.",
     );
     State::Unread(None)
+}
+
+/// No account at the time `now`, since the host couldn't say whose it is. That isn't the word for one
+/// that another node has, since the user would look for a second copy of the app that isn't there.
+fn unclaimed(error: &HostError, now: Time) -> State {
+    log(
+        LogLevel::Error,
+        &format!("The account can't be claimed: {}", error.message),
+    );
+    failed(error.kind, now)
 }
 
 /// No account, after an error of the kind `kind` at the time `now`. What the user didn't allow isn't
