@@ -1872,12 +1872,13 @@ repaired. A number that was typed or pasted with a comma, with points for thousa
 unless the field writes that number just so, as in a market whose prices have three decimals.
 
 **How it looks.** `achart-ui` takes the input and keeps the caret, the selection and the undo. Its
-widgets stand one above the other where nobody sees them, and `parts.rs` hands a press on a part to the
-widget it belongs to. `draw.rs` draws the parts in the places `places.rs` gives them, because the
-library's options don't share a row and its fields start at the left (engine #1126). The rows hang from
-the top and the sums and the button stand at the foot, so a choice or a note moves neither a field nor
-the button. In a low panel the rows move closer, and then the sums go. `words.rs` has every text, each
-with shorter ones for a narrow panel, so that a number shows as a whole or not at all. Only a number in
-a field may be longer than its place: it gets smaller and then ends in "…", and shows its digits around
-the caret while the user is in it. An order on paper has a dashed button with "Paper" on it and a real
-one a filled button that says "Review live", so they never differ by colour alone.
+widgets stand one above the other where nobody sees them, and `parts.rs` hands a press on a part to
+the widget it belongs to. `draw.rs` draws the parts in the places `places.rs` gives them, because
+the library's options don't share a row and its fields start at the left (engine #1126). The rows
+hang from the top and the sums and the button stand at the foot, so a choice or a note moves neither
+a field nor the button. In a low panel the button still stays: the room kept for what doesn't show
+goes first, then the rows move closer, and then the sums go. `words.rs` has every text, each with
+shorter ones for a narrow panel, so that a number shows as a whole or not at all. Only a number in a
+field may be longer than its place: it gets smaller and then ends in "…", and shows its digits
+around the caret while the user is in it. An order on paper has a dashed button with "Paper" on it
+and a real one a filled button that says "Review live", so they never differ by colour alone.

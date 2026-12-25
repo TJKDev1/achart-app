@@ -265,14 +265,16 @@ fn no_part_covers_another_and_all_are_in_the_panel() {
                 all.iter()
                     .all(|place| place.x >= 12.0 && place.x + place.width <= 276.1)
             );
-            // One exit's sums always have room, and so have those of two in the dock without a note.
-            let is_low = height < 500.0;
-            let may_lack = is_low && (shape.most_exits > 1 || shape.note_lines > 0);
+            // The sums always have room, but for two exits with a note in the dock.
+            let is_tight = shape.exits == [true, true] && shape.note_lines > 0;
             let count = if shape.is_sale { 3 } else { 2 };
-            if !may_lack {
-                assert_eq!(places.sums.len(), count, "{shape:?}");
-            }
-            assert!(places.sums.is_empty() || places.sums.len() == count);
+            let may_lack = height < 500.0 && is_tight && places.sums.is_empty();
+            assert!(may_lack || places.sums.len() == count, "{shape:?}");
+            // The design's space is there as long as a single exit and no note show.
+            let gap = places.kind.y - places.side.y - places.side.height;
+            let is_usual = shape.exits != [true, true] && shape.note_lines == 0;
+            assert!((2.0..8.01).contains(&gap), "{gap} {shape:?}");
+            assert!(!is_usual || near(gap, 8.0), "{gap} {shape:?}");
         }
     }
 }
@@ -299,7 +301,7 @@ fn a_low_panel_moves_the_rows_closer_and_a_high_one_no_further() {
     assert!(button.y + button.height < 520.0, "it stays near the rest");
     let gaps = [900.0, 480.0, 457.0, 430.0].map(|height| of(height, 1).0);
     assert!(gaps.windows(2).all(|pair| pair[0] >= pair[1]), "{gaps:?}");
-    assert!(near(of(200.0, 2).0, 0.0), "never one over the other");
+    assert!(near(of(200.0, 2).0, 2.0), "they never touch");
     let (_, low) = of(300.0, 1);
     assert_eq!(low.sums, Vec::<Rect>::new());
     // Without exits the rest has their room.
