@@ -645,6 +645,15 @@ fn the_picker_opens_an_entry_on_the_chart_and_closes() {
     assert_eq!(host.graph().chart(other).unwrap().symbol, "SYM000");
 }
 
+/// How far above the foot of `window`, of `size`, a toast's area ends.
+fn toast_above(app: &mut AChart, host: &mut Host, window: WindowKey, size: (u32, u16)) -> f32 {
+    let (width, height) = size;
+    let size = LogicalSize::new(width, height.into());
+    app.draw(host, window, size).unwrap();
+    let area = app.toast_area(host, window, size);
+    f32::from(height) - area.y - area.height
+}
+
 /// A toast goes above the Loading label, and both rise by the status bar once the shell
 /// draws one.
 fn check_loading_clears_the_foot(app: &mut AChart, host: &mut Host, window: WindowKey) {
@@ -667,7 +676,7 @@ fn check_loading_clears_the_foot(app: &mut AChart, host: &mut Host, window: Wind
     };
     let notice = foot::height(&app.theme) + app.theme.length(LengthToken::SmallSpace);
     assert!(
-        (app.toast_above(host, window) - (AXIS + notice)).abs() < 0.001,
+        (toast_above(app, host, window, (800, 600)) - (AXIS + notice)).abs() < 0.001,
         "above the label, which is above the dates"
     );
     let plain = label_y(app, host);
@@ -684,7 +693,7 @@ fn check_loading_clears_the_foot(app: &mut AChart, host: &mut Host, window: Wind
     let status = app.status_bar_height(host, window);
     assert!(status > 0.0);
     assert!(
-        (app.toast_above(host, window) - (AXIS + status + notice)).abs() < 0.001,
+        (toast_above(app, host, window, (800, 600)) - (AXIS + status + notice)).abs() < 0.001,
         "above the label, the dates and the status bar"
     );
     let raised = label_y(app, host);
@@ -2606,21 +2615,24 @@ fn toasts_and_notices_sit_above_the_dates_and_the_status_bar() {
         + app.theme.length(LengthToken::ThinLineWidth).max(1.0);
     assert!(status > 0.0);
     assert!((app.status_bar_height(&host, window) - status).abs() < 0.001);
-    assert!((app.toast_above(&host, window) - (AXIS + status)).abs() < 0.001);
+    let above = |app: &mut AChart, host: &mut Host| toast_above(app, host, window, (800, 600));
+    assert!((above(&mut app, &mut host) - (AXIS + status)).abs() < 0.001);
 
     app.notices.show_until_taken_down(window, "Installing");
     let notice = foot::height(&app.theme) + app.theme.length(LengthToken::SmallSpace);
     assert!(
-        (app.toast_above(&host, window) - (AXIS + status + notice)).abs() < 0.001,
+        (above(&mut app, &mut host) - (AXIS + status + notice)).abs() < 0.001,
         "above the notice, which is above the dates"
     );
     app.open_settings_full(&mut host, window);
     assert!(
-        (app.toast_above(&host, window) - (status + notice)).abs() < 0.001,
+        (above(&mut app, &mut host) - (status + notice)).abs() < 0.001,
         "in the dialog, which has no dates"
     );
+    let size = LogicalSize::new(800, 600);
+    let charts = app.charts_area(&host, window, size);
     assert!(
-        (app.clear_of_chart(&host, window) - (AXIS + status)).abs() < 0.001,
+        (600.0 - charts.y - charts.height - (AXIS + status)).abs() < 0.001,
         "the notice under the dialog stays above the dates"
     );
 

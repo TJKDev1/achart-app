@@ -23,6 +23,7 @@ use crate::test_support::{
 use crate::watchlist::tests::entry;
 
 pub(super) mod ticket;
+mod toast;
 
 const SIZE: LogicalSize<u32> = LogicalSize::new(1000, 700);
 const MODE: &str = "toggle-trade";
