@@ -465,7 +465,7 @@ fn nothing_but_an_empty_list_of_fills_is_said_until_the_account_is_read() {
 #[test]
 fn an_order_for_an_account_that_another_node_has_is_refused_with_that_word() {
     let store = Shared::default();
-    store.0.borrow_mut().is_taken = true;
+    store.another_has("paper", true);
     let mut run = Run::new(&store, &free());
     run.bar(0, 100.0);
     run.settle();
@@ -937,6 +937,10 @@ fn a_new_account_never_begins_in_another_market() {
     run.settle();
     assert!(run.output(OPEN_ORDERS).is_none());
     assert!(store.keys_now().is_empty());
+    assert_eq!(
+        store.0.borrow().reports,
+        [ConnectionState::Connecting, ConnectionState::Error]
+    );
 }
 
 /// A price counts only once the source said whose it is.
@@ -1025,6 +1029,16 @@ fn an_order_is_refused_while_the_markets_steps_cant_be_used() {
     run.tick(0, 100.0);
     assert_eq!(run.told(HAND_FILLS), [(0.0, reason::NO_ACCOUNT.into())]);
     assert!(store.keys_now().is_empty());
+    // The panels would say for ever that it loads.
+    assert_eq!(
+        store.0.borrow().reports,
+        [ConnectionState::Connecting, ConnectionState::Error]
+    );
+    let right = told_of(MARKET, Some([0.001, 0.001, 0.01]));
+    run.send(TERMS, Change::Reset(right));
+    run.settle();
+    let states = store.0.borrow().reports.clone();
+    assert_eq!(states.last(), Some(&ConnectionState::Connected));
 }
 
 #[test]

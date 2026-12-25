@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use achart_sdk::host::ErrorKind;
+use achart_sdk::host::source::ConnectionState;
 
 use super::{Run, STEP, Told, Update, limit, order, wanted};
 use crate::keeper::{BETWEEN_READS, LONGEST_WAIT, Wanted};
@@ -71,6 +72,15 @@ impl Heard {
             let name = name(&sent.row, sent.strategy);
             assert!(self.refused.insert(name), "refused twice: {name:?}");
         }
+    }
+
+    /// Whether another node has the account. What that one has isn't this one's to cancel then.
+    fn is_lost(&mut self, run: &Run) -> bool {
+        let is_lost = run.keeper.reported == Some(ConnectionState::Offline);
+        if is_lost {
+            self.cancelled.clear();
+        }
+        is_lost
     }
 
     fn fates(&self, name: &Name) -> usize {
@@ -168,12 +178,15 @@ fn name(row: &Row, strategy: bool) -> Name {
 /// Goes on with a store that works until all is told.
 fn recover(run: &mut Run, heard: &mut Heard) {
     let mut shelf = run.store.0.borrow_mut();
-    (shelf.is_slow, shelf.is_taken, shelf.room) = (false, false, None);
+    (shelf.is_slow, shelf.room) = (false, None);
+    shelf.taken.clear();
     shelf.faults.clear();
     drop(shelf);
     for _ in 0..3 {
         for _ in 0..3 {
             heard.add(&run.settle());
+            // It can hear only now that another node had it.
+            heard.is_lost(run);
         }
         run.wait(BETWEEN_READS);
         heard.add(&run.price(1.0));
@@ -206,8 +219,8 @@ fn trouble(store: &Shared, dice: &mut Dice, can_be_full: bool) {
     match dice.below(if can_be_full { 3 } else { 2 }) {
         0 => {
             store.be_slow(dice.one_in(2));
-            // One that starts then finds the account in use, and the one that has it keeps it.
-            store.0.borrow_mut().is_taken = dice.one_in(3);
+            // One that starts then finds the account in use, and the one that has it loses it.
+            store.another_has("main", dice.one_in(3));
         }
         1 => {
             let ask = dice.pick(&[
@@ -293,7 +306,7 @@ fn strategy_starts_over(run: &mut Run, heard: &mut Heard) -> Told {
 
 #[test]
 fn every_order_has_one_fate_whatever_the_store_does() {
-    let (mut pages, mut resets_done) = (0, 0);
+    let (mut pages, mut resets_done, mut lost) = (0, 0, 0);
     for seed in 1..=RUNS {
         let (mut dice, can_be_full) = (Dice(seed), seed % 2 == 0);
         let store = Shared::default();
@@ -333,6 +346,7 @@ fn every_order_has_one_fate_whatever_the_store_does() {
                 _ => run.answers(),
             };
             heard.add(&told);
+            lost += u32::from(heard.is_lost(&run));
             heard.was_full |= store.0.borrow().room.is_some();
         }
         recover(&mut run, &mut heard);
@@ -346,5 +360,6 @@ fn every_order_has_one_fate_whatever_the_store_does() {
         resets_done += resets;
     }
     assert!(pages > 300, "too few orders: {pages} pages");
+    assert!(lost > 100, "it was seldom another node's: {lost}");
     assert!(resets_done > 100, "too few resets: {resets_done}");
 }

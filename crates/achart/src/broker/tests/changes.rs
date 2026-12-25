@@ -2,7 +2,7 @@
 //! nothing at all. Its orders, its broker and the source of its prices stay as they are.
 
 use achart_core::{SeriesId, Setting, WindowId};
-use achart_desktop::{OrderName, TimeframeOutcome, WindowKey};
+use achart_desktop::{ConnectionState, OrderName, TimeframeOutcome, WindowKey};
 use achart_host::catalog::{Entry, EntryKind};
 
 use super::*;
@@ -317,6 +317,11 @@ fn each_market_goes_on_while_the_chart_shows_the_other() {
         setup.quarters(4);
         let price = setup.price(two);
         assert!(price > 250.0, "{price} is of the other market");
+        // Each has claimed a name of its own.
+        for broker in brokers(&setup.host) {
+            let state = setup.host.connection_state(broker);
+            assert_eq!(state, Some(ConnectionState::Connected));
+        }
     });
     setup.stops_on_both_sides(one);
     setup.open("TWO", 500.0);

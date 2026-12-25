@@ -44,7 +44,7 @@ pub(crate) trait Store: fmt::Debug {
     /// - `Connecting` while it is claimed or read, or waits for the steps of its market;
     /// - `Connected` once it is there;
     /// - `Offline` while another node has it;
-    /// - `Error` if it can't be read or claimed.
+    /// - `Error` if it can't be read or claimed, or a new one can't begin in its market.
     fn report(&mut self, state: ConnectionState);
 }
 

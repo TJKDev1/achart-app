@@ -1666,13 +1666,18 @@ market's terms, and the outputs of engine ADR 0105: `fills`, `hand_fills`, `open
 - *The claim.* Two windows or two running copies of the app can have the same workspace open. So the
   node claims its account when it is built (`storage::claim`) and reads it only once the answer is
   yes. A read before that could find nothing while the other node is about to save. After a no, orders
-  are refused as `in-use`, and it claims again when something new comes, at most every 5 seconds. A
-  claim that fails, as on a share where nothing can be locked, is no account and not one in use.
+  are refused as `in-use`, cancels are dropped, since they would end what the other node placed, and it
+  claims again when something new comes, at most every 5 seconds. A claim that fails, as on a share
+  where nothing can be locked, is no account and not one in use. An open account is claimed again every
+  10 seconds at most, as another process can get it after a save-as whose lock failed (engine ADR
+  0021). Nothing is saved until the answer is there. After a no, what wasn't saved is refused, and the
+  account is read anew once the node gets it back.
 - *Its state.* The outputs say nothing before there is an account, so the node reports how far it is
   with the call that a source reports its connection with: `Connecting` while it claims or reads,
-  `Connected` with an account, `Offline` while another node has it and `Error` if it can't be read. The
-  app reads it with `Host::connection_state`. That is an agreement between `broker.paper` and this app
-  alone, and it goes once the host holds the account (engine ADR 0107).
+  `Connected` with an account, `Offline` while another node has it, and `Error` if it can't be read or
+  can't begin, as with steps that can't be used or the prices of another market. The app reads it with
+  `Host::connection_state`. That is an agreement between `broker.paper` and this app alone, and it goes
+  once the host holds the account (engine ADR 0107).
 - *Saving.* An answer is told only once it is saved. A save that the store refuses three times drops
   the account and reads it again, and what was saved says which orders arrived. The refusals that the
   node gives itself, without an account or for another market, aren't saved.
