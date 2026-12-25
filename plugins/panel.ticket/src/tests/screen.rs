@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::iter;
 use std::rc::Rc;
 
 use achart_sdk::draw::input::{
@@ -10,8 +11,8 @@ use achart_sdk::draw::input::{
 };
 use achart_sdk::draw::theme::Lengths;
 use achart_sdk::draw::{Command, Length, Paint, Point, Rect, Weight};
-use achart_sdk::host::HostError;
 use achart_sdk::host::order::OrderNews;
+use achart_sdk::host::{ErrorKind, HostError};
 use achart_sdk::panel::{AppData, Event, Handled, View, Viewed};
 use achart_sdk::{Panel as _, Settings};
 use achart_ui::Key;
@@ -101,35 +102,30 @@ thread_local! {
 
 /// The host's end of a line for the news of an order.
 #[derive(Clone, Debug, Default)]
-pub(super) struct Told(Rc<RefCell<Script>>);
-
-#[derive(Debug, Default)]
-struct Script {
-    news: VecDeque<OrderNews>,
-    has_ended: bool,
-}
+pub(super) struct Told(Rc<RefCell<VecDeque<Result<OrderNews, HostError>>>>);
 
 impl Told {
     pub(super) fn say(&self, news: OrderNews) {
-        self.0.borrow_mut().news.push_back(news);
+        self.0.borrow_mut().push_back(Ok(news));
+    }
+
+    /// The news stop with an error of the host's.
+    pub(super) fn fail(&self) {
+        self.0.borrow_mut().push_back(Err(HostError {
+            kind: ErrorKind::Failed,
+            message: "gone".to_owned(),
+        }));
+    }
+
+    /// The ticket's end.
+    pub(super) fn line(&self) -> Box<dyn Line> {
+        let news = Rc::clone(&self.0);
+        Box::new(iter::from_fn(move || news.borrow_mut().pop_front()))
     }
 
     /// Whether the ticket still has its end. The test has one, and so has the list of all lines.
     pub(super) fn is_held(&self) -> bool {
         Rc::strong_count(&self.0) > 2
-    }
-}
-
-impl Line for Told {
-    fn next_news(&mut self) -> Option<Result<OrderNews, HostError>> {
-        let mut script = self.0.borrow_mut();
-        let news = script.news.pop_front()?;
-        script.has_ended |= news.is_last();
-        Some(Ok(news))
-    }
-
-    fn has_ended(&self) -> bool {
-        self.0.borrow().has_ended
     }
 }
 
@@ -143,7 +139,7 @@ pub(super) fn take(order: &Order) -> Asked {
     LAST.set(Some(order.clone()));
     let line = Told::default();
     LINES.with_borrow_mut(|lines| lines.push(line.clone()));
-    Asked::Taken(Box::new(line))
+    Asked::Taken(line.line())
 }
 
 /// A ticket and its last View.

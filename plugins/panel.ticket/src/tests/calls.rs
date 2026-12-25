@@ -13,7 +13,7 @@ use super::paper;
 use super::press::the_buy;
 use super::screen::{PAPER, REAL, Screen, account, key, line, pointer, take};
 use crate::account::Press;
-use crate::order::{Asked, Line as _, News, OrderName, Sending};
+use crate::order::{Asked, News, OrderName, Sending};
 use crate::ticket::{NEW_ORDER, SEND};
 use crate::{Field, Kind, Side};
 
@@ -712,7 +712,7 @@ fn each_update_reads_all_the_news_of_every_order() {
     paper().give(&mut screen.ticket);
     screen.look();
     assert!(screen.shows("Not sent") && screen.shows("Too late"));
-    assert!(line.has_ended(), "both are read");
+    assert!(!line.is_held(), "both are read");
 }
 
 #[test]
@@ -731,7 +731,21 @@ fn an_order_is_heard_of_until_the_last_news() {
     }
     line.say(OrderNews::Answered(named(name())));
     paper().give(&mut screen.ticket);
-    assert!(line.has_ended() && !line.is_held());
+    assert!(!line.is_held());
+}
+
+#[test]
+fn news_that_fail_are_the_last() {
+    let mut screen = Screen::with_buy();
+    screen.press(SEND);
+    let line = line(0);
+    line.say(OrderNews::Asking);
+    paper().give(&mut screen.ticket);
+    assert!(line.is_held() && screen.ticket.sending == Sending::Waiting(None));
+    line.fail();
+    paper().give(&mut screen.ticket);
+    assert!(!line.is_held());
+    assert_eq!(screen.ticket.sending, Sending::Lost);
 }
 
 #[test]

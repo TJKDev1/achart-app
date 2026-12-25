@@ -28,7 +28,7 @@ thread_local! {
 pub(super) fn host(order: &Order) -> Asked {
     ASKED.with_borrow_mut(|asked| asked.push(order.clone()));
     if SEES.get() {
-        Asked::Taken(Box::new(Told::default()))
+        Asked::Taken(Told::default().line())
     } else {
         Asked::Denied
     }

@@ -3,15 +3,14 @@
 //! A press asks the host for one order, and [`News`] says what became of that, as the engine tells a
 //! panel (engine ADR 0105). [`Host`] is the only place where the ticket asks.
 
-use std::fmt;
+use std::{fmt, iter};
 
 use achart_plugin_account_view::books::{
     Books, Name, News as Row, Order as Listed, Outcome, Prices,
 };
 use achart_plugin_account_view::reason::{is_refusal, known, one_line};
 use achart_sdk::host::order::{
-    NewOrder, OrderCall, OrderName as HostName, OrderNews, OrderRequest, can_order, not_sent,
-    request_order,
+    NewOrder, OrderName as HostName, OrderNews, OrderRequest, can_order, not_sent, request_order,
 };
 use achart_sdk::host::{ErrorKind, HostError};
 
@@ -129,24 +128,11 @@ impl News {
     }
 }
 
-/// Where the news of one order come from.
-pub(crate) trait Line: fmt::Debug {
-    /// The oldest news that nobody has read, if there are any now.
-    fn next_news(&mut self) -> Option<Result<OrderNews, HostError>>;
+/// The news of one order that nobody has read, the oldest first. After a `None` more may come.
+/// Dropping it stops the news, and the order goes on.
+pub(crate) trait Line: Iterator<Item = Result<OrderNews, HostError>> + fmt::Debug {}
 
-    /// Whether the last of them was read.
-    fn has_ended(&self) -> bool;
-}
-
-impl Line for OrderCall {
-    fn next_news(&mut self) -> Option<Result<OrderNews, HostError>> {
-        Self::next_news(self)
-    }
-
-    fn has_ended(&self) -> bool {
-        Self::has_ended(self)
-    }
-}
+impl<T: Iterator<Item = Result<OrderNews, HostError>> + fmt::Debug> Line for T {}
 
 /// What the host says at once when it is asked for an order.
 #[derive(Debug)]
@@ -175,7 +161,7 @@ impl Default for Host {
             ask: |order| {
                 // The app asks nothing about a new order, so it needs no place for that.
                 match request_order(OrderRequest::Place(order.request()), None) {
-                    Ok(call) => Asked::Taken(Box::new(call)),
+                    Ok(mut call) => Asked::Taken(Box::new(iter::from_fn(move || call.next_news()))),
                     Err(error) => Asked::of(error.kind),
                 }
             },

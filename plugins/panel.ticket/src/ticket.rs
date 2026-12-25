@@ -16,6 +16,7 @@ use achart_sdk::draw::input::{
 };
 use achart_sdk::draw::text::Measure;
 use achart_sdk::draw::theme::Lengths;
+use achart_sdk::host::order::OrderNews;
 use achart_sdk::panel::{self, AppData, Cursor, Handled, View, Viewed};
 use achart_ui::{Key, Response, Ui};
 
@@ -507,15 +508,19 @@ impl Ticket {
     /// Takes in what the host has said since the last time about the orders that went out.
     fn hear_host(&mut self) {
         let mut lines = std::mem::take(&mut self.lines);
-        for (call, line) in &mut lines {
-            while let Some(news) = line.next_news() {
+        lines.retain_mut(|(call, line)| {
+            for news in line.by_ref() {
+                // An order whose outcome is unknown may still be answered.
+                let is_last = news.as_ref().map_or(true, OrderNews::is_last);
                 if let Some(news) = News::of(news) {
                     self.hear(*call, news);
                 }
+                if is_last {
+                    return false;
+                }
             }
-        }
-        // An order whose outcome is unknown may still be answered.
-        lines.retain(|(_, line)| !line.has_ended());
+            true
+        });
         self.lines = lines;
     }
 
