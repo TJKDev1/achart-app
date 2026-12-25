@@ -1814,6 +1814,9 @@ order until its end is known, and no order ends without a word:
   step in which the outcome becomes unknown.
 - 30 seconds after the last news of such an order the ticket also gets a line `new-order` for it, the
   oldest first, and lets the user start another one. The first one still counts as if it went through.
+- A press orders nothing while a panel in its window shows another account than on the screen, so from
+  the step that changed the account until the window has drawn again. Nor does one that was held during
+  that step.
 - Nothing asks yet whether a stop may go, so whatever would remove one is refused with "Stop stays".
 
 An undo can go back past the step that added an account. Its orders wait then until a redo or the user

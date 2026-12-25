@@ -374,9 +374,10 @@ impl Trading {
         });
         let [ticket, positions] = self.panels();
         assert_eq!(self.host.panel_broker(ticket), Some(broker));
-        // It has no permission to order yet, and isn't tried.
-        assert!(may_order(&self.host, ticket) && !may_order(&self.host, positions));
-        assert_eq!(self.host.panel_broker(positions), None);
+        assert!(may_order(&self.host, ticket));
+        // One without the permission to order isn't tried.
+        let orders_at = may_order(&self.host, positions).then_some(broker);
+        assert_eq!(self.host.panel_broker(positions), orders_at);
         sinces[0]
     }
 
@@ -402,6 +403,8 @@ fn trade_shows_the_account_of_its_market_in_both_panels() {
     trading.step();
     // The rows count from the step in which the panels were connected.
     assert_eq!(trading.show_account("ONE"), Timestamp(trading.now));
+    // The positions panel doesn't ask for the permission yet.
+    assert!(!may_order(&trading.host, trading.panels()[1]));
     trading.steps(6);
     for text in ["Loading", "No broker"] {
         assert!(!trading.draws(text), "{text}");

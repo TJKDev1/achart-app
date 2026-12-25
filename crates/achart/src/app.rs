@@ -1809,6 +1809,7 @@ impl MultiWindowApp for AChart {
         input: &Input,
         size: LogicalSize<u32>,
     ) -> Result<bool, DesktopError> {
+        self.hold_undrawn(host, window, input);
         if self.trust.is_open() {
             // The screen takes every window's input, so nothing around it can be clicked, but
             // only the window it's drawn in reaches it, where its controls are.
@@ -1977,6 +1978,7 @@ impl MultiWindowApp for AChart {
         size: LogicalSize<u32>,
     ) -> Result<Vec<Command>, DesktopError> {
         let mut commands = self.draw_shell(host, window, size)?;
+        self.note_drawn(window);
         let mut problems = host.series_mut().take_problems();
         problems.retain(|problem| !is_removal(host, problem));
         self.notices.add(host.graph(), window, &problems);

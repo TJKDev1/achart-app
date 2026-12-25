@@ -747,3 +747,69 @@ fn two_equal_orders_without_an_answer_are_both_listed_at_once() {
     assert_eq!(positions[..], ticket[..2]);
     assert!(!user.trading.says("Paper buy 2.0000 ONE"));
 }
+
+/// The orders that rest at each account, `ONE` first.
+fn resting_at_both(user: &User) -> [usize; 2] {
+    let resting = broker::resting(&user.trading.host);
+    ["ONE", "TWO"].map(|symbol| {
+        let broker = user.trading.broker(symbol);
+        let count = resting.iter().find(|it| it.0 == broker).unwrap().1;
+        count.unwrap()
+    })
+}
+
+/// Its rows change with the step, and the window still shows those of the account before. The panel has
+/// no form that starts over, as the ticket has.
+#[test]
+fn a_press_on_a_row_of_the_account_before_never_reaches_the_new_one() {
+    let mut user = User::asking("orders-undrawn", "panel.positions");
+    user.trading.beside_two();
+    // The test's panel orders like a ticket, so the order rests in both accounts.
+    for x in [100.0, 600.0] {
+        user.trading.click(x);
+        user.trading.steps(2);
+        user.press("Ask limit");
+        user.trading.steps(4);
+    }
+    assert_eq!(resting_at_both(&user), [1, 1]);
+    let cancel = user.trading.find("Ask cancel");
+
+    user.trading.click(100.0);
+    user.trading.steps(1);
+    user.press_at(cancel);
+    user.trading.steps(4);
+    assert_eq!(resting_at_both(&user), [1, 1], "nothing is cancelled");
+
+    // Once the window has drawn, the row is the one that the user sees.
+    user.press("Ask cancel");
+    user.trading.steps(4);
+    assert_eq!(resting_at_both(&user), [0, 1]);
+}
+
+/// What goes down on one account's row and comes up on another's is no press on either.
+#[test]
+fn a_press_that_is_held_while_the_account_changes_orders_nothing() {
+    let mut user = User::at(Trading::open("orders-held"));
+    let pointer = |action| {
+        Input::Pointer(PointerEvent {
+            action,
+            point: Point::new(100.0, 300.0),
+            modifiers: Modifiers::NONE,
+        })
+    };
+    user.trading.draws("Positions");
+    for (is_other, counts) in [(false, true), (true, false)] {
+        let trading = &mut user.trading;
+        user.clock.set(user.clock.get() + 500_000_000);
+        trading.send(&pointer(PointerAction::Pressed(Button::Primary)));
+        if is_other {
+            trading.show("TWO");
+        }
+        trading.step();
+        trading.draws("Positions");
+        let release = pointer(PointerAction::Released(Button::Primary));
+        let is_press = |host: &mut Host| host.press_counts_at_once();
+        let window = trading.window;
+        assert_eq!(trading.host.with_input(window, &release, is_press), counts);
+    }
+}

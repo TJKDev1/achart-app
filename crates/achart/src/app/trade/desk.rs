@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use achart_core::{ChartId, Graph, Licence, NodeId, OutputPort, RunError, Timestamp};
 use achart_desktop::{
-    BrokerChoice, ConnectionState, DesktopError, Host, PanelOrder, WindowKey, Windows,
+    BrokerChoice, ChartWindow, ConnectionState, DesktopError, Host, PanelOrder, WindowKey, Windows,
 };
 use achart_draw::input::{Input, KeyState, PointerAction, TouchPhase};
 use achart_host::StopSlot;
@@ -55,6 +55,8 @@ pub(crate) struct Desk {
     panels: BTreeMap<NodeId, Shown>,
     /// The panels whose last update failed.
     failed: BTreeSet<NodeId>,
+    /// The panels that show another account than on the screen, since their window hasn't drawn again.
+    undrawn: BTreeSet<NodeId>,
     prices: BTreeMap<NodeId, LivePrice<LastBar>>,
     /// Since when each broker has been loading its account.
     loading: BTreeMap<NodeId, Timestamp>,
@@ -106,6 +108,7 @@ impl Desk {
             chosen: BTreeMap::new(),
             panels: BTreeMap::new(),
             failed: BTreeSet::new(),
+            undrawn: BTreeSet::new(),
             prices: BTreeMap::new(),
             loading: BTreeMap::new(),
             orders: Orders::default(),
@@ -429,6 +432,28 @@ impl AChart {
         }
     }
 
+    /// Has the user's `input` order nothing if a panel in `window` shows another account than on the
+    /// screen. The row or the button that the user meant was the one before's. The app calls it before
+    /// anything acts on the input.
+    pub(in crate::app) fn hold_undrawn(&self, host: &mut Host, window: WindowKey, input: &Input) {
+        let shows = |open: &ChartWindow| {
+            let mut panels = open.panels().iter();
+            panels.any(|panel| self.desk.undrawn.contains(panel))
+        };
+        if is_press(input) && self.windows.window(window).is_some_and(shows) {
+            host.end_presses();
+        }
+    }
+
+    /// Notes that `window` has drawn its panels as they are now.
+    pub(in crate::app) fn note_drawn(&mut self, window: WindowKey) {
+        if let Some(open) = self.windows.window(window) {
+            for panel in open.panels() {
+                self.desk.undrawn.remove(panel);
+            }
+        }
+    }
+
     /// Notes which panels for trading `error` names, whose update failed.
     pub(in crate::app) fn note_failed(&mut self, error: &DesktopError) {
         if let DesktopError::Step(errors) = error {
@@ -514,6 +539,9 @@ impl AChart {
     fn turn_to(&mut self, host: &mut Host, panel: NodeId, broker: Option<NodeId>, may_order: bool) {
         host.disconnect_panel(panel);
         unwire(host, panel);
+        self.desk.undrawn.insert(panel);
+        // What the user holds down began on what the panel showed before.
+        host.end_presses();
         let shown = |since, is_broken| Shown {
             broker,
             since,
