@@ -302,25 +302,26 @@ impl Sending {
     }
 }
 
-/// What the rows of `books` say of the order `name`, if they name it.
+/// What the rows of `books` say of the order `name`, if they name it. One that rests now is placed,
+/// whatever an older row says of it: a broker can keep the row of a refusal that it took back.
 fn found(name: OrderName, books: &Books) -> Option<Answer> {
-    let is_it = |row: &&Row| row.by_hand && row.order == Some(name);
-    if let Some(row) = books.news.iter().find(is_it) {
-        let word = known(row.reason.as_deref()).map_or("", |(_, why)| why);
-        let own = row.message.as_deref().map(one_line).unwrap_or_default();
-        return Some(match row.outcome {
-            Outcome::EndedAtOnce if is_refusal(row) => {
-                // An exchange's own words say more than ours.
-                Answer::Refused(if own.is_empty() { word.to_owned() } else { own })
-            }
-            Outcome::EndedAtOnce => Answer::Ended(word.to_owned()),
-            Outcome::Untold => Answer::Unknown,
-            Outcome::Filled | Outcome::PartlyFilled | Outcome::Ended => Answer::Placed,
-        });
+    let by_hand = Name::by_hand(name);
+    if books.orders.iter().any(|order| order.name.is(by_hand)) {
+        return Some(Answer::Placed);
     }
-    let name = Name::by_hand(name);
-    let rests = books.orders.iter().any(|order| order.name.is(name));
-    rests.then_some(Answer::Placed)
+    let is_it = |row: &&Row| row.by_hand && row.order == Some(name);
+    let row = books.news.iter().find(is_it)?;
+    let word = known(row.reason.as_deref()).map_or("", |(_, why)| why);
+    let own = row.message.as_deref().map(one_line).unwrap_or_default();
+    Some(match row.outcome {
+        Outcome::EndedAtOnce if is_refusal(row) => {
+            // An exchange's own words say more than ours.
+            Answer::Refused(if own.is_empty() { word.to_owned() } else { own })
+        }
+        Outcome::EndedAtOnce => Answer::Ended(word.to_owned()),
+        Outcome::Untold => Answer::Unknown,
+        Outcome::Filled | Outcome::PartlyFilled | Outcome::Ended => Answer::Placed,
+    })
 }
 
 /// Our words for the engine's reason why an order never went out. A new one has none.

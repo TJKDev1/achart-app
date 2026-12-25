@@ -326,24 +326,35 @@ fn an_answer_can_be_a_refusal() {
 #[test]
 fn a_refused_order_that_the_broker_lists_after_all_is_placed_for_good() {
     let refused = "9/13:03 9/13:03 7 0 0 0.05 - 95400 - no-cash -";
-    let mut screen = answered(&[], &[refused]);
-    let start_over = |screen: &mut Screen, minute: &str, orders: &[&str]| {
+    let rests = "9/13:03 7 0.05 0 95400 - - -";
+    let start_over = |screen: &mut Screen, minute: &str, orders: &[&str], fills: &[&str]| {
         let mut account = paper();
         account.orders = data(ORDERS, orders);
+        account.hand_fills = data(FILLS, fills);
         account.give_at(Timestamp(time(minute).0), &mut screen.ticket, true);
         screen.look();
     };
-    start_over(&mut screen, "9/13:04", &[]);
-    assert!(screen.shows("Paper refused"));
-    start_over(&mut screen, "9/13:05", &["9/13:03 7 0.05 0 95400 - - -"]);
+    // A broker forgets the refusal, or keeps its row as history.
+    for history in [&[][..], &[refused]] {
+        let mut screen = answered(&[], &[refused]);
+        start_over(&mut screen, "9/13:04", &[], history);
+        assert!(screen.shows("Paper refused"));
+        start_over(&mut screen, "9/13:05", &[rests], history);
+        assert!(!screen.shows("Paper refused"));
+        assert_eq!(screen.text(Field::Amount), "", "it isn't sent again");
+        screen.press(SEND);
+        assert_eq!(screen.sent(), None);
+        // It fills or ends, and its row goes.
+        start_over(&mut screen, "9/13:06", &[], history);
+        assert!(!screen.shows("Paper refused"));
+        assert_eq!(screen.ticket.sending, Sending::Nothing);
+    }
+    // The ticket reads both rows in one step.
+    let mut screen = answered(&[rests], &[refused]);
     assert!(!screen.shows("Paper refused"));
-    assert_eq!(screen.text(Field::Amount), "", "it isn't sent again");
+    assert_eq!(screen.text(Field::Amount), "");
     screen.press(SEND);
     assert_eq!(screen.sent(), None);
-    // It fills or ends, and its row goes.
-    start_over(&mut screen, "9/13:06", &[]);
-    assert!(!screen.shows("Paper refused"));
-    assert_eq!(screen.ticket.sending, Sending::Nothing);
 }
 
 #[test]

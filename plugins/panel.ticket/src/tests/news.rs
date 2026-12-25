@@ -109,6 +109,30 @@ fn a_strategys_row_is_never_the_users_order() {
     assert_eq!(answer, Some(Answer::Unknown));
 }
 
+/// A broker can keep the row of a refusal that it took back.
+#[test]
+fn an_order_that_rests_is_placed_whatever_an_older_row_says() {
+    let name = (time("9/13:03").0, 7);
+    let rests = "9/13:03 7 0.05 0 95400 - - -";
+    for rest in [
+        "0 0 0.05 - - - no-cash -",
+        "0 0 0.05 - - - cancelled -",
+        "- - 0.05 - - - - -",
+    ] {
+        let row = format!("9/13:03 9/13:03 7 {rest}");
+        let both = read(&rows(&[rests], &[&row]));
+        let gone = read(&rows(&[], &[&row]));
+        let unknown = Sending::Unknown(name);
+        assert_eq!(unknown.answer(&both), Some(Answer::Placed), "{rest}");
+        assert_eq!(unknown.told(&both), None, "nothing to keep");
+        assert_ne!(unknown.answer(&gone), Some(Answer::Placed), "{rest}");
+        // Also once the ticket keeps what the row said.
+        if let Some(told) = unknown.told(&gone) {
+            assert_eq!(told.answer(&both), Some(Answer::Placed), "{rest}");
+        }
+    }
+}
+
 /// A broker doesn't save the refusals it makes itself, so the row is gone once it starts over.
 #[test]
 fn what_a_row_said_of_an_order_that_isnt_placed_stays() {

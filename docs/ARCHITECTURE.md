@@ -1821,10 +1821,11 @@ host says that the order never went out.
 "Sending…" shows until the broker has answered, or started over before it did. From then on only the
 broker's rows say what became of the order, and one that no row names is "Outcome unknown". That an
 order was refused or ended stays once a row has said it, since the broker doesn't save the refusals
-it makes itself and may start over without them, until a row shows the order as placed after all. If
-the news fail before the host gave the order a name, no row can be known as its own. Then only the
-app can settle it: the ticket takes the name of an order the app lists as `unknown`, if that has the
-same side, size and prices.
+it makes itself and may start over without them, until a row shows the order as placed after all. An
+order in the list of open orders is placed, whatever an older row says of it. If the news fail
+before the host gave the order a name, no row can be known as its own. Then only the app can settle
+it: the ticket takes the name of an order the app lists as `unknown`, if that has the same side,
+size and prices.
 
 A test in the app presses the button of the real module, in the real host, until the order is in the
 list of the real paper broker (`app/trade/tests/ticket.rs`).

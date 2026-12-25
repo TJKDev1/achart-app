@@ -7,7 +7,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use achart_core::{ColumnValues, Licence, NodeId, OutputPort};
-use achart_desktop::{HandOrderRequest, HandOrderState, PanelOrderOutcome};
+use achart_desktop::{HandOrder, HandOrderRequest, HandOrderState, PanelOrderOutcome};
 use achart_draw::input::{Button, Modifiers, NamedKey, PointerAction, PointerEvent};
 use achart_draw::{Command, Point};
 use achart_host::manifest::{Orders, Permission};
@@ -399,5 +399,48 @@ fn an_order_at_the_market_fills_without_a_word_of_doubt() {
         assert!(matches!(state, Some(HandOrderState::Answered(_))));
         assert_eq!(desk.open_orders(), []);
         assert!(!desk.shows("2.0000"), "the form is empty for the next one");
+    }
+}
+
+/// The cancel goes out before the ticket has heard the answer, or once the order has rested for a
+/// while. Neither is a refusal.
+#[test]
+fn an_order_that_rests_and_is_then_cancelled_leaves_the_form_ready() {
+    for (name, is_answered) in [("ticket-ended-soon", false), ("ticket-ended-later", true)] {
+        let mut desk = Desk::new(name);
+        desk.connect();
+        desk.step();
+        desk.fill_in_a_buy();
+        let button = desk.find("Paper buy 2");
+        desk.click(button);
+        let requests = desk.requests();
+        desk.step();
+        if is_answered {
+            for _ in 0..3 {
+                desk.step();
+            }
+            assert_eq!(desk.open_orders(), [(2.0, 50.0)]);
+        }
+        let order = match desk.host.hand_order_state(requests[0]) {
+            Some(HandOrderState::Answered(order)) if is_answered => order,
+            Some(HandOrderState::Sent(order)) if !is_answered => order,
+            state => panic!("{state:?}"),
+        };
+        let cancel = HandOrder::Cancel(order);
+        desk.host.order_by_hand(desk.broker, cancel).unwrap();
+        for _ in 0..4 {
+            desk.step();
+            for word in [
+                "Not sent",
+                "Outcome unknown",
+                "Paper refused",
+                "Order ended",
+            ] {
+                assert!(!desk.shows(word), "{word}");
+            }
+        }
+        assert_eq!(desk.open_orders(), []);
+        assert!(!desk.shows(SENDING) && !desk.shows("2.0000"));
+        assert!(desk.shows("50.00"), "it is the same ticket");
     }
 }
