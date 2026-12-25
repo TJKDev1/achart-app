@@ -23,8 +23,9 @@
 //! A reader skips lines it doesn't know, and fields after those it does.
 //!
 //! The rows of an account and the names of it reach a panel on two ways, and either may come first. The
-//! engine starts a node over when one of its inputs is connected anew, once every input has something.
-//! So rows from a start before `since` are those of another account or market, and [`Broker::with`]
+//! engine starts a node over when one of its inputs is connected anew, at once and with nothing in the
+//! inputs that the new broker hasn't filled yet. So rows from a start before `since` are those of
+//! another account or market, and after it some may still be missing. In both cases [`Broker::with`]
 //! says that this one still loads. Without the line it does so for ever. The time of a step never goes
 //! back while the app runs, also if the computer's clock is set back (engine `step_time`).
 
@@ -79,13 +80,14 @@ pub enum Broker {
 }
 
 impl Broker {
-    /// The same, or one that loads if `books` are still those of another account or another market.
+    /// The same, or one that loads while `books` are those of another account or another market, or
+    /// don't say yet what [the account needs](Books::are_told).
     #[must_use]
     pub fn with(&self, books: &Books) -> &Self {
         match self {
-            Self::Ready(market) if !books.is_since(market.since) => &Self::Loading,
-            Self::Ready(_)
-            | Self::Unknown
+            Self::Ready(market) if books.are_told() && books.is_since(market.since) => self,
+            Self::Ready(_) => &Self::Loading,
+            Self::Unknown
             | Self::Missing
             | Self::KeyNeeded
             | Self::Loading

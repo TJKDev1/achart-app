@@ -1,17 +1,19 @@
 //! Orders that nobody has heard of yet, while the user goes on: in another market, or beside them.
 
 use achart_sdk::Panel as _;
-use achart_sdk::core::Timestamp;
+use achart_sdk::core::{Node as _, Timestamp};
 use achart_sdk::draw::input::{
     Button, Input, Key, KeyState, Modifiers, NamedKey, PointerAction, TextEvent,
 };
 use achart_sdk::host::order::{OrderName as HostName, OrderNews};
 use achart_sdk::panel::Event;
 
-use super::made::{FILLS, LIVE, ORDERS, data, time};
-use super::paper;
+use achart_plugin_account_view::books::Books;
+
+use super::made::{Account, FILLS, LIVE, ORDERS, data, time};
 use super::press::the_buy;
 use super::screen::{PAPER, REAL, Screen, account, key, line, pointer, take};
+use super::{holding, paper};
 use crate::account::Press;
 use crate::order::{Asked, News, OrderName, Sending};
 use crate::ticket::{NEW_ORDER, SEND};
@@ -499,6 +501,66 @@ fn after_a_switch_the_form_is_shut_until_the_accounts_own_rows_come() {
     screen.look();
     assert!(!is_shut(&screen));
     assert_eq!(screen.text(Field::Amount), "0.05");
+}
+
+#[test]
+fn nothing_can_be_sent_before_the_broker_has_said_what_is_checked() {
+    for index in 0..6 {
+        let mut screen = Screen::with_buy();
+        let button = screen.middle(SEND);
+        paper().without(index).give(&mut screen.ticket);
+        screen.look();
+        let is_needed = [0, 1, 4].contains(&index);
+        assert_eq!(screen.shows("Loading"), is_needed, "{index}");
+        assert_eq!(screen.shows("Free \u{2013}"), is_needed, "{index}");
+        screen.click(button);
+        screen.key(NamedKey::Enter);
+        assert_eq!(screen.sent().is_some(), !is_needed, "{index}");
+    }
+}
+
+#[test]
+fn a_ticket_that_is_moved_keeps_nothing_of_the_account_before() {
+    let filled = |account: &Account| {
+        let mut screen = Screen::of(account, &LIVE, &PAPER);
+        screen.choose(Side::Buy, Kind::Limit);
+        screen.fill(Field::Price, "95400");
+        screen.fill(Field::Amount, "0.05");
+        screen
+    };
+    let other = holding("0.5 90000 0.5 7000 6000");
+    let mut screen = filled(&paper());
+    let button = screen.middle(SEND);
+    Account::unsaid().give(&mut screen.ticket);
+    screen.look();
+    let mut from_other = filled(&other);
+    Account::unsaid().give(&mut from_other.ticket);
+    from_other.look();
+    assert_eq!(screen.shown(), from_other.shown());
+    assert_eq!(*screen.ticket.books(), Books::default());
+    // The other account's, one after the other.
+    for index in [5, 4, 2, 0, 3, 1] {
+        assert!(screen.shows("Loading") && screen.shows("Free \u{2013}"));
+        screen.click(button);
+        screen.key(NamedKey::Enter);
+        assert_eq!(screen.sent(), None, "{index}");
+        other.give_only(index, &mut screen.ticket);
+        screen.look();
+    }
+    assert!(screen.shows("Free $6,000.00"), "{:?}", screen.shown());
+    assert_eq!(screen.shown(), filled(&other).shown());
+    screen.press(SEND);
+    assert!(screen.sent().is_some());
+}
+
+#[test]
+fn none_of_the_inputs_is_needed_to_start() {
+    let ticket = Screen::on_paper().ticket;
+    let ports = 0..ticket.inputs().len();
+    assert_eq!(
+        ports.filter(|&port| ticket.input_is_optional(port)).count(),
+        6
+    );
 }
 
 #[test]

@@ -118,6 +118,7 @@ fn the_wasm_panel_shows_the_ticket() {
     let mut wasm = plugin_panel_in(&host, &wasm, &settings, fuel, Rc::new(HalfEm)).unwrap();
     assert_eq!(wasm.node.inputs(), books::inputs());
     assert_eq!(wasm.node.outputs(), []);
+    assert!((0..6).all(|port| wasm.node.input_is_optional(port)));
     let data = screen::account(&[&PAPER[..], &["since|0"], &LIVE].concat());
     wasm.panel.app_data(data, Licence::default()).unwrap();
     paper().give(&mut wasm.node);

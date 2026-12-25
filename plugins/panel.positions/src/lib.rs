@@ -117,6 +117,11 @@ impl Positions {
         self.broker.with(&self.books)
     }
 
+    /// Whether there is an account to show.
+    fn is_ready(&self) -> bool {
+        matches!(self.broker(), Broker::Ready(_))
+    }
+
     /// What stands in place of a table: why there is none, or that it has no rows. It is empty for the
     /// moment before the account is known, so nothing flashes by, and where no column fits.
     fn note(&self, spoken: &Spoken<'_>) -> Option<&'static str> {
@@ -538,6 +543,12 @@ impl Node for Positions {
         books::inputs()
     }
 
+    /// None of them is needed, so moving the panel to another account empties it at once and doesn't
+    /// leave the last one's rows until the new broker has filled them all.
+    fn input_is_optional(&self, _port: usize) -> bool {
+        true
+    }
+
     fn outputs(&self) -> Vec<Schema> {
         Vec::new()
     }
@@ -548,13 +559,14 @@ impl Node for Positions {
         inputs: &[Input<'_>],
     ) -> Result<Vec<Vec<Change>>, NodeError> {
         let start = context.starting_over().then(|| context.now());
+        let was_ready = self.is_ready();
         let keeps_table = match self.books.read(inputs, start) {
             Changed::Nothing => true,
             // With its thousand rows it isn't made again with every trade.
             Changed::Standing => self.tab == Tab::History,
             Changed::History => false,
         };
-        if !keeps_table {
+        if !keeps_table || self.is_ready() != was_ready {
             self.renew();
         }
         Ok(Vec::new())

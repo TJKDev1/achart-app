@@ -218,6 +218,8 @@ pub struct Books {
     pub decimals: Decimals,
     /// What an order costs and may be.
     pub terms: Terms,
+    /// Whether the broker says that.
+    pub knows_terms: bool,
     /// The news of the strategy's orders and of those by hand.
     ledgers: [Ledger; 2],
     /// The time of the step in which the panel last started over, and so got all of this anew.
@@ -344,6 +346,14 @@ impl Books {
         started.is_some_and(|(started, since)| started >= since)
     }
 
+    /// Whether the broker has said what the account holds, which orders rest and what an order costs and
+    /// may be. Without one of these a panel would show an account that isn't so, or send an order that
+    /// it can't check. The history and the price may be missing.
+    #[must_use]
+    pub fn are_told(&self) -> bool {
+        self.standing.is_some() && self.knows_orders && self.knows_terms
+    }
+
     /// Takes in what changed in the `inputs`, or all of them when the panel starts over, which `start`
     /// has the time of the step for.
     pub fn read(&mut self, inputs: &[Input<'_>], start: Option<Timestamp>) -> Changed {
@@ -376,7 +386,9 @@ impl Books {
         }
         let before = self.decimals;
         if inputs.iter().any(is_new) {
-            self.terms = last_row(terms.dataset).map(read_terms).unwrap_or_default();
+            let terms = last_row(terms.dataset).map(read_terms);
+            self.knows_terms = terms.is_some();
+            self.terms = terms.unwrap_or_default();
             self.decimals = read_decimals(inputs, &self.terms);
         }
         if has_news || self.decimals != before {

@@ -94,6 +94,11 @@ impl Desk {
 
     /// Wires the ticket to the broker, and names the account and the market.
     fn give_rows(&mut self) {
+        self.give_rows_of("ONE");
+    }
+
+    /// The same with the account of the market `symbol`.
+    fn give_rows_of(&mut self, symbol: &str) {
         let (host, ticket) = (&mut self.host, self.ticket);
         let ports = host.broker_ports(self.broker).unwrap();
         let graph = host.graph();
@@ -111,13 +116,14 @@ impl Desk {
         ];
         for (input, from) in rows.into_iter().enumerate() {
             let to = ticket.input(input);
+            let _before = host.graph_mut().disconnect(to);
             host.graph_mut().connect(from, to).unwrap();
         }
         let lines = [
-            "account\tpaper:ONE".to_owned(),
+            format!("account\tpaper:{symbol}"),
             "paper".to_owned(),
             format!("since\t{}", self.now),
-            "symbol\tONE/USD\tONE\tUSD".to_owned(),
+            format!("symbol\t{symbol}/USD\t{symbol}\tUSD"),
             "connected".to_owned(),
         ];
         let data = AppData {
@@ -315,6 +321,60 @@ fn one_press_on_the_ticket_puts_one_order_in_the_brokers_list() {
         desk.step_by(3_600 * SECOND);
     }
     assert_eq!(desk.open_orders(), [(2.0, 50.0); 2]);
+}
+
+/// A new account is told only once its broker has read its store and saved it, which takes some steps.
+#[test]
+fn a_ticket_that_is_moved_waits_for_the_other_account_to_say_what_it_has() {
+    let mut desk = Desk::new("ticket-moved");
+    let free = |desk: &mut Desk| {
+        let mut drawn = desk.drawn().into_iter().map(|(text, _)| text);
+        drawn.find(|text| text.starts_with("Free $"))
+    };
+    let whole = free(&mut desk).unwrap();
+    desk.connect();
+    desk.step();
+    desk.fill_in_a_buy();
+    let button = desk.find("Paper buy 2");
+    desk.click(button);
+    assert_eq!(desk.requests().len(), 1);
+    for _ in 0..3 {
+        desk.step();
+    }
+    assert_eq!(desk.open_orders(), [(2.0, 50.0)]);
+    let left = free(&mut desk);
+    assert!(
+        left.is_some_and(|left| left != whole),
+        "the order keeps some"
+    );
+
+    let first = desk.broker;
+    let (app, host, window) = (&mut desk.app, &mut desk.host, desk.window);
+    show(app, host, window, (FEED_ID, "TWO"));
+    assert!(app.run_command(host, window, ADD_PAPER));
+    let mut nodes = host.graph().descriptions();
+    let mut others = nodes.by_ref().filter(|(id, _)| *id != first);
+    desk.broker = others.find(|(_, it)| it.kind == PAPER_BROKER).unwrap().0;
+    drop(nodes);
+    desk.now += SECOND;
+    desk.give_rows_of("TWO");
+    desk.now -= SECOND;
+    desk.connect();
+    let mut waited = 0;
+    while !desk.shows(&whole) {
+        let drawn = desk.drawn();
+        let has = |start: &str| drawn.iter().any(|(text, _)| text.starts_with(start));
+        assert!(has("Loading") && has("Free \u{2013}"), "{drawn:?}");
+        assert!(!has("Free $") && !has("Paper buy"), "{drawn:?}");
+        desk.click(button);
+        desk.key(NamedKey::Enter);
+        assert_eq!(desk.requests(), []);
+        desk.step();
+        waited += 1;
+        assert!(waited < 20, "{drawn:?}");
+    }
+    assert!(waited > 1, "it is late: {waited}");
+    assert!(!desk.shows("Loading"));
 }
 
 #[test]

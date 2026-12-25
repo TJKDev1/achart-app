@@ -239,11 +239,6 @@ fn a_tab_counts_only_what_there_is() {
     let mut account = Account::empty();
     let none = "Positions | Orders | Balances | History";
     assert_eq!(seen(&account), [none, "No positions"], "nothing is held");
-    account.positions = data(STANDING, &[]);
-    let unread = seen(&account);
-    assert_eq!((unread[0].as_str(), unread.len()), (none, 3));
-    let row = "BTC/USD | \u{2013} | \u{2013} | 96,631.9 | \u{2013} |";
-    assert!(unread[2].starts_with(row), "nobody knows: {unread:?}");
     account.orders = data(ORDERS, &["9/13:02 1 0.1 0 95000 - - -"]);
     let one = "Positions | Orders | 1 | Balances | History";
     assert_eq!(seen(&account)[0], one);
@@ -307,6 +302,79 @@ fn an_account_never_shows_the_rows_of_the_one_before_it() {
         panel.app_data(&market(&ether)).unwrap();
         assert_eq!(shown(&mut panel, &VIEW), named_first, "{tab:?}");
     }
+}
+
+/// What the panel shows on each tab.
+fn every_tab(panel: &mut Positions) -> [Vec<String>; Tab::ALL.len()] {
+    Tab::ALL.map(|tab| {
+        panel.tab = tab;
+        panel.table = None;
+        shown(panel, &VIEW)
+    })
+}
+
+#[test]
+fn an_account_loads_until_its_broker_has_said_what_it_needs() {
+    let loading = ["Positions | Orders | Balances | History", "Loading"];
+    let whole = Account::paper();
+    for tab in Tab::ALL {
+        let mut panel = panel(tab, &Account::unsaid(), &LIVE);
+        assert_eq!(shown(&mut panel, &VIEW), loading, "{tab:?}");
+        // Without a View in between, so the panel itself notices when all of it is there.
+        for (index, is_ready) in [(4, false), (3, false), (0, false), (1, true)] {
+            whole.give_only(index, &mut panel);
+            let is_loading = shown(&mut panel, &VIEW) == loading;
+            assert_eq!(is_loading, !is_ready, "{tab:?} {index}");
+        }
+        whole.give_only(5, &mut panel);
+        let seen = shown(&mut panel, &VIEW);
+        assert_eq!(seen, shown(&mut self::panel(tab, &whole, &LIVE), &VIEW));
+    }
+    for index in 0..6 {
+        let account = whole.without(index);
+        let mut panel = panel(Tab::Positions, &account, &LIVE);
+        let is_needed = [0, 1, 4].contains(&index);
+        for seen in every_tab(&mut panel) {
+            assert_eq!(seen == loading, is_needed, "{index} {seen:?}");
+            let claims = ["No positions", "No orders", "No balances"];
+            assert!(!claims.contains(&seen[1].as_str()), "{index} {seen:?}");
+        }
+    }
+    let mut unread = Account::paper();
+    unread.positions = data(STANDING, &["9/13:02 - 95060 - 7 7"]);
+    let mut panel = panel(Tab::Balances, &unread, &LIVE);
+    assert_eq!(shown(&mut panel, &VIEW), loading, "it can't be read");
+}
+
+#[test]
+fn an_account_that_is_moved_away_leaves_nothing_behind() {
+    let tabs = "Positions | Orders | Balances | History";
+    let new = Account::empty();
+    for tab in Tab::ALL {
+        let mut panel = panel(tab, &Account::paper(), &LIVE);
+        Account::unsaid().give(&mut panel);
+        for seen in every_tab(&mut panel) {
+            assert_eq!(seen, [tabs, "Loading"]);
+        }
+        panel.tab = tab;
+        for index in 0..6 {
+            new.give_only(index, &mut panel);
+        }
+        let fresh = every_tab(&mut self::panel(tab, &new, &LIVE));
+        let seen = shown(&mut panel, &VIEW);
+        assert_eq!(Some(&seen), fresh.iter().find(|one| **one == seen));
+        assert_eq!(every_tab(&mut panel), fresh);
+    }
+}
+
+#[test]
+fn none_of_the_inputs_is_needed_to_start() {
+    let panel = Positions::new();
+    let ports = 0..panel.inputs().len();
+    assert_eq!(
+        ports.filter(|&port| panel.input_is_optional(port)).count(),
+        6
+    );
 }
 
 #[test]
@@ -800,6 +868,7 @@ fn the_wasm_panel_shows_the_account() {
     let mut wasm = plugin_panel_in(&host, &wasm, &settings, fuel, Rc::new(HalfEm)).unwrap();
     assert_eq!(wasm.node.inputs(), Positions::new().inputs());
     assert_eq!(wasm.node.outputs(), []);
+    assert!((0..6).all(|port| wasm.node.input_is_optional(port)));
     let account = Account::paper();
     wasm.panel
         .app_data(market(&LIVE), Licence::default())
