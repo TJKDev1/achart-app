@@ -594,14 +594,14 @@ fn toasts_that_have_no_row_wait_for_one() {
     toasts.arrange(WINDOW, 2);
     let full = ["Buy placed", "Cancel", "No answer"];
     assert_eq!(labels(&toasts, WINDOW), full, "it waits");
+    // The time of the one with a button counts from the first step after it got its row.
     toasts.step(seconds(2), REVISION);
-    toasts.step(seconds(6), REVISION);
+    toasts.step(Timestamp(seconds(8).0 - 1), REVISION);
     toasts.arrange(WINDOW, 2);
     assert_eq!(labels(&toasts, WINDOW), full);
-    toasts.step(seconds(7), REVISION);
-    toasts.arrange(WINDOW, 2);
-    assert_eq!(labels(&toasts, WINDOW), ["No answer"]);
     toasts.step(seconds(8), REVISION);
+    toasts.arrange(WINDOW, 2);
+    assert_eq!(labels(&toasts, WINDOW), ["No answer"], "its row rests");
     toasts.step(seconds(9), REVISION);
     toasts.arrange(WINDOW, 2);
     assert_eq!(

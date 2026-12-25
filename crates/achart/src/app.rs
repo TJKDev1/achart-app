@@ -2027,8 +2027,7 @@ impl MultiWindowApp for AChart {
             avoid: &[],
             measure: host.measurer(),
         };
-        self.toasts.arrange(window, foot.rows());
-        commands.extend(self.toasts.draw(window, foot));
+        commands.extend(self.toasts.arrange(window, foot.rows()).draw(window, foot));
         commands.extend(self.draw_palette(host, window, size));
         commands.extend(
             self.dialogs

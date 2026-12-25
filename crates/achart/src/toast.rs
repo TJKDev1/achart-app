@@ -338,9 +338,9 @@ impl Toasts {
         (0..u16::MAX).find(|&row| !taken.contains(&(window, row)))
     }
 
-    /// Gives each toast of `window` one of `rows`. If they don't do, the oldest that may go does, and
-    /// the others wait.
-    pub(crate) fn arrange(&mut self, window: WindowKey, rows: u16) {
+    /// Gives each toast of `window` one of `rows`, before they are drawn. If they don't do, the oldest
+    /// that may go does, and the others wait.
+    pub(crate) fn arrange(&mut self, window: WindowKey, rows: u16) -> &Self {
         self.resting
             .retain(|gone| gone.window != window || gone.row < rows);
         for shown in self.shown.iter_mut().filter(|shown| shown.window == window) {
@@ -350,7 +350,7 @@ impl Toasts {
             let mut waiting = self.shown.iter_mut();
             let waiting = waiting.find(|shown| shown.window == window && shown.row.is_none());
             let Some(waiting) = waiting else {
-                return;
+                return self;
             };
             waiting.row = Some(row);
         }
@@ -362,10 +362,11 @@ impl Toasts {
                 |shown: &Shown| shown.window == window && shown.row.is_some() && shown.gives_way();
             let row = self.shown.iter().find(|shown| gives_way(shown));
             let Some(row) = row.map(|oldest| oldest.row) else {
-                return;
+                return self;
             };
             self.take_out(|shown| shown.window == window && shown.row == row);
         }
+        self
     }
 
     /// Takes down the toast of a walk if the graph's revision moved on to `now` since.
