@@ -20,6 +20,7 @@ use crate::test_support::{
 use crate::workspace::{self, Location};
 
 mod changes;
+mod strategy;
 
 const MINUTE: i64 = 60_000_000_000;
 /// A whole hour.

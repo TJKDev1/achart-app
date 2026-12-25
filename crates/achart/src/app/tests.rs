@@ -2900,3 +2900,113 @@ fn a_window_that_shows_no_chart_does_nothing_with_a_key_or_a_command_for_one() {
     assert_eq!(focus(&app), Some(chart), "it is back with the chart");
     assert!(app.run_command(&mut host, window, &line));
 }
+
+type Act = fn(&mut AChart, &mut Host);
+
+/// What of the app's can lie over a window, and how it opens and closes.
+const LAYERS: [(&str, Act, Act); 6] = [
+    (
+        "the search",
+        |app, host| {
+            let window = app.windows.keys()[0];
+            assert!(app.run_command(host, window, super::PALETTE));
+        },
+        |app, host| app.close_palette(host),
+    ),
+    (
+        "Settings",
+        |app, host| {
+            let window = app.windows.keys()[0];
+            assert!(app.run_command(host, window, super::SETTINGS_CMD));
+        },
+        |app, _| app.settings = None,
+    ),
+    (
+        "the source picker",
+        |app, host| assert!(app.open_picker(host)),
+        |app, host| app.close_picker(host),
+    ),
+    (
+        "the plugin manager",
+        |app, host| assert!(app.open_trust_manager(host)),
+        |app, _| app.trust.shown = None,
+    ),
+    (
+        "the first start",
+        |app, _| app.trust.open_setup("mark.toml".into(), None),
+        |app, _| app.trust.shown = None,
+    ),
+    (
+        "a message",
+        |app, _| crate::dialogs::message(&mut app.dialogs, "Something went wrong"),
+        |app, _| app.dialogs = achart_desktop::Dialogs::new(),
+    ),
+];
+
+/// Each layer takes the pointer from the chart, which would otherwise stay marked and keep its
+/// crosshair, also once the layer is gone.
+#[test]
+fn the_pointer_leaves_the_chart_when_something_of_the_apps_opens_over_it() {
+    let folder = empty_folder("app-pointer-leaves");
+    let (mut app, mut host, window) = crate::test_support::full_app(&folder);
+    let size = LogicalSize::new(1400, 800);
+    let draw = |app: &mut AChart, host: &mut Host| app.draw(host, window, size).unwrap();
+    let point = Point::new(600.0, 400.0);
+    let over_the_chart = Input::Pointer(PointerEvent {
+        action: PointerAction::Moved,
+        point,
+        modifiers: Modifiers::default(),
+    });
+    // There is no crosshair without bars.
+    for minute in 0..3 {
+        let sample = sample(&host);
+        host.graph_mut().wake(sample);
+        host.step(minutes(minute)).unwrap();
+    }
+    for (layer, open, close) in LAYERS {
+        // As the chart is after it without the pointer. The layer itself can change the bar's icons.
+        open(&mut app, &mut host);
+        let _covered = draw(&mut app, &mut host);
+        close(&mut app, &mut host);
+        let alone = draw(&mut app, &mut host);
+        app.input(&mut host, window, &over_the_chart, size).unwrap();
+        assert_ne!(draw(&mut app, &mut host), alone, "a crosshair");
+        open(&mut app, &mut host);
+        let _covered = draw(&mut app, &mut host);
+        // The pointer goes on over the layer.
+        app.input(&mut host, window, &over_the_chart, size).unwrap();
+        let _covered = draw(&mut app, &mut host);
+        close(&mut app, &mut host);
+        assert_eq!(draw(&mut app, &mut host), alone, "{layer}");
+        // The next move is the chart's again.
+        app.input(&mut host, window, &over_the_chart, size).unwrap();
+        assert_ne!(draw(&mut app, &mut host), alone);
+        let left = app.windows.leave_pointer(&mut host, window, size);
+        left.unwrap();
+    }
+}
+
+/// A shell plugin of the user's own that was built with an earlier engine can't read what this one
+/// sends. The user keeps the charts, reads which plugin it is, and can go back to the app's shell.
+#[test]
+fn a_shell_from_an_earlier_engine_leaves_a_plain_window_that_names_it() {
+    let folder = empty_folder("app-old-shell");
+    let (mut app, mut host) = app_with_shell(&folder);
+    let old = achart_host_wasmtime::build_plugin!("achart-test-plugin-shell").unwrap();
+    host.load_plugin(&old, &[]).unwrap();
+    let window = app.windows.keys()[0];
+    let size = LogicalSize::new(1200, 800);
+    let mut texts_with = |shell: &str| {
+        super::save_shell_choice(&mut host, &ShellChoice::Plugin(shell.into()));
+        crate::shell::start(&mut host, &app.theme, &app.keymap);
+        assert_eq!(host.shell(), Some(shell));
+        // The first View finds out, and the next draw has no shell.
+        let _first = app.draw(&mut host, window, size).unwrap();
+        let drawn = app.draw(&mut host, window, size).unwrap();
+        let has = |text| crate::test_support::find_text_origin(&drawn, text).is_some();
+        // The legend of the chart's candles, the notice, and the bar of the app's own shell.
+        [has("O \u{2014}"), has("test.shell crashed"), has("Layout")]
+    };
+    assert_eq!(texts_with("test.shell"), [true, true, false]);
+    assert_eq!(texts_with(bundled::SHELL_DEFAULT), [true, false, true]);
+}

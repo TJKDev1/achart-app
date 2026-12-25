@@ -92,7 +92,9 @@ to the data folder.
 
 The shell setting defaults to `shell.default` (Workstation) and accepts `""` for plain-window
 mode. A missing configured shell falls back to `shell.default`, and then to plain-window mode,
-restoring saved layout state from the workspace when present.
+restoring saved layout state from the workspace when present. A shell plugin that stops, as one built
+with an engine from before that can't read what the host sends it, leaves the plain window with its
+charts. The host's bar there names it and has Restart, the menu to pick another shell and Plugins.
 
 The windows use the engine's theme stack (engine ADR 0060), defaulting to `achart`. The `theme`,
 `overlays` and `mode` settings in `preferences.toml` read theme files from two folders: the
@@ -672,7 +674,10 @@ to start, bind and feed every shown series, asks the running shell for the windo
 draws the plain-window host bar when no shell runs or the escape hatch is open), draws each chart
 and docked panel, and overlays host marks. A chart draws a series again only when its frame, rows
 or settings changed. Behind the series the engine draws a grid line at each axis tick, in both
-directions, from `color.grid` and `dash.grid`; the app has no setting for it yet.
+directions, from `color.grid` and `dash.grid`; the app has no setting for it yet. While a trust
+screen, a dialog, the search, Settings or the source picker lies over a window, it takes the pointer.
+The first draw with it takes the pointer off the window (`AChart::leave_covered`), or the last chart
+would keep its crosshair and stay marked for the shell.
 
 **Shell.** `shell.default` implements the Workstation layout (DESIGN-SYSTEM §2). The top bar's left
 groups, with an upright divider between each two, are the symbol, which opens a source, with the
