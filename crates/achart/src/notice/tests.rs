@@ -3,16 +3,15 @@ use achart_core::{
     AxisId, ChartId, ChartState, ColumnType, Graph, Owner, PaneId, Placement, SchemaMismatch,
     Series, SeriesId, Timestamp, WindowId,
 };
-use achart_desktop::{LogicalSize, WindowKey};
-use achart_draw::Command;
+use achart_desktop::WindowKey;
 use achart_draw::theme::{LengthToken, Mode, Theme};
+use achart_draw::{Command, Rect};
 use achart_series::Unfit;
 
 use super::{Notices, label};
 use crate::bundled::{CANDLES, LINE, VOLUME};
 use crate::foot::Foot;
 use crate::picker::NOTICE_FOR;
-use crate::picker::draw::Surface;
 use crate::test_support::{HalfEm, panel_of};
 
 fn problem(series: SeriesId, kind: Problem) -> SeriesProblem {
@@ -22,11 +21,14 @@ fn problem(series: SeriesId, kind: Problem) -> SeriesProblem {
 /// The foot of a window of 800 by 600, `above` pixels up.
 fn foot(theme: &Theme, above: f32) -> Foot<'_> {
     Foot {
-        surface: Surface {
-            theme,
-            size: LogicalSize::new(800, 600),
+        theme,
+        area: Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 800.0,
+            height: 600.0 - above,
         },
-        above,
+        avoid: &[],
         measure: &HalfEm,
     }
 }

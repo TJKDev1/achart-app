@@ -14,7 +14,6 @@ use crate::app::tests::{app, app_with_shell, open_other, press, primary_key};
 use crate::app::{AChart, DARK_MODE, SHOW_WATCHLIST, WATCHLIST_ADD, WATCHLIST_REMOVE};
 use crate::bundled::{SAMPLE_SYMBOL, WATCHLIST, WATCHLIST_EDIT_TOPIC};
 use crate::foot::Foot;
-use crate::picker::draw::Surface;
 use crate::test_support::{
     CATALOG_ID, PANEL_ID, app_without, catalog_wasm, empty_folder, find_text_origin,
     load_watchlist, named_key_press, panel_wasm,
@@ -112,11 +111,9 @@ fn focus(app: &AChart, window: WindowKey) -> ChartId {
 /// Whether the toast in `window` says `label`.
 fn toast(app: &AChart, host: &Host, window: WindowKey, label: &str) -> bool {
     let foot = Foot {
-        surface: Surface {
-            theme: &app.theme,
-            size: SIZE,
-        },
-        above: 0.0,
+        theme: &app.theme,
+        area: app.toast_area(host, window, SIZE),
+        avoid: &[],
         measure: host.measurer(),
     };
     let drawn = app.toasts.draw(window, foot);

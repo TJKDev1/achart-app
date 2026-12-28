@@ -1,5 +1,6 @@
 //! What AChart does in its windows while it runs.
 
+mod floating;
 mod indicators;
 pub(crate) mod palette;
 mod removal;
@@ -27,7 +28,7 @@ use achart_draw::input::{
 };
 use achart_draw::text::Run;
 use achart_draw::theme::{FontToken, LengthToken, Mode, Theme, WeightToken};
-use achart_draw::{Command, Font, Weight};
+use achart_draw::{Command, Font, Rect, Weight};
 use achart_host::catalog::Entry;
 use achart_host::settings_schema::ToSchema;
 use achart_host::{CommandFlags, Commands, InvokeError, Keybinding, MenuContext, MenuEntry};
@@ -35,7 +36,7 @@ use achart_host::{CommandFlags, Commands, InvokeError, Keybinding, MenuContext, 
 use crate::broker;
 use crate::bundled;
 use crate::charts::{self, Bars, Picked};
-use crate::foot::{self, Foot};
+use crate::foot::Foot;
 use crate::in_use::InUse;
 use crate::notice::Notices;
 use crate::picker::draw::{self, Surface};
@@ -172,9 +173,6 @@ pub(crate) fn build_theme(
     windows.set_theme(stack);
     theme
 }
-
-/// How high a chart's time axis is, in pixels. The engine's chart keeps this room and doesn't say so.
-const TIME_AXIS_HEIGHT: f32 = 24.0;
 
 /// The app's command that opens the plugin manager.
 pub(crate) const PLUGINS: &str = "plugins";
@@ -874,26 +872,23 @@ impl AChart {
             .or_else(|| self.windows.keys().first().copied())
     }
 
-    /// The plugin manager if it is open in `window`, with the toast `above` the window's foot over it
-    /// if that says what became of a press there.
+    /// The plugin manager if it is open in `window`, with the toast at the foot of `area` over it if
+    /// that says what became of a press there.
     fn draw_manager(
         &mut self,
         host: &Host,
         (window, size): (WindowKey, LogicalSize<u32>),
-        above: f32,
+        area: Rect,
     ) -> Vec<Command> {
         if self.trust_window() != Some(window) {
             return Vec::new();
         }
         let mut commands = self.trust.draw(&self.theme, size, host.measurer());
         if self.toasts.is_over_manager() {
-            let surface = Surface {
-                theme: &self.theme,
-                size,
-            };
             let foot = Foot {
-                surface,
-                above,
+                theme: &self.theme,
+                area,
+                avoid: &[],
                 measure: host.measurer(),
             };
             commands.extend(self.toasts.draw(window, foot));
@@ -1201,13 +1196,10 @@ impl AChart {
         let Input::Pointer(event) = input else {
             return Some(Cow::Borrowed(input));
         };
-        let above = self.toast_above(host, window);
         let foot = Foot {
-            surface: Surface {
-                theme: &self.theme,
-                size,
-            },
-            above,
+            theme: &self.theme,
+            area: self.toast_area(host, window, size),
+            avoid: &[],
             measure: host.measurer(),
         };
         match self.toasts.pointer(window, event, foot) {
@@ -1235,30 +1227,6 @@ impl AChart {
                 .linked
                 .as_ref()
                 .is_some_and(|lookup| lookup.picked.window == window)
-    }
-
-    /// How far above the foot of `window` its toast goes: clear of the chart's dates, the status bar
-    /// and its notice, if it shows them (docs/SETTINGS.md: toasts sit above the status bar).
-    pub(crate) fn toast_above(&self, host: &Host, window: WindowKey) -> f32 {
-        let notice = if self.loading_in(window) || self.notices.shows(window) {
-            foot::height(&self.theme) + self.theme.length(LengthToken::SmallSpace)
-        } else {
-            0.0
-        };
-        // Settings covers the dates, and the toast sits in its dialog.
-        let below = if self.settings_in(window) {
-            self.status_bar_height(host, window)
-        } else {
-            self.clear_of_chart(host, window)
-        };
-        below + notice
-    }
-
-    /// How far above the foot of `window` something covers neither the status bar nor the dates on
-    /// a chart's time axis.
-    fn clear_of_chart(&self, host: &Host, window: WindowKey) -> f32 {
-        let is_dated = !self.windows.shown_charts(window).is_empty();
-        self.status_bar_height(host, window) + if is_dated { TIME_AXIS_HEIGHT } else { 0.0 }
     }
 
     /// How much of `window` the bars that `shell.default` draws at its top and foot take.
@@ -2003,8 +1971,9 @@ impl MultiWindowApp for AChart {
             size,
         };
         let foot = Foot {
-            surface,
-            above: self.clear_of_chart(host, window),
+            theme: &self.theme,
+            area: self.charts_area(host, window, size),
+            avoid: &[],
             measure: host.measurer(),
         };
         commands.extend(if self.loading_in(window) {
@@ -2012,7 +1981,7 @@ impl MultiWindowApp for AChart {
         } else {
             self.notices.draw(window, foot)
         });
-        let above = self.toast_above(host, window);
+        let area = self.toast_area(host, window, size);
         let bars = self.shell_bars(host, window);
         if let Some(picker) = &self.picker
             && picker.window == window
@@ -2036,8 +2005,9 @@ impl MultiWindowApp for AChart {
         }
         // Toast renders above settings so Undo stays visible and clickable (docs/SETTINGS.md §10).
         let foot = Foot {
-            surface,
-            above,
+            theme: &self.theme,
+            area,
+            avoid: &[],
             measure: host.measurer(),
         };
         commands.extend(self.toasts.draw(window, foot));
@@ -2047,7 +2017,7 @@ impl MultiWindowApp for AChart {
                 .draw(&self.theme, size, host.measurer())
                 .commands,
         );
-        commands.extend(self.draw_manager(host, (window, size), above));
+        commands.extend(self.draw_manager(host, (window, size), area));
         Ok(commands)
     }
 

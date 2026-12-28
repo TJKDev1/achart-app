@@ -206,7 +206,7 @@ impl Notices {
 
     /// `label` as a notice at `foot`, on a floating panel.
     pub(crate) fn draw_label(label: &str, foot: Foot<'_>) -> Vec<Command> {
-        let theme = foot.surface.theme;
+        let theme = foot.theme;
         let padding = theme.length(LengthToken::LargeSpace);
         let line = foot.line(label, WeightToken::Text, foot.widest() - 2.0 * padding);
         let panel = foot.place(line.width + 2.0 * padding);

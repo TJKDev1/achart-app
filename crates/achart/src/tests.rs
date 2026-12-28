@@ -31,7 +31,6 @@ use crate::foot::Foot;
 use crate::in_use::Access;
 use crate::in_use::InUse;
 use crate::installed;
-use crate::picker::draw::Surface;
 use crate::preferences;
 use crate::recent::{RECENT_FILE, Recent};
 use crate::test_support::{
@@ -898,16 +897,19 @@ fn started_with(folder: &Path, file: &[u8]) -> (Started, Windows) {
 /// The label of the notice `notices` draw in `window`, if any.
 fn notice_in(notices: &crate::notice::Notices, window: WindowKey) -> Option<String> {
     let theme = achart_draw::theme::Theme::new(achart_draw::theme::Mode::Dark);
-    let size = achart_desktop::LogicalSize::new(800, 600);
+    let area = achart_draw::Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 800.0,
+        height: 600.0,
+    };
     notices
         .draw(
             window,
             Foot {
-                surface: Surface {
-                    theme: &theme,
-                    size,
-                },
-                above: 0.0,
+                theme: &theme,
+                area,
+                avoid: &[],
                 measure: &HalfEm,
             },
         )

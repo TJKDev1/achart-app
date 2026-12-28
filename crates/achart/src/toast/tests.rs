@@ -1,12 +1,11 @@
 use achart_core::Timestamp;
-use achart_desktop::{LogicalSize, WindowKey};
+use achart_desktop::WindowKey;
 use achart_draw::input::{Button, Modifiers, PointerAction, PointerEvent};
 use achart_draw::theme::{ColorToken, Mode, Theme};
-use achart_draw::{Command, Point};
+use achart_draw::{Command, Point, Rect};
 
 use super::{Pointed, TOAST_FOR, Toasts, Walk};
 use crate::foot::Foot;
-use crate::picker::draw::Surface;
 use crate::test_support::{HalfEm, panel_of, token_of};
 
 const WINDOW: WindowKey = WindowKey(3);
@@ -20,11 +19,14 @@ fn theme() -> Theme {
 /// The foot of a window of 800 by 600, `above` pixels up.
 fn foot(theme: &Theme, above: f32) -> Foot<'_> {
     Foot {
-        surface: Surface {
-            theme,
-            size: LogicalSize::new(800, 600),
+        theme,
+        area: Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 800.0,
+            height: 600.0 - above,
         },
-        above,
+        avoid: &[],
         measure: &HalfEm,
     }
 }
