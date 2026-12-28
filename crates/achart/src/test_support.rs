@@ -280,6 +280,32 @@ pub(crate) fn faulty_wasm(id: &str) -> Vec<u8> {
     with_sections(&wasm, &[(manifest::SECTION, manifest)])
 }
 
+/// The wasm build of `test-plugins/asker`, which has a word for each order that it can request, in the
+/// place of the ticket or of the positions. It may order on paper.
+pub(crate) fn asker_wasm(id: &str) -> Vec<u8> {
+    const fn asker(id: &'static str) -> StaticManifest {
+        StaticManifest {
+            permissions: &[StaticPermission::Orders(Orders::Paper)],
+            ..panel_named(id, "Asker")
+        }
+    }
+    const TICKET: StaticManifest = asker(TICKET_ID);
+    const POSITIONS: StaticManifest = asker(POSITIONS_ID);
+    let manifest = if id == TICKET_ID {
+        TICKET
+            .encode::<{ TICKET.encoded_len() }>()
+            .unwrap()
+            .to_vec()
+    } else {
+        POSITIONS
+            .encode::<{ POSITIONS.encoded_len() }>()
+            .unwrap()
+            .to_vec()
+    };
+    let wasm = achart_host_wasmtime::build_plugin!("achart-test-plugin-asker").unwrap();
+    with_sections(&wasm, &[(manifest::SECTION, manifest)])
+}
+
 /// Loads the paper broker, which the app doesn't bundle yet, with what it will be granted: orders on
 /// paper, never any others, and a store.
 pub(crate) fn load_paper(host: &mut Host) {

@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::path::Path;
 use std::rc::Rc;
 
-use achart_core::Settings;
+use achart_core::{Setting, Settings};
 use achart_desktop::{
     HandOrder, LogicalSize, MultiWindowApp as _, NewOrder, ShellEffect, YourDefaults,
 };
@@ -30,6 +30,8 @@ use crate::test_support::{
     provider_wasm,
 };
 use crate::trust::Trust;
+
+mod orders;
 
 const SIZE: LogicalSize<u32> = LogicalSize::new(1200, 800);
 const MODE: &str = "toggle-trade";
@@ -283,16 +285,22 @@ impl Trading {
         for (label, typed) in [("Price", "50"), ("Size", "2")] {
             let field = self.find(label);
             self.press_at(Point::new(field.x + 90.0, field.y), &clock);
-            self.send(&named_key_press(NamedKey::End));
-            for _ in 0..20 {
-                self.send(&named_key_press(NamedKey::Backspace));
-            }
-            let text = TextEvent::Commit(typed.into());
-            self.app.text(&mut self.host, self.window, text).unwrap();
+            self.write(typed);
         }
-        self.send(&named_key_press(NamedKey::Tab));
         let button = self.find("Paper buy 2");
         (self, clock, button)
+    }
+
+    /// Writes `typed` in the place of what the field with the keyboard has, and leaves the field.
+    fn write(&mut self, typed: &str) {
+        self.send(&named_key_press(NamedKey::End));
+        for _ in 0..20 {
+            self.send(&named_key_press(NamedKey::Backspace));
+        }
+        let text = TextEvent::Commit(typed.into());
+        let (app, host) = (&mut self.app, &mut self.host);
+        app.text(host, self.window, text).unwrap();
+        self.send(&named_key_press(NamedKey::Tab));
     }
 
     /// Puts two charts side by side: `ONE`, which is in use, and `TWO`, each with an account.
@@ -366,9 +374,10 @@ impl Trading {
         });
         let [ticket, positions] = self.panels();
         assert_eq!(self.host.panel_broker(ticket), Some(broker));
-        // It has no permission to order yet, and isn't tried.
-        assert!(may_order(&self.host, ticket) && !may_order(&self.host, positions));
-        assert_eq!(self.host.panel_broker(positions), None);
+        assert!(may_order(&self.host, ticket));
+        // One without the permission to order isn't tried.
+        let orders_at = may_order(&self.host, positions).then_some(broker);
+        assert_eq!(self.host.panel_broker(positions), orders_at);
         sinces[0]
     }
 
@@ -394,6 +403,8 @@ fn trade_shows_the_account_of_its_market_in_both_panels() {
     trading.step();
     // The rows count from the step in which the panels were connected.
     assert_eq!(trading.show_account("ONE"), Timestamp(trading.now));
+    // The positions panel doesn't ask for the permission yet.
+    assert!(!may_order(&trading.host, trading.panels()[1]));
     trading.steps(6);
     for text in ["Loading", "No broker"] {
         assert!(!trading.draws(text), "{text}");

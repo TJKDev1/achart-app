@@ -872,6 +872,21 @@ impl AChart {
             .or_else(|| self.windows.keys().first().copied())
     }
 
+    /// The shell in `window` with its charts and panels, which the app's own layers go over.
+    fn draw_shell(
+        &mut self,
+        host: &mut Host,
+        window: WindowKey,
+        size: LogicalSize<u32>,
+    ) -> Result<Vec<Command>, DesktopError> {
+        self.leave_covered(host, window, size)?;
+        let commands = self.windows.draw_window(host, window, size, &self.theme)?;
+        if self.settle_keyboard(host, window) {
+            return self.windows.draw_window(host, window, size, &self.theme);
+        }
+        Ok(commands)
+    }
+
     /// The plugin manager if it is open in `window`, with the toast at the foot of `area` over it if
     /// that says what became of a press there.
     fn draw_manager(
@@ -891,7 +906,7 @@ impl AChart {
                 avoid: &[],
                 measure: host.measurer(),
             };
-            commands.extend(self.toasts.draw(window, foot));
+            commands.extend(self.toasts.draw_over_manager(window, foot));
         }
         commands
     }
@@ -1214,6 +1229,7 @@ impl AChart {
             Pointed::Pressed(walk) => {
                 self.walk(host, window, walk);
             }
+            Pointed::Order(key) => self.press_order(host, &key),
         }
         // The window redraws anyway; drain the flag so the next input doesn't redraw it again.
         let _changed = self.toasts.take_changed();
@@ -1793,6 +1809,7 @@ impl MultiWindowApp for AChart {
         input: &Input,
         size: LogicalSize<u32>,
     ) -> Result<bool, DesktopError> {
+        self.hold_undrawn(host, window, input);
         if self.trust.is_open() {
             // The screen takes every window's input, so nothing around it can be clicked, but
             // only the window it's drawn in reaches it, where its controls are.
@@ -1928,7 +1945,10 @@ impl MultiWindowApp for AChart {
 
     fn delivered(&mut self, host: &mut Host) -> Result<bool, DesktopError> {
         self.failures.delivered();
+        self.carry_out_orders(host);
         self.hold_failed(host);
+        self.tell_of_orders(host);
+        self.tell_of_refusals(host);
         self.drop_failed_preview(host);
         let received = self.receive(host);
         let heard = self.hear_watchlist(host);
@@ -1958,11 +1978,8 @@ impl MultiWindowApp for AChart {
         window: WindowKey,
         size: LogicalSize<u32>,
     ) -> Result<Vec<Command>, DesktopError> {
-        self.leave_covered(host, window, size)?;
-        let mut commands = self.windows.draw_window(host, window, size, &self.theme)?;
-        if self.settle_keyboard(host, window) {
-            commands = self.windows.draw_window(host, window, size, &self.theme)?;
-        }
+        let mut commands = self.draw_shell(host, window, size)?;
+        self.note_drawn(window);
         let mut problems = host.series_mut().take_problems();
         problems.retain(|problem| !is_removal(host, problem));
         self.notices.add(host.graph(), window, &problems);
@@ -2010,7 +2027,7 @@ impl MultiWindowApp for AChart {
             avoid: &[],
             measure: host.measurer(),
         };
-        commands.extend(self.toasts.draw(window, foot));
+        commands.extend(self.toasts.arrange(window, foot.rows()).draw(window, foot));
         commands.extend(self.draw_palette(host, window, size));
         commands.extend(
             self.dialogs

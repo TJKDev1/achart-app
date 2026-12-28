@@ -31,6 +31,9 @@ workspace = true
 [dependencies]
 # The chart view each window shows.
 achart-chart.workspace = true
+# Only for the type of what a panel requests. It can go once `achart-desktop` exports that
+# (TJKDev1/achartengine#1180).
+achart-abi.workspace = true
 achart-core.workspace = true
 achart-desktop.workspace = true
 achart-draw.workspace = true

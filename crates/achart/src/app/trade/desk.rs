@@ -23,11 +23,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use achart_core::{ChartId, Graph, Licence, NodeId, OutputPort, RunError, Timestamp};
-use achart_desktop::{BrokerChoice, ConnectionState, DesktopError, Host, WindowKey, Windows};
+use achart_desktop::{
+    BrokerChoice, ChartWindow, ConnectionState, DesktopError, Host, PanelOrder, WindowKey, Windows,
+};
 use achart_draw::input::{Input, KeyState, PointerAction, TouchPhase};
 use achart_host::StopSlot;
 use achart_host::panel::AppData;
 
+use super::orders::Orders;
 use super::{AChart, PANELS, TICKET};
 use crate::broker::price::{LastBar, LivePrice};
 use crate::installed::is_bundled;
@@ -40,7 +43,7 @@ const FOR_POSITIONS: &str = "positions.market.1";
 /// How many inputs a panel for trading has.
 const INPUTS: usize = 6;
 /// How long an account may load before the panels say so.
-const LONG: i64 = 500_000_000;
+pub(super) const LONG: i64 = 500_000_000;
 
 /// What the app knows of the panels for trading and of the accounts they show.
 #[derive(Debug)]
@@ -52,9 +55,12 @@ pub(crate) struct Desk {
     panels: BTreeMap<NodeId, Shown>,
     /// The panels whose last update failed.
     failed: BTreeSet<NodeId>,
+    /// The panels that show another account than on the screen, since their window hasn't drawn again.
+    undrawn: BTreeSet<NodeId>,
     prices: BTreeMap<NodeId, LivePrice<LastBar>>,
     /// Since when each broker has been loading its account.
     loading: BTreeMap<NodeId, Timestamp>,
+    pub(super) orders: Orders,
 }
 
 /// The plugin that a panel runs.
@@ -72,6 +78,9 @@ struct Shown {
     /// The step from which on the panel's rows are that broker's. Without it the panel says that it
     /// loads.
     since: Option<Timestamp>,
+    /// Since when the panel knows what it asked for there: that step, or a later one in which it was built
+    /// anew.
+    started: Option<Timestamp>,
     /// What connects its orders to the broker.
     choice: Option<BrokerChoice>,
     /// Whether the panel couldn't be given the account, which isn't tried again before the user goes to
@@ -99,8 +108,10 @@ impl Desk {
             chosen: BTreeMap::new(),
             panels: BTreeMap::new(),
             failed: BTreeSet::new(),
+            undrawn: BTreeSet::new(),
             prices: BTreeMap::new(),
             loading: BTreeMap::new(),
+            orders: Orders::default(),
         }
     }
 
@@ -113,6 +124,42 @@ impl Desk {
         self.chosen.extend(loaded);
         self.panels
             .retain(|panel, shown| shown.choice.is_some() || !panels.contains(panel));
+    }
+
+    /// The time of the last step.
+    pub(super) fn now(&self) -> Timestamp {
+        self.now
+    }
+
+    /// The panels for trading that show an account, or that there is none.
+    pub(super) fn panels(&self) -> impl Iterator<Item = NodeId> {
+        self.panels.keys().copied()
+    }
+
+    /// Since when `panel` shows the account of `broker`, if it does, or since it was built anew there.
+    pub(super) fn shown_since(&self, panel: NodeId, broker: NodeId) -> Option<Timestamp> {
+        let shown = self.panels.get(&panel)?;
+        let is_shown = shown.broker == Some(broker) && !shown.is_broken;
+        shown
+            .started
+            .filter(|_| is_shown && !self.failed.contains(&panel))
+    }
+
+    /// Whether `broker` has been loading its account for so long that the panels say so.
+    fn loads_long(&self, broker: NodeId) -> bool {
+        let is_long = |since: &Timestamp| self.now.0.saturating_sub(since.0) > LONG;
+        self.loading.get(&broker).is_some_and(is_long)
+    }
+
+    /// Whether a panel can say what became of an order at `broker`. While the account can't be read it
+    /// says that instead. The moment that an account takes to load is too short for the user to miss a
+    /// word.
+    pub(super) fn is_readable(&self, host: &Host, broker: NodeId) -> bool {
+        match state_of(host, broker) {
+            State::Ready => true,
+            State::Loading => !self.loads_long(broker),
+            State::InUse | State::Unreadable => false,
+        }
     }
 
     /// Forgets what is gone from the graph, and looks at the prices that the last step brought.
@@ -165,9 +212,8 @@ impl Desk {
         ));
         let since = shown.and_then(|it| it.since);
         lines.extend(since.map(|since| format!("since\t{}", since.0)));
-        let is_long = |since: &Timestamp| self.now.0.saturating_sub(since.0) > LONG;
         match state_of(host, broker) {
-            State::Loading if self.loading.get(&broker).is_some_and(is_long) => {
+            State::Loading if self.loads_long(broker) => {
                 lines.push("loading\tlong".to_owned());
             }
             State::Loading => lines.push("loading".to_owned()),
@@ -175,6 +221,7 @@ impl Desk {
             State::Unreadable => lines.push("unreadable".to_owned()),
             State::Ready => {}
         }
+        lines.extend(self.orders.lines(host, (panel, broker), self, is_ticket));
         let price = self.prices.get(&broker).copied().unwrap_or_default();
         if price.is_live(self.now) {
             lines.push("connected".to_owned());
@@ -390,6 +437,28 @@ impl AChart {
         }
     }
 
+    /// Has the user's `input` order nothing if a panel in `window` shows another account than on the
+    /// screen. The row or the button that the user meant was the one before's. The app calls it before
+    /// anything acts on the input.
+    pub(in crate::app) fn hold_undrawn(&self, host: &mut Host, window: WindowKey, input: &Input) {
+        let shows = |open: &ChartWindow| {
+            let mut panels = open.panels().iter();
+            panels.any(|panel| self.desk.undrawn.contains(panel))
+        };
+        if is_press(input) && self.windows.window(window).is_some_and(shows) {
+            host.end_presses();
+        }
+    }
+
+    /// Notes that `window` has drawn its panels as they are now.
+    pub(in crate::app) fn note_drawn(&mut self, window: WindowKey) {
+        if let Some(open) = self.windows.window(window) {
+            for panel in open.panels() {
+                self.desk.undrawn.remove(panel);
+            }
+        }
+    }
+
     /// Notes which panels for trading `error` names, whose update failed.
     pub(in crate::app) fn note_failed(&mut self, error: &DesktopError) {
         if let DesktopError::Step(errors) = error {
@@ -417,10 +486,17 @@ impl AChart {
     /// Hands the panels for trading what the app says of their accounts. Returns whether one looks
     /// different, so the windows draw again.
     pub(in crate::app) fn show_accounts(&mut self, host: &mut Host) -> bool {
-        let panels: Vec<_> = self.desk.panels.keys().copied().collect();
+        let panels: Vec<_> = self.desk.panels().collect();
         let told = panels.into_iter().map(|panel| self.tell(host, panel));
         // Each of them, and not only up to the first that changed.
         told.filter(|told| *told == Ok(true)).count() > 0
+    }
+
+    /// Whether the panel of `order` is a ticket that runs, and the user sees it. A window still has a
+    /// panel that the user hid.
+    pub(super) fn shows_as_ticket(&self, host: &Host, order: &PanelOrder) -> bool {
+        let is_seen = self.windows.panel_anchor(order).is_some();
+        is_seen && is_ticket(host.graph(), order.panel) && !has_stopped(host, order.panel)
     }
 
     /// The panels for trading, each with the broker of the market on the chart in use in its window, if
@@ -444,12 +520,19 @@ impl AChart {
         let Some(shown) = self.desk.panels.get_mut(&panel) else {
             return;
         };
-        if let Some(choice) = &shown.choice
-            && let Err(error) = host.connect_panel_to_broker(choice)
-        {
-            // The host connected it to none.
-            report(&format!("a panel can't order: {error}"));
-            shown.choice = None;
+        let Some(choice) = &shown.choice else {
+            return;
+        };
+        let has_ended = host.panel_broker(panel) != shown.broker;
+        match host.connect_panel_to_broker(choice) {
+            // Nothing has changed at the broker, so it is the panel that is another one now.
+            Ok(_) if has_ended => shown.started = Some(self.desk.now),
+            Ok(_) => {}
+            Err(error) => {
+                // The host connected it to none.
+                report(&format!("a panel can't order: {error}"));
+                shown.choice = None;
+            }
         }
     }
 
@@ -461,9 +544,13 @@ impl AChart {
     fn turn_to(&mut self, host: &mut Host, panel: NodeId, broker: Option<NodeId>, may_order: bool) {
         host.disconnect_panel(panel);
         unwire(host, panel);
+        self.desk.undrawn.insert(panel);
+        // What the user holds down began on what the panel showed before.
+        host.end_presses();
         let shown = |since, is_broken| Shown {
             broker,
             since,
+            started: since,
             choice: None,
             is_broken,
         };

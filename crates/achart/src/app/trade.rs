@@ -191,6 +191,7 @@ impl AChart {
 }
 
 mod desk;
+mod orders;
 #[cfg(test)]
 mod tests;
 

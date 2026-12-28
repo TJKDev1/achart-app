@@ -18,6 +18,7 @@ authors = ["AChart contributors"]
 # The engine, pinned to a commit on its `main`. To build against a local checkout instead, see
 # "Working on the app and the engine together" in the README.
 [workspace.dependencies]
+achart-abi = { git = "https://github.com/TJKDev1/achartengine", rev = "efed69284f3c7da00f3706098f28fc76bf2242dc" }
 achart-chart = { git = "https://github.com/TJKDev1/achartengine", rev = "efed69284f3c7da00f3706098f28fc76bf2242dc" }
 achart-core = { git = "https://github.com/TJKDev1/achartengine", rev = "efed69284f3c7da00f3706098f28fc76bf2242dc" }
 achart-desktop = { git = "https://github.com/TJKDev1/achartengine", rev = "efed69284f3c7da00f3706098f28fc76bf2242dc" }

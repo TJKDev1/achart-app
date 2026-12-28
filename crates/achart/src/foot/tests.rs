@@ -157,3 +157,21 @@ fn a_panel_without_a_free_place_stays_at_the_foot() {
     assert_eq!(corner(&[[51.0, 90.4, 601.0, 354.0]]), foot);
     assert_eq!(corner(&[[51.0, 90.5, 601.0, 354.0]]), (291.0, 40.0));
 }
+
+#[test]
+fn rows_of_toasts_are_whole_pixels_apart_and_stay_in_the_area() {
+    let theme = odd();
+    let foot = |height: f32| Foot {
+        theme: &theme,
+        area: rect([51.25, 40.0, 601.25, height]),
+        avoid: &[],
+        measure: &HalfEm,
+    };
+    // 43 and 7.5, to the pixel above.
+    let places = [0, 1, 2].map(|row| foot(403.6).raised(row).place(121.0));
+    let at = |y: f32| rect([291.0, y, 121.0, 43.0]);
+    assert_eq!(places, [at(384.0), at(333.0), at(282.0)]);
+    // One row needs 60, and each further one 51.
+    let rows = [30.0, 60.0, 110.0, 111.0, 162.0, 403.6].map(|height| foot(height).rows());
+    assert_eq!(rows, [1, 1, 1, 2, 3, 7]);
+}
